@@ -35,7 +35,7 @@ struct PhiKey {
   auto operator<=>(const PhiKey&) const = default;
 };
 struct NoOutcome { auto operator<=>(const NoOutcome&) const = default; };
-enum class OutcomeStage : std::uint8_t { kEntry, kRead, kCalled, kFinished, kFailed, kUnproved };
+enum class OutcomeStage : std::uint8_t { kEntry, kRead, kCalled, kAwaited, kFinished, kFailed, kUnproved };
 struct OutcomeTrace {
   CloseOutcome outcome{CloseOutcomeKind::kUnproved,{},{},CloseOutcomeGap::kNotObserved};
   std::optional<ExceptionNodeId> sentinel;
@@ -47,7 +47,7 @@ template<class Trace> struct RelationState {
   [[no_unique_address]] Trace trace;
   auto operator<=>(const RelationState&) const = default;
 };
-enum class ObservedValue : std::uint8_t { kNone, kReturnMethod, kReturnResult };
+enum class ObservedValue : std::uint8_t { kNone, kReturnMethod, kReturnResult, kAwaitedResult };
 struct NullishPredicate {
   bool when_nullish=true, when_present=false;
   auto operator<=>(const NullishPredicate&) const = default;
@@ -201,6 +201,13 @@ template<bool Outcomes> class Relation {
           !std::holds_alternative<NamedRead>(flow_.instructions[read.instruction.value].operation) ||
           !std::holds_alternative<ReceiverCall>(flow_.instructions[call.instruction.value].operation))
         Fail(CompletionRelationError::kInput);
+      if (query_.await) {
+        if (query_.await->value >= flow_.nodes.size()) Fail(CompletionRelationError::kInput, query_.await);
+        const auto& await = flow_.nodes[query_.await->value];
+        if (await.phase != ExceptionPhase::kBefore ||
+            !std::holds_alternative<AwaitValue>(flow_.instructions[await.instruction.value].operation))
+          Fail(CompletionRelationError::kInput, query_.await);
+      }
       if (const auto bypass = query_.guard_bypass) {
         (void)Edge(CompletionExit{*bypass});
         const auto& branch = flow_.nodes[bypass->source.value];
@@ -284,6 +291,7 @@ template<bool Outcomes> class Relation {
           if constexpr(Outcomes) {
             if(query_.read==*raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kReturnMethod;
             if(query_.call==*raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kReturnResult;
+            if(query_.await==raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kAwaitedResult;
           }
           state.environment=values_.Set(state.environment,*write,value);
         }
@@ -339,11 +347,15 @@ template<bool Outcomes> class Relation {
             const auto& incoming = entries_[state.entry].pending;
             // A successful return call on an abrupt close can discard its
             // result. The original Throw still leaves, but the call ran.
-            if (next_state.trace.stage == OutcomeStage::kCalled &&
+            if (ReturnResultReady(next_state) &&
                 incoming.kind == PendingCompletionKind::kThrow && pending == incoming)
-              outcome = {CloseOutcomeKind::kUncheckedReturn,query_.call};
+              outcome = {CloseOutcomeKind::kUncheckedReturn,query_.await.value_or(query_.call)};
             if(next_state.trace.sentinel) {
               outcome.gap=CloseOutcomeGap::kSentinelPath;outcome.uncertain_at=next_state.trace.sentinel;
+            }
+            if (query_.await && next_state.trace.stage == OutcomeStage::kCalled) {
+              outcome.gap = CloseOutcomeGap::kMissingAwait;
+              outcome.uncertain_at = node;
             }
             leaving_.insert({state.entry,exit,pending,outcome});
           }
@@ -645,6 +657,39 @@ template<bool Outcomes> class Relation {
     trace.outcome = {CloseOutcomeKind::kGuardBypass,edge->source};
     return true;
   }
+  bool ReturnResultReady(const State& state) const requires(Outcomes) {
+    return state.trace.stage == (query_.await ? OutcomeStage::kAwaited : OutcomeStage::kCalled);
+  }
+  bool CheckUsesReturnResult(const State& state, InstructionId instruction,
+                             const ObjectCheck& check) requires(Outcomes) {
+    const auto value = Get(Read(instruction, check.value), state.environment);
+    return ReturnResultReady(state) && value.observed ==
+        (query_.await ? ObservedValue::kAwaitedResult : ObservedValue::kReturnResult);
+  }
+  bool AwaitUsesReturnCall(const State& state, InstructionId instruction,
+                          const AwaitValue& await) requires(Outcomes) {
+    return state.trace.stage == OutcomeStage::kCalled &&
+        Scalar(await.input, instruction, state.environment).observed == ObservedValue::kReturnResult;
+  }
+  // Both replays start from a raw Before edge. Only its normal Commit can
+  // define the resumed value; rejection keeps the exception from this await.
+  void ObserveAwait(State& state, const CompletionExit& exit, ExceptionNodeId node) requires(Outcomes) {
+    const auto instruction = flow_.nodes[node.value].instruction;
+    const auto& await = std::get<AwaitValue>(flow_.instructions[instruction.value].operation);
+    if (!AwaitUsesReturnCall(state, instruction, await)) {
+      Unproved(state, CloseOutcomeGap::kUnprovedResult, node);
+    } else if (IsException(exit)) {
+      state.trace.stage = OutcomeStage::kFailed;
+      state.trace.outcome = {CloseOutcomeKind::kAwaitReject, node, Exception(state).payload};
+    } else {
+      const auto* edge = std::get_if<CompletionEdge>(&exit);
+      if (!edge) Fail(CompletionRelationError::kInput, node);
+      const auto& target = flow_.nodes[flow_.nodes[node.value].successors[edge->successor].target.value];
+      if (target.phase != ExceptionPhase::kCommit || target.instruction != instruction)
+        Fail(CompletionRelationError::kInput, node);
+      state.trace.stage = OutcomeStage::kAwaited;
+    }
+  }
   void Observe(State& state,const CompletionExit& exit) requires(Outcomes) {
     const auto node=*raw_to_flow_[state.node];const auto& original=flow_.nodes[node.value];
     const auto& op=flow_.instructions[original.instruction.value].operation;
@@ -653,6 +698,7 @@ template<bool Outcomes> class Relation {
     if(trace.stage==OutcomeStage::kUnproved)return;
     const bool exceptional=IsException(exit);
     const auto before=*raw_to_flow_[original.instruction.value*kPhases];
+    if (node == query_.await) { ObserveAwait(state, exit, node); return; }
     if(original.phase==ExceptionPhase::kBefore && before==query_.read) {
       if(trace.stage!=OutcomeStage::kEntry){Unproved(state,CloseOutcomeGap::kRepeatedEvent,node);return;}
       if(exceptional) {
@@ -685,9 +731,8 @@ template<bool Outcomes> class Relation {
       trace.stage=OutcomeStage::kCalled;return;
     }
     if(const auto* check=std::get_if<ObjectCheck>(&op);
-        check && original.phase==ExceptionPhase::kBefore && trace.stage==OutcomeStage::kCalled) {
-      const auto value=Get(Read(original.instruction,check->value),state.environment);
-      if(value.observed==ObservedValue::kReturnResult) {
+        check && original.phase==ExceptionPhase::kBefore) {
+      if(CheckUsesReturnResult(state, original.instruction, *check)) {
         trace.stage=exceptional?OutcomeStage::kFailed:OutcomeStage::kFinished;
         trace.outcome={exceptional?CloseOutcomeKind::kPrimitiveResult:CloseOutcomeKind::kSuccessObject,
             node,exceptional?std::optional{Exception(state).payload}:std::nullopt};
@@ -730,6 +775,7 @@ template<bool Outcomes> class Relation {
     const auto source=*raw_to_flow_[state.node];const auto& node=flow_.nodes[source.value];
     const auto& op=flow_.instructions[node.instruction.value].operation;
     const bool exceptional=IsException(exit);
+    if (source == query_.await) { ObserveAwait(state, exit, source); return; }
     if(source==query_.read || source==query_.call) {
       const bool read=source==query_.read;
       const auto expected=read?OutcomeStage::kEntry:OutcomeStage::kRead;
@@ -750,9 +796,9 @@ template<bool Outcomes> class Relation {
       }
       return;
     }
-    if(node.phase==ExceptionPhase::kBefore && std::holds_alternative<ObjectCheck>(op) && trace.stage==OutcomeStage::kCalled) {
+    if(node.phase==ExceptionPhase::kBefore && std::holds_alternative<ObjectCheck>(op)) {
       const auto& check=std::get<ObjectCheck>(op);
-      if(Get(Read(node.instruction,check.value),state.environment).observed==ObservedValue::kReturnResult) {
+      if(CheckUsesReturnResult(state, node.instruction, check)) {
         if(!exceptional) {
           const auto* edge=std::get_if<CompletionEdge>(&exit);
           if(!edge)Fail(CompletionRelationError::kInput,source);
@@ -795,10 +841,12 @@ template<bool Outcomes> class Relation {
     const auto& op=instruction.operation;
     CloseEventFact fact{node,CloseEventKind::kOther,false};
     if(comparison)fact={node,CloseEventKind::kComparison,true};
+    else if (query_.await == node) {
+      fact = {node, CloseEventKind::kReturnAwait, AwaitUsesReturnCall(state,
+          flow_.nodes[node.value].instruction, std::get<AwaitValue>(op))};
+    }
     else if(const auto* check=std::get_if<ObjectCheck>(&op)) {
-      const auto value=Get(Read(flow_.nodes[node.value].instruction,check->value),state.environment);
-      fact={node,CloseEventKind::kResultCheck,state.trace.stage==OutcomeStage::kCalled &&
-          value.observed==ObservedValue::kReturnResult};
+      fact={node,CloseEventKind::kResultCheck,CheckUsesReturnResult(state, flow_.nodes[node.value].instruction, *check)};
     } else if(instruction.effects.exceptional==ExceptionalCompletion::kImpossible &&
         instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone)
       fact={node,CloseEventKind::kScalar,true};

@@ -339,6 +339,7 @@ class Proof {
         case CloseEventKind::kComparison:m.role=CloseMemberRole::kComparison;break;
         case CloseEventKind::kResultCheck:m.role=CloseMemberRole::kResultCheck;break;
         case CloseEventKind::kScalar:m.role=CloseMemberRole::kScalar;break;
+        case CloseEventKind::kReturnAwait:m.role=CloseMemberRole::kReturnAwait;break;
         case CloseEventKind::kOther:break;
       }
     }
@@ -359,6 +360,12 @@ class Proof {
     const auto found=std::lower_bound(r.members.begin(),r.members.end(),call_node,
         [&](const CloseMember& m,ExceptionNodeId n){q_.Step();return m.node<n;});
     if(found==r.members.end() || found->node!=call_node)return Missing(c,CloseCompletionError::kReference,call_node);
+    if (c.await) {
+      const auto await = std::lower_bound(r.members.begin(), r.members.end(), *c.await,
+          [&](const CloseMember& member, ExceptionNodeId node) { q_.Step(); return member.node < node; });
+      if (await == r.members.end() || await->node != *c.await)
+        return Missing(c, CloseCompletionError::kReference, *c.await);
+    }
     return {CloseProofState::kVerified,{}};
   }
   void Outcomes(const DerivedClose& c,CloseCompletionRegion& r) {
@@ -366,7 +373,7 @@ class Proof {
     std::pmr::vector<CompletionEntry> incoming(&q_.memory);
     for(const auto& e:c.entries){q_.Step();incoming.push_back(e.entry);}
     const CloseOutcomeQuery query{g_.phases[g_.ops[c.read.value].block.value].input,
-        g_.phases[g_.ops[r.call->value].block.value].input,ExternalExceptionNoHole(contract_),c.guard_bypass};
+        g_.phases[g_.ops[r.call->value].block.value].input,ExternalExceptionNoHole(contract_),c.guard_bypass,c.await};
     auto result=AnalyzeCloseOutcomeRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
         query,incoming,c.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_});
     if(const auto* f=std::get_if<CompletionRelationFailure>(&result))
@@ -613,6 +620,8 @@ CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance& mix
 std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::PendingCompletion& entry,
     const analysis::CloseOutcomeLeaving& leaving,CloseActivationProof activation) {
   using namespace analysis;
+  if (leaving.outcome.gap == CloseOutcomeGap::kMissingAwait)
+    return ClosePriorityReason::kOutcomeUnproved;
   if(entry.kind==PendingCompletionKind::kThrow)
     return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};
   const auto& outcome=leaving.outcome;
@@ -630,7 +639,7 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
       return ClosePriorityReason::kOutcomeUnproved;
     case CloseOutcomeKind::kSuccessObject:case CloseOutcomeKind::kMissingOrNullish:
       return leaving.pending==entry?std::nullopt:std::optional{ClosePriorityReason::kExpectedOriginal};
-    case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:
+    case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:case CloseOutcomeKind::kAwaitReject:
     case CloseOutcomeKind::kPrimitiveResult: {
       const auto reason=outcome.kind==CloseOutcomeKind::kPrimitiveResult?
           ClosePriorityReason::kExpectedTypeError:ClosePriorityReason::kExpectedCloseError;

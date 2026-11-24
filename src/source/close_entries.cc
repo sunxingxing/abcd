@@ -75,7 +75,9 @@ struct ContinuationArrival {
 struct CallFact {
   std::uint32_t count=0,arguments=0;
   std::optional<ValueId> receiver;
+  OpId operation{};
 };
+struct AwaitConsumer { ValueId input; OpId operation; };
 struct AliasRange {std::uint32_t first=0,count=0;};
 struct ExitWitness {std::uint32_t position;std::int64_t count;};
 struct ExitWitnessRange {std::size_t first,count;};
@@ -87,7 +89,7 @@ class Derivation {
       : body_(body),profile_(profile),g_(graph),in_(input),regions_(regions),keys_(keys),scan_(scan),q_(budget),
         before_(&q_.memory),commit_(&q_.memory),catch_(&q_.memory),copy_(&q_.memory),deps_(&q_.memory),
         ready_(&q_.memory),normal_(&q_.memory),original_(&q_.memory),guards_(&q_.memory),
-        protocol_loop_(&q_.memory),protocol_advance_(&q_.memory),pred_offsets_(&q_.memory),preds_(&q_.memory),
+        protocol_loop_(&q_.memory),protocol_advance_(&q_.memory),advance_await_(&q_.memory),awaits_(&q_.memory),pred_offsets_(&q_.memory),preds_(&q_.memory),
         stamps_(&q_.memory),loop_begin_(&q_.memory),loop_end_(&q_.memory),header_loop_(&q_.memory),
         exhausted_(&q_.memory),success_(&q_.memory),value_read_(&q_.memory),value_ambiguous_(&q_.memory),calls_(&q_.memory),state_checked_(&q_.memory),
         value_stamps_(&q_.memory),guard_owner_(&q_.memory),region_offsets_(&q_.memory),region_index_(&q_.memory),
@@ -121,6 +123,9 @@ class Derivation {
     if(!verify_)Guards();else guards_.resize(in_.flow.nodes.size());
   }
   CloseEntries Run(bool reverse=false) {
+    if (std::ranges::any_of(scan_.candidates, [&](const auto& candidate) {
+          q_.Step(); return UsesAsyncIterator(candidate.id);
+        })) IndexAwaitConsumers();
     ProtocolLoops();StateIndex();
     CloseEntries out;q_.Reserve(out.closes,scan_.regions.size());
     q_.Reserve(out.iterations,scan_.candidates.size());
@@ -453,6 +458,41 @@ class Derivation {
       branch_aliases_[n]={static_cast<std::uint32_t>(start),static_cast<std::uint32_t>(alias_slots_.size()-start)};
     }
   }
+  bool UsesAsyncIterator(IteratorProtocolId protocol) const {
+    const auto& acquisition = scan_.candidates[protocol.value].acquisition;
+    return std::get<ValueIteratorAcquire>(g_.ops[acquisition.operation.value].operation).mode == IteratorMode::kAsync;
+  }
+  void IndexAwaitConsumers() {
+    for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
+      q_.Step();
+      const auto& op = g_.ops[i];
+      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueAwait>(op.operation)) continue;
+      for (std::uint32_t n = 0; n < op.use_count; ++n) {
+        q_.Step(); const auto& use = g_.uses[op.first_use.value + n];
+        if (use.role == OperandRole::kInput)
+          if (const auto* value = std::get_if<ValueId>(&use.operand))
+            awaits_.push_back({{Canonical({value->value}).value}, {i}});
+      }
+    }
+    std::sort(awaits_.begin(), awaits_.end(), [&](const auto& a, const auto& b) {
+      q_.Step(); return a.input < b.input;
+    });
+  }
+  ExceptionNodeId AwaitForCall(OpId call) {
+    const auto& invocation = g_.ops[call.value];
+    const auto before = g_.phases[invocation.block.value].input;
+    const auto commit = commit_[Node(before).instruction.value];
+    q_.Require(invocation.result && commit, CloseEntryError::kAcquisition, before);
+    const ValueId value{Canonical({invocation.result->value}).value};
+    const auto found = std::lower_bound(awaits_.begin(), awaits_.end(), value,
+        [&](const AwaitConsumer& use, ValueId id) { q_.Step(); return use.input < id; });
+    q_.Require(found != awaits_.end() && found->input == value &&
+        (std::next(found) == awaits_.end() || std::next(found)->input != value),
+        CloseEntryError::kAcquisition, before);
+    const auto await = g_.phases[g_.ops[found->operation.value].block.value].input;
+    q_.Require(Dominates(*commit, await), CloseEntryError::kAcquisition, await);
+    return await;
+  }
   void ProtocolLoops() {
     protocol_loop_.resize(scan_.candidates.size());protocol_advance_.resize(scan_.candidates.size());
     exhausted_.resize(scan_.candidates.size());success_.resize(scan_.candidates.size());value_read_.resize(scan_.candidates.size());value_ambiguous_.resize(scan_.candidates.size());
@@ -462,7 +502,8 @@ class Derivation {
       const auto& read=g_.ops[c.next->value];q_.Require(read.result.has_value(),CloseEntryError::kAcquisition);
       callee[Canonical({read.result->value}).value]=c.id;
     }
-    for(const auto& op:g_.ops) {
+    for(std::uint32_t i=0;i<g_.ops.size();++i) {
+      const auto& op=g_.ops[i];
       q_.Step();if(op.life!=ValueLife::kLive || !std::holds_alternative<ValueInvoke>(op.operation))continue;
       std::optional<ValueId> function,receiver;
       for(std::uint32_t u=0;u<op.use_count;++u) {
@@ -475,6 +516,7 @@ class Derivation {
       if(!function)continue;
       const auto canonical=Canonical({function->value});auto& call=calls_[canonical.value];
       ++call.count;call.arguments=std::get<ValueInvoke>(op.operation).arguments;
+      call.operation=OpId{i};
       call.receiver=receiver?std::optional{ValueId{Canonical({receiver->value}).value}}:std::nullopt;
       const auto protocol=callee[canonical.value];if(!protocol){
         continue;
@@ -485,9 +527,16 @@ class Derivation {
     q_.Step(protocol_advance_.size());
     if(std::ranges::any_of(protocol_advance_,[](const auto& advance){return !advance;}))FindMixedAdvances();
     std::pmr::vector<std::optional<IteratorProtocolId>> results(g_.values.size(),{},&q_.memory),done(g_.values.size(),{},&q_.memory);
-    for(std::size_t p=0;p<protocol_advance_.size();++p) {
+    if (!awaits_.empty()) advance_await_.resize(protocol_advance_.size());
+    for(std::uint32_t p=0;p<protocol_advance_.size();++p) {
       q_.Require(protocol_advance_[p].has_value(),CloseEntryError::kLoop,scan_.candidates[p].acquisition.before);
-      const auto& op=g_.ops[Node(*protocol_advance_[p]).instruction.value];q_.Require(op.result.has_value());
+      auto result = Node(*protocol_advance_[p]).instruction;
+      if (UsesAsyncIterator({p})) {
+        const auto await = AwaitForCall({result.value});
+        advance_await_[p] = await;
+        result = Node(await).instruction;
+      }
+      const auto& op=g_.ops[result.value];q_.Require(op.result.has_value());
       results[Canonical({op.result->value}).value]=IteratorProtocolId{static_cast<std::uint32_t>(p)};
     }
     for(const auto& key:keys_.uses) {
@@ -1273,7 +1322,8 @@ class Derivation {
     const auto exit=Boundary(Node(exhausted.source).successors[exhausted.successor].target);
     return {*protocol_advance_[id.value],exhausted,exit,*success_[id.value],
         loop?std::optional{original_[loops_.loops[loop->value].header.value]}:std::nullopt,
-        value_ambiguous_[id.value]?std::nullopt:value_read_[id.value]};
+        value_ambiguous_[id.value]?std::nullopt:value_read_[id.value],
+        advance_await_.empty()?std::nullopt:advance_await_[id.value]};
   }
   void VerifyUnclosedIterations(const CloseEntries& entries) {
     if(entries.iterations.empty())return;
@@ -1333,6 +1383,11 @@ class Derivation {
     const auto bypass_edge=BypassEdge(guard);
     const auto pending=Continue(guard.bypass,loop,exit,bypass_edge);
     DerivedClose close{region.protocol,region.read.operation,iteration,guard.predicate,guard.write,guard.storage};
+    if (UsesAsyncIterator(region.protocol)) {
+      const auto result = g_.ops[region.read.operation.value].result;
+      const auto& call = calls_[Canonical({result->value}).value];  // State verified the unique call.
+      close.await = AwaitForCall(call.operation);
+    }
     close.guard_bypass=bypass_edge;
     close.continuation=pending.close;
     if(pending.pending.kind==PendingCompletionKind::kThrow) {
@@ -1403,7 +1458,8 @@ class Derivation {
   std::pmr::vector<std::optional<ControlNodeId>> normal_;std::pmr::vector<ExceptionNodeId> original_;
   std::pmr::vector<const IteratorRegionCandidate*> close_guards_;
   std::pmr::vector<std::optional<Guard>> guards_;std::pmr::vector<std::optional<LoopId>> protocol_loop_;
-  std::pmr::vector<std::optional<ExceptionNodeId>> protocol_advance_;
+  std::pmr::vector<std::optional<ExceptionNodeId>> protocol_advance_,advance_await_;
+  std::pmr::vector<AwaitConsumer> awaits_;
   std::pmr::vector<std::uint32_t> pred_offsets_;std::pmr::vector<CompletionEdge> preds_;
   std::pmr::vector<std::uint32_t> stamps_,loop_begin_,loop_end_;
   std::pmr::vector<std::optional<LoopId>> header_loop_;
@@ -1491,7 +1547,7 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
     if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
     if(a.protocol!=b.protocol || a.read!=b.read || a.iteration!=b.iteration || a.predicate!=b.predicate ||
         a.state_write!=b.state_write || a.state_slot!=b.state_slot || a.guard_bypass!=b.guard_bypass ||
-        a.continuation!=b.continuation || a.precision!=b.precision || a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size() ||
+        a.continuation!=b.continuation || a.await!=b.await || a.precision!=b.precision || a.entries.size()!=b.entries.size() || a.exits.size()!=b.exits.size() ||
         a.relation.arrivals.size()!=b.relation.arrivals.size() || a.relation.leaving.size()!=b.relation.leaving.size())
       return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     for(std::size_t e=0;e<a.exits.size();++e) {

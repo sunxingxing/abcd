@@ -54,6 +54,9 @@ struct CloseIterationBoundary {
   // Resolved Value key on THIS advance result, discovered by SSA identity.
   // Absence is a body-boundary proof gap, not acquisition admission.
   std::optional<analysis::ExceptionNodeId> value;
+  // The normalized await's Before node. Its Commit, rather than the call
+  // result, supplies the object tested and read by an asynchronous step.
+  std::optional<analysis::ExceptionNodeId> await;
   bool operator==(const CloseIterationBoundary&) const = default;
 };
 struct DerivedClose {
@@ -72,6 +75,7 @@ struct DerivedClose {
   analysis::CompletionRelation relation;
   CloseEntryPrecision precision = CloseEntryPrecision::kConservativeSentinelValues;
   analysis::CompletionEdge guard_bypass{};
+  std::optional<analysis::ExceptionNodeId> await;
 };
 struct CloseEntries {
   std::vector<DerivedClose> closes;
@@ -85,7 +89,7 @@ struct CloseEntries {
   std::uint64_t work = 0;
   std::vector<MixedIteratorAdvance> mixed_advances;
 };
-// Standalone, synchronous and original-input only. There are NO caller-supplied
+// Standalone original-input analysis. There are NO caller-supplied
 // arrivals or completions. Revalidates the candidate scan and immutable import,
 // derives original entry edges from a state-guarded return-read occurrence and
 // its bypass continuation, then runs the raw may relation. This is entry

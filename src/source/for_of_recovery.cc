@@ -615,7 +615,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:Need(out.outcome.exception&&out.pending.kind==PendingCompletionKind::kThrow&&out.pending.payload==*out.outcome.exception);break;
       case CloseOutcomeKind::kPrimitiveResult:Need(out.pending.kind==PendingCompletionKind::kThrow);break;
       case CloseOutcomeKind::kGuardBypass:case CloseOutcomeKind::kUncheckedReturn:
-      case CloseOutcomeKind::kUnproved:Need(false);
+      case CloseOutcomeKind::kAwaitReject:case CloseOutcomeKind::kUnproved:Need(false);
     }
   }
   for(std::uint32_t i=0;i<ark_claimed.size();++i) {
@@ -670,7 +670,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         case CloseMemberRole::kReturnRead:before=source_close.read;thrown=source_close.getter_error;kind=FlowIterationFailureKind::kCloseRead;break;
         case CloseMemberRole::kReturnCall:before=source_close.call;thrown=source_close.call_error;kind=FlowIterationFailureKind::kCloseCall;break;
         case CloseMemberRole::kResultCheck:before=source_close.check;thrown=source_close.primitive;kind=FlowIterationFailureKind::kCloseCheck;break;
-        case CloseMemberRole::kUnproved:Need(false);break;
+        case CloseMemberRole::kReturnAwait:case CloseMemberRole::kUnproved:Need(false);break;
         case CloseMemberRole::kScalar:case CloseMemberRole::kCatch:case CloseMemberRole::kCompletion:case CloseMemberRole::kComparison:case CloseMemberRole::kInfeasible:break;
       }
       f.original_exceptions[e]=FlowIterationException{source_owner,e,before,thrown,kind};
