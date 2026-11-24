@@ -1415,9 +1415,9 @@ class OperandSelections {
     const LiteralReferenceView* view;
     std::size_t remaining_events;
   };
-  const LiteralReferenceView* LiteralArgument(OpId allocation, OpId call, UseId limit) {
-    if (!plan_.literals || (plan_.literals->objects.empty() && !ArrayInitializations(plan_))) return nullptr;
-    if (!literal_arguments_) {
+  void IndexLiteralArguments() {
+    if (!literal_arguments_ && plan_.literals &&
+        (!plan_.literals->objects.empty() || ArrayInitializations(plan_))) {
       const auto before = budget_.ActiveBytes();
       literal_arguments_ = IndexLiteralReferences(graph_, plan_, budget_, &literal_members_,
           LiteralReferenceDomain::kNativeExpressions);
@@ -1425,7 +1425,10 @@ class OperandSelections {
           literal_members_.capacity() * sizeof(literal_members_.front());
       budget_.Release(budget_.ActiveBytes() - before - retained);
     }
-    if (literal_arguments_->empty()) return nullptr;
+  }
+  const LiteralReferenceView* LiteralArgument(OpId allocation, OpId call, UseId limit) {
+    IndexLiteralArguments();
+    if (!literal_arguments_ || literal_arguments_->empty()) return nullptr;
     const auto& literal = (*literal_arguments_)[allocation.value];
     if (!literal || !literal->input || *literal->input >= limit || !literal->ordered_events) return nullptr;
     const auto& occurrence = graph_.uses[literal->input->value];
@@ -1602,6 +1605,17 @@ class OperandSelections {
   // transparent. Anything else (an earlier operand, a root snapshot, a local
   // stage, a split catch or a merge) keeps the original refusal.
   bool OwnsLaterInput(OpId id, OpId consumer, UseId last) {
+    if (roots_[id.value] != roots_[consumer.value]) {
+      // Definitions and nested operands belong to the verified literal
+      // allocation. Follow that allocation's existing inline argument edge.
+      // The corridor still checks every original event and exception.
+      IndexLiteralArguments();
+      if (literal_members_.empty() || !literal_members_[id.value]) return false;
+      id = *literal_members_[id.value];
+      const auto& literal = (*literal_arguments_)[id.value];
+      if (!literal || !literal->input || BeforeLogicalFusion(graph_, plan_, id.value).consumer != literal->input)
+        return false;
+    }
     if (roots_[consumer.value] == consumer) {
       const auto input = root_inputs_[id.value];
       return roots_[id.value] == consumer && input && *input > last;
