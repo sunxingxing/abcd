@@ -1573,69 +1573,74 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const auto allowance = remaining.work / 2;
   std::uint64_t stage_work = 0;
   bool exact_stage_cost = false;
-  auto staged = BuildEvaluation(graph, declarations, object_definitions, {remaining.bytes - prior->allocated_bytes, allowance},
-      incoming, functions, modules, EvaluationFlow::kPhased, demands, initializers,
-      closure_writes, definitions, receiver_guards, {}, self_order, {}, arrays, guarded, for_of, nullptr,
-      PhasePrefixDomain::kSelection, selection_placement, ExceptionStageDomain::kUniform, &stage_work, &exact_stage_cost,
-      {}, {}, cell_coverage, receiver_uses, exception_regions);
+  const auto build_uniform = [&](analysis::SemanticBudget grant,
+      std::span<const std::optional<analysis::ValueId>> snapshots,
+      std::uint64_t* spent, bool* exact = nullptr) {
+    return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
+        modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
+        {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
+        ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions);
+  };
+  auto staged = build_uniform({remaining.bytes - prior->allocated_bytes, allowance}, {},
+      &stage_work, &exact_stage_cost);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
     *prior = EvaluationPlan{};  // Release the previous arena.
-    auto current = FinishResultSavedEvaluation(graph, std::move(*plan), budget, for_of, exception_regions);
-    auto* existing = std::get_if<EvaluationPlan>(&current);
-    if (!existing) return current;
-
-    const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
-      return MemberReferenceInline(graph, checked, call, property) ||
-          (checked.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
-           PhasedGuardedCallee(graph, checked, property, call));
-    };
-    struct Reference { analysis::OpId call, property; };
-    std::optional<Reference> missing;
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (existing->work == budget.work) return Error::kWorkLimit;
-      ++existing->work;
-      const analysis::OpId call{static_cast<std::uint32_t>(i)};
-      if (!NeedsMemberReference(graph, *existing, call)) continue;
-      if (const auto property = MemberProperty(graph, *existing, call);
-          property && !represented(*existing, call, *property)) {
-        missing = Reference{call, *property};
-        break;
-      }
-    }
-    if (!missing) return current;
-    // Keep completed original schedules. Only a verified alternate snapshot
-    // can retry a Reference the original placements could not represent.
-    analysis::SemanticBudget left{budget.bytes - existing->allocated_bytes, budget.work - existing->work};
-    auto proposal = BuildCatchSnapshotAliases(graph, *existing, left);
-    if (const auto* error = std::get_if<EvaluationFailure>(&proposal)) return *error;
-    const auto& aliases = std::get<CatchSnapshotAliases>(proposal);
-    existing->work += aliases.work;
-    if (aliases.values.empty()) return current;
-    left.work -= aliases.work;
-    const auto live = aliases.values.capacity() * sizeof(decltype(aliases.values)::value_type);
-    if (live > left.bytes) return Error::kResourceLimit;
-    left.bytes -= live;
-
-    std::uint64_t spent = 0;
-    auto alternative = BuildEvaluation(graph, declarations, object_definitions, left, incoming, functions,
-        modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
-        {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
-        ExceptionStageDomain::kUniform, &spent, nullptr, {}, aliases.values, cell_coverage, receiver_uses, exception_regions);
-    if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
-        alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
-        represented(*alternate, missing->call, missing->property)) {
-      alternate->work += existing->work;
-      return alternative;
-    }
-    if (const auto* error = std::get_if<EvaluationFailure>(&alternative);
-        error && (*error == Error::kWorkLimit || *error == Error::kResourceLimit)) return *error;
-    existing->work += spent;
-    return current;
+  } else {
+    const auto& failure = std::get<EvaluationFailure>(staged);
+    if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return staged;
+    prior->work = budget.work - remaining.work + stage_work * (exact_stage_cost ? 2 : 1);
+    staged = std::move(expanded);
   }
-  const auto failure = std::get<EvaluationFailure>(staged);
-  if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return staged;
-  prior->work = budget.work - remaining.work + stage_work * (exact_stage_cost ? 2 : 1);
-  return FinishResultSavedEvaluation(graph, std::move(*prior), budget, for_of, exception_regions);
+  auto current = FinishResultSavedEvaluation(graph, std::move(std::get<EvaluationPlan>(staged)),
+      budget, for_of, exception_regions);
+  auto* existing = std::get_if<EvaluationPlan>(&current);
+  if (!existing) return current;
+
+  const auto represented = [&](const EvaluationPlan& checked, analysis::OpId call, analysis::OpId property) {
+    return MemberReferenceInline(graph, checked, call, property) ||
+        (checked.operations[property.value].kind == EvaluationKind::kPredicateSnapshot &&
+         PhasedGuardedCallee(graph, checked, property, call));
+  };
+  struct Reference { analysis::OpId call, property; };
+  std::optional<Reference> missing;
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (existing->work == budget.work) return Error::kWorkLimit;
+    ++existing->work;
+    const analysis::OpId call{static_cast<std::uint32_t>(i)};
+    if (!NeedsMemberReference(graph, *existing, call)) continue;
+    if (const auto property = MemberProperty(graph, *existing, call);
+        property && !represented(*existing, call, *property)) {
+      missing = Reference{call, *property};
+      break;
+    }
+  }
+  if (!missing) return current;
+  // Equal catch values can have different SSA names at the original Before
+  // ports. Prove the dominating saved value on the retained plan, including
+  // when the attempt to combine the raw snapshots could not produce a plan.
+  analysis::SemanticBudget left{budget.bytes - existing->allocated_bytes, budget.work - existing->work};
+  auto proposal = BuildCatchSnapshotAliases(graph, *existing, left);
+  if (const auto* error = std::get_if<EvaluationFailure>(&proposal)) return *error;
+  const auto& aliases = std::get<CatchSnapshotAliases>(proposal);
+  existing->work += aliases.work;
+  if (aliases.values.empty()) return current;
+  left.work -= aliases.work;
+  const auto live = aliases.values.capacity() * sizeof(decltype(aliases.values)::value_type);
+  if (live > left.bytes) return Error::kResourceLimit;
+  left.bytes -= live;
+
+  std::uint64_t spent = 0;
+  auto alternative = build_uniform(left, aliases.values, &spent);
+  if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
+      alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
+      represented(*alternate, missing->call, missing->property)) {
+    alternate->work += existing->work;
+    return alternative;
+  }
+  if (const auto* error = std::get_if<EvaluationFailure>(&alternative);
+      error && (*error == Error::kWorkLimit || *error == Error::kResourceLimit)) return *error;
+  existing->work += spent;
+  return current;
 }
 }  // namespace abcd::source
