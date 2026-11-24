@@ -20643,3 +20643,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据位于 `build/review/ordered-7400/` 的 `reference-final-target/manifest.json`、
   `reference-final-comparison.json`、`native/comparison.json`、`reference-final-ctest.log`
   `reference-known-records-ctest.log` 和 `phase-reference-baseline.log`。
+
+### 第 7,584 条并发函数创建与捕获初始化（2026-11-24，Codex）
+
+- `APMAsyncTask.startAsyncDisk`（9894068）由模块入口在 PC 18 创建，原始
+  PC 475 的捕获读取使用入口在 PC 58 初始化的槽 5。旧证明把两者之间
+  创建非 sendable 并发函数的 `definefunc` 当成可观察回调。锁定版的
+  `RuntimeDefinefunc` 对这种目标创建新函数对象、设置模块及词法环境，
+  并不调用其函数体。正常与分阶段的模块入口共用这项资格检查。
+  发送型函数创建、外部目标及其他真实可观察操作仍由原条件约束。
+- 普通与带用户处理器的模块入口各以 API 18 O0/O2 编译并验证。
+  测试覆盖初始化期间发布函数、异步恢复、转换及捕获到的异常身份。
+  旧构建复现捕获拒绝，当前构建通过。已有提前调用、TDZ 与异常回归继续通过，
+  共 11 项定向 CTest 通过。
+- 第 7,584 条（9893330）完整导出，`startAsyncDisk` 有 1,137 条输入 PC
+  映射。SDK Ark VM 对原始方法和 API 18 O0/O2 回编译稿各执行 200 个场景，
+  `diskRun` 与 `diskBufferRun` 的调度参数、返回、异常及回调顺序逐项一致。
+  测试副本把模块加载绑定到固定替身，使用替代任务池记录调度，未执行工作线程。
+- 第 7,501 至 7,800 条复扫从 297/300 增至 298/300 完整，只有第 7,584 条
+  状态变化，原有 1,491 份产物逐字节一致。峰值 RSS 162,578,432 字节。
+  第 7,267 条仍保留词法槽范围诊断，定向回归通过。证据位于
+  `build/review/ordered-7584/` 的 `final-target/manifest.json`、
+  `comparison.json`、`native/comparison.json` 和 `final-ctest.log`。

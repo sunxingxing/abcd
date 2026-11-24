@@ -66,9 +66,8 @@ std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> ModuleCaptur
           return *error==abc::MetadataError::kFileChanged ? Error::kChanged :
               *error==abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
         const auto* resolved=std::get_if<abc::MethodTarget>(&target);
-        bad=creation->kind!=analysis::CreationKind::kFunction || !resolved || resolved->attributes.sendable ||
-            resolved->attributes.kind==abc::FunctionKind::kConcurrent ||
-            (resolved && index.methods[resolved->position.value].owner_offset!=input.Record());
+        bad=creation->kind!=analysis::CreationKind::kFunction ||
+            !PrivateCaptureCreation(index, resolved, input.Record());
       }
       invalid[i+1]=invalid[i]+bad;
     }

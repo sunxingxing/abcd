@@ -65,6 +65,24 @@ function check(original, recovered, depth, throws, rethrows) {
   return expected[1];
 }
 
+async function checkWorker(entry, fault) {
+  const events = [];
+  const marker = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const input = {
+    ready() { return event("ready"); },
+    get value() {
+      return event("value", { [Symbol.toPrimitive]() { return event("convert", 5); } });
+    },
+    recover(error) { assert.equal(error, marker); return event("recover", "caught"); },
+  };
+  return [await entry(input), events];
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-phased-capture-"));
 try {
   for (const [name, body] of Object.entries(cases)) {
@@ -97,6 +115,43 @@ try {
         assert.equal(readFirst(3), first);
         assert.equal(readSecond(3), second);
       }
+    }
+  }
+  const worker = `
+    export async function entry(input) {
+      try { await input.ready(); return later(input.value); }
+      catch (error) { return input.recover(error); }
+    }
+    function other(input) { "use concurrent"; return input; }
+    function later(input) { "use concurrent"; return input + 7; }
+  `;
+  const hook = "__abcdCaptureWorker";
+  for (const [name, source] of Object.entries({
+    ordinary: worker,
+    phased: worker + `try { globalThis.${hook}(entry); } catch (error) { globalThis.${hook}(error); }`,
+  })) {
+    const observed = [];
+    globalThis[hook] = value => observed.push(value);
+    try {
+      const {entry: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+      assert.deepEqual(observed.splice(0), name === "phased" ? [original] : []);
+      const input = join(scratch, `${name}.ts`);
+      writeFileSync(input, source);
+      for (const opt of [0, 2]) {
+        const out = join(scratch, `${name}_${opt}`);
+        execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts", "--target-api-version=18",
+          `--opt-level=${opt}`, `--output=${out}.abc`, input]);
+        execFileSync(decompiler, [`${out}.abc`, out, "--value-source"]);
+        const {records} = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+        const record = records.find(row => row.source_status !== 2);
+        assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+        const {entry: recovered} = await import(pathToFileURL(join(out, record.source)));
+        assert.deepEqual(observed.splice(0), name === "phased" ? [recovered] : []);
+        for (const fault of [null, "ready", "value", "convert"])
+          assert.deepEqual(await checkWorker(recovered, fault), await checkWorker(original, fault), `${name}/O${opt}/${fault}`);
+      }
+    } finally {
+      delete globalThis[hook];
     }
   }
 } finally {
