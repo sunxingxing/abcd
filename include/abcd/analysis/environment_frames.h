@@ -103,6 +103,7 @@ class EnvironmentFrames {
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   Verify(const ExceptionFlow&, SemanticBudget = {}) const;
 
+  [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
   [[nodiscard]] std::optional<EnvironmentFrameId> Before(ExceptionNodeId phase) const;
   [[nodiscard]] std::optional<EnvironmentFrameId> After(ExceptionNodeId phase) const;
   // Identity of a known local frame at this use, after normalizing earlier
@@ -181,7 +182,6 @@ class EnvironmentFrames {
   std::uint64_t work_ = 0;
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   BuildObservations(const ExceptionFlow&, SemanticBudget);
-  [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   SelectAncestor(EnvironmentFrameAncestor, CapturedDepth) const;
   enum class SelectionExtent { kFrame, kAncestors };

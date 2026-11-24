@@ -1,4 +1,5 @@
 #include "static_elements.h"
+#include "record_close_frames.h"
 #include "sendable_class.h"
 #include "concurrent_references.h"
 #include "concurrent_print.h"
@@ -297,7 +298,7 @@ class TreePrinter {
     Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
-    Result().incomplete = !Tree().recovery_issues.empty() || bool(Tree().conditional_binding_join);
+    Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection());
     Site(TreePrintSite::kPositionTable);
     Array(Result().parameters, Tree().parameters.size()); Array(Result().expressions, Tree().expressions.size());
     Array(Result().properties, Tree().properties.size()); Array(Result().statements, Tree().statements.size());
@@ -426,7 +427,7 @@ class TreePrinter {
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
       Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
           ClassRoot() ? FunctionFragment::kClassMember : FunctionFragment::kConditionalExpression;
-      Result().incomplete = !Tree().recovery_issues.empty() || bool(Tree().conditional_binding_join);
+      Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection());
       if (!Tree().modules.empty() && scope_ && scope_->module_enclosure) {
         if (!family_->members[i].record) throw Error::kUnsupportedContext;
         has_external_binding_ = true;
@@ -803,6 +804,10 @@ class TreePrinter {
     return function_?function_->Flow().original.get():original_;
   }
   const FunctionTree& Tree() const { return family_ ? family_->members[current_].tree : *tree_; }
+  const CloseFrameSelection* CloseSelection() const {
+    return Tree().close_frame_selection && scope_ && scope_->close_frames ? scope_->close_frames->Find(Tree()) : nullptr;
+  }
+  bool PreserveNativeSlots() const { return !(scope_ && scope_->close_frames) && !Tree().native_capture_slots.empty(); }
   PrintedFunction& Result() { return family_ ? draft_.members[current_] : result_; }
   std::vector<LocatedAnchor>& Located() { return family_ ? locations_[current_] : located_; }
   void Drain(std::size_t pending = 0) {
@@ -1559,6 +1564,8 @@ class TreePrinter {
       }
     }
 
+    if (const auto* selection = CloseSelection())
+      Array(close_sites_, selection->reads.size() + selection->returns.size());
     if(start.declaration && family_)native_names_[current_]=true;
     if (family_) {
       if (printed_[current_]) throw Error::kUnsupportedContext;
@@ -1685,6 +1692,10 @@ class TreePrinter {
     Push(ParameterCursor{0});
   }
   void Run(EndFunction end) {
+    if (CloseSelection()) {
+      Step(close_sites_.size());
+      Result().incomplete |= !close_marker_declared_ || std::ranges::find(close_sites_, 0) != close_sites_.end();
+    }
     if (!concurrent_frames_.empty()) {
       std::size_t released = 0;
       if (auto& proof = concurrent_frames_.back().proof) {
@@ -1981,6 +1992,20 @@ class TreePrinter {
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
     BeginExpression(id);
+    if (const auto* selection = CloseSelection()) {
+      Step(1 + std::bit_width(selection->reads.size()));
+      const auto read = std::ranges::lower_bound(selection->reads, id, {}, &CloseFrameRead::expression);
+      if (read != selection->reads.end() && read->expression == id) {
+        const auto site = static_cast<std::size_t>(read - selection->reads.begin());
+        Append("("); Append(scope_->close_frames->Marker());
+        Append(read->value == analysis::SpecialValue::kNull ? " ? null : " : " ? void 0 : ");
+        Push(std::string_view(")"));
+        PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
+        Result().incomplete |= close_sites_[site] != 0;
+        close_sites_[site] = 1;
+        return;
+      }
+    }
     if (!Nullish().projections.empty() && Nullish().projections[id.value]) {
       const auto& projection=*Nullish().projections[id.value];
       // Optional syntax is a LeftHandSideExpression. A following postfix use
@@ -2223,7 +2248,14 @@ class TreePrinter {
     if(at.id==Tree().body && Tree().sendable) {
       Run(Indent{at.depth+1});Append("\"use sendable\";\n");
     }
-    if (!Tree().native_capture_slots.empty()) {
+    if (at.id == Tree().body && CloseSelection()) {
+      Run(Indent{at.depth + 1});
+      Append("let "); Append(scope_->close_frames->Marker()); Append(" = false, ");
+      Append(scope_->close_frames->Payload()); Append(";\n");
+      close_marker_declared_ = true;
+      Result().arkts = true;
+    }
+    if (PreserveNativeSlots()) {
       const auto& slots = Tree().native_capture_slots[at.id.value];
       if (!slots.empty()) {
         Result().arkts = true;
@@ -2451,6 +2483,26 @@ class TreePrinter {
   }
   void StatementNode(ReturnStmt node, Statement at) {
     if (StaticBody()) return;
+    if (const auto* selection = CloseSelection()) {
+      Step(1 + std::bit_width(selection->returns.size()));
+      const auto exit = std::ranges::lower_bound(selection->returns, at.id);
+      if (exit != selection->returns.end() && *exit == at.id) {
+        // Evaluate the original payload exactly once. A throwing key, getter or
+        // conversion takes the ordinary catch with the old marker.
+        const auto& plan = *scope_->close_frames;
+        // The comma expression also keeps an anonymous function/class payload
+        // from inheriting the synthetic assignment target's name.
+        Append("return ("); Append(plan.Payload()); Append(" = (0, ");
+        Push(std::string_view(");")); Push(plan.Payload());
+        Push(std::string_view(" = true, ")); Push(plan.Marker()); Push(std::string_view("), "));
+        if (node.value) Push(ExpressionOperand{*node.value, {ExpressionGrammar::kAssignmentValue}});
+        else Push(std::string_view("void 0"));
+        const auto site = selection->reads.size() + (exit - selection->returns.begin());
+        Result().incomplete |= close_sites_[site] != 0;
+        close_sites_[site] = 1;
+        return;
+      }
+    }
     if (!ProgramBody()) if (const auto value = ElidedUndefinedReturn(Tree(), at.id)) {
       Append("return");
       Result().expressions[value->value] = {written_, written_};
@@ -2777,7 +2829,7 @@ class TreePrinter {
     const bool elements = StaticBody() && !static_sequences_.empty() && static_sequences_[at.id.value];
     const bool root = elements || (ProgramBody() && at.id == Tree().body) || at.form!=BlockForm::kBraced;
     if (at.index == end && !elements && at.id != Tree().body && at.form == BlockForm::kBraced &&
-        !Tree().native_capture_slots.empty() && !Tree().native_capture_slots[at.id.value].empty()) {
+        PreserveNativeSlots() && !Tree().native_capture_slots[at.id.value].empty()) {
       --at.depth;
       Run(Indent{at.depth + 2}); Append("break;\n");
       Run(Indent{at.depth + 1}); Append("}\n");
@@ -2958,6 +3010,9 @@ class TreePrinter {
   analysis::SemanticBudget remaining_;
   std::size_t peak_bytes_ = 0;
   const GlobalScope* scope_;
+  // A selected class method is the root of its own member printer.
+  std::vector<std::uint8_t> close_sites_;
+  bool close_marker_declared_ = false;
   bool has_external_binding_ = false;
   PrintedFunction result_;
   PrintedFamilyDraft draft_;

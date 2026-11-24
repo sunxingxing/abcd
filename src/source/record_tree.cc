@@ -4,6 +4,7 @@
 #include "borrowed_print_trees.h"
 #include "record_print_sink.h"
 #include "record_positions.h"
+#include "record_close_frames.h"
 #include "record_host.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/exception_binding_view.h"
@@ -1004,6 +1005,22 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       omission_step();
       return a.tree->owner < b.tree->owner;
     });
+    std::optional<RecordCloseFrames> close_frames;
+    if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&
+        IsModuleFamilyDestination(class_scope.family_destination)) {
+      TreeCheckBudget proof_budget({budget.bytes, analysis::kDefaultSemanticWork - omission_work});
+      try {
+        close_frames = RecordCloseFrames::Prove(print_owners, class_scope, proof_budget);
+      } catch (TreeStructureError error) {
+        if (error != TreeStructureError::kResourceLimit && error != TreeStructureError::kWorkLimit) throw;
+      }
+      omission_work += proof_budget.Work();
+      if (close_frames) {
+        retain(close_frames->RetainedBytes());
+        class_scope.close_frames = &*close_frames;
+        class_scope.family_destination = FamilySourceDestination::kArkTsModule;
+      }
+    }
     // The immutable root/family and class owners were retained above. This
     // mirror never grants more bytes: the original record ledger keeps that
     // charge until its owners die. Reuse the census of exact trees, including
@@ -1066,6 +1083,17 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       HostOperationSet host_operations;
       std::size_t peak=0;std::uint64_t work=0;
       const auto collect_positions = [&](std::span<const PrintedFunction> fragments) {
+        if (class_scope.close_frames && !incomplete && peak <= scratch.Bytes() && work <= remaining_work) {
+          TreeCheckBudget check({scratch.Bytes() - peak, remaining_work - work});
+          try {
+            incomplete = !class_scope.close_frames->AllEmitted(fragments, check);
+          } catch (TreeStructureError error) {
+            if (error != TreeStructureError::kResourceLimit && error != TreeStructureError::kWorkLimit) throw;
+            incomplete = true;
+          }
+          peak += check.Bytes();
+          work += check.Work();
+        }
         if (!sink || peak > scratch.Bytes() || work > remaining_work) return;
         provenance = BuildRecordPositions(print_owners, fragments, printed_root.owner,
             sink->View(), *prelude_bytes, {scratch.Bytes() - peak, remaining_work - work});
@@ -1187,26 +1215,40 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       remaining_work-=work+framing;
       return PrintPass{bytes,peak,incomplete,arkts,host_operations};
     };
-    CountingSink counter;std::ostream counted(&counter);
     TreePrintCensus census;
     if(diagnostics) {
       *diagnostics={};diagnostics->reached_print=true;
       diagnostics->available=budget.bytes;diagnostics->printer_scratch=memory.Remaining();
     }
-    const auto census_result=[&] {
+    const auto census_result=[&](const CountingSink& counter) {
       if(!diagnostics)return;
       diagnostics->counted_bytes=counter.Bytes();diagnostics->methods=census.methods;
       diagnostics->expressions=census.expressions;diagnostics->statements=census.statements;
       diagnostics->operations=census.operations;diagnostics->anchors=census.anchors;
     };
-    const auto measure=[&](){
+    const auto measure_pass=[&](){
+      CountingSink counter;
+      std::ostream counted(&counter);
       TreePrintCensusScope scope(census);
-      try {auto result=write(counted);census_result();return result;}
-      catch(const RecordProgramFailure& failure){census_result();if(diagnostics)diagnostics->count_failure=failure.printing;throw;}
-      catch(const RouteRefusal& failure){census_result();if(diagnostics)diagnostics->count_failure=failure.failure.printing;throw;}
-      catch(const TreePrintFailure& failure){census_result();if(diagnostics)diagnostics->count_failure=failure;throw;}
-    }();
-    if(counter.Bytes()!=measure.bytes)throw fail(Error::kValue);
+      try {
+        const auto pass = write(counted);
+        census_result(counter);
+        if (counter.Bytes() != pass.bytes) throw fail(Error::kValue);
+        return pass;
+      }
+      catch(const RecordProgramFailure& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure.printing;throw;}
+      catch(const RouteRefusal& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure.failure.printing;throw;}
+      catch(const TreePrintFailure& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure;throw;}
+    };
+    auto measure = measure_pass();
+    if (class_scope.close_frames && measure.incomplete) {
+      // A source projection can elide a value or return. Publish the original
+      // marked partial tree if the printer did not emit every certified site.
+      class_scope.close_frames = nullptr;
+      census = {};
+      measure = measure_pass();
+    }
+    if (class_scope.close_frames) source.conditional_bindings.clear();
     if(diagnostics) {
       diagnostics->count_complete=true;diagnostics->reservation=measure.bytes;
       diagnostics->printer_scratch=memory.Remaining()-std::min(memory.Remaining(),measure.bytes);

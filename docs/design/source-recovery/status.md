@@ -20283,3 +20283,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - `VCDataHelper.ts`（9098704）的正式产物包含静态异步 `filterVerifiableCredentials`（9099169）和 6,018 条方法位置映射。实测中提前返回的迭代器关闭抛错后，若再次取到元素，仍先读取 issuer 并调用 toString，随后在 undefined 上读取成员时报 TypeError。旧稿在调用步骤才报错。若已耗尽，则保留成功结果。
 - 使用 SDK Ark VM 在原始 ABC 的测试副本中将模块导入绑定到固定替身，保留方法指令的控制流、异常表和创建者帧。原始样本未修改。正式源码回编译到 API 18 的 O0/O2，各 23 个场景的返回、异常、事件顺序和可变输出与原方法一致，涵盖关闭的 getter、调用、非对象结果、返回对象求值、正常筛选、去重和审计。两份回编译稿的帧验证各覆盖 16 个观察点。正常导出仍是 `source_status=4`，PC 5560 的原生帧选择尚未形成可用于任意输入的完整源码回执。
 - 两组定向 CTest 分别为 4/4 和 7/7，另直接运行了真实记录的 SDK O0/O2 原生回归。记录定向导出的进程峰值 RSS 为 170,868,736 字节，方法触发 1 秒告警并完成。证据位于 `build/review/vc-data-helper-ordered/native-method/` 的 `final-record/manifest.json`、`VCDataHelper.ets`、`native-comparison.json` 和 `related-tests.log`。
+
+### 第 6,463 条凭证筛选方法已完整导出（2026-11-24，Codex）
+
+- 正常的 `--value-source` 导出将 `VCDataHelper.ts`（9098704）标为
+  `source_status=0`、`source_complete=true`。静态异步方法
+  `filterVerifiableCredentials`（9099169）保留六个参数和 6,018 条输入 PC
+  位置映射。完整 ArkTS 为 34,139 字节，清单中的成员缺口和条件绑定均已消除。
+- 原始方法在提前返回时求值结果对象，再关闭迭代器。关闭失败进入 catch
+  后，如果还能取到元素，仍须先执行 issuer 的转换，再在 undefined 上读取
+  成员并抛出 TypeError。返回对象自身的 getter 抛错时，后一次迭代沿用正常
+  绑定。源码在返回值成功求值后设置函数内标志，只在相应的词法读取处选择值。
+- 选择依据来自原始成功边、异常边与经过校验的原生关闭入口。逐个观察点
+  检查词法帧状态，用支配关系和 SSA 的复制及合流输入验证属性接收者取自
+  关闭后的实际读取。创建者必须证明所选物理槽已初始化为同一 null 或
+  undefined，整个 record 的捕获与写入记录须排除同级方法和逃逸闭包改写。
+  正式输出还核对相应方法、读取和返回语句均已写出。需要重复切换帧、
+  仍能观察动态帧、或无法证明所选槽值的输入继续保留条件绑定诊断。
+- SDK Ark VM 对原始方法及 O0、O2 两份回编译稿各执行 23 个场景，
+  模块依赖绑定到固定替身。返回值、异常消息、调用顺序及输出数组逐项一致。
+  回归还覆盖来自切换前的旧 SSA 值、复制后的合流、跨两级闭包写入及生成
+  名称冲突。第 6,201 至 6,500 条按原顺序复扫，300 条全部完整。与修复前
+  同批基线相比，其余 299 条的清单项和 1,495 份源码、声明、元数据与位置
+  文件逐字节一致。该批进程峰值 RSS 为 193,478,656 字节。
+- 定向 CTest 10/10 通过。按方法实体调用 `abc_semantic --record-source`
+  与批量导出的源码逐字节一致。记录测试在 API 18 的 O0/O2 各检查 12 个
+  关闭或返回值求值场景。单方法触发 1 秒告警并正常完成。
+- 产物在 `build/review/vc-data-helper-ordered/native-method/` 下，
+  包括 `VCDataHelper.complete.ets`、`release-6201-6500/manifest.json`、
+  `verified-comparison.json` 和 `release-regression.log`。
