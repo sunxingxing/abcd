@@ -14,9 +14,58 @@ void Link(RecoveryFlow& f,FlowPoint from,FlowPoint to) {
   const auto id=f.edges.size();f.edges.push_back({from,to,FlowCompletion::kNormal,f.events[to.value].incoming,f.events[from.value].outgoing});
   f.events[from.value].outgoing=id;f.events[to.value].incoming=id;
 }
+void IterationReadDemand(unsigned count) {
+  enum class Read { kOrdinary, kForIn, kForOf };
+  for (const auto protocol : {Read::kOrdinary, Read::kForIn, Read::kForOf}) {
+    TreeCheckBudget indexing({});
+    OriginalFlow original;
+    if (protocol == Read::kForOf) original.iterations.Emplace(indexing);
+    RecoveryFlow flow{};
+    flow.original = &original;
+    flow.terminal = {count};
+    flow.events.resize(count + 1);
+    flow.bindings.resize(1);
+    flow.expressions.resize(count);
+    flow.statements.resize(count + 1);
+    flow.statement_semantics.resize(count + 1);
+    flow.statement_semantics[0].emplace();
+    flow.statement_order.push_back({0});
+    for (unsigned i = 0; i < count; ++i) {
+      const ExprId expression{i};
+      const StmtId statement{i + 1};
+      flow.statements[statement.value] = {i};
+      flow.expressions[i] = {i};
+      auto& event = flow.events[i];
+      event.kind = FlowEventKind::kRead;
+      event.read = SymbolId{0};
+      event.expression = expression;
+      event.owner = statement;
+      event.entry_evaluation = true;
+      flow.statement_order.push_back(statement);
+      auto& syntax = flow.statement_semantics[statement.value].emplace();
+      syntax.parent = StmtId{0};
+      syntax.entry_value = expression;
+      Link(flow, {i}, {i + 1});
+      // Leave some conditions ordinary. Neither kind has a discarded region.
+      if (i % 2 == 0 && protocol == Read::kForIn)
+        original.enumeration_inputs.push_back({0, {i}, expression});
+      if (i % 2 == 0 && protocol == Read::kForOf)
+        original.iterations->inputs.push_back({{}, {i}, expression});
+    }
+    IndexOriginalEvaluationDemand(flow, indexing);
+    const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(flow));
+    Check(statements.observations[0].Inert() == (protocol == Read::kOrdinary));
+    for (unsigned i = 0; i < count; ++i) {
+      const bool required = protocol != Read::kOrdinary && i % 2 == 0;
+      Check(statements.observations[i + 1].demanded == required);
+      Check(statements.residuals[i + 1].Inert());
+    }
+  }
+}
 int main() {
   std::uint64_t previous=0;
   for(unsigned count:{1u,200u,201u,400u,800u}) {
+    IterationReadDemand(count);
     RecoveryFlow f{};f.events.resize(3*count+1);f.bindings.resize(count);f.entry={0};f.terminal={3*count};
     f.statements.resize(count+1);f.statement_semantics.resize(count+1);
     f.statement_order.push_back({0});f.statement_semantics[0]=FlowStatement{};

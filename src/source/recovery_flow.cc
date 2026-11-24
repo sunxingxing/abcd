@@ -2622,14 +2622,32 @@ std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
 }
 void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) {
   std::vector<std::uint8_t>{}.swap(flow.original_evaluation_demand);
-  bool required = false;
+  const auto* original = flow.original;
+  const bool iteration_reads = original && (!original->enumeration_inputs.empty() ||
+      (original->iterations && !original->iterations->inputs.empty()));
+  bool exceptional = false;
   for (const auto point : flow.original_exception_evaluations) {
     budget.Step();
-    if (point) { required = true; break; }
+    if (point) { exceptional = true; break; }
   }
-  if (!required) return;
+  if (!exceptional && !iteration_reads) return;
   auto& expressions = flow.original_evaluation_demand;
   budget.Array(expressions, flow.expressions.size());
+  const auto require_expression = [&](ExprId expression) {
+    RequireTree(expression.value < expressions.size(), TreeStructureError::kOwnership);
+    expressions[expression.value] = 1;
+  };
+  // Iteration correspondence checks the physical read after the per-step
+  // definition. Even an inert read still has that obligation in later plans.
+  if (iteration_reads) {
+    for (const auto& input : original->enumeration_inputs) {
+      budget.Step(); require_expression(input.expression);
+    }
+    if (original->iterations) for (const auto& input : original->iterations->inputs) {
+      budget.Step(); require_expression(input.expression);
+    }
+  }
+  if (!exceptional) return;
   RecoveryScratch memory(budget);
   std::pmr::vector<std::uint8_t> points(flow.events.size(), 0, &memory);
   budget.Step(points.size());
@@ -2638,10 +2656,7 @@ void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) 
     if (!point) continue;
     RequireTree(point->value < points.size(), TreeStructureError::kOwnership);
     points[point->value] = 1;
-    if (const auto expression = flow.events[point->value].expression) {
-      RequireTree(expression->value < expressions.size(), TreeStructureError::kOwnership);
-      expressions[expression->value] = 1;
-    }
+    if (const auto expression = flow.events[point->value].expression) require_expression(*expression);
   }
   // A Before port can precede the event that reads the input. Resolve the
   // actual expression owner once for every consumer of the current flow.
