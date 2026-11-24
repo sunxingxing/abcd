@@ -91,6 +91,7 @@ struct PhasedBody::Storage {
   ReceiverUses receiver_uses;
   std::optional<VerifiedProtocolRegionOwnership> protocols;
   std::optional<abc::MethodBody> protocol_body;
+  std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
   std::size_t bytes;
   std::uint64_t work;
@@ -363,6 +364,7 @@ PhasedBody::PhasedBody(PhasedBody&&) noexcept = default;
 PhasedBody& PhasedBody::operator=(PhasedBody&&) noexcept = default;
 PhasedBody::~PhasedBody() = default;
 const analysis::ValueProgram& PhasedBody::Graph() const { return storage_->graph; }
+std::shared_ptr<const ConditionalFrameBinding> PhasedBody::ConditionalBindingJoin() const { return storage_->conditional_binding_join; }
 std::shared_ptr<const PhasedOmissionRefusal> PhasedBody::OmissionRefusal() const { return storage_->omission_refusal; }
 const PhasedClassSites& PhasedBody::Classes() const {
   return storage_->classes;
@@ -515,6 +517,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     quota.Admit(ssa_value->AllocatedBytes());
     auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(*ssa_value));
     const auto& ssa = *ssa_owner;
+    std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
     auto environment_result =
         AnalyzeExceptionEnvironments(flow, {quota.Remaining().bytes});
     if (const auto* failed =
@@ -589,11 +592,18 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       PhaseBudget bindings(allowance);
                       try {
                         auto candidate = BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
-                        if (candidate && lexical_bindings == LexicalBindingMode::kStrict)
+                        const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
+                            context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
+                        if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft)
                           failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
                         physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
-                        if (candidate && lexical_bindings == LexicalBindingMode::kDraft)
+                        if (candidate && (partial || lexical_bindings == LexicalBindingMode::kDraft)) {
+                          if (partial) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
+                              ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
+                                  candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
+                                  std::move(failure.frame_close_arrivals)});
                           environment_result = std::move(candidate->bindings_);
+                        }
                       } catch (Error error) {
                         if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                       }
@@ -1231,6 +1241,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                           explicit_iteration ? ReceiverUses::kExplicit : ReceiverUses::kMemberReference,
                                           std::move(protocols),
                                           std::move(protocol_body),
+                                          conditional_binding_join,
                                           std::move(omission_refusal),
                                           retained_bytes+quota.Bytes(),
                                           retained_work+quota.Work()}));

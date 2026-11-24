@@ -398,10 +398,14 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         modules.emplace(ParentModuleInput{creator.Normal()->input, *site});
       const FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kClassMember,
           {static_cast<std::uint32_t>(result.next_owner)}};
+      auto member_modules = record_modules;
+      if (member && recovery == RecoveryMode::kAllowPartial && !root.ClassContext()->Constructor() &&
+          member_modules.lexical_bindings == LexicalBindingMode::kStrict && read_input.context)
+        member_modules.lexical_bindings = LexicalBindingMode::kPartialMember;
       auto body = FamilyPreparation::Read(
           file, header, index, lookup, roles, functions, std::move(root),
           destination, budget, recovery, modules ? &*modules : nullptr, creator,
-          &classes, creator_storage, root_binding, record_modules, class_mode);
+          &classes, creator_storage, root_binding, member_modules, class_mode);
       if (const auto* prepared = std::get_if<FamilyPreparation>(&body)) {
         admit(prepared->AllocatedBytes(), 1); step(prepared->Work());
         result.next_owner += prepared->OwnerCount();

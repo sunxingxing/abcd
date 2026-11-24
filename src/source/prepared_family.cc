@@ -383,6 +383,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           ((&member == &family.members[family.root.value] && root.ClassContext()) ?
               HomeObjectBinding::kClass : lexical ? HomeObjectBinding::kLexicalClass :
               HomeObjectBinding::kNone), Error::kCallable);
+      if (member.tree.conditional_binding_join)
+        Require(recovery == RecoveryMode::kAllowPartial, Error::kSources);
       if (member.tree.recovery_issues.empty()) {
         Require(member.abi.has_value(), Error::kAbi);
         Require(member.sources.has_value(), Error::kSources);
@@ -406,8 +408,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       receipt.route = SourceRoute::kValueTree;
       // Partial trees retain checked bindings, not whole-body flow/ABI/source
       // proof. FamilyEmission rejects this stage before it can publish bytes.
-      receipt.stage = member.tree.recovery_issues.empty() ? SourceStage::kTreeVerified
-                                                        : SourceStage::kBindingsFrozen;
+      if (member.tree.conditional_binding_join) receipt.stage = SourceStage::kControlFrozen;
+      else receipt.stage = member.tree.recovery_issues.empty() ? SourceStage::kTreeVerified : SourceStage::kBindingsFrozen;
       receipt.coverage = Coverage::kIncomplete; receipt.work_revision = member.tree.value_revision.value;
       Require(!ValidateRouteReceipt(receipt), Error::kReceipt);
     }

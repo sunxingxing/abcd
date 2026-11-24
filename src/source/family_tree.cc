@@ -2,6 +2,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "statement_children.h"
 #include "concurrent_boundary.h"
 #include "descendant_classes.h"
 #include "family_cells.h"
@@ -346,6 +347,8 @@ class FamilyTrees {
           entry->tree.owner == family.Owner(FileFamily::kRoot) &&
           entry->tree.identity == function.Identity() && entry->tree.method == function.Method() &&
           entry->record == function.Record(), FamilyTreeError::kContext);
+      const auto creator = function.Phase() ? ClassCreator{*function.Phase()} : ClassCreator{function.Normal()};
+      if (!creator.Classes().empty()) PreserveCaptureScopes(entry->tree, entry->flow, creator);
       trees.push_back(std::move(*entry));
     }
     // Per occurrence. Only a phased constructor with capture demands keeps
@@ -911,6 +914,9 @@ class FamilyTrees {
         }
         cells.emplace(std::move(member.incoming->cells));
       }
+      if (!class_plans.creators.empty() && class_plans.creators[i])
+        PreserveCaptureScopes(constructed.tree, flow, phase ? ClassCreator{*phase} : ClassCreator{function.Normal()});
+      if (phase) constructed.tree.conditional_binding_join = phase->Phases().ConditionalBindingJoin();
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
                        std::move(abi.abi), std::move(sources), function.Record(),
                        std::move(carried.rows), std::move(source_carried)});
@@ -963,6 +969,127 @@ class FamilyTrees {
     return result;
   } catch (const MethodTimeout& timeout) { Fail(timeout); }
  private:
+  void PreserveCaptureScopes(FunctionTree& tree, const TreeFlow& flow, ClassCreator creator) {
+    const auto* environments = creator.Environments();
+    const auto* cells = creator.Cells();
+    if (!environments || !cells) return;
+    // A caught close can re-enter a method with a different physical parent.
+    // Preserve the creator's entire chain, including slots that have no
+    // nominal source reads. Each original allocation needs its own scope.
+    std::vector<bool> required;
+    for (const auto& expression : tree.expressions) {
+      Step(1);
+      const auto* cls = std::get_if<ClassExpr>(&expression.expression);
+      if (!cls || !cls->definition) continue;
+      const auto conditional = [&](const auto& member) {
+        Step(1);
+        if (!member) return false;
+        const auto& family = member->Family();
+        const auto& binding = family.members[family.root.value].tree.conditional_binding_join;
+        return binding && binding->preserve_ancestry;
+      };
+      const auto& def = *cls->definition;
+      bool preserve = std::ranges::any_of(def.members, conditional);
+      for (const auto& property : def.definitions) {
+        Step(1);
+        preserve |= std::ranges::any_of(property.bodies, conditional);
+      }
+      if (!preserve) continue;
+      if (required.empty()) {
+        Admit(cells->allocations.size(), sizeof(bool));
+        required.resize(cells->allocations.size());
+      }
+      if (def.operation.value >= environments->flow.before.size()) return;
+      auto ref = environments->flow.before[def.operation.value];
+      if (!ref) return;
+      while (const auto* id = std::get_if<analysis::EnvironmentId>(&*ref)) {
+        Step(1);
+        if (id->value >= required.size()) return;
+        if (required[id->value]) break;
+        required[id->value] = true;
+        const auto* frame = environments->flow.environments.Find(*id);
+        if (!frame) return;
+        ref = frame->parent;
+      }
+    }
+    if (required.empty()) return;
+    using Slots = std::vector<SymbolId>;
+    std::vector<Slots> frames, blocks;
+    Reserve(frames, required.size()); frames.resize(required.size());
+    Reserve(blocks, tree.statements.size()); blocks.resize(tree.statements.size());
+    std::vector<std::optional<analysis::EnvironmentId>> allocations;
+    Reserve(allocations, creator.Graph().ops.size()); allocations.resize(creator.Graph().ops.size());
+    const SymbolId absent{UINT32_MAX};
+    for (std::uint32_t i = 0; i < required.size(); ++i) {
+      Step(1);
+      if (!required[i]) continue;
+      const analysis::EnvironmentId id{i};
+      const auto* frame = environments->flow.environments.Find(id);
+      if (!frame || !frame->allocation.slots || cells->allocations[i].value >= allocations.size()) return;
+      allocations[cells->allocations[i].value] = id;
+      Reserve(frames[i], frame->allocation.slots);
+      frames[i].resize(frame->allocation.slots, absent);
+    }
+    if (flow.cells.size() != cells->cells.size()) return;
+    for (std::size_t i = 0; i < cells->cells.size(); ++i) {
+      Step(1);
+      const auto* local = std::get_if<AllocatedCell>(&cells->cells[i].storage);
+      if (!local) continue;
+      if (local->allocation.value >= allocations.size()) return;
+      if (!allocations[local->allocation.value]) continue;
+      auto& slots = frames[allocations[local->allocation.value]->value];
+      if (local->slot.value >= slots.size() || !flow.cells[i] || slots[local->slot.value] != absent) return;
+      slots[local->slot.value] = *flow.cells[i];
+    }
+    std::vector<std::optional<StmtId>> declarations;
+    Reserve(declarations, tree.symbols.size()); declarations.resize(tree.symbols.size());
+    for (std::uint32_t i = 0; i < tree.statements.size(); ++i) {
+      Step(1);
+      const auto* block = std::get_if<BlockStmt>(&tree.statements[i].statement);
+      if (!block) continue;
+      for (const auto id : std::span(tree.children).subspan(block->first_child, block->child_count)) {
+        Step(1);
+        if (const auto* decl = std::get_if<DeclarationStmt>(&tree.statements[id.value].statement))
+          declarations[decl->symbol.value] = StmtId{i};
+      }
+    }
+    for (auto& slots : frames) {
+      Step(1);
+      if (slots.empty()) continue;
+      std::optional<StmtId> owner;
+      for (const auto symbol : slots) {
+        Step(1);
+        if (symbol.value >= declarations.size() || !declarations[symbol.value]) return;
+        const auto block = *declarations[symbol.value];
+        if (owner && *owner != block) return;
+        owner = block;
+      }
+      if (!blocks[owner->value].empty()) return;
+      blocks[owner->value] = std::move(slots);
+    }
+    // An extra native loop must never retarget an existing unlabelled jump.
+    // Count enclosing isolated scopes on the tree's actual statement path.
+    std::vector<unsigned> depth;
+    Reserve(depth, tree.statements.size()); depth.resize(tree.statements.size());
+    std::vector<StmtId> pending;
+    Reserve(pending, tree.statements.size()); pending.push_back(tree.body);
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      Step(1);
+      const auto id = pending[i];
+      const auto inside = depth[id.value] + (id != tree.body && !blocks[id.value].empty());
+      StatementChildren(tree, id, [&](StmtId child) { Step(1); depth[child.value] = inside; pending.push_back(child); });
+    }
+    for (const auto id : pending) {
+      Step(1);
+      const auto& stmt = tree.statements[id.value].statement;
+      const auto crosses = [&](const auto* jump) {
+        return jump && !jump->label && depth[id.value] != depth[jump->target.value];
+      };
+      if (crosses(std::get_if<BreakStmt>(&stmt)) || crosses(std::get_if<ContinueStmt>(&stmt))) return;
+    }
+    tree.native_capture_slots = std::move(blocks);
+  }
+
   void RetireDefaultBodyProof(ConstructedFunction& function) {
     // Signature migration invalidates the old body's correspondence. Retire
     // that owner before checking the final tree. Its report includes the tree

@@ -868,6 +868,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyPrepareError::kWorkLimit})};
       ++omission_work;
     };
+    PrintedSource source;
     std::vector<OmittedClassMember> omitted_members;
     std::vector<std::shared_ptr<const FailureCauseChain>> omission_causes;
     std::vector<RecordPositionOwner> print_owners;
@@ -893,6 +894,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     else queue_tree(result->tree, result->flow ? result->flow->original.get() : nullptr);
     for (std::size_t cursor = 0; cursor < print_owners.size(); ++cursor) {
       const auto& tree = *print_owners[cursor].tree;
+      if (tree.conditional_binding_join) {
+        grow_omissions(source.conditional_bindings);
+        source.conditional_bindings.push_back(tree.conditional_binding_join);
+      }
       needs_arkts |= tree.sendable.has_value();
       if (uninitialized_count) for (const auto& alias : tree.modules) {
         omission_step();
@@ -1212,7 +1217,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if(printed.bytes!=measure.bytes||printed.incomplete!=measure.incomplete||printed.arkts!=measure.arkts||
         printed.host_operations!=measure.host_operations)throw fail(Error::kValue);
     if (file.CheckUnchanged()) return fail(Error::kFileChanged);
-    PrintedSource source;
     // The selected contract owns the entire recovered family, including partial
     // output. Do not relabel language-mode code with PrintedSource's legacy
     // default when transferring it across the common record boundary.
