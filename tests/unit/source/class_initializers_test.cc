@@ -88,7 +88,7 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, found.calls)) ==
       ClassInitializerError::kFlow);
   const auto projected = ProjectClassMembers(graph, found.calls, {}, {}, nullptr, {}, modules.get());
-  const auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, found.calls,
+  auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, found.calls,
       ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {}, PhaseSelectionPlacement::kExpression,
       EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference, nullptr, modules);
   const auto* refusal = std::get_if<EvaluationFailure>(&evaluated);
@@ -99,10 +99,9 @@ void SendableInitializerOrder(SendableOrderCase kind) {
     return;
   }
   test::Check(std::holds_alternative<ClassProjection>(projected));
-  // Evaluation still needs a source representation for the private module
-  // operations, but it must first accept the actual initialization corridor.
-  test::Check(refusal && refusal->kind == EvaluationError::kUnsupportedOperation &&
-      refusal->evaluation.location.pc == abc::CodeOffset{0});
+  test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+  auto& schedule = std::get<EvaluationPlan>(evaluated);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, schedule)));
   const auto& projection = std::get<ClassProjection>(projected);
   const auto& owners = projection.owners;
   test::Check(owners[found.calls[0].method.value] == found.calls[0].creation &&
@@ -112,6 +111,38 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   test::Check(store.creation == found.calls[0].creation && store.initializer_call == found.calls[0].call &&
       !owners[store.store.value] && graph.origins[graph.ops[store.store.value].origin.value].pc.value == store_pc);
   test::Check(store.environment == modules->flow.allocations.front().environment && store.slot == LexicalSlot{1});
+  test::Check(schedule.operations[store.store.value].kind == EvaluationKind::kRoot);
+  for (const auto& allocation : modules->flow.allocations)
+    test::Check(schedule.operations[allocation.instruction].kind == EvaluationKind::kRoot);
+  auto& placement = schedule.operations[store.store.value];
+  placement.kind = EvaluationKind::kElidedPure;
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, schedule)));
+}
+void SendableReadSchedule() {
+  const auto byte = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr auto slot_load = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4);
+  constexpr auto class_load = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_LDSENDABLECLASS_PREF_IMM16);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 0, {}));
+  const auto graph = ImportKeyPhases(test::Body({
+      static_cast<std::uint8_t>(slot_load), static_cast<std::uint8_t>(slot_load >> 8), 0,
+      static_cast<std::uint8_t>(class_load), static_cast<std::uint8_t>(class_load >> 8), 1, 0,
+      byte(abc::Opcode::kRETURN)}), abc::ProfileId::kDynamic1206, frame);
+  const auto evaluated = BuildPhasedEvaluationPlan(graph);
+  test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+  const auto& schedule = std::get<EvaluationPlan>(evaluated);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, schedule)));
+  std::size_t reads = 0;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    const auto& op = graph.ops[i];
+    if (!std::holds_alternative<SendableLoad>(op.operation) &&
+        !std::holds_alternative<SendableClassLoad>(op.operation)) continue;
+    ++reads;
+    const auto shape = DescribeEvaluation(op.operation);
+    test::Check(shape && shape->expression && shape->source == SourceEvaluation::kUnsupported);
+    test::Check(schedule.operations[i].kind == EvaluationKind::kRoot ||
+        schedule.operations[i].kind == EvaluationKind::kInline);
+  }
+  test::Check(reads == 2);
 }
 void PhasedPrototypeObservations() {
   enum class Publication { kNone, kBeforeInstallation, kAfterInstallation };
@@ -846,6 +877,7 @@ int main(int argc, char** argv) {
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
         SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot, SendableOrderCase::kSlotRead})
       SendableInitializerOrder(change);
+    SendableReadSchedule();
     PhasedPrototypeObservations();
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
         KeyCase::kObserved, KeyCase::kShared, KeyCase::kImplicit, KeyCase::kBypass, KeyCase::kProtected}) ComputedKeys(change);
