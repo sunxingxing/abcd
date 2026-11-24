@@ -156,9 +156,10 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
       auto& l_start = left.At(l).entry;
       auto& r_start = right.At(r).entry;
       if (l_start != r_start) throw Error::kCorrespondence;
-      if (l_start) return;
+      if (l_start) return *l_start;
       l_start = r_start = static_cast<std::uint32_t>(entries.size());
       entries.push_back({l, r, false, Position::kEntry});
+      return *l_start;
     };
     for (std::uint32_t i = 0; i < pairs.regions.size(); ++i) {
       arena.Step();
@@ -174,6 +175,7 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
             right.Activation(pair.lowered, activation.lowered));
       }
     }
+    const auto close_entry_count = entries.size();
     left.IndexPorts();
     right.IndexPorts();
     for (std::uint32_t i = 0; i < pairs.continuations.size(); ++i) {
@@ -186,6 +188,19 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
       auto& r_end = right.End(pair.lowered_end).end;
       if (l_end != r_end) return Error::kCorrespondence;
       if (!l_end) l_end = r_end = i;
+    }
+    std::pmr::vector<std::uint32_t> ingress(arena.Resource());
+    ingress.reserve(pairs.ingress.size());
+    const auto admits_origin = [](const PortRange& range) {
+      return range.entry || (!range.count && !range.end);
+    };
+    for (const auto& pair : pairs.ingress) {
+      arena.Step();
+      // A new ingress cannot open an unrelated exit. Continuations can
+      // already extend an explicitly selected port in this same query.
+      if (!admits_origin(left.At(pair.original_start)) || !admits_origin(right.At(pair.lowered_start)))
+        return Error::kCorrespondence;
+      ingress.push_back(add_entry(pair.original_start, pair.lowered_start));
     }
     left.CollectExits();
     right.CollectExits();
@@ -205,7 +220,7 @@ ProveCloseFrameRoutes(const analysis::ExceptionFlow& original, const analysis::E
     const auto match_continuation = [&](ExceptionNodeId a, ExceptionNodeId b) {
       return corresponds(a, b) && match_exit(a, b);
     };
-    const EnvironmentFrameRouteCuts cuts{entries, left.Exits(), right.Exits()};
+    const EnvironmentFrameRouteCuts cuts{entries, left.Exits(), right.Exits(), {ingress, close_entry_count}};
     auto result = ProveEnvironmentFrameRoutes(original, lowered, cuts, match_event, match_continuation,
         {arena.Available(), arena.RemainingWork()});
     if (auto* proof = std::get_if<EnvironmentFrameRouteProof>(&result)) proof->work += arena.Work();
