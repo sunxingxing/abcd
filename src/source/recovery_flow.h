@@ -691,8 +691,8 @@ struct RecoveryFlow {
   // Conditional exclusion alone does not require a retained evaluation; only
   // a proof that explicitly consumes its actual action publishes a root here.
   std::vector<std::optional<FlowPoint>> original_exception_evaluations;
-  // Source expressions that own those evaluation points. Shared by expression
-  // cleanup and discarded-region demand, independently of throw feasibility.
+  // Source expressions that own those evaluation points or a verified
+  // iteration value read. Shared by expression and statement cleanup.
   std::vector<std::uint8_t> original_evaluation_demand; // ExprId indexed.
   // Raw values whose syntax holds the private Hole-or-wrapper transport.
   // Their scalar bytecode domain cannot refine this source projection.

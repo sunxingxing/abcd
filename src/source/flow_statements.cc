@@ -10,6 +10,9 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     const auto size=flow.statement_semantics.size();
     RequireTree(size==flow.statements.size(),TreeStructureError::kOwnership);
     RequireTree(cycles.cyclic.empty()||cycles.cyclic.size()==flow.events.size(),TreeStructureError::kOwnership);
+    const auto& original_demand = flow.original_evaluation_demand;
+    RequireTree(original_demand.empty() || original_demand.size() == flow.expressions.size(),
+        TreeStructureError::kOwnership);
     budget.Array(result.observations,size);budget.Array(result.residuals,size);
     std::vector<std::uint8_t> seen;budget.Array(seen,size);
     // Validate and seed in semantic traversal order; numeric IDs/arena order
@@ -53,9 +56,12 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       RequireTree(!event.entry_evaluation||flow.statement_semantics[event.owner->value]->entry_value.has_value(),TreeStructureError::kOwnership);
       auto& observation=result.observations[event.owner->value];
       if(event.effect==ExpressionEvaluation::kRequired)observation.evaluation=ExpressionEvaluation::kRequired;
-      // Effect freedom does not retire a live exception correspondence.
-      // Keep demanded evaluation at its owner, including inert guarded reads.
-      const bool demanded=event.discarded&&demand.retained[event.discarded->value];
+      // A condition can own a required correspondence even when its value
+      // is consumed by a branch instead of a discarded-expression region.
+      if (event.expression) RequireTree(event.expression->value < flow.expressions.size(),
+          TreeStructureError::kOwnership);
+      const bool demanded = (event.discarded && demand.retained[event.discarded->value]) ||
+          (!original_demand.empty() && event.expression && original_demand[event.expression->value]);
       observation.demanded|=demanded;
       observation.definitions|=event.definition.has_value();
       observation.suspension|=event.kind==FlowEventKind::kSuspend;

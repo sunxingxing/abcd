@@ -20579,3 +20579,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   1,484 份原有产物逐字节一致。峰值 RSS 172,359,680 字节。证据位于
   `build/review/ordered-7367/` 的 `final/manifest.json`、`final-comparison.json`、
   `native-comparison.json`、`record-ctest.log` 和 `final-ctest.log`。
+
+### 第 7,389 条迭代值读取的源码归属（2026-11-24，Codex）
+
+- `IndexingAlipayTask.getRawExtraData`（9779143）进入打印前，语句简化
+  删掉了没有可观察副作用的几个比较。迭代证明仍要求检查其中读取当前值的
+  确切位置。后续赋值结果消除重新构建流时，四个比较输入找不到读取点，触发
+  所有权拒绝。诊断栈、逐次流构建及输入清单保存在 `lldb-flow.log` 和
+  `flow-detail.log`。
+- 通过验证的 `for…in`/`for…of` 读取共用原始位置需求索引。语句分析读取
+  该索引，保留位于条件内且不属于丢弃表达式区域的读取。正常的初始化、当前
+  迭代定义支配和关闭校验继续执行。单元测试覆盖两种协议、普通比较、条件
+  入口及 200/201/400/800 档规模。
+- 第 7,389 条（9778614）正式导出 `source_status=0`、`source_complete=true`，
+  目标方法保留 99 条输入 PC 映射。源码通过 Node 语法检查。Ark VM 对原始
+  方法和 API 18 O0/O2 回编译稿各运行 135 个场景。返回值、异常对象归属、
+  字段读取顺序、回调接收者及迭代器关闭顺序逐项一致。测试副本绑定相同
+  的替身依赖，源码回编译使用等价标识符导出别名。
+- 定向 CTest 23/23。第 7,201 至 7,500 条复扫 296/300 完整，只有第 7,389 条
+  状态变化，1,487 份原有产物逐字节一致。峰值 RSS 172,769,280 字节。
+  证据位于 `build/review/ordered-7389/` 的 `retain-target/manifest.json`、
+  `retain-comparison.json`、`native-comparison.json` 和 `retain-ctest.log`。
