@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const entities = [8068514, 8073008, 8108624, 8198150];
+const entities = [8068514, 8073008, 8108624, 8198150, 8303389];
 const sampleSha256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242';
 
 function recoverRecords(engine, sample) {
@@ -35,7 +35,7 @@ function extractMethod(source, indent, signature) {
   return source.slice(head, tail + end.length);
 }
 
-const [source, integrator, float, behavior] = recoverRecords(process.argv[2], process.argv[3]);
+const [source, integrator, float, behavior, service] = recoverRecords(process.argv[2], process.argv[3]);
 const method = extractMethod(source, '    ', 'static downgradeLottieToPic');
 const actual = new Function('_qf_a5244', 'StringUtil', 'AdConstant', 'AdLogUtil', 'ObjectPrinter',
   `return (class { ${method} }).downgradeLottieToPic;`);
@@ -455,3 +455,52 @@ assert.deepEqual(behaviorTrace(true, 'lookup', 'call'),
   [...checkedMember.slice(0, -1), 'lookup return', 'call return', 'body error']);
 assert.deepEqual(behaviorTrace(true, 'call', 'lookup'),
   [...checkedMember, 'lookup return', 'body error']);
+
+// The member lookup precedes allocation of the options, and construction
+// completes before the call and await. This observable order matters when
+// nested argument intervals need to remain materialized.
+const dialogMethod = extractMethod(service, '    ', 'async showGuideDialog');
+const dialogFactory = new Function('_qf_b32ec', 'wrapBuilder', '$local12', '$local13', 'AOFConfigCenter',
+  'AUPanelManager', 'CustomPanelBuildConfig', `return (class { ${dialogMethod} }).prototype.showGuideDialog;`);
+
+async function dialogTrace(alternate, fault) {
+  const trace = [];
+  const failure = new Error('dialog failure');
+  const note = event => { trace.push(event); if (event === fault) throw failure; };
+  const old = {close() { note('close'); }};
+  const receiver = {guideDialog: old, guideCallBack: () => {}};
+  const fresh = {};
+  const config = {getInstance() { return this; }, getBoolean() { note('config'); return alternate; }};
+  class Builder {
+    constructor(callback, args) {
+      note('construct');
+      assert.equal(callback, alternate ? 'alternate' : 'default');
+      assert.deepEqual(args, {appId: 'app', title: 'title', desc: 'text', confirmBtnText: 'ok'});
+    }
+  }
+  const panels = {get showCustom() {
+    note('lookup');
+    return async function (options) {
+      assert.equal(this, panels);
+      assert.deepEqual(options.style, {cornerRadius: 20});
+      assert.ok(options.builder instanceof Builder);
+      note('call');
+      await Promise.resolve();
+      note('resume');
+      return fresh;
+    };
+  }};
+  const run = dialogFactory(null, callback => { note(`wrap:${callback}`); return callback; },
+    'default', 'alternate', config, panels, Builder);
+  const expected = ['close', 'wrap:default', 'config', ...(alternate ? ['wrap:alternate'] : []),
+    'lookup', 'construct', 'call', 'resume'];
+  const execution = run.call(receiver, 'app', 'title', 'text', null, 'ok');
+  if (fault) await assert.rejects(execution, error => error === failure);
+  else await execution;
+  assert.equal(receiver.guideDialog, fault ? old : fresh);
+  assert.equal(receiver.guideCallBack, null);
+  assert.deepEqual(trace, fault ? expected.slice(0, expected.indexOf(fault) + 1) : expected);
+}
+
+for (const alternate of [false, true]) for (const fault of [undefined, 'lookup', 'construct', 'call', 'resume'])
+  await dialogTrace(alternate, fault);

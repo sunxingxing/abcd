@@ -478,8 +478,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     }
     if (edge.kind == FlowEdgeKind::kException) {
       const auto op = graph.phases[edge.source.value].operation;
-      if (!op || before[op->value] || evaluation.operations[op->value].kind == EvaluationKind::kForOfEvent)
-        return; // An implicit iterator event needs its separately checked source anchor.
+      if (!op || before[op->value]) return;
       before[op->value] = ForOfCloseStageSite{id, *op};
     } else {
       if (close.pending.kind == PendingCompletionKind::kNormal) return;
@@ -622,6 +621,33 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto& group = emission.groups[i];
     if (before[group.entry.value]) return;
     before[group.entry.value] = ForOfCloseStageSite{*groups[i].owner, group.root};
+  }
+  // Acquisition has a source Before port. The other implicit iterator events
+  // can reuse its save only with the same dispatch and qualified slot values.
+  // Recovery replay independently verifies the reaching write at each throw,
+  // including intervening writes and later iterations.
+  for (std::uint32_t i = 0; i < before.size(); ++i) {
+    quota.Step();
+    if (!before[i] || evaluation.operations[i].kind != EvaluationKind::kForOfEvent) continue;
+    const auto member = evaluation.for_of->operations[i];
+    if (!member) return;
+    const auto acquisition = evaluation.for_of->identity.loops[member->protocol.value].acquisition;
+    if (acquisition.value == i) continue;
+    if (!view.completion_ports || !before[acquisition.value]) return;
+    const auto site = before[i]->unit;
+    const auto owner = before[acquisition.value]->unit;
+    const auto& wanted = *view.closes[site.value];
+    const auto& saved = *view.closes[owner.value];
+    const auto entry = graph.ops[acquisition.value].block;
+    const auto use = graph.ops[i].block;
+    const auto actual = rows(site);
+    quota.Step(actual.size());
+    if (wanted.protocol != saved.protocol ||
+        graph.edges[wanted.edge.value].target != graph.edges[saved.edge.value].target ||
+        !availability.Dominators().Dominates({entry.value}, {use.value}) ||
+        !std::ranges::equal(rows(owner), actual)) return;
+    shared_coverage.push_back({site, owner, acquisition});
+    before[i].reset();
   }
   // Publish the projection only after every discarded edge and private
   // binding is accounted for. Unsupported transfers keep the original plan.

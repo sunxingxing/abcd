@@ -61,6 +61,60 @@ const variants = {
   }`,
 };
 
+const nested = `export function select(values, check) {
+  let saved = 0;
+  try {
+    for (const row of values) {
+      saved = row;
+      for (const cell of row) check(cell);
+    }
+  } catch (error) { check(saved, error); }
+  return saved;
+}`;
+
+function nestedTrace(select, fault, closeFault) {
+  const events = [];
+  const failure = new Error('original');
+  const closing = new Error('close');
+  const note = (event, error = failure) => {
+    events.push(event);
+    if (event === fault || event === closeFault) throw error;
+  };
+  const iterable = (tag, items) => ({tag, [Symbol.iterator]() {
+    note(`${tag}:acquire`);
+    let index = 0;
+    const iterator = {
+      get next() {
+        note(`${tag}:next-get`);
+        return function () {
+          assert.equal(this, iterator);
+          const step = index++;
+          note(`${tag}:next-${step}`);
+          if (fault === `${tag}:result-${step}`) return 1;
+          return {
+            get done() { note(`${tag}:done-${step}`); return step >= items.length; },
+            get value() { note(`${tag}:value-${step}`); return items[step]; },
+          };
+        };
+      },
+      get return() {
+        note(`${tag}:close-get`, closing);
+        return function () { assert.equal(this, iterator); note(`${tag}:close`, closing); return {}; };
+      },
+    };
+    return iterator;
+  }});
+  const first = iterable('first', [1, 2]);
+  const second = iterable('second', [3, 4]);
+  const identify = value => value === first ? 'first' : value === second ? 'second' : value;
+  const result = select(iterable('outer', [first, second]), (...args) => {
+    if (args.length === 1) return note(`body:${args[0]}`);
+    const [saved, error] = args;
+    events.push(['catch', identify(saved), error === failure ? 'original' : error === closing ? 'close' : error.name]);
+  });
+  return {events, result: identify(result)};
+}
+
 function trace(select, length, selectAt, failAt, outcome) {
   const events = [];
   const bodyError = new RangeError('body');
@@ -127,20 +181,23 @@ function trace(select, length, selectAt, failAt, outcome) {
 
 try {
   let cases = 0;
-  for (const [name, source] of Object.entries(variants)) {
-    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
+  const recover = async (name, source, optimization, api = 12) => {
     const input = join(root, name + '.js');
     writeFileSync(input, source);
+    const output = join(root, `${name}-API${api}-O${optimization}`);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = manifest.records.find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
+    return (await import(pathToFileURL(join(output, record.source)))).select;
+  };
+  for (const [name, source] of Object.entries(variants)) {
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
     for (const optimization of [0, 2]) {
-      const output = join(root, `${name}-O${optimization}`);
-      const abc = output + '.abc';
-      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',
-        `--opt-level=${optimization}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
-      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = manifest.records.find(item => item.source_status !== 2);
-      assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
-      const actual = (await import(pathToFileURL(join(output, record.source)))).select;
+      const actual = await recover(name, source, optimization);
       for (const length of [0, 1, 3])
         for (const at of [-1, 0, 1, 2])
           for (const fail of [0, 1, 2, 3])
@@ -149,6 +206,18 @@ try {
                 `${name}/O${optimization}/${length}/${at}/${fail}/${outcome}`);
               cases++;
             }
+    }
+  }
+  const expected = (await import('data:text/javascript,' + encodeURIComponent(nested))).select;
+  const faults = [undefined, 'outer:acquire', 'outer:next-1', 'body:3'];
+  for (const tag of ['first', 'second']) for (const event of ['acquire', 'next-get', 'next-0',
+    'result-0', 'done-0', 'value-0', 'next-1', 'done-1', 'value-1', 'next-2']) faults.push(`${tag}:${event}`);
+  for (const api of [12, 18]) for (const optimization of [0, 2]) {
+    const actual = await recover('nested', nested, optimization, api);
+    for (const fault of faults) for (const close of [undefined, 'outer:close-get', 'outer:close', 'second:close']) {
+      assert.deepEqual(nestedTrace(actual, fault, close), nestedTrace(expected, fault, close),
+        `nested/API${api}/O${optimization}/${fault}/${close}`);
+      cases++;
     }
   }
   console.log(JSON.stringify({cases}));
