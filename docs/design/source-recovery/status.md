@@ -21107,3 +21107,12 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/ordered-8376/` 的 `UcdpViewModel.ets`、
   `final-comparison.json`、`final-8101-8400/manifest.json`、
   `final-ctest.log` 和 `final-range.log`。全量目标继续按原记录顺序处理。
+
+- 多出口回归另加入同步迭代后等待、原生异步迭代及带外层异常区的异步变体。
+  API 18 的 O0/O2 均与原始 JS 匹配，总计 4,560 次行为对比，覆盖异步源、
+  同步异步迭代包装、等待拒绝及 `next` 和 `return` 拒绝。见
+  `build/review/ordered-8376/async-lexical-regression.log`。
+- 第 8,401 至 8,700 条 300/300 完整。第 8,701 至 9,300 条 595/600 完整。
+  下一个按序失败是第 8,816 条 `GiftBackpackItemView`（10751387），方法
+  10752399 在原始 PC 352 报成员调用引用需要临时值。复扫结果见
+  `build/review/ordered-8401/summary.json` 和 `build/review/ordered-8701/summary.json`。
