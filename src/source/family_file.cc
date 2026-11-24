@@ -146,7 +146,7 @@ class FamilyReader {
                                          : ClassCreator{parent.Normal()};
         auto projected = ProjectClassMembers(
             creator.Graph(), creator.Initializers(), Remaining(),
-            creator.Definitions(), creator.SelfOrder());
+            creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments());
         if(const auto* error=std::get_if<ClassInitializerError>(&projected)) Fail(*error);
         member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
         Admit(member.class_projection->allocated_bytes,1);Step(member.class_projection->work);

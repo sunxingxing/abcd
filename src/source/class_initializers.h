@@ -5,6 +5,7 @@
 #include "class_definitions.h"
 #include "class_initializer_call.h"
 #include "class_prototype.h"
+namespace abcd::analysis { struct ValueEnvironments; }
 namespace abcd::source {
 class ClassSelfOrder;
 // es2abc instance fields: a zero-length DEFINEMETHOD whose home object is the
@@ -52,6 +53,9 @@ enum class ClassInitializerError : std::uint8_t { kInput, kFlow, kResourceLimit,
 // Prototype reads with surviving later uses remain ordinary operations; this
 // list also carries their spelling obligation. Initializer/accessor interleaving
 // within one class remains rejected until their common ordering is proved.
+// Discovery may supply the creator's Sendable module topology to recognize
+// retained class binding stores inside the interval. They remain independent
+// effects. Evaluation requires a separate source-level binding proof.
 struct ClassProjection {
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
@@ -62,6 +66,6 @@ struct ClassProjection {
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
     std::span<const ClassDefinitionSite> = {}, const ClassSelfOrder* = nullptr,
-    std::span<const ClassPrototypeRead> = {});
+    std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr);
 }
 #endif

@@ -5,6 +5,7 @@
 #include "abcd/abc/record_attributes.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
+#include <map>
 using namespace abcd;
 template<class T,class... V>T Take(std::variant<V...> v){if(auto* t=std::get_if<T>(&v))return std::move(*t);std::cerr<<"variant="<<v.index()<<'\n';std::abort();}
 static std::string Text(const std::u16string& s){return {s.begin(),s.end()};}
@@ -29,6 +30,7 @@ int main(int argc,char** argv) {
     for(std::size_t i=record.first_method;i<record.first_method+record.method_count;++i) {
       const auto& method=index.methods[i];if(!method.code)continue;
       const auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method.code));
+      std::optional<std::map<abc::CodeOffset, bool>> heritage;
       for(const auto& instruction:body.instructions) {
         switch(instruction.decoded.opcode) {
           case abc::Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8:
@@ -50,13 +52,23 @@ int main(int argc,char** argv) {
         const auto attrs=Take<abc::MethodAttributes>(abc::DecodeMethodAttributes(index.methods[ctor.value].access_flags,header.profile));
         j["constructor_sendable_flag"]=attrs.sendable;
         j["constructor_kind"]=static_cast<unsigned>(attrs.kind);
-        auto identity=source::MakeRouteInputIdentity(hash,header);identity.contract=source::SourceContract::kLanguageSourceV3;
-        const auto entry=Take<source::FileFunction>(source::ReadFunctionValues(*file,header,index,{static_cast<std::uint32_t>(i)},identity,source::InputCaptureMode::kConditional));
-        const auto& graph=entry.values.graph;
-        for(const auto& op:graph.ops)if(const auto* created=std::get_if<analysis::ValueClassCreation>(&op.operation);created && created->kind==abc::ClassKind::kSendable) {
-          const auto value=std::get<analysis::ValueId>(graph.uses[op.first_use.value].operand);
-          j["heritage"]=graph.values[value.value].domain!=analysis::ValueKinds::Hole();
+        if (!heritage) {
+          heritage.emplace();
+          auto identity=source::MakeRouteInputIdentity(hash,header);
+          identity.contract=source::SourceContract::kLanguageSourceV3;
+          const auto entry=Take<source::FileFunction>(source::ReadFunctionValues(*file,header,index,
+              {static_cast<std::uint32_t>(i)},identity,source::InputCaptureMode::kConditional));
+          const auto& graph=entry.values.graph;
+          for (const auto& op:graph.ops) {
+            const auto* created=std::get_if<analysis::ValueClassCreation>(&op.operation);
+            if (op.life!=analysis::ValueLife::kLive || !created || created->kind!=abc::ClassKind::kSendable) continue;
+            const auto value=std::get<analysis::ValueId>(graph.uses[op.first_use.value].operand);
+            const auto& origin=graph.origins[op.origin.value];
+            heritage->emplace(origin.original.value_or(origin.pc),
+                graph.values[value.value].domain!=analysis::ValueKinds::Hole());
+          }
         }
+        j["heritage"]=heritage->at(instruction.offset);
         j["sets"]=nlohmann::json::array();j["sendable_environments"]=0;
         const auto ctorbody=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*index.methods[ctor.value].code));
         for(const auto& site:ctorbody.instructions) {

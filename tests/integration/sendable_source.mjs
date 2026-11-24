@@ -88,6 +88,52 @@ try {
   const ets=join(dir,'types-emitted.ets'),typesAgain=join(dir,'types-again.abc');writeFileSync(ets,readFileSync(join(typesOut,tr.source)));
   run(compiler,['--module','--merge-abc','--extension=ts','--opt-level=0','--record-name=types',`--output=${typesAgain}`,ets]);
   assert.deepEqual(JSON.parse(run(probe,[typesAgain])),JSON.parse(run(probe,[typesAbc])));
+
+  const derivedTs=join(dir,'derived.ts'), derivedEmitted=join(dir,'derived-emitted.ets');
+  writeFileSync(derivedTs,`
+export class Parent {
+  base: number;
+  constructor(base: number) {
+    "use sendable";
+    if (base < 0) throw new RangeError("base");
+    this.base = base;
+  }
+}
+export class Child extends Parent {
+  extra: number;
+  constructor(base: number) {
+    "use sendable";
+    super(base);
+    this.extra = this.base + 1;
+  }
+}
+`);
+  for (const api of [12,18]) for (const opt of [0,2]) {
+    const label=`derived-${api}-O${opt}`;
+    const binary=join(dir,label+'.abc'), output=join(dir,label+'-out');
+    const again=join(dir,label+'-roundtrip.abc');
+    const options=['--module','--merge-abc','--extension=ts',
+      `--target-api-version=${api}`,`--opt-level=${opt}`,`--record-name=${label}`];
+    run(compiler,[...options,`--output=${binary}`,derivedTs]);
+    run(structure,[binary,output,'--value-source']);
+    const entry=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
+    assert.equal(entry.source_complete,true,JSON.stringify(entry));
+    assert.equal(entry.source_language,'arkts');
+    const derived=readFileSync(join(output,entry.source),'utf8');
+    writeFileSync(derivedEmitted,derived);
+    run(compiler,[...options,`--output=${again}`,derivedEmitted]);
+    const before=JSON.parse(run(probe,[binary]));
+    assert.deepEqual(before[0].classes.map(c=>c.heritage),[false,true]);
+    assert.deepEqual(JSON.parse(run(probe,[again])),before);
+    const behavior=join(dir,label+'.mjs');
+    writeFileSync(behavior,derived.replace(/^\s*(base|extra): number;\s*$/gm,''));
+    const {Parent,Child}=await import(pathToFileURL(behavior));
+    const value=new Child(5);
+    assert(value instanceof Parent);
+    assert.deepEqual([value.base,value.extra],[5,6]);
+    assert.throws(()=>new Child(-1),{name:'RangeError',message:'base'});
+  }
+
   const staticFile=join(dir,'static.ts'),staticAbc=join(dir,'static.abc'),staticOut=join(dir,'static-out');
   writeFileSync(staticFile,'export class Static { static extra:number; constructor(){ "use sendable"; } }');
   run(compiler,['--module','--merge-abc','--extension=ts','--opt-level=0',`--output=${staticAbc}`,staticFile]);

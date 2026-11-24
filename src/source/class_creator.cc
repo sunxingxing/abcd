@@ -76,6 +76,9 @@ const analysis::ValueEnvironments* ClassCreator::Environments() const {
          : Normal()->values.environments ? &*Normal()->values.environments
                                          : nullptr;
 }
+const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
+  return Phase() ? Phase()->Phases().SendableEnvironments() : nullptr;
+}
 const CellPlan* ClassCreator::Cells() const {
   return Phase()                  ? Phase()->Phases().Cells()
          : Normal()->values.cells ? &*Normal()->values.cells
@@ -156,7 +159,7 @@ std::optional<PhasedClassPoint> ClassCreator::Point(analysis::OpId id) const {
     return {};
   std::optional<analysis::EnvironmentRef> sendable_environment;
   if (std::get<analysis::ValueClassCreation>(op.operation).kind == abc::ClassKind::kSendable) {
-    const auto* module = Phase()->Phases().SendableEnvironments();
+    const auto* module = SendableEnvironments();
     if (!module || module->space != analysis::ValueEnvironmentSpace::kSendableModule ||
         module->revision != graph.revision || module->cfg_revision != graph.cfg_revision ||
         id.value >= module->flow.before.size() || !module->flow.before[id.value])

@@ -225,7 +225,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
       if (!shared_projection) {
         local_projection.emplace(Take<ClassProjection>(
             ProjectClassMembers(creator.Graph(), std::span{initializer, 1},
-                                budget, definitions, creator.SelfOrder())));
+                                budget, definitions, creator.SelfOrder(), {}, creator.SendableEnvironments())));
         admit(local_projection->allocated_bytes, 1); step(local_projection->work);
         shared_projection = &*local_projection;
       }

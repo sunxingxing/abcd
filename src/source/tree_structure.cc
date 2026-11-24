@@ -63,7 +63,8 @@ bool ValidBinary(analysis::BinaryOperator operation) {
 }
 void CheckCallable(const FunctionTree& tree) {
   if(tree.sendable) RequireTree(tree.sendable->method==tree.method && !tree.concurrent &&
-      tree.callable==CallableKind::kBaseConstructor && tree.strictness==Strictness::kStrict &&
+      (tree.callable==CallableKind::kBaseConstructor || tree.callable==CallableKind::kDerivedConstructor) &&
+      tree.strictness==Strictness::kStrict &&
       !tree.ImplicitConstructor() && SendableOutput(tree.identity.contract)==SendableOutputPolicy::kArkDirectiveV1,
       Error::kUnsupportedSyntax);
   if(tree.concurrent)RequireTree(tree.concurrent->Identity()==tree.identity&&tree.concurrent->Method()==tree.method&&
