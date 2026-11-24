@@ -130,6 +130,33 @@ void ThreeExceptionalArrivals() {
     Same(std::get<ExceptionRegions>(actual), std::get<ExceptionRegions>(expected));
   }
 }
+void FirstDispatchedHandler(abc::ProfileId profile, bool written_extent) {
+  // The later table entries point into the selected handler and to the
+  // common continuation. Both retain their normal incoming arcs.
+  const std::initializer_list<std::uint8_t> bytes{
+      G, 0, 0, 0, J, 5, U, J, 2, G, 0, 0, 0, R};
+  auto single = test::Body(bytes);
+  Region(single, 0, 4, 6, written_extent ? 3 : 0);
+  auto multiple = single;
+  multiple.tries[0].handler_count += 2;
+  multiple.handlers.push_back({{}, {9}, 0});
+  multiple.handlers.push_back({{}, {7}, 0});
+  const auto actual = InferRegions(multiple, profile);
+  const auto expected = InferRegions(single, profile);
+  const auto* layout = std::get_if<ExceptionRegions>(&actual);
+  test::Check(layout && std::holds_alternative<ExceptionRegions>(expected));
+  Same(*layout, std::get<ExceptionRegions>(expected));
+  test::Check(layout->regions[0].handler_id == HandlerId{0});
+  test::Check(layout->scopes[3] && layout->scopes[3]->part == CatchPart::kHandler && !layout->scopes[4]);
+
+  // Changing file order changes the selected catch. Now the catch starts
+  // at the normal join and the former handler has no live entry.
+  std::swap(multiple.handlers[0], multiple.handlers[1]);
+  const auto reordered = InferRegions(multiple, profile);
+  const auto* other = std::get_if<ExceptionRegions>(&reordered);
+  test::Check(other && other->regions[0].handler == InstructionRange{{4}, {4}});
+  test::Check(!other->scopes[3] && !other->scopes[4]);
+}
 }  // namespace
 
 int main() {
@@ -163,11 +190,13 @@ int main() {
   Same(Regions(outer_recorded), Regions(outer_inferred));
   const auto enclosing = Regions(outer_inferred);
   test::Check(enclosing.regions[0].handler.begin.value == 2 && enclosing.regions[0].handler.end.value == 6);
-  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+  for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+    for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool written_extent : {false, true}) {
       NestedHandlerExit(profile, split, written_extent, false);
       NestedHandlerExit(profile, split, written_extent, true);
     }
+  }
   SharedExceptionalFollow(1, false);
   SharedExceptionalFollow(3, true);
   ThreeExceptionalArrivals();
