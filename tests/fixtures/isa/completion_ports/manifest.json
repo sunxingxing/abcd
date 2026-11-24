@@ -133,6 +133,46 @@
     "tests/fixtures/isa/completion_ports/forwarded_close.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/caught_body_close.js",
+   "path": "tests/fixtures/isa/completion_ports/caught_body_close-O0.abc",
+   "source_sha256": "0de4daf110de9aa791ff77731d0da5d78adc3e83edf8722a1663121ce60e77a2",
+   "sha256": "d2fe4f9aaec3cc936bffe0553d9d253875fdff13d22c2e437b757300fe9b952f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_caught_body_close",
+    "--source-file=caught_body_close.js",
+    "--output=tests/fixtures/isa/completion_ports/caught_body_close-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/caught_body_close.js"
+   ],
+   "profile": 5,
+   "ark_recompile": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/caught_body_close.js",
+   "path": "tests/fixtures/isa/completion_ports/caught_body_close-O2.abc",
+   "source_sha256": "0de4daf110de9aa791ff77731d0da5d78adc3e83edf8722a1663121ce60e77a2",
+   "sha256": "e46ff21065552f37572fc3670582231fc1012540abe9537560044e3ae43665b3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_caught_body_close",
+    "--source-file=caught_body_close.js",
+    "--output=tests/fixtures/isa/completion_ports/caught_body_close-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/caught_body_close.js"
+   ],
+   "profile": 5,
+   "ark_recompile": true
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."

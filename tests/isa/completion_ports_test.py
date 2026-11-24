@@ -39,8 +39,15 @@ class CompletionPorts(unittest.TestCase):
     text=emitted.read_text()
     self.assertNotRegex(text, r'\.\s*return\s*\(')
     self.assertIn(' of ', text)
-    subprocess.run(['node','--check',emitted],check=True,capture_output=True)
-    observed=json.loads(subprocess.check_output(['node',HARNESS,source,emitted],text=True))
+    executable = emitted
+    if fixture.get('ark_recompile'):
+     self.assertEqual(record['source_language'], 'arkts')
+     # Exercise the JS syntax on both sides. Ark close behavior is checked
+     # with the pinned compiler and runtime, which execute a different model.
+     executable = out/'node-source.mjs'
+     executable.write_text(text)
+    subprocess.run(['node','--check',executable],check=True,capture_output=True)
+    observed=json.loads(subprocess.check_output(['node',HARNESS,source,executable],text=True))
     self.assertGreaterEqual(observed['cases'],200)
     record_node(abc,out,source,__file__,observed['cases'],ENGINE,dependencies=[HARNESS])
 

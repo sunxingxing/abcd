@@ -25,6 +25,12 @@ rethrow edges and an outer labelled break. The O0 and O2 builds each pass 2,392
 Node comparisons. The native tests also check the closed state and the fresh
 entry on each physical rethrow edge.
 
+`caught_body_close.js` catches a close failure from a return inside the inner
+loop body. On success, the same return continues through the outer iterator's
+close. O0 and O2 exercise the shared qualified tail and require an ArkTS output.
+The Node oracle exercises the emitted syntax, and the pinned Ark compiler and
+VM were also used to compare the original and recovered source behavior.
+
 `outer_continue.js` remains an exact typed refusal for an iterator continuation.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.

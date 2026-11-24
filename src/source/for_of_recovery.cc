@@ -45,7 +45,8 @@ void Close(const RecoveryFlow& f,const FlowIterationClose& c,TreeCheckBudget& b)
 }
 void BindCloseActions(const FunctionTree& tree,const OriginalIterations& original,
     const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
-    std::pmr::vector<std::optional<std::uint32_t>>& bound,RecoveryScratch& scratch,TreeCheckBudget& budget) {
+    std::pmr::vector<std::optional<std::uint32_t>>& bound,RecoveryScratch& scratch,TreeCheckBudget& budget,
+    bool bind_emitted_actions) {
   const auto size=flow.iteration_closes.size();
   using Index=std::optional<std::uint32_t>;
   std::pmr::vector<Index> first_query(size,{},&scratch),next_query(bound.size(),{},&scratch);
@@ -55,7 +56,8 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
     const auto& close=original.view.closes[unit];
     const bool outward=enclosing!=original.enclosing_breaks.end() && enclosing->close.value==unit;
     if(outward)++enclosing;
-    if(!close || (!outward && !original.loops[close->protocol.value].advance_callee))continue;
+    const bool owns_action = bind_emitted_actions && unit < original.closes.size() && original.closes[unit];
+    if(!close || (!owns_action && !outward && !original.loops[close->protocol.value].advance_callee))continue;
     const auto loop=original.statements[close->protocol.value];
     if(close->pending.kind==PendingCompletionKind::kThrow) {
       bound[unit]=flow.iterations[loop.value]->throw_close;
@@ -278,7 +280,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   if (has_ark_close || !native.enclosing_breaks.empty()) {
     budget.Step(native.view.closes.size()+f.iteration_closes.size());
     bound_closes.resize(native.view.closes.size());
-    BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget);
+    BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,budget,certificate && has_ark_close);
   }
   std::pmr::vector<std::uint8_t> enclosing_breaks(&scratch);
   if (!native.enclosing_breaks.empty()) {
@@ -408,6 +410,63 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   // completion priority. A close-error identity is not the pending payload.
   std::pmr::vector<std::uint8_t> ark_claimed(&scratch);
   if(has_ark_close)ark_claimed.resize(f.iteration_closes.size());
+  if (certificate && has_ark_close) {
+    // Only a chain's initiating close owns an emitted statement. Subsequent
+    // closes must still bind to their original qualified entries through the
+    // exact native action on each preserving outcome. Check every reachable
+    // state once, including tails shared by several original actions.
+    std::pmr::vector<std::optional<std::uint32_t>> actions(routes.size(), {}, &scratch);
+    const auto bind = [&](std::uint32_t state, std::uint32_t close) {
+      Need(state < actions.size() && close < f.iteration_closes.size());
+      Need(!actions[state] || *actions[state] == close);
+      actions[state] = close;
+    };
+    for (std::size_t unit = 0; unit < native.view.closes.size(); ++unit) {
+      budget.Step();
+      const auto& local = native.view.closes[unit];
+      if (!local || local->pending.kind == PendingCompletionKind::kThrow || !bound_closes[unit]) continue;
+      const auto entry = std::lower_bound(certificate->entries.begin(), certificate->entries.end(), local->entry,
+          [&](const auto& item, CompletionEdge edge) { budget.Step(); return item.original.edge < edge; });
+      Need(entry != certificate->entries.end() && entry->original.edge == local->entry &&
+          entry->protocol == local->protocol && entry->original.pending == local->pending);
+      const auto root = certificate->roots[entry - certificate->entries.begin()];
+      Need(root);
+      bind(*root, *bound_closes[unit]);
+    }
+    for (const auto id : certificate->order) {
+      budget.Step();
+      if (!actions[id]) continue;
+      const auto& state = certificate->qualified[id];
+      const auto* index = std::get_if<CompletionEntryIndex>(&state.position);
+      Need(index && index->value < certificate->entries.size() && state.executes);
+      const auto& entry = certificate->entries[index->value];
+      const auto close_id = *actions[id];
+      const auto& close = f.iteration_closes[close_id];
+      Need(entry.protocol.value < native.statements.size() && close.loop == native.statements[entry.protocol.value] &&
+          close.pending == entry.original.pending.kind && close.pending != PendingCompletionKind::kThrow);
+      ark_claimed[close_id] = 1;
+      for (auto e = state.first; e < state.first + state.count; ++e) {
+        budget.Step();
+        const auto& transition = certificate->transitions[e];
+        const auto exit = transition.CloseExit();
+        Need(exit && *exit < certificate->exits.size() && certificate->exits[*exit].entry == index->value);
+        const auto& original = certificate->exits[*exit].original;
+        const auto outcome = std::ranges::find(close.outcomes, original.outcome.kind, &FlowCloseOutcome::outcome);
+        Need(outcome != close.outcomes.end() && outcome->completion == original.pending.kind);
+        Need(!ClosePriorityMismatch(entry.original.pending, original, CloseActivationProof::kArkInline));
+        Need(!transition.next || *transition.next < routes.size());
+        if (original.pending.kind == PendingCompletionKind::kThrow) {
+          const auto target = transition.next ? routes[*transition.next] : std::optional{terminal(original.pending)};
+          Need(target && outcome->target == *target);
+        } else {
+          Need(outcome->target.value < close_entries.size());
+          const auto next = close_entries[outcome->target.value];
+          Need(next.has_value() == transition.next.has_value());
+          if (next) bind(*transition.next, *next);
+        }
+      }
+    }
+  }
   Need(native.view.throw_routes.empty() || native.view.throw_routes.size() == native.events.ports.size());
   for (std::size_t i = 0; i < native.events.ports.size(); ++i) {
     const auto& port = native.events.ports[i];
@@ -428,7 +487,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       if(port.pending.kind==PendingCompletionKind::kThrow)Need(terminal(out.pending)==ark->target);
       continue;
     }
-    if(out.pending.kind==PendingCompletionKind::kThrow) {
+    const bool verified_chain = certificate && has_ark_close && bound_closes[port.unit.value] &&
+        port.pending.kind != PendingCompletionKind::kThrow;
+    if(out.pending.kind==PendingCompletionKind::kThrow && !verified_chain) {
       const auto handler=ark?ark->thrown:loop.thrown;
       if(certificate) {
         const auto e=std::lower_bound(certificate->entries.begin(),certificate->entries.end(),original.entry,
