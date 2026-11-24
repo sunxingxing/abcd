@@ -21430,3 +21430,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/ordered-9704/` 的 `sendable-context-order.json`、
   `sendable-context-runtime-matrix.json`、`sendable-child-final-ctest.log`、
   `sendable-child-range-comparison.json` 和 `CLConcurrentContext.ets`。
+
+### Sendable 类读取的帧祖先校验（2026-11-25，Codex）
+
+- 提交 `9b2fd60d` 将 `ldsendableclass` 纳入公共帧 SSA 观察记录。
+  按锁定运行时的 `RuntimeLdSendableClass` 语义，指令深度选择普通帧
+  链的祖先。结果保留帧、深度及原始读取位置，跨方法的构造器身份仍由
+  实际创建点证明。布局投影复用闭包的祖先链校验，保留可达读取经过的
+  帧，允许裁剪未被它观察的分支。共享的帧节点只检查一次。
+- 新用例在修改前复现布局投影拒绝。修复后覆盖独立分支的裁剪、两条
+  帧来边的汇合、汇合后的出栈和错误深度的拒绝，验证 200、201、
+  402 次观察的工作量增长。API 12/18 的 O0/O2 各编译并运行了新增的
+  嵌套普通与异步闭包样例，四组原生结果均为
+  `[["owner",1,true],["owner",1,true]]`，帧观察均保留创建者入口深度 1。
+- 对第 9,704 条的原始字节码核对了 8 个方法中的 11 个类读取。
+  其中派生构造器在自己的入口帧读取，异步箭头函数 11390054 在原始
+  PC 425 需要继续沿创建者链。完整导出仍停在入口方法 11390083。
+  PC 3 的模块环境分配与 PC 35 的类写槽需要源码绑定和静态初始化顺序
+  的共同证明。成员读取也还需要绑定到源码中的实际类名。
+- 11 项定向 CTest 通过。第 9,301 至 9,900 条复扫仍为 596/600，
+  600 条清单记录及 2,988 份已有产物逐字节一致。进程峰值 RSS 为
+  169,312,256 字节。实测数据见 `build/review/ordered-9704/frame-ancestry/`
+  的 `big.tsv`、`nested-*.runtime.log`、`range.log` 及 `comparison.json`。
