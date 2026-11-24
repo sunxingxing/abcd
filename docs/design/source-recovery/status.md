@@ -20430,3 +20430,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   完成保护证明拒绝。证据位于 `build/review/ordered-6800/` 的
   `6620-6920/manifest.json`、`batch-comparison.json`、`fixture.log`、
   `invoke-probe.log` 和 `ctest.log`。
+
+### 第 6,862 和 6,865 条对象参数中的原生嵌套初始化（2026-11-24，Codex）
+
+- 两个手势页面方法先读出对话框方法，再构造包含嵌套字面量与可选回调的
+  对象参数。字段求值证明将内层对象写入自身字段时使用的基对象误算为独立
+  读取，错误要求内层分配同时属于原生初始化和普通内联。
+- 字段求值验证复用已证明的原生初始化归属。定义的基对象参与原生初始化，
+  向父字段传递的完整内层字面量仍由普通操作数校验负责。原有的用途数量、
+  方法接收者、求值顺序和异常快照检查继续覆盖整个调用。
+- O0/O2 的 API 12/24 嵌套调用差分共通过 680 次，其中新增原生内层
+  字面量与可选回调的用例为 136 次。正式导出的
+  `onBackPressed`、`onCannotVerifyClicked` 分别保留 204、242 条 PC
+  映射。两份文件通过 Node 语法检查，方法在 UI 替身下各执行 10 个场景。
+- 本组定向 CTest 通过 10/11。现有 `literal_field_forests_source_test`
+  在 TDZ 负例的诊断断言失败，变更前的构建在同一行得到相同诊断。
+  正向行为和新的嵌套字面量用例通过。见 `field-ctest.log`、
+  `literal-forests-parent.log`、`field-fixture.log` 和 `gesture-probe.log`。
+- 最终连续复扫第 6,620 至 6,920 条，301/301 完整。与第 6,800 条
+  恢复后的清单相比，这次仅第 6,862、6,865 条变为完整，其余 299 条的
+  1,495 份文件逐字节一致。此次进程峰值 RSS 为 158,171,136 字节。
+  清单和差分位于 `build/review/ordered-6800/` 的
+  `6620-6920-final/manifest.json` 和 `final-comparison.json`。
