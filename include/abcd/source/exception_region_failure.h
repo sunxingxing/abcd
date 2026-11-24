@@ -4,6 +4,13 @@
 #include "abcd/analysis/value_ir.h"
 #include <array>
 namespace abcd::source {
+enum class FrameCloseArrivalKind : std::uint8_t { kCloseFailure, kNonThrowingComparison };
+struct FrameCloseArrival {
+  abc::CodeOffset pc;
+  FrameCloseArrivalKind kind;
+  analysis::ExceptionNodeId source;
+  std::uint8_t successor;
+};
 // A normal exit is either a real original edge or a nested region summary.
 // Continuation is the proven corridor endpoint; target is the raw edge target.
 struct ExceptionExitEvidence {

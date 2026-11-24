@@ -156,7 +156,7 @@ struct CloseCompletionSummary {
 // bounded by an input-sized N log N work grant, and all storage is prepaid.
 [[nodiscard]] std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
-    const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
     std::shared_ptr<const CompletionPorts> = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits,
     const VerifiedCompletionPorts* = nullptr);
@@ -165,7 +165,7 @@ struct CloseCompletionSummary {
 // members, omissions and telemetry are never inputs to discovery.
 [[nodiscard]] std::variant<std::uint64_t, CloseCompletionFailure> VerifyCloseCompletion(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
-    const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, const CloseCompletionSummary&, analysis::SemanticBudget = {}, SourceContract = kSourceContract,
     const VerifiedCompletionPorts* = nullptr);
 }  // namespace abcd::source

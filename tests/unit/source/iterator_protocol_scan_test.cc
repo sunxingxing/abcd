@@ -1,4 +1,5 @@
 #include "../../../src/source/iterator_protocol_scan.h"
+#include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/corpus/abc_file.h"
 #include "analysis/ssa_fixture.h"
@@ -88,6 +89,22 @@ void Method(const IteratorKeyInput& file, const abc::MethodInfo& method) {
   auto forged = graph;
   forged.exceptional_exits.erase(forged.exceptional_exits.begin());
   Check(std::holds_alternative<IteratorScanFailure>(VerifyIteratorCandidates(forged, input, regions, keys, scan)));
+  // Control analysis can use the same original phases without a static cell
+  // binding proof. It still independently checks the imported dispatch.
+  auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const FramedValueInput physical{flow, ssa, values, frame,
+      std::make_shared<const EnvironmentFrames>(std::move(frames))};
+  const auto framed = std::get<FramedValueProgram>(BuildFramedValues(physical));
+  const auto& framed_graph = framed.Graph();
+  const auto framed_regions = std::get<ExceptionPlan>(BuildExceptionPlan(body, framed_graph, physical));
+  const auto framed_keys = std::get<IteratorKeys>(ResolveIteratorKeys(file, method.offset, framed_graph));
+  const auto framed_scan = std::get<IteratorProtocolScan>(
+      ScanIteratorProtocols(framed_graph, physical, framed_regions, framed_keys));
+  Check(framed_scan.regions == scan.regions && framed_scan.candidates == scan.candidates);
+  auto forged_frames = framed_graph;
+  forged_frames.exceptional_exits.erase(forged_frames.exceptional_exits.begin());
+  Check(std::holds_alternative<IteratorScanFailure>(
+      VerifyIteratorCandidates(forged_frames, physical, framed_regions, framed_keys, framed_scan)));
   Check(std::get<IteratorScanFailure>(ScanIteratorProtocols(graph,input,regions,keys,{0})).kind == IteratorScanError::kResourceLimit);
   Check(std::get<IteratorScanFailure>(ScanIteratorProtocols(graph,input,regions,keys,{64*1024*1024,0})).kind == IteratorScanError::kWorkLimit);
   std::size_t low = 0, high = scan.allocated_bytes;

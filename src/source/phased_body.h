@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_PHASED_BODY_H_
 
 #include "abcd/analysis/environment_renewal.h"
+#include "abcd/source/exception_region_failure.h"
 #include "class_creator.h"
 #include "completion_ports.h"
 #include "iterator_continuation.h"
@@ -31,6 +32,7 @@ struct PhasedFlowFailure {
   std::shared_ptr<const analysis::FramedValueProgram> framed_values;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  std::vector<FrameCloseArrival> frame_close_arrivals;
 };
 struct PhasedInputFailure {
   analysis::ExceptionInputFailure cause;

@@ -260,7 +260,9 @@ std::variant<PhasedImportProof, ValueImportFailure> detail::VerifyPhaseGraph(
   } catch (const std::length_error&) { return ValueImportFailure{Error::kResourceLimit, {}}; }
 }
 std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
-    const ValueProgram& graph, const PhasedValueInput& input, SemanticBudget budget) {
-  return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{input}, budget);
+    const ValueProgram& graph, const PhasedControlInput& input, SemanticBudget budget) {
+  if (const auto* bound = input.Bound())
+    return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*bound}, budget);
+  return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*input.Framed()}, budget);
 }
 }  // namespace abcd::analysis

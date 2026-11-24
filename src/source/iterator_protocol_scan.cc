@@ -33,7 +33,7 @@ struct Facts {
   std::pmr::vector<std::optional<OpId>> next;
   std::pmr::vector<std::uint32_t> next_count;
   std::pmr::vector<std::optional<TryId>> enclosing_handler;
-  Facts(const ValueProgram& g, const PhasedValueInput& input, const ExceptionPlan& regions,
+  Facts(const ValueProgram& g, const PhasedControlInput& input, const ExceptionPlan& regions,
       const IteratorKeys& names, Quota& q)
       : acquired(g.values.size(), {}, &q.memory), keys(g.ops.size(), {}, &q.memory),
         next(&q.memory), next_count(&q.memory), enclosing_handler(regions.regions.size(), {}, &q.memory) {
@@ -104,7 +104,7 @@ struct Facts {
     return {};
   }
 };
-IteratorOccurrence Locate(const ValueProgram& graph, const PhasedValueInput& input, OpId op, Quota& q) {
+IteratorOccurrence Locate(const ValueProgram& graph, const PhasedControlInput& input, OpId op, Quota& q) {
   const auto& operation = graph.ops[op.value];
   q.Require(operation.block.value < graph.phases.size());
   const auto& phase = graph.phases[operation.block.value];
@@ -114,13 +114,13 @@ IteratorOccurrence Locate(const ValueProgram& graph, const PhasedValueInput& inp
   const auto& instruction = input.flow.instructions[node.instruction.value];
   return {op, phase.input, instruction.origin, instruction.pc};
 }
-std::optional<TryId> Dispatch(const PhasedValueInput& input, const IteratorOccurrence& site) {
+std::optional<TryId> Dispatch(const PhasedControlInput& input, const IteratorOccurrence& site) {
   const auto& edge = input.flow.nodes[site.before.value].exception;
   return edge && edge->target ? std::optional{edge->target->region} : std::nullopt;
 }
 }
 std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
-    const ValueProgram& graph, const PhasedValueInput& input, const ExceptionPlan& regions,
+    const ValueProgram& graph, const PhasedControlInput& input, const ExceptionPlan& regions,
     const IteratorKeys& keys, SemanticBudget budget) {
   try {
     Quota q(budget); Facts facts(graph, input, regions, keys, q);
@@ -164,7 +164,7 @@ std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
   } catch (const std::length_error&) { return IteratorScanFailure{IteratorScanError::kResourceLimit}; }
 }
 std::variant<std::uint64_t, IteratorScanFailure> VerifyIteratorCandidates(
-    const ValueProgram& graph, const PhasedValueInput& input, const ExceptionPlan& regions,
+    const ValueProgram& graph, const PhasedControlInput& input, const ExceptionPlan& regions,
     const IteratorKeys& keys, const IteratorProtocolScan& scan, SemanticBudget budget) {
   try {
     Quota q(budget); Facts facts(graph, input, regions, keys, q);

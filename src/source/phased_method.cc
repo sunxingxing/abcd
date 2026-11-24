@@ -213,6 +213,105 @@ void RetainCloseSummary(PhaseBudget& quota,const CloseCompletionSummary& summary
     }
   }
 }
+
+std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
+    const PhasedModuleBinding& binding, abc::EntityOffset method, SourceContract contract,
+    const analysis::FramedValueInput& framed, const analysis::FramedValueProgram& values,
+    analysis::ExceptionNodeId join, PhaseBudget& owner) {
+  using namespace analysis;
+  if (framed.flow.nodes[join.value].phase != ExceptionPhase::kCatch ||
+      ExternalExceptionNoHole(contract) != ExternalExceptionPolicy::kNoHoleV1) return {};
+  const auto& graph = values.Graph();
+  PhaseBudget quota(owner.Remaining());
+  const auto has_iterator = std::ranges::any_of(graph.ops, [&](const auto& op) {
+    quota.Step();
+    return op.life == ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
+  });
+  if (!has_iterator) return {};
+  auto exceptions = BuildExceptionPlan(body, graph, framed, quota.Remaining());
+  const auto* plan = std::get_if<ExceptionPlan>(&exceptions);
+  if (!plan) return {};
+  quota.Admit(plan->allocated_bytes); quota.Step(plan->work);
+  auto resolved = ResolveIteratorKeys({binding.file, binding.header, binding.index}, method, graph, quota.Remaining());
+  const auto* keys = std::get_if<IteratorKeys>(&resolved);
+  if (!keys) return {};
+  quota.Admit(keys->retained_bytes); quota.Step(keys->work);
+  auto scanned = ScanIteratorProtocols(graph, framed, *plan, *keys, quota.Remaining());
+  const auto* scan = std::get_if<IteratorProtocolScan>(&scanned);
+  if (!scan) return {};
+  quota.Admit(scan->retained_bytes); quota.Step(scan->work);
+  auto analyzed = AnalyzeCloseCompletion(body, binding.header.profile, graph, framed, *plan, *keys, *scan,
+      quota.Remaining(), contract);
+  const auto* completion = std::get_if<CloseCompletionSummary>(&analyzed);
+  if (!completion) return {};
+  quota.Step(completion->work);
+  RetainCloseSummary(quota, *completion);
+
+  struct Arrival {
+    CompletionEdge edge;
+    std::optional<FrameCloseArrivalKind> kind;
+  };
+  auto selected = framed.frames->Before(join);
+  if (!selected) return {};
+  const auto incoming = framed.frames->Inputs(*selected);
+  std::vector<Arrival> arrivals;
+  quota.Admit(incoming.size(), sizeof(Arrival));
+  arrivals.reserve(incoming.size());
+  quota.Admit(arrivals.capacity() - incoming.size(), sizeof(Arrival));
+  for (const auto& input : incoming) {
+    quota.Step();
+    if (const auto* edge = std::get_if<EnvironmentFrameEdge>(&input.edge);
+        edge && edge->kind == ExceptionArcKind::kException &&
+        framed.flow.nodes[edge->source.value].successors[edge->ordinal].target == join)
+      arrivals.push_back({{edge->source, edge->ordinal}, {}});
+  }
+  if (arrivals.empty()) return {};
+  std::sort(arrivals.begin(), arrivals.end(), [&](auto a, auto b) { quota.Step(); return a.edge < b.edge; });
+  const auto classify = [&](CompletionEdge edge, FrameCloseArrivalKind kind) {
+    quota.Step();
+    const auto found = std::lower_bound(arrivals.begin(), arrivals.end(), edge,
+        [&](const auto& a, auto b) { quota.Step(); return a.edge < b; });
+    if (found == arrivals.end() || found->edge != edge) return true;
+    if (found->kind && *found->kind != kind) return false;
+    found->kind = kind;
+    return true;
+  };
+  for (const auto& region : completion->regions) {
+    quota.Step();
+    if (!region.outcomes || !region.boundary || region.boundary->entry_coverage != CloseProofState::kVerified) continue;
+    for (const auto& member : region.members) {
+      quota.Step();
+      if (member.role != CloseMemberRole::kComparison) continue;
+      const auto& node = framed.flow.nodes[member.node.value];
+      for (std::uint8_t e = 0; e < node.successor_count; ++e)
+        if (node.successors[e].kind == ExceptionArcKind::kException &&
+            !classify({member.node, e}, FrameCloseArrivalKind::kNonThrowingComparison)) return {};
+    }
+    for (const auto& port : region.boundary->ports) {
+      quota.Step();
+      if (port.pending.kind != PendingCompletionKind::kThrow || port.outcome.gap != CloseOutcomeGap::kNone) continue;
+      const auto kind = port.outcome.kind;
+      if (kind != CloseOutcomeKind::kGetterThrow && kind != CloseOutcomeKind::kCallThrow &&
+          kind != CloseOutcomeKind::kPrimitiveResult) continue;
+      if (const auto* edge = std::get_if<CompletionEdge>(&port.exit);
+          edge && !classify(*edge, FrameCloseArrivalKind::kCloseFailure)) return {};
+    }
+  }
+  const auto count = std::ranges::count_if(arrivals, [&](const auto& arrival) { quota.Step(); return arrival.kind.has_value(); });
+  std::vector<FrameCloseArrival> result;
+  quota.Admit(count, sizeof(FrameCloseArrival));
+  result.reserve(count);
+  quota.Admit(result.capacity() - count, sizeof(FrameCloseArrival));
+  for (const auto& arrival : arrivals) {
+    quota.Step();
+    if (!arrival.kind) continue;
+    const auto& site = framed.flow.instructions[framed.flow.nodes[arrival.edge.source.value].instruction.value];
+    result.push_back({site.origin.value_or(site.pc), *arrival.kind, arrival.edge.source, arrival.edge.successor});
+  }
+  owner.Admit(result.capacity(), sizeof(FrameCloseArrival));
+  owner.Step(quota.Work());
+  return result;
+}
 }  // namespace
 
 PhasedMethod::PhasedMethod(std::unique_ptr<const Storage> storage) : storage_(std::move(storage)) {}
@@ -433,10 +532,27 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             auto remaining = quota.Remaining();
             if (values->AllocatedBytes() <= remaining.bytes) {
               remaining.bytes -= values->AllocatedBytes();
-              auto imported = BuildFramedValues({flow, ssa, *values, frame, join->frames}, remaining);
+              const FramedValueInput framed{flow, ssa, *values, frame, join->frames};
+              auto imported = BuildFramedValues(framed, remaining);
               if (auto* projected = std::get_if<FramedValueProgram>(&imported)) {
                 quota.Admit(projected->AllocatedBytes());
                 quota.Step(projected->Work());
+                if (binding) {
+                  // The unbound value facts remain live with the projected
+                  // graph while the close relation is checked.
+                  auto allowance = quota.Remaining();
+                  if (values->AllocatedBytes() <= allowance.bytes) {
+                    allowance.bytes -= values->AllocatedBytes();
+                    PhaseBudget close(allowance);
+                    try {
+                      failure.frame_close_arrivals = CloseArrivals(body, *binding, context.Target(),
+                          context.Identity().contract, framed, *projected, join->phase, close);
+                      quota.Admit(close.Bytes()); quota.Step(close.Work());
+                    } catch (Error error) {
+                      if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+                    }
+                  }
+                }
                 failure.framed_values = quota.Shared<const FramedValueProgram>(std::move(*projected));
               }
             }

@@ -30,6 +30,27 @@ struct FramedValueInput {
   const abc::FrameLayout& frame;
   std::shared_ptr<const EnvironmentFrames> frames;
 };
+// Borrow for the duration of a control analysis. Catch topology and iterator
+// completion can be checked on either exact import without asserting a static
+// binding for a dynamically selected lexical frame.
+class PhasedControlInput {
+ public:
+  PhasedControlInput(const PhasedValueInput& input)
+      : flow(input.flow), ssa(input.ssa), values(input.values), frame(input.frame), bound_(&input) {}
+  PhasedControlInput(const FramedValueInput& input)
+      : flow(input.flow), ssa(input.ssa), values(input.values), frame(input.frame), framed_(&input) {}
+
+  const ExceptionFlow& flow;
+  const ExceptionSsa& ssa;
+  const ExceptionValueFlow& values;
+  const abc::FrameLayout& frame;
+  const PhasedValueInput* Bound() const { return bound_; }
+  const FramedValueInput* Framed() const { return framed_; }
+
+ private:
+  const PhasedValueInput* bound_ = nullptr;
+  const FramedValueInput* framed_ = nullptr;
+};
 // Working value/phase correspondence for a method with edge-selected frames.
 // Reads retain their original VM domains, including Unknown. This immutable
 // owner has no conversion to a source-certified PhasedValueInput or PhasedBody.
@@ -67,6 +88,6 @@ BuildFramedValues(const FramedValueInput&, SemanticBudget = {});
     const PhasedValueInput& input, SemanticBudget budget = {});
 // Independent comparison of the unedited graph, not another importer run.
 [[nodiscard]] std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
-    const ValueProgram& graph, const PhasedValueInput& input, SemanticBudget budget = {});
+    const ValueProgram& graph, const PhasedControlInput& input, SemanticBudget budget = {});
 }  // namespace abcd::analysis
 #endif

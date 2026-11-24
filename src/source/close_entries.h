@@ -95,7 +95,7 @@ struct CloseEntries {
 // every buffer/delegated grant is prepaid. Exhaustion refuses the whole query.
 [[nodiscard]] std::variant<CloseEntries, CloseEntryFailure> DeriveCloseEntries(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
-    const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, analysis::SemanticBudget = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
 // Rebuilds indexes and derivations from immutable inputs. Producer discovery
 // uses forward dominator stacks; verification discovers guards backwards on
@@ -104,7 +104,7 @@ struct CloseEntries {
 // shared; this is not a second implementation of the pinned interpreter.
 [[nodiscard]] std::variant<std::uint64_t, CloseEntryFailure> VerifyCloseEntries(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
-    const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, const CloseEntries&, analysis::SemanticBudget = {}, analysis::CompletionReplay = analysis::CompletionReplay::kAwaits);
 }  // namespace abcd::source
 #endif

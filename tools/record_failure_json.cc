@@ -86,6 +86,20 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if (member.creation_pc) item["creation_pc"] = member.creation_pc->value;
         if (member.node) item["exception_node"] = member.node->value;
         if (member.value) item["value"] = member.value->value;
+        if (!member.frame_close_arrivals.empty()) {
+          auto& arrivals = item["frame_close_arrivals"] = nlohmann::json::array();
+          for (const auto& arrival : member.frame_close_arrivals) {
+            const auto kind = [&] {
+              switch (arrival.kind) {
+                case source::FrameCloseArrivalKind::kCloseFailure: return "close_failure";
+                case source::FrameCloseArrivalKind::kNonThrowingComparison: return "non_throwing_comparison";
+              }
+              std::terminate();
+            }();
+            arrivals.push_back({{"pc", arrival.pc.value}, {"kind", kind},
+                {"source", arrival.source.value}, {"successor", arrival.successor}});
+          }
+        }
         omissions.push_back(std::move(item));
       }
     } else if constexpr (std::is_same_v<T, source::RouteRefusal>) {

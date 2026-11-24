@@ -935,6 +935,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           };
           if (const auto* proof = std::get_if<PhasedFlowFailure>(&gap.failure)) {
             item.node = proof->renewal->frame_join->phase;
+            retain(proof->frame_close_arrivals.size() * sizeof(FrameCloseArrival));
+            item.frame_close_arrivals = proof->frame_close_arrivals;
+            retain((item.frame_close_arrivals.capacity() - item.frame_close_arrivals.size()) * sizeof(FrameCloseArrival));
             append_causes(*proof->renewal);
           }
           if (const auto* proof = std::get_if<PhasedControlFailure>(&gap.failure)) {
@@ -962,7 +965,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
           }
-          omitted_members.push_back(item);
+          omitted_members.push_back(std::move(item));
         };
         for (const auto& gap : definition.omissions) append(gap);
         if (definition.constructor) queue_family(definition.constructor->Family());

@@ -81,7 +81,7 @@ struct ExitWitnessRange {std::size_t first,count;};
 class Derivation {
  public:
   Derivation(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& graph,
-      const PhasedValueInput& input,const ExceptionPlan& regions,const IteratorKeys& keys,
+      const PhasedControlInput& input,const ExceptionPlan& regions,const IteratorKeys& keys,
       const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,CompletionReplay replay)
       : body_(body),profile_(profile),g_(graph),in_(input),regions_(regions),keys_(keys),scan_(scan),q_(budget),
         before_(&q_.memory),commit_(&q_.memory),catch_(&q_.memory),copy_(&q_.memory),deps_(&q_.memory),
@@ -1392,7 +1392,7 @@ class Derivation {
     return close;
   }
   const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;
-  const PhasedValueInput& in_;const ExceptionPlan& regions_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
+  const PhasedControlInput& in_;const ExceptionPlan& regions_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
   mutable Quota q_;ValueIdentities identities_;DominatorTree dom_;EdgeDominance edge_dom_;LoopForest loops_;
   std::pmr::vector<std::optional<ExceptionNodeId>> before_,commit_,catch_;
   std::pmr::vector<std::optional<SsaValueId>> copy_;
@@ -1431,7 +1431,7 @@ bool Same(const CompletionEntry& a,const CompletionEntry& b) {
   return a.edge==b.edge && a.pending==b.pending && a.binding==b.binding;
 }
 std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& graph,const PhasedValueInput& input,
+    abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,bool reverse,CompletionReplay replay) {
   try {
     Derivation proof(body,profile,graph,input,regions,keys,scan,budget,reverse,replay);
@@ -1453,12 +1453,12 @@ CloseEntryFailure NativeAdvanceFailure(const MixedIteratorAdvance& mixed) {
   return {CloseEntryError::kAdvanceIdentity,mixed.protocol,mixed.cached_next,mixed.call.before,{},mixed.call,mixed.sources};
 }
 std::variant<CloseEntries,CloseEntryFailure> DeriveCloseEntries(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& graph,const PhasedValueInput& input,
+    abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,CompletionReplay replay) {
   return Build(body,profile,graph,input,regions,keys,scan,budget,false,replay);
 }
 std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& graph,const PhasedValueInput& input,
+    abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
     const CloseEntries& supplied,SemanticBudget budget,CompletionReplay replay) {
   const auto rebuilt=Build(body,profile,graph,input,regions,keys,scan,budget,true,replay);

@@ -29,7 +29,7 @@ class RegionQuota {
   SemanticBudget remaining_;
 };
 ExceptionRegions Layout(const abc::MethodBody& body, const ValueProgram& graph,
-                        const PhasedValueInput& input, RegionQuota& quota) {
+                        const PhasedControlInput& input, RegionQuota& quota) {
   const auto verified = VerifyImportedPhases(graph, input, quota.Remaining());
   if (const auto* error = std::get_if<ValueImportFailure>(&verified)) {
     switch (error->kind) {
@@ -197,7 +197,7 @@ class RegionIndex {
 
 std::variant<ExceptionPlan, ExceptionPlanError, ExceptionPlanFailure> BuildExceptionPlan(
     const abc::MethodBody& body, const ValueProgram& graph,
-    const PhasedValueInput& input, SemanticBudget budget) {
+    const PhasedControlInput& input, SemanticBudget budget) {
   try {
     RegionQuota quota(budget);
     ExceptionPlan plan;
@@ -228,7 +228,7 @@ std::variant<ExceptionPlan, ExceptionPlanError, ExceptionPlanFailure> BuildExcep
 }
 std::variant<std::uint64_t, ExceptionPlanError> VerifyExceptionPlan(
     const abc::MethodBody& body, const ValueProgram& graph,
-    const PhasedValueInput& input, const ExceptionPlan& plan, SemanticBudget budget) {
+    const PhasedControlInput& input, const ExceptionPlan& plan, SemanticBudget budget) {
   try {
     RegionQuota quota(budget);
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
