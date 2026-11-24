@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const [structure, compiler, ark] = process.argv.slice(2);
+const directory = mkdtempSync(join(tmpdir(), 'abcd-lexical-close-reentry-'));
+const variants = [
+  ['sync', false, false],
+  ['async', true, false],
+  ['writable', true, true],
+];
+
+function sourceProbe(suspends, writable) {
+  return `const shared = {id: "module"};
+export ${suspends ? 'async ' : ''}function probe(items, choose, log) {
+  let count = 0;
+  const getCount = () => count;
+  for (${writable ? 'let' : 'const'} value of items) {
+    const get = () => value;
+    ${writable ? 'const set = next => value = next;' : ''}
+    try {
+      count++;
+      if (${suspends ? 'await ' : ''}choose(get, getCount, shared${writable ? ', set' : ''})) return value;
+    } catch (error) {
+      log(error);
+      continue;
+    }
+  }
+  return count;
+}
+`;
+}
+
+// Independent executable model for this fixture. A successful property read
+// commits to the advance binding before close is called. Both the return path
+// and the catch path pop once. Escaped closures retain their original cells.
+function arkModel(suspends, writable) {
+  return `const moduleEnvironment = {parent: {slot: undefined}, slot: {id: "module"}};
+function requireObject(value) {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) throw new TypeError();
+  return value;
+}
+export ${suspends ? 'async ' : ''}function probe(items, choose, log) {
+  const method = {parent: moduleEnvironment, slot: 0};
+  const getCount = () => method.slot;
+  let environment = method;
+  const iterator = requireObject(items[Symbol.iterator]());
+  let advance = iterator.next;
+  for (;;) {
+    const result = requireObject(Reflect.apply(advance, iterator, []));
+    if (result.done) return environment.slot;
+    const iteration = {parent: environment, slot: result.value};
+    const get = () => iteration.slot;
+    ${writable ? 'const set = next => iteration.slot = next;' : ''}
+    environment = iteration;
+    try {
+      ++environment.parent.slot;
+      if (${suspends ? 'await ' : ''}choose(get, getCount, environment.parent.parent.slot${writable ? ', set' : ''})) {
+        const value = iteration.slot;
+        environment = environment.parent;
+        advance = iterator.return;
+        if (advance != null) requireObject(Reflect.apply(advance, iterator, []));
+        return value;
+      }
+    } catch (error) {
+      log(error);
+    }
+    environment = environment.parent;
+  }
+}
+`;
+}
+
+async function observe(probe, mode, decision, suspends) {
+  const marker = {};
+  const trace = [];
+  const closures = [];
+  let step = 0;
+  let closeCalls = 0;
+  const iterator = {
+    next() {
+      if (this !== iterator) throw new Error('lost next receiver');
+      trace.push(['next', step]);
+      return step < 3 ? {value: ++step, done: false} : {done: true};
+    },
+    get return() {
+      trace.push(['get return']);
+      if (mode === 'getter') throw marker;
+      if (mode === 'absent') return undefined;
+      if (mode === 'null') return null;
+      return function close() {
+        if (this !== iterator) throw new Error('lost return receiver');
+        trace.push(['return', ++closeCalls]);
+        if (mode === 'call' || (mode === 'call-once' && closeCalls === 1)) throw marker;
+        if (mode === 'primitive' || (mode === 'primitive-once' && closeCalls === 1)) return 17;
+        return {done: true};
+      };
+    },
+  };
+  const items = {[Symbol.iterator]() { return iterator; }};
+  function choose(get, count, scope, set) {
+    const value = get();
+    const scopeLabel = Number.isNaN(scope) ? 'NaN' : (scope && scope.id) || 'no id';
+    trace.push(['choose', value, count(), scopeLabel]);
+    if (set) set(value + 20);
+    if (closures.length && closures[0].set) closures[0].set(99);
+    closures.push({get, set});
+    if (decision === 'reject' && value === 1) {
+      if (suspends) return Promise.reject(marker);
+      throw marker;
+    }
+    const stop = decision === 'stop' && value === 1;
+    return suspends ? Promise.resolve(stop) : stop;
+  }
+  const label = error => error === marker ? 'marker' : error.name;
+  let result;
+  try {
+    result = await probe(items, choose, error => trace.push(['caught', label(error)]));
+    result = ['return', Number.isNaN(result) ? 'NaN' : result];
+  } catch (error) {
+    result = ['throw', label(error)];
+  }
+  return {mode, decision, result, trace, retained: closures.map(entry => entry.get())};
+}
+
+async function samples(probe, suspends) {
+  const results = [];
+  // Getter failure comes last so we can observe persistence of the corrupted
+  // module cell in the subsequent invocations.
+  for (const mode of ['ok', 'absent', 'null', 'call', 'primitive', 'call-once', 'primitive-once', 'getter']) {
+    for (const decision of ['stop', 'continue', 'reject']) {
+      results.push(await observe(probe, mode, decision, suspends));
+    }
+  }
+  return results;
+}
+
+const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+const cause = [
+  {domain: 'abcd::source::PhasedMethodError', value: 2},
+  {domain: 'abcd::analysis::EnvironmentFlowError', value: 4},
+  {domain: 'abcd::analysis::EnvironmentRenewalError', value: 9},
+];
+function compile(input, output, api, level) {
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+    `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}`, input]);
+}
+
+try {
+  let nativeComparisons = 0;
+  for (const [name, suspends, writable] of variants) {
+    const source = sourceProbe(suspends, writable);
+    const modelSource = arkModel(suspends, writable);
+    const {probe: model} = await load(modelSource);
+    const expected = await samples(model, suspends);
+    const {probe: nativeJs} = await load(source);
+    const js = await samples(nativeJs, suspends);
+    const where = (mode, decision) => expected.findIndex(row => row.mode === mode && row.decision === decision);
+    const getter = where('getter', 'stop');
+    assert.deepEqual(expected[getter].result, ['return', 'NaN']);
+    assert.deepEqual(js[getter].result, ['throw', 'marker']);
+    assert.deepEqual(expected[getter].trace.filter(event => event[0] === 'choose'), [
+      ['choose', 1, 1, 'module'], ['choose', 2, 1, 'no id'], ['choose', 3, 1, 'no id'],
+    ]);
+    assert.equal(expected[getter + 1].trace.find(event => event[0] === 'choose').at(-1), 'NaN');
+    assert.deepEqual(expected[where('call-once', 'stop')].trace.slice(-3),
+      [['return', 1], ['caught', 'marker'], ['return', 2]]);
+    assert.deepEqual(expected[where('primitive-once', 'stop')].trace.slice(-3),
+      [['return', 1], ['caught', 'TypeError'], ['return', 2]]);
+    assert.deepEqual(expected[getter].retained, writable ? [99, 22, 23] : [1, 2, 3]);
+
+    const missingPop = (await load(modelSource.replace(
+      '        environment = environment.parent;\n', ''))).probe;
+    assert.deepEqual((await observe(missingPop, 'getter', 'stop', suspends)).result, ['return', 3]);
+    const keepNext = (await load(modelSource.replace(
+      'advance = iterator.return;\n        if (advance != null) requireObject(Reflect.apply(advance, iterator, []));',
+      'const close = iterator.return;\n        if (close != null) requireObject(Reflect.apply(close, iterator, []));'))).probe;
+    assert.notDeepEqual((await observe(keepNext, 'call-once', 'stop', suspends)).trace,
+      expected[where('call-once', 'stop')].trace);
+    if (writable) {
+      const byValue = (await load(modelSource.replace('const get = () => iteration.slot;',
+        'const captured = iteration.slot; const get = () => captured;'))).probe;
+      assert.notDeepEqual((await observe(byValue, 'getter', 'stop', suspends)).retained, expected[getter].retained);
+    }
+
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const nativeInput = join(directory, name + '-native.js');
+    if (ark) writeFileSync(nativeInput, source + observe.toString() + '\n' + samples.toString() +
+      `\nsamples(probe, ${suspends}).then(result => print(JSON.stringify(result)));\n`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      compile(input, output + '.abc', api, level);
+      execFileSync(structure, [output + '.abc', output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, 3, label);
+      assert.equal(record.source_complete, false, label);
+      assert.deepEqual(record.source_failure?.causes, cause, label);
+      assert.equal(record.executable, false, label);
+
+      if (ark) {
+        const moduleName = label + '-native';
+        const binary = join(directory, moduleName + '.abc');
+        compile(nativeInput, binary, api, level);
+        const traces = execFileSync(ark, [binary, moduleName], {encoding: 'utf8'})
+          .split('\n').find(line => line.startsWith('[{"mode":'));
+        assert.ok(traces, label);
+        assert.deepEqual(JSON.parse(traces), expected, label);
+        nativeComparisons += expected.length;
+      }
+    }
+  }
+  console.log(JSON.stringify({compiledRefusals: 12, nativeComparisons}));
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}

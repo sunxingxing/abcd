@@ -19542,3 +19542,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `VCDataHelper.ts`（9098704），`filterVerifiableCredentials`（9099169）
   在 PC 5560 的环境更新证明拒绝。验证见 `build/review/did-service-entry-ordered/`
   下的 `*-final-comparison.json`、`final-rename-check.log` 和 `final-vm.log`。
+
+## 关闭失败重入时的词法环境（2026-11-24，Codex）
+
+- 第 6,463 条 `VCDataHelper.ts`（9098704）仍待恢复。方法
+  `filterVerifiableCredentials`（9099169）中，PC 4418 的异常沿原始边携带
+  两层局部环境进入 PC 5557。PC 4470 先弹出一层，之后 PC 5406 的关闭重抛
+  和 PC 5455 的对象检查沿同一入口进入。处理器在 PC 5732 再次弹栈，经原回边
+  到 PC 130。PC 180 新建的环境保留当前父环境，PC 562 的深度 2、槽 0 访问
+  因此有可观察的绑定差异。现有终端需求证明正确地保留拒绝。
+- 同步、`await` 和可写捕获三个实编译探针在 API 12/18 O0/O2 均复现同一
+  诊断。独立的显式环境模型与桌面 Ark VM 的合并模块字节码通过 288 项轨迹
+  比较。覆盖关闭 getter、调用和结果检查，抛错后再次调用、缺失或空关闭方法、
+  原闭包继续读写，以及跨调用保存的模块槽变化。去掉提前弹栈、保留旧步进方法、
+  把捕获变成值快照三个变异均被检出。
+- 六项定向 CTest 通过。新测试验证现有拒绝及独立模型，完整导出仍待实现。
+  隔离于构建目录的诊断把关闭异常从词法工作视图移除后，原始入口分析继续，
+  完整原始边仍令工作值图的环境校验拒绝。下一阶段需在两处共用逐边环境状态，
+  并跟踪活动帧、实际父帧与捕获槽。详见
+  [设计](environment-renewal.md#catch-re-entry-with-observable-frame-ancestry)
+  及 `build/review/vc-data-helper-ordered/` 下的 `demand.log`、`shadow.log`、
+  `lexical-close-matrix.log` 和 `lexical-close-ctest.log`。
