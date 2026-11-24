@@ -39,9 +39,12 @@ ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile
   return std::get<ValueProgram>(std::move(imported));
 }
 enum class SendableOrderCase {
-  kDirect, kCopies, kWrongValue, kPublished, kReplacedHead, kInheritedSlot, kSlotRead
+  kDirect, kCopies, kWrongValue, kPublished, kReplacedHead, kInheritedSlot, kSlotRead,
+  kNoInitializer, kNoInitializerWrongValue
 };
 void SendableInitializerOrder(SendableOrderCase kind) {
+  const bool has_initializer = kind != SendableOrderCase::kNoInitializer &&
+      kind != SendableOrderCase::kNoInitializerWrongValue;
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
     const auto wire = static_cast<std::uint16_t>(code);
@@ -68,25 +71,29 @@ void SendableInitializerOrder(SendableOrderCase kind) {
     emit(abc::Opcode::kSTA_V8, {2});
     emit(abc::Opcode::kLDA_V8, {2});
   }
-  if (kind == SendableOrderCase::kWrongValue) emit(abc::Opcode::kLDUNDEFINED);
+  if (kind == SendableOrderCase::kWrongValue || kind == SendableOrderCase::kNoInitializerWrongValue)
+    emit(abc::Opcode::kLDUNDEFINED);
   const auto store_pc = bytes.size();
   emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4,
       {static_cast<std::uint8_t>(kind == SendableOrderCase::kInheritedSlot ? 0x11 : 0x10)});
   if (kind == SendableOrderCase::kSlotRead)
     emit(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4, {0x10});
-  emit(abc::Opcode::kLDA_V8, {1});
-  emit(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, 0});
-  emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, 1});
+  if (has_initializer) {
+    emit(abc::Opcode::kLDA_V8, {1});
+    emit(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, 0});
+    emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, 1});
+  }
   emit(abc::Opcode::kRETURNUNDEFINED);
 
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3, 0, {}));
   const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
   const auto found = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
-  test::Check(found.calls.size() == 1);
+  test::Check(found.calls.size() == static_cast<std::size_t>(has_initializer));
   const auto modules = std::make_shared<const ValueEnvironments>(
       std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph)));
-  test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, found.calls)) ==
-      ClassInitializerError::kFlow);
+  if (has_initializer)
+    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, found.calls)) ==
+        ClassInitializerError::kFlow);
   const auto projected = ProjectClassMembers(graph, found.calls, {}, {}, nullptr, {}, modules.get());
   auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, found.calls,
       ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {}, PhaseSelectionPlacement::kExpression,
@@ -103,20 +110,65 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   auto& schedule = std::get<EvaluationPlan>(evaluated);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, schedule)));
   const auto& projection = std::get<ClassProjection>(projected);
+  if (kind == SendableOrderCase::kNoInitializerWrongValue) {
+    test::Check(projection.sendable_stores.empty());
+    return;
+  }
   const auto& owners = projection.owners;
-  test::Check(owners[found.calls[0].method.value] == found.calls[0].creation &&
-      owners[found.calls[0].call.value] == found.calls[0].creation);
   test::Check(projection.sendable_stores.size() == 1);
   const auto& store = projection.sendable_stores.front();
-  test::Check(store.creation == found.calls[0].creation && store.initializer_call == found.calls[0].call &&
-      !owners[store.store.value] && graph.origins[graph.ops[store.store.value].origin.value].pc.value == store_pc);
+  if (has_initializer) {
+    test::Check(owners[found.calls[0].method.value] == found.calls[0].creation &&
+        owners[found.calls[0].call.value] == found.calls[0].creation);
+    test::Check(store.creation == found.calls[0].creation && store.initializer_call == found.calls[0].call);
+  } else test::Check(!store.initializer_call);
+  test::Check((owners.empty() || !owners[store.store.value]) &&
+      graph.origins[graph.ops[store.store.value].origin.value].pc.value == store_pc);
   test::Check(store.environment == modules->flow.allocations.front().environment && store.slot == LexicalSlot{1});
   test::Check(schedule.operations[store.store.value].kind == EvaluationKind::kRoot);
   for (const auto& allocation : modules->flow.allocations)
     test::Check(schedule.operations[allocation.instruction].kind == EvaluationKind::kRoot);
+  auto& witness = schedule.class_projection.sendable_stores.front();
+  const auto slot = witness.slot;
+  witness.slot = LexicalSlot{0};
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, schedule)));
+  witness.slot = slot;
   auto& placement = schedule.operations[store.store.value];
   placement.kind = EvaluationKind::kElidedPure;
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, schedule)));
+}
+std::uint64_t SendableClassStoreScale(std::uint16_t count) {
+  std::vector<std::uint8_t> bytes;
+  const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
+    const auto wire = static_cast<std::uint16_t>(code);
+    bytes.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+    bytes.insert(bytes.end(), args);
+  };
+  const auto lo = [](std::uint16_t value) { return static_cast<std::uint8_t>(value); };
+  const auto hi = [](std::uint16_t value) { return static_cast<std::uint8_t>(value >> 8); };
+  emit(abc::Opcode::kCALLRUNTIME_WIDENEWSENDABLEENV_PREF_IMM16, {lo(count), hi(count)});
+  for (std::uint16_t slot = 0; slot < count; ++slot) {
+    emit(abc::Opcode::kLDHOLE);
+    emit(abc::Opcode::kSTA_V8, {0});
+    emit(abc::Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8,
+        {0, 0, lo(slot), hi(slot), 9, 0, 0, 0, 0});
+    emit(abc::Opcode::kCALLRUNTIME_WIDESTSENDABLEVAR_PREF_IMM16_IMM16,
+        {0, 0, lo(slot), hi(slot)});
+  }
+  emit(abc::Opcode::kRETURNUNDEFINED);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 0, {}));
+  const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
+  const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
+  const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {}, &topology));
+  test::Check(projection.sendable_stores.size() == count);
+  for (std::uint16_t slot = 0; slot < count; ++slot) {
+    const auto& store = projection.sendable_stores[slot];
+    const auto& creation = std::get<ValueClassCreation>(graph.ops[store.creation.value].operation);
+    test::Check(store.slot == LexicalSlot{slot} && creation.constructor.value == slot &&
+        !store.initializer_call);
+  }
+  return projection.work;
 }
 void SendableReadSchedule() {
   const auto byte = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
@@ -875,8 +927,12 @@ int main(int argc, char** argv) {
   if (argc == 1) {
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
-        SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot, SendableOrderCase::kSlotRead})
+        SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot, SendableOrderCase::kSlotRead,
+        SendableOrderCase::kNoInitializer, SendableOrderCase::kNoInitializerWrongValue})
       SendableInitializerOrder(change);
+    const auto sendable_store_work = SendableClassStoreScale(200);
+    test::Check(SendableClassStoreScale(201) < 2 * sendable_store_work);
+    test::Check(SendableClassStoreScale(402) < 3 * sendable_store_work);
     SendableReadSchedule();
     PhasedPrototypeObservations();
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
