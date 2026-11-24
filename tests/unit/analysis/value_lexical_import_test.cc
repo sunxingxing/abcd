@@ -100,5 +100,21 @@ void Metadata() {
   test::Check(operands.count == 1 && !operands.write &&
       std::get<abc::RegisterId>(operands.operands[0].value).value == 3);
 }
+void UnsupportedOperationLocation() {
+  const abc::CodeOffset pc{37};
+  try {
+    (void)ImportValueOperation(AsyncEnter{}, pc);
+  } catch (const ValueImportFailure& failure) {
+    test::Check(failure.kind == ValueImportError::kUnsupportedOperation && failure.pc == pc);
+    return;
+  }
+  test::Check(false);
+}
 }  // namespace
-int main() { Import(Width::kNibble); Import(Width::kByte); Import(Width::kWord); Metadata(); }
+int main() {
+  Import(Width::kNibble);
+  Import(Width::kByte);
+  Import(Width::kWord);
+  Metadata();
+  UnsupportedOperationLocation();
+}

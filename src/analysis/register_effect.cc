@@ -219,6 +219,16 @@ RegisterEffect EffectOf(const PushEnvironment&) {
 RegisterEffect EffectOf(const CurrentEnvironment&) {
   return AccumulatorDefinition();
 }
+RegisterEffect EffectOf(const PushSendableEnvironment&) {
+  return AccumulatorDefinition();
+}
+RegisterEffect EffectOf(const SendableLoad&) { return AccumulatorDefinition(); }
+RegisterEffect EffectOf(const SendableStore&) {
+  RegisterEffect effect;
+  effect.reads[effect.read_count++] = Accumulator{};
+  return effect;
+}
+RegisterEffect EffectOf(const SendableClassLoad&) { return AccumulatorDefinition(); }
 RegisterEffect EffectOf(const LoadHole&) { return AccumulatorDefinition(); }
 RegisterEffect EffectOf(const HoleGuard& value) {
   RegisterEffect effect;

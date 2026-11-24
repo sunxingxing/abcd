@@ -55,8 +55,8 @@ EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame) {
     return ParameterEntry{reg->value - frame.first_parameter.value};
   return UnknownEntry{slot};
 }
-ValueOperation Operation(const SemanticOperation& operation) {
-  return std::visit([](const auto& op) -> ValueOperation {
+ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::CodeOffset> pc) {
+  return std::visit([pc](const auto& op) -> ValueOperation {
     using T = std::decay_t<decltype(op)>;
     if constexpr (std::is_same_v<T, ScalarAssignment>) {
       return std::visit([](const auto& expression) -> ValueOperation {
@@ -103,7 +103,7 @@ ValueOperation Operation(const SemanticOperation& operation) {
     } else if constexpr (std::is_same_v<T, FunctionCreation>) {
       if ((op.kind != CreationKind::kFunction || op.home_object != HomeObjectInput::kCurrentFunction) &&
           (op.kind != CreationKind::kMethod || op.home_object != HomeObjectInput::kAccumulator))
-        throw ValueImportFailure{Error::kUnsupportedOperation, {}};
+        throw ValueImportFailure{Error::kUnsupportedOperation, pc};
       return ValueFunctionCreation{op.kind, op.method, op.length.value, op.home_object, op.cache_slot};
     } else if constexpr (std::is_same_v<T, LexicalLoad>) {
       return ValueLexicalLoad{op.address};
@@ -132,7 +132,7 @@ ValueOperation Operation(const SemanticOperation& operation) {
         case OwnWriteKind::kStore: case OwnWriteKind::kDefineField:
           return ValueOwnWrite{op.kind, op.name, op.cache_slot, op.name_setting};
       }
-      throw ValueImportFailure{Error::kUnsupportedOperation, {}};
+      throw ValueImportFailure{Error::kUnsupportedOperation, pc};
     } else if constexpr (std::is_same_v<T, BranchOperation>) {
       return ValueBranch{op.predicate.op};
     } else if constexpr (std::is_same_v<T, JumpOperation>) {
@@ -177,7 +177,7 @@ ValueOperation Operation(const SemanticOperation& operation) {
         case GlobalOp::kInitConst: case GlobalOp::kInitMutable:
           return ValueGlobalWrite{op.operation, op.name};
       }
-      throw ValueImportFailure{Error::kUnsupportedOperation, {}};
+      throw ValueImportFailure{Error::kUnsupportedOperation, pc};
     } else if constexpr (std::is_same_v<T, LoadHole>) {
       return ValueHole{};
     } else if constexpr (std::is_same_v<T, AwaitValue>) {
@@ -204,7 +204,7 @@ ValueOperation Operation(const SemanticOperation& operation) {
     } else if constexpr (std::is_same_v<T, ApplyConstructorCall>) {
       return ValueConstructApply{op.profile_slot};
     } else {
-      throw ValueImportFailure{Error::kUnsupportedOperation, {}};
+      throw ValueImportFailure{Error::kUnsupportedOperation, pc};
     }
   }, operation);
 }
@@ -236,8 +236,8 @@ void LinkUse(ValueProgram& graph, OperandUse use) {
 }
 }  // namespace
 
-ValueOperation ImportValueOperation(const SemanticOperation& operation) {
-  return Operation(operation);
+ValueOperation ImportValueOperation(const SemanticOperation& operation, std::optional<abc::CodeOffset> pc) {
+  return Operation(operation, pc);
 }
 EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout& frame) {
   return Entry(slot, frame);
@@ -370,7 +370,7 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
         // Dead input storage carries provenance, not executable effects. Keep
         // the original operation in the immutable semantic input; a work NOP
         // permits environment analysis without calling an effectful pop pure.
-        graph.ops.push_back({reachable ? Operation(instruction.operation) : ValueOperation{ValueNop{}},
+        graph.ops.push_back({reachable ? Operation(instruction.operation, instruction.pc) : ValueOperation{ValueNop{}},
             {static_cast<std::uint32_t>(b)}, order, {}, 0, {},
             reachable ? instruction.effects.normal : LanguageEffect::kNone,
             reachable ? instruction.effects.before_throw : LanguageEffect::kNone,

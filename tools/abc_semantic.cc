@@ -257,6 +257,16 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
             static_cast<unsigned>(lifted->effects.before_throw);
         output["exceptional_completion"] =
             static_cast<unsigned>(lifted->effects.exceptional);
+        if (const auto* push = std::get_if<analysis::PushSendableEnvironment>(&lifted->operation))
+          output["sendable_environment"] = {{"kind", "allocate"}, {"slots", push->slots}};
+        else if (const auto* load = std::get_if<analysis::SendableLoad>(&lifted->operation))
+          output["sendable_environment"] = {{"kind", "load_slot"},
+              {"depth", load->address.depth.value}, {"slot", load->address.slot.value}};
+        else if (const auto* store = std::get_if<analysis::SendableStore>(&lifted->operation))
+          output["sendable_environment"] = {{"kind", "store_slot"},
+              {"depth", store->address.depth.value}, {"slot", store->address.slot.value}};
+        else if (const auto* self = std::get_if<analysis::SendableClassLoad>(&lifted->operation))
+          output["sendable_environment"] = {{"kind", "load_class"}, {"depth", self->depth.value}};
         if (const auto* created =
                 std::get_if<analysis::ClassCreation>(&lifted->operation)) {
           output["class_creation"] = {

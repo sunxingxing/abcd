@@ -184,7 +184,7 @@ std::optional<ValueImportFailure> VerifyImportedValues(
     if (op.order >= block.op_count || block.first_op.value + op.order != i)
       return fail(Error::kInvalidGraph, input.pc);
     try {
-      if (reachable ? op.operation != ImportValueOperation(input.operation) :
+      if (reachable ? op.operation != ImportValueOperation(input.operation, input.pc) :
           !std::holds_alternative<ValueNop>(op.operation)) return fail(Error::kInputMismatch, input.pc);
     } catch (const ValueImportFailure& error) { return error; }
     if (op.life == ValueLife::kRemoved) {

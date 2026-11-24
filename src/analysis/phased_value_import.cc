@@ -98,7 +98,7 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
       // This does not admit raw suspension: operation import still controls it.
       graph.origins.push_back({{op.value}, instruction.pc, instruction.origin,
           projected ? OriginDisposition::kElidedResetTransport : OriginDisposition::kRetained});
-      graph.ops.push_back({live ? ImportValueOperation(instruction.operation) : ValueOperation{ValueNop{}},
+      graph.ops.push_back({live ? ImportValueOperation(instruction.operation, instruction.pc) : ValueOperation{ValueNop{}},
           block, 0, {}, 0, {},
           live ? instruction.effects.normal : LanguageEffect::kNone,
           live ? instruction.effects.before_throw : LanguageEffect::kNone,

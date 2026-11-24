@@ -164,3 +164,28 @@ source567/620, only LruCache changed, zero status regressions and zero existing
 text/extension/position drift. Logs, comparison JSON and target round-trip JSON
 are under `/private/tmp/abcd-round74iii/`. No held-out/full-corpus/RSS benchmark
 or full-suite run was performed.
+
+## 模块环境与发送类构造器的语义（2026-11-25）
+
+- 锁定版 `RuntimeNewSendableEnv` 分配 Hole 初始化的共享存储，父节点取自
+  当前模块。解释器和汇编解释器在成功边写入累加器及模块环境头，异常边保留
+  原模块头和原寄存器状态。虽然 ISA 对分配指令标为 `acc: none`，两个运行
+  时实现都有成功后的 `SET_ACC`。
+- `ldsendablevar` 和 `stsendablevar` 沿模块环境的父链定位槽。读取可能
+  得到 Hole，名字检查仍由原守卫负责。槽写入保留累加器。分配及读写的操作数
+  校验复用词法指令解码器，并使用独立语义类型。普通帧的词法环境索引保持
+  原有定义，Sendable 模块分配的结果在值分析中属于内部值。
+- `ldsendableclass` 沿执行帧的普通父链抵达 `SFunctionEnv` 并读取其中
+  的构造器。构造器和成员的环境由 `SendableClassDefiner` 设置。跨类槽
+  读取继续使用模块身份，类自身读取需要验证实际拥有者。类创建时生成的
+  函数模块保存当时的环境头，后续替换原模块环境头时仍要区分两者。
+- 语义建图保留原生异常边。值导入目前在原 PC 明确拒绝未投影的操作。
+  发布前还需核对模块分配和各槽初始值、类的创建及闭包归属，并把静态槽
+  类型和初始化顺序接入现有类初始化证明。
+
+发布核对依据锁定 `OpenHarmony-v7.0-Release` 的
+`interpreter-inl.cpp`、`interpreter_assembly.cpp`、
+`runtime_stubs-inl.h` 的 `RuntimeNewSendableEnv`、
+`RuntimeLdSendableClass` 和 `RuntimeCreateSharedClass`，以及
+`class_info_extractor.cpp` 的 `SFunctionEnv` 初始化。
+真实记录、SDK 宽编码和运行样例见 `build/review/ordered-9704/`。

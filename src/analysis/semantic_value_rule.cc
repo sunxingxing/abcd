@@ -48,6 +48,10 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
       return ValueRule{ValueRuleKind::kFixed, ValueKinds::Hole()};
     } else if constexpr (std::is_same_v<T, PushEnvironment>) {
       return ValueRule{ValueRuleKind::kFixed, ValueKinds::Environment()};
+    } else if constexpr (std::is_same_v<T, PushSendableEnvironment>) {
+      // A module's shared allocation is internal and cannot stand in for
+      // the frame's ordinary LexicalEnv token.
+      return ValueRule{ValueRuleKind::kFixed, ValueKinds::OtherInternal()};
     } else if constexpr (std::is_same_v<T, StringLoad>) {
       return ValueRule{ValueRuleKind::kFixed, operation.kind != PoolTextKind::kString ? ValueKinds::Defined() : ValueKinds::String()};
     } else if constexpr (std::is_same_v<T, ThisProperty>) {
@@ -63,6 +67,7 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
     } else if constexpr (std::is_same_v<T, GlobalObjectLoad> ||
                          std::is_same_v<T, SymbolConstructorLoad> ||
                          std::is_same_v<T, FrameFunctionLoad> ||
+                         std::is_same_v<T, SendableClassLoad> ||
                          std::is_same_v<T, ArgumentSnapshot>) {
       return ValueRule{ValueRuleKind::kFixed, ValueKinds::Defined()};
     } else if constexpr (std::is_same_v<T, FrameThisLoad>) {
@@ -114,7 +119,7 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
       if (operation.request_namespace)
         return ValueRule{ValueRuleKind::kFixed, ValueKinds::Language()};
       return ValueRule{ValueRuleKind::kFixed, ValueKinds::Unknown()};
-    } else if constexpr (std::is_same_v<T, LexicalLoad> ||
+    } else if constexpr (std::is_same_v<T, LexicalLoad> || std::is_same_v<T, SendableLoad> ||
                          std::is_same_v<T, CurrentEnvironment>) {
       return ValueRule{ValueRuleKind::kFixed, ValueKinds::Unknown()};
     } else {
@@ -130,7 +135,7 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
                     std::is_same_v<T, ReturnOperation> ||
                     std::is_same_v<T, ThrowOperation> ||
                     std::is_same_v<T, ModuleStore> ||
-                    std::is_same_v<T, LexicalStore> ||
+                    std::is_same_v<T, LexicalStore> || std::is_same_v<T, SendableStore> ||
                     std::is_same_v<T, PopEnvironment> ||
                     std::is_same_v<T, SuperCheck>);
       return ScalarError::kMalformedInstruction;

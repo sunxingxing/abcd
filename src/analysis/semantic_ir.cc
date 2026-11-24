@@ -387,6 +387,23 @@ SemanticEffects Effects(const SemanticOperation& operation,
                            LanguageEffect::kEnvironmentWrite;
         } else if constexpr (std::is_same_v<T, CurrentEnvironment>) {
           effects.normal = LanguageEffect::kEnvironmentRead;
+        } else if constexpr (std::is_same_v<T, PushSendableEnvironment>) {
+          // OH7 RuntimeNewSendableEnv parents a Hole-filled shared allocation
+          // from the current module. Both interpreters publish the new head
+          // and write acc only after checking the allocation's result.
+          effects.before_throw = LanguageEffect::kAllocation |
+                                 LanguageEffect::kModuleRead;
+          effects.normal = effects.before_throw | LanguageEffect::kModuleWrite;
+          effects.exceptional = ExceptionalCompletion::kMayThrow;
+          effects.exception_cause = ExceptionCause::kResourceExhaustion;
+        } else if constexpr (std::is_same_v<T, SendableLoad>) {
+          // These raw slot accesses have no TDZ guard or language dispatch.
+          // Module identity, parent depth and slot bounds need separate proof.
+          effects.normal = LanguageEffect::kModuleRead | LanguageEffect::kLexicalRead;
+        } else if constexpr (std::is_same_v<T, SendableStore>) {
+          effects.normal = LanguageEffect::kModuleRead | LanguageEffect::kLexicalWrite;
+        } else if constexpr (std::is_same_v<T, SendableClassLoad>) {
+          effects.normal = LanguageEffect::kEnvironmentRead;
         } else if constexpr (std::is_same_v<T, ClassCreation>) {
           // Pinned RuntimeCreateClassWithBuffer and
           // RuntimeSetClassInheritanceRelationship capture env/module and
