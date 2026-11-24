@@ -423,7 +423,8 @@ if(BUILD_TESTING)
   if(ABCD_NODE_EXECUTABLE AND ABCD_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc")
     add_test(NAME big_filter_credentials_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_filter_credentials.mjs
-      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc)
+      $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/samples/big.abc
+      $<TARGET_FILE:abc_semantic>)
     set_tests_properties(big_filter_credentials_test PROPERTIES TIMEOUT 90)
     add_test(NAME big_close_frame_slot_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/big_close_frame_slot.mjs

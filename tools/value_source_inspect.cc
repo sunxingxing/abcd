@@ -137,6 +137,63 @@ int Refused(std::ostream& output, MethodRouteReceipt receipt, InspectionError er
   return EXIT_FAILURE;
 }
 
+std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, abc::EntityOffset record_id, const RouteInputIdentity& identity,
+    RecordSourceMode mode, RecordPrintDiagnostics* diagnostics,
+    const analysis::MethodRoleIndex* roles = nullptr,
+    const analysis::ClassMethodSites* classes = nullptr) {
+  const auto owner = std::find_if(index.records.begin(), index.records.end(),
+      [&](const abc::RecordInfo& record) { return record.offset == record_id; });
+  if (owner == index.records.end()) return InspectionError::kLookup;
+  const auto packaging = abc::DetectFilePackaging(file, header, index);
+  const auto* packed = std::get_if<abc::FilePackaging>(&packaging);
+  if (!packed) return InspectionError::kLookup;
+  const auto context = ReadRecordModuleContext(file, header, index, *owner, *packed);
+  const auto* ready = std::get_if<RecordModuleContext>(&context);
+  if (!ready) return InspectionError::kLookup;
+
+  std::optional<analysis::MethodRoleIndex> record_roles;
+  if (!roles) {
+    auto built = analysis::MethodRoleIndex::Build(file, header, index, lookup);
+    auto* result = std::get_if<analysis::MethodRoleIndex>(&built);
+    if (!result) return InspectionError::kLookup;
+    roles = &record_roles.emplace(std::move(*result));
+  }
+  const auto functions = analysis::FunctionCreationSites::Build(file, header, index, lookup);
+  const auto* function_sites = std::get_if<analysis::FunctionCreationSites>(&functions);
+  if (!function_sites) return InspectionError::kSites;
+  std::optional<analysis::ClassMethodSites> record_classes;
+  if (!classes) {
+    auto built = analysis::ClassMethodSites::Build(file, header, index, lookup);
+    auto* result = std::get_if<analysis::ClassMethodSites>(&built);
+    if (!result) return InspectionError::kSites;
+    classes = &record_classes.emplace(std::move(*result));
+  }
+  return BuildRecordSource(file, header, index, lookup, *owner, *ready, *roles,
+      {}, identity, function_sites, classes, diagnostics, tools::ReportSlowMethod, nullptr, mode);
+}
+
+int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
+    const PrintedSource& source, abc::EntityOffset record,
+    std::optional<abc::EntityOffset> requested = {}) {
+  nlohmann::json report{{"route", "value_tree"}, {"source", source.text.View()},
+      {"source_contract", SourceContractName(source.contract)},
+      {"record", record.value}, {"source_complete", !source.incomplete}, {"executable", false}};
+  tools::DescribeRecordFailure(built, report);
+  if (requested) {
+    report["source_form"] = "record";
+    report["requested_method"] = requested->value;
+    output << "{\"method_positions\":";
+    tools::WriteRecordMethodSpans(output, source.method_spans, requested);
+    const auto fields = report.dump();
+    output << ',' << std::string_view(fields).substr(1) << '\n';
+  } else {
+    output << report << '\n';
+  }
+  return EXIT_SUCCESS;
+}
+
 int InspectCreated(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const abc::MethodInfo& method,
@@ -211,31 +268,15 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
       IndexClass(std::get<abc::MethodLookupError>(looked_up)));
   if (scope == ValueSourceScope::kRecordTree || scope == ValueSourceScope::kRecordPrintBudget ||
       scope == ValueSourceScope::kRecordDraft) {
-    const auto owner = std::find_if(index.records.begin(), index.records.end(),
-        [&](const abc::RecordInfo& record) { return record.offset == method.owner_offset; });
-    if (owner == index.records.end()) return Refused(output, receipt, InspectionError::kLookup);
-    const auto packaging = abc::DetectFilePackaging(file, header, index);
-    const auto* packed = std::get_if<abc::FilePackaging>(&packaging);
-    if (!packed) return Refused(output, receipt, InspectionError::kLookup);
-    const auto context = ReadRecordModuleContext(file, header, index, *owner, *packed);
-    const auto* ready = std::get_if<RecordModuleContext>(&context);
-    if (!ready) return Refused(output, receipt, InspectionError::kLookup);
-    const auto roles = analysis::MethodRoleIndex::Build(file, header, index, *lookup);
-    const auto* role_index = std::get_if<analysis::MethodRoleIndex>(&roles);
-    if (!role_index) return Refused(output, receipt, InspectionError::kLookup);
-    const auto functions = analysis::FunctionCreationSites::Build(file, header, index, *lookup);
-    const auto classes = analysis::ClassMethodSites::Build(file, header, index, *lookup);
-    const auto* function_sites = std::get_if<analysis::FunctionCreationSites>(&functions);
-    const auto* class_sites = std::get_if<analysis::ClassMethodSites>(&classes);
-    if (!function_sites || !class_sites) return Refused(output, receipt, InspectionError::kSites);
     RecordPrintDiagnostics diagnostics;
     const auto mode = scope == ValueSourceScope::kRecordDraft ? RecordSourceMode::kBindingDraft : RecordSourceMode::kVerified;
-    auto built = BuildRecordSource(file, header, index, *lookup, *owner, *ready, *role_index,
-        {}, identity, function_sites, class_sites,
-        scope == ValueSourceScope::kRecordPrintBudget ? &diagnostics : nullptr,
-        tools::ReportSlowMethod, nullptr, mode);
+    const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity, mode,
+        scope == ValueSourceScope::kRecordPrintBudget ? &diagnostics : nullptr);
+    if (const auto* error = std::get_if<InspectionError>(&inspected))
+      return Refused(output, receipt, *error);
+    const auto& built = std::get<RecordSourceResult>(inspected);
     if (scope == ValueSourceScope::kRecordDraft) {
-      nlohmann::json report{{"record", owner->offset.value}, {"source_complete", false}, {"executable", false}};
+      nlohmann::json report{{"record", method.owner_offset.value}, {"source_complete", false}, {"executable", false}};
       abcd::tools::DescribeRecordFailure(built, report);
       if (const auto* source = std::get_if<PrintedSource>(&built); source && source->incomplete) {
         report["draft_source"] = source->text.View();
@@ -250,7 +291,7 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
       return EXIT_FAILURE;
     }
     if(scope==ValueSourceScope::kRecordPrintBudget) {
-      nlohmann::json report{{"record",owner->offset.value},{"reached_print",diagnostics.reached_print},
+      nlohmann::json report{{"record",method.owner_offset.value},{"reached_print",diagnostics.reached_print},
         {"reservation",diagnostics.reservation},{"printer_scratch",diagnostics.printer_scratch},{"available",diagnostics.available},
         {"count_complete",diagnostics.count_complete},{"counted_bytes",diagnostics.counted_bytes},{"counted_peak",diagnostics.counted_peak},
         {"methods",diagnostics.methods},{"expressions",diagnostics.expressions},{"statements",diagnostics.statements},
@@ -258,15 +299,9 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
       if(diagnostics.count_failure)report["count_failure"]=TreePrintFailureJson(*diagnostics.count_failure);
       abcd::tools::DescribeRecordFailure(built,report);output<<report<<'\n';return EXIT_SUCCESS;
     }
-    if (const auto* source = std::get_if<PrintedSource>(&built)) {
-      nlohmann::json report{{"route", "value_tree"}, {"source", source->text.View()},
-          {"source_contract", SourceContractName(source->contract)},
-          {"record", owner->offset.value}, {"source_complete", !source->incomplete}, {"executable", false}};
-      abcd::tools::DescribeRecordFailure(built, report);
-      output << report << '\n';
-      return EXIT_SUCCESS;
-    }
-    nlohmann::json report{{"route", "value_tree"}, {"record", owner->offset.value},
+    if (const auto* source = std::get_if<PrintedSource>(&built))
+      return WriteInspectedRecord(output, built, *source, method.owner_offset);
+    nlohmann::json report{{"route", "value_tree"}, {"record", method.owner_offset.value},
         {"source_complete", false}, {"executable", false}};
     if (const auto* error = std::get_if<RecordProgramFailure>(&built)) {
       report["error"] = static_cast<unsigned>(error->kind); if (error->pc) report["pc"] = error->pc->value;
@@ -453,6 +488,22 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
   auto* function = std::get_if<VerifiedFunction>(&prepared);
   if (!function) {
     const auto& failure = std::get<FunctionPrepareFailure>(prepared);
+    // A refused isolated input may require the creator and module enclosure.
+    // Use the verified record route once, borrowing the same file indexes.
+    // A complete record only answers the request if the printer mapped this
+    // method. A contextual artifact cannot certify an independent fragment.
+    if (failure.kind == FunctionPrepareError::kValues && failure.values &&
+        failure.values->stage == SourceStage::kDecoded && failure.values->failure &&
+        failure.values->failure->failure_class == RouteFailureClass::kUnproved) {
+      const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity,
+          RecordSourceMode::kVerified, nullptr, roles, sites);
+      if (const auto* built = std::get_if<RecordSourceResult>(&inspected)) {
+        if (const auto* source = std::get_if<PrintedSource>(built); source && !source->incomplete &&
+            std::ranges::any_of(source->method_spans, [&](const auto& span) {
+              return span.method == method.offset && span.span.begin.byte < span.span.end.byte;
+            })) return WriteInspectedRecord(output, *built, *source, method.owner_offset, method.offset);
+      }
+    }
     if (failure.values) receipt = *failure.values;
     return Refused(output, receipt, InspectionError::kPrepare, PreparationClass(failure.kind),
         failure.values ? ValueRouteError::kTreeStage : ValueRouteError::kContextStage,

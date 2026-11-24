@@ -382,6 +382,8 @@ int main(int argc, char** argv) {
                  "       abc_semantic INPUT.abc METHOD_ENTITY --record-source-draft\n"
                  "  every source form uses the unified value-tree route; --value-source is\n"
                  "  accepted for compatibility and changes nothing\n"
+                 "  --function-source may return a complete owning record and the requested\n"
+                 "  method's positions when its source requires the enclosing context\n"
                  "  --family-source-draft retains supported body prefixes with marked gaps, not executable source\n"
                  "  --record-source-draft inspects provisional lexical bindings in a record, not executable source\n"
                  "  --conditional-values inspects open capture obligations; it emits no source\n"
