@@ -20787,3 +20787,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   为 194,789,376 字节。第 8,061 条 `PushRecordService` 在 PC 27 的
   原异常保护范围证明处拒绝。证据见 `build/review/ordered-8033/` 的
   `comparison.json`、`native/comparison.json`、`ctest.log` 及同批清单。
+
+### 第 8,061 条的真实异常入口（2026-11-25，Codex）
+
+- `PushRecordService.queryResultImpl`（10230037）的原保护范围为
+  PC 27 至 530，表中记录 PC 530 和 PC 539 两个处理器。锁定
+  Ark VM `f04900cf` 的 `Method::FindCatchBlock` 只派发到文件中
+  首个处理器。PC 539 仍由普通分支到达，查询、关闭和后续异常均须保留。
+- 区域分析复用真实派发身份，只为被派发的入口建立 catch 范围。验证
+  原始异常边和正常入口。已解析的边界在范围推导中复用。单测覆盖两个
+  后续入口、显式和推断长度、三个动态版本，以及调整顺序后选中不同入口。
+- 第 8,061 条完整导出，目标方法有 200 条原始 PC 的位置映射。定向 CTest
+  9/9 通过。Ark SDK 对原始方法与 API 18 O0/O2 的回编译稿各执行 648 个
+  场景，查询结果、行字段、关闭次数、接收者和异常顺序均一致。测试阶段
+  用固定替身绑定三项外部依赖，原 ABC 保持原样。
+- 第 7,801 至 8,100 条复扫由 299/300 增至 300/300。唯一状态变化来自
+  第 8,061 条，既有 1,497 份产物逐字节一致。批次峰值 RSS 为
+  191,266,816 字节。证据见 `build/review/ordered-8061/` 的
+  `regions.log`、`comparison.json`、`ctest.log`、`unit-red.log` 和
+  `native/comparison.json`。具有独立 try 记录的相近输入仍有范围合并
+  证明缺口，复现见同目录的 `shapes2/manifest.json`。

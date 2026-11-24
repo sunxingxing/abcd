@@ -82,6 +82,31 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         throw fail(Error::kBoundary, target);
       return {static_cast<std::uint32_t>(found - body.instructions.begin())};
     };
+    // Method::FindCatchBlock in the pinned dynamic Ark VM selects the first
+    // entry of the first covering try, as modeled by BuildExceptionDispatch.
+    // Later entries do not own a catch scope. Their code still participates
+    // in the original flow, including ordinary branches into that code.
+    bool inferred = false;
+    for (std::uint32_t i = 0; i < body.tries.size(); ++i) {
+      charge();
+      const auto& region = body.tries[i];
+      if (!region.handler_count || region.first_handler >= body.handlers.size() ||
+          region.handler_count > body.handlers.size() - region.first_handler)
+        return fail(Error::kHandlerShape, region.offset, TryId{i});
+      const auto& handler = body.handlers[region.first_handler];
+      if (handler.type)
+        return fail(Error::kHandlerShape, handler.offset, TryId{i});
+      const InstructionRange protect{boundary(region.offset.value),
+          boundary(std::uint64_t(region.offset.value) + region.length)};
+      const auto begin = boundary(handler.offset.value);
+      const auto end = handler.length ? boundary(std::uint64_t(handler.offset.value) + handler.length) : begin;
+      if (protect.begin > protect.end || (protect.begin == protect.end && region.length) ||
+          protect.end > begin || begin.value >= count || (handler.length && begin >= end))
+        return fail(Error::kHandlerShape, handler.offset, TryId{i});
+      result.regions.push_back({protect, {begin, end}, HandlerId{region.first_handler}, {}, {}});
+      order.push_back({i});
+      inferred |= !handler.length;
+    }
     // es2abc may record a catch handler's code_size as 0; the pinned
     // interpreter uses only its start. The shared method-entry reachability
     // gives the first cut for the code reached from a handler. Each protected
@@ -93,8 +118,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     std::vector<std::uint8_t> joined;
     std::vector<std::uint8_t> live_regions;
     std::vector<std::optional<ExceptionNodeId>> before_of;
-    const bool inferred = std::any_of(body.handlers.begin(), body.handlers.end(),
-        [](const auto& handler) { return handler.length == 0; });
     if (inferred) {
       reserve(normal, flow.nodes.size()); normal.resize(flow.nodes.size());
       reserve(joined, flow.nodes.size()); joined.resize(flow.nodes.size());
@@ -142,16 +165,10 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       reserve(nested, body.tries.size());
       reserve(enclosing_end, body.tries.size());
       enclosing_end.resize(body.tries.size(), {static_cast<std::uint32_t>(count)});
-      for (std::uint32_t r = 0; r < body.tries.size(); ++r) {
-        const auto& region = body.tries[r];
+      for (std::uint32_t r = 0; r < result.regions.size(); ++r) {
         charge();
-        if (region.handler_count != 1 || region.first_handler >= body.handlers.size()) continue;
-        const auto begin = boundary(region.offset.value);
-        const auto end = boundary(std::uint64_t(region.offset.value) + region.length);
-        const auto handler = boundary(body.handlers[region.first_handler].offset.value);
-        if (begin > end || end > handler || handler.value >= count)
-          return fail(Error::kHandlerShape, body.handlers[region.first_handler].offset, TryId{r});
-        nested.push_back({{r}, {begin, end}, handler});
+        const auto& region = result.regions[r];
+        nested.push_back({{r}, region.body, region.handler.begin});
       }
       const auto begin = [](const EncodedRegion& region) { return region.body.begin; };
       std::ranges::sort(nested, [&](const auto& a, const auto& b) {
@@ -231,40 +248,19 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
       return end;
     };
-    for (std::size_t i = 0; i < body.tries.size(); ++i) {
+    for (std::size_t i = 0; i < result.regions.size(); ++i) {
       charge();
-      const auto& region = body.tries[i];
-      if (region.handler_count != 1 || region.first_handler >= body.handlers.size())
-        return fail(Error::kHandlerShape, region.offset, TryId{static_cast<std::uint32_t>(i)});
-      const auto& handler = body.handlers[region.first_handler];
-      // A zero-length protected range protects no instruction, so dispatch
-      // never selects it. It is admitted only as an inactive region below.
-      if (handler.type)
-        return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
-      const InstructionRange protect{boundary(region.offset.value),
-          boundary(std::uint64_t(region.offset.value) + region.length)};
-      const auto handler_begin = boundary(handler.offset.value);
-      InstructionId handler_end = handler_begin;
-      if (handler.length) handler_end = boundary(std::uint64_t(handler.offset.value) + handler.length);
-      else {
+      auto& candidate = result.regions[i];
+      if (!body.handlers[candidate.handler_id.value].length) {
         // A handler whose start is itself the normal join is an empty catch
         // block ([b, b)): the pending exception is discarded and execution
         // continues at the join, exactly like a catch that falls through.
         // Bounded by O(R*I) when inferred handlers nest (O(n^2) ceiling).
-        if (handler_begin.value >= count)
-          return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
-        const InstructionId extent{handler_extent(handler_begin, protect)};
+        const InstructionId extent{handler_extent(candidate.handler.begin, candidate.body)};
         // The cut leaves the entire normal edge and its effects in the graph.
         // Replay normal entry and original dispatch on the resulting layout.
-        handler_end = std::min(extent, enclosing_end[i]);
+        candidate.handler.end = std::min(extent, enclosing_end[i]);
       }
-      CatchRegion candidate{protect, {handler_begin, handler_end},
-                            HandlerId{region.first_handler}, {}, {}};
-      if (candidate.body.begin > candidate.body.end || (candidate.body.begin == candidate.body.end && region.length) ||
-          candidate.body.end > candidate.handler.begin ||
-          candidate.handler.begin > candidate.handler.end ||
-          (candidate.handler.begin == candidate.handler.end && handler.length))
-        return fail(Error::kHandlerShape, handler.offset, TryId{static_cast<std::uint32_t>(i)});
       // es2abc ends a protected for-of loop's range before its back-edge
       // `jmp`, leaving that jump in the gap. An unconditional jump cannot
       // throw, so dispatch is the same whichever scope owns it; a trailing
@@ -280,8 +276,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (!(candidate.body.begin < target && target < candidate.body.end)) break;
         ++candidate.body.end.value;
       }
-      result.regions.push_back(candidate);
-      order.push_back({static_cast<std::uint32_t>(i)});
     }
     // Recompute from the immutable original exception flow, not from a missing
     // CatchBinding or edited ValueProgram. Dispatch targets already implement
