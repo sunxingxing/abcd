@@ -21193,3 +21193,17 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 下一条为第 9,256 条 `APSHMetroJsApiService.getCardNo`（11097397）。
   迭代器关闭证明在异常区域 4 返回 `CloseEntryError::kContinuation`，
   保护区原始 PC 1200，处理器 PC 1431，诊断列出两个正常续接。
+
+### 第 9,256 条的无回边关闭证明（2026-11-25，Codex）
+
+- `getCardNo` 在 PC 4098 的关闭续接已通过。没有自然循环的内层迭代器，
+  由外层成功取值的 Commit 和保护区成员关系证明嵌套。关闭入口、原始旁路
+  及异常优先级继续由完成端口校验。实现提交 `65a442af`。
+- 最小样例在旧构建的 O0/O2 均复现。定向 CTest 8/8。扩展的单次迭代
+  回归验证内层直接返回、跨层带标签退出、外部 catch、两个迭代器分别耗尽
+  及独立抛错的竞争，合计 2,480 次 Node 行为对比。两层均无回边的额外
+  带标签退出探针仍有树恢复缺口。
+- 真实记录已推进到 PC 2706 的单次迭代器源码放置。独立跟踪确认成功分支
+  只有一条原始入边，但结构树将其挂在更早的条件之后。证据在
+  `build/review/ordered-9256/` 的 `protected-body-real/manifest.json`、
+  `new-single-pass.log` 和 `success-ingress-real.log`。
