@@ -13,6 +13,7 @@
 #include <bit>
 #include <type_traits>
 #include "phased_selection_paths.h"
+#include "reference_arguments.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -139,6 +140,7 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   std::vector<std::size_t> region_leaves;
   std::vector<OpId> pending;
   std::optional<std::vector<std::uint8_t>> staged_inputs;
+  std::optional<ReferenceArguments> reference_inputs;
   std::vector<std::optional<OpId>> predicate_roots;
   std::vector<std::size_t> prefix_visits;
   std::size_t prefix_epoch = 0;
@@ -480,7 +482,13 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       if (!staged_inputs) staged_inputs = StagedFieldDependencies(graph, evaluation, budget);
-      if (staged_inputs->empty() || !(*staged_inputs)[yes->merged.value]) return;
+      if (staged_inputs->empty() || !(*staged_inputs)[yes->merged.value]) {
+        // A member argument can share a join with an entire conditional arm.
+        // Use its original operand ancestry as a discovery seed. Placement
+        // still requires the full prefix, scope, catch and ownership proof.
+        if (!reference_inputs) reference_inputs.emplace(graph, evaluation, budget);
+        if (!reference_inputs->value_roots[yes->merged.value]) return;
+      }
     }
     const auto join = graph.edges[yes->edge.value].target;
     const auto* merged = std::get_if<PhiDefinition>(&graph.values[yes->merged.value].origin);
@@ -624,7 +632,8 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   // walk decides which families cover every incoming edge.
   const auto candidates = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
       ? std::span<const SelectionRegion>{result} : std::span<const SelectionRegion>{};
-  auto nested = NestedPhaseSelections(graph, evaluation, candidates, staged, budget);
+  if (!reference_inputs) reference_inputs.emplace(graph, evaluation, budget);
+  auto nested = NestedPhaseSelections(graph, evaluation, candidates, staged, *reference_inputs, budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {

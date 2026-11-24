@@ -5988,3 +5988,16 @@ just because it has the same canonical identity. The two use-list traversals
 are linear in values and uses, with the existing memoized phase queries.
 Compiled regressions compare plain and iterator loops, catches, completion
 order, replacement values, and values retained across outer iterations.
+
+## Nested selections in phased member arguments (2026-11-24)
+
+The existing member-argument ancestry can seed a nested selection with a
+retained or evaluated sibling arm. Discovery shares the same ancestry index
+with the normal-path census. Publication still requires complete original
+phi coverage, compatible catch state, and a reference interval that accounts
+for every effect in operand order. Compiled tests exercise optional chains on
+both arms of a conditional and the fallback of a nullish selection, including
+later arguments and suspension before acquisition of the member reference.
+Some O0 layouts deliver the child result through a second phi. That boundary
+still needs phased forwarding evidence for the distinct joins and connecting
+edge, as well as explicit ownership of any intervening effects.

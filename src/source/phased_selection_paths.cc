@@ -21,7 +21,7 @@ bool InertSelectionOperation(const ValueOp& op) {
 }  // namespace
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const SelectionRegion> candidates,
-    std::span<const std::uint8_t> staged, TreeCheckBudget& budget) {
+    std::span<const std::uint8_t> staged, const ReferenceArguments& references, TreeCheckBudget& budget) {
   RequireTree(staged.size() == graph.ops.size(), TreeStructureError::kOwnership);
   struct Path {
     ValueId value;
@@ -47,7 +47,6 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   budget.Array(inputs, graph.edges.size()); budget.Array(leaves, graph.values.size());
   budget.Array(leaf_parents, graph.edges.size());
   budget.Array(prefix_owner, graph.ops.size());
-  const ReferenceArguments references(graph, plan, budget);
   const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
   const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget, candidates);
   for (std::size_t b = 0; b < prefixes.ranges.size(); ++b) {

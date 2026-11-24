@@ -19375,3 +19375,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   报警于 1,055 毫秒，随后正常完成。证据位于 `build/review/badge-sdk-ordered/`
   的 `production/`、`binding-inputs.log`、`ctest.log` 和
   `next-200-comparison.json`。
+
+## 成员实参中的嵌套条件（2026-11-24，Codex）
+
+- 第 5,881 条 `CPLGSLottieWidget`（8626193）的 `setupAnimationPlayer`
+  在 PC 2233 读取成员，在 PC 2406 调用。中间的实参将两条嵌套可选链用
+  `??` 组合。候选发现曾排除具有保留值的兄弟臂。现复用未完成成员引用的
+  实参依赖索引，为嵌套候选提供来源，并共享给路径检查。发布仍要求原始 φ
+  入边全部覆盖、异常投递一致和成员读取至调用的求值顺序成立。
+- 顺序复扫第 5,601–5,900 条，`CPLGSLottieWidget`、第 5,882 条
+  `CPLGSLottieWidgetComponentProvider` 和第 5,886 条 `CPLGSMediaWidget`
+  均完整输出。三份原始产物通过 Ark API 18 O0/O2 重编译。该批 299 完整、
+  1 拒绝，先前 296 条完整记录的 888 份源码及位置表逐字节一致，峰值
+  163,151,872 字节。
+- 定向 CTest 10/10。API 12/18 O2 增加 360 个差分，覆盖合并、双选择臂、
+  闭包、await、getter 改写接收者成员、错误传播和后续实参。等价 O0 探针
+  在子层和父层间引入不同 φ，仍需验证跨 join 转发。下一条为第 5,887 条
+  `CPLGSMediaWidgetComponentProvider`（8638234）的方法 8641345，原 PC 115
+  的条件求值归属失败。证据位于 `build/review/cplgs-lottie-widget-ordered/`
+  的 `production/`、`5601-5900-comparison.json`、`ctest.log`、
+  `probe-chain.log` 和重编译日志。
