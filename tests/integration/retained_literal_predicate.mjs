@@ -77,6 +77,48 @@ async function observe(run, install, name, value, allowed, fault) {
   }
 }
 
+function observeConstruction(run, enabled, blank, fault) {
+  const trace = [];
+  const sentinel = {};
+  const event = (site, result) => {
+    trace.push(site);
+    if (site === fault) throw sentinel;
+    return result;
+  };
+  let afterLookup = false;
+  function Options(fields) {
+    assert.equal(new.target, Options);
+    event('construct');
+    this.fields = fields;
+  }
+  const types = {
+    get Options() {
+      afterLookup = true;
+      return event('lookup', Options);
+    },
+  };
+  const device = enabled ? {
+    model() {
+      assert.equal(this, device);
+      const phase = afterLookup ? 'late' : 'early';
+      return event(`${phase} model`, {toString() { return event(`${phase} conversion`, phase); }});
+    },
+    version() { assert.equal(this, device); return event('version', 6); },
+  } : null;
+  const options = {get names() { return {get type() { return event('kind', 'share'); }}; }};
+  const empty = {test() { assert.equal(this, empty); return event('test', blank); }};
+  const extra = {};
+  try {
+    const result = run(types, options, device, empty, extra);
+    assert.ok(result instanceof Options);
+    assert.equal(result.fields.extra, extra);
+    return {trace, fields: Object.getOwnPropertyDescriptors(result.fields)};
+  } catch (error) {
+    assert.equal(error, sentinel);
+    return {trace, threw: true};
+  }
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-retained-literal-predicate-'));
 const load = file => import(pathToFileURL(file));
 try {
@@ -114,6 +156,39 @@ try {
     }
   }
   console.log(`${compared} retained predicate behavior comparisons`);
+  let constructions = 0;
+  for (const [name, test] of Object.entries({
+    single: 'empty.test(device?.model())',
+    compound: 'empty.test(device?.model()) && empty.test(device?.version())',
+  })) {
+    const text = `export function construct(types, config, device, empty, extra) {
+      const info = ${test} ? 'default' : String(device?.model() || '');
+      return new types.Options({target: config.names.type, info,
+        model: String(device?.model() || ''), version: String(device?.version() || ''), extra});
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).construct;
+    const file = join(root, name + '.js');
+    writeFileSync(file, text);
+    for (const level of [0, 2]) {
+      const out = join(root, `${name}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, file]);
+      execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
+      const {construct} = await load(join(out, record.source));
+      for (const enabled of [false, true]) for (const blank of [false, true]) {
+        for (const fault of [undefined, 'early model', 'early conversion', 'test', 'lookup',
+          'kind', 'late model', 'late conversion', 'version', 'construct']) {
+          assert.deepEqual(observeConstruction(construct, enabled, blank, fault),
+            observeConstruction(original, enabled, blank, fault), `${name}/O${level}/${fault}`);
+          ++constructions;
+        }
+      }
+    }
+  }
+  console.log(`${constructions} retained construction behavior comparisons`);
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
