@@ -560,8 +560,9 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                                          : Error::kStorage);
       q.Step(std::get<std::uint64_t>(verified));
       if (!function.Phase()) {
+        const auto& defaults = function.Defaults();
         const auto captures = VerifyFunctionCaptures(function.Normal().input, g,
-                                                     *environments, q.left);
+            *environments, q.left, defaults ? &*defaults : nullptr);
         q.Step(*q.Get<std::uint64_t>(captures, Error::kCorrespondence));
       }
       std::vector<const ValueExceptionalExit*> exceptions;

@@ -28,7 +28,44 @@ const cases = {
   newTarget: `export function Button(key, options = new.target.theme.options) {
     return () => [new.target, key, options];
   }`,
+  classSelf: `export class Item {
+    static first = 3;
+    static second = Item.first + 1;
+    static during = new Item('during', undefined, 8);
+    constructor(a, b = Item.first, c = Item.second) { this.values = [a, b, c]; }
+    get(a = Item.first) { return [a, this.values]; }
+  }
+  export function replace(value) { Item = value; }`,
 };
+
+function observeClass(mod, provided, value, fault) {
+  const {Item} = mod;
+  const events = [];
+  const failure = Error('class initializer failed');
+  const descriptors = Object.getOwnPropertyDescriptors(Item);
+  mod.replace({first: -1, second: -2});
+  const properties = {first: 7, second: 11};
+  for (const [key, result] of Object.entries(properties)) {
+    Object.defineProperty(Item, key, {configurable: true, get() {
+      assert.equal(this, Item);
+      events.push(key);
+      if (key === fault) throw failure;
+      return result;
+    }});
+  }
+  try {
+    const args = provided ? ['argument', value] : ['argument'];
+    const object = new Item(...args);
+    const result = provided ? object.get(value) : object.get();
+    return {length: Item.length, methodLength: object.get.length, during: Item.during.values, result, events};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {threw: true, events};
+  } finally {
+    for (const key of Object.keys(properties)) Object.defineProperty(Item, key, descriptors[key]);
+    mod.replace(Item);
+  }
+}
 
 function observe(mod, name, provided, value, fault) {
   const events = [];
@@ -93,9 +130,12 @@ try {
       assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
       const actual = await import(pathToFileURL(join(output, record.source)));
       for (const [provided, value] of [[false], [true, undefined], [true, null], [true, 0]]) {
-        for (const fault of [null, 'state', 'theme', 'options', 'call']) {
-          assert.deepEqual(observe(actual, name, provided, value, fault),
-            observe(expected, name, provided, value, fault), `${name}/O${level}/${fault}`);
+        const classSelf = name === 'classSelf';
+        const faults = classSelf ? [null, 'first', 'second'] : [null, 'state', 'theme', 'options', 'call'];
+        for (const fault of faults) {
+          const run = mod => classSelf ? observeClass(mod, provided, value, fault) :
+            observe(mod, name, provided, value, fault);
+          assert.deepEqual(run(actual), run(expected), `${name}/O${level}/${fault}`);
           ++compared;
         }
       }

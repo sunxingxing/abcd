@@ -6,6 +6,7 @@
 namespace abcd::source {
 struct TreeFlow;
 struct EvaluationPlan;
+class DefaultBody;
 // A sealed lexical scope, not permission to publish a class. Creation/cleanup
 // and public publication still require the creator's joint port relation.
 class ClassInnerScopeProof {
@@ -24,7 +25,8 @@ class ClassInnerScopeProof {
   static std::variant<std::shared_ptr<const ClassInnerScopeProof>, TreeStructureError>
   Select(std::shared_ptr<const ClassInnerScopeProof>, std::uint32_t family,
          std::uint32_t member, const analysis::ValueProgram&, TreeCheckBudget&,
-         const EvaluationPlan* evaluation = nullptr);
+         const EvaluationPlan* evaluation = nullptr,
+         const DefaultBody* defaults = nullptr);
   bool SelfStorage(IncomingCell) const;
   bool SameClass(const ClassInnerScopeProof&) const;
   bool Inherits(const FunctionTree&, const TreeSymbol&) const;
@@ -47,6 +49,10 @@ class ClassInnerScopeProof {
     analysis::InputSiteId read, guard;
     std::optional<std::pair<analysis::OpId, analysis::OpId>> elided;
   };
+  struct SignatureRead {
+    analysis::InputSiteId site;
+    analysis::OpId operation;
+  };
   explicit ClassInnerScopeProof(ClassSelfScopeProof proof)
       : scope_(std::move(proof)) {}
   explicit ClassInnerScopeProof(std::shared_ptr<const ClassInnerScopeProof> root)
@@ -59,6 +65,7 @@ class ClassInnerScopeProof {
   analysis::CfgRevision creator_control_;
   std::size_t site_count_ = 0;
   std::vector<Read> reads_;
+  std::vector<SignatureRead> signature_reads_;
   ClassSelfInitializationCost cost_;
 };
 void VerifyClassInnerScope(const FunctionTree&, TreeCheckBudget&);

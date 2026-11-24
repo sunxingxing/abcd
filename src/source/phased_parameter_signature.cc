@@ -334,23 +334,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
       Need(boundaries[ordinal - 1].commit.has_value());
       edges(*boundaries[ordinal - 1].commit, {{ports.argument, FlowCompletion::kNormal}});
     } else {
-      auto point = flow.entry;
-      for (std::size_t visited = 0; point != ports.argument; ++visited) {
-        q.Step();
-        Need(visited <= flow.events.size() && point.value < flow.events.size());
-        const auto& event = flow.events[point.value];
-        if (point != flow.entry) {
-          Need(event.definition &&
-               event.definition->value < flow.definitions.size());
-          const auto kind = flow.definitions[event.definition->value].kind;
-          Need(kind == FlowDefinitionKind::kFunctionSelf ||
-               kind == FlowDefinitionKind::kClassInner);
-        }
-        Need(event.outgoing.has_value());
-        const auto& next = flow.edges[*event.outgoing];
-        Need(next.completion == FlowCompletion::kNormal && !next.outgoing);
-        point = next.to;
-      }
+      VerifyParameterEntry(flow, ports.argument, q);
     }
     if (ordinal + 1 < boundaries.size()) {
       Need(boundaries[ordinal + 1].start.has_value());
