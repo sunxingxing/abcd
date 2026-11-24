@@ -296,14 +296,8 @@ class Composition {
         const bool from_child_transfer = representative && !boundary_targets.empty() &&
             boundary_targets[representative->value];
         if (!from_child_transfer && (!owner || Contains(*owner, t_.loops.owners[n]))) continue;
-        // Ordinary and protocol projections use the same lexical completion.
-        // Share empty normal continuations reached by loop exits in one arm.
-        // Include paths whose copy prefix becomes loop-owned later. Keep
-        // their original phases and phi edges before this empty boundary.
-        if (representative && representative->value != n) {
+        if (representative) {
           Require(t_.loops.owners[n] == t_.loops.owners[representative->value]);
-          normal_aliases_[n] = representative;
-          std::get<TryExitUnit>(t_.mapping.units[representative->value]).source = exit->region;
         } else representative = ControlNodeId{static_cast<std::uint32_t>(n)};
         continue;
       }
@@ -319,6 +313,22 @@ class Composition {
         const auto wrapper = t_.mapping.regions[std::get<TryId>(exit->source).value]->wrapper;
         t_.loops.owners[n] = t_.loops.owners[wrapper.value];
       }
+    }
+    // Once an arm's ordinary continuation is used by a loop exit, all its
+    // empty ports with that same ownership represent one boundary. A copy
+    // corridor on another incoming edge can become loop-owned after this
+    // projection. Keep every original edge and phase before the boundary.
+    for (std::size_t n = 0; n < t_.mapping.units.size(); ++n) {
+      quota_.Work(); const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[n]);
+      if (!exit || multiple[exit->region.value]) continue;
+      const auto port = Port(exit->region, exit->target);
+      if (routes[exit->region.value][port].abrupt) continue;
+      const auto& completion = t_.ports[exit->region.value][port];
+      const auto representative = completion.normal_exits[exit->part == CatchPart::kProtected ? 0 : 1];
+      if (!representative || representative->value == n ||
+          t_.loops.owners[n] != t_.loops.owners[representative->value]) continue;
+      normal_aliases_[n] = representative;
+      std::get<TryExitUnit>(t_.mapping.units[representative->value]).source = exit->region;
     }
   }
   void Compact() {
