@@ -167,7 +167,13 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       // This is use ancestry discovery, not published expression ownership.
       // A condition selecting a construction may still await its inner domain.
       for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false,ConstructionArmDiscovery::kCandidates)) {
-        budget.Step();if(region.complete_phi)decided[region.branch.value]=region.merged;
+        budget.Step();if(!region.complete_phi)continue;
+        decided[region.branch.value]=region.merged;
+        // All scalar tests of a verified shared-arm decision can lead to
+        // its selected value. The RHS tests retain their conditional prefix.
+        for(const auto& condition:region.conditions) {
+          budget.Step();decided[condition.branch.value]=region.merged;
+        }
       }
       for(std::size_t i=0;i<deciders.size();++i) {
         budget.Step();if(deciders[i] && !parents[i])parents[i]=decided[deciders[i]->value];
