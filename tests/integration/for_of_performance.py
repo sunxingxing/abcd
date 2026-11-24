@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-PROOF_PHASES = {'close_solve', 'port_solve', 'close_reuse'}
+PROOF_PHASES = {'close_solve', 'port_solve', 'close_reuse', 'close_entries'}
 
 
 def export(tool, source, method, output, entities=None):
@@ -66,6 +66,14 @@ def check(tool, source, method):
         assert any(key[0] == 'close_solve' and not key[2] for key in solves), solves
         assert any(key[0] == 'close_solve' and key[2] for key in solves), solves
         assert all(count == 1 for count in solves.values()), solves
+        # Entry equations depend on the original replay mode and input, not
+        # on whether port composition already ran. Count the actual solver.
+        entries = {key: count for key, count in counts.items() if key[0] == 'close_entries'}
+        assert entries, entries
+        if any(key[0] == 'port_solve' for key in solves):
+            composed = {key: count for key, count in entries.items() if json.loads(key[1])['replay'] == 1}
+            assert composed and all(count == 1 and ('close_entries', key[1], not key[2]) in composed
+                                    for key, count in composed.items()), composed
         reused = [key for key in counts if key[0] == 'close_reuse']
         assert reused and all(solves['close_solve', key[1], True] == 1 for key in reused), reused
         print(json.dumps(summarize(profile, rss)))

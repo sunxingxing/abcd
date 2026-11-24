@@ -12,8 +12,39 @@
 #include <stdexcept>
 
 namespace abcd::source {
-namespace {
 using namespace analysis;
+namespace {
+template<class T> std::size_t Bytes(const std::vector<T>& v) {
+  return v.capacity() * sizeof(T);
+}
+}  // namespace
+
+std::size_t CloseCompletionBytes(const CloseCompletionSummary& s) {
+  auto bytes = Bytes(s.entries) + Bytes(s.regions) + Bytes(s.iterations) + Bytes(s.mixed_advances);
+  for (const auto& r : s.regions) {
+    bytes += Bytes(r.members) + Bytes(r.edges);
+    if (r.outcomes) {
+      const auto& o = *r.outcomes;
+      bytes += Bytes(o.arrivals) + Bytes(o.leaving) + Bytes(o.comparisons) + Bytes(o.catch_payloads) + Bytes(o.events);
+    }
+    if (r.boundary) {
+      const auto& b = *r.boundary;
+      bytes += Bytes(b.ports) + Bytes(b.unreachable_entries) + Bytes(b.private_slots) +
+          Bytes(b.regions) + Bytes(b.enclosures) + Bytes(b.forwarding_enclosures) + Bytes(b.protected_ranges);
+      for (const auto& p : b.protected_ranges)
+        bytes += Bytes(p.ordinary) + Bytes(p.transport) + Bytes(p.protocol) + Bytes(p.dispatch) + Bytes(p.exits);
+    }
+  }
+  return bytes;
+}
+std::size_t CloseEntryBytes(const CloseEntries& entries) {
+  auto bytes = Bytes(entries.closes) + Bytes(entries.iterations) + Bytes(entries.mixed_advances);
+  for (const auto& close : entries.closes)
+    bytes += Bytes(close.entries) + Bytes(close.exits) +
+        Bytes(close.relation.arrivals) + Bytes(close.relation.leaving);
+  return bytes;
+}
+namespace {
 struct Quota {
   detail::IdfScratch memory;
   std::uint64_t left, initial;
@@ -30,38 +61,37 @@ struct Quota {
     memory.Retain(count*sizeof(T));v.reserve(count);memory.Retain((v.capacity()-count)*sizeof(T));
   }
 };
-std::size_t Retained(const CloseEntries& entries) {
-  std::size_t bytes=entries.closes.capacity()*sizeof(DerivedClose)+
-      entries.iterations.capacity()*sizeof(CloseIterationBoundary)+
-      entries.mixed_advances.capacity()*sizeof(MixedIteratorAdvance);
-  for(const auto& c:entries.closes)bytes+=c.entries.capacity()*sizeof(DerivedCloseEntry)+
-      c.exits.capacity()*sizeof(CompletionExit)+c.relation.arrivals.capacity()*sizeof(CompletionArrival)+
-      c.relation.leaving.capacity()*sizeof(CompletionLeaving);
-  return bytes;
-}
 class Proof {
  public:
   Proof(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,
       const ExceptionPlan& plan,const IteratorKeys& keys,const IteratorProtocolScan& scan,
-      SemanticBudget budget,bool verify,SourceContract contract,const CompletionPorts* ports,CompletionReplay replay):body_(body),profile_(profile),g_(g),in_(in),plan_(plan),keys_(keys),scan_(scan),q_(budget),
+      SemanticBudget budget,bool verify,SourceContract contract,const CompletionPorts* ports,CompletionReplay replay,
+      const CloseEntries* original_entries, std::span<const OriginalCloseOutcome> original_outcomes):body_(body),profile_(profile),g_(g),in_(in),plan_(plan),keys_(keys),scan_(scan),q_(budget),
       before_(&q_.memory),commit_(&q_.memory),op_(&q_.memory),calls_(&q_.memory),
-      pred_offsets_(&q_.memory),preds_(&q_.memory),marks_(&q_.memory),body_ports_(&q_.memory),body_members_(&q_.memory),body_member_nodes_(&q_.memory),verify_(verify),contract_(contract),ports_(ports),replay_(ports?CompletionReplay::kAllProtocols:replay) {
+      pred_offsets_(&q_.memory),preds_(&q_.memory),marks_(&q_.memory),body_ports_(&q_.memory),body_members_(&q_.memory),body_member_nodes_(&q_.memory),verify_(verify),contract_(contract),ports_(ports),replay_(ports?CompletionReplay::kAllProtocols:replay),
+      original_outcomes_(original_outcomes) {
     constexpr std::uint64_t kWorkPerInput=4096;
     const auto n=std::uint64_t(in.flow.nodes.size())+g.uses.size()+g.values.size()+scan.regions.size()+1;
     q_.Require(n<=UINT32_MAX,CloseCompletionError::kResourceLimit);
     q_.left=q_.initial=std::min(q_.left,kWorkPerInput*n*(1+std::bit_width(n)));
-    auto derived=DeriveCloseEntries(body,profile,g,in,plan,keys,scan,q_.Remaining(),replay_);
-    if(const auto* f=std::get_if<CloseEntryFailure>(&derived))Fail(*f);
-    entries_=std::get<CloseEntries>(std::move(derived));
-    q_.memory.Observe(entries_.peak_bytes);q_.Step(entries_.work);q_.memory.Retain(Retained(entries_));
-    if(verify_) {
-      // The independent backwards entry/guard derivation is essential: exit
-      // tuples alone cannot establish what completion entered this close.
-      q_.memory.Observe(q_.memory.Available());
-      const auto checked=VerifyCloseEntries(body,profile,g,in,plan,keys,scan,entries_,q_.Remaining(),replay_);
-      if(const auto* f=std::get_if<CloseEntryFailure>(&checked))Fail(*f);
-      q_.Step(std::get<std::uint64_t>(checked));
+    if (original_entries) {
+      entries_ = original_entries;
+    } else {
+      auto derived=DeriveCloseEntries(body,profile,g,in,plan,keys,scan,q_.Remaining(),replay_);
+      if(const auto* f=std::get_if<CloseEntryFailure>(&derived))Fail(*f);
+      owned_entries_=std::get<CloseEntries>(std::move(derived));
+      q_.memory.Observe(owned_entries_.peak_bytes);q_.Step(owned_entries_.work);q_.memory.Retain(CloseEntryBytes(owned_entries_));
+      if(verify_) {
+        // The independent backwards entry/guard derivation is essential: exit
+        // tuples alone cannot establish what completion entered this close.
+        q_.memory.Observe(q_.memory.Available());
+        const auto checked=VerifyCloseEntries(body,profile,g,in,plan,keys,scan,owned_entries_,q_.Remaining(),replay_);
+        if(const auto* f=std::get_if<CloseEntryFailure>(&checked))Fail(*f);
+        q_.Step(std::get<std::uint64_t>(checked));
+      }
+      entries_ = &owned_entries_;
     }
+    q_.Require(original_outcomes_.empty() || original_outcomes_.size() == entries_->closes.size());
     auto ids=AnalyzeValueIdentities(g,q_.Remaining());
     if(const auto* f=std::get_if<ValueSimplifyError>(&ids))
       q_.Require(false,*f==ValueSimplifyError::kResourceLimit?CloseCompletionError::kResourceLimit:
@@ -80,20 +110,25 @@ class Proof {
   }
   CloseCompletionSummary Run() {
     CloseCompletionSummary out{keys_.method,g_.revision,g_.cfg_revision};out.replay=replay_;
-    std::size_t count=0;for(const auto& c:entries_.closes){q_.Step();count+=c.entries.size();}
-    q_.Reserve(out.entries,count);q_.Reserve(out.regions,entries_.closes.size());
+    std::size_t count=0;for(const auto& c:entries_->closes){q_.Step();count+=c.entries.size();}
+    q_.Reserve(out.entries,count);q_.Reserve(out.regions,entries_->closes.size());
     // Close semantics first, body boundaries second. Every inline copy must
     // have complete guard/reference/priority/event evidence before it can be
     // treated as a protocol boundary by another copy's body-wrapper proof.
     std::pmr::vector<CloseObligationResult> references(&q_.memory);
-    for(const auto& c:entries_.closes) {
+    for (std::size_t i = 0; i < entries_->closes.size(); ++i) {
+      const auto& c = entries_->closes[i];
       auto region=Members(c);
       auto reference=Reference(c,region);
-      if(reference.state==CloseProofState::kVerified){Outcomes(c,region);RefineMembers(region);}
+      if (reference.state == CloseProofState::kVerified) {
+        if (original_outcomes_.empty()) Outcomes(c, region);
+        else CopyOutcomes(original_outcomes_[i], region);
+        RefineMembers(region);
+      }
       references.push_back(reference);out.regions.push_back(std::move(region));
     }
-    for(std::size_t r=0;r<entries_.closes.size();++r) {
-      q_.Step();const auto& c=entries_.closes[r];const auto& region=out.regions[r];
+    for(std::size_t r=0;r<entries_->closes.size();++r) {
+      q_.Step();const auto& c=entries_->closes[r];const auto& region=out.regions[r];
       bool valid=references[r].state==CloseProofState::kVerified && region.outcomes.has_value();
       for(std::uint32_t i=0;i<c.entries.size();++i){q_.Step();valid&=Priority(c,i,region).state==CloseProofState::kVerified;}
       for(const auto& member:region.members){q_.Step();valid&=member.role!=CloseMemberRole::kUnproved;}
@@ -107,8 +142,8 @@ class Proof {
     for(const auto& member:body_members_){q_.Step();body_member_nodes_.push_back(member.node);}
     Sort(body_member_nodes_);
     body_member_nodes_.erase(std::unique(body_member_nodes_.begin(),body_member_nodes_.end()),body_member_nodes_.end());
-    std::pmr::vector<CloseObligationResult> ownerships(&q_.memory);ownerships.reserve(entries_.closes.size());
-    for(std::size_t r=0;r<entries_.closes.size();++r){q_.Step();ownerships.push_back(Ownership(entries_.closes[r],out.regions[r]));}
+    std::pmr::vector<CloseObligationResult> ownerships(&q_.memory);ownerships.reserve(entries_->closes.size());
+    for(std::size_t r=0;r<entries_->closes.size();++r){q_.Step();ownerships.push_back(Ownership(entries_->closes[r],out.regions[r]));}
     ReconcileForwarding(out.regions);
     // True nesting, not acquisition count: a protocol is nested when its
     // acquisition lies in another protocol's independently derived loop body.
@@ -120,8 +155,8 @@ class Proof {
       for(std::uint32_t p=0;p<scan_.candidates.size();++p){q_.Step();acquisitions.push_back({scan_.candidates[p].acquisition.before,p});}
       Sort(acquisitions);
       bool derived=true;
-      for(std::size_t r=0;r<entries_.closes.size();++r) {
-        q_.Step();const auto& region=out.regions[r];const auto owner=entries_.closes[r].protocol.value;
+      for(std::size_t r=0;r<entries_->closes.size();++r) {
+        q_.Step();const auto& region=out.regions[r];const auto owner=entries_->closes[r].protocol.value;
         if(!region.boundary){derived=false;continue;}
         bool body=false;
         for(const auto& range:region.boundary->protected_ranges) {
@@ -136,8 +171,8 @@ class Proof {
       }
       if(!derived)std::fill(nested.begin(),nested.end(),1);
     }
-    for(std::size_t r=0;r<entries_.closes.size();++r) {
-      const auto& c=entries_.closes[r];auto& region=out.regions[r];
+    for(std::size_t r=0;r<entries_->closes.size();++r) {
+      const auto& c=entries_->closes[r];auto& region=out.regions[r];
       const auto& ownership=ownerships[r];
       for(std::uint32_t i=0;i<c.entries.size();++i) {
         q_.Step();CloseCompletionEntry e{c.protocol,c.read,c.entries[i].entry.edge,c.entries[i].entry.pending};
@@ -150,8 +185,16 @@ class Proof {
         out.entries.push_back(std::move(e));
       }
     }
-    out.iterations=std::move(entries_.iterations);
-    out.mixed_advances=std::move(entries_.mixed_advances);
+    if (entries_ == &owned_entries_) {
+      out.iterations = std::move(owned_entries_.iterations);
+      out.mixed_advances = std::move(owned_entries_.mixed_advances);
+    } else {
+      q_.Reserve(out.iterations, entries_->iterations.size());
+      q_.Reserve(out.mixed_advances, entries_->mixed_advances.size());
+      q_.Step(entries_->iterations.size() + entries_->mixed_advances.size());
+      out.iterations.assign(entries_->iterations.begin(), entries_->iterations.end());
+      out.mixed_advances.assign(entries_->mixed_advances.begin(), entries_->mixed_advances.end());
+    }
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
  private:
@@ -346,6 +389,23 @@ class Proof {
     }
     NormalizeFrameReturns(c,r.outcomes->leaving);
   }
+  void CopyOutcomes(const OriginalCloseOutcome& original, CloseCompletionRegion& region) {
+    q_.Require(original.protocol == region.protocol && original.read == region.read &&
+        original.call == region.call);
+    auto& relation = region.outcomes.emplace();
+    const auto copy = [&](auto& target, const auto& data) {
+      q_.Reserve(target, data.size());
+      q_.Step(data.size());
+      target.assign(data.begin(), data.end());
+    };
+    // The matched certificate independently checked the original relation.
+    // Port-aware membership and ownership are still rederived below.
+    copy(relation.arrivals, original.relation.arrivals);
+    copy(relation.leaving, original.relation.leaving);
+    copy(relation.comparisons, original.relation.comparisons);
+    copy(relation.catch_payloads, original.relation.catch_payloads);
+    copy(relation.events, original.relation.events);
+  }
   void NormalizeFrameReturns(const DerivedClose& close,std::vector<CloseOutcomeLeaving>& exits) {
     bool changed=false;
     for(auto& exit:exits) {
@@ -370,7 +430,7 @@ class Proof {
     exits.erase(std::unique(exits.begin(),exits.end(),[&](const auto& a,const auto& b){q_.Step();return a==b;}),exits.end());
   }
   const MixedIteratorAdvance* MixedAdvance(IteratorProtocolId protocol) {
-    const auto& advances=entries_.mixed_advances;
+    const auto& advances=entries_->mixed_advances;
     const auto found=std::lower_bound(advances.begin(),advances.end(),protocol,
         [&](const auto& advance,IteratorProtocolId key){q_.Step();return advance.protocol<key;});
     return found!=advances.end() && found->protocol==protocol && found->sources==AdvanceCalleeSources::kProtocolReads
@@ -420,9 +480,22 @@ class Proof {
   }
   CloseObligationResult Ownership(const DerivedClose& c,CloseCompletionRegion& r) {
     if(!r.outcomes)return Missing(c,CloseCompletionError::kOwnership);
+    if (!boundary_graph_) {
+      try {
+        boundary_graph_.emplace(body_, profile_, in_.flow, in_.frame.registers, replay_, c, q_.Remaining());
+      } catch (const RawEventFailure& failure) {
+        throw CloseCompletionFailure{failure.kind == RawEventError::kResourceLimit ? CloseCompletionError::kResourceLimit :
+            failure.kind == RawEventError::kWorkLimit ? CloseCompletionError::kWorkLimit : CloseCompletionError::kCorrespondence,
+            c.protocol, c.read};
+      }
+      q_.memory.Observe(boundary_graph_->Peak());
+      q_.memory.Retain(boundary_graph_->Bytes());
+      q_.Step(boundary_graph_->Work());
+    }
     const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_,
         forwarding_?&*forwarding_:nullptr,ids_.canonical,MixedAdvance(c.protocol)};
-    auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,q_.Remaining(),verify_,&body_index);
+    auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,q_.Remaining(),verify_,&body_index,
+        &*boundary_graph_);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
     r.boundary=std::get<CloseBoundaryProof>(std::move(proof));
     q_.memory.Observe(r.boundary->peak_bytes);q_.Step(r.boundary->work);
@@ -479,7 +552,8 @@ class Proof {
 
   const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;const PhasedControlInput& in_;
   const ExceptionPlan& plan_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
-  Quota q_;CloseEntries entries_;ValueIdentities ids_;DominatorTree body_dom_;
+  Quota q_;CloseEntries owned_entries_;const CloseEntries* entries_;ValueIdentities ids_;DominatorTree body_dom_;
+  std::optional<CloseBoundaryGraph> boundary_graph_;
   std::optional<ExceptionForwarding> forwarding_;
   std::pmr::vector<std::optional<ExceptionNodeId>> before_,commit_;
   std::pmr::vector<std::optional<OpId>> op_;
@@ -496,17 +570,22 @@ class Proof {
   SourceContract contract_;
   const CompletionPorts* ports_;
   CompletionReplay replay_;
+  std::span<const OriginalCloseOutcome> original_outcomes_;
 };
 std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::MethodBody& body,abc::ProfileId profile,
     const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
     const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,SourceContract contract,
-    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
+    std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports, const CloseEntries* original_entries = nullptr) {
   MethodPerformanceScope performance(MethodPhase::kCloseSolve);
   try {
     std::uint64_t checked_work=0;
+    std::span<const OriginalCloseOutcome> original_outcomes;
     const auto* bound = in.Bound();
     if (ports && !bound) return CloseCompletionFailure{CloseCompletionError::kInput};
-    if (ports && !(verified_ports && verified_ports->Matches(*ports, body, profile, g, *bound, plan, keys, scan, contract))) {
+    if (ports && verified_ports && verified_ports->Matches(*ports, body, profile, g, *bound, plan, keys, scan, contract)) {
+      original_entries = &verified_ports->OriginalEntries();
+      original_outcomes = verified_ports->OriginalOutcomes();
+    } else if (ports) {
       auto checked=VerifyCompletionPorts(body,profile,g,*bound,plan,keys,scan,*ports,budget,contract);
       if(const auto* e=std::get_if<CompletionPortFailure>(&checked))return CloseCompletionFailure{
         e->kind==CompletionPortError::kResourceLimit?CloseCompletionError::kResourceLimit:
@@ -517,7 +596,8 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
         ports ? CompletionReplay::kAllProtocols : replay,
         ports ? std::optional{ports->refused_region} : std::nullopt,
         ports ? &ports->refused_exits : nullptr), verify);
-    auto result=Proof(body,profile,g,in,plan,keys,scan,budget,verify,contract,ports.get(),replay).Run();
+    auto result=Proof(body,profile,g,in,plan,keys,scan,budget,verify,contract,ports.get(),replay,
+        original_entries,original_outcomes).Run();
     performance.Measure(result.peak_bytes, {}, result.work);
     result.work+=checked_work;result.completion_ports=std::move(ports);return result;
   }
@@ -568,12 +648,10 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> AnalyzeCloseCompleti
     std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
   return Build(body,profile,g,in,plan,keys,scan,budget,false,contract,std::move(ports),replay,verified_ports);
 }
-std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
-    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SemanticBudget budget,SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
-  auto rebuilt=Build(body,profile,g,in,plan,keys,scan,budget,true,contract,supplied.completion_ports,supplied.replay,verified_ports);
-  if(const auto* f=std::get_if<CloseCompletionFailure>(&rebuilt))return *f;
-  const auto& expected=std::get<CloseCompletionSummary>(rebuilt);auto work=expected.work;
+namespace {
+std::variant<std::uint64_t, CloseCompletionFailure> CheckSummary(
+    const CloseCompletionSummary& expected, const CloseCompletionSummary& supplied, SemanticBudget budget) {
+  auto work = expected.work;
   const auto step=[&](){if(work==budget.work)return false;++work;return true;};
   if(expected.method!=supplied.method || expected.revision!=supplied.revision || expected.cfg_revision!=supplied.cfg_revision ||
       expected.replay!=supplied.replay || expected.entries.size()!=supplied.entries.size() ||
@@ -670,5 +748,44 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
     }
   }
   return work;
+}
+}  // namespace
+
+std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const abc::MethodBody& body,
+    abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
+    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SemanticBudget budget,SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
+  auto rebuilt=Build(body,profile,g,in,plan,keys,scan,budget,true,contract,supplied.completion_ports,supplied.replay,verified_ports);
+  if(const auto* f=std::get_if<CloseCompletionFailure>(&rebuilt))return *f;
+  return CheckSummary(std::get<CloseCompletionSummary>(rebuilt), supplied, budget);
+}
+
+std::variant<OriginalCloseCompletion, CloseCompletionFailure> BuildOriginalCloseCompletion(
+    const abc::MethodBody& body, abc::ProfileId profile, const ValueProgram& graph,
+    const PhasedControlInput& input, const ExceptionPlan& plan, const IteratorKeys& keys,
+    const IteratorProtocolScan& scan, SemanticBudget budget, SourceContract contract) {
+  constexpr auto replay = CompletionReplay::kAllProtocols;
+  const auto failure = [](const CloseEntryFailure& entry) {
+    const auto kind = entry.kind == CloseEntryError::kResourceLimit ? CloseCompletionError::kResourceLimit :
+        entry.kind == CloseEntryError::kWorkLimit ? CloseCompletionError::kWorkLimit : CloseCompletionError::kCompletion;
+    return CloseCompletionFailure{kind, entry.protocol, entry.read, {}, entry.node, {}, entry};
+  };
+  auto derived = DeriveCloseEntries(body, profile, graph, input, plan, keys, scan, budget, replay);
+  if (const auto* error = std::get_if<CloseEntryFailure>(&derived)) return failure(*error);
+  auto& entries = std::get<CloseEntries>(derived);
+  const auto retained = CloseEntryBytes(entries);
+  if (retained > budget.bytes) return CloseCompletionFailure{CloseCompletionError::kResourceLimit};
+  auto left = SemanticBudget{budget.bytes - retained, budget.work - entries.work};
+  const auto verified = VerifyCloseEntries(body, profile, graph, input, plan, keys, scan, entries, left, replay);
+  if (const auto* error = std::get_if<CloseEntryFailure>(&verified)) return failure(*error);
+  left.work -= std::get<std::uint64_t>(verified);
+
+  // The raw projection has no supplied summary. Build it once and
+  // independently verify each outcome relation inside that build, before
+  // normalizing it for consumers. Ports are deliberately unavailable here.
+  auto built = Build(body, profile, graph, input, plan, keys, scan, left, true, contract, {}, replay, nullptr, &entries);
+  if (const auto* error = std::get_if<CloseCompletionFailure>(&built)) return *error;
+  auto& summary = std::get<CloseCompletionSummary>(built);
+  const auto work = budget.work - left.work + summary.work;
+  return OriginalCloseCompletion{std::move(summary), std::move(entries), work};
 }
 }  // namespace abcd::source

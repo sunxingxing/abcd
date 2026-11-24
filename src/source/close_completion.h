@@ -144,6 +144,20 @@ struct CloseCompletionSummary {
   std::vector<CloseIterationBoundary> iterations; // Indexed by IteratorProtocolId.
   std::vector<MixedIteratorAdvance> mixed_advances;
 };
+// Built and independently checked against the same frozen original inputs.
+// Port projection borrows the summary; the matched port certificate keeps
+// only the entry facts needed for the later, port-aware ownership proof.
+struct OriginalCloseCompletion {
+  CloseCompletionSummary summary;
+  CloseEntries entries;
+  std::uint64_t work;
+};
+[[nodiscard]] std::size_t CloseCompletionBytes(const CloseCompletionSummary&);
+[[nodiscard]] std::size_t CloseEntryBytes(const CloseEntries&);
+[[nodiscard]] std::variant<OriginalCloseCompletion, CloseCompletionFailure> BuildOriginalCloseCompletion(
+    const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
+    const IteratorProtocolScan&, analysis::SemanticBudget, SourceContract);
 [[nodiscard]] CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance&);
 [[nodiscard]] inline bool SupportsArkAdvance(const MixedIteratorAdvance& advance, SourceContract contract) {
   return contract == SourceContract::kLanguageSourceV10 &&

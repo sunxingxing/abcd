@@ -138,6 +138,11 @@ struct CompletionQualifiedTransition {
   }
   bool operator==(const CompletionQualifiedTransition&) const = default;
 };
+struct OriginalCloseOutcome {
+  IteratorProtocolId protocol;
+  analysis::OpId read, call;
+  analysis::CloseOutcomeRelation relation;
+};
 // Local outcome proofs and original edge identity establish transitions.
 // This certificate grants no source placement. Control planning owns the
 // single initiating native action and its enclosing iterator route.
@@ -177,6 +182,8 @@ struct CompletionPorts {
 class VerifiedCompletionPorts {
  public:
   const std::shared_ptr<const CompletionPorts>& Ports() const { return ports_; }
+  const CloseEntries& OriginalEntries() const { return entries_; }
+  std::span<const OriginalCloseOutcome> OriginalOutcomes() const { return outcomes_; }
   std::uint64_t Work() const { return work_; }
   std::size_t AllocatedBytes() const { return bytes_; }
   bool Matches(const CompletionPorts&, const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
@@ -190,10 +197,13 @@ class VerifiedCompletionPorts {
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
       const IteratorProtocolScan&, const ExceptionControlRegionFailure&, analysis::SemanticBudget, SourceContract);
-  VerifiedCompletionPorts(std::shared_ptr<const CompletionPorts>, const abc::MethodBody&, abc::ProfileId,
+  VerifiedCompletionPorts(std::shared_ptr<const CompletionPorts>, CloseEntries, std::vector<OriginalCloseOutcome>,
+      const abc::MethodBody&, abc::ProfileId,
       const analysis::ValueProgram&, const analysis::PhasedValueInput&, const ExceptionPlan&, const IteratorKeys&,
       const IteratorProtocolScan&, SourceContract, std::size_t, std::uint64_t);
   std::shared_ptr<const CompletionPorts> ports_;
+  CloseEntries entries_;
+  std::vector<OriginalCloseOutcome> outcomes_;
   VerifiedProtocolRegionOwnership::BodyIdentity body_;
   VerifiedProtocolRegionOwnership::InputIdentity input_;
   abc::ProfileId profile_;
