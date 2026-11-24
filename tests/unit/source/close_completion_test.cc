@@ -1,4 +1,5 @@
 #include "../../../src/source/close_completion.h"
+#include "../../../src/source/close_frame_routes.h"
 #include "abcd/corpus/abc_file.h"
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
@@ -17,6 +18,83 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,
   kFrameCarry,kChangingCarry };
+void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummary& summary) {
+  auto reordered = summary.regions;
+  std::vector<CloseFrameRegionPair> pairs;
+  for (std::size_t i = 0; i < reordered.size(); ++i) {
+    auto& boundary = *reordered[i].boundary;
+    std::ranges::reverse(boundary.ports);
+    pairs.push_back({summary.regions[i], reordered[i]});
+  }
+  const auto match = [](ExceptionNodeId a, ExceptionNodeId b) -> std::optional<EnvironmentFrameBranchOrder> {
+    if (a != b) return {};
+    return EnvironmentFrameBranchOrder::kSame;
+  };
+  const auto same_exit = [](ExceptionNodeId a, ExceptionNodeId b) { return a == b; };
+  const auto check = [&](SemanticBudget budget = {}) {
+    return ProveCloseFrameRoutes(flow, flow, {pairs}, match, same_exit, budget);
+  };
+  const auto checked = check();
+  const auto& proof = std::get<EnvironmentFrameRouteProof>(checked);
+  Check(std::ranges::count_if(proof.anchors, [](const auto& cut) {
+    return cut.position == EnvironmentFrameRoutePosition::kEntry;
+  }) == static_cast<std::ptrdiff_t>(pairs.size()));
+  Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(flow, flow, proof.anchors)));
+  std::vector<std::vector<CloseFrameActivationPair>> arrivals(pairs.size());
+  auto guarded_pairs = pairs;
+  for (std::size_t i = 0; i < guarded_pairs.size(); ++i) {
+    for (const auto& arrival : summary.entries)
+      if (arrival.read == guarded_pairs[i].original.read) arrivals[i].push_back({arrival, arrival});
+    Check(!arrivals[i].empty());
+    guarded_pairs[i].activations = arrivals[i];
+  }
+  const auto including_guards = ProveCloseFrameRoutes(flow, flow, {guarded_pairs}, match, same_exit);
+  const auto& guarded = std::get<EnvironmentFrameRouteProof>(including_guards);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(flow, flow, guarded.anchors)));
+  for (const auto& arrival : summary.entries) {
+    const auto& node = flow.nodes[arrival.source.source.value];
+    const auto target = node.successors[arrival.source.successor].target;
+    Check(std::ranges::any_of(guarded.anchors, [&](const auto& cut) {
+      return cut.position == EnvironmentFrameRoutePosition::kEntry && cut.original == target;
+    }));
+  }
+  const auto caught = std::ranges::find_if(proof.anchors, [&](const auto& cut) {
+    return cut.position == EnvironmentFrameRoutePosition::kExit &&
+        flow.nodes[cut.original.value].phase == ExceptionPhase::kCatch;
+  });
+  if (caught != proof.anchors.end()) {
+    const auto& node = flow.nodes[caught->original.value];
+    Check(node.successor_count == 1);
+    const auto next = node.successors[0].target;
+    const CloseFrameContinuationPair continuation{caught->original, caught->lowered, next, next};
+    const std::array routes{continuation, continuation};
+    const auto extended = ProveCloseFrameRoutes(flow, flow, {pairs, routes}, match, same_exit);
+    const auto& augmented = std::get<EnvironmentFrameRouteProof>(extended);
+    Check(std::ranges::any_of(augmented.anchors, [&](const auto& cut) {
+      return cut.original == caught->original && cut.position == EnvironmentFrameRoutePosition::kEntry;
+    }));
+    Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(flow, flow, augmented.anchors)));
+    auto unknown_port = continuation;
+    unknown_port.original_start = ExceptionNodeId{0};
+    Check(std::get<EnvironmentFrameError>(ProveCloseFrameRoutes(flow, flow,
+        {pairs, std::span(&unknown_port, 1)}, match, same_exit)) == EnvironmentFrameError::kInput);
+  }
+  Check(std::get<EnvironmentFrameError>(check({SemanticBudget{}.bytes, proof.work - 1})) ==
+      EnvironmentFrameError::kWorkLimit);
+  Check(std::get<EnvironmentFrameError>(check({0})) == EnvironmentFrameError::kResourceLimit);
+  reordered.front().boundary->port_coverage = CloseProofState::kMissing;
+  Check(std::get<EnvironmentFrameError>(check()) == EnvironmentFrameError::kInput);
+  reordered.front().boundary->port_coverage = CloseProofState::kVerified;
+  for (auto& close : reordered) {
+    auto port = std::ranges::find_if(close.boundary->ports,
+        [](const auto& record) { return std::holds_alternative<CompletionEdge>(record.exit); });
+    if (port == close.boundary->ports.end()) continue;
+    port->pending.kind = port->pending.kind == PendingCompletionKind::kThrow
+        ? PendingCompletionKind::kReturn : PendingCompletionKind::kThrow;
+    Check(std::get<EnvironmentFrameError>(check()) == EnvironmentFrameError::kCorrespondence);
+    break;
+  }
+}
 void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,SourceContract contract=kSourceContract) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
   const bool carry=mutation==Mutation::kFrameCarry || mutation==Mutation::kChangingCarry;
@@ -131,6 +209,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     std::cerr<<"failure="<<unsigned(f->kind)<<" method="<<method.offset.value<<'\n';Check(false);
   }
   const auto& summary=std::get<CloseCompletionSummary>(result);
+  if (mutation == Mutation::kNone && contract == kSourceContract) CheckCloseFramePorts(flow, summary);
   if(carry) {
     const auto entry=std::find_if(summary.entries.begin(),summary.entries.end(),
         [](const auto& e){return e.pending.kind==PendingCompletionKind::kReturn;});
