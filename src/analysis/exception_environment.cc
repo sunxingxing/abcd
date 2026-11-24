@@ -240,95 +240,174 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
   return AnalyzeBindings(flow, budget, use, {});
 }
 
+namespace {
+using CaptureRouteError = EnvironmentFrameError;
+enum class DepthState : std::uint8_t { kUnreached, kFixed, kVarying };
+struct RouteDepth {
+  CaptureChain chain{};
+  DepthState state = DepthState::kUnreached;
+};
+struct CaptureRouteQuota {
+  explicit CaptureRouteQuota(SemanticBudget limit) : memory(limit.bytes), work(limit.work) {}
+  void Step(std::uint64_t count = 1) {
+    if (count > work) throw CaptureRouteError::kWorkLimit;
+    work -= count;
+  }
+  detail::IdfScratch memory;
+  std::uint64_t work;
+};
+struct CaptureRouteTable {
+  std::span<RouteDepth> before_transition;
+  std::span<RouteDepth> after_transition = {};
+  std::span<const std::uint8_t> transition_edges = {};
+  std::span<const std::uint8_t> blocked_commits = {};
+};
+
+void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, CaptureRouteQuota& quota) {
+  using detail::FrameTransition;
+  struct Arrival {
+    ExceptionNodeId phase;
+    bool transitioned;
+  };
+  std::pmr::vector<Arrival> pending(&quota.memory);
+  table.before_transition.front().state = DepthState::kFixed;
+  pending.push_back({{0}, false});
+  // A phase changes on its first arrival and at most once on disagreement,
+  // within each state. A stack-changing backedge never has to be unfolded.
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    quota.Step();
+    const auto [phase, transitioned] = pending[i];
+    const auto& node = flow.nodes[phase.value];
+    if (node.instruction.value >= flow.instructions.size() ||
+        node.successor_count > node.successors.size()) throw CaptureRouteError::kInput;
+    auto outgoing = (transitioned ? table.after_transition : table.before_transition)[phase.value];
+    const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
+    if (!transition) throw CaptureRouteError::kInput;
+    if (outgoing.state == DepthState::kFixed) {
+      auto& [local, outer] = outgoing.chain;
+      // Pushing after consuming an entry frame cannot restore that frame.
+      if (*transition == FrameTransition::kPush) {
+        if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+        ++local;
+      } else if (*transition == FrameTransition::kPop) {
+        if (local) --local;
+        else {
+          if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+          ++outer.value;
+        }
+      }
+    }
+    for (std::size_t j = 0; j < node.successor_count; ++j) {
+      quota.Step();
+      const auto target = node.successors[j].target;
+      if (target.value >= table.before_transition.size()) throw CaptureRouteError::kInput;
+      const bool changes = !table.transition_edges.empty() &&
+          (table.transition_edges[phase.value] & (std::uint8_t{1} << j));
+      const bool next_state = transitioned || changes;
+      if (next_state && table.blocked_commits[target.value]) continue;
+      if (transitioned && changes) throw CaptureRouteError::kCorrespondence;
+      auto& incoming = (next_state ? table.after_transition : table.before_transition)[target.value];
+      if (incoming.state == DepthState::kUnreached) {
+        incoming = outgoing;
+      } else if (incoming.state == DepthState::kFixed &&
+          (outgoing.state == DepthState::kVarying || incoming.chain.locals != outgoing.chain.locals ||
+           incoming.chain.outer != outgoing.chain.outer)) {
+        incoming.state = DepthState::kVarying;
+      } else {
+        continue;
+      }
+      pending.push_back({target, next_state});
+    }
+  }
+}
+}  // namespace
+
 std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironmentCaptureRoutes(
     const ExceptionFlow& flow, std::span<const BoundLexicalSite> bindings, SemanticBudget budget) {
   using Error = EnvironmentFrameError;
-  using detail::FrameTransition;
-  auto work = budget.work;
-  const auto step = [&](std::uint64_t count = 1) {
-    if (count > work) throw Error::kWorkLimit;
-    work -= count;
-  };
-  const auto result = [&](EnvironmentCaptureAncestry ancestry) {
-    return EnvironmentCaptureRoutes{ancestry, budget.work - work};
-  };
   try {
-    if (bindings.empty()) return result(EnvironmentCaptureAncestry::kRebaseCells);
-
-    enum class State : std::uint8_t { kUnreached, kFixed, kVarying };
-    struct Depth {
-      std::uint32_t local = 0;
-      std::uint32_t ambient = 0;
-      State state = State::kUnreached;
-    };
+    if (bindings.empty()) return EnvironmentCaptureRoutes{EnvironmentCaptureAncestry::kRebaseCells, 0};
     const auto count = flow.nodes.size();
     if (!count || count >= UINT32_MAX) return Error::kInput;
-    step(count);
-    detail::IdfScratch memory{budget.bytes};
-    std::pmr::vector<Depth> before(count, {}, &memory);
-    std::pmr::vector<ExceptionNodeId> pending(&memory);
-    before.front().state = State::kFixed;
-    pending.push_back({0});
-    // A phase changes on its first arrival and at most once on disagreement.
-    // A stack-changing backedge becomes varying without being unfolded.
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      step();
-      const auto phase = pending[i];
-      const auto& node = flow.nodes[phase.value];
-      if (node.instruction.value >= flow.instructions.size() ||
-          node.successor_count > node.successors.size()) return Error::kInput;
-      auto outgoing = before[phase.value];
-      const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
-      if (!transition) return Error::kInput;
-      if (outgoing.state == State::kFixed) {
-        // A new allocation cannot restore a consumed entry frame, even if it
-        // returns the stack to the same numeric height.
-        if (*transition == FrameTransition::kPush) ++outgoing.local;
-        if (*transition == FrameTransition::kPop) {
-          if (outgoing.local) --outgoing.local;
-          else ++outgoing.ambient;
-        }
-      }
-      for (std::size_t j = 0; j < node.successor_count; ++j) {
-        step();
-        const auto target = node.successors[j].target;
-        if (target.value >= before.size()) return Error::kInput;
-        auto& incoming = before[target.value];
-        if (incoming.state == State::kUnreached) {
-          incoming = outgoing;
-        } else if (incoming.state == State::kFixed &&
-            (outgoing.state == State::kVarying || incoming.local != outgoing.local ||
-             incoming.ambient != outgoing.ambient)) {
-          incoming.state = State::kVarying;
-        } else {
-          continue;
-        }
-        pending.push_back(target);
-      }
-    }
+    CaptureRouteQuota quota(budget);
+    quota.Step(count);
+    std::pmr::vector<RouteDepth> before(count, {}, &quota.memory);
+    TraceCaptureRoutes(flow, {before}, quota);
 
     auto ancestry = EnvironmentCaptureAncestry::kRebaseCells;
     for (const auto& binding : bindings) {
-      step();
+      quota.Step();
       const auto* expected = std::get_if<CapturedDepth>(&binding.binding.environment);
       if (binding.instruction >= count) return Error::kInput;
       const auto& node = flow.nodes[binding.instruction];
       const auto depth = before[binding.instruction];
-      if (depth.state == State::kUnreached || node.phase != ExceptionPhase::kBefore) return Error::kInput;
+      if (depth.state == DepthState::kUnreached || node.phase != ExceptionPhase::kBefore) return Error::kInput;
       const auto& operation = flow.instructions[node.instruction.value].operation;
       const auto* load = std::get_if<LexicalLoad>(&operation);
       const auto* store = std::get_if<LexicalStore>(&operation);
       if (!load && !store) return Error::kInput;
       const auto& address = load ? load->address : store->address;
       if (address.slot.value != binding.binding.slot.value) return Error::kBinding;
-      const bool selects_local = address.depth.value < depth.local;
+      const bool selects_local = address.depth.value < depth.chain.locals;
       const bool matches = expected
-          ? !selects_local && std::uint64_t{depth.ambient} + address.depth.value - depth.local == expected->value
+          ? !selects_local && std::uint64_t{depth.chain.outer.value} + address.depth.value - depth.chain.locals == expected->value
           : selects_local;
-      if (depth.state != State::kFixed || !matches)
+      if (depth.state != DepthState::kFixed || !matches)
         ancestry = EnvironmentCaptureAncestry::kPreserveChain;
     }
-    return result(ancestry);
+    return EnvironmentCaptureRoutes{ancestry, budget.work - quota.work};
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<EnvironmentCaptureTransitionProof, EnvironmentFrameError>
+ProveEnvironmentCaptureTransition(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> transitions,
+    std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
+    SemanticBudget budget) {
+  using Error = EnvironmentFrameError;
+  try {
+    const auto count = flow.nodes.size();
+    if (!count || count >= UINT32_MAX || transitions.empty()) return Error::kInput;
+    CaptureRouteQuota quota(budget);
+    quota.Step(count);
+    std::pmr::vector<RouteDepth> before(count, {}, &quota.memory), after(count, {}, &quota.memory);
+    std::pmr::vector<std::uint8_t> edges(count, 0, &quota.memory), blocked(count, 0, &quota.memory);
+    for (const auto& edge : transitions) {
+      quota.Step();
+      if (edge.source.value >= count) return Error::kInput;
+      const auto& node = flow.nodes[edge.source.value];
+      if (edge.ordinal >= node.successors.size() || edge.ordinal >= node.successor_count ||
+          node.successors[edge.ordinal].kind != edge.kind) return Error::kInput;
+      const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << edge.ordinal);
+      if (edges[edge.source.value] & bit) return Error::kInput;
+      edges[edge.source.value] |= bit;
+    }
+    for (const auto phase : blocked_commits) {
+      quota.Step();
+      if (phase.value >= count || flow.nodes[phase.value].phase != ExceptionPhase::kCommit ||
+          blocked[phase.value]) return Error::kInput;
+      blocked[phase.value] = 1;
+    }
+    TraceCaptureRoutes(flow, {before, after, edges, blocked}, quota);
+    EnvironmentCaptureTransitionProof proof;
+    if (observations.size() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
+      return Error::kResourceLimit;
+    proof.sites.reserve(observations.size());
+    if (proof.sites.capacity() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
+      return Error::kResourceLimit;
+    const auto fixed = [](const RouteDepth& depth) -> std::optional<CaptureChain> {
+      if (depth.state == DepthState::kVarying) throw Error::kCorrespondence;
+      if (depth.state == DepthState::kUnreached) return {};
+      return depth.chain;
+    };
+    for (const auto phase : observations) {
+      quota.Step();
+      if (phase.value >= count) return Error::kInput;
+      proof.sites.push_back({phase, fixed(before[phase.value]), fixed(after[phase.value])});
+    }
+    proof.work = budget.work - quota.work;
+    return proof;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }

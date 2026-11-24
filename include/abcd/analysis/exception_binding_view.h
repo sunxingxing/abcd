@@ -19,6 +19,25 @@ struct EnvironmentCaptureRoutes {
 AnalyzeEnvironmentCaptureRoutes(const ExceptionFlow&, std::span<const BoundLexicalSite>,
     SemanticBudget = {});
 
+struct EnvironmentCaptureTransitionSite {
+  ExceptionNodeId phase;
+  std::optional<CaptureChain> before_transition, after_transition;
+};
+struct EnvironmentCaptureTransitionProof {
+  std::vector<EnvironmentCaptureTransitionSite> sites;
+  std::uint64_t work;
+};
+// Resolve each requested phase on paths before and after a transition edge.
+// The caller must prove that the listed Commit phases cannot execute in the
+// second state, e.g. a property access on a proved nullish receiver. All
+// exceptional successors of the corresponding Before phase still participate.
+// A second transition or an ambiguous chain at a requested phase refuses the
+// proof. Slot identities and values remain separate obligations.
+[[nodiscard]] std::variant<EnvironmentCaptureTransitionProof, EnvironmentFrameError>
+ProveEnvironmentCaptureTransition(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
+    std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
+    SemanticBudget = {});
+
 // Source binding candidates use representative arrivals to identify lexical
 // declarations. The physical graph still governs all effects and slot values.
 // Keep this view separate from EnvironmentFlow until native scope lowering
