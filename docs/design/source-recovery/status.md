@@ -19563,3 +19563,19 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   [设计](environment-renewal.md#catch-re-entry-with-observable-frame-ancestry)
   及 `build/review/vc-data-helper-ordered/` 下的 `demand.log`、`shadow.log`、
   `lexical-close-matrix.log` 和 `lexical-close-ctest.log`。
+
+### 逐边词法帧证明（2026-11-24，Codex）
+
+- `EnvironmentFrames` 使用同一套相位 SSA 适配器表示入口、分配、弹栈和合流。
+  成功 Commit 定义新帧或选择实际父帧。原始异常边保留抛出前帧，独立校验
+  按原始边逐项复核。旧环境更新证明遇到不同深度时保留这一结果。实际
+  `VCDataHelper.ts` 的 Catch 保留 41 条入边，证明约 200 KiB。记录仍待
+  把深度、槽及捕获选择接到工作值图和源码。
+- 原生测试覆盖一层和两层的异常入口、弹栈回边、直接回到方法入口、
+  三条入边中的平行边、200/201/402 组中性复制、资源边界，以及篡改分配
+  或异常边。定向 CTest 6/7。独立重建 `9d3434e0` 上的
+  `register_ssa_test`，确认相同的 `std::bad_variant_access` 和调用位置。
+- 第 6,201–6,500 条复扫 299/300 完整。清单完全一致，897 份已导出产物
+  逐字节一致，进程峰值 164,610,048 字节。证据见
+  `build/review/vc-data-helper-ordered/` 的 `checked-frames.log`、
+  `frames-final-test.log` 和 `6201-6500-frames/manifest.json`。

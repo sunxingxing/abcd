@@ -7,6 +7,7 @@
 namespace abcd::source { class PhasedBody; }
 
 namespace abcd::analysis {
+class EnvironmentFrames;
 enum class EnvironmentRenewalError : std::uint8_t {
   kInput,
   kTopology,
@@ -23,9 +24,16 @@ enum class EnvironmentRenewalError : std::uint8_t {
   kResourceLimit,
   kWorkLimit
 };
+struct EnvironmentFrameJoin {
+  ExceptionNodeId phase;
+  std::shared_ptr<const EnvironmentFrames> frames;
+};
 struct EnvironmentRenewalFailure {
   EnvironmentRenewalError kind;
   abc::CodeOffset pc{};
+  // Unequal-depth inputs still have an exact phased frame graph. This owns
+  // symbolic frame state only and supplies no source binding projection.
+  std::optional<EnvironmentFrameJoin> frame_join = {};
 };
 // The source owner supplies its existing resource-completion premise. Raw
 // callers default to observable; no ordinary exceptional edge is excluded.

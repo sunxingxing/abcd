@@ -1,4 +1,6 @@
 #include "../../../src/analysis/phased_value_import.h"
+#include "abcd/analysis/environment_frames.h"
+#include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/value_environment.h"
 #include "analysis/ssa_fixture.h"
 
@@ -112,6 +114,132 @@ void Run(abc::ProfileId profile, std::size_t count = 1, Exit exit = Exit::kRetur
   }
 }
 enum class HandlerEnvironment { kCleanup, kNeutralCycle, kRead, kDebugger, kTooManyPops, kPopCycle };
+void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
+                            bool handler_loop) {
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+      const auto& node = flow.nodes[n];
+      if (flow.instructions[node.instruction.value].pc.value == pc && node.phase == kind)
+        return ExceptionNodeId{n};
+    }
+    std::abort();
+  };
+  const auto outer_push = phase(0, ExceptionPhase::kCommit);
+  const auto inner_push = phase(6, ExceptionPhase::kCommit);
+  const auto outer = *frames.After(outer_push);
+  const auto inner = *frames.After(inner_push);
+  test::Check(std::get<EnvironmentFramePush>(frames.Definition(inner)).parent == outer);
+  test::Check(std::holds_alternative<EnvironmentFrameEntry>(
+      frames.Definition(*frames.Before(outer_push))));
+  const auto handler = phase(catch_pc.value, ExceptionPhase::kCatch);
+  const auto joined = *frames.Before(handler);
+  test::Check(std::get<EnvironmentFramePhi>(frames.Definition(joined)).phase == handler);
+  const auto inputs = frames.Inputs(joined);
+  test::Check(inputs.size() == 2);
+  for (const auto& input : inputs) {
+    const auto& edge = std::get<EnvironmentFrameEdge>(input.edge);
+    const auto& origin = flow.nodes[edge.source.value];
+    const auto& arc = origin.successors[edge.ordinal];
+    test::Check(arc.kind == ExceptionArcKind::kException && arc.target == handler);
+    const auto pc = flow.instructions[origin.instruction.value].pc.value;
+    test::Check((pc == 10 && input.value == inner) || (pc == 14 && input.value == outer));
+    test::Check(!frames.After(phase(pc, ExceptionPhase::kCommit)));
+  }
+  std::size_t scoped_pops = 0;
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    if (node.phase != ExceptionPhase::kCommit ||
+        !std::holds_alternative<PopEnvironment>(flow.instructions[node.instruction.value].operation))
+      continue;
+    const auto before = *frames.Before({n});
+    const auto parent = *frames.After({n});
+    const auto& departure = std::get<EnvironmentFramePop>(frames.Definition(parent));
+    test::Check(departure.phase == ExceptionNodeId{n} && departure.frame == before);
+    if (before == joined) ++scoped_pops;
+    if (handler_loop && std::holds_alternative<EnvironmentFramePhi>(frames.Definition(before))) {
+      for (const auto& input : frames.Inputs(before))
+        if (input.value == parent) ++scoped_pops;
+    }
+  }
+  test::Check(scoped_pops >= 1);
+  test::Check(std::holds_alternative<std::uint64_t>(frames.Verify(flow)));
+  auto wrong = flow;
+  const auto& edge = std::get<EnvironmentFrameEdge>(inputs[0].edge);
+  wrong.nodes[edge.source.value].successors[edge.ordinal].kind = ExceptionArcKind::kNormal;
+  test::Check(std::holds_alternative<EnvironmentFrameError>(frames.Verify(wrong)));
+  wrong = flow;
+  auto& allocation = wrong.instructions[wrong.nodes[inner_push.value].instruction.value];
+  allocation.operation = NoOperation{};
+  allocation.effects = {};
+  test::Check(std::holds_alternative<EnvironmentFrameError>(frames.Verify(wrong)));
+  test::Check(std::get<EnvironmentFrameError>(EnvironmentFrames::Build(flow, {0})) ==
+      EnvironmentFrameError::kResourceLimit);
+  const auto work = std::get<std::uint64_t>(frames.Verify(flow));
+  test::Check(std::get<EnvironmentFrameError>(frames.Verify(flow, {SemanticBudget{}.bytes, work - 1})) ==
+      EnvironmentFrameError::kWorkLimit);
+
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, quota));
+  const auto renewal = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
+  const auto& failed = std::get<EnvironmentRenewalFailure>(renewal);
+  test::Check(failed.kind == EnvironmentRenewalError::kException && failed.frame_join &&
+      failed.frame_join->phase == handler);
+  const auto& evidence = *failed.frame_join->frames;
+  test::Check(std::holds_alternative<std::uint64_t>(evidence.Verify(flow)) &&
+      evidence.Inputs(*evidence.Before(handler)).size() == 2);
+}
+
+void CheckFrameEntryAndParallelEdges() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto profile = abc::ProfileId::kDynamic1301;
+  constexpr std::uint8_t kCondition = 3;
+  auto loop = test::Body({
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 5,
+      byte(Op::kPOPLEXENV), byte(Op::kJMP_IMM8), static_cast<std::uint8_t>(-5),
+      byte(Op::kRETURNUNDEFINED)});
+  const auto loop_flow = std::get<ExceptionFlow>(BuildExceptionFlow(loop, profile, 5));
+  const auto loop_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(loop_flow));
+  const auto start = *loop_frames.Before({0});
+  test::Check(std::get<EnvironmentFramePhi>(loop_frames.Definition(start)).phase == ExceptionNodeId{0});
+  const auto entry_inputs = loop_frames.Inputs(start);
+  test::Check(entry_inputs.size() == 2);
+  std::size_t fresh_entry = 0;
+  for (const auto& input : entry_inputs) {
+    if (std::holds_alternative<EnvironmentFrameEntry>(input.edge)) {
+      test::Check(std::holds_alternative<EnvironmentFrameEntry>(loop_frames.Definition(input.value)));
+      ++fresh_entry;
+    } else {
+      const auto& pop = std::get<EnvironmentFramePop>(loop_frames.Definition(input.value));
+      test::Check(pop.frame == start);
+    }
+  }
+  test::Check(fresh_entry == 1);
+
+  auto body = test::Body({
+      byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 4,
+      byte(Op::kJMP_IMM8), 8, byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 2,
+      byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto terminal = flow.nodes.end() - 4;  // Pop Before, Commit, Return Before, Commit
+  test::Check(terminal->phase == ExceptionPhase::kBefore &&
+      flow.instructions[terminal->instruction.value].pc == abc::CodeOffset{14});
+  const auto join = *frames.Before({static_cast<std::uint32_t>(terminal - flow.nodes.begin())});
+  const auto inputs = frames.Inputs(join);
+  test::Check(inputs.size() == 3);
+  std::size_t parallel = 0;
+  for (const auto& input : inputs) {
+    const auto& edge = std::get<EnvironmentFrameEdge>(input.edge);
+    if (flow.instructions[flow.nodes[edge.source.value].instruction.value].pc == abc::CodeOffset{12})
+      ++parallel;
+  }
+  test::Check(parallel == 2);
+}
+
 void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -163,6 +291,8 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
       abc::BuildFrameLayout(1, 4, {true, true, false, true}));
   const auto flow = std::get<ExceptionFlow>(
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
+  if (handler == HandlerEnvironment::kRead || handler == HandlerEnvironment::kPopCycle)
+    CheckFrameAlternatives(flow, catch_pc, handler == HandlerEnvironment::kPopCycle);
   const auto result = AnalyzeExceptionEnvironments(flow);
   if (handler != HandlerEnvironment::kCleanup && handler != HandlerEnvironment::kNeutralCycle) {
     const auto* failure = std::get_if<EnvironmentFlowFailure>(&result);
@@ -223,6 +353,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 }
 }  // namespace
 int main() {
+  CheckFrameEntryAndParallelEdges();
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {
     Run(profile);
@@ -231,6 +362,8 @@ int main() {
   for (const std::size_t count : {200, 201, 402}) Run(abcd::abc::ProfileId::kDynamic1301, count);
   for (const std::size_t copies : {0, 1, 200, 201, 402})
     CheckHandlerEnvironment(HandlerEnvironment::kCleanup, copies);
+  for (const std::size_t copies : {200, 201, 402})
+    CheckHandlerEnvironment(HandlerEnvironment::kRead, copies);
   for (const std::size_t copies : {0, 1}) {
     CheckHandlerEnvironment(HandlerEnvironment::kNeutralCycle, copies);
     CheckHandlerEnvironment(HandlerEnvironment::kRead, copies);

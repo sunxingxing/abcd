@@ -1,4 +1,5 @@
 #include "abcd/analysis/exception_environment.h"
+#include "phase_environment.h"
 
 #include <algorithm>
 #include <new>
@@ -6,11 +7,6 @@
 
 namespace abcd::analysis {
 namespace {
-bool HasEffect(LanguageEffect effects, LanguageEffect flag) {
-  return (static_cast<std::uint16_t>(effects) &
-          static_cast<std::uint16_t>(flag)) != 0;
-}
-
 bool ObservesEnvironment(const SemanticInstruction& instruction) {
   const auto& op = instruction.operation;
   if (std::holds_alternative<PopEnvironment>(op)) return false;
@@ -129,21 +125,8 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
           node.successor_count > node.successors.size())
         return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
       const auto& instruction = flow.instructions[node.instruction.value];
-      const auto& effects = instruction.effects;
-      const auto* push = std::get_if<PushEnvironment>(&instruction.operation);
-      const bool pop = std::holds_alternative<PopEnvironment>(instruction.operation);
-      const bool native_suspension = std::holds_alternative<AwaitValue>(instruction.operation) ||
-          std::holds_alternative<YieldValue>(instruction.operation);
-      // Pinned interpreter EXCEPTION retains the selected frame's env. NEWLEXENV
-      // installs it only after abrupt-completion checks; POPLEXENV is normal-only.
-      // v7 SaveFrameToContext saves the lexenv; GeneratorReEnter restores it.
-      // Only owner-normalized await/yield preserves this identity on resume or
-      // injected throw. This says nothing about mutation of captured cell values.
-      if (HasEffect(effects.before_throw, LanguageEffect::kEnvironmentWrite) ||
-          HasEffect(effects.normal, LanguageEffect::kEnvironmentWrite) != (push || pop) ||
-          (!native_suspension &&
-           (HasEffect(effects.normal, LanguageEffect::kSuspension) ||
-            HasEffect(effects.before_throw, LanguageEffect::kSuspension))))
+      const auto transition = detail::EnvironmentTransition(instruction, node.phase);
+      if (!transition)
         return EnvironmentFlowFailure{EnvironmentFlowError::kUnsupportedEffect, instruction.pc};
       EnvironmentOperation operation;
       switch (node.phase) {
@@ -154,8 +137,10 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
             operation = *store;
           break;
         case ExceptionPhase::kCommit:
-          if (push) operation = *push;
-          else if (pop) operation = PopEnvironment{};
+          if (*transition == detail::FrameTransition::kPush)
+            operation = std::get<PushEnvironment>(instruction.operation);
+          else if (*transition == detail::FrameTransition::kPop)
+            operation = PopEnvironment{};
           break;
         case ExceptionPhase::kCatch:
           break;

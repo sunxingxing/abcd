@@ -6,9 +6,9 @@
 #include <type_traits>
 
 namespace abcd::analysis {
-std::variant<ExceptionSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
-ExceptionSsa::Build(const ExceptionFlow& flow, std::uint64_t frame_size,
-                    IdfQuota& quota, IdfBudget budget) {
+std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
+ExceptionSsa::BuildRegisters(const ExceptionFlow& flow,
+    std::uint64_t frame_size, PhaseRegisters registers, IdfQuota& quota, IdfBudget budget) {
   const auto consumed = quota.Consumed();
   const auto count = flow.nodes.size();
   constexpr auto kSiteBytes = sizeof(RegisterSite) + sizeof(FlowBlock);
@@ -28,20 +28,9 @@ ExceptionSsa::Build(const ExceptionFlow& flow, std::uint64_t frame_size,
           node.successor_count > node.successors.size())
         return RegisterUseFailure{RegisterUseError::kInvalidGraph, {}};
       const auto& instruction = flow.instructions[node.instruction.value];
-      RegisterEffect effect;
-      switch (node.phase) {
-        case ExceptionPhase::kBefore:
-          effect = instruction.effects.normal_registers;
-          effect.write.reset();
-          break;
-        case ExceptionPhase::kCommit:
-          effect.write = instruction.effects.normal_registers.write;
-          break;
-        case ExceptionPhase::kCatch:
-          effect.write = Accumulator{};
-          break;
-      }
-      sites.push_back({instruction.pc, effect});
+      const auto effect = registers(instruction, node.phase);
+      if (!effect) return RegisterUseFailure{RegisterUseError::kInvalidGraph, instruction.pc};
+      sites.push_back({instruction.pc, *effect});
       FlowBlock block;
       block.begin = instruction.pc;
       block.end = instruction.pc;
@@ -64,16 +53,41 @@ ExceptionSsa::Build(const ExceptionFlow& flow, std::uint64_t frame_size,
         graph.blocks.capacity() * sizeof(FlowBlock);
     auto built = RegisterSsa::BuildSites(sites, graph, frame_size, quota,
                                         {budget.bytes - retained});
-    return std::visit([&](auto&& value)
-        -> std::variant<ExceptionSsa, RegisterUseFailure, IdfError, DominatorError, SsaError> {
-      using T = std::remove_cvref_t<decltype(value)>;
-      if constexpr (std::is_same_v<T, RegisterSsa>) {
-        value.work.peak_bytes += retained;
-        value.work.units = quota.Consumed() - consumed;
-        return ExceptionSsa{std::move(value)};
-      } else return value;
-    }, std::move(built));
+    if (auto* value = std::get_if<RegisterSsa>(&built)) {
+      value->work.peak_bytes += retained;
+      value->work.units = quota.Consumed() - consumed;
+    }
+    return built;
   } catch (const std::bad_alloc&) { return SsaError::kResourceLimit;
   } catch (const std::length_error&) { return SsaError::kResourceLimit; }
+}
+
+std::variant<ExceptionSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
+ExceptionSsa::Build(const ExceptionFlow& flow, std::uint64_t frame_size,
+                    IdfQuota& quota, IdfBudget budget) {
+  const auto effects = [](const SemanticInstruction& instruction, ExceptionPhase phase)
+      -> std::optional<RegisterEffect> {
+    RegisterEffect effect;
+    switch (phase) {
+      case ExceptionPhase::kBefore:
+        effect = instruction.effects.normal_registers;
+        effect.write.reset();
+        break;
+      case ExceptionPhase::kCommit:
+        effect.write = instruction.effects.normal_registers.write;
+        break;
+      case ExceptionPhase::kCatch:
+        effect.write = Accumulator{};
+        break;
+    }
+    return effect;
+  };
+  auto built = BuildRegisters(flow, frame_size, effects, quota, budget);
+  return std::visit([](auto&& value)
+      -> std::variant<ExceptionSsa, RegisterUseFailure, IdfError, DominatorError, SsaError> {
+    using T = std::remove_cvref_t<decltype(value)>;
+    if constexpr (std::is_same_v<T, RegisterSsa>) return ExceptionSsa{std::move(value)};
+    else return value;
+  }, std::move(built));
 }
 }  // namespace abcd::analysis
