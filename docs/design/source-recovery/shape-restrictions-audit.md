@@ -5975,3 +5975,16 @@ ownership is settled. When a read would precede its save, retain the original
 definition and affected inputs. The final verifier rechecks availability.
 Compiled bitwise, arithmetic, and loop cases exercise short circuiting,
 coercion, throwing getters, and value reuse at O0 and O2.
+
+## Iteration keys through cyclic SSA transport (2026-11-24)
+
+Start at each iterator's successful value read and discover copies and phi
+inputs in the same active iteration. Check every original phi edge, including
+exceptional ingress. Remove a candidate when any live input lacks that proof,
+then propagate removal to its consumers. A cycle can carry the key if it is
+reachable from the read and all of its inputs qualify. A different key, a
+pre-read ingress, or a value carried across the outer backedge cannot qualify
+just because it has the same canonical identity. The two use-list traversals
+are linear in values and uses, with the existing memoized phase queries.
+Compiled regressions compare plain and iterator loops, catches, completion
+order, replacement values, and values retained across outer iterations.

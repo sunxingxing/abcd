@@ -636,29 +636,84 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     // The verified identity index already owns canonical SSA for this graph.
     std::pmr::vector<std::optional<IteratorProtocolId>> keys(g.values.size(),{},&q.memory);
     for(const auto& l:identity.loops){q.Step();const auto key=canonical[l.key.value];q.Require(!keys[key.value]);keys[key.value]=l.protocol;}
-    // Static SCC identity alone is not a dynamic key-value proof across a
-    // backedge. Ground the exact SSA operands at this iteration's value read;
-    // a phi needs ALL of its physical incoming values, not a canonical alias.
-    // Ungrounded cyclic carriers remain missing binding evidence.
-    std::pmr::vector<std::optional<IteratorProtocolId>> current(g.values.size(),{},&q.memory);
-    std::pmr::vector<std::uint32_t> incoming(g.values.size(),0,&q.memory),known(g.values.size(),0,&q.memory);
-    std::pmr::deque<ValueId> current_queue(&q.memory);
+    std::pmr::vector<std::optional<IteratorProtocolId>> current(g.values.size(), {}, &q.memory);
     IterationKeyPhases key_phases(g, predecessors, phase, raw, counts, owner, q);
-    for(const auto& use:g.uses){q.Step();if(use.life==ValueLife::kLive)if(const auto* phi=std::get_if<ValueId>(&use.owner))++incoming[phi->value];}
-    const auto current_mark=[&](ValueId value,IteratorProtocolId protocol){q.Step();if(current[value.value]){q.Require(current[value.value]==protocol,ForOfIterationError::kIdentity);return;}current[value.value]=protocol;current_queue.push_back(value);};
-    for(const auto& l:identity.loops){q.Step();q.Require(g.ops[l.value.value].result.has_value());current_mark(*g.ops[l.value.value].result,l.protocol);}
-    while(!current_queue.empty()){
-      q.Step();const auto value=current_queue.front();current_queue.pop_front();const auto protocol=*current[value.value];
-      for(auto id=g.values[value.value].first_use;id;id=g.uses[id->value].next){q.Step();const auto& use=g.uses[id->value];if(use.life!=ValueLife::kLive)continue;
-        if(const auto* phi=std::get_if<ValueId>(&use.owner)){
-          if(keys[canonical[phi->value].value]!=protocol)continue;
-          const auto* origin=std::get_if<PhiDefinition>(&g.values[phi->value].origin);q.Require(origin);
-          if(!key_phases.AfterKey(protocol,origin->block))continue;
-          if(++known[phi->value]==incoming[phi->value])current_mark(*phi,protocol);
-        }else{
-          const auto o=std::get<OpId>(use.owner);const auto& op=g.ops[o.value];
-          if(!std::holds_alternative<ValueCopy>(op.operation) || !op.result || op.use_count!=1)continue;
-          if(key_phases.AfterKey(protocol,op.block))current_mark(*op.result,protocol);
+    {
+      // A cyclic phi may carry the current key through a nested loop. Start
+      // from the successful key read, then discard every candidate with an
+      // unproved input and propagate the loss. This requires a real seed and
+      // accounts for every live incoming edge, including exceptional ingress.
+      std::pmr::vector<std::uint32_t> incoming(g.values.size(), 0, &q.memory), known(g.values.size(), 0, &q.memory);
+      std::pmr::vector<ValueId> transports(&q.memory);
+      for (const auto& use : g.uses) {
+        q.Step();
+        if (use.life != ValueLife::kLive) continue;
+        if (const auto* phi = std::get_if<ValueId>(&use.owner)) ++incoming[phi->value];
+      }
+      const auto mark_current = [&](ValueId value, IteratorProtocolId protocol) {
+        if (current[value.value]) {
+          q.Require(current[value.value] == protocol, ForOfIterationError::kIdentity);
+          return;
+        }
+        current[value.value] = protocol;
+        transports.push_back(value);
+      };
+      for (const auto& loop : identity.loops) {
+        q.Step();
+        q.Require(g.ops[loop.value.value].result.has_value());
+        mark_current(*g.ops[loop.value.value].result, loop.protocol);
+      }
+      for (std::size_t at = 0; at < transports.size(); ++at) {
+        q.Step();
+        const auto value = transports[at];
+        const auto protocol = *current[value.value];
+        for (auto id = g.values[value.value].first_use; id; id = g.uses[id->value].next) {
+          q.Step();
+          const auto& use = g.uses[id->value];
+          if (use.life != ValueLife::kLive) continue;
+          if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
+            if (keys[canonical[phi->value].value] != protocol) continue;
+            const auto* origin = std::get_if<PhiDefinition>(&g.values[phi->value].origin);
+            q.Require(origin && use.incoming && std::holds_alternative<EdgeId>(*use.incoming));
+            const auto from = g.edges[std::get<EdgeId>(*use.incoming).value].source;
+            // The key read sets the phase at its successful commit. All other
+            // predecessors must already belong to the same active iteration.
+            const auto key_commit = commit[identity.loops[protocol.value].value.value];
+            if (!key_phases.AfterKey(protocol, origin->block) ||
+                (from != key_commit && !key_phases.AfterKey(protocol, from))) continue;
+            ++known[phi->value];
+            mark_current(*phi, protocol);
+          } else {
+            const auto& op = g.ops[std::get<OpId>(use.owner).value];
+            if (!std::holds_alternative<ValueCopy>(op.operation) || !op.result || op.use_count != 1) continue;
+            if (key_phases.AfterKey(protocol, op.block)) mark_current(*op.result, protocol);
+          }
+        }
+      }
+      const auto candidates = transports.size();
+      const auto invalidate = [&](ValueId value) {
+        if (!current[value.value]) return;
+        current[value.value].reset();
+        transports.push_back(value);
+      };
+      for (std::size_t at = 0; at < candidates; ++at) {
+        q.Step();
+        const auto value = transports[at];
+        if (known[value.value] != incoming[value.value]) invalidate(value);
+      }
+      for (std::size_t at = candidates; at < transports.size(); ++at) {
+        q.Step();
+        const auto value = transports[at];
+        for (auto id = g.values[value.value].first_use; id; id = g.uses[id->value].next) {
+          q.Step();
+          const auto& use = g.uses[id->value];
+          if (use.life != ValueLife::kLive) continue;
+          if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
+            invalidate(*phi);
+          } else {
+            const auto& op = g.ops[std::get<OpId>(use.owner).value];
+            if (std::holds_alternative<ValueCopy>(op.operation) && op.result) invalidate(*op.result);
+          }
         }
       }
     }
