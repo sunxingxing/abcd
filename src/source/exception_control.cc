@@ -2,7 +2,7 @@
 #include "protocol_performance.h"
 #include "iterator_continuation.h"
 #include "for_of_scope.h"
-#include "forward_control.h"
+#include "forward_value_regions.h"
 
 #include <new>
 #include <stdexcept>
@@ -172,7 +172,7 @@ void CheckProjection(const ValueProgram& graph, const ExceptionFlow& flow, Excep
   if (actual.skeleton.forward_regions) {
     if (actual.skeleton.loops.empty()) {
       const auto roots = Roots(topology, quota);
-      VerifyForwardControlView(view, roots, actual.skeleton, quota, topology.nested_transfers);
+      VerifyScopedForwardControl(view, roots, topology.nested_transfers, actual.skeleton, quota);
     } else {
       VerifyLoopForwardControl(view, topology.scoped_entries, std::move(topology.loops), actual.skeleton,
           quota, topology.nested_transfers, topology.loop_exit_constraints);
@@ -231,18 +231,14 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
               fallback, topology.nested_transfers, topology.loop_exit_constraints);
         if (!topology.nested_transfers.empty()) {
           const auto roots = Roots(topology, quota);
-          auto forward = BuildForwardControlView(view, roots, quota, topology.nested_transfers);
-          VerifyForwardControlView(view, roots, forward, quota, topology.nested_transfers);
-          return forward;
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, quota);
         }
         try { return BuildControlSkeleton(view, topology.entries, quota); }
         catch (const ControlFailure& failure) {
           if (fallback != ControlFallback::kForward || failure.kind != ControlError::kCrossEntry) throw;
           try {
             const auto roots = Roots(topology, quota);
-            auto forward = BuildForwardControlView(view, roots, quota);
-            VerifyForwardControlView(view, roots, forward, quota);
-            return forward;
+            return BuildScopedForwardControl(view, roots, {}, quota);
           } catch (ControlError error) {
             if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
             throw failure;

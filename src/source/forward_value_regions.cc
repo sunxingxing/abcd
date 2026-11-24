@@ -6,15 +6,10 @@
 #include "abcd/analysis/dominators.h"
 
 namespace abcd::source {
-struct ForwardValueRegion {
-  // Entry first and continuation last. The continuation belongs to the
-  // enclosing layout, even if it is itself another value region's entry.
-  std::vector<ControlNodeId> blocks;
-  ControlPlan control;
-};
 struct ForwardValueRegions {
   std::vector<ForwardValueRegion> regions;
   ControlPlan outer;
+  std::vector<ControlNodeId> outer_nodes;
 };
 namespace {
 using analysis::BlockId;
@@ -49,48 +44,61 @@ struct Boundaries {
   analysis::DominatorTree exit;
 };
 
-Boundaries IndexBoundaries(ControlGraphView graph, ControlQuota& quota) {
+Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, ControlQuota& quota) {
   const auto size = graph.NodeCount();
-  const auto arcs = graph.ArcCount();
-  Require(size && size + arcs < std::numeric_limits<std::uint32_t>::max());
+  Require(size && !entries.empty() &&
+      size + graph.ArcCount() + entries.size() + transfers.size() < std::numeric_limits<std::uint32_t>::max());
+  const auto boundary = static_cast<std::uint32_t>(size);
   std::vector<std::uint32_t> offsets, reverse, cursor;
   std::vector<BlockId> targets, predecessors;
-  quota.Size(offsets, size + 1);
+  quota.Size(offsets, size + 2);
   quota.Size(reverse, size + 2);
-  quota.Size(targets, arcs);
+  quota.Size(cursor, size + 2);
   for (std::uint32_t id = 0; id < size; ++id) {
     quota.Work();
-    const auto node = graph.Node({id});
-    offsets[id] = node.first_arc.value;
-    if (!node.arc_count) ++reverse[size + 1];
+    offsets[id + 1] = graph.Node({id}).arc_count;
   }
-  offsets.back() = static_cast<std::uint32_t>(arcs);
-  for (std::uint32_t id = 0; id < arcs; ++id) {
+  for (const auto& transfer : transfers) {
     quota.Work();
-    const auto edge = graph.Arc({id});
-    Require(edge.target.value < size && edge.source.value < size);
-    targets[id] = {edge.target.value};
-    ++reverse[edge.target.value + 1];
+    Require(transfer.source.value < size && transfer.exit.anchor.value < size && transfer.exit.target.value < size);
+    ++offsets[transfer.exit.anchor.value + 1];
+  }
+  offsets.back() = static_cast<std::uint32_t>(entries.size());
+  for (std::size_t i = 1; i < offsets.size(); ++i) {
+    quota.Work(); offsets[i] += offsets[i - 1]; cursor[i] = offsets[i];
+  }
+  quota.Size(targets, offsets.back());
+  const auto add = [&](std::uint32_t from, ControlNodeId to) {
+    quota.Work();
+    Require(from <= size && to.value < size);
+    targets[cursor[from]++] = {to.value};
+    if (from != size) ++reverse[to.value + 1];
+  };
+  for (std::uint32_t i = 0; i < graph.ArcCount(); ++i) {
+    const auto edge = graph.Arc({i}); add(edge.source.value, edge.target);
+  }
+  for (const auto& transfer : transfers) add(transfer.exit.anchor.value, transfer.exit.target);
+  for (const auto entry : entries) add(boundary, entry);
+  for (std::uint32_t id = 0; id < size; ++id) {
+    quota.Work(); if (offsets[id] == offsets[id + 1]) ++reverse.back();
   }
   for (std::size_t id = 1; id < reverse.size(); ++id) {
-    quota.Work();
-    reverse[id] += reverse[id - 1];
+    quota.Work(); reverse[id] += reverse[id - 1]; cursor[id] = reverse[id];
   }
+  cursor[0] = 0;
   quota.Size(predecessors, reverse.back());
-  quota.Size(cursor, reverse.size());
-  quota.Work(reverse.size());
-  std::copy(reverse.begin(), reverse.end(), cursor.begin());
-  for (std::uint32_t id = 0; id < arcs; ++id) {
-    quota.Work();
-    const auto edge = graph.Arc({id});
-    predecessors[cursor[edge.target.value]++] = {edge.source.value};
-  }
   for (std::uint32_t id = 0; id < size; ++id) {
     quota.Work();
-    if (!graph.Node({id}).arc_count) predecessors[cursor[size]++] = {id};
+    for (auto i = offsets[id]; i < offsets[id + 1]; ++i) {
+      quota.Work(); predecessors[cursor[targets[i].value]++] = {id};
+    }
+    if (offsets[id] == offsets[id + 1]) predecessors[cursor[size]++] = {id};
   }
-  return {Dominators(offsets, targets, {}, quota),
-      Dominators(reverse, predecessors, {static_cast<std::uint32_t>(size)}, quota)};
+  // The reverse graph has its own synthetic boundary. Artificial entry arcs
+  // affect dominance but are unnecessary for postdominance of reachable nodes.
+  return {Dominators(offsets, targets, {boundary}, quota),
+      Dominators(reverse, std::span(predecessors).first(reverse.back()), {boundary}, quota)};
 }
 
 struct RegionMember { std::size_t region; ControlNodeId local; };
@@ -135,7 +143,8 @@ Projection LocalProjection(ControlGraphView graph, const ForwardValueRegion& reg
     auto node = graph.Node(region.blocks[i]);
     // A genuine abrupt or exitless port prevents this region from having a
     // single continuation. Every operation remains in exactly one real block.
-    Require(node.arc_count && node.termination == ControlTermination::kNormal);
+    Require(node.arc_count && node.termination == ControlTermination::kNormal &&
+        (graph.Kind() != ControlViewKind::kProjection || node.prefix == ControlPrefixPlacement::kLinear));
     const auto degree = node.arc_count;
     node.first_arc = {arcs};
     local.blocks[i] = node;
@@ -162,11 +171,13 @@ Projection LocalProjection(ControlGraphView graph, const ForwardValueRegion& reg
 
 struct EnclosingProjection {
   Projection graph;
-  std::vector<ControlNodeId> originals;
+  std::vector<ControlNodeId> originals, entries;
+  std::vector<NestedForwardTransfer> transfers;
 };
 
 EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const ForwardValueRegion> regions,
-    std::span<const std::optional<RegionMember>> members, ControlQuota& quota) {
+    std::span<const std::optional<RegionMember>> members, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, ControlQuota& quota) {
   EnclosingProjection outer;
   std::vector<std::optional<ControlNodeId>> position;
   std::vector<std::optional<std::size_t>> continuations;
@@ -226,7 +237,23 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
       outer.graph.originals[first++] = EdgeId{original + j};
     }
   }
-  Require(position.front() == ControlNodeId{0} && first == arcs);
+  Require(first == arcs);
+  const auto retain = [&](ControlNodeId node, bool entry) {
+    Require(node.value < position.size() && position[node.value] && !continuations[node.value] &&
+        (entry || !members[node.value]));
+    return *position[node.value];
+  };
+  quota.Size(outer.entries, entries.size());
+  quota.Size(outer.transfers, transfers.size());
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    quota.Work(); outer.entries[i] = retain(entries[i], true);
+  }
+  for (std::size_t i = 0; i < transfers.size(); ++i) {
+    quota.Work();
+    const auto& transfer = transfers[i];
+    outer.transfers[i] = {retain(transfer.source, false),
+        {retain(transfer.exit.anchor, false), retain(transfer.exit.target, false)}};
+  }
   return outer;
 }
 
@@ -348,47 +375,57 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
     forward->entries[i] = map(original_forward.entries[i]);
   }
   forward->outer = original_forward.outer;
+  quota.Size(forward->components, original_forward.components.size());
+  for (std::size_t i = 0; i < forward->components.size(); ++i) {
+    quota.Work();
+    auto component = original_forward.components[i];
+    component.entry.value = original(component.entry.value);
+    forward->components[i] = component;
+  }
   plan.allocated_bytes = Bytes(plan.nodes) + Bytes(plan.edges) + Bytes(forward->regions) + Bytes(forward->entries) +
-      sizeof(ForwardRegions) + sizeof(ForwardValueRegions) + local_bytes + outer.allocated_bytes;
+      sizeof(ForwardRegions) + sizeof(ForwardValueRegions) + Bytes(forward->components) +
+      Bytes(certificate->outer_nodes) + local_bytes + outer.allocated_bytes;
   forward->value_regions = std::move(certificate);
   plan.forward_regions = std::move(forward);
   return plan;
 }
 }  // namespace
 
-std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram& graph, ControlQuota& quota) {
-  const ControlGraphView view(graph);
+static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
+    std::span<const std::uint8_t> joins, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, ControlQuota& quota) {
   const auto size = view.NodeCount();
-  std::vector<std::uint8_t> joins;
-  for (const auto& value : graph.values) {
-    quota.Work();
-    if (value.life != analysis::ValueLife::kLive) continue;
-    if (const auto* phi = std::get_if<analysis::PhiDefinition>(&value.origin)) {
-      if (joins.empty()) quota.Size(joins, size);
-      joins[phi->block.value] = 1;
-    }
-  }
-  if (joins.empty()) return {};
-  const auto boundaries = IndexBoundaries(view, quota);
+  if (!joins.empty()) Require(joins.size() == size);
+  const auto boundaries = IndexBoundaries(view, entries, transfers, quota);
   const auto& dom = boundaries.entry.nodes;
   const auto& post = boundaries.exit.nodes;
   std::vector<ControlNodeId> order;
   std::vector<std::optional<ControlNodeId>> end;
-  std::vector<std::uint32_t> prefix;
-  quota.Size(order, size + 1);
+  std::vector<std::uint32_t> prefix, barriers;
+  std::vector<std::uint8_t> blocked;
+  quota.Size(order, size + 2);
   quota.Size(end, size);
-  quota.Size(prefix, size + 2);
+  quota.Size(prefix, size + 3);
+  quota.Size(barriers, size + 3);
+  quota.Size(blocked, size);
+  for (const auto& transfer : transfers) {
+    quota.Work();
+    blocked[transfer.source.value] = blocked[transfer.exit.anchor.value] =
+        blocked[transfer.exit.target.value] = 1;
+  }
   for (std::uint32_t h = 0; h < size; ++h) {
     quota.Work();
     Require(dom[h].begin != 0);
     order[dom[h].begin] = {h};
     const auto j = post[h].parent;
+    if (view.Node({h}).prefix != ControlPrefixPlacement::kLinear) blocked[h] = 1;
     if (view.Node({h}).arc_count == analysis::kMaxNormalSuccessors && j && j->value < size &&
-        joins[j->value] && dom[j->value].parent == BlockId{h}) end[h] = ControlNodeId{j->value};
+        (joins.empty() || joins[j->value]) && dom[j->value].parent == BlockId{h}) end[h] = ControlNodeId{j->value};
   }
-  for (std::size_t i = 1; i <= size; ++i) {
+  for (std::size_t i = 2; i <= size + 1; ++i) {
     quota.Work();
     prefix[i + 1] = prefix[i] + end[order[i].value].has_value();
+    barriers[i + 1] = barriers[i] + blocked[order[i].value];
   }
   quota.Admit(1, sizeof(ForwardValueRegions) + alignof(std::max_align_t));
   auto proof = std::make_shared<ForwardValueRegions>();
@@ -407,7 +444,10 @@ std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram
     // enters at most one local builder, including failed proposals.
     const auto nested = prefix[first.end] - prefix[first.begin] - (prefix[stop.end] - prefix[stop.begin]);
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
-    if (nested != 1 || blocks < 2) continue;
+    const auto outside = barriers[first.end] - barriers[first.begin] -
+        (barriers[stop.end] - barriers[stop.begin]);
+    if (nested != 1 || blocks < 2 || (view.Kind() == ControlViewKind::kProjection &&
+        (outside || blocked[j.value]))) continue;
     auto& region = proof->regions.emplace_back();
     quota.Size(region.blocks, blocks + 1);
     quota.Work(blocks);
@@ -436,30 +476,86 @@ std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram
   proof->regions.resize(kept);
   if (!kept) return {};
   const auto members = IndexMembers(view, proof->regions, quota);
-  const auto outer = OuterProjection(view, proof->regions, members, quota);
-  const ControlNodeId entry{0};
-  proof->outer = BuildForwardControlView(outer.graph.View(view), {&entry, 1}, quota);
+  auto outer = OuterProjection(view, proof->regions, members, entries, transfers, quota);
+  proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, quota, outer.transfers);
+  quota.Size(proof->outer_nodes, outer.originals.size());
+  quota.Work(outer.originals.size());
+  std::copy(outer.originals.begin(), outer.originals.end(), proof->outer_nodes.begin());
   return Publish(view, std::move(proof), outer, members, quota, false);
 }
 
-void VerifyForwardValueRegions(const analysis::ValueProgram& graph, const ControlPlan& plan,
-    ControlQuota& quota) {
+std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram& graph, ControlQuota& quota) {
   const ControlGraphView view(graph);
+  std::vector<std::uint8_t> joins;
+  for (const auto& value : graph.values) {
+    quota.Work();
+    if (value.life != analysis::ValueLife::kLive) continue;
+    if (const auto* phi = std::get_if<analysis::PhiDefinition>(&value.origin)) {
+      if (joins.empty()) quota.Size(joins, view.NodeCount());
+      joins[phi->block.value] = 1;
+    }
+  }
+  if (joins.empty()) return {};
+  const ControlNodeId entry{0};
+  return BuildRegions(view, joins, {&entry, 1}, {}, quota);
+}
+ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, ControlQuota& quota) {
+  try {
+    if (auto structured = BuildRegions(view, {}, entries, transfers, quota)) {
+      VerifyScopedForwardControl(view, entries, transfers, *structured, quota);
+      return std::move(*structured);
+    }
+  } catch (ControlError error) {
+    if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
+  }
+  auto forward = BuildForwardControlView(view, entries, quota, transfers);
+  VerifyForwardControlView(view, entries, forward, quota, transfers);
+  return forward;
+}
+ForwardValueAnchor ValueRegionAnchor(const ForwardRegions& forward, ForwardScopeId scope) {
+  Require(forward.value_regions != nullptr);
+  const auto& proof = *forward.value_regions;
+  const auto& regions = proof.outer.forward_regions->regions;
+  Require(scope.value < regions.size());
+  const auto& region = regions[scope.value];
+  Require(region.prefix && region.prefix->value < proof.outer_nodes.size() &&
+      (!region.target || region.target->value < proof.outer_nodes.size()));
+  return {proof.outer_nodes[region.prefix->value],
+      region.target ? std::optional{proof.outer_nodes[region.target->value]} : std::nullopt};
+}
+std::span<const ForwardValueRegion> LocalForwardValueRegions(const ForwardRegions& forward) {
+  if (!forward.value_regions) return {};
+  return forward.value_regions->regions;
+}
+static void VerifyRegions(ControlGraphView view, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, const ControlPlan& plan, ControlQuota& quota) {
   const auto proof = plan.forward_regions->value_regions;
   Require(proof && !proof->regions.empty() && plan.revision == view.Revision() &&
       plan.cfg_revision == view.CfgRevision() && plan.forwarding.empty() && !plan.switches && plan.loops.empty());
   const auto members = IndexMembers(view, proof->regions, quota);
-  const auto outer = OuterProjection(view, proof->regions, members, quota);
-  const ControlNodeId entry{0};
-  VerifyForwardControlView(outer.graph.View(view), {&entry, 1}, proof->outer, quota);
-  // Rebind the checked subplans to original IDs, without rediscovering the
-  // candidate boundaries or invoking either layout builder.
+  const auto outer = OuterProjection(view, proof->regions, members, entries, transfers, quota);
+  quota.Work(outer.originals.size());
+  Require(proof->outer_nodes == outer.originals);
+  VerifyForwardControlView(outer.graph.View(view), outer.entries, proof->outer, quota, outer.transfers);
   const auto verified = Publish(view, proof, outer, members, quota, true);
   const auto& published = *plan.forward_regions;
   const auto& expected = *verified.forward_regions;
-  quota.Work(plan.nodes.size() + plan.edges.size() + published.regions.size() + published.entries.size());
+  quota.Work(plan.nodes.size() + plan.edges.size() + published.regions.size() + published.entries.size() + published.components.size());
   Require(plan.entry == verified.entry && plan.nodes == verified.nodes && plan.edges == verified.edges &&
       published.regions == expected.regions && published.entries == expected.entries && published.outer == expected.outer &&
-      published.layout == ForwardLayout{} && published.components.empty());
+      published.layout == ForwardLayout{} && published.components == expected.components);
+}
+void VerifyForwardValueRegions(const analysis::ValueProgram& graph, const ControlPlan& plan, ControlQuota& quota) {
+  const ControlNodeId entry{0};
+  VerifyRegions(ControlGraphView(graph), {&entry, 1}, {}, plan, quota);
+}
+void VerifyScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, const ControlPlan& plan, ControlQuota& quota) {
+  if (plan.forward_regions && plan.forward_regions->value_regions) {
+    VerifyRegions(view, entries, transfers, plan, quota);
+  } else {
+    VerifyForwardControlView(view, entries, plan, quota, transfers);
+  }
 }
 }  // namespace abcd::source

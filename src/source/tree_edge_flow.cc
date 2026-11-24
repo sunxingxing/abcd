@@ -574,6 +574,11 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
     if (view.exit_copies.Suppresses(*id)) {
       Require(!visited_[b], TreeFlowError::kSequence);
     }
+    // A normal ingress can own ordinary copies before the implicit close.
+    // ConsumeImpl has already checked their exact edge and lexical position.
+    if (placement == ForOfCopyPlacement::kOriginal && visited_[b] &&
+        (edge.kind == analysis::FlowEdgeKind::kTaken || edge.kind == analysis::FlowEdgeKind::kFallthrough) &&
+        !view.close_blocks[edge.source.value] && view.close_blocks[edge.target.value]) continue;
     Require(flow_.copies[b].expressions.empty() && flow_.copies[b].temporaries.empty(),TreeFlowError::kSequence);visited_[b]=1;
   }
   if(evaluation_.exceptions)for(std::size_t c=0;c<evaluation_.exceptions->commits.size();++c) {

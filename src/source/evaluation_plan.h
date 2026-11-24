@@ -135,7 +135,17 @@ struct PhaseSelectionBinding {
 // if it closes every member Reference; selection enclosure is a bounded retry.
 // Every selection verifier independently reconstructs the selected domain.
 enum class PhasePrefixDomain : std::uint8_t { kPredicate, kSelection };
-enum class PhaseSelectionPlacement : std::uint8_t { kExpression, kStatements };
+enum class PhaseSelectionPlacement : std::uint8_t { kExpression, kStatements, kValueRegions };
+struct PhaseSelectionDomain {
+  PhaseSelectionDomain(PhaseSelectionPlacement placement) : placement(placement) {}
+  PhaseSelectionDomain(const ExceptionControl& projection) : projection(&projection) {}
+  PhaseSelectionPlacement placement = PhaseSelectionPlacement::kExpression;
+  const ExceptionControl* projection = nullptr;
+};
+struct PhaseSelectionControl {
+  // A nested arm can terminate at its parent's original join.
+  std::optional<analysis::WorkBlockId> join;
+};
 // An explicit-call surface may need the saved receiver after the property
 // read. Keep that use in the common evaluation census from the start.
 enum class ReceiverUses : std::uint8_t { kMemberReference, kExplicit };
@@ -268,6 +278,8 @@ struct EvaluationPlan {
   std::vector<PhaseSelectionOperand> phase_selections;
   PhasePrefixDomain phase_prefix_domain = PhasePrefixDomain::kPredicate;
   PhaseSelectionPlacement phase_selection_placement = PhaseSelectionPlacement::kExpression;
+  // Original phase-block indexed branch owners in checked forward value regions.
+  std::vector<std::optional<PhaseSelectionControl>> phase_selection_controls;
   ReceiverUses receiver_uses = ReceiverUses::kMemberReference;
   std::vector<std::optional<analysis::OpId>> phase_children;
   // Direct and ancestor callee references, indexed by original operation.
@@ -732,7 +744,7 @@ BuildEvaluationPlan(
     std::span<const DeferredCellInitialization> declarations = {},
     std::span<const MemberDefinitionSite> object_definitions = {},
     std::span<const analysis::OpId> receiver_guards = {},
-    PhaseSelectionPlacement selection_placement = PhaseSelectionPlacement::kExpression,
+    PhaseSelectionDomain selection_placement = PhaseSelectionPlacement::kExpression,
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
     const analysis::ExceptionRegions* exception_regions = nullptr);

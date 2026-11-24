@@ -1,5 +1,6 @@
 #include "../../../src/source/forward_layout.h"
 #include "../../../src/source/forward_control.h"
+#include "../../../src/source/forward_value_regions.h"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -452,6 +453,68 @@ std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
   return analysis::SemanticBudget{}.work - build.RemainingWork();
 }
 
+std::uint64_t ScopedValueRegions(std::uint32_t count, bool reverse, bool split, bool bypass) {
+  // Three independent nested completions share the surrounding forward
+  // suffix. Their sources must keep their own transfer identity.
+  const std::uint32_t width = split ? 5 : 4;
+  const std::uint32_t anchor = width * count + 1;
+  const std::uint32_t last = anchor + 6;
+  const auto node = [&](std::uint32_t original) {
+    return ControlNodeId{reverse ? last - original : original};
+  };
+  std::vector<Targets> targets(last + 1);
+  targets[node(0).value] = {node(1).value, {}};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto head = i * width + 1;
+    const auto join = head + width - 1;
+    targets[node(head).value] = {node(head + 1).value, node(head + 2).value};
+    targets[node(head + 1).value] = {node(split ? head + 3 : join).value, {}};
+    targets[node(head + 2).value] = {node(join).value, {}};
+    if (split) targets[node(head + 3).value] = {node(join).value, {}};
+    targets[node(join).value] = {node(head + width).value, {}};
+  }
+  targets[node(anchor).value] = {node(anchor + 1).value, {}};
+  targets[node(anchor + 1).value] = {node(anchor + 2).value, {}};
+  targets[node(anchor + 2).value] = {node(anchor + 3).value, {}};
+  const auto graph = Graph(targets);
+  std::vector<ControlVertex> vertices;
+  std::vector<ControlLink> links;
+  for (const auto& block : graph.blocks)
+    vertices.push_back({{block.first_edge.value}, block.edge_count, BlockTermination(graph, block)});
+  for (const auto& edge : graph.edges)
+    links.push_back({{edge.source.value}, {edge.target.value}, edge.kind, edge.successor});
+  const auto owner = bypass ? node(0) : node(anchor);
+  vertices[owner.value].prefix = ControlPrefixPlacement::kRegion;
+  const std::array roots{node(0), node(anchor + 4), node(anchor + 5), node(anchor + 6)};
+  const std::array transfers{
+      NestedForwardTransfer{roots[1], {owner, bypass ? node(2) : node(anchor + 1)}},
+      NestedForwardTransfer{roots[2], {owner, node(anchor + 2)}},
+      NestedForwardTransfer{roots[3], {owner, node(anchor + 3)}}};
+  for (const auto& transfer : transfers) vertices[transfer.source.value].termination = ControlTermination::kNormal;
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, links});
+  const analysis::SemanticBudget budget{};
+  ControlQuota build(budget);
+  const auto plan = BuildScopedForwardControl(view, roots, transfers, build);
+  Check(plan.forward_regions->entries.size() == roots.size());
+  Check(LocalForwardValueRegions(*plan.forward_regions).size() == count - (bypass ? 1 : 0));
+  for (std::uint32_t i = bypass ? 1 : 0; i < count; ++i) {
+    const auto head = i * width + 1;
+    const auto& branch = plan.nodes[node(head).value];
+    Check(branch.arms && branch.arms->taken == ControlId{node(head + 1).value} &&
+        branch.arms->fallthrough == ControlId{node(head + 2).value} && branch.next &&
+        plan.nodes[branch.next->value].block.value == node(head + width - 1).value);
+  }
+  ControlQuota verify(budget);
+  VerifyScopedForwardControl(view, roots, transfers, plan, verify);
+  if (!bypass) {
+    auto changed = transfers;
+    changed.front().exit.target = node(2);
+    ControlQuota check(budget);
+    Refuses([&] { VerifyScopedForwardControl(view, roots, changed, plan, check); }, ControlError::kInvalidGraph);
+  }
+  return 2 * budget.work - build.RemainingWork() - verify.RemainingWork();
+}
+
 std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
   constexpr std::uint32_t width = 5;
   std::vector<Targets> targets(width * count + 1);
@@ -502,6 +565,18 @@ int main() {
   }
   (void)LoopForward(1,true);(void)LoopForward(201,true);
   ForestFailures();
+  for (const bool reverse : {false, true}) {
+    for (const bool split : {false, true}) {
+      (void)ScopedValueRegions(2, reverse, split, false);
+      (void)ScopedValueRegions(2, reverse, split, true);
+    }
+  }
+  std::uint64_t previous_scoped = 0;
+  for (const auto count : {200U, 201U, 400U, 800U}) {
+    const auto work = ScopedValueRegions(count, false, true, false);
+    if (count >= 400) Check(work < 3 * previous_scoped);
+    previous_scoped = work;
+  }
   std::uint64_t previous_values = 0;
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
     const auto work = ValueRegions(count, false);

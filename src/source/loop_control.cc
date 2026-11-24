@@ -1,5 +1,6 @@
 #include "control_skeleton.h"
 #include "forward_control.h"
+#include "forward_value_regions.h"
 
 #include <algorithm>
 #include <bit>
@@ -28,6 +29,8 @@ class LoopControlBuilder {
       if(forward) {
         const auto roots=ForwardEntries();
         const auto transfers = ForwardTransfers();
+        if (graph_.Kind() == ControlViewKind::kProjection)
+          return BuildScopedForwardControl(View(), roots, transfers, quota_);
         auto projected = BuildForwardControlView(View(), roots, quota_, transfers);
         if (!transfers.empty()) VerifyForwardControlView(View(), roots, projected, quota_, transfers);
         return projected;
@@ -44,9 +47,7 @@ class LoopControlBuilder {
           }
           try {
             const auto roots = ForwardEntries();
-            auto projected = BuildForwardControlView(View(), roots, quota_);
-            VerifyForwardControlView(View(), roots, projected, quota_);
-            return projected;
+            return BuildScopedForwardControl(View(), roots, {}, quota_);
           } catch (Error error) {
             if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
           }
@@ -93,6 +94,7 @@ class LoopControlBuilder {
     copy(regions->layout.targets,original.layout.targets);copy(regions->layout.openings,original.layout.openings);
     copy(regions->layout.next_opening,original.layout.next_opening);copy(regions->components,original.components);
     copy(regions->entries,original.entries);copy(regions->regions,original.regions);regions->outer=original.outer;
+    regions->value_regions=original.value_regions;
     shadow.forward_regions=regions;
     MapForward(shadow,*regions,true);
     Require(shadow.nodes.size()>=synthetic_.size(),Error::kInvalidGraph);
@@ -106,7 +108,7 @@ class LoopControlBuilder {
       quota_.Work();const auto& link=links_[e];const auto& node=shadow.nodes[link.source.value];
       shadow.edges[e]={{e},{link.source.value},node.next?EdgePlacement::kNext:EdgePlacement::kJoin};
     }
-    VerifyForwardControlView(View(),roots,shadow,quota_,transfers);
+    VerifyScopedForwardControl(View(), roots, transfers, shadow, quota_);
   }
  private:
   void CheckLoopMapping(const ControlPlan& plan) {
@@ -188,13 +190,19 @@ class LoopControlBuilder {
   // ahead of a label. Inverse checking must prove this mapping before mutation.
   void MapForward(ControlPlan& plan,ForwardRegions& regions,bool restore) {
     const auto scopes=regions.layout.scopes.size();
-    Require(regions.regions.size()==scopes+regions.components.size(),Error::kInvalidGraph);
+    Require(regions.value_regions || regions.regions.size()==scopes+regions.components.size(),Error::kInvalidGraph);
     for(std::uint32_t s=0;s<regions.regions.size();++s) {
       quota_.Work();auto& region=regions.regions[s];
-      const auto first=s<scopes?regions.layout.scopes[s].first:regions.components[s-scopes].first;
-      Require(first<regions.layout.order.size() && region.wrapper.value<plan.nodes.size(),Error::kInvalidGraph);
-      const auto id=regions.layout.order[first].value;const auto anchor=Anchor(id);
-      const auto target=s<scopes?std::optional<analysis::WorkBlockId>{{regions.layout.scopes[s].target.value}}:std::nullopt;
+      Require(region.wrapper.value<plan.nodes.size(),Error::kInvalidGraph);
+      const auto original = [&] {
+        if (regions.value_regions) return ValueRegionAnchor(regions, {s});
+        const auto first=s<scopes?regions.layout.scopes[s].first:regions.components[s-scopes].first;
+        Require(first<regions.layout.order.size(),Error::kInvalidGraph);
+        return ForwardValueAnchor{{regions.layout.order[first].value},
+            s<scopes?std::optional{regions.layout.scopes[s].target}:std::nullopt};
+      }();
+      const auto id=original.prefix.value; const auto anchor=Anchor(id);
+      const auto target = original.target ? std::optional{analysis::WorkBlockId{original.target->value}} : std::nullopt;
       const auto mapped=target?std::optional{Anchor(target->value)}:std::nullopt;
       const auto prefix=id<graph_.NodeCount()?std::optional{anchor}:std::nullopt;
       auto& node=plan.nodes[region.wrapper.value];
