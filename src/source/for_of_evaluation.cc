@@ -1,6 +1,7 @@
 #include "for_of_derivation.h"
 #include "for_of_evaluation.h"
 #include "completion_ports.h"
+#include "abcd/analysis/detail/prepaid_shared.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
 #include <deque>
@@ -332,8 +333,43 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     p.allocated_bytes=p.identity.allocated_bytes+p.iteration.allocated_bytes+p.events.allocated_bytes+(p.operations.capacity()+p.values.capacity())*sizeof(std::optional<ForOfMember>)+p.uses.capacity()*sizeof(ForOfUseDisposition)+p.bindings.capacity()*sizeof(std::optional<IteratorProtocolId>)+p.outputs.capacity()*sizeof(ForOfNativeOutput);p.work=q.initial-q.left;return p;
   }catch(const ForOfIterationFailure& f){return f;}catch(const std::bad_alloc&){return ForOfIterationFailure{Error::kResourceLimit};}catch(const std::length_error&){return ForOfIterationFailure{Error::kResourceLimit};}
 }
+class ForOfEvaluationPublication {
+ public:
+  static bool Eligible(const ValueProgram& graph, const ForOfEvaluationInput& input) {
+    // The retained completion graph keeps the preparation identity alive.
+    // No reuse for proposals with caller-supplied (possibly edited) control.
+    return input.HasPreparedControl() && input.ownership.Summary().completion_ports &&
+        input.contract == input.ownership.Contract() &&
+        input.ownership.MatchesPrepared(input.body, graph, input.input, input.regions);
+  }
+  static bool Matches(const ValueProgram& graph, const ForOfEvaluationInput& input,
+      const ForOfEvaluationPlan& plan) {
+    return plan.sealed_ == &plan && plan.graph_ == &graph && plan.control_ == &input.control &&
+        plan.ownership_ == &input.ownership &&
+        plan.completion_ports == input.ownership.Summary().completion_ports && Eligible(graph, input);
+  }
+  static std::shared_ptr<const ForOfEvaluationPlan> Publish(const ValueProgram& graph,
+      const ForOfEvaluationInput& input, ForOfEvaluationPlan plan, std::size_t bytes, bool checked) {
+    analysis::detail::IdfScratch memory(bytes);
+    std::size_t shared_bytes = 0;
+    auto frozen = std::allocate_shared<ForOfEvaluationPlan>(
+        analysis::detail::PrepaidSharedAllocator<ForOfEvaluationPlan>{memory, shared_bytes}, std::move(plan));
+    frozen->allocated_bytes += shared_bytes;
+    if (checked) {
+      frozen->sealed_ = frozen.get();
+      frozen->graph_ = &graph;
+      frozen->control_ = &input.control;
+      frozen->ownership_ = &input.ownership;
+    }
+    return frozen;
+  }
+};
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
     const ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,SemanticBudget budget){
+  if (ForOfEvaluationPublication::Matches(g, i, p)) {
+    if (!budget.work) return ForOfIterationFailure{Error::kWorkLimit};
+    return std::uint64_t{1};
+  }
   auto built=BuildForOfEvaluationPlan(g,i,budget);if(const auto* f=std::get_if<ForOfIterationFailure>(&built))return *f;const auto& e=std::get<ForOfEvaluationPlan>(built);
   const auto cost=e.outputs.size()+e.operations.size()+e.values.size()+e.uses.size()+e.bindings.size()+e.events.events.size()+e.events.commits.size()+e.events.ports.size()+e.identity.loops.size()+e.iteration.definitions.size()+e.iteration.phis.size()+e.iteration.references.size()+e.iteration.iterations.size()+e.identity.operations.size()+e.identity.values.size()+e.identity.uses.size()+e.identity.canonical.size()+1;
   if(cost>budget.work-e.work)return ForOfIterationFailure{Error::kWorkLimit};
@@ -360,12 +396,39 @@ bool IsForOfProjectedUse(const ValueProgram& graph, const EvaluationPlan& plan, 
   return op.result && (protocol.completion_ports || ForOfValue(plan, *op.result)) &&
       std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op);
 }
-std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,EvaluationPlan& plan,SemanticBudget& left){
-  if(!i)return {};auto built=BuildForOfEvaluationPlan(g,*i,left);if(const auto* f=std::get_if<ForOfIterationFailure>(&built)){auto failure=ForOfEvaluationFailure(g,*f);if(i->ownership.Summary().completion_ports)failure.evaluation.protocol_region=i->ownership.Summary().completion_ports->activation;return failure;}
-  plan.for_of=std::get<ForOfEvaluationPlan>(std::move(built));left.bytes-=plan.for_of->allocated_bytes;left.work-=plan.for_of->work;return {};
+std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& graph,
+    const ForOfEvaluationInput& input, EvaluationPlan& plan, SemanticBudget& left,
+    std::shared_ptr<const ForOfEvaluationPlan>* reuse) {
+  const auto* ports = input.ownership.Summary().completion_ports.get();
+  if (reuse && *reuse && ForOfEvaluationPublication::Matches(graph, input, **reuse)) {
+    if ((*reuse)->allocated_bytes > left.bytes) return EvaluationError::kResourceLimit;
+    plan.for_of = *reuse;
+    left.bytes -= plan.for_of->allocated_bytes;
+    return {};
+  }
+  auto built = BuildForOfEvaluationPlan(graph, input, left);
+  if (const auto* failure = std::get_if<ForOfIterationFailure>(&built))
+    return ForOfEvaluationFailure(graph, *failure, ports);
+  auto proof = std::get<ForOfEvaluationPlan>(std::move(built));
+  auto work = proof.work;
+  const auto available = left.bytes - proof.allocated_bytes;
+  const bool prepared = ForOfEvaluationPublication::Eligible(graph, input);
+  if (prepared) {
+    // Check the original proposal by the same independent reconstruction used
+    // for untrusted plans. Both copies are budgeted until the comparison ends.
+    const auto verified = VerifyForOfEvaluationPlan(graph, input, proof, {available, left.work - work});
+    if (const auto* failure = std::get_if<ForOfIterationFailure>(&verified))
+      return ForOfEvaluationFailure(graph, *failure, ports);
+    work += std::get<std::uint64_t>(verified);
+  }
+  plan.for_of = ForOfEvaluationPublication::Publish(graph, input, std::move(proof), available, prepared);
+  left.bytes -= plan.for_of->allocated_bytes;
+  left.work -= work;
+  if (prepared && reuse) *reuse = plan.for_of;
+  return {};
 }
 std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const ValueProgram& g,const ForOfEvaluationInput* i,const EvaluationPlan& p,SemanticBudget budget){
-  if (bool(i) != p.for_of.has_value()) {
+  if (bool(i) != bool(p.for_of)) {
     EvaluationEvidence evidence;
     evidence.obligation = EvaluationObligation::kProtocolContext;
     evidence.protocol_context = i ? ProtocolContextCheck::kMissingPlan : ProtocolContextCheck::kMissingInput;

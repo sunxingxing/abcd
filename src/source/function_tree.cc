@@ -38,6 +38,22 @@
 #include "tree_structure.h"
 
 namespace abcd::source {
+class FunctionTreeEvaluationCheck {
+ public:
+  static std::variant<std::uint64_t, EvaluationFailure> Verify(const analysis::ValueProgram& graph,
+      const EvaluationPlan& plan, analysis::SemanticBudget budget, ForOfEvaluationInput& input) {
+    input.tree_graph_ = nullptr;
+    input.tree_evaluation_ = nullptr;
+    auto checked = VerifyPhasedEvaluationPlan(graph, plan, budget, &input);
+    if (std::holds_alternative<std::uint64_t>(checked)) {
+      // The plan and its original graph stay immutable during expression and
+      // statement assembly. Consumers still prove their own placements.
+      input.tree_graph_ = &graph;
+      input.tree_evaluation_ = &plan;
+    }
+    return checked;
+  }
+};
 namespace {
 using Error = FunctionTreeError;
 struct ChildLink { StmtId statement; std::optional<std::size_t> next; };
@@ -123,13 +139,15 @@ class TreeBuilder {
       const auto acquisition=evaluation_.for_of->identity.loops.front().acquisition;
       WitnessScope witness(*this,TreeObligation::kForOfCorrespondence,At(acquisition));
       Require(exceptions_ && exceptions_->for_of,Error::kControl);
-      const auto checked=VerifyPhasedEvaluationPlan(graph_,evaluation_,{bytes_,work_},&*exceptions_->for_of);
+      checked_exceptions_.emplace(*exceptions_);
+      const auto checked = FunctionTreeEvaluationCheck::Verify(graph_, evaluation_, {bytes_, work_}, *checked_exceptions_->for_of);
       if(const auto* error=std::get_if<EvaluationFailure>(&checked)) {
         if(error->kind==EvaluationError::kResourceLimit)throw Error::kResourceLimit;
         if(error->kind==EvaluationError::kWorkLimit)throw Error::kWorkLimit;
         Fail(Error::kSemantics,*error,TreeObligation::kForOfCorrespondence);
       }
       Step(std::get<std::uint64_t>(checked));
+      exceptions_ = &*checked_exceptions_;
       auto view=BuildForOfEmissionView(graph_,*exceptions_->for_of,*evaluation_.for_of,{bytes_,work_},&evaluation_);
       if(const auto* f=std::get_if<ForOfIterationFailure>(&view)) {
         if(f->kind==ForOfIterationError::kResourceLimit)throw Error::kResourceLimit;
@@ -2611,10 +2629,8 @@ class TreeBuilder {
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
       const auto body=Block(scope,origin);
-      const auto lowering=evaluation_.for_of->identity.loops[i].advance_callee
-          ? ForOfLowering::kArkInlineClose : ForOfLowering::kLanguage;
       const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement,
-          ForOfBinding::kAssignment,{},lowering},origin);
+          ForOfBinding::kAssignment,{},view.lowering},origin);
       iteration_drafts_[member.protocol.value]=body;iteration_parents_[member.protocol.value]=draft;IterationStatement(member.protocol.value)=statement;
     }
     // State shared with an enclosing protocol can be labeled with the inner one
@@ -2945,6 +2961,7 @@ class TreeBuilder {
   std::optional<std::size_t> entry_range_;
   const IncomingCaptureTree* incoming_;
   const ExceptionTreeInput* exceptions_;
+  std::optional<ExceptionTreeInput> checked_exceptions_;
   std::vector<std::optional<SymbolId>> catch_symbols_;
   std::vector<std::uint8_t> embedded_stage_entries_;
   std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;

@@ -4,6 +4,9 @@
 #include "forwarded_exclusion.h"
 #include "completion_ports.h"
 #include "iterator_continuation.h"
+#include <bit>
+#include <map>
+#include <tuple>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -57,7 +60,8 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
     const bool outward=enclosing!=original.enclosing_breaks.end() && enclosing->close.value==unit;
     if(outward)++enclosing;
     const bool owns_action = bind_emitted_actions && unit < original.closes.size() && original.closes[unit];
-    if(!close || (!owns_action && !outward && !original.loops[close->protocol.value].advance_callee))continue;
+    if(!close || (!owns_action && !outward &&
+        original.view.loops[close->protocol.value].lowering != ForOfLowering::kArkInlineClose))continue;
     const auto loop=original.statements[close->protocol.value];
     if(close->pending.kind==PendingCompletionKind::kThrow) {
       bound[unit]=flow.iterations[loop.value]->throw_close;
@@ -113,6 +117,79 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
     }
   }
 }
+
+// An exception from a completed close can enter any enclosing handler whose
+// iterator is already closed. Only that activation's effect-free guard arm
+// can forward the same throw. Share suffixes between outcomes and roots.
+class ClosedThrowTargets {
+  using Key = std::tuple<std::uint32_t, IteratorProtocolId, FlowPoint>;
+  struct Less {
+    TreeCheckBudget& budget;
+    bool operator()(const Key& a, const Key& b) const { budget.Step(); return a < b; }
+  };
+ public:
+  ClosedThrowTargets(const RecoveryFlow& flow, const CompletionPorts& ports,
+      std::span<const StmtId> loops, std::span<const std::optional<std::uint32_t>> entries,
+      RecoveryScratch& scratch, TreeCheckBudget& budget)
+      : flow_(flow), ports_(ports), entries_(entries), depth_(std::bit_width(loops.size())),
+        budget_(budget), owners_(flow.iterations.size(), {}, &scratch),
+        suffixes_(Less{budget}, &scratch), path_(&scratch) {
+    budget_.Step(owners_.size());
+    for (std::uint32_t i = 0; i < loops.size(); ++i) {
+      budget_.Step();
+      Need(loops[i].value < owners_.size() && !owners_[loops[i].value]);
+      owners_[loops[i].value] = IteratorProtocolId{i};
+    }
+  }
+  FlowPoint Resolve(FlowPoint point, std::uint32_t closed, IteratorProtocolId completed) {
+    path_.clear();
+    for (;;) {
+      budget_.Step();
+      Need(point.value < entries_.size());
+      const auto index = entries_[point.value];
+      if (!index) break;
+      const Key key{closed, completed, point};
+      if (const auto cached = suffixes_.find(key); cached != suffixes_.end()) {
+        point = cached->second;
+        break;
+      }
+      const auto& close = flow_.iteration_closes[*index];
+      Need(close.loop.value < owners_.size() && owners_[close.loop.value]);
+      const auto protocol = *owners_[close.loop.value];
+      if (close.pending != PendingCompletionKind::kThrow || !close.guard_bypass ||
+          (protocol != completed && !Contains(closed, protocol))) {
+        suffixes_.emplace(key, point);
+        break;
+      }
+      Need(path_.size() < flow_.iteration_closes.size());
+      path_.push_back(point);
+      point = close.target;
+    }
+    for (const auto entry : path_) {
+      budget_.Step();
+      suffixes_.emplace(Key{closed, completed, entry}, point);
+    }
+    return point;
+  }
+ private:
+  bool Contains(std::uint32_t node, IteratorProtocolId protocol) {
+    for (auto bit = depth_; bit && node; --bit) {
+      budget_.Step();
+      Need(node < ports_.closed.size());
+      const auto& branch = ports_.closed[node];
+      node = (protocol.value >> (bit - 1)) & 1U ? branch.right : branch.left;
+    }
+    return node != 0;
+  }
+  const RecoveryFlow& flow_;
+  const CompletionPorts& ports_;
+  std::span<const std::optional<std::uint32_t>> entries_;
+  std::size_t depth_;
+  TreeCheckBudget& budget_;
+  std::pmr::vector<std::optional<IteratorProtocolId>> owners_;
+  std::pmr::map<Key, FlowPoint, Less> suffixes_;
+  std::pmr::vector<FlowPoint> path_;
+};
 }
 void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudget& budget){
   if(!f.original||!f.original->iterations)return;
@@ -174,7 +251,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(statement.value<tree.statements.size()&&statement.value<f.iterations.size()&&f.iterations[statement.value]);
     Need(!claimed[statement.value]);claimed[statement.value]=1;
     const auto* syntax=std::get_if<ForOfStmt>(&tree.statements[statement.value].statement);Need(syntax&&syntax->binding==ForOfBinding::kAssignment);
-    Need(syntax->lowering==(loop.advance_callee?ForOfLowering::kArkInlineClose:ForOfLowering::kLanguage));
+    Need(syntax->lowering == native.view.loops[l].lowering);
     const auto& binding=native.bindings[l];Need(syntax->target==binding.target&&syntax->iterable==binding.iterable&&syntax->body==binding.body&&tree.statements[statement.value].origin==binding.origin);
     auto& port=*f.iterations[statement.value];
     const auto& copies = native.view.exit_copies;
@@ -275,7 +352,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   // Bind each ordinary enclosing break to its original action and exact
   // lexical target. Reuse close tails so separate break arms or nested
   // iterators never repeat a walk of the same closing chain.
-  const bool has_ark_close=std::ranges::any_of(native.loops,[&](const auto& loop){budget.Step();return loop.advance_callee.has_value();});
+  const bool has_ark_close = std::ranges::any_of(native.view.loops, [&](const auto& loop) {
+    budget.Step(); return loop.lowering == ForOfLowering::kArkInlineClose;
+  });
   std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
   if (has_ark_close || !native.enclosing_breaks.empty()) {
     budget.Step(native.view.closes.size()+f.iteration_closes.size());
@@ -416,6 +495,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     // exact native action on each preserving outcome. Check every reachable
     // state once, including tails shared by several original actions.
     std::pmr::vector<std::optional<std::uint32_t>> actions(routes.size(), {}, &scratch);
+    ClosedThrowTargets closed_targets(f, *certificate, native.statements, close_entries, scratch, budget);
     const auto bind = [&](std::uint32_t state, std::uint32_t close) {
       Need(state < actions.size() && close < f.iteration_closes.size());
       Need(!actions[state] || *actions[state] == close);
@@ -457,7 +537,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         Need(!transition.next || *transition.next < routes.size());
         if (original.pending.kind == PendingCompletionKind::kThrow) {
           const auto target = transition.next ? routes[*transition.next] : std::optional{terminal(original.pending)};
-          Need(target && outcome->target == *target);
+          Need(target && closed_targets.Resolve(outcome->target, state.closed, entry.protocol) == *target);
         } else {
           Need(outcome->target.value < close_entries.size());
           const auto next = close_entries[outcome->target.value];
@@ -474,7 +554,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto& original=*native.view.closes[port.unit.value];Need(original.protocol==port.protocol&&original.entry==port.entry&&original.pending==port.pending);
     const auto& loop=*f.iterations[native.statements[port.protocol.value].value];
     const FlowIterationClose* ark=nullptr;
-    if(native.loops[port.protocol.value].advance_callee) {
+    if(native.view.loops[port.protocol.value].lowering == ForOfLowering::kArkInlineClose) {
       Need(bound_closes[port.unit.value]);
       const auto index=*bound_closes[port.unit.value];
       ark=&f.iteration_closes[index];ark_claimed[index]=1;

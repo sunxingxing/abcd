@@ -52,6 +52,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
     const analysis::ExceptionRegions* exception_regions) {
+  if (flow == EvaluationFlow::kPhased && !exception_regions && for_of && for_of->MatchesTreeEvaluation(graph, plan)) {
+    if (!budget.work) return Error::kWorkLimit;
+    return std::uint64_t{1};
+  }
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   try {

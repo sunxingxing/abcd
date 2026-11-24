@@ -4,7 +4,8 @@
 namespace abcd::source {
 EvaluationFailure ForOfEvaluationFailure(const analysis::ValueProgram&,ForOfIterationFailure,const CompletionPorts* = nullptr);
 std::optional<EvaluationFailure> BuildForOfEvaluation(const analysis::ValueProgram&,
-    const ForOfEvaluationInput*,EvaluationPlan&,analysis::SemanticBudget&);
+    const ForOfEvaluationInput&, EvaluationPlan&, analysis::SemanticBudget&,
+    std::shared_ptr<const ForOfEvaluationPlan>* reuse);
 std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const analysis::ValueProgram&,
     const ForOfEvaluationInput*,const EvaluationPlan&,analysis::SemanticBudget);
 inline bool HasExplicitForOfPayload(analysis::PendingCompletionKind kind, bool exception_edge, bool inside_close) {

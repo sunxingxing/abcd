@@ -135,6 +135,26 @@ int main(int argc, char** argv) {
       const auto& frozen = *certificate;
       Check(frozen.ownership.MatchesPrepared(frozen.body, phased.Graph(), frozen.input, frozen.regions));
       Check(!frozen.ownership.MatchesPrepared(body, phased.Graph(), frozen.input, frozen.regions));
+      if (frozen.ownership.Summary().completion_ports) {
+        EvaluationPlan evaluation;
+        SemanticBudget evaluation_budget;
+        std::shared_ptr<const ForOfEvaluationPlan> reuse;
+        Check(!BuildForOfEvaluation(phased.Graph(), frozen, evaluation, evaluation_budget, &reuse));
+        Check(reuse && evaluation.for_of == reuse);
+        Check(Take<std::uint64_t>(VerifyForOfEvaluationPlan(phased.Graph(), frozen, *reuse, {0, 1})) == 1);
+        EvaluationPlan retry;
+        SemanticBudget retry_budget{reuse->allocated_bytes, 1};
+        Check(!BuildForOfEvaluation(phased.Graph(), frozen, retry, retry_budget, &reuse));
+        Check(retry.for_of == evaluation.for_of && retry_budget.bytes == 0);
+        const ForOfEvaluationInput proposal{frozen.body, frozen.input, frozen.regions, frozen.control,
+            frozen.ownership, frozen.contract};
+        Check(std::holds_alternative<ForOfIterationFailure>(
+            VerifyForOfEvaluationPlan(phased.Graph(), proposal, *reuse, {0, 1})));
+        auto changed = *reuse;
+        changed.uses.clear();
+        Check(std::holds_alternative<ForOfIterationFailure>(
+            VerifyForOfEvaluationPlan(phased.Graph(), frozen, changed)));
+      }
       auto next_graph = phased.Graph();
       ++next_graph.revision.value;
       Check(!frozen.ownership.MatchesPrepared(frozen.body, next_graph, frozen.input, frozen.regions));

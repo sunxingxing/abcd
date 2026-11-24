@@ -208,9 +208,10 @@ void IdentityReadLiveness() {
     Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation, {})) == EvaluationError::kOwnership);
     if (identity) continue;
     const UseId copied_input{4};
-    evaluation.for_of.emplace();
-    evaluation.for_of->uses.resize(graph.uses.size());
-    evaluation.for_of->uses[copied_input.value].protocol = IteratorProtocolId{0};
+    const auto protocol = std::make_shared<ForOfEvaluationPlan>();
+    protocol->uses.resize(graph.uses.size());
+    protocol->uses[copied_input.value].protocol = IteratorProtocolId{0};
+    evaluation.for_of = protocol;
     Check(!PhiInputDemand(graph, evaluation, copied_input));
     // A protocol-owned input still needs physical exception staging when
     // the exception plan did not certify its projection on that edge.
@@ -224,7 +225,7 @@ void IdentityReadLiveness() {
     // original phi occurrence is only a private VM snapshot.
     Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
     Check(evaluation.operations[1].kind == EvaluationKind::kElidedPure);
-    evaluation.for_of->outputs.push_back({copy, copied_input});
+    protocol->outputs.push_back({copy, copied_input});
     Check(std::get<EvaluationFailure>(VerifyElidedPureEvaluations(graph, evaluation, {})) == EvaluationError::kOwnership);
     evaluation.operations.assign(graph.ops.size(), {EvaluationKind::kRoot});
     Check(std::holds_alternative<EvaluationLivenessCost>(ElidePureEvaluations(graph, evaluation, {})));
