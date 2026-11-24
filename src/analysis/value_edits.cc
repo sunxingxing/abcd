@@ -78,6 +78,8 @@ bool CanErasePureOp(const ValueOp& op) {
                     std::is_same_v<T, ValueLexicalLoad> || std::is_same_v<T, ValueLexicalStore> ||
                     std::is_same_v<T, ValueEnvironmentPush> || std::is_same_v<T, ValueEnvironmentPop> ||
                     std::is_same_v<T, ValueCurrentEnvironment> ||
+                    std::is_same_v<T, PushSendableEnvironment> || std::is_same_v<T, SendableLoad> ||
+                    std::is_same_v<T, SendableStore> || std::is_same_v<T, SendableClassLoad> ||
                     std::is_same_v<T, ValueGlobalRead> ||
                     std::is_same_v<T, ValueNamedWrite> ||
                     std::is_same_v<T, ValueOwnWrite> || std::is_same_v<T, ValueIndexedWrite> ||

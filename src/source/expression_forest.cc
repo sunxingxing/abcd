@@ -1911,6 +1911,8 @@ class ForestBuilder {
                       std::is_same_v<T, analysis::ValueDefineAccessor> ||
                       std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                       std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
+                      std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
+                      std::is_same_v<T, analysis::SendableStore> || std::is_same_v<T, analysis::SendableClassLoad> ||
                       std::is_same_v<T, analysis::ValueInvoke> || std::is_same_v<T, analysis::ValueSuperCall> || std::is_same_v<T, analysis::ValueSuperSpread> || std::is_same_v<T, analysis::ValueSuperCheck> || std::is_same_v<T, analysis::ValueConstruct> || std::is_same_v<T, analysis::ValueConstructApply> ||
                       std::is_same_v<T, analysis::ValueNop>);
         throw Error::kUnsupportedOperation;

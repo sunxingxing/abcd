@@ -1,8 +1,12 @@
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/semantic_ir.h"
+#include "abcd/analysis/value_environment.h"
+#include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/analysis/value_flow.h"
 #include "../../support/analysis/ssa_fixture.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -108,6 +112,89 @@ void SendableAllocationEdges() {
   }
   Check(found);
 }
+
+void SendableValueImport() {
+  using namespace abcd;
+  using namespace abcd::analysis;
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
+      0, 0, {false, false, true, false}));
+  auto body = test::Body({
+      0xfb, 0x0b, 2,             // Outer module environment.
+      static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 2,
+      0xfb, 0x0b, 2,             // Inner module environment, can throw.
+      0x00, 0xfb, 0x0d, 0x11,    // Write outer slot 1 through depth 1.
+      0xfb, 0x10, 0x10,          // Read inner slot 1 through depth 0.
+      0xfb, 0x08, 1, 0, 0x65,    // Self read follows the ordinary frame chain.
+      0xfb, 0x10, 0x10, 0x65});  // Catch still uses the outer module head.
+  abc::TryRegion region;
+  region.offset = {5};
+  region.length = 3;
+  region.handler_count = 1;
+  abc::CatchHandler handler;
+  handler.offset = {20};
+  handler.length = 4;
+  body.tries = {region};
+  body.handlers = {handler};
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(
+      body, abc::ProfileId::kDynamic1206, frame.registers, {}, {}, &frame));
+  IdfQuota ssa_quota{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_quota));
+  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  IdfQuota value_quota{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, {}, value_quota, {}, PendingExceptionValues::kLanguage));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(
+      flow, ssa, environments, values, kDefaultSemanticWork));
+  const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+  const auto imported = ImportPhasedValues(input);
+  test::Check(std::holds_alternative<ValueProgram>(imported));
+  const auto& graph = std::get<ValueProgram>(imported);
+  test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
+  const auto& allocation = graph.ops[2];
+  test::Check(allocation.result && !allocation.use_count);
+  test::Check(std::get<PushSendableEnvironment>(allocation.operation).slots == 2);
+  const auto& result = std::get<OpResult>(graph.values[allocation.result->value].origin);
+  test::Check(result.commit && graph.phases[result.commit->value].phase == ExceptionPhase::kCommit);
+  const auto found = std::find_if(graph.exceptional_exits.begin(), graph.exceptional_exits.end(),
+      [](const auto& exit) { return exit.op == OpId{2}; });
+  test::Check(found != graph.exceptional_exits.end() && found->handler);
+  const auto& store = graph.ops[4];
+  test::Check(!store.result && store.use_count == 1);
+  test::Check(std::get<SendableStore>(store.operation).address == SendableAddress{{1}, {1}});
+  test::Check(graph.ops[5].result && graph.ops[6].result);
+  test::Check(std::get<SendableLoad>(graph.ops[5].operation).address == SendableAddress{{0}, {1}});
+  test::Check(std::get<SendableClassLoad>(graph.ops[6].operation).depth == LexicalDepth{1});
+
+  const auto built = BuildPhasedSendableEnvironments(graph);
+  test::Check(std::holds_alternative<ValueEnvironments>(built));
+  const auto& module = std::get<ValueEnvironments>(built);
+  test::Check(module.space == ValueEnvironmentSpace::kSendableModule);
+  test::Check(module.flow.allocations.size() == 2 && module.flow.bindings.size() == 3);
+  const auto outer = module.normal_after[0];
+  const auto inner = module.normal_after[2];
+  test::Check(outer && inner && outer != inner);
+  test::Check(module.flow.before[2] == outer && module.phase_entries[found->handler->entry.value] == outer);
+  const auto expect_binding = [&](std::size_t index, OpId op, const auto& owner) {
+    const auto& binding = module.flow.bindings[index];
+    test::Check(binding.instruction == op.value && binding.binding.environment == owner &&
+        binding.binding.slot == LexicalSlot{1});
+  };
+  expect_binding(0, {4}, outer);
+  expect_binding(1, {5}, inner);
+  expect_binding(2, {8}, outer);
+
+  const auto lexical = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
+  test::Check(lexical.space == ValueEnvironmentSpace::kFrame &&
+      lexical.flow.allocations.size() == 1 && lexical.flow.allocations.front().instruction == 1 &&
+      lexical.flow.bindings.empty());
+  test::Check(std::get<ValueEnvironmentError>(VerifyPhasedValueEnvironments(graph, module)) ==
+      ValueEnvironmentError::kState);
+  auto changed = graph;
+  std::get<SendableStore>(changed.ops[4].operation).address.slot = {2};
+  test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(changed, input)));
+  test::Check(std::get<ValueEnvironmentError>(BuildPhasedSendableEnvironments(changed)) ==
+      ValueEnvironmentError::kState);
+}
 }  // namespace
 int main() {
   using namespace abcd::analysis;
@@ -184,4 +271,5 @@ int main() {
         LexicalError::kMalformedInstruction);
   SendableEnvironment();
   SendableAllocationEdges();
+  SendableValueImport();
 }

@@ -115,6 +115,13 @@ ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::
       return ValueEnvironmentPop{};
     } else if constexpr (std::is_same_v<T, CurrentEnvironment>) {
       return ValueCurrentEnvironment{};
+    } else if constexpr (std::is_same_v<T, PushSendableEnvironment> ||
+                         std::is_same_v<T, SendableLoad> ||
+                         std::is_same_v<T, SendableStore> ||
+                         std::is_same_v<T, SendableClassLoad>) {
+      // Both graphs carry the same physical addressing. SSA separately owns
+      // the store's accumulator input and the allocation's Commit result.
+      return op;
     } else if constexpr (std::is_same_v<T, NamedWrite>) {
       return ValueNamedWrite{op.name,op.lookup};
     } else if constexpr (std::is_same_v<T, ValueWrite>) {

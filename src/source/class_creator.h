@@ -37,6 +37,9 @@ struct PhasedClassPoint {
   analysis::ExceptionNodeId before, commit;
   analysis::EnvironmentRef environment;
   std::optional<analysis::DispatchTarget> exception;
+  // Snapshot in the distinct module topology owned by the phased creator.
+  // This identifies the creation-time head under explicit local effects.
+  std::optional<analysis::EnvironmentRef> sendable_environment;
   bool operator==(const PhasedClassPoint&) const = default;
 };
 struct PhasedClassSites {

@@ -7,9 +7,11 @@
 namespace abcd::analysis {
 struct LexicalDepth {
   std::uint16_t value = 0;
+  bool operator==(const LexicalDepth&) const = default;
 };
 struct LexicalSlot {
   std::uint16_t value = 0;
+  bool operator==(const LexicalSlot&) const = default;
 };
 struct LexicalAddress {
   LexicalDepth depth;
@@ -33,13 +35,26 @@ struct CurrentEnvironment {};
 struct SendableAddress {
   LexicalDepth depth;
   LexicalSlot slot;
+  bool operator==(const SendableAddress&) const = default;
 };
-struct PushSendableEnvironment { std::uint16_t slots; };
-struct SendableLoad { SendableAddress address; };
-struct SendableStore { SendableAddress address; };
+struct PushSendableEnvironment {
+  std::uint16_t slots;
+  bool operator==(const PushSendableEnvironment&) const = default;
+};
+struct SendableLoad {
+  SendableAddress address;
+  bool operator==(const SendableLoad&) const = default;
+};
+struct SendableStore {
+  SendableAddress address;
+  bool operator==(const SendableStore&) const = default;
+};
 // Traverses ordinary frame parents to an SFunctionEnv and reads its
 // constructor. This does not look up a module slot or read frame.function.
-struct SendableClassLoad { LexicalDepth depth; };
+struct SendableClassLoad {
+  LexicalDepth depth;
+  bool operator==(const SendableClassLoad&) const = default;
+};
 enum class LexicalError {
   kUnsupportedOpcode,
   kMalformedInstruction,
