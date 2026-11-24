@@ -173,32 +173,14 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     size(out.regions,plan.regions.size());size(out.blocks,g.blocks.size());size(out.operations,g.ops.size());size(out.exits,g.exceptional_exits.size());
     std::pmr::vector<std::optional<TryId>> handlers(g.blocks.size(),{},&q.memory);
     std::pmr::vector<std::uint8_t> terminal(g.blocks.size(),0,&q.memory);
-    bool has_enclosing_catch = false;
+    bool has_ordinary_catch = false;
     for (std::uint32_t r = 0; r < retained.size(); ++r) {
       q.Step(); if (!retained[r]) continue;
       const auto& binding = plan.regions[r].binding;
       q.Require(owned[r] && binding && binding->block.value < terminal.size());
       terminal[binding->block.value] = 1;
-      has_enclosing_catch = true;
+      has_ordinary_catch = true;
     }
-    std::pmr::vector<std::uint8_t> varying_snapshots(&q.memory);
-    if (has_enclosing_catch) {
-      q.Step(g.blocks.size());
-      varying_snapshots.resize(g.blocks.size());
-      for (std::uint32_t v = 0; v < g.values.size(); ++v) {
-        q.Step(); const auto& value = g.values[v];
-        if (value.life != ValueLife::kLive || ids.canonical[v] != ValueId{v}) continue;
-        const auto* phi = std::get_if<PhiDefinition>(&value.origin);
-        if (!phi) continue;
-        q.Require(phi->block.value < terminal.size());
-        if (terminal[phi->block.value]) varying_snapshots[phi->block.value] = 1;
-      }
-    }
-    // A forward may also end in a protocol-owned handler whose every entry the
-    // caller's close boundary has proved (entry coverage), e.g. a loop-body
-    // scope cleanup rethrowing into the for-of close.
-    q.Require(entered.empty() || entered.size()==plan.regions.size());
-    if(!entered.empty())for(std::uint32_t r=0;r<entered.size();++r){q.Step();if(entered[r] && plan.regions[r].binding){q.Require(owned[r]);terminal[plan.regions[r].binding->block.value]=1;}}
     std::pmr::vector<WorkBlockId> queue(&q.memory);queue.reserve(g.blocks.size());
     // A try wholly inside a protocol loop body (body and handler) may remain an
     // ordinary user try when its handler is not a transparent forward. Merged
@@ -237,20 +219,79 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       // handler for the ordinary control builder, which proves its entry
       // and projects the close ports inside the catch.
       if (!route && (nested(r) || (disjoint(layout.body) &&
-          (disjoint(layout.handler) || verified_closes)))) continue;
-      q.Require(region.binding && route,ForInError::kExceptionCorrespondence);
-      const auto handler=region.binding->block;
-      const auto& f=*route;
-      // The rethrow's original Before point owns the incoming operand of a
-      // path-dependent catch slot. Keep that owner until a source projection
-      // proves the same state at every incoming exceptional completion.
-      if (f.destination) q.Require(f.destination->entry.value < g.blocks.size());
-      if (!varying_snapshots.empty() && f.destination && varying_snapshots[f.destination->entry.value] &&
-          disjoint(layout.body) && disjoint(layout.handler)) {
-        terminal[handler.value] = 1;
+          (disjoint(layout.handler) || verified_closes)))) {
+        if (region.binding) {
+          q.Require(region.binding->block.value < terminal.size());
+          terminal[region.binding->block.value] = 1;
+          has_ordinary_catch = true;
+        }
         continue;
       }
-      out.regions[r]=f;
+      q.Require(region.binding && route,ForInError::kExceptionCorrespondence);
+      if (route->destination) q.Require(route->destination->entry.value < g.blocks.size());
+      out.regions[r] = route;
+    }
+    if (has_ordinary_catch) {
+      std::pmr::vector<std::uint8_t> varying(g.blocks.size(), 0, &q.memory);
+      q.Step(g.blocks.size());
+      for (std::uint32_t v = 0; v < g.values.size(); ++v) {
+        q.Step();
+        const auto& value = g.values[v];
+        if (value.life != ValueLife::kLive || ids.canonical[v] != ValueId{v}) continue;
+        if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
+          q.Require(phi->block.value < varying.size());
+          varying[phi->block.value] = 1;
+        }
+      }
+      // A rethrow into a retained catch with varying inputs owns their
+      // original Before snapshot. Reverse links propagate retention through
+      // successive handlers without depending on try-table order.
+      std::pmr::vector<std::optional<TryId>> incoming(g.blocks.size(), {}, &q.memory),
+          next(plan.regions.size(), {}, &q.memory);
+      q.Step(incoming.size() + next.size());
+      for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
+        q.Step();
+        const auto& route = out.regions[r];
+        if (!route || !route->destination) continue;
+        const auto target = route->destination->entry.value;
+        const auto& layout = plan.layout.regions[r];
+        if (!varying[target] || !disjoint(layout.body) || !disjoint(layout.handler)) continue;
+        next[r] = incoming[target];
+        incoming[target] = TryId{r};
+      }
+      for (std::uint32_t b = 0; b < terminal.size(); ++b) {
+        q.Step();
+        if (terminal[b] && incoming[b]) queue.push_back({b});
+      }
+      for (std::size_t i = 0; i < queue.size(); ++i) {
+        q.Step();
+        for (auto route = incoming[queue[i].value]; route; route = next[route->value]) {
+          q.Step();
+          out.regions[route->value].reset();
+          const auto handler = plan.regions[route->value].binding->block;
+          q.Require(handler.value < terminal.size());
+          if (!terminal[handler.value] && incoming[handler.value]) queue.push_back(handler);
+          terminal[handler.value] = 1;
+        }
+      }
+      queue.clear();
+    }
+    // An entered close handler's port proof owns the incoming state.
+    q.Require(entered.empty() || entered.size() == plan.regions.size());
+    for (std::uint32_t r = 0; r < entered.size(); ++r) {
+      q.Step();
+      if (!entered[r] || !plan.regions[r].binding) continue;
+      const auto block = plan.regions[r].binding->block;
+      q.Require(owned[r] && block.value < terminal.size());
+      terminal[block.value] = 1;
+    }
+    for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
+      q.Step();
+      if (!out.regions[r]) continue;
+      const auto& region = plan.regions[r];
+      q.witness.block = region.handler;
+      const auto handler = region.binding->block;
+      q.Require(handler.value < handlers.size() && !terminal[handler.value], ForInError::kCatchState);
       if(!handlers[handler.value]){handlers[handler.value]=TryId{r};out.blocks[handler.value]=TryId{r};queue.push_back(handler);}
       else q.Require(out.regions[handlers[handler.value]->value]==out.regions[r],ForInError::kExceptionCorrespondence);
     }

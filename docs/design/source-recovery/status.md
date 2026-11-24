@@ -20475,3 +20475,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   正式清单、差分和日志位于 `build/review/ordered-7001/` 的
   `6921-7200/manifest.json`、`verified-comparison.json`、`ctest.log`、
   `fixture.log` 与 `grid-probe.log`。
+
+### 第 7,084 条迭代器关闭后的普通 catch（2026-11-24，Codex）
+
+- `TriggerFix_10_2_53.doFix` 的迭代器关闭重抛进入普通 `catch`。旧转发分析
+  只登记包围关闭的普通处理器和经过证明的关闭入口，遗漏独立的普通处理器。
+- 复用普通 try 的所有权判定登记终点。遇到活跃的多值异常合流时，按目标
+  处理器反向索引传播，保留需要提供原始异常前快照的重抛。终点和候选均按
+  异常图身份登记，验证顺序与 try 表顺序无关。关闭入口和重抛的值、异常
+  调度及所有权继续由原验证器检查。新增扫描和工作队列对值、块和 try
+  数线性，使用原配额内存。
+- 正式导出为 `source_status=0`、`source_complete=true`，方法 9566864 保留
+  959 条输入 PC 映射，源码通过 `node --check`。API 18 O0/O2 各通过 216 次
+  Node 差分比较，覆盖循环内外、带效果的 catch、不同来路的局部值、多层
+  重抛及 await。单个内部保护区有多个写入和调用的附加探针仍分别在
+  O0 的树清点及 O2 的求值操作数归属处拒绝。19 项定向 CTest 全部通过。
+- 第 6,921 至 7,200 条复扫 280/280 完整。除第 7,084 条外，其余 279 个
+  清单项与 1,395 份产物逐字节一致。进程峰值 RSS 为 198,475,776 字节。
+  证据见 `build/review/ordered-7084/6921-7200/manifest.json`、`ctest.log`、
+  `fixture.log` 和 `cases-final.log`。
