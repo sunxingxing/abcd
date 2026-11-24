@@ -425,18 +425,27 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     // Like exception-loop discovery, an ordinary try wrapper reaches its body
     // and handler entries (through one fan-out node; two arcs per node). A try
     // left only by a continue/back edge still closes its loop. Back edges are
-    // mapped back to the topology's own arc ids; the fan-out arcs are none.
+    // identified by their original arc IDs. Lexical exits are concrete
+    // transfers in this analysis, while wrapper fan-out supplies arm entries.
     std::size_t wrappers=0;
     for(const auto& unit:topology.mapping.units){q.Step();wrappers+=std::holds_alternative<TryControlUnit>(unit);}
     std::pmr::vector<ControlVertex> nodes(&q.memory);std::pmr::vector<ControlLink> links(&q.memory);
-    std::pmr::vector<std::optional<std::uint32_t>> original(&q.memory);
-    q.Require(topology.blocks.size()<=UINT32_MAX-wrappers && topology.edges.size()<=UINT32_MAX-3*wrappers,ForOfIterationError::kResourceLimit);
-    nodes.reserve(topology.blocks.size()+wrappers);links.reserve(topology.edges.size()+3*wrappers);original.reserve(topology.edges.size()+3*wrappers);
+    std::pmr::vector<std::optional<ControlArcId>> original(&q.memory);
+    const auto arc_count=std::uint64_t(topology.edges.size())+topology.nested_transfers.size()+3*std::uint64_t(wrappers);
+    q.Require(topology.blocks.size()<=UINT32_MAX-wrappers && arc_count<=UINT32_MAX,ForOfIterationError::kResourceLimit);
+    nodes.reserve(topology.blocks.size()+wrappers);links.reserve(arc_count);original.reserve(arc_count);
     std::uint32_t fan=static_cast<std::uint32_t>(topology.blocks.size());
+    std::size_t transfer=0;
     std::pmr::vector<std::pair<ControlId,ControlId>> fans(&q.memory);fans.reserve(wrappers);
     for(std::uint32_t n=0;n<topology.blocks.size();++n) {
       q.Step();auto v=topology.blocks[n];const auto first=v.first_arc.value;v.first_arc={static_cast<std::uint32_t>(links.size())};v.arc_count=0;
-      for(std::uint32_t e=first;e<first+topology.blocks[n].arc_count;++e){q.Step();auto link=topology.edges[e];link.successor=v.arc_count++;links.push_back(link);original.push_back(e);}
+      for(std::uint32_t e=first;e<first+topology.blocks[n].arc_count;++e){q.Step();auto link=topology.edges[e];link.successor=v.arc_count++;links.push_back(link);original.push_back(ControlArcId{e});}
+      // Exception-loop composition emits these ports in source node order.
+      if(transfer<topology.nested_transfers.size() && topology.nested_transfers[transfer].source.value==n) {
+        q.Step();const auto to=topology.nested_transfers[transfer++].exit.target;
+        q.Require(v.arc_count==0 && to.value<topology.blocks.size());
+        links.push_back({{n},to,FlowEdgeKind::kTaken,v.arc_count++});original.push_back(std::nullopt);
+      }
       if(const auto* t=std::get_if<TryControlUnit>(&topology.mapping.units[n]);t && t->region.value<topology.mapping.regions.size() && topology.mapping.regions[t->region.value]) {
         q.Require(v.arc_count<analysis::kMaxNormalSuccessors,ForOfIterationError::kCorrespondence);
         links.push_back({{n},{fan},analysis::FlowEdgeKind::kTaken,v.arc_count++});original.push_back(std::nullopt);
@@ -444,6 +453,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       }
       nodes.push_back(v);
     }
+    q.Require(transfer==topology.nested_transfers.size());
     for(const auto& [body_entry,handler_entry]:fans) {
       q.Step();const ControlNodeId self{static_cast<std::uint32_t>(nodes.size())};
       nodes.push_back({{static_cast<std::uint32_t>(links.size())},2});
@@ -465,11 +475,6 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     auto loops=std::get<LoopForest>(std::move(discovered));q.memory.Retain(loops.allocated_bytes);q.Step(loops.work);
     const auto dominance_bytes = dominance.nodes.capacity() * sizeof(DominatorNode);
     q.memory.Retain(dominance_bytes);
-    {
-      std::vector<std::optional<LoopId>> backedges(topology.edges.size());q.Step(topology.edges.size());
-      for(std::size_t e=0;e<original.size();++e){q.Step();if(original[e])backedges[*original[e]]=loops.backedges[e];}
-      loops.backedges=std::move(backedges);
-    }
     std::pmr::vector<std::optional<ControlNodeId>> phase(g.blocks.size(),{},&q.memory),raw(input.flow.nodes.size(),{},&q.memory);
     for(std::uint32_t n=0;n<topology.mapping.units.size();++n){q.Step();if(const auto* p=std::get_if<PhaseControlUnit>(&topology.mapping.units[n])){q.Require(p->block.value<phase.size());phase[p->block.value]=ControlNodeId{n};raw[g.phases[p->block.value].input.value]=ControlNodeId{n};}}
     std::pmr::vector<std::optional<WorkBlockId>> commit(g.ops.size(),{},&q.memory);
@@ -576,7 +581,7 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       if(n==proof.advance){q.Require(!(bits&(kAdvanced|kValueRead)),ForOfIterationError::kAdvance);bits=kAdvanced;}
       if(n==proof.value){q.Require(bits==kAdvanced,ForOfIterationError::kAdvance);bits=kValueRead;}
       if(n==proof.decision)q.Require(bits==kAdvanced,ForOfIterationError::kAdvance);
-      const auto& b=topology.blocks[n.value];
+      const auto& b=nodes[n.value];
       if(const auto* close=std::get_if<ProtocolCloseUnit>(&topology.mapping.units[n.value]);
           close && close->protocol==proof.protocol) {
         q.Require(bits==kValueRead,ForOfIterationError::kAdvance);
@@ -585,7 +590,8 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       // Every continuation must actually reach next. A normal abrupt exit,
       // or a possible exception before it, is not a completed iteration.
       if(bits&kUnadvanced){
-        q.Require(b.arc_count!=0 && b.termination!=ControlTermination::kAbrupt,ForOfIterationError::kAdvance);
+        const bool has_transfer=b.arc_count!=0 && links[b.first_arc.value].target.value<topology.blocks.size();
+        q.Require(has_transfer && b.termination!=ControlTermination::kAbrupt,ForOfIterationError::kAdvance);
         if(const auto* unit=std::get_if<PhaseControlUnit>(&topology.mapping.units[n.value])){
           const auto& site=g.phases[unit->block.value];if(site.phase==ExceptionPhase::kBefore && site.operation)q.Require(g.ops[site.operation->value].exceptional==ExceptionalCompletion::kImpossible,ForOfIterationError::kAdvance);
         }
@@ -600,8 +606,12 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
         q.Require(planned.wrapper.value==n.value,ForOfIterationError::kCorrespondence);
         add({key.first,planned.body.value},bits);add({key.first,planned.handler.value},bits);
       }
-      for(std::uint32_t e=b.first_arc.value;e<b.first_arc.value+b.arc_count;++e){q.Step();q.witness.edge=ControlArcId{e};const auto to=topology.edges[e].target;
-        if(ControlArcId{e}==proof.exhausted)continue;
+      for(std::uint32_t e=b.first_arc.value;e<b.first_arc.value+b.arc_count;++e){
+        q.Step();const auto to=links[e].target;
+        // Arm entries are already propagated through the wrapper above.
+        if(to.value>=topology.blocks.size())continue;
+        q.witness.edge=original[e];
+        if(q.witness.edge==proof.exhausted)continue;
         // A pre-advance cycle would diverge without calling next; read-free
         // cycles are not evidence permitting removal of that control.
         if((bits&kUnadvanced) && loops.backedges[e])q.Fail(ForOfIterationError::kAdvance);

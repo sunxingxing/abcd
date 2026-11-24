@@ -171,7 +171,9 @@ class Enclosure {
     out_.mapping.protocol_ports=std::move(base_.mapping.protocol_ports);
     out_.mapping.inactive_phases=std::move(base_.mapping.inactive_phases);
     // The shared ordinary try/loop composer receives a lexical layout with
-    // only retained wrappers. Parent links skip certified protocol dispatch.
+    // only retained ordinary wrappers. Their exits use the same lexical
+    // transfer proof as ordinary tries without an iterator. Parent links
+    // skip certified protocol dispatch, whose outcomes remain in the mapping.
     std::vector<CatchRegion> regions_layout;
     std::vector<TryId> order;
     q_.Size(regions_layout,plan_.layout.regions.size());
@@ -180,7 +182,7 @@ class Enclosure {
     std::size_t rcount=0;
     for(const auto r:plan_.layout.source_order){q_.Work();if(Ordinary(r)){order[rcount++]=r;if(parents_[r.value])regions_layout[r.value].parent=CatchScope{parents_[r.value]->region,parents_[r.value]->part};else regions_layout[r.value].parent.reset();}}
     out_.mapping.region_roles=std::move(base_.mapping.region_roles);
-    ComposeExceptionLoops(out_,{order,regions_layout},graph_,q_,TryExitMode::kSingleContinuation);
+    ComposeExceptionLoops(out_,{order,regions_layout},graph_,q_,TryExitMode::kLexical);
     return std::move(out_);
   }
  private:
