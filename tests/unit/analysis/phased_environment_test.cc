@@ -495,7 +495,48 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
       captures, EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kCorrespondence);
 }
 
-std::uint64_t CheckSharedCreatorAncestry(std::size_t count, bool pop_before_creation) {
+std::uint64_t CheckSendableClassAncestry(std::size_t count) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto load = static_cast<std::uint16_t>(Op::kCALLRUNTIME_LDSENDABLECLASS_PREF_IMM16);
+  const auto allocation = byte(Op::kNEWLEXENV_IMM8);
+  constexpr std::uint8_t kArgument = 3;
+  // The early return needs no lexical frame. On the other arm, the class
+  // getter steps through two frames whose slots are otherwise unused.
+  std::vector<std::uint8_t> bytes{byte(Op::kLDA_V8), kArgument, byte(Op::kJEQZ_IMM8), 5,
+      allocation, 1, byte(Op::kRETURNUNDEFINED), allocation, 1, allocation, 1};
+  for (std::size_t i = 0; i < count; ++i)
+    bytes.insert(bytes.end(), {static_cast<std::uint8_t>(load), static_cast<std::uint8_t>(load >> 8), 2, 0});
+  bytes.push_back(byte(Op::kRETURN));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto nominal = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+  const EnvironmentLayoutBindings view{nominal.environments, nominal.before, nominal.allocations};
+  const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, {},
+      EnvironmentRenewalResources::kExcluded);
+  test::Check(std::holds_alternative<EnvironmentLayoutProjection>(projected));
+  const auto& proof = std::get<EnvironmentLayoutProjection>(projected);
+  test::Check(proof.erased_allocations.size() == 1 && proof.lexical_depths.empty());
+  const auto& removed = flow.nodes[proof.erased_allocations[0].value];
+  test::Check(flow.instructions[removed.instruction.value].pc == abc::CodeOffset{4});
+  test::Check(frames.Observations().size() == count);
+  for (const auto& observation : frames.Observations()) {
+    test::Check(std::get<SendableClassLoad>(observation.operation).depth == LexicalDepth{2});
+    test::Check(observation.ancestor.depth == CapturedDepth{} &&
+        std::holds_alternative<EnvironmentFrameEntry>(frames.Definition(observation.ancestor.frame)));
+  }
+  auto changed = flow;
+  const auto first = frames.Observations().front().phase;
+  std::get<SendableClassLoad>(changed.instructions[flow.nodes[first.value].instruction.value].operation).depth = {1};
+  test::Check(std::get<EnvironmentFrameError>(frames.Verify(changed)) == EnvironmentFrameError::kCorrespondence);
+  return proof.work;
+}
+
+enum class FrameObserver { kClosureCreation, kSendableClass };
+std::uint64_t CheckSharedObserverAncestry(
+    std::size_t count, bool pop_before_observation, FrameObserver observer) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   const auto allocation = byte(Op::kNEWLEXENV_IMM8);
@@ -505,9 +546,16 @@ std::uint64_t CheckSharedCreatorAncestry(std::size_t count, bool pop_before_crea
       allocation, 1, byte(Op::kRETURNUNDEFINED), allocation, 1,
       byte(Op::kLDA_V8), kArgument, byte(Op::kJEQZ_IMM8), 6,
       allocation, 1, byte(Op::kJMP_IMM8), 4, allocation, 2};
-  if (pop_before_creation) bytes.push_back(byte(Op::kPOPLEXENV));
-  for (std::size_t i = 0; i < count; ++i)
-    bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+  if (pop_before_observation) bytes.push_back(byte(Op::kPOPLEXENV));
+  for (std::size_t i = 0; i < count; ++i) {
+    if (observer == FrameObserver::kClosureCreation) {
+      bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+    } else {
+      constexpr auto load = static_cast<std::uint16_t>(Op::kCALLRUNTIME_LDSENDABLECLASS_PREF_IMM16);
+      const auto depth = static_cast<std::uint8_t>(pop_before_observation ? 1 : 2);
+      bytes.insert(bytes.end(), {static_cast<std::uint8_t>(load), static_cast<std::uint8_t>(load >> 8), depth, 0});
+    }
+  }
   bytes.push_back(byte(Op::kRETURN));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
   const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
@@ -530,9 +578,13 @@ std::uint64_t CheckSharedCreatorAncestry(std::size_t count, bool pop_before_crea
   const auto environments = std::get<EnvironmentIndex>(EnvironmentIndex::Build(definitions));
   const EnvironmentLayoutBindings view{environments, before, allocations};
   std::vector<EnvironmentCreationCaptures> captures;
-  for (const auto& observation : frames.Observations())
-    captures.push_back({observation.phase, {}, EnvironmentCaptureAncestry::kPreserveChain});
-  test::Check(captures.size() == count && allocations.size() == 4);
+  for (const auto& observation : frames.Observations()) {
+    if (observer == FrameObserver::kClosureCreation)
+      captures.push_back({observation.phase, {}, EnvironmentCaptureAncestry::kPreserveChain});
+    else
+      test::Check(std::holds_alternative<SendableClassLoad>(observation.operation));
+  }
+  test::Check(frames.Observations().size() == count && allocations.size() == 4);
   const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, captures,
       EnvironmentRenewalResources::kExcluded);
   const auto& proof = std::get<EnvironmentLayoutProjection>(projected);
@@ -1597,14 +1649,19 @@ int main() {
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckEnvironmentLayoutProjection(padding);
   for (const auto padding : {0U, 200U, 201U, 402U})
     CheckEnvironmentLayoutProjection(padding, false, false, false, true);
-  for (const bool pop : {false, true}) {
-    const auto small = CheckSharedCreatorAncestry(200, pop);
-    const auto boundary = CheckSharedCreatorAncestry(201, pop);
-    test::Check(CheckSharedCreatorAncestry(402, pop) < 3 * std::max(small, boundary));
+  for (const auto observer : {FrameObserver::kClosureCreation, FrameObserver::kSendableClass}) {
+    for (const bool pop : {false, true}) {
+      const auto small = CheckSharedObserverAncestry(200, pop, observer);
+      const auto boundary = CheckSharedObserverAncestry(201, pop, observer);
+      test::Check(CheckSharedObserverAncestry(402, pop, observer) < 3 * std::max(small, boundary));
+    }
   }
   CheckEnvironmentLayoutProjection(0, true);
   CheckEnvironmentLayoutProjection(0, false, true);
   CheckEnvironmentLayoutProjection(0, false, false, true);
+  CheckSendableClassAncestry(1);
+  const auto shared_reads = std::max(CheckSendableClassAncestry(200), CheckSendableClassAncestry(201));
+  test::Check(CheckSendableClassAncestry(402) < 3 * shared_reads);
   CheckProjectedCallerPops(false);
   CheckProjectedCallerPops(true);
   CheckProjectedLoopPops(false);
