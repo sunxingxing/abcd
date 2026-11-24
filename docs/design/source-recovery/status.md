@@ -21268,3 +21268,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   下一条为第 9,520 条（11251858），阻塞方法 11253599 的诊断位于原始
   PC 3688。证据在 `build/review/ordered-9301/` 的 `9391-range-comparison.json`、
   `9391-final-ctest.log`、`9391-red.log` 和 `FileUtil.mjs`。
+
+### 第 9,520 条的空返回关闭证明（2026-11-25，Codex）
+
+- `ChatMediaCallImpl.onChatRtcSyncReceive`（11253599）的提前返回在
+  关闭后才物化 `undefined`。旧代码用返回寄存器的定义作为 PC 3633
+  的关闭入口前提，在原始异常控制图中被可用性检查拒绝。提交 `4dcf1b88`
+  沿透明复制和实际绕行边找到所选值定义，在完成入口和出口使用空返回的
+  同一语义表示。关闭成功后重放实际返回值，关闭抛错仍记录异常载荷。
+- 定向 CTest 12/12。独立异步样例覆盖 `await` 后返回及外层 catch，
+  在 O0/O2 共比较 1,056 次返回、异常和事件顺序。原 O0 样例在同一
+  `kPayload` 位置失败。底层测试验证了拆块复制和将返回替换为 null，
+  也验证调用抛错能替换空返回。第 6,463 条的真实记录回归通过。
+- 第 9,301 至 9,900 条复扫仍为 594/600。3,572 份已有产物逐字节一致。
+  第 9,465 条 `FaceBlobManagerPb` 仅将两处 `return void 0` 写成
+  `return;` 并重编号三个局部变量，位置映射随输出更新。批次峰值 RSS
+  为 168,165,376 字节。证据位于 `build/review/ordered-9520/` 中的
+  `trace.stderr`、`undefined-final-ctest.log`、`undefined-range-comparison.json`
+  和 `FaceBlobManagerPb-normalization.json`。
+- 第 9,520 条尚未完整导出。新的首个失败为同一记录的
+  `onCallEndStatus`（11252961），原始 PC 205。带词法检查的成员调用
+  候选已通过求值区间，发布时重放原始 PC 609 的已提交选择失败，
+  导致同批候选一起撤回。真实跟踪见 `call-publish.stderr`。
