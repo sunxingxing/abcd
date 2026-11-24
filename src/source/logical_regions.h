@@ -11,6 +11,7 @@ namespace abcd::source {
 class TreeCheckBudget;
 struct EvaluationPlan;
 struct ExceptionControl;
+struct ReferenceArguments;
 // A value-selection diamond, not permission to move effects across its header.
 // The expression planner must still own the RHS subtree, remove its phi copies,
 // and preserve the order of every surrounding call/reference before emission.
@@ -151,7 +152,8 @@ void ProjectSelectionLogicals(const analysis::ValueProgram& graph, const Control
 // available. Endpoints are original block IDs; keep_path/evaluate_path remain
 // empty until FindPhasedSelections binds the actual control owner.
 [[nodiscard]] std::vector<SelectionRegion> FindPhasedPhiSelections(
-    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, TreeCheckBudget& budget);
+    const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, TreeCheckBudget& budget,
+    std::optional<ReferenceArguments>* arguments = nullptr);
 // Phased adapter for the same SelectionRegion/AST path. Requires verified
 // control/evaluation. Original phase blocks, phi occurrences and catch edges stay
 // authoritative. Selected expression arms cannot require pre-throw copies.
