@@ -9,7 +9,9 @@ struct EnvironmentFrameId {
   std::uint32_t value;
   auto operator<=>(const EnvironmentFrameId&) const = default;
 };
-struct EnvironmentFrameEntry {};
+struct EnvironmentFrameEntry {
+  auto operator<=>(const EnvironmentFrameEntry&) const = default;
+};
 struct EnvironmentFramePush {
   ExceptionNodeId phase;
   EnvironmentFrameId parent;
@@ -30,6 +32,7 @@ struct EnvironmentFrameEdge {
   ExceptionNodeId source;
   std::uint8_t ordinal;
   ExceptionArcKind kind;
+  auto operator<=>(const EnvironmentFrameEdge&) const = default;
 };
 struct EnvironmentFrameInput {
   std::variant<EnvironmentFrameEntry, EnvironmentFrameEdge> edge;
@@ -39,6 +42,10 @@ struct EnvironmentFrameAncestor {
   EnvironmentFrameId frame;
   CapturedDepth depth;
   auto operator<=>(const EnvironmentFrameAncestor&) const = default;
+};
+struct EnvironmentFrameSelectionPair {
+  EnvironmentFrameAncestor original;
+  EnvironmentFrameAncestor projected;
 };
 enum class EnvironmentFrameAccessKind { kRead, kWrite };
 struct EnvironmentFrameCellAccess {
@@ -90,6 +97,14 @@ class EnvironmentFrames {
   // or a proof that a runtime-selected frame contains an initialized slot.
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   ResolveCell(EnvironmentFrameAncestor, CapturedDepth, LexicalSlot) const;
+  // The caller establishes corresponding dynamic visits to the numbered
+  // phases and edges, and a shared invocation entry environment. Each pair
+  // then denotes the same allocation instance or entry-relative ancestor.
+  // This proves selection when defined. Slot contents, frame effect coverage
+  // and definedness of intervening operations require their own proofs.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  VerifySelectionProjection(const EnvironmentFrames& projected,
+      std::span<const EnvironmentFrameSelectionPair>, SemanticBudget = {}) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
   [[nodiscard]] std::uint64_t Work() const { return work_; }
 
@@ -118,6 +133,8 @@ class EnvironmentFrames {
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   BuildObservations(const ExceptionFlow&, SemanticBudget);
   [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);
+  [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
+  SelectAncestor(EnvironmentFrameAncestor, CapturedDepth) const;
 };
 }  // namespace abcd::analysis
 #endif

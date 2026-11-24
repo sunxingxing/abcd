@@ -19658,3 +19658,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `frame-composition-red.log`、`frame-composition-release-tests.log`、
   `6201-6500-composition-final/manifest.json`、`final-nominal-composition.log`
   和 `layout-candidate-O{0,2}.pa`、`layout-retention-O{0,2}.pa`。
+
+### 逐边验证重定基后的帧选择（2026-11-24，Codex）
+
+- 共享校验器在对齐的原始相位上比较帧选择。已知前缀复用词法祖先索引，
+  动态合流按原边的来源、序号和类型配对。循环中的两侧同步父帧选择复用
+  已验证的关系，每个合流只展开一次，各自对入边排序。
+- 第 6,463 条方法 9099169 的定向投影在保留原控制边和弹栈的条件下省去
+  方法入口帧与两个初始化写，并把 PC 562、10032 的深度从 2 改为 1。
+  两个读及其余保留槽访问、PC 22993 闭包的直接捕获合计 9 项帧选择通过。
+  删除 PC 5732 的弹栈或恢复旧深度，都会使两个外部读的证明失败。
+  回编译 O0/O2 的 SDK 汇编中，首个关闭 getter 抛出时都会先进入关闭协议的
+  捕获区，再传播到原用户捕获，读前与回到取步前各弹一层。
+- 独立桌面 Ark VM 对照在 API 12/18、O0/O2 上验证 48 组同步、挂起、
+  写入及逃逸闭包的轨迹。读深度变化需要与物理帧变化一起验证。
+  定向 CTest 8/8，包含改入边类型、改深度、漏弹栈和 200/201/402
+  个中性相位的原生回归。
+- 生产复扫第 6,201–6,500 条 299 完整、1 部分，清单与 1,501 份产物
+  逐字节一致，峰值 RSS 171,196,416 字节。逐边选择证明需由源码准入使用
+  实际重编译布局，并继续验证每条路径的帧操作可执行性与槽状态。
+- 证据见 `build/review/vc-data-helper-ordered/` 的
+  `frame-projection-results.log`、`frame-selection-vm.log`、
+  `layout-roundtrip-frame-route.log`、
+  `layout-selection-final-tests.log` 和 `6201-6500-frame-projection/manifest.json`。
