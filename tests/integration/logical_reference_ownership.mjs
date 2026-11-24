@@ -11,6 +11,23 @@ const chained = `chain.add('left', state.first?.head ?? '0').add('right', state.
 const selectedCode = 'state.table?.entry?.selected?.code';
 const modeModule = `export default { kind: 'head', code: 'ok' };`;
 const variants = {
+  completedReference: `
+    const left = state.lookupKey, right = state.active;
+    const saved = chain.add('prior', left ?? 0, key, right ?? 0, select('inner'));
+    return target.emit(left ?? 1, right ?? 2, saved, key);`,
+  completedReferenceThroughConversion: `
+    const left = state.lookupKey, right = state.active;
+    const saved = chain.add('prior', left ?? 0, key, right ?? 0, select('inner'));
+    return target.emit(left ?? 1, right ?? 2, String(saved), key);`,
+  completedReferenceBeforeJoin: `
+    const left = state.lookupKey, right = state.active;
+    const saved = chain.add('prior', left ?? 0, key, right ?? 0, select('inner'));
+    if (state.enabled) select('between calls');
+    return target.emit(left ?? 1, right ?? 2, saved, key);`,
+  nestedReference: `
+    const left = state.lookupKey, right = state.active;
+    return target.emit(left ?? 1, right ?? 2,
+      chain.add('inner', left ?? 0, key, right ?? 0, select('inner')), key);`,
   chained: `return target.emit(${chained});`,
   chainedField: `return {output: target.emit(${chained}), handler: () => state};`,
   chainedThree: `return target.emit(${chained}.add('tail', state.last?.label ?? '2'));`,
@@ -163,12 +180,15 @@ function observe(send, shape, code, fault) {
       return at('call', args[1]);
     });
   }};
-  const receivers = Array.from({length: 3}, (_, index) => ({get add() {
-    return at(`add getter ${index}`, function (label, value) {
-      events.push(['add', index, this === receivers[index], label, value]);
-      return at(`add call ${index}`, receivers[index + 1] ?? label);
-    });
-  }}));
+  const receivers = Array.from({length: 3}, (_, index) => ({
+    get add() {
+      return at(`add getter ${index}`, function (label, value, ...rest) {
+        events.push(['add', index, this === receivers[index], label, value, ...rest.map(describe)]);
+        return at(`add call ${index}`, receivers[index + 1] ?? label);
+      });
+    },
+    [Symbol.toPrimitive]() { return at('saved conversion', `receiver ${index}`); },
+  }));
   const select = value => {
     if (fault === 'replace') Object.defineProperty(target, 'emit', {
       value: () => at('replacement'),
@@ -208,7 +228,9 @@ try {
       const emitted = join(output, record.source);
       if (imported) writeFileSync(join(dirname(emitted), 'modes.mjs'), modeModule);
       const actual = (await import(pathToFileURL(emitted))).send;
-      const faults = name === 'retainedArm' ? [null, 'enabled', 'image', 'indexOf getter', 'indexOf',
+      const faults = name.startsWith('completedReference') || name === 'nestedReference' ?
+        [null, 'lookup key', 'active', 'add getter 0', 'add call 0', 'select', 'enabled', 'emit', 'saved conversion', 'replace', 'call'] :
+        name === 'retainedArm' ? [null, 'enabled', 'image', 'indexOf getter', 'indexOf',
         'split getter', 'split', 'split item', 'image conversion', 'prefix', 'last', 'label'] :
         name.startsWith('computedOptional') ? [null, 'emit', 'table', 'entry', 'selected', 'lookup key',
         'key', 'replace member', 'computed entry', 'computed present', 'select', 'call'] :

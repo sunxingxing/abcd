@@ -6172,3 +6172,17 @@ API 12/18 O0/O2 差分覆盖多项活跃传递和多个求值及异常路径。�
 触发锁定 Ark 前端的类键词法模式，保留非绑定名称及真实运行时函数名。实际键、
 成员描述符、静态放置和原始名称仍由类模板证明核验。字面量键携带空名称的情况
 沿用原有字面量语法。
+
+## Member Reference boundaries at successful completion (2026-11-25)
+
+A dependency into a later argument can carry either a live nested evaluation
+or a value produced before the later callee was read. Argument discovery,
+joint phi ancestry and Reference route planning use the same successful
+result availability query to keep completed calls in their own intervals.
+Discovery uses intra-block order or dominance of the successful result site,
+including the Commit phase where applicable. It leaves the original value
+use intact. The independent route then checks every selected edge, the
+argument/receiver correspondence and the ordered effects in each interval.
+The proof applies to a subsequent argument, conversion or receiver equally.
+Regression variants exercise separate calls across a join and actually
+nested calls, including mutation, thrown getters and effect order.

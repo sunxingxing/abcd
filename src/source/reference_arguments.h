@@ -5,8 +5,69 @@
 #include "logical_evaluation.h"
 #include "phase_evaluation.h"
 #include "tree_checks.h"
+#include "../analysis/value_flow.h"
 #include <limits>
 namespace abcd::source {
+// A call result can feed another argument after its own Reference has already
+// completed. Availability at the outer callee read separates the intervals;
+// an actual nested call continues to share the enclosing operand forest.
+class CallCompletionOrder {
+ public:
+  CallCompletionOrder(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+      TreeCheckBudget& budget) : graph_(graph), plan_(plan), budget_(budget) {}
+
+  bool BeforeReference(analysis::OpId call, analysis::OpId enclosing) {
+    using namespace analysis;
+    budget_.Step();
+    const auto property = MemberProperty(graph_, plan_, enclosing);
+    const auto& invoke = graph_.ops[call.value];
+    if (!property || !invoke.result) return false;
+    const auto& read = graph_.ops[property->value];
+    const auto* result = std::get_if<OpResult>(&graph_.values[invoke.result->value].origin);
+    if (!result || result->op != call) return false;
+    if (result->commit || invoke.block != read.block) {
+      if (dominance_.nodes.empty()) IndexDominators();
+    }
+    return ValueAvailableAt(graph_, dominance_, *invoke.result, read.block, read.order);
+  }
+
+ private:
+  void IndexDominators() {
+    using namespace analysis;
+    const auto retained = budget_.ActiveBytes();
+    {
+      std::vector<std::uint32_t> offsets;
+      std::vector<BlockId> targets;
+      RequireTree(graph_.edges.size() < std::numeric_limits<std::uint32_t>::max(),
+          TreeStructureError::kResourceLimit);
+      budget_.Array(offsets, graph_.blocks.size() + 1);
+      budget_.Array(targets, graph_.edges.size());
+      for (std::size_t i = 0; i < graph_.blocks.size(); ++i) {
+        budget_.Step(); offsets[i] = graph_.blocks[i].first_edge.value;
+      }
+      offsets.back() = static_cast<std::uint32_t>(targets.size());
+      for (std::size_t i = 0; i < targets.size(); ++i) {
+        budget_.Step(); targets[i] = {graph_.edges[i].target.value};
+      }
+      const auto left = budget_.Remaining();
+      auto built = BuildDominators({offsets, targets}, {}, {left.bytes, left.work});
+      if (const auto* error = std::get_if<DominatorError>(&built))
+        throw *error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
+            *error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : TreeStructureError::kOwnership;
+      dominance_ = std::get<DominatorTree>(std::move(built));
+      budget_.Admit(dominance_.work.allocated_bytes, 1);
+      budget_.Step(dominance_.work.steps);
+    }
+    const auto nodes = dominance_.nodes.capacity() * sizeof(DominatorNode);
+    budget_.Release(budget_.ActiveBytes() - retained - nodes);
+  }
+
+  const analysis::ValueProgram& graph_;
+  const EvaluationPlan& plan_;
+  TreeCheckBudget& budget_;
+  analysis::DominatorTree dominance_;
+};
+
 // Unmet References seed their eager argument ancestry. A sealed literal
 // argument retains its own seed after the call's Reference is restored.
 // This is a proposal for selection discovery, not relocation permission.
@@ -40,6 +101,7 @@ struct ReferenceArguments {
     }
     const auto retained = budget.ActiveBytes();
     {
+      CallCompletionOrder order(graph, evaluation, budget);
       using Node = std::variant<OpId, ValueId>;
       enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
       std::vector<std::optional<Node>> op_parents, value_parents;
@@ -176,10 +238,13 @@ struct ReferenceArguments {
         auto found=cycle?0:root(node);
         while(count) {
           budget.Step();const auto at=path[--count];
+          const auto* op = std::get_if<OpId>(&at);
           if(!found && !cycle) {
             found=seed(at);
-            if(!found)if(const auto* op=std::get_if<OpId>(&at);op && indexed[op->value])found=kUnowned;
+            if(!found && op && indexed[op->value])found=kUnowned;
           }
+          if (found && found != kUnowned && op && calls[op->value] &&
+              order.BeforeReference(*op, OpId{found - 1})) found = 0;
           root(at)=found;state(at)=Visit::kDone;
         }
       };

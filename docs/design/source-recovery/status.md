@@ -20727,3 +20727,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `guarded_reference_arms_test:249` 与 08b96f2a 基线一致。批次峰值 RSS 为
   195,182,592 字节。证据位于 `build/review/ordered-7904/` 的 `comparison.json`、
   `native/comparison.json`、`arm-test-final.log`、`ctest.log` 和 `baseline-unit.log`。
+
+### 第 8,018 条的先后成员调用（2026-11-25，Codex）
+
+- 第 8,018 条 `VoiceBroadcastProxy`（10191460）中，`convert2VoiceInfo`
+  的回调（10191741）在 PC 522 调用 `VoiceNoticeExtInfo.from`，再把结果交给
+  `VoiceNoticeInfo.from`。旧索引沿返回值把第一条调用的实参也归给第二条调用，
+  因此第一处空值选择无法接回它的成员引用。
+- 实参归属、求值区间和联合 phi 使用共享成功结果的可用性判断。能证明前一
+  调用的结果已在后一成员读取处可用时，前一调用保有自己的实参范围。原有
+  区间仍独立检查所有合流边、唯一消费、求值顺序和接收者。祖先遍历单次完成，
+  同块使用操作顺序，跨块按需建立支配索引，分阶段图使用成功 Commit。
+- 独立 O0/O2 样例覆盖依次调用、结果参与转换、调用间条件分支和真正的
+  嵌套调用，新增 2,640 个行为比较。旧构建复现第一个调用的成员引用拒绝。
+  实际记录完整导出，回调有 120 条原始位置映射，完整源码通过 API 18 O0/O2
+  回编译。Ark VM 对原始方法及两个回编译稿各执行 300 个场景，模块依赖绑定
+  到替身，参数、返回、异常和事件顺序逐项一致。
+- 第 7,801 至 8,100 条复扫从 297/300 增至 298/300。只有第 8,018 条改变
+  状态，其余已有产物与本条原有结构产物共 1,491 份逐字节一致。批次峰值
+  RSS 为 193,757,184 字节。定向 CTest 15/16，`logical_reference_routes_test:93`
+  在 b9866ca3 基线复现相同失败。证据位于 `build/review/ordered-8018/` 的
+  `comparison.json`、`verified-7801-8100/manifest.json`、`native/comparison.json`、
+  `verified-ctest.log` 和 `baseline-unit.log`。
