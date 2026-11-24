@@ -19,6 +19,9 @@ struct EnvironmentSite {
 // or stay indefinitely in code that cannot observe it or exhaust the chain.
 struct EnvironmentDemand {
   std::vector<std::optional<std::uint32_t>> local_pops;
+  // Draft declaration inference uses a representative catch arrival. A bit
+  // identifies the original successor ordinal, never a removed runtime edge.
+  std::vector<std::uint8_t> alternative_arrivals;
 };
 struct BoundLexicalSite {
   std::uint32_t instruction = 0;

@@ -4,6 +4,8 @@
 #include "abcd/analysis/environment_flow.h"
 #include "abcd/analysis/environment_frames.h"
 
+namespace abcd::source { class PhasedBody; }
+
 namespace abcd::analysis {
 // Source binding candidates use representative arrivals to identify lexical
 // declarations. The physical graph still governs all effects and slot values.
@@ -26,6 +28,7 @@ class ExceptionBindingView {
   [[nodiscard]] std::uint64_t Work() const { return bindings_.instruction_visits; }
 
  private:
+  friend class abcd::source::PhasedBody;
   explicit ExceptionBindingView(EnvironmentFlow bindings) : bindings_(std::move(bindings)) {}
   EnvironmentFlow bindings_;
 };

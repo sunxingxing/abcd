@@ -260,6 +260,28 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
         EnvironmentFlowError::kInvalidGraph);
     test::Check(std::get<EnvironmentFlowFailure>(ExceptionBindingView::Build(
         flow, frames, std::span(alternatives).last(1), {0})).kind == EnvironmentFlowError::kResourceLimit);
+    auto draft_graph = graph;
+    auto demand = std::make_shared<EnvironmentDemand>();
+    demand->alternative_arrivals.resize(graph.phases.size());
+    const auto& alternative = alternatives.back();
+    demand->alternative_arrivals[alternative.source.value] = std::uint8_t{1} << alternative.ordinal;
+    draft_graph.environment_demand = demand;
+    const auto lexical = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(draft_graph));
+    test::Check(lexical.flow.bindings.size() == source_bindings.Bindings().size());
+    for (std::size_t i = 0; i < lexical.flow.bindings.size(); ++i) {
+      const auto& site = lexical.flow.bindings[i];
+      const auto& raw = source_bindings.Bindings()[i];
+      test::Check(draft_graph.phases[raw.instruction].operation == OpId{site.instruction});
+      test::Check(site.binding.environment == raw.binding.environment &&
+          site.binding.slot.value == raw.binding.slot.value);
+    }
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedValueEnvironments(draft_graph, lexical)));
+    demand->alternative_arrivals[alternative.source.value] = 0;
+    test::Check(std::holds_alternative<ValueEnvironmentError>(VerifyPhasedValueEnvironments(draft_graph, lexical)));
+    demand->alternative_arrivals[alternative.source.value] = std::uint8_t{1} <<
+        graph.blocks[alternative.source.value].edge_count;
+    test::Check(std::get<ValueEnvironmentError>(BuildPhasedValueEnvironments(draft_graph)) ==
+        ValueEnvironmentError::kOrigin);
     // Both original catch edges still appear in the working graph. A binding
     // candidate does not upgrade even the read at the same original phase.
     for (const auto& edge : alternatives) {

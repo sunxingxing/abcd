@@ -29,6 +29,34 @@ class Quota {
   SemanticBudget initial_, left_;
 };
 constexpr std::uint64_t kAncestrySteps = std::numeric_limits<std::uint32_t>::digits;
+const EnvironmentDemand* PopDemand(const ValueProgram& graph, EnvironmentGraph kind) {
+  const auto* projection = graph.environment_demand.get();
+  if (!projection) return nullptr;
+  Require(kind == EnvironmentGraph::kPhased, Error::kState);
+  const auto count = graph.blocks.size();
+  Require(projection->local_pops.empty() || projection->local_pops.size() == count, Error::kState);
+  Require(projection->alternative_arrivals.empty() || projection->alternative_arrivals.size() == count,
+      Error::kState);
+  return projection->local_pops.empty() ? nullptr : projection;
+}
+
+std::uint8_t AlternativeArrivals(const ValueProgram& graph, std::size_t block, const WorkBlock& entry) {
+  const auto* projection = graph.environment_demand.get();
+  if (!projection || projection->alternative_arrivals.empty()) return 0;
+  const auto mask = projection->alternative_arrivals[block];
+  Require(graph.phases[block].input.value == block && (mask >> entry.edge_count) == 0, Error::kOrigin);
+  return mask;
+}
+
+bool AlternativeArrival(const ValueProgram& graph, std::size_t block, std::uint8_t ordinal, std::uint8_t mask) {
+  if (!(mask & (std::uint8_t{1} << ordinal))) return false;
+  const auto& edge = graph.edges[graph.blocks[block].first_edge.value + ordinal];
+  Require(edge.kind == FlowEdgeKind::kException && edge.successor == ordinal &&
+      graph.phases[block].phase == ExceptionPhase::kBefore &&
+      graph.phases[edge.target.value].phase == ExceptionPhase::kCatch, Error::kOrigin);
+  return true;
+}
+
 void Flow(const ValueProgram& graph, Quota& quota, EnvironmentGraph kind) {
   if (kind == EnvironmentGraph::kPhased) {
     const auto checked = VerifyPhasedValueFlow(graph, quota.Remaining());
@@ -281,13 +309,11 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
       return quota.Work();
     }
     const auto& flow = environments.flow;
-    const auto* demand = graph.environment_demand.get();
+    const auto* demand = PopDemand(graph, kind);
     Require(flow.before.size() == graph.ops.size() &&
         environments.normal_after.size() == graph.ops.size(), Error::kState);
     Require(flow.demand == graph.environment_demand &&
-        (demand ? kind == EnvironmentGraph::kPhased &&
-                      demand->local_pops.size() == graph.blocks.size() &&
-                      flow.unobserved.size() == graph.ops.size()
+        (demand ? flow.unobserved.size() == graph.ops.size()
                 : flow.unobserved.empty()), Error::kState);
     Require(flow.allocations.size() == flow.environments.Size(), Error::kAllocation);
     std::vector<std::optional<EnvironmentId>> allocations;
@@ -336,6 +362,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
         flow.before[0] == EnvironmentRef{CapturedDepth{0}}, Error::kState);
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       quota.Step(); const auto& block = graph.blocks[b];
+      const auto alternatives = AlternativeArrivals(graph, b, block);
       if (kind == EnvironmentGraph::kNormal) Require(block.op_count != 0, Error::kState);
       const auto& entry = kind == EnvironmentGraph::kPhased ? phases[b] : flow.before[block.first_op.value];
       if (kind == EnvironmentGraph::kPhased) {
@@ -361,6 +388,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
             Require(!environments.normal_after[phase.operation->value], Error::kState);
           for (std::uint8_t e = 0; e < block.edge_count; ++e) {
             quota.Step();
+            if (AlternativeArrival(graph, b, e, alternatives)) continue;
             const auto target = graph.edges[block.first_edge.value + e].target;
             const auto next = demand->local_pops[target.value];
             Require(!phases[target.value] && next && *next <= *bound - pop, Error::kState);
@@ -392,6 +420,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
       }
       for (std::uint8_t e = 0; e < block.edge_count; ++e) {
         quota.Step();
+        if (AlternativeArrival(graph, b, e, alternatives)) continue;
         const auto target = graph.edges[block.first_edge.value + e].target;
         const auto& incoming = kind == EnvironmentGraph::kPhased ? phases[target.value] :
             flow.before[graph.blocks[target.value].first_op.value];
@@ -423,9 +452,7 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
       Require(kind == EnvironmentGraph::kPhased, Error::kState);
       return Renewed(graph, quota);
     }
-    const auto* demand = graph.environment_demand.get();
-    Require(!demand || (kind == EnvironmentGraph::kPhased &&
-        demand->local_pops.size() == graph.blocks.size()), Error::kState);
+    const auto* demand = PopDemand(graph, kind);
     quota.Admit(1, sizeof(ValueEnvironments));
     std::vector<EnvironmentSite> sites;
     NormalFlow topology;
@@ -455,14 +482,14 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
         adapted.first_instruction = block.first_op.value; adapted.instruction_count = block.op_count;
       }
       Require(block.edge_count <= adapted.successors.size(), Error::kFlow);
-      adapted.successor_count = block.edge_count;
+      const auto alternatives = AlternativeArrivals(graph, b, block);
       for (std::uint8_t e = 0; e < block.edge_count; ++e) {
         quota.Step(); const auto& edge = graph.edges[block.first_edge.value + e];
-        // The ancestry solver consumes topology only. Keep every phase edge;
-        // its source site's Commit/Before effect selects the propagated state.
+        // Draft ports affect only the declaration picker, not graph.edges.
+        if (AlternativeArrival(graph, b, e, alternatives)) continue;
         const auto edge_kind = kind == EnvironmentGraph::kPhased && edge.kind == FlowEdgeKind::kException
             ? FlowEdgeKind::kTaken : edge.kind;
-        adapted.successors[e] = {{edge.target.value}, edge_kind};
+        adapted.successors[adapted.successor_count++] = {{edge.target.value}, edge_kind};
       }
     }
     // EnvironmentFlow contract: <=4 visits/site, plus ancestry construction
@@ -485,8 +512,8 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildEnvironments(
       result.phase_entries = std::move(result.flow.before);
       quota.Size(result.flow.before, graph.ops.size());
       auto unobserved = std::move(result.flow.unobserved);
+      result.flow.demand = graph.environment_demand;
       if (demand) {
-        result.flow.demand = graph.environment_demand;
         quota.Size(result.flow.unobserved, graph.ops.size());
       }
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {

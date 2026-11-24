@@ -20,7 +20,7 @@ RecordSourceResult BuildRecordSource(
     const RouteInputIdentity& identity,
     const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes,
     RecordPrintDiagnostics* diagnostics, SlowMethodObserver slow_method,
-    const HostOperationBindings* host) {
+    const HostOperationBindings* host, RecordSourceMode mode) {
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
   const auto fail_with = [&](Error kind, auto cause) {
@@ -48,6 +48,8 @@ RecordSourceResult BuildRecordSource(
           ? Error::kFileChanged : Error::kModule, error.kind);
     }
     const bool common_js = flags->common_js.value_or(false);
+    if (mode == RecordSourceMode::kBindingDraft && (common_js || !module))
+      return fail(Error::kModule);
     if (common_js && (!context.Attributes(file, record.offset) || flags->module ||
                       flags->shared.value_or(false)))
       return fail_with(Error::kModule, RecordModuleKindError::kCommonJs);
@@ -84,7 +86,7 @@ RecordSourceResult BuildRecordSource(
                                identity, budget, lookup, roles, functions, classes, host);
     if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,budget,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
-                           budget, lookup, roles, functions, classes, diagnostics, host);
+                           budget, lookup, roles, functions, classes, diagnostics, host, mode);
     // Enrich a real failed occurrence only. Complete records take no extra
     // planning path, and metadata diagnostics cannot replace the first cause.
     std::visit([&](auto& failed) {

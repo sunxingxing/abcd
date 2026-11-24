@@ -36,7 +36,8 @@ class FilePhasedFunction {
       const PhasedModuleBinding* modules = nullptr, InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* parent_modules = nullptr,
       const InheritedModuleInput* inherited = nullptr,
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
-      IteratorSurface iterator_surface = IteratorSurface::kNative);
+      IteratorSurface iterator_surface = IteratorSurface::kNative,
+      LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
   const abc::MethodBody& Body() const;

@@ -49,8 +49,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names,
-    RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host) {
+    RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host, RecordSourceMode mode) {
   const auto record_limit=budget.bytes;
+  const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
+      ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
   // Record failure with the typed inner cause that produced it (S2).
@@ -200,7 +202,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity,
           {budget.bytes}, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
-          class_scope.family_destination, SelectIteratorSurface(&class_scope));
+          class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
@@ -579,7 +581,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto first=std::uint64_t{syntax.owner.value}+(family? family->members.size():1);
       if(first>UINT32_MAX)return fail(Error::kResourceLimit);
       auto prepared=PrepareCreatorClasses(*class_input,creator_classes,&class_scope,
-          {static_cast<std::uint32_t>(first)},RecoveryMode::kAllowPartial,{budget.bytes});
+          {static_cast<std::uint32_t>(first)},RecoveryMode::kAllowPartial,{budget.bytes},
+          ClassRootBinding::kBind, {.lexical_bindings = lexical_bindings});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(failure->cause,failure->operation);
       class_preparation_bytes = std::get<CreatorClassCost>(prepared).allocated_bytes;
@@ -1222,7 +1225,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     source.text = sink.Finish();
     source.spans = std::move(provenance.entry);
     source.method_spans = std::move(provenance.methods);
-    source.incomplete = printed.incomplete;source.arkts=printed.arkts;
+    source.incomplete = printed.incomplete || mode == RecordSourceMode::kBindingDraft;
+    source.arkts=printed.arkts;
     source.omitted_members = std::move(omitted_members);
     source.omission_causes=std::move(omission_causes);
     source.environment_cleanup = std::move(cleanup_sites);
@@ -1247,10 +1251,11 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     const RecordModuleContext& context, abc::MethodPosition entry,
     RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
-    const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host) {
+    const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics,
+    const HostOperationBindings* host, RecordSourceMode mode) {
   bool proposed = false;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host);
+      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode);
   if (!proposed || std::holds_alternative<PrintedSource>(result)) return result;
   // Metadata is a naming hint, not authority to capture a descendant's global.
   // A failed name-bearing tree is destroyed before this one bounded retry with
@@ -1265,7 +1270,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
   if (!retry) return result;
   bool unused = false;
   return BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, false, unused, diagnostics, host);
+      budget, lookup, roles, functions, classes, false, unused, diagnostics, host, mode);
 }
 
 }

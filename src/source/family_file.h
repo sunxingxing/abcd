@@ -23,6 +23,7 @@ struct FamilyModuleInput {
   ModuleOwnerId owner{};
   FamilySourceDestination destination = FamilySourceDestination::kUnspecified;
   IteratorSurface iterator_surface = IteratorSurface::kNative;
+  LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict;
 };
 [[nodiscard]] FamilyModuleInput FamilyReadInput(const GlobalScope*, FamilyModuleInput = {});
 struct FamilyCreation {
@@ -99,6 +100,7 @@ struct FileFamily {
   // FunctionExpr edge and does not discharge source visibility or write checks.
   std::optional<CaptureCells> root_capture;
   FamilySourceDestination destination = FamilySourceDestination::kUnspecified;
+  LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict;
   // Reader/tree/write entry points verify the complete range before mapping.
   [[nodiscard]] FunctionOwnerId Owner(FamilyId member) const {
     return {first_owner.value + member.value};
@@ -161,6 +163,7 @@ struct FamilyFileFailure {
     const CaptureStorage* root_storage = nullptr,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
     FamilySourceDestination destination = FamilySourceDestination::kUnspecified,
-    IteratorSurface iterator_surface = IteratorSurface::kNative);
+    IteratorSurface iterator_surface = IteratorSurface::kNative,
+    LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict);
 }  // namespace abcd::source
 #endif

@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const [structure, compiler, ark] = process.argv.slice(2);
+const [structure, compiler, ...options] = process.argv.slice(2);
+const ark = options[0] === '--semantic' ? undefined : options[0];
+const semanticAt = options.indexOf('--semantic');
+const semantic = semanticAt === -1 ? undefined : options[semanticAt + 1];
 const directory = mkdtempSync(join(tmpdir(), 'abcd-lexical-close-reentry-'));
 const variants = [
   ['sync', false, false],
@@ -151,6 +154,7 @@ function compile(input, output, api, level) {
 try {
   let nativeComparisons = 0;
   let partialClasses = 0;
+  let compiledDrafts = 0;
   for (const [name, suspends, writable] of variants) {
     const source = sourceProbe(suspends, writable);
     const modelSource = arkModel(suspends, writable);
@@ -237,6 +241,30 @@ try {
       assert.equal(Object.hasOwn(Fixture, 'probe'), false, label);
       ++partialClasses;
 
+      if (semantic) {
+        const inspection = spawnSync(semantic, [partial + '.abc',
+          String(classRecord.source_omitted_members[0].method), '--record-source-draft'], {encoding: 'utf8'});
+        assert.equal(inspection.status, 1, `${label} ${inspection.stderr}`);
+        const report = JSON.parse(inspection.stdout);
+        assert.equal(report.source_complete, false, label);
+        assert.equal(report.executable, false, label);
+        assert.equal(report.source, undefined, label);
+        assert.deepEqual(report.draft_publication_pending, ['native-lexical-frames'], label);
+        assert.equal(report.source_omitted_members, undefined, label);
+        assert.match(report.draft_source, /static (?:async )?probe\(/, label);
+        assert.match(report.draft_source, /static intact\(/, label);
+        assert.match(report.draft_source, /\bfor\s*\([^\n]*\bof\b/, label);
+        const candidateBytes = Buffer.from(report.draft_source);
+        assert.ok(report.draft_method_positions.every(({method}) =>
+          method === classRecord.source_omitted_members[0].method), label);
+        assert.ok(report.draft_method_positions.some(({begin, end}) =>
+          candidateBytes.subarray(begin[0], end[0]).toString().includes('for (')), label);
+        const candidate = output + '-draft.js';
+        writeFileSync(candidate, report.draft_source);
+        compile(candidate, output + '-draft.abc', api, level);
+        ++compiledDrafts;
+      }
+
       if (ark) {
         const moduleName = label + '-native';
         const binary = join(directory, moduleName + '.abc');
@@ -249,7 +277,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, nativeComparisons}));
+  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, compiledDrafts, nativeComparisons}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

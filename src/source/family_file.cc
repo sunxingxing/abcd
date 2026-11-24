@@ -60,10 +60,12 @@ class FamilyReader {
                   const analysis::ClassMethodSites* class_sites,
                   const CaptureStorage* root_storage,
                   ClassRootBinding root_binding,
-                  FamilySourceDestination destination, IteratorSurface iterator_surface) {
+                  FamilySourceDestination destination, IteratorSurface iterator_surface,
+                  LexicalBindingMode lexical_bindings) {
     class_sites_ = class_sites;
     class_mode_ = classes;
     iterator_surface_ = iterator_surface;
+    result_.lexical_bindings = lexical_bindings;
     result_.first_owner = first_owner;
     result_.class_roles=&roles_; result_.class_functions=&sites_; result_.class_sites=class_sites;
     Require(root.value < index_.methods.size(), Error::kMethod);
@@ -608,7 +610,7 @@ class FamilyReader {
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
       auto read = FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
-          modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_);
+          modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_, result_.lexical_bindings);
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
         if (auto* failed = std::get_if<PhasedInputFailure>(error)) {
           failed->allocated_bytes += budget_.bytes - bytes_;
@@ -723,7 +725,7 @@ class FamilyReader {
     failure.class_self_initialization = ConsumeClassSelfInitialization(
         file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
         parent, call, {*root_, result_.first_owner, {creator.value}},
-        left, {modules_, module_owner_, result_.destination, iterator_surface_});
+        left, {modules_, module_owner_, result_.destination, iterator_surface_, result_.lexical_bindings});
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto* self = ClassCreator{parent}.Self(call.creation);
@@ -835,9 +837,9 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     const ParentModuleInput* root_modules, FunctionOwnerId first_owner,
     ClassCreator root_creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
-    FamilySourceDestination destination, IteratorSurface iterator_surface) {
+    FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(
-      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding, destination, iterator_surface);
+      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding, destination, iterator_surface, lexical_bindings);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

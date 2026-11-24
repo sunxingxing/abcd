@@ -314,7 +314,7 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
   return result;
 }
 
-std::shared_ptr<const analysis::ExceptionBindingView> BindCloseArrivals(
+std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
     const analysis::FramedValueInput& framed, std::span<const FrameCloseArrival> arrivals,
     PhaseBudget& quota) {
   using namespace analysis;
@@ -337,7 +337,7 @@ std::shared_ptr<const analysis::ExceptionBindingView> BindCloseArrivals(
       {quota.Remaining().bytes});
   if (auto* view = std::get_if<ExceptionBindingView>(&built)) {
     quota.Admit(view->AllocatedBytes()); quota.Step(view->Work());
-    return quota.Shared<const ExceptionBindingView>(std::move(*view));
+    return std::move(*view);
   }
   quota.Step(framed.flow.nodes.size() * kVisitsPerPhase);
   return {};
@@ -432,7 +432,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
     const ExceptionControlRegionFailure* completion_retry, std::size_t retained_bytes,
-    std::uint64_t retained_work, analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface) {
+    std::uint64_t retained_work, analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
+    LexicalBindingMode lexical_bindings) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -547,95 +548,111 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if (const auto* error =
               std::get_if<EnvironmentRenewalFailure>(&renewed)) {
         failure.renewal = *error;
+        auto physical = PhaseBudget(quota.Remaining());
         if (const auto& join = error->frame_join) {
-          quota.Admit(join->allocated_bytes);
-          quota.Step(join->work);
+          physical.Admit(join->allocated_bytes);
+          physical.Step(join->work);
           const auto& where = flow.instructions[flow.nodes[join->phase.value].instruction.value];
           failure.pc = where.origin.value_or(where.pc);
           failure.working_pc = where.pc;
           // Import the original scalar operations and frame selectors together
           // without granting any source binding or lexical value-domain premise.
-          IdfQuota frame_work{quota.Remaining().work};
-          auto facts = ExceptionValueFlow::Build(flow, ssa, {}, frame_work, {quota.Remaining().bytes});
-          quota.Step(frame_work.Consumed());
+          IdfQuota frame_work{physical.Remaining().work};
+          auto facts = ExceptionValueFlow::Build(flow, ssa, {}, frame_work, {physical.Remaining().bytes});
+          physical.Step(frame_work.Consumed());
           if (const auto* values = std::get_if<ExceptionValueFlow>(&facts)) {
-            auto remaining = quota.Remaining();
+            auto remaining = physical.Remaining();
             if (values->AllocatedBytes() <= remaining.bytes) {
               remaining.bytes -= values->AllocatedBytes();
               const FramedValueInput framed{flow, ssa, *values, frame, join->frames};
               auto imported = BuildFramedValues(framed, remaining);
               if (auto* projected = std::get_if<FramedValueProgram>(&imported)) {
-                quota.Admit(projected->AllocatedBytes());
-                quota.Step(projected->Work());
+                physical.Admit(projected->AllocatedBytes());
+                physical.Step(projected->Work());
                 if (binding) {
                   // The unbound value facts remain live with the projected
                   // graph while the close relation is checked.
-                  auto allowance = quota.Remaining();
+                  auto allowance = physical.Remaining();
                   if (values->AllocatedBytes() <= allowance.bytes) {
                     allowance.bytes -= values->AllocatedBytes();
                     PhaseBudget close(allowance);
                     try {
                       failure.frame_close_arrivals = CloseArrivals(body, *binding, context.Target(),
                           context.Identity().contract, framed, *projected, join->phase, close);
-                      quota.Admit(close.Bytes()); quota.Step(close.Work());
+                      physical.Admit(close.Bytes()); physical.Step(close.Work());
                     } catch (Error error) {
                       if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                     }
-                    allowance = quota.Remaining();
+                    allowance = physical.Remaining();
                     if (!failure.frame_close_arrivals.empty() && values->AllocatedBytes() <= allowance.bytes) {
                       allowance.bytes -= values->AllocatedBytes();
                       PhaseBudget bindings(allowance);
                       try {
-                        failure.frame_bindings = BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
-                        quota.Admit(bindings.Bytes()); quota.Step(bindings.Work());
+                        auto candidate = BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
+                        if (candidate && lexical_bindings == LexicalBindingMode::kStrict)
+                          failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
+                        physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
+                        if (candidate && lexical_bindings == LexicalBindingMode::kDraft)
+                          environment_result = std::move(candidate->bindings_);
                       } catch (Error error) {
                         if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                       }
                     }
                   }
                 }
-                failure.framed_values = quota.Shared<const FramedValueProgram>(std::move(*projected));
+                if (!std::holds_alternative<EnvironmentFlow>(environment_result))
+                  failure.framed_values = physical.Shared<const FramedValueProgram>(std::move(*projected));
               }
             }
           }
-          failure.allocated_bytes = quota.Bytes();
-          failure.work = quota.Work();
         }
-        return failure;
-      }
-      auto proof = std::get<EnvironmentRenewal>(std::move(renewed));
-      quota.Admit(proof.allocated_bytes);
-      quota.Step(proof.work);
-      if (carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()) {
-        auto checked = EnvironmentRenewalEvidence::PrepareCarry(
-            flow_owner, ssa_owner, std::move(proof), quota.Remaining());
-        if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked)) {
-          failure.renewal = *error;
+        if (const auto* draft = std::get_if<EnvironmentFlow>(&environment_result)) {
+          // Frame discovery ends here. The original flow/SSA and draft binding
+          // tables survive; the unbound import and its scratch are released.
+          quota.Step(physical.Work() - draft->instruction_visits);
+        } else {
+          quota.Admit(physical.Bytes()); quota.Step(physical.Work());
+          if (error->frame_join) {
+            failure.allocated_bytes = quota.Bytes();
+            failure.work = quota.Work();
+          }
           return failure;
         }
-        auto sealed = std::get<EnvironmentRenewalEvidence>(std::move(checked));
-        quota.Admit(sealed.CarriedTopology()->allocated_bytes);
-        quota.Step(sealed.CarriedTopology()->work);
-        auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(std::move(sealed));
-        auto projected = evidence->CopyCarriedTopology(quota.Remaining());
-        if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
-          failure.renewal = *error;
-          return failure;
-        }
-        auto value = std::get<EnvironmentFlow>(std::move(projected));
-        value.renewal = std::move(evidence);
-        environment_result = std::move(value);
       } else {
-        auto projected = ProjectRenewedEnvironments(flow, ssa, proof, quota.Remaining());
-        if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
-          failure.renewal = *error;
-          return failure;
+        auto proof = std::get<EnvironmentRenewal>(std::move(renewed));
+        quota.Admit(proof.allocated_bytes);
+        quota.Step(proof.work);
+        if (carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()) {
+          auto checked = EnvironmentRenewalEvidence::PrepareCarry(
+              flow_owner, ssa_owner, std::move(proof), quota.Remaining());
+          if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&checked)) {
+            failure.renewal = *error;
+            return failure;
+          }
+          auto sealed = std::get<EnvironmentRenewalEvidence>(std::move(checked));
+          quota.Admit(sealed.CarriedTopology()->allocated_bytes);
+          quota.Step(sealed.CarriedTopology()->work);
+          auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(std::move(sealed));
+          auto projected = evidence->CopyCarriedTopology(quota.Remaining());
+          if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
+            failure.renewal = *error;
+            return failure;
+          }
+          auto value = std::get<EnvironmentFlow>(std::move(projected));
+          value.renewal = std::move(evidence);
+          environment_result = std::move(value);
+        } else {
+          auto projected = ProjectRenewedEnvironments(flow, ssa, proof, quota.Remaining());
+          if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&projected)) {
+            failure.renewal = *error;
+            return failure;
+          }
+          auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(
+              flow_owner, ssa_owner, std::move(proof));
+          auto value = std::get<EnvironmentFlow>(std::move(projected));
+          value.renewal = std::move(evidence);
+          environment_result = std::move(value);
         }
-        auto evidence = quota.Shared<const EnvironmentRenewalEvidence>(
-            flow_owner, ssa_owner, std::move(proof));
-        auto value = std::get<EnvironmentFlow>(std::move(projected));
-        value.renewal = std::move(evidence);
-        environment_result = std::move(value);
       }
     }
     auto environments =

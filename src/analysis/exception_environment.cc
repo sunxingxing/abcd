@@ -8,6 +8,8 @@
 
 namespace abcd::analysis {
 namespace {
+static_assert(kMaxNormalSuccessors <= std::numeric_limits<std::uint8_t>::digits);
+
 bool ObservesEnvironment(const SemanticInstruction& instruction) {
   const auto& op = instruction.operation;
   if (std::holds_alternative<PopEnvironment>(op)) return false;
@@ -115,6 +117,7 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
   if (count > UINT32_MAX || count > budget.bytes / kSiteBytes)
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   try {
+    auto pending_arrivals = alternative_arrivals;
     std::vector<EnvironmentSite> sites;
     NormalFlow graph;
     sites.reserve(count);
@@ -157,13 +160,13 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
         const auto& arc = node.successors[e];
         if (arc.target.value >= count)
           return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
-        if (!alternative_arrivals.empty() && alternative_arrivals.front().source.value == i &&
-            alternative_arrivals.front().ordinal == e) {
+        if (!pending_arrivals.empty() && pending_arrivals.front().source.value == i &&
+            pending_arrivals.front().ordinal == e) {
           if (arc.kind != ExceptionArcKind::kException ||
-              alternative_arrivals.front().kind != arc.kind || node.phase != ExceptionPhase::kBefore ||
+              pending_arrivals.front().kind != arc.kind || node.phase != ExceptionPhase::kBefore ||
               flow.nodes[arc.target.value].phase != ExceptionPhase::kCatch)
             return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
-          alternative_arrivals = alternative_arrivals.subspan(1);
+          pending_arrivals = pending_arrivals.subspan(1);
           continue;
         }
         block.successors[block.successor_count++] = {BlockId{arc.target.value},
@@ -172,29 +175,40 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
       }
       graph.blocks.push_back(block);
     }
-    if (!alternative_arrivals.empty())
+    if (!pending_arrivals.empty())
       return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
-    const auto retained = sites.capacity() * sizeof(EnvironmentSite) +
+    auto retained = sites.capacity() * sizeof(EnvironmentSite) +
         graph.blocks.capacity() * sizeof(FlowBlock);
+    std::shared_ptr<EnvironmentDemand> demand;
+    const auto init_demand = [&] {
+      if (budget.bytes - retained < sizeof(EnvironmentDemand)) throw std::bad_alloc{};
+      demand = std::make_shared<EnvironmentDemand>();
+      retained += sizeof(EnvironmentDemand);
+    };
+    if (!alternative_arrivals.empty()) {
+      init_demand();
+      if (count > budget.bytes - retained) throw std::bad_alloc{};
+      demand->alternative_arrivals.resize(count);
+      if (demand->alternative_arrivals.capacity() > budget.bytes - retained) throw std::bad_alloc{};
+      retained += demand->alternative_arrivals.capacity();
+      for (const auto& arrival : alternative_arrivals)
+        demand->alternative_arrivals[arrival.source.value] |= std::uint8_t{1} << arrival.ordinal;
+    }
     auto result = AnalyzeEnvironmentSites(sites, graph, {budget.bytes - retained});
     const auto* failure = std::get_if<EnvironmentFlowFailure>(&result);
     if (use == ExceptionEnvironmentUse::kSource && failure &&
         failure->kind == EnvironmentFlowError::kAmbiguousJoin) {
-      if (budget.bytes - retained < sizeof(EnvironmentDemand))
-        return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
+      if (!demand) init_demand();
       for (std::size_t i = 0; i < count; ++i) {
         const auto& node = flow.nodes[i];
         sites[i].observes_environment = node.phase != ExceptionPhase::kCatch &&
             ObservesEnvironment(flow.instructions[node.instruction.value]);
       }
-      auto demand = std::make_shared<EnvironmentDemand>();
-      const auto bytes = ComputeDemand(sites, graph, *demand,
-                                       budget.bytes - retained - sizeof(EnvironmentDemand));
-      const auto remaining = budget.bytes - retained - bytes - sizeof(EnvironmentDemand);
+      const auto bytes = ComputeDemand(sites, graph, *demand, budget.bytes - retained);
+      const auto remaining = budget.bytes - retained - bytes;
       auto projected = AnalyzeEnvironmentSites(sites, graph, {remaining}, demand.get());
       if (auto* proof = std::get_if<EnvironmentFlow>(&projected)) {
-        proof->demand = std::move(demand);
-        proof->allocated_bytes += bytes + sizeof(EnvironmentDemand);
+        proof->allocated_bytes += bytes;
         // Each DFS node/edge and each component member is visited a bounded
         // number of times, in addition to the initial exact census.
         constexpr std::uint64_t kDemandVisits = 16;
@@ -206,8 +220,10 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
       }
     }
     if (auto* environments = std::get_if<EnvironmentFlow>(&result)) {
+      environments->demand = std::move(demand);
       environments->allocated_bytes += retained;
       environments->instruction_visits += sites.size();
+      if (!alternative_arrivals.empty()) environments->instruction_visits += count + alternative_arrivals.size();
     }
     return result;
   } catch (const std::bad_alloc&) {

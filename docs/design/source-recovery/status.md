@@ -19851,3 +19851,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `binding-view-final-ctest.log`、`binding-view-production.log`、
   `binding-view-O0/manifest.json`、`binding-view-O2/manifest.json` 和
   `6201-6500-binding-view/manifest.json`。
+
+### 通过真实记录树生成词法绑定草稿（2026-11-24，Codex）
+
+- 记录诊断沿用真实模块、类成员和闭包的所有者。词法分析在原始相位和工作图
+  共用同一份已验证关闭来边。工作图、标量 SSA、异常出口及其值和控制检查
+  仍遍历物理边。相位发现用的临时导入在进入源码树前释放。
+- 第 6,463 条 `VCDataHelper.ts` 由正常记录树发射出 34,013 字节诊断草稿，
+  包含此前省略的 `filterVerifiableCredentials`。目标方法提供 6,018 个原始
+  PC 的输出位置。它在 API 18 上通过 O0/O2 回编译。两份实际回编译产物各以
+  72 个锚点通过七处关闭区间校验，并以源码位置和指令类别对照 9 个帧选择。
+  恢复旧读取深度、漏弹栈或错分关闭来边均被拒绝。闭合条件和完成流的独立
+  对照仍需脚本给出的部分锚点，未形成通用的自动发射准入。
+- `abc_semantic --record-source-draft` 的 JSON 始终标记非完整、不可执行，
+  正常 `abc_structure` 输出继续省略该方法。定向 CTest 25/25，同步、挂起、
+  可写捕获在 API 12/18、O0/O2 的 12 组草稿均回编译通过。
+- 第 6,201–6,500 条正式复扫为 299 完整、1 部分。清单记录和 1,500 个
+  源码及位置等产物与上轮一致，峰值 RSS 176,226,304 字节。
+- 证据位于 `build/review/vc-data-helper-ordered/` 下的
+  `record-frame-draft-verified.json`、`record-frame-draft-position-audit.log`、
+  `record-frame-draft-roundtrip.log`、`record-frame-draft-verified-ctest.log`
+  和 `6201-6500-record-frame-draft-verified/manifest.json`。
