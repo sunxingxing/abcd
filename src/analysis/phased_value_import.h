@@ -5,6 +5,7 @@
 #include "abcd/analysis/value_import.h"
 
 namespace abcd::analysis {
+class EnvironmentFrames;
 // All analyses must belong to the same unchanged BuildExceptionFlow input.
 // Borrowed for this call only; source owners must separately certify creation,
 // module/capture bindings, normalization, dispatch and source-contract premises.
@@ -22,6 +23,33 @@ struct ImportedPhases {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+struct FramedValueInput {
+  const ExceptionFlow& flow;
+  const ExceptionSsa& ssa;
+  const ExceptionValueFlow& values;
+  const abc::FrameLayout& frame;
+  std::shared_ptr<const EnvironmentFrames> frames;
+};
+// Working value/phase correspondence for a method with edge-selected frames.
+// Reads retain their original VM domains, including Unknown. This immutable
+// owner has no conversion to a source-certified PhasedValueInput or PhasedBody.
+class FramedValueProgram {
+ public:
+  [[nodiscard]] const ValueProgram& Graph() const { return imported_.graph; }
+  [[nodiscard]] const std::shared_ptr<const EnvironmentFrames>& Frames() const { return frames_; }
+  [[nodiscard]] std::size_t AllocatedBytes() const { return imported_.allocated_bytes; }
+  [[nodiscard]] std::uint64_t Work() const { return imported_.work; }
+
+ private:
+  friend std::variant<FramedValueProgram, ValueImportFailure>
+      BuildFramedValues(const FramedValueInput&, SemanticBudget);
+  FramedValueProgram(ImportedPhases graph, std::shared_ptr<const EnvironmentFrames> frames)
+      : imported_(std::move(graph)), frames_(std::move(frames)) {}
+  ImportedPhases imported_;
+  std::shared_ptr<const EnvironmentFrames> frames_;
+};
+[[nodiscard]] std::variant<FramedValueProgram, ValueImportFailure>
+BuildFramedValues(const FramedValueInput&, SemanticBudget = {});
 // Includes importer and independent correspondence work; byte charge retains
 // scratch conservatively so an owning method can share one stage allowance.
 [[nodiscard]] std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(

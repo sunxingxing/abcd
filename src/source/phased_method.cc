@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "abcd/analysis/detail/prepaid_shared.h"
+#include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_captures.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/exception_modules.h"
@@ -44,6 +45,23 @@ bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
       completion.location->operation == advance->operation &&
       completion.location->pc == failure.pc && completion.location->working_pc == failure.working_pc &&
       failure.pc == advance->pc.value_or(advance->working_pc) && failure.working_pc == advance->working_pc;
+}
+bool IsOmittablePhasedFrame(const PhasedFlowFailure& failure) {
+  const auto* cause = std::get_if<analysis::EnvironmentFlowFailure>(&failure.cause);
+  if (failure.kind != PhasedMethodError::kEnvironment || !cause ||
+      cause->kind != analysis::EnvironmentFlowError::kAmbiguousJoin ||
+      !failure.renewal || failure.renewal->kind != analysis::EnvironmentRenewalError::kException ||
+      !failure.renewal->frame_join || !failure.pc || failure.working_pc != failure.renewal->pc ||
+      !failure.allocated_bytes || !failure.work) return false;
+  const auto& join = *failure.renewal->frame_join;
+  if (!join.frames || !join.allocated_bytes || !join.work) return false;
+  if (failure.framed_values) {
+    const auto& phases = failure.framed_values->Graph().phases;
+    if (failure.framed_values->Frames() != join.frames || join.phase.value >= phases.size() ||
+        phases[join.phase.value].input != join.phase) return false;
+  }
+  const auto frame = join.frames->Before(join.phase);
+  return frame && join.frames->Inputs(*frame).size() >= 2;
 }
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
   return std::visit([](const auto& f){
@@ -400,6 +418,32 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if (const auto* error =
               std::get_if<EnvironmentRenewalFailure>(&renewed)) {
         failure.renewal = *error;
+        if (const auto& join = error->frame_join) {
+          quota.Admit(join->allocated_bytes);
+          quota.Step(join->work);
+          const auto& where = flow.instructions[flow.nodes[join->phase.value].instruction.value];
+          failure.pc = where.origin.value_or(where.pc);
+          failure.working_pc = where.pc;
+          // Import the original scalar operations and frame selectors together
+          // without granting any source binding or lexical value-domain premise.
+          IdfQuota frame_work{quota.Remaining().work};
+          auto facts = ExceptionValueFlow::Build(flow, ssa, {}, frame_work, {quota.Remaining().bytes});
+          quota.Step(frame_work.Consumed());
+          if (const auto* values = std::get_if<ExceptionValueFlow>(&facts)) {
+            auto remaining = quota.Remaining();
+            if (values->AllocatedBytes() <= remaining.bytes) {
+              remaining.bytes -= values->AllocatedBytes();
+              auto imported = BuildFramedValues({flow, ssa, *values, frame, join->frames}, remaining);
+              if (auto* projected = std::get_if<FramedValueProgram>(&imported)) {
+                quota.Admit(projected->AllocatedBytes());
+                quota.Step(projected->Work());
+                failure.framed_values = quota.Shared<const FramedValueProgram>(std::move(*projected));
+              }
+            }
+          }
+          failure.allocated_bytes = quota.Bytes();
+          failure.work = quota.Work();
+        }
         return failure;
       }
       auto proof = std::get<EnvironmentRenewal>(std::move(renewed));

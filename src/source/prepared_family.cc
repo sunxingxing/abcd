@@ -187,11 +187,16 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         creator, class_sites, creator_storage, root_binding,
         read_input.destination, read_input.iterator_surface);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
-      if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))
+      if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause)) {
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {
           input->allocated_bytes += allowance.bytes - budget.Left().bytes;
           input->work += allowance.work - budget.Left().work;
         }
+        if (auto* frame = std::get_if<PhasedFlowFailure>(phase); frame && IsOmittablePhasedFrame(*frame)) {
+          frame->allocated_bytes += allowance.bytes - budget.Left().bytes;
+          frame->work += allowance.work - budget.Left().work;
+        }
+      }
     }
     if (auto* failed = std::get_if<FamilyFileFailure>(&read))
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause))

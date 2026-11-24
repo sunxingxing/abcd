@@ -10,6 +10,7 @@
 #include "module_aliases.h"
 #include "module_slot_set.h"
 
+namespace abcd::analysis { class FramedValueProgram; }
 namespace abcd::source {
 struct PhasedModuleBinding;
 struct ModuleAliases;
@@ -17,8 +18,8 @@ enum class PhasedMethodError : std::uint8_t {
   kInput, kSsa, kEnvironment, kValues, kImport, kRegion, kControl, kEvaluation,
   kResourceLimit, kWorkLimit, kContract, kModules, kCells
 };
-// Preserve the exact failed input proof and consumed analysis work. No graph
-// or input certificate is constructed from this envelope.
+// Preserve the exact failed input proof and consumed analysis work. A checked
+// frame selection can explain an omission; it does not certify a source body.
 struct PhasedFlowFailure {
   PhasedMethodError kind;
   std::variant<analysis::SemanticFailure, analysis::FlowFailure,
@@ -27,6 +28,9 @@ struct PhasedFlowFailure {
   abc::EntityOffset method;
   std::optional<abc::CodeOffset> pc, working_pc;
   std::optional<analysis::EnvironmentRenewalFailure> renewal;
+  std::shared_ptr<const analysis::FramedValueProgram> framed_values;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
 };
 struct PhasedInputFailure {
   analysis::ExceptionInputFailure cause;
@@ -64,6 +68,7 @@ struct PhasedControlFailure {
 // never supplies a graph, grants a body, or weakens a later proof.
 using PhasedOmissionRefusal = std::variant<PhasedInputFailure, PhasedControlFailure>;
 bool IsOmittablePhasedControl(const PhasedControlFailure&);
+bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
 // Owns original exception analyses and the checked working body before child

@@ -1,4 +1,5 @@
 #include "phased_value_rules.h"
+#include "abcd/analysis/environment_frames.h"
 
 #include "abcd/analysis/environment_renewal.h"
 
@@ -42,7 +43,7 @@ OperandView PhaseOperands(const SemanticInstruction& instruction, PhaseQuota& qu
   }
   throw ValueImportFailure{error, instruction.pc};
 }
-std::vector<PhaseReachability> CheckPhaseInput(const PhasedValueInput& input, PhaseQuota& quota) {
+std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input, PhaseQuota& quota) {
   const auto& frame = input.frame;
   RequirePhase(frame.locals <= frame.registers, PhaseError::kInputMismatch);
   const auto built = abc::BuildFrameLayout(frame.locals, frame.registers - frame.locals,
@@ -51,39 +52,43 @@ std::vector<PhaseReachability> CheckPhaseInput(const PhasedValueInput& input, Ph
   const auto* layout = std::get_if<abc::FrameLayout>(&built);
   RequirePhase(layout && *layout == frame && (!input.flow.frame || *input.flow.frame == frame),
       PhaseError::kInputMismatch);
-  RequirePhase(!input.proof.guarded || (input.proof.guarded->flow.get()==&input.flow &&
-      input.proof.guarded->ssa.get()==&input.ssa), PhaseError::kInputMismatch);
-  const auto checked = VerifyExceptionInputs(input.flow, input.ssa, input.environments,
-      input.values, quota.Remaining().work,
-      input.proof.arguments ? &*input.proof.arguments : nullptr,
-      ExceptionInputDomain::kHoleTransport, input.proof.initialized_modules, quota.Remaining().bytes);
-  if (const auto* failure = std::get_if<ExceptionInputFailure>(&checked)) {
-    // A fresh guarded-payload verifier can exhaust its own arena. Preserve
-    // that typed limit through import; it is not a mismatched certificate.
-    if(failure->throw_domain==ExceptionThrowDomainError::kResourceLimit)
-      throw ValueImportFailure{PhaseError::kResourceLimit,failure->pc};
-    if(failure->throw_domain==ExceptionThrowDomainError::kWorkLimit)
-      throw ValueImportFailure{PhaseError::kWorkLimit,failure->pc};
-    throw ValueImportFailure{failure->kind == ExceptionInputError::kResourceLimit
-        ? PhaseError::kWorkLimit : PhaseError::kInputMismatch, failure->pc};
-  }
-  const auto& proof = std::get<ExceptionInputProof>(checked);
-  quota.Work(proof.work_units);
-  RequirePhase(proof.guarded == input.proof.guarded && proof.arguments == input.proof.arguments && proof.reads == input.proof.reads &&
-      proof.work_units == input.proof.work_units, PhaseError::kInputMismatch);
+  RequirePhase(input.values.Facts().size() == input.ssa.Values().size(), PhaseError::kInputMismatch);
+  if (const auto* bound = input.bound) {
+    RequirePhase(!bound->proof.guarded || (bound->proof.guarded->flow.get()==&input.flow &&
+        bound->proof.guarded->ssa.get()==&input.ssa), PhaseError::kInputMismatch);
+    const auto checked = VerifyExceptionInputs(input.flow, input.ssa, bound->environments,
+        input.values, quota.Remaining().work,
+        bound->proof.arguments ? &*bound->proof.arguments : nullptr,
+        ExceptionInputDomain::kHoleTransport, bound->proof.initialized_modules, quota.Remaining().bytes);
+    if (const auto* failure = std::get_if<ExceptionInputFailure>(&checked)) {
+      // A fresh guarded-payload verifier can exhaust its own arena. Preserve
+      // that typed limit through import; it is not a mismatched certificate.
+      if(failure->throw_domain==ExceptionThrowDomainError::kResourceLimit)
+        throw ValueImportFailure{PhaseError::kResourceLimit,failure->pc};
+      if(failure->throw_domain==ExceptionThrowDomainError::kWorkLimit)
+        throw ValueImportFailure{PhaseError::kWorkLimit,failure->pc};
+      throw ValueImportFailure{failure->kind == ExceptionInputError::kResourceLimit
+          ? PhaseError::kWorkLimit : PhaseError::kInputMismatch, failure->pc};
+    }
+    const auto& proof = std::get<ExceptionInputProof>(checked);
+    quota.Work(proof.work_units);
+    RequirePhase(proof.guarded == bound->proof.guarded && proof.arguments == bound->proof.arguments && proof.reads == bound->proof.reads &&
+        proof.work_units == bound->proof.work_units, PhaseError::kInputMismatch);
+    if (bound->environments.renewal) {
+      const auto& owner = *bound->environments.renewal;
+      RequirePhase(
+          owner.flow.get() == &input.flow && owner.ssa.get() == &input.ssa,
+          PhaseError::kInputMismatch);
+      const auto checked = VerifyRenewedEnvironmentFlow(owner, bound->environments,
+                                                        quota.Remaining());
+      RequirePhase(std::holds_alternative<std::uint64_t>(checked),
+                   PhaseError::kInputMismatch);
+      quota.Work(std::get<std::uint64_t>(checked));
+    }
+    RequirePhase(bound->environments.before.size() == input.flow.nodes.size(), PhaseError::kInputMismatch);
+  } else RequirePhase(input.frames != nullptr, PhaseError::kInputMismatch);
   const auto& nodes = input.flow.nodes;
-  if (input.environments.renewal) {
-    const auto& owner = *input.environments.renewal;
-    RequirePhase(
-        owner.flow.get() == &input.flow && owner.ssa.get() == &input.ssa,
-        PhaseError::kInputMismatch);
-    const auto checked = VerifyRenewedEnvironmentFlow(owner, input.environments,
-                                                      quota.Remaining());
-    RequirePhase(std::holds_alternative<std::uint64_t>(checked),
-                 PhaseError::kInputMismatch);
-    quota.Work(std::get<std::uint64_t>(checked));
-  }
-  RequirePhase(!nodes.empty() && input.environments.before.size() == nodes.size(), PhaseError::kInputMismatch);
+  RequirePhase(!nodes.empty(), PhaseError::kInputMismatch);
   std::vector<PhaseReachability> reachable;
   std::vector<ExceptionNodeId> queue;
   quota.Reserve(reachable, nodes.size()); quota.Reserve(queue, nodes.size());
@@ -105,7 +110,9 @@ std::vector<PhaseReachability> CheckPhaseInput(const PhasedValueInput& input, Ph
     RequirePhase(node.instruction.value < input.flow.instructions.size() &&
         node.successor_count <= node.successors.size(), PhaseError::kInputMismatch);
     const auto& instruction = input.flow.instructions[node.instruction.value];
-    RequirePhase(input.environments.Reachable(i) ==
+    const bool environment = input.bound ? input.bound->environments.Reachable(i) :
+        input.frames->Before({static_cast<std::uint32_t>(i)}).has_value();
+    RequirePhase(environment ==
         (reachable[i] == PhaseReachability::kReachable), PhaseError::kInputMismatch, instruction.pc);
   }
   return reachable;

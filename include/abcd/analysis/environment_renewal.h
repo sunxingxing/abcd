@@ -27,6 +27,8 @@ enum class EnvironmentRenewalError : std::uint8_t {
 struct EnvironmentFrameJoin {
   ExceptionNodeId phase;
   std::shared_ptr<const EnvironmentFrames> frames;
+  std::size_t allocated_bytes;
+  std::uint64_t work;
 };
 struct EnvironmentRenewalFailure {
   EnvironmentRenewalError kind;

@@ -218,6 +218,25 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
   const auto& evidence = *failed.frame_join->frames;
   test::Check(std::holds_alternative<std::uint64_t>(evidence.Verify(flow)) &&
       evidence.Inputs(*evidence.Before(handler)).size() == 2);
+  const auto frame_layout = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(1, 4, {true, true, false, true}));
+  IdfQuota value_quota{kDefaultSemanticWork};
+  const auto facts = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_quota));
+  const FramedValueInput input{flow, ssa, facts, frame_layout, failed.frame_join->frames};
+  const auto working = std::get<FramedValueProgram>(BuildFramedValues(input));
+  const auto& graph = working.Graph();
+  test::Check(graph.phases[handler.value].phase == ExceptionPhase::kCatch &&
+      graph.phases[handler.value].input == handler && working.Frames() == failed.frame_join->frames);
+  const FramedValueInput stale{wrong, ssa, facts, frame_layout, failed.frame_join->frames};
+  test::Check(std::get<ValueImportFailure>(BuildFramedValues(stale)).kind ==
+      ValueImportError::kInputMismatch);
+  if (!handler_loop) {
+    const auto& access = working.Frames()->Observations().front();
+    const auto operation = *graph.phases[access.phase.value].operation;
+    test::Check(graph.ops[operation.value].block == WorkBlockId{access.phase.value} &&
+        std::holds_alternative<ValueLexicalLoad>(graph.ops[operation.value].operation));
+    test::Check(graph.values[graph.ops[operation.value].result->value].domain == ValueKinds::Unknown());
+  }
 }
 
 void CheckFrameAncestorIndex(std::uint16_t count) {

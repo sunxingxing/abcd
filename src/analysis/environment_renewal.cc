@@ -1162,8 +1162,10 @@ ProveEnvironmentRenewal(const ExceptionFlow& f, const ExceptionSsa& s,
         std::size_t bytes = 0;
         auto proof = std::allocate_shared<const EnvironmentFrames>(
             detail::PrepaidSharedAllocator<EnvironmentFrames>{memory, bytes}, std::move(*frames));
+        const auto retained = bytes + proof->AllocatedBytes();
+        const auto work = conflict.work + proof->Work();
         return EnvironmentRenewalFailure{Error::kException, pc,
-            EnvironmentFrameJoin{conflict.join, std::move(proof)}};
+            EnvironmentFrameJoin{conflict.join, std::move(proof), retained, work}};
       }
       const auto error = std::get<EnvironmentFrameError>(result);
       return EnvironmentRenewalFailure{error == EnvironmentFrameError::kBinding ? Error::kSlotMap :
