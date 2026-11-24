@@ -483,7 +483,8 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
             phase->Phases().Classes().initializers, phase->Locals().writes, arrays, {},
             iteration ? &*iteration : nullptr, phase->SelfOrder(), phase->Phases().Classes().definitions,
             {}, {}, {}, phase->Phases().ExceptionControlPlan(),
-            EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference, &phase->Phases().ExceptionLayout())
+            EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference,
+            &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments())
         : BuildEvaluationPlan(
             graph, q.left, IncomingCells::kConditional, family.members[0].children, module_evaluations, cell_demands,
             {}, ClosureWrites::kLanguage, function.Normal().values.definitions.sites, {},

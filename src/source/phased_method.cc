@@ -84,7 +84,7 @@ struct PhasedBody::Storage {
   analysis::ValueProgram graph;
   PhasedClassSites classes;
   std::optional<analysis::ValueEnvironments> cell_environments;
-  std::optional<analysis::ValueEnvironments> sendable_environments;
+  std::shared_ptr<const analysis::ValueEnvironments> sendable_environments;
   std::optional<CellPlan> cells;
   std::optional<ModuleGuards> modules;
   std::optional<ModuleAliases> aliases;
@@ -441,8 +441,8 @@ const ModuleAliases* PhasedBody::Modules() const { return storage_->aliases ? &*
 const analysis::ValueEnvironments* PhasedBody::CellEnvironments() const {
   return storage_->cell_environments ? &*storage_->cell_environments : nullptr;
 }
-const analysis::ValueEnvironments* PhasedBody::SendableEnvironments() const {
-  return storage_->sendable_environments ? &*storage_->sendable_environments : nullptr;
+const std::shared_ptr<const analysis::ValueEnvironments>& PhasedBody::SendableEnvironments() const {
+  return storage_->sendable_environments;
 }
 const CellPlan* PhasedBody::Cells() const { return storage_->cells ? &*storage_->cells : nullptr; }
 ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
@@ -961,11 +961,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             std::holds_alternative<SendableStore>(op.operation);
       }
     }
-    std::optional<ValueEnvironments> sendable_environments;
+    std::shared_ptr<const ValueEnvironments> sendable_environments;
     if (needs_sendable_environment) {
-      sendable_environments = PhaseResult<ValueEnvironments>(BuildPhasedSendableEnvironments(
+      auto topology = PhaseResult<ValueEnvironments>(BuildPhasedSendableEnvironments(
           imported.graph, quota.Remaining()), Error::kEnvironment);
-      quota.Admit(sendable_environments->allocated_bytes); quota.Step(sendable_environments->work);
+      quota.Admit(topology.allocated_bytes - sizeof(ValueEnvironments));
+      quota.Step(topology.work);
+      sendable_environments = quota.Shared<const ValueEnvironments>(std::move(topology));
     }
     std::optional<ValueEnvironments> cell_environments;
     std::optional<CellPlan> cells;
@@ -1366,7 +1368,8 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
         {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
         nullptr, {}, {}, {}, {},
         body.ExceptionControlPlan(),
-        EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses(), &body.ExceptionLayout());
+        EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses(), &body.ExceptionLayout(),
+        body.SendableEnvironments());
     if (auto* failure = std::get_if<EvaluationFailure>(&evaluated)) {
       failure->evaluation.location.method = body.Target();
       if (failure->kind == EvaluationError::kResourceLimit) return Error::kResourceLimit;

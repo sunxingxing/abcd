@@ -305,6 +305,17 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
               op.use_count == 1 && HasOrderedEffect(op) && !effects[owner->value] &&
               order.Before(graph, call.creation, op.block, op.order) &&
               order.Before(graph, *owner, invoke.block, invoke.order), Error::kFlow);
+          if (result.sendable_stores.size() == result.sendable_stores.capacity()) {
+            const auto capacity = result.sendable_stores.capacity();
+            const auto next = capacity ? capacity * 2 : 1;
+            require(next > capacity, Error::kResourceLimit);
+            admit(next, sizeof(SendableClassStore));
+            result.sendable_stores.reserve(next);
+            admit(result.sendable_stores.capacity() - next, sizeof(SendableClassStore));
+            budget.bytes += capacity * sizeof(SendableClassStore);
+          }
+          result.sendable_stores.push_back({call.creation, call.call, *owner,
+              std::get<EnvironmentId>(binding->environment), binding->slot});
           // Preserve the store in the effect chain and outside the projected
           // owners. A static initializer may read this exact module slot.
           effects[owner->value] = call.creation;

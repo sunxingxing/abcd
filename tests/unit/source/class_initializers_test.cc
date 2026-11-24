@@ -38,7 +38,9 @@ ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile
   test::Check(std::holds_alternative<ValueProgram>(imported));
   return std::get<ValueProgram>(std::move(imported));
 }
-enum class SendableOrderCase { kDirect, kCopies, kWrongValue, kPublished, kReplacedHead, kInheritedSlot };
+enum class SendableOrderCase {
+  kDirect, kCopies, kWrongValue, kPublished, kReplacedHead, kInheritedSlot, kSlotRead
+};
 void SendableInitializerOrder(SendableOrderCase kind) {
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode code, std::initializer_list<std::uint8_t> args = {}) {
@@ -70,6 +72,8 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   const auto store_pc = bytes.size();
   emit(abc::Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4,
       {static_cast<std::uint8_t>(kind == SendableOrderCase::kInheritedSlot ? 0x11 : 0x10)});
+  if (kind == SendableOrderCase::kSlotRead)
+    emit(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4, {0x10});
   emit(abc::Opcode::kLDA_V8, {1});
   emit(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8, {0, 11, 0, 0});
   emit(abc::Opcode::kCALLTHIS0_IMM8_V8, {0, 1});
@@ -79,22 +83,35 @@ void SendableInitializerOrder(SendableOrderCase kind) {
   const auto graph = ImportKeyPhases(test::Body(bytes), abc::ProfileId::kDynamic1206, frame);
   const auto found = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
   test::Check(found.calls.size() == 1);
-  const auto modules = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
+  const auto modules = std::make_shared<const ValueEnvironments>(
+      std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph)));
   test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, found.calls)) ==
       ClassInitializerError::kFlow);
-  const auto projected = ProjectClassMembers(graph, found.calls, {}, {}, nullptr, {}, &modules);
+  const auto projected = ProjectClassMembers(graph, found.calls, {}, {}, nullptr, {}, modules.get());
+  const auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, {}, {}, {}, found.calls,
+      ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {}, PhaseSelectionPlacement::kExpression,
+      EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference, nullptr, modules);
+  const auto* refusal = std::get_if<EvaluationFailure>(&evaluated);
   if (kind == SendableOrderCase::kWrongValue || kind == SendableOrderCase::kPublished ||
-      kind == SendableOrderCase::kReplacedHead) {
+      kind == SendableOrderCase::kReplacedHead || kind == SendableOrderCase::kSlotRead) {
     test::Check(std::get<ClassInitializerError>(projected) == ClassInitializerError::kFlow);
+    test::Check(refusal && refusal->kind == EvaluationError::kOwnership);
     return;
   }
   test::Check(std::holds_alternative<ClassProjection>(projected));
-  const auto& owners = std::get<ClassProjection>(projected).owners;
+  // Evaluation still needs a source representation for the private module
+  // operations, but it must first accept the actual initialization corridor.
+  test::Check(refusal && refusal->kind == EvaluationError::kUnsupportedOperation &&
+      refusal->evaluation.location.pc == abc::CodeOffset{0});
+  const auto& projection = std::get<ClassProjection>(projected);
+  const auto& owners = projection.owners;
   test::Check(owners[found.calls[0].method.value] == found.calls[0].creation &&
       owners[found.calls[0].call.value] == found.calls[0].creation);
-  for (std::size_t i = 0; i < graph.ops.size(); ++i)
-    if (graph.origins[graph.ops[i].origin.value].pc.value == store_pc)
-      test::Check(!owners[i]);
+  test::Check(projection.sendable_stores.size() == 1);
+  const auto& store = projection.sendable_stores.front();
+  test::Check(store.creation == found.calls[0].creation && store.initializer_call == found.calls[0].call &&
+      !owners[store.store.value] && graph.origins[graph.ops[store.store.value].origin.value].pc.value == store_pc);
+  test::Check(store.environment == modules->flow.allocations.front().environment && store.slot == LexicalSlot{1});
 }
 void PhasedPrototypeObservations() {
   enum class Publication { kNone, kBeforeInstallation, kAfterInstallation };
@@ -827,7 +844,7 @@ int main(int argc, char** argv) {
   if (argc == 1) {
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
-        SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot})
+        SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot, SendableOrderCase::kSlotRead})
       SendableInitializerOrder(change);
     PhasedPrototypeObservations();
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,

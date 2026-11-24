@@ -7,6 +7,7 @@
 
 #include "../analysis/value_edits.h"
 #include "abcd/analysis/exception_throw_domain.h"
+#include "abcd/analysis/value_environment.h"
 #include "assignment_values.h"
 #include "checked_read_event.h"
 #include "numeric_update.h"
@@ -218,15 +219,25 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     std::vector<std::size_t> environment_epochs(graph.ops.size());
     admit(environment_epochs.capacity() - graph.ops.size(), sizeof(std::size_t));
     std::size_t environment_epoch = 0;
-    auto projected = ProjectClassMembers(graph, plan.class_initializers, {bytes, work}, plan.class_definitions, plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads);
+    if (plan.sendable_environments) {
+      Require(flow == EvaluationFlow::kPhased && !plan.class_projection.sendable_stores.empty(), Error::kOwnership);
+      const auto topology = analysis::VerifyPhasedSendableEnvironments(graph, *plan.sendable_environments, {bytes, work});
+      if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&topology))
+        return *error == analysis::ValueEnvironmentError::kResourceLimit ? Error::kResourceLimit :
+            *error == analysis::ValueEnvironmentError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+      step(std::get<std::uint64_t>(topology));
+    }
+    auto projected = ProjectClassMembers(graph, plan.class_initializers, {bytes, work}, plan.class_definitions,
+        plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads, plan.sendable_environments.get());
     if (const auto* error = std::get_if<ClassInitializerError>(&projected))
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     const auto& projection = std::get<ClassProjection>(projected);
     admit(projection.allocated_bytes, 1); step(projection.work);
-    step(projection.key_evaluations.size());
+    step(projection.key_evaluations.size() + projection.sendable_stores.size());
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
-            projection.key_evaluations == plan.class_projection.key_evaluations,
+            projection.key_evaluations == plan.class_projection.key_evaluations &&
+            projection.sendable_stores == plan.class_projection.sendable_stores,
         Error::kOwnership);
     TreeCheckBudget key_budget({bytes, work});
     const ClassKeyOperands class_keys(graph, plan, key_budget);

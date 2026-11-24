@@ -129,7 +129,7 @@ class PhasedBody {
   // Working topology/storage only, not initialization/lifetime permission.
   // Both are absent when no environment or creation operations need them.
   const analysis::ValueEnvironments* CellEnvironments() const;
-  const analysis::ValueEnvironments* SendableEnvironments() const;
+  const std::shared_ptr<const analysis::ValueEnvironments>& SendableEnvironments() const;
   const CellPlan* Cells() const;
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;

@@ -257,6 +257,9 @@ struct EvaluationPlan {
   std::optional<HoleProtocol> holes;
   std::vector<ClassInitializerCall> class_initializers;
   ClassProjection class_projection;
+  // Prepared method input owns this topology. The plan retains its lifetime
+  // for independent checking of retained Sendable class stores.
+  std::shared_ptr<const analysis::ValueEnvironments> sendable_environments;
   // Separate inventories retain their receiver-domain proof. The merged owner
   // index exists only when object definitions are requested; class-only plans
   // reuse the class index. A projected event is not an ordinary function value.
@@ -766,7 +769,8 @@ BuildEvaluationPlan(
     PhaseSelectionDomain selection_placement = PhaseSelectionPlacement::kExpression,
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
-    const analysis::ExceptionRegions* exception_regions = nullptr);
+    const analysis::ExceptionRegions* exception_regions = nullptr,
+    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr,

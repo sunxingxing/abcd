@@ -77,7 +77,7 @@ const analysis::ValueEnvironments* ClassCreator::Environments() const {
                                          : nullptr;
 }
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
-  return Phase() ? Phase()->Phases().SendableEnvironments() : nullptr;
+  return Phase() ? Phase()->Phases().SendableEnvironments().get() : nullptr;
 }
 analysis::ModuleDomain ClassCreator::ModuleDomain() const {
   if (const auto* phased = Phase()) return phased->ModuleDomain();

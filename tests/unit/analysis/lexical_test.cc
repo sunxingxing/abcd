@@ -165,9 +165,9 @@ void SendableValueImport() {
   test::Check(std::get<SendableLoad>(graph.ops[5].operation).address == SendableAddress{{0}, {1}});
   test::Check(std::get<SendableClassLoad>(graph.ops[6].operation).depth == LexicalDepth{1});
 
-  const auto built = BuildPhasedSendableEnvironments(graph);
+  auto built = BuildPhasedSendableEnvironments(graph);
   test::Check(std::holds_alternative<ValueEnvironments>(built));
-  const auto& module = std::get<ValueEnvironments>(built);
+  auto& module = std::get<ValueEnvironments>(built);
   test::Check(module.space == ValueEnvironmentSpace::kSendableModule);
   test::Check(module.flow.allocations.size() == 2 && module.flow.bindings.size() == 3);
   const auto outer = module.normal_after[0];
@@ -182,6 +182,15 @@ void SendableValueImport() {
   expect_binding(0, {4}, outer);
   expect_binding(1, {5}, inner);
   expect_binding(2, {8}, outer);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedSendableEnvironments(graph, module)));
+  module.phase_entries[found->handler->entry.value] = inner;
+  test::Check(std::get<ValueEnvironmentError>(VerifyPhasedSendableEnvironments(graph, module)) ==
+      ValueEnvironmentError::kState);
+  module.phase_entries[found->handler->entry.value] = outer;
+  module.flow.bindings[0].binding.environment = *inner;
+  test::Check(std::get<ValueEnvironmentError>(VerifyPhasedSendableEnvironments(graph, module)) ==
+      ValueEnvironmentError::kBinding);
+  module.flow.bindings[0].binding.environment = *outer;
 
   const auto lexical = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
   test::Check(lexical.space == ValueEnvironmentSpace::kFrame &&

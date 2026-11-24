@@ -616,4 +616,9 @@ std::variant<ValueEnvironments, ValueEnvironmentError> BuildPhasedSendableEnviro
     const ValueProgram& graph, SemanticBudget budget) {
   return BuildEnvironments(graph, budget, EnvironmentGraph::kPhased, ValueEnvironmentSpace::kSendableModule);
 }
+std::variant<std::uint64_t, ValueEnvironmentError> VerifyPhasedSendableEnvironments(
+    const ValueProgram& graph, const ValueEnvironments& environments, SemanticBudget budget) {
+  return VerifyEnvironments(graph, environments, budget, EnvironmentGraph::kPhased,
+      ValueEnvironmentSpace::kSendableModule);
+}
 }  // namespace abcd::analysis
