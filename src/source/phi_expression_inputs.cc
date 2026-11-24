@@ -224,8 +224,13 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     budget.Step();
     const auto& use = graph.uses[i];
     if (use.life != ValueLife::kLive || identity_inputs[i]) continue;
-    if (const auto* owner = std::get_if<OpId>(&use.owner);
-        owner && !guards.empty() && guards[owner->value]) continue;
+    if (const auto* owner = std::get_if<OpId>(&use.owner); owner) {
+      if (!guards.empty() && guards[owner->value]) continue;
+      // A scalar transport with no source observation must not prevent its
+      // producer from owning an incoming copy. Live reads still count,
+      // including shared producers and exception snapshots.
+      if (source && source->operations[owner->value].kind == EvaluationKind::kElidedPure) continue;
+    }
     // Checked flat SSA identities are transport, not another execution or
     // observation. Keep the original phi UseId while indexing its producer.
     if (!aliases.empty()) {

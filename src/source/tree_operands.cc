@@ -1854,7 +1854,11 @@ class OperandCheck {
         (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
         placement.consumer == op.first_use, Error::kOperand);
     const auto& member = Node<MemberExpr>(call.callee);
-    if (const auto* id = std::get_if<analysis::ValueId>(&resolved_receiver)) {
+    // Availability belongs to the actual base occurrence. The explicit
+    // receiver wire can name another SSA copy of the same selected value.
+    const auto& base_operand = graph_.uses[property.first_use.value].operand;
+    const auto base_value = ResolveEvaluationOperand(evaluation_, base_operand);
+    if (const auto* id = std::get_if<analysis::ValueId>(&base_value)) {
       const auto& definition = graph_.values[id->value];
       if (const auto* producer = std::get_if<analysis::OpResult>(&definition.origin)) {
         const auto& base = evaluation_.operations[producer->op.value];
@@ -1887,9 +1891,7 @@ class OperandCheck {
     // Independently derive equality from SSA equations, without rewriting
     // either source binding. Validate the actual base subtree; retain the raw
     // suppressed receiver occurrence for final source-flow correspondence.
-    const auto& base_operand = graph_.uses[property.first_use.value].operand;
-    const auto base = ResolveEvaluationOperand(evaluation_, base_operand);
-    if (const auto* a = std::get_if<analysis::ValueId>(&base)) {
+    if (const auto* a = std::get_if<analysis::ValueId>(&base_value)) {
       const auto* b = std::get_if<analysis::ValueId>(&resolved_receiver);
       RequireMeaning(b != nullptr, Error::kOperand);
       SameReceiver(*a, *b);
