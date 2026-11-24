@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const [structure, compiler] = process.argv.slice(2);
+const directory = mkdtempSync(join(tmpdir(), 'abcd-single-pass-continuations-'));
+const source = `
+export function shared(take, alternate, items, visit) {
+  if (take) { for (const x of items) { visit(x); break; } }
+  return visit("tail");
+}
+export function privateTail(take, alternate, items, visit) {
+  if (take) { for (const x of items) { visit(x); break; } visit("inside"); }
+  return visit("tail");
+}
+export function nested(take, alternate, items, visit) {
+  if (take) {
+    if (alternate) { for (const x of items) { visit(x); break; } }
+    else { visit("bypass"); }
+  }
+  return visit("tail");
+}
+export function siblings(take, alternate, items, visit) {
+  if (take) { for (const x of items) { visit(x); break; } }
+  else { for (const y of items) { visit(y); break; } }
+  return visit("tail");
+}
+export function nestedLoops(take, alternate, items, visit) {
+  if (take) {
+    for (const x of items) {
+      for (const y of items) { visit(y); break; }
+      break;
+    }
+  }
+  return visit("tail");
+}
+export function consecutive(take, alternate, items, visit) {
+  for (const x of items) { visit(x); break; }
+  for (const y of items) { visit(y); break; }
+  return visit("tail");
+}
+export function earlyReturn(take, alternate, items, visit) {
+  if (take) { for (const x of items) { if (alternate) return visit(x); visit(x); break; } }
+  return visit("tail");
+}
+export function captured(take, alternate, items, visit) {
+  let hits = 0;
+  const getHits = () => hits;
+  if (take) { for (const x of items) { ++hits; visit(x); break; } }
+  return visit(getHits());
+}
+export async function suspended(take, alternate, items, visit) {
+  if (take) { for (const x of items) { await visit(x); break; } }
+  return visit("tail");
+}
+export function guarded(take, alternate, items, visit) {
+  try {
+    if (take) { for (const x of items) { visit(x); break; } }
+    return visit("tail");
+  } catch (error) {
+    return visit(error);
+  }
+}`;
+const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+
+async function observe(fn, take, alternate, empty, failure, suspends) {
+  const events = [];
+  const marker = Symbol('iterator fault');
+  const record = event => {
+    events.push(event);
+    if (event === failure) throw marker;
+  };
+  const items = {
+    [Symbol.iterator]() {
+      record('acquire');
+      let done = empty;
+      const iterator = {
+        next() {
+          assert.equal(this, iterator);
+          record('next');
+          const result = {done, value: 'item'};
+          done = true;
+          return result;
+        },
+        get return() {
+          record('get return');
+          return function close() {
+            assert.equal(this, iterator);
+            record('return');
+            return failure === 'primitive close' ? null : {};
+          };
+        },
+      };
+      return iterator;
+    },
+  };
+  const describe = value => value === marker ? 'caught' : value instanceof TypeError ? 'TypeError' : value;
+  const visit = value => {
+    record(describe(value));
+    if (suspends && value === 'item') return Promise.resolve().then(() => record('resume'));
+    return events.length;
+  };
+  try {
+    return {result: await fn(take, alternate, items, visit), events};
+  } catch (error) {
+    if (error !== marker) assert.ok(error instanceof TypeError && failure === 'primitive close');
+    return {threw: describe(error), events};
+  }
+}
+
+try {
+  const input = join(directory, 'probe.js');
+  writeFileSync(input, source);
+  const original = await load(source);
+  for (const opt of [0, 2]) {
+    const abc = join(directory, 'O' + opt + '.abc');
+    const output = join(directory, 'O' + opt);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', '--record-name=probe', '--opt-level=' + opt, '--output=' + abc, input]);
+    execFileSync(structure, [abc, output, '--value-source']);
+    const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const row = manifest.records.find(r => r.source_status !== 2);
+    assert.equal(row?.source_complete, true, JSON.stringify(row?.source_failure));
+    const actual = await load(readFileSync(join(output, row.source), 'utf8'));
+    assert.deepEqual(Object.keys(actual), Object.keys(original));
+    let count = 0;
+    for (const name of Object.keys(original)) {
+      for (const take of [false, true]) for (const alternate of [false, true]) {
+        for (const empty of [false, true]) {
+          for (const failure of [undefined, 'acquire', 'next', 'item', 'get return', 'return',
+            'primitive close', 'inside', 'bypass', 'resume', 'tail']) {
+            const args = [take, alternate, empty, failure, name === 'suspended'];
+            assert.deepEqual(await observe(actual[name], ...args), await observe(original[name], ...args),
+              JSON.stringify({name, take, alternate, empty, failure}));
+            ++count;
+          }
+        }
+      }
+    }
+    console.log(`O${opt}: ${count} iterator continuation comparisons`);
+  }
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}

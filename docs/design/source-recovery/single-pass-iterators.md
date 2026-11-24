@@ -51,9 +51,15 @@ refusal. No resource-failure premise or iterator-acquisition premise is added.
 
 ## Placement and independent checks
 
-Control planning inserts `IteratorScopeControl` at advance after acquisition,
-retains the exact exhaustion continuation, and cuts only the proven lexical body
-continuations. It keeps physical arcs and loop identities. The emitter owns one
+Control planning inserts `IteratorScopeControl` at advance after acquisition.
+The exhausted edge keeps its exact runtime destination. A wrapper takes over a
+lexical successor only when its removal from a covered unit transfers ownership
+of the following statement. At a join already owned by an enclosing condition,
+the condition emits the tail once. Nested activations transfer a common link
+to the outermost covering scope. Its nesting depth comes from original scope
+membership at each entry. Consecutive activations resolve the transferred link
+to the next wrapper. The projection keeps physical arcs and loop identities.
+The emitter owns one
 native `ForOfStmt` at acquisition and maps the initiating native break to that
 logical scope. There are no emitted `return()` calls. Array-pattern acquisition
 and close operations keep their own certificate; ordinary user tries keep their

@@ -20312,3 +20312,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 产物在 `build/review/vc-data-helper-ordered/native-method/` 下，
   包括 `VCDataHelper.complete.ets`、`release-6201-6500/manifest.json`、
   `verified-comparison.json` 和 `release-regression.log`。
+
+### 第 6,503 条单次迭代与外层条件共享尾部（2026-11-24，Codex）
+
+- `ConditionUtil.matchCondition` 的单次迭代在耗尽时到达外层条件拥有的
+  `return false`。旧控制计划又把这段尾部挂到了循环后。有捕获变量时首先在
+  词法作用域校验被拒绝，无捕获的独立样例在源码控制流校验被拒绝。
+- 单次迭代沿已验证的控制树转移从自身区域切下的后继。共享尾部由原所有者
+  输出，耗尽与关闭边继续记录原始目标。嵌套区域按原始覆盖关系处理，
+  连续区域的后继指向下一个迭代入口。绑定校验和树的控制流校验均保留。
+- 正式导出的记录 9120240 为 `source_status=0`、`source_complete=true`。
+  方法 9120591 有 689 个输入 PC 的源码映射。SDK Ark VM 在两个依赖绑定到
+  测试替身时执行原始方法和 O0/O2 回编译稿，各 46 个场景的调用顺序、
+  返回值及异常处理一致。包括没有匹配项、命中首项、关闭取值或调用抛错、
+  关闭返回非对象以及 catch 中的日志。原始 ABC 保持原样。
+- 独立 JS 样例在 O0/O2 各比较 880 次，涵盖多条来路、嵌套与连续迭代、
+  闭包读写、提前返回、await 与异常。定向 CTest 10/10，通过当前构建的
+  100、200、201、400、800 五档规模检查。第 6,501 至 6,538 条共 38 条
+  全部完整，其余 37 个清单项和 185 份产物与本次修复前逐字节一致。
+  该批进程峰值 RSS 为 151,076,864 字节。
+- 证据位于 `build/review/condition-util-ordered/` 的 `6501-6538/manifest.json`、
+  `runtime/ConditionUtil.mjs`、`verified-comparison.json`、
+  `scope-scaling.json` 和 `related-ctest.log`。独立探针中还观察到捕获迭代
+  元素的环境更新、跨层带标签的关闭，以及直接返回或抛出在某些布局下
+  各自已有的拒绝。这几项在同一输入的变更前后诊断一致。
