@@ -1,4 +1,5 @@
 #include "evaluation_members.h"
+#include "evaluation_operands.h"
 #include "evaluation_liveness.h"
 #include <bit>
 #include <new>
@@ -846,12 +847,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           step();
           auto& frame = stack[depth - 1];
           const auto& op = graph.ops[frame.op.value];
-          const auto* native=MemberUpdateAt(plan,frame.op);
-          const auto operands=native?1u+unsigned(native->key.has_value())+unsigned(native->rhs.has_value()):op.use_count;
+          const EvaluationOperands operands{op, MemberUpdateAt(plan, frame.op)};
           const auto keys = class_keys.ForClass(frame.op);
-          if (frame.next_operand < operands) {
-            const auto ordinal=frame.next_operand;
-            const analysis::UseId use_id=native?(ordinal==0?native->base:ordinal==1&&native->key?*native->key:*native->rhs):analysis::UseId{op.first_use.value+ordinal};
+          if (frame.next_operand < operands.Size()) {
+            const auto use_id = operands[frame.next_operand];
             const auto prefixes = flow == EvaluationFlow::kNormal ? argument_prefixes.For(use_id) : std::span<const analysis::OpId>{};
             if (frame.argument_prefix < prefixes.size()) {
               const auto prefix = prefixes[frame.argument_prefix++];
@@ -911,8 +910,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               Require(producer.block != op.block || visits[result->value] == EvaluationVisit::kDone,
                       Error::kUnavailableValue);
             }
-          } else if (frame.next_operand - operands < keys.size()) {
-            const auto& key = keys[frame.next_operand++ - operands];
+          } else if (frame.next_operand - operands.Size() < keys.size()) {
+            const auto& key = keys[frame.next_operand++ - operands.Size()];
             witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
             Require(visits[key.conversion.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
             visits[key.conversion.value] = EvaluationVisit::kActive;

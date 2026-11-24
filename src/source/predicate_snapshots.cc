@@ -7,6 +7,7 @@
 #include "call_plan.h"
 #include "object_rest_plan.h"
 #include "logical_regions.h"
+#include "evaluation_operands.h"
 
 namespace abcd::source {
 namespace {
@@ -164,9 +165,10 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     std::size_t depth = 0; enter(root, depth);
     while (depth) {
       budget.Step(); auto& frame = stack[depth - 1]; const auto& op = graph.ops[frame.operation.value];
-      if (frame.next >= op.use_count) {
+      const EvaluationOperands operands{op, MemberUpdateAt(plan, frame.operation)};
+      if (frame.next >= operands.Size()) {
         const auto keys = class_keys ? class_keys->ForClass(frame.operation) : std::span<const ClassKeyEvaluation>{};
-        const auto ordinal = frame.next++ - op.use_count;
+        const auto ordinal = frame.next++ - operands.Size();
         if (ordinal < keys.size()) {
           const auto& key = keys[ordinal];
           witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
@@ -182,7 +184,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
         continue;
       }
       witness = EvaluationAt(graph, plan, frame.operation, EvaluationObligation::kUse);
-      const UseId use{op.first_use.value + static_cast<std::uint32_t>(frame.next)};
+      const UseId use = operands[static_cast<std::uint32_t>(frame.next)];
       witness.use = use; Require(use.value < graph.uses.size());
       // Operand ownership can include a store whose result is the operand's
       // existing SSA value. Follow the same evaluation edge as the forest.

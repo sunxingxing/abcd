@@ -16,6 +16,10 @@ FunctionTree Make(std::string_view form,unsigned count=1){
  auto add=[&](TreeExpression e){ExprId id{static_cast<std::uint32_t>(t.expressions.size())};t.expressions.push_back({std::move(e),{0}});return id;};
  auto read=[&](unsigned i){return add(SymbolExpr{{i}});};
  auto callee=read(0);auto reference=CallReference::kValue;
+ if(form=="globaleval"){
+   const NameId name{static_cast<std::uint32_t>(t.names.size())};
+   t.names.push_back(u"eval");t.expressions[callee.value].expression=GlobalNameExpr{name};
+ }
  if(form=="member"||form=="base"){
    auto base=callee;
    if(form=="base") {t.expressions.pop_back();base=add(AssignmentExpr{SymbolTarget{{2}},add(EmptyArrayExpr{})});}
@@ -23,7 +27,7 @@ FunctionTree Make(std::string_view form,unsigned count=1){
  }
  for(unsigned i=0;i<count;++i){
    if(form=="void"){t.arguments.push_back(add(TreeLiteral{UndefinedLiteral{}}));continue;}
-   if(form=="evalalias"){t.texts.push_back(u"typeof x");t.arguments.push_back(add(TreeLiteral{TextId{0}}));continue;}
+   if(form=="evalalias"||form=="globaleval"){t.texts.push_back(u"typeof x");t.arguments.push_back(add(TreeLiteral{TextId{0}}));continue;}
    if(form=="rebind"){t.arguments.push_back(add(AssignmentExpr{SymbolTarget{{0}},read(1)}));continue;}
    auto update=add(UpdateExpr{{2},UpdateDirection::kIncrement,
        form=="sign" ? UpdateResult::kPrefix : UpdateResult::kPostfix});
@@ -111,11 +115,7 @@ int main(int argc,char** argv){
   Check(Print(t).find("return renamed(")!=std::string::npos);}
  {auto t=Make("value");t.names[0]=u"eval";
   std::ostringstream denied;Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(t,denied)));}
- {auto t=Make("value");t.expressions[0].expression=GlobalNameExpr{{0}};t.names[0]=u"eval";
-  // Existing global-reference admission rejects eval. Retain that typed
-  // refusal; the independent token tests cover the required wrapper.
-  t.names.push_back(u"unused");t.symbols[0].name={5};
-  std::ostringstream denied;Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(t,denied)));}
+ Check(Print(Make("globaleval")).find("(0, eval)(")!=std::string::npos);
  {auto t=Make("member");std::get<CallExpr>(t.expressions.back().expression).reference=CallReference::kValue;
   Check(Print(t).find("(0, f.push)(")!=std::string::npos);}
  // Current binding validation rejects reserved `let`, even in a sloppy tree.

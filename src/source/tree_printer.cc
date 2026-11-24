@@ -2125,6 +2125,7 @@ class TreePrinter {
     const bool readable = std::holds_alternative<AwaitExpr>(expression) ||
         std::holds_alternative<SequenceExpr>(expression) ||
         std::holds_alternative<UpdateExpr>(expression) ||
+        std::holds_alternative<MemberMutationExpr>(expression) ||
         std::holds_alternative<ConditionalExpr>(expression) ||
         std::holds_alternative<AssignmentExpr>(expression) ||
         std::holds_alternative<FunctionExpr>(expression) ||

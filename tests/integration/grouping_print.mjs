@@ -26,9 +26,11 @@ console.log('grouping print differential: seven forms, both branches passed');
  const replacement=()=>{throw Error('callee re-read');};
  assert.equal(call(original,replacement,0),replacement);assert.deepEqual(seen,[undefined]);}
 
-{const text=execFileSync(process.argv[2],['evalalias'],{encoding:'utf8'});
+for(const form of ['evalalias','globaleval']){
+ const text=execFileSync(process.argv[2],[form],{encoding:'utf8'});
  const call=Function('"use strict";return '+text)();
- assert.equal(call(eval,false,17),'undefined');} // Alias remains indirect eval.
+ // Direct eval would observe the local parameter x.
+ assert.equal(call(eval,false,17),'undefined');}
 
 {const text=execFileSync(process.argv[2],['voidconstruct'],{encoding:'utf8'});
  const call=Function('return '+text)();function C(...args){return args;}
