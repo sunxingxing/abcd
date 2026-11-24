@@ -65,12 +65,12 @@ struct IteratorScanFailure {
 // ownership. No topology/evaluation consumer may use a candidate as permission.
 // O((V+U+E) log(V+U+1)); shared SCC identity analysis, no per-loop graph walks.
 [[nodiscard]] std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
-    const analysis::ValueProgram&, const analysis::PhasedValueInput&,
+    const analysis::ValueProgram&, const analysis::PhasedControlInput&,
     const ExceptionPlan&, const IteratorKeys&, analysis::SemanticBudget = {});
 // Independent field/occurrence checks against original phase/SSA/dispatch.
 // This verifies candidate facts only, and cannot mint a region-ownership token.
 [[nodiscard]] std::variant<std::uint64_t, IteratorScanFailure> VerifyIteratorCandidates(
-    const analysis::ValueProgram&, const analysis::PhasedValueInput&,
+    const analysis::ValueProgram&, const analysis::PhasedControlInput&,
     const ExceptionPlan&, const IteratorKeys&, const IteratorProtocolScan&,
     analysis::SemanticBudget = {});
 }  // namespace abcd::source

@@ -6,7 +6,7 @@
 
 namespace abcd::source {
 inline MethodAnalysisInput ProtocolPerformanceInput(const analysis::ValueProgram& graph,
-    const analysis::PhasedValueInput& input, analysis::CompletionReplay replay,
+    const analysis::PhasedControlInput& input, analysis::CompletionReplay replay,
     std::optional<analysis::TryId> region = {},
     const std::array<ExceptionExitEvidence, 2>* exits = nullptr) {
   const auto edge = [](const ExceptionExitEvidence& exit) -> std::optional<std::uint32_t> {

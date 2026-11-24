@@ -19791,3 +19791,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   清单行、源码与两个位置表逐字节一致。证据见
   `build/review/vc-data-helper-ordered/` 下的 `aligned-selections-audit.log`、
   `aligned-frames-ctest.log` 和 `aligned-frames-production/manifest.json`。
+
+### 在物理帧图上识别关闭异常来边（2026-11-24，Codex）
+
+- 异常区间、迭代器扫描及关闭求解接受两种同源导入。物理帧导入保留原始
+  SSA、分派、异常边和动态槽选择，允许关闭验证先于静态词法绑定。正式
+  源码合成继续要求静态绑定和原有完成端口证明。帧合流拒绝时，记录通过
+  同一关闭关系校验可证实的来边，不再需要诊断脚本提供这些 PC。
+- 第 6,463 条方法 9099169 原始合流 PC 5560 在生产工具中自动定位三条来边。
+  PC 5305 的比较由关闭关系证明不会抛出，PC 5406 承载 getter 或调用的
+  异常，PC 5455 承载返回非对象的异常。清单保留原始 PC、相位和边序号。
+  方法总用时 212 ms，其中关闭分析约 97 ms。实际 O0/O2 回编译版本的同一
+  方法在自动关闭分析中仍失败，底层原因是协议 1 的完成续接验证，分别位于
+  PC 3335 和 25140。原源码仍保留部分输出。
+- 定向 CTest 18/18。API 12/18、O0/O2 的同步、挂起、可写捕获共 12 个
+  部分类均得到两条真实关闭失败和一条不可抛比较来边。原生测试还验证物理帧
+  导入在缺失异常出口时拒绝。第 6,201–6,500 条生产复扫 299 完整、1 部分，
+  源码及位置表逐字节一致，只有目标记录的清单新增来边，峰值 RSS
+  178,388,992 字节。
+- 证据见 `build/review/vc-data-helper-ordered/` 下的
+  `framed-close-production/manifest.json`、`framed-close-final-ctest.log`、
+  `framed-close-recompile-detail.log` 和 `6201-6500-framed-close/manifest.json`。

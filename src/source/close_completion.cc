@@ -41,7 +41,7 @@ std::size_t Retained(const CloseEntries& entries) {
 }
 class Proof {
  public:
-  Proof(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& g,const PhasedValueInput& in,
+  Proof(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,
       const ExceptionPlan& plan,const IteratorKeys& keys,const IteratorProtocolScan& scan,
       SemanticBudget budget,bool verify,SourceContract contract,const CompletionPorts* ports,CompletionReplay replay):body_(body),profile_(profile),g_(g),in_(in),plan_(plan),keys_(keys),scan_(scan),q_(budget),
       before_(&q_.memory),commit_(&q_.memory),op_(&q_.memory),calls_(&q_.memory),
@@ -477,7 +477,7 @@ class Proof {
     }
   }
 
-  const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;const PhasedValueInput& in_;
+  const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;const PhasedControlInput& in_;
   const ExceptionPlan& plan_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
   Quota q_;CloseEntries entries_;ValueIdentities ids_;DominatorTree body_dom_;
   std::optional<ExceptionForwarding> forwarding_;
@@ -498,14 +498,16 @@ class Proof {
   CompletionReplay replay_;
 };
 std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::MethodBody& body,abc::ProfileId profile,
-    const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
+    const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
     const IteratorProtocolScan& scan,SemanticBudget budget,bool verify,SourceContract contract,
     std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
   MethodPerformanceScope performance(MethodPhase::kCloseSolve);
   try {
     std::uint64_t checked_work=0;
-    if (ports && !(verified_ports && verified_ports->Matches(*ports, body, profile, g, in, plan, keys, scan, contract))) {
-      auto checked=VerifyCompletionPorts(body,profile,g,in,plan,keys,scan,*ports,budget,contract);
+    const auto* bound = in.Bound();
+    if (ports && !bound) return CloseCompletionFailure{CloseCompletionError::kInput};
+    if (ports && !(verified_ports && verified_ports->Matches(*ports, body, profile, g, *bound, plan, keys, scan, contract))) {
+      auto checked=VerifyCompletionPorts(body,profile,g,*bound,plan,keys,scan,*ports,budget,contract);
       if(const auto* e=std::get_if<CompletionPortFailure>(&checked))return CloseCompletionFailure{
         e->kind==CompletionPortError::kResourceLimit?CloseCompletionError::kResourceLimit:
         e->kind==CompletionPortError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence};
@@ -561,13 +563,13 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
   std::terminate();
 }
 std::variant<CloseCompletionSummary,CloseCompletionFailure> AnalyzeCloseCompletion(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,
+    abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
     const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,SourceContract contract,
     std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports) {
   return Build(body,profile,g,in,plan,keys,scan,budget,false,contract,std::move(ports),replay,verified_ports);
 }
 std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const abc::MethodBody& body,
-    abc::ProfileId profile,const ValueProgram& g,const PhasedValueInput& in,const ExceptionPlan& plan,
+    abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
     const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SemanticBudget budget,SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
   auto rebuilt=Build(body,profile,g,in,plan,keys,scan,budget,true,contract,supplied.completion_ports,supplied.replay,verified_ports);
   if(const auto* f=std::get_if<CloseCompletionFailure>(&rebuilt))return *f;
