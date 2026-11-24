@@ -1,6 +1,7 @@
 #include "close_entries.h"
 
 #include "loop_forest.h"
+#include "protocol_performance.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
@@ -1435,9 +1436,15 @@ bool Same(const CompletionEntry& a,const CompletionEntry& b) {
 std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,SemanticBudget budget,bool reverse,CompletionReplay replay) {
+  MethodPerformanceScope performance(MethodPhase::kCloseEntries);
+  if (performance) performance.Analysis(ProtocolPerformanceInput(graph, input, replay), reverse);
   try {
     Derivation proof(body,profile,graph,input,regions,keys,scan,budget,reverse,replay);
-    try{return proof.Run(reverse);}catch(CloseEntryFailure f) {
+    try {
+      auto entries = proof.Run(reverse);
+      performance.Measure(entries.peak_bytes, {}, entries.work);
+      return entries;
+    } catch(CloseEntryFailure f) {
       // A partial raw analysis can still establish why native projection is
       // unavailable. Preserve that receipt while propagating real limits.
       if(f.kind!=CloseEntryError::kWorkLimit && f.kind!=CloseEntryError::kResourceLimit)

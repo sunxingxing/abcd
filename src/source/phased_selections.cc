@@ -81,7 +81,7 @@ std::vector<std::uint8_t> StagedFieldDependencies(const analysis::ValueProgram& 
   return seen;
 }
 }  // namespace
-std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
+static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
     std::optional<ReferenceArguments>* arguments) {
   using namespace analysis;
@@ -723,6 +723,35 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   if (arguments && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection)
     *arguments = std::move(reference_inputs);
   return result;
+}
+std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation, TreeCheckBudget& budget,
+    std::optional<ReferenceArguments>* arguments) {
+  const auto before = budget.ActiveBytes();
+  std::optional<ReferenceArguments> discovered_arguments;
+  auto regions = DiscoverPhasedPhiSelections(graph, evaluation, budget,
+      arguments ? &discovered_arguments : nullptr);
+  const auto bytes = [](const auto& values) {
+    return values.capacity() * sizeof(typename std::decay_t<decltype(values)>::value_type);
+  };
+  auto retained = bytes(regions);
+  for (const auto& region : regions) {
+    budget.Step();
+    retained += bytes(region.conditions) + bytes(region.condition_blocks) +
+        bytes(region.prefix_regions) + bytes(region.arm_prefixes) + bytes(region.condition_phases) +
+        bytes(region.original_condition_prefixes) + bytes(region.tests) + bytes(region.constructions);
+    if (region.original_prefix) retained += bytes(*region.original_prefix);
+    if (region.logical) retained += bytes(region.logical->truths) + bytes(region.logical->shared_branches);
+  }
+  if (discovered_arguments) {
+    retained += bytes(discovered_arguments->calls) + bytes(discovered_arguments->arguments) +
+        bytes(discovered_arguments->value_roots);
+    *arguments = std::move(discovered_arguments);
+  }
+  // Only the discovered regions and requested argument index outlive the
+  // phase-graph analysis. Charge their scratch at the real simultaneous peak.
+  budget.Release(budget.ActiveBytes() - before - retained);
+  return regions;
 }
 // Bind graph candidates to the actual exception-control owner before emission.
 // Control IDs never substitute for phase-block IDs in the discovery algorithm.

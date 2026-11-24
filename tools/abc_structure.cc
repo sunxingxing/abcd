@@ -110,6 +110,7 @@ std::string_view PhaseName(source::MethodPhase phase) {
     case source::MethodPhase::kCloseSolve: return "close_solve";
     case source::MethodPhase::kPortSolve: return "port_solve";
     case source::MethodPhase::kCloseReuse: return "close_reuse";
+    case source::MethodPhase::kCloseEntries: return "close_entries";
   }
   std::terminate();
 }

@@ -10,70 +10,89 @@
 #include <tuple>
 
 namespace abcd::source {
-namespace {
 using namespace analysis;
+CloseBoundaryGraph::CloseBoundaryGraph(const abc::MethodBody& body, abc::ProfileId profile,
+    const ExceptionFlow& flow, std::uint64_t frame, CompletionReplay replay,
+    const DerivedClose& close, SemanticBudget budget)
+    : body_(body), profile_(profile), flow_(flow), frame_(frame), replay_(replay), admitted_bytes_(budget.bytes),
+      arena_(budget), raw_(body, arena_), flow_raw_(arena_.Resource()), raw_flow_(arena_.Resource()),
+      reachable_(arena_.Resource()) {
+  const auto Require = [&](bool value, CloseOwnershipGap gap = CloseOwnershipGap::kRegionCoverage) {
+    if (!value)
+      throw CloseCompletionFailure{CloseCompletionError::kCorrespondence, close.protocol, close.read,
+          {}, {}, {}, {}, {}, {}, gap};
+  };
+  Require(body.instructions.size() == flow.instructions.size());
+  auto dispatch=raw_.Select(profile);raw_.Allocate();
+  const bool all=replay==CompletionReplay::kAllProtocols;
+  analysis::detail::NormalizedRawSemantics semantics(profile,frame,flow.awaits,flow.frame?&*flow.frame:nullptr,
+      all?std::span<const YieldSite>{flow.yields}:std::span<const YieldSite>{},
+      all?std::span<const PatternSite>{flow.patterns}:std::span<const PatternSite>{});
+  raw_.Connect(dispatch,profile,frame,nullptr,(!all && flow.awaits.empty())?nullptr:&semantics);
+  flow_raw_.resize(flow.nodes.size());
+  reachable_.resize(raw_.Nodes().size());raw_flow_.resize(raw_.Nodes().size());
+  for(std::uint32_t n=0;n<flow.nodes.size();++n) {
+    arena_.Step();const auto& node=flow.nodes[n];
+    Require(node.instruction.value<flow.instructions.size() && node.successor_count<=node.successors.size());
+    for(std::uint8_t e=0;e<node.successor_count;++e){arena_.Step();Require(node.successors[e].target.value<flow.nodes.size());}
+    const auto phase=node.phase==ExceptionPhase::kBefore?0u:node.phase==ExceptionPhase::kCommit?1u:2u;
+    flow_raw_[n]=node.instruction.value*RawEventGraph::kPhases+phase;
+    Require(flow_raw_[n]<raw_.Nodes().size());raw_flow_[flow_raw_[n]]=ExceptionNodeId{n};
+  }
+  // Match immutable flow arcs against independently lifted raw dispatch.
+  // A normal jump to handler code must not become a Catch entry.
+  for(std::uint32_t n=0;n<flow.nodes.size();++n) {
+    arena_.Step();const auto& source=flow.nodes[n];const auto& raw=raw_.Nodes()[flow_raw_[n]];
+    Require(flow.instructions[source.instruction.value].pc==body.instructions[source.instruction.value].offset);
+    std::array<bool,kMaxNormalSuccessors> matched{};
+    for(std::uint8_t j=0;j<raw.count;++j) {
+      arena_.Step();const auto target=raw.next[j];bool found=false;
+      if(raw_.Nodes()[target].phase==RawEventPhase::kCallerExit) {
+        found=(source.phase==ExceptionPhase::kBefore && source.exception && !source.exception->target) ||
+            (source.phase==ExceptionPhase::kCommit && std::holds_alternative<ReturnOperation>(flow.instructions[source.instruction.value].operation));
+      } else for(std::uint8_t e=0;e<source.successor_count;++e) {
+        arena_.Step();if(!matched[e] && flow_raw_[source.successors[e].target.value]==target){matched[e]=true;found=true;break;}
+      }
+      Require(found);
+    }
+    for(std::uint8_t e=0;e<source.successor_count;++e){arena_.Step();Require(matched[e]);}
+  }
+  std::pmr::vector<std::uint32_t> todo(arena_.Resource());
+  Require(!raw_.Nodes().empty());reachable_[0]=true;todo.push_back(0);
+  // This shared traversal proves original dispatch reachability, including
+  // exceptions. A dead Commit does not admit an entry to a close.
+  for(std::size_t i=0;i<todo.size();++i) {
+    arena_.Step();const auto& node=raw_.Nodes()[todo[i]];
+    Require(!node.unknown,CloseOwnershipGap::kRawFlow);
+    for(std::uint8_t j=0;j<node.count;++j) {
+      arena_.Step();const auto next=node.next[j];
+      if(!reachable_[next]){reachable_[next]=true;todo.push_back(next);}
+    }
+  }
+}
+
+bool CloseBoundaryGraph::Matches(const abc::MethodBody& body, abc::ProfileId profile,
+    const ExceptionFlow& flow, std::uint64_t frame, CompletionReplay replay) const {
+  return &body == &body_ && profile == profile_ && &flow == &flow_ && frame == frame_ && replay == replay_;
+}
+namespace {
 struct WorkLess {
   RawEventArena* arena;
   template<class T> bool operator()(const T& a,const T& b) const {arena->Step();return a<b;}
 };
 class Boundary {
  public:
-  Boundary(const abc::MethodBody& body,abc::ProfileId profile,const ExceptionFlow& flow,std::uint64_t frame,
-      const ExceptionPlan& plan,const IteratorProtocolScan& scan,const DerivedClose& close,
-      const CloseCompletionRegion& region,SemanticBudget budget,bool reverse,const CloseBodyIndex* entry_dominators)
-      :flow_(flow),plan_(plan),scan_(scan),c_(close),r_(region),arena_(budget),raw_(body,arena_),
-       member_(arena_.Resource()),reachable_(arena_.Resource()),flow_raw_(arena_.Resource()),raw_flow_(arena_.Resource()),
+  Boundary(const CloseBoundaryGraph& raw, const ExceptionFlow& flow, const ExceptionPlan& plan,
+      const IteratorProtocolScan& scan, const DerivedClose& close, const CloseCompletionRegion& region,
+      SemanticBudget budget, bool reverse, const CloseBodyIndex* entry_dominators)
+      :flow_(flow),plan_(plan),scan_(scan),c_(close),r_(region),arena_(budget),raw_(raw.Nodes()),
+       member_(arena_.Resource()),reachable_(raw.Reachable()),flow_raw_(raw.FlowToRaw()),raw_flow_(raw.RawToFlow()),
        private_(WorkLess{&arena_},arena_.Resource()),reverse_(reverse),entry_dominators_(entry_dominators) {
     const auto n=std::uint64_t(flow.nodes.size())+plan.regions.size()+1;
-    Require(n<=UINT32_MAX && plan.layout.regions.size()==plan.regions.size() && body.instructions.size()==flow.instructions.size());
+    Require(n<=UINT32_MAX && plan.layout.regions.size()==plan.regions.size());
     limit_=std::min(budget.work,4096*n*(1+std::bit_width(n)));arena_.LimitWork(limit_);
-    auto dispatch=raw_.Select(profile);raw_.Allocate();
-    const bool all=entry_dominators && entry_dominators->replay==CompletionReplay::kAllProtocols;
-    analysis::detail::NormalizedRawSemantics semantics(profile,frame,flow.awaits,flow.frame?&*flow.frame:nullptr,
-        all?std::span<const YieldSite>{flow.yields}:std::span<const YieldSite>{},
-        all?std::span<const PatternSite>{flow.patterns}:std::span<const PatternSite>{});
-    raw_.Connect(dispatch,profile,frame,nullptr,(!all && flow.awaits.empty())?nullptr:&semantics);
-    member_.resize(flow.nodes.size());flow_raw_.resize(flow.nodes.size());
-    reachable_.resize(raw_.Nodes().size());raw_flow_.resize(raw_.Nodes().size());
+    member_.resize(flow.nodes.size());
     for(const auto& m:r_.members){arena_.Step();Require(m.node.value<member_.size());member_[m.node.value]=true;}
-    for(std::uint32_t n=0;n<flow.nodes.size();++n) {
-      arena_.Step();const auto& node=flow.nodes[n];
-      Require(node.instruction.value<flow.instructions.size() && node.successor_count<=node.successors.size());
-      for(std::uint8_t e=0;e<node.successor_count;++e){arena_.Step();Require(node.successors[e].target.value<flow.nodes.size());}
-      const auto phase=node.phase==ExceptionPhase::kBefore?0u:node.phase==ExceptionPhase::kCommit?1u:2u;
-      flow_raw_[n]=node.instruction.value*RawEventGraph::kPhases+phase;
-      Require(flow_raw_[n]<raw_.Nodes().size());raw_flow_[flow_raw_[n]]=ExceptionNodeId{n};
-    }
-    // Match immutable flow arcs against independently lifted raw dispatch.
-    // A normal jump to handler code must not become a Catch entry.
-    for(std::uint32_t n=0;n<flow.nodes.size();++n) {
-      arena_.Step();const auto& source=flow.nodes[n];const auto& raw=raw_.Nodes()[flow_raw_[n]];
-      Require(flow.instructions[source.instruction.value].pc==body.instructions[source.instruction.value].offset);
-      std::array<bool,kMaxNormalSuccessors> matched{};
-      for(std::uint8_t j=0;j<raw.count;++j) {
-        arena_.Step();const auto target=raw.next[j];bool found=false;
-        if(raw_.Nodes()[target].phase==RawEventPhase::kCallerExit) {
-          found=(source.phase==ExceptionPhase::kBefore && source.exception && !source.exception->target) ||
-              (source.phase==ExceptionPhase::kCommit && std::holds_alternative<ReturnOperation>(flow.instructions[source.instruction.value].operation));
-        } else for(std::uint8_t e=0;e<source.successor_count;++e) {
-          arena_.Step();if(!matched[e] && flow_raw_[source.successors[e].target.value]==target){matched[e]=true;found=true;break;}
-        }
-        Require(found);
-      }
-      for(std::uint8_t e=0;e<source.successor_count;++e){arena_.Step();Require(matched[e]);}
-    }
-    std::pmr::vector<std::uint32_t> todo(arena_.Resource());
-    Require(!raw_.Nodes().empty());reachable_[0]=true;todo.push_back(0);
-    // Both traversals prove original dispatch reachability, including exceptions;
-    // a dead Commit is never an entry merely because it has a syntactic arc.
-    for(std::size_t i=0;i<todo.size();++i) {
-      arena_.Step();const auto& node=raw_.Nodes()[todo[i]];
-      Require(!node.unknown,CloseOwnershipGap::kRawFlow);
-      for(std::uint8_t j=0;j<node.count;++j) {
-        arena_.Step();const auto k=reverse_?node.count-j-1:j;const auto next=node.next[k];
-        if(!reachable_[next]){reachable_[next]=true;todo.push_back(next);}
-      }
-    }
   }
   CloseBoundaryProof Run() {
     Require(r_.outcomes.has_value());
@@ -377,7 +396,7 @@ class Boundary {
     // Catch defines acc on exception entry; a normal jump must not receive that kill.
     bool private_ok=true;
     for(const auto& m:r_.members) {
-      arena_.Step();const auto& node=raw_.Nodes()[flow_raw_[m.node.value]];
+      arena_.Step();const auto& node=raw_[flow_raw_[m.node.value]];
       if(std::holds_alternative<LexicalStore>(flow_.instructions[flow_.nodes[m.node.value].instruction.value].operation)) {
         private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kPrivateState,m.node);
       }
@@ -396,7 +415,7 @@ class Boundary {
     // A move carries its source's state, so a spill of a user value and the
     // register a later move overwrites stay clean on the paths leaving close.
     for(const auto& m:r_.members) {
-      arena_.Step();const auto& node=raw_.Nodes()[flow_raw_[m.node.value]];
+      arena_.Step();const auto& node=raw_[flow_raw_[m.node.value]];
       if(!node.registers.write)continue;
       ClosePrivateSlot written;
       if(const auto* reg=std::get_if<abc::RegisterId>(&*node.registers.write))written.reg=*reg;
@@ -407,7 +426,7 @@ class Boundary {
       for(std::uint8_t j=0;j<node.count;++j)add({node.next[j],written,origin});
     }
     for(std::size_t i=0;i<todo.size();++i) {
-      arena_.Step();const auto [id,slot,origin]=todo[i];const auto& node=raw_.Nodes()[id];
+      arena_.Step();const auto [id,slot,origin]=todo[i];const auto& node=raw_[id];
       if(node.unknown) {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kRawFlow);continue;}
       const auto witness=raw_flow_[id];
       bool protocol_read=false;
@@ -429,7 +448,7 @@ class Boundary {
         if(witness && node.phase==RawEventPhase::kBefore) {
           const auto& instruction=flow_.instructions[flow_.nodes[witness->value].instruction.value];
           if(PureSlotCopy(instruction) && node.count==1) {
-            const auto& commit=raw_.Nodes()[node.next[0]];
+            const auto& commit=raw_[node.next[0]];
             if(commit.phase==RawEventPhase::kCommit && commit.registers.write) {
               ClosePrivateSlot destination;
               if(const auto* reg=std::get_if<abc::RegisterId>(&*commit.registers.write))destination.reg=*reg;
@@ -455,18 +474,34 @@ class Boundary {
   }
   const ExceptionFlow& flow_;const ExceptionPlan& plan_;const IteratorProtocolScan& scan_;
   const DerivedClose& c_;const CloseCompletionRegion& r_;
-  RawEventArena arena_;RawEventGraph raw_;
-  std::pmr::vector<bool> member_,reachable_;
-  std::pmr::vector<std::uint32_t> flow_raw_;
-  std::pmr::vector<std::optional<ExceptionNodeId>> raw_flow_;
+  RawEventArena arena_;
+  std::span<const RawEventNode> raw_;
+  std::pmr::vector<bool> member_;
+  const std::pmr::vector<bool>& reachable_;
+  std::span<const std::uint32_t> flow_raw_;
+  std::span<const std::optional<ExceptionNodeId>> raw_flow_;
   std::pmr::set<ClosePrivateSlot,WorkLess> private_;
   bool reverse_;const CloseBodyIndex* entry_dominators_;std::uint64_t limit_=0;CloseBoundaryProof out_;
 };
 }
 std::variant<CloseBoundaryProof,CloseCompletionFailure> ProveCloseBoundary(const abc::MethodBody& body,
     abc::ProfileId profile,const ExceptionFlow& flow,std::uint64_t frame,const ExceptionPlan& plan,const IteratorProtocolScan& scan,
-    const DerivedClose& close,const CloseCompletionRegion& region,SemanticBudget budget,bool reverse,const CloseBodyIndex* entry_dominators) {
-  try {return Boundary(body,profile,flow,frame,plan,scan,close,region,budget,reverse,entry_dominators).Run();}
+    const DerivedClose& close,const CloseCompletionRegion& region,SemanticBudget budget,bool reverse,const CloseBodyIndex* entry_dominators,
+    const CloseBoundaryGraph* shared) {
+  try {
+    const auto replay = entry_dominators ? entry_dominators->replay : CompletionReplay::kAwaits;
+    if (shared) {
+      if (!shared->Matches(body, profile, flow, frame, replay))
+        return CloseCompletionFailure{CloseCompletionError::kCorrespondence, close.protocol, close.read};
+      return Boundary(*shared, flow, plan, scan, close, region, budget, reverse, entry_dominators).Run();
+    }
+    CloseBoundaryGraph raw(body, profile, flow, frame, replay, close, budget);
+    const auto left = SemanticBudget{budget.bytes - raw.Bytes(), budget.work - raw.Work()};
+    auto proof = Boundary(raw, flow, plan, scan, close, region, left, reverse, entry_dominators).Run();
+    proof.peak_bytes = std::max(raw.Peak(), raw.Bytes() + proof.peak_bytes);
+    proof.work += raw.Work();
+    return proof;
+  }
   catch(const CloseCompletionFailure& f){return f;}
   catch(const RawEventFailure& f){return CloseCompletionFailure{f.kind==RawEventError::kResourceLimit?CloseCompletionError::kResourceLimit:
       f.kind==RawEventError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence,close.protocol,close.read};}

@@ -11,7 +11,7 @@ namespace abcd::source {
 
 enum class MethodPhase : std::uint8_t {
   kMethod, kRead, kPrepare, kEvaluation, kTree, kTreeValidation, kControl, kControlValidation,
-  kCloseSolve, kPortSolve, kCloseReuse,
+  kCloseSolve, kPortSolve, kCloseReuse, kCloseEntries,
 };
 struct MethodAnalysisInput {
   // Arena identity is scoped to a single export; diagnostics renumber it.

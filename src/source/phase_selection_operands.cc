@@ -1811,14 +1811,33 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
-  std::optional<ReferenceArguments> arguments;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
-  if (regions.empty()) return;
-  OperandSelections proof(graph, plan, budget, regions);
-  budget.Array(plan.call_route_refusals, graph.ops.size());
-  proof.Record(plan.call_route_refusals);
-  auto operands = proof.CheckAll(regions, arguments);
-  proof.Account();
+  const auto before = budget.ActiveBytes();
+  std::size_t retained = 0;
+  std::vector<PhaseSelectionOperand> operands;
+  {
+    std::optional<ReferenceArguments> arguments;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    if (!regions.empty()) {
+      OperandSelections proof(graph, plan, budget, regions);
+      const auto prior = budget.ActiveBytes();
+      budget.Array(plan.call_route_refusals, graph.ops.size());
+      retained = budget.ActiveBytes() - prior;
+      proof.Record(plan.call_route_refusals);
+      operands = proof.CheckAll(regions, arguments);
+      proof.Account();
+    }
+  }
+  // The expression composer runs after candidate indexes and rejected
+  // selections die. Only the published rows and their diagnostics survive.
+  retained += operands.capacity() * sizeof(PhaseSelectionOperand);
+  for (const auto& row : operands) {
+    budget.Step();
+    retained += (row.prefix.capacity() + row.trailing.capacity()) * sizeof(OpId) +
+        row.condition_prefixes.capacity() * sizeof(ConditionPrefix) +
+        row.ancestors.capacity() * sizeof(PhaseCallReference) +
+        row.operands.capacity() * sizeof(PhaseEarlierOperand);
+  }
+  budget.Release(budget.ActiveBytes() - before - retained);
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
 }
 static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins,
