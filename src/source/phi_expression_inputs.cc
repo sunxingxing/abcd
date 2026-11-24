@@ -1,6 +1,7 @@
 #include "evaluation_plan.h"
 #include "abcd/analysis/exception_regions.h"
 #include "assignment_values.h"
+#include "evaluation_liveness.h"
 #include "phi_copies.h"
 #include "tree_checks.h"
 #include "reference_arguments.h"
@@ -266,25 +267,47 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     else
       occurrence.first = UseId{static_cast<std::uint32_t>(i)};
   }
-  for (const auto& bundle : copies.bundles) {
+  const auto index_input = [&](UseId input, EdgeId edge,
+                               std::optional<WorkBlockId> parallel_join) {
     budget.Step();
-    if (!bundle.expression_input || bundle.schedule.steps.size() != 1 ||
-        bundle.schedule.temporaries)
-      continue;
-    const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
-    if (!edge) continue;
-    const auto input = *bundle.expression_input;
     const auto value = canonical(graph.uses[input.value].operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     const auto assignment = source ? AssignmentProducer(*source, input) : std::nullopt;
-    if (!producer && !assignment) continue;
+    if (!producer && !assignment) return;
     const auto id = assignment.value_or(producer ? producer->op : OpId{});
     const auto& op = graph.ops[id.value];
     const auto shape = DescribeEvaluation(op.operation);
     if (op.life != ValueLife::kLive || !shape || (!shape->expression && !assignment) ||
         observations[id.value].multiple ||
         observations[id.value].first != input)
-      continue;
+      return;
+    if (parallel_join) {
+      // Multiple copies still share one original edge. A non-observable
+      // expression can use the checked schedule's existing destination step
+      // when all its reads already have storage, outside the locations that
+      // this bundle can overwrite. Do not pull a deferred subtree or a
+      // catch/receiver/context read into the middle of the schedule.
+      if (assignment || shape->source != SourceEvaluation::kPure ||
+          shape->inputs != InputEvaluation::kEager ||
+          op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
+          op.exceptional != ExceptionalCompletion::kImpossible ||
+          (!module_guards.empty() && module_guards[id.value]) ||
+          (!literal_ends.empty() && literal_ends[id.value])) return;
+      for (std::uint32_t i = 0; i < op.use_count; ++i) {
+        budget.Step();
+        const auto& read = graph.uses[op.first_use.value + i];
+        const auto operand = ResolveEvaluationOperand(*source, read.operand);
+        const auto* value = std::get_if<ValueId>(&operand);
+        if (!value) continue;
+        const auto& origin = graph.values[value->value].origin;
+        const auto* phi = std::get_if<PhiDefinition>(&origin);
+        // Fused values do not denote stable storage, even if their original
+        // definition looks like an ordinary register phi.
+        if ((phi && (phi->block == *parallel_join ||
+                     (!source->logical_values.empty() && source->logical_values[value->value]))) ||
+            !HasRetainedEvaluationValue(graph, *source, *value)) return;
+      }
+    }
     auto last = id;
     if (!module_guards.empty() &&
         std::holds_alternative<ValueModuleRead>(op.operation) &&
@@ -292,7 +315,28 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
       last = *module_guards[id.value];
     if (!literal_ends.empty() && literal_ends[id.value])
       last = *literal_ends[id.value];
-    if (tails.PreservesScope(id, last, *edge) && tails.Reaches(last, *edge)) inputs[id.value] = input;
+    if (tails.PreservesScope(id, last, edge) && tails.Reaches(last, edge))
+      inputs[id.value] = input;
+  };
+  for (const auto& bundle : copies.bundles) {
+    budget.Step();
+    const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
+    if (!edge) continue;
+    if (bundle.expression_input && bundle.schedule.steps.size() == 1 &&
+        !bundle.schedule.temporaries) {
+      index_input(*bundle.expression_input, *edge, {});
+      continue;
+    }
+    if (!source || graph.phases.empty() ||
+        source->phase_prefix_domain != PhasePrefixDomain::kSelection ||
+        graph.edges[edge->value].kind == FlowEdgeKind::kException ||
+        bundle.schedule.steps.size() < 2) continue;
+    const auto join = graph.edges[edge->value].target;
+    for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
+      budget.Step();
+      if (copies.projection[i] == PhiCopyUse::kRetained)
+        index_input(copies.inputs[i], *edge, join);
+    }
   }
   return inputs;
 }

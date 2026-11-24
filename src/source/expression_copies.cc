@@ -27,6 +27,45 @@ class CopyExpressions {
         callable_(callable),
         work_(work),
         selected_edges_(selected_edges), results_(results), iteration_(iteration), enumeration_(enumeration) {}
+  EdgeExpressions Normal(std::size_t b) {
+    Step();
+    const auto& bundle = evaluation_.phis->bundles[b];
+    const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
+    Require(!edge || ((!iteration_ || !iteration_->exit_copies.Suppresses(*edge)) &&
+        (!enumeration_ || !enumeration_->Suppresses(*edge))), Error::kOwnership);
+    Require(!evaluation_.exceptions ||
+        !std::holds_alternative<ThrowCopies>(evaluation_.exceptions->placements[b]), Error::kOwnership);
+    const auto first = static_cast<std::uint32_t>(forest_.edge_assignments.size());
+    const auto* steps = StepPlan(edge);
+    const auto step = steps ? steps->At(*edge) : LoopStepEdge{};
+    // Parallel-copy scheduling may erase every self-assignment on a loop
+    // backedge. Retain its empty placement range, but do not create an orphan
+    // syntax origin when no assignment expression will consume it.
+    if (bundle.schedule.steps.empty() && !step.count) {
+      return {bundle.incoming, first, 0};
+    }
+    const auto origin = Origin(edge ? TreeOrigin{EdgeOrigin{*edge}} : TreeOrigin{EntryOrigin{}});
+    for (const auto& copy : bundle.schedule.steps) {
+      Step();
+      const auto* temporary = std::get_if<CopyTempId>(&copy.destination);
+      const auto destination = temporary ? CycleSymbol(b, *temporary)
+          : PhiSymbol(std::get<analysis::ValueId>(copy.destination));
+      const auto* saved = std::get_if<CopyTempId>(&copy.source);
+      const auto assignment = bundle.expression_input ? AssignmentProducer(evaluation_, *bundle.expression_input) : std::nullopt;
+      if (assignment) Require(!saved && bundle.schedule.steps.size() == 1 &&
+          forest_.operations[assignment->value].has_value(), Error::kOwnership);
+      const auto source = assignment ? *forest_.operations[assignment->value] :
+          saved ? Add(SymbolExpr{CycleSymbol(b, *saved)}, origin)
+                : Operand(std::get<analysis::ValueOperand>(copy.source), origin);
+      Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{destination}, source}, origin));
+    }
+    for (std::uint32_t j = 0; j < step.count; ++j) {
+      Step(); const auto& slot = steps->slots[step.first_slot + j];
+      const auto source = Add(SymbolExpr{PhiSymbol(slot.phi)}, origin);
+      Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(slot.slot)}, source}, origin));
+    }
+    return {bundle.incoming, first, static_cast<std::uint32_t>(bundle.schedule.steps.size()) + step.count};
+  }
   void Append() {
     if (!evaluation_.phis) return;
     for (std::size_t b = 0; b < evaluation_.phis->bundles.size(); ++b) {
@@ -56,38 +95,7 @@ class CopyExpressions {
           continue;
         }
       }
-      const auto first = static_cast<std::uint32_t>(forest_.edge_assignments.size());
-      const auto* steps = StepPlan(edge);
-      const auto step = steps ? steps->At(*edge) : LoopStepEdge{};
-      // Parallel-copy scheduling may erase every self-assignment on a loop
-      // backedge. Retain its empty placement range, but do not create an orphan
-      // syntax origin when no assignment expression will consume it.
-      if (bundle.schedule.steps.empty() && !step.count) {
-        Push(forest_.edges, EdgeExpressions{bundle.incoming, first, 0});
-        continue;
-      }
-      const auto origin = Origin(edge ? TreeOrigin{EdgeOrigin{*edge}} : TreeOrigin{EntryOrigin{}});
-      for (const auto& copy : bundle.schedule.steps) {
-        Step();
-        const auto* temporary = std::get_if<CopyTempId>(&copy.destination);
-        const auto destination = temporary ? CycleSymbol(b, *temporary)
-            : PhiSymbol(std::get<analysis::ValueId>(copy.destination));
-        const auto* saved = std::get_if<CopyTempId>(&copy.source);
-        const auto assignment = bundle.expression_input ? AssignmentProducer(evaluation_, *bundle.expression_input) : std::nullopt;
-        if (assignment) Require(!saved && bundle.schedule.steps.size() == 1 &&
-            forest_.operations[assignment->value].has_value(), Error::kOwnership);
-        const auto source = assignment ? *forest_.operations[assignment->value] :
-            saved ? Add(SymbolExpr{CycleSymbol(b, *saved)}, origin)
-                  : Operand(std::get<analysis::ValueOperand>(copy.source), origin);
-        Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{destination}, source}, origin));
-      }
-      for (std::uint32_t j = 0; j < step.count; ++j) {
-        Step(); const auto& slot = steps->slots[step.first_slot + j];
-        const auto source = Add(SymbolExpr{PhiSymbol(slot.phi)}, origin);
-        Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(slot.slot)}, source}, origin));
-      }
-      Push(forest_.edges, EdgeExpressions{bundle.incoming, first,
-          static_cast<std::uint32_t>(bundle.schedule.steps.size()) + step.count});
+      Push(forest_.edges, Normal(b));
     }
     if (iteration_ && !iteration_->close_stages.before.empty()) CloseStages();
     if (enumeration_) EmitForwardedStages(enumeration_->stages);
@@ -321,5 +329,14 @@ std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
     builder.Append();
     return work - builder.Remaining();
   } catch (Error error) { return error; }
+}
+EdgeExpressions AppendSelectedEdgeCopies(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation, ExpressionForest& forest, FunctionOwnerId owner,
+    CallableKind callable, std::size_t bundle, std::uint64_t& work,
+    const ForOfEmissionView* iteration, const ForInEmissionView* enumeration) {
+  CopyExpressions copies(graph, evaluation, forest, owner, callable, work, {}, nullptr, iteration, enumeration);
+  const auto result = copies.Normal(bundle);
+  work = copies.Remaining();
+  return result;
 }
 }  // namespace abcd::source

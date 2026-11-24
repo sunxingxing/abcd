@@ -675,7 +675,7 @@ class OperandSelections {
     auto owned = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
       budget_.Step(); const auto& root = regions[i];
-      if (root.parent || !root.complete_phi || owned[root.branch.value]) continue;
+      if (root.parent || !root.complete_phi || root.copy_arms || owned[root.branch.value]) continue;
       const auto base = selected.size();
       if (!ArmScope(root, root.branch, Placement::kOriginal)) continue;
       PhaseSelectionOperand binding{PhaseSelectionBinding{}, root.branch, root.merged, {}, {}, root.branch};
@@ -729,6 +729,7 @@ class OperandSelections {
           SelectedArrayInput(plan_, input) == region.merged)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::size_t prefix_count = 0;
+    bool separate_stages = false;
     if (operation) {
       // `g(a || b)`: a plain call's callee is a read evaluated before its
       // arguments, exactly like a member Reference without a receiver.
@@ -746,10 +747,15 @@ class OperandSelections {
       if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
         Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
       }
-      if (corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer)) {
-        Refuse(consumer, CallRouteGate::kLocalStage, callee); return {};
+      const bool local_stage = corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer);
+      if (local_stage || !corridors_.SameCatch(callee, consumer)) {
+        separate_stages = execution == consumer &&
+            StagedReference(region, consumer, input, callee, *result->commit);
+        if (!separate_stages) {
+          Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
+          return {};
+        }
       }
-      if (!corridors_.SameCatch(callee, consumer)) { Refuse(consumer, CallRouteGate::kSplitCatch, callee); return {}; }
       // Reference evaluation precedes all operands. Existing prefix ownership
       // keeps those snapshots in their original order and catch dispatch.
       operand_count_ = 0;
@@ -769,6 +775,9 @@ class OperandSelections {
     }
     if (!ArmScope(region, execution)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
+    selected.copy_arms = region.copy_arms;
+    selected.separate_stages = separate_stages;
+    if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
     if (operation) {
@@ -777,6 +786,95 @@ class OperandSelections {
     }
     if (!ConditionPrefixes(region, selected, Placement::kConsumer)) return {};
     return selected;
+  }
+  bool TrailingDefinitions(WorkBlockId at, OpId call, PhaseSelectionOperand& selected) {
+    // An inlined decision now executes *inside* the callable's arguments.
+    // Retained definitions after its join must follow that decision. The
+    // tail wrapper owns their original order before the call's Before saves.
+    const auto end = graph_.ops[call.value].block;
+    if (!Inert(at, end, true)) return false;
+    std::size_t count = 0;
+    while (true) {
+      budget_.Step();
+      const auto& block = graph_.blocks[at.value];
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget_.Step();
+        const OpId id{block.first_op.value + i};
+        if (id == call) break;
+        // The selected occurrence already owns its transparent transport.
+        if (selected.transport == id) continue;
+        const auto& op = graph_.ops[id.value];
+        if (op.life != ValueLife::kLive ||
+            BeforeLogicalFusion(graph_, plan_, id.value).kind != EvaluationKind::kRoot) continue;
+        if (!selected.separate_stages || !corridors_.HasCatchCopies(call) || !op.result || !Pure(op))
+          return false;
+        const auto shape = DescribeEvaluation(op.operation);
+        if (!shape || shape->source != SourceEvaluation::kPure) return false;
+        if (trailing_.empty()) budget_.Array(trailing_, graph_.ops.size());
+        Require(count < trailing_.size());
+        trailing_[count++] = id;
+      }
+      if (at == end) break;
+      std::optional<WorkBlockId> next;
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        budget_.Step();
+        const auto& edge = graph_.edges[block.first_edge.value + i];
+        if (edge.kind == FlowEdgeKind::kException) continue;
+        if (next) return false;
+        next = edge.target;
+      }
+      Require(next.has_value());
+      at = *next;
+    }
+    budget_.Array(selected.trailing, count);
+    std::copy_n(trailing_.begin(), count, selected.trailing.begin());
+    return true;
+  }
+  bool StagedReference(const SelectionRegion& region, OpId call, UseId argument, OpId read,
+      WorkBlockId read_commit) {
+    const auto& invoke = graph_.ops[call.value];
+    const auto& property = graph_.ops[read.value];
+    const auto& operation = std::get<ValueInvoke>(invoke.operation);
+    // Keep the member read's Before writes in source control. The normal
+    // bundles commit inside the selected argument. Its final value read can
+    // then follow the invocation's distinct Before writes. Any remaining
+    // operands must already be available reads or closed pure values.
+    const auto end = invoke.first_use.value + invoke.use_count;
+    if (!region.copy_arms ||
+        operation.receiver != InvokeReceiver::kExplicit || operation.form != CallArgumentForm::kRegisters ||
+        argument.value < end - operation.arguments || argument.value >= end ||
+        !corridors_.SameDispatch(read, call) || !Inert(read_commit, region.header) ||
+        !Inert(region.join, invoke.block, true)) return false;
+    const auto retained = [&](ValueId value) {
+      return HasRetainedEvaluationValue(graph_, plan_, value) &&
+          (value.value >= plan_.logical_values.size() || !plan_.logical_values[value.value]);
+    };
+    for (std::uint32_t i = 0; i < property.use_count; ++i) {
+      budget_.Step();
+      const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[property.first_use.value + i].operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (value && !retained(*value)) return false;
+    }
+    for (auto i = argument.value + 1; i < end; ++i) {
+      budget_.Step();
+      const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[i].operand);
+      const auto* value = std::get_if<ValueId>(&operand);
+      if (!value || retained(*value)) continue;
+      const auto* origin = std::get_if<OpResult>(&graph_.values[value->value].origin);
+      if (!origin) return false;
+      const auto& op = graph_.ops[origin->op.value];
+      const auto shape = DescribeEvaluation(op.operation);
+      if (!shape || shape->source != SourceEvaluation::kPure || op.use_count || !Pure(op)) return false;
+    }
+    for (const auto part : region.condition_phases) {
+      const auto& block = graph_.blocks[part.value];
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget_.Step();
+        const auto& op = graph_.ops[block.first_op.value + i];
+        if (op.life == ValueLife::kLive && !Pure(op)) return false;
+      }
+    }
+    return true;
   }
   enum class Placement : std::uint8_t { kConsumer, kOriginal };
   OpId ArmThrowSite(OpId root) {
@@ -863,7 +961,7 @@ class OperandSelections {
     std::size_t capacity = 0;
     for (const auto& entry : selected) {
       budget_.Step(); const auto& region = regions_[scope.indices[entry.branch.value] - 1];
-      capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.condition_prefixes.size();
+      capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.trailing.size() + entry.condition_prefixes.size();
       for (const auto* arm : {&region.right, &*region.consequent}) {
         budget_.Step(); if (std::holds_alternative<ValueId>(*arm)) ++capacity;
       }
@@ -876,6 +974,7 @@ class OperandSelections {
       add(entry.branch);
       for (const auto& condition : region.conditions) add(condition.branch);
       for (const auto op : entry.prefix) add(op);
+      for (const auto op : entry.trailing) add(op);
       for (const auto& prefix : entry.condition_prefixes) add(prefix.operation);
       for (const auto* arm : {&region.right, &*region.consequent}) {
         if (const auto* value = std::get_if<ValueId>(arm)) {
@@ -1499,6 +1598,7 @@ class OperandSelections {
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
   std::vector<std::optional<OpId>> prefix_calls_;
+  std::vector<OpId> trailing_;
   std::vector<std::optional<OpId>> literal_throwers_;
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
   std::vector<std::optional<OpId>> literal_members_;
@@ -1568,6 +1668,10 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
     for (const auto prefix : selected.prefix) {
       budget.Step(); Require(!plan.phase_prefixes[prefix.value] && plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       plan.phase_prefixes[prefix.value] = selected.branch;
+    }
+    for (const auto tail : selected.trailing) {
+      budget.Step(); Require(!plan.phase_prefixes[tail.value] && plan.operations[tail.value].kind == EvaluationKind::kRoot);
+      plan.phase_prefixes[tail.value] = selected.branch;
     }
     for (const auto& prefix : selected.condition_prefixes) {
       budget.Step(); const auto id = prefix.operation.value;
@@ -1708,9 +1812,10 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       if (candidate == candidates.end() || candidate->branch != b.branch) return false;
       // Field-wise, without copying the prefix/ancestor containers.
       const auto& a = *candidate++;
-      budget.Step(a.prefix.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
+      budget.Step(a.prefix.size() + a.trailing.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
       if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
+          a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages || a.trailing != b.trailing ||
           a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
           a.ancestors != b.ancestors || a.operands != b.operands) return false;
     }
@@ -1790,7 +1895,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   std::vector<std::uint8_t> references; budget.Array(references, graph.ops.size());
   for (std::size_t index = 0; index < expected_operands.size(); ++index) {
     budget.Step(); const auto* expected = &expected_operands[index];
-    budget.Step(expected->prefix.size()); budget.Step(expected->condition_prefixes.size());
+    budget.Step(expected->prefix.size() + expected->trailing.size()); budget.Step(expected->condition_prefixes.size());
     budget.Step(expected->ancestors.size()); budget.Step(expected->operands.size());
     Require(plan.phase_selections[index] == *expected);
     const auto reference = [&](PhaseCallReference binding) {
@@ -1821,6 +1926,11 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
       budget.Step(); Require(!prefixes[prefix.value] && plan.phase_prefixes[prefix.value] == expected->branch &&
           plan.operations[prefix.value].kind == EvaluationKind::kRoot);
       prefixes[prefix.value] = 1;
+    }
+    for (const auto tail : expected->trailing) {
+      budget.Step(); Require(!prefixes[tail.value] && plan.phase_prefixes[tail.value] == expected->branch &&
+          plan.operations[tail.value].kind == EvaluationKind::kRoot);
+      prefixes[tail.value] = 1;
     }
     for (const auto& prefix : expected->condition_prefixes) {
       budget.Step(); const auto id = prefix.operation.value;

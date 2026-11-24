@@ -251,7 +251,19 @@ class ForestBuilder {
     const auto commits = evaluation_.exceptions ? evaluation_.exceptions->commits.size() : 0;
     Require(catch_copies <= kMaxId - copies, Error::kResourceLimit);
     copies += catch_copies;
-    constexpr std::size_t kNodesPerCopy = 2;  // Owned RHS leaf and assignment.
+    if (std::any_of(logicals_.begin(), logicals_.end(), [&](const auto& region) {
+          Step(); return region.copy_arms;
+        })) {
+      Reserve(selection_bundles_, graph_.edges.size());
+      selection_bundles_.resize(graph_.edges.size());
+      for (std::size_t i = 0; i < evaluation_.phis->bundles.size(); ++i) {
+        Step();
+        const auto* edge = std::get_if<analysis::EdgeId>(&evaluation_.phis->bundles[i].incoming);
+        if (edge) selection_bundles_[edge->value] = i;
+      }
+    }
+    // RHS leaf and assignment, plus a sequence link for an embedded copy.
+    const std::size_t kNodesPerCopy = selection_bundles_.empty() ? 2 : 3;
     Require(graph_.ops.size() <= kMaxId / kNodesPerOperation &&
             graph_.uses.size() <= kMaxId - graph_.ops.size() * kNodesPerOperation &&
             graph_.origins.size() <= kMaxId - graph_.ops.size(), Error::kResourceLimit);
@@ -757,12 +769,26 @@ class ForestBuilder {
         left = Add(SequenceExpr{prefix, left}, branch_origin);
       }
     }
-    const auto right = operand(region.logical && region.logical->shared_right
-        ? *region.logical->shared_right
-        : region.logical && !region.logical->keep_consequent ? *region.consequent : region.right);
+    const auto copy_arm = [&](std::optional<analysis::EdgeId> edge) {
+      Require(edge && selection_bundles_[edge->value], Error::kOwnership);
+      const auto range = AppendSelectedEdgeCopies(graph_, evaluation_, forest_, owner_, callable_,
+          *selection_bundles_[edge->value], work_, iteration_view_, enumeration_);
+      const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[region.merged.value]);
+      Require(symbol && range.count, Error::kBinding);
+      auto value = Add(SymbolExpr{*symbol}, branch_origin);
+      for (std::size_t i = range.count; i != 0; --i) {
+        Step();
+        value = Add(SequenceExpr{forest_.edge_assignments[range.first + i - 1], value}, branch_origin);
+      }
+      return value;
+    };
+    const auto right = region.copy_arms ? copy_arm(region.evaluate_input) :
+        operand(region.logical && region.logical->shared_right ? *region.logical->shared_right :
+            region.logical && !region.logical->keep_consequent ? *region.consequent : region.right);
     const auto expression = region.logical
         ? Add(LogicalExpr{region.logical->operation, left, right}, branch_origin)
-        : region.consequent ? Add(ConditionalExpr{left, operand(*region.consequent), right}, branch_origin)
+        : region.consequent ? Add(ConditionalExpr{left,
+              region.copy_arms ? copy_arm(region.keep_input) : operand(*region.consequent), right}, branch_origin)
         : Combine(Add(LogicalExpr{region.operation, left, right}, boolean_origin), branch_origin);
     if (region.logical) {
       for (const auto truth : region.logical->truths) {
@@ -1913,6 +1939,7 @@ class ForestBuilder {
   RecoveryMode recovery_;
   std::span<const std::u16string> names_;
   std::vector<std::optional<std::size_t>> selection_indices_;
+  std::vector<std::optional<std::size_t>> selection_bundles_;
   std::vector<std::size_t> selection_tasks_;
   std::span<const SelectionRegion> logicals_;
   std::vector<std::uint8_t> selection_built_;

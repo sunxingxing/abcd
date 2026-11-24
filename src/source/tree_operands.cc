@@ -1591,7 +1591,7 @@ class OperandCheck {
             const auto& stage = std::get<ThrowCopies>(evaluation_.exceptions->placements[i]);
             RequireMeaning(flow_.expressions[stage.operation.value].has_value(), Error::kOperand);
             original_.exception_stages[covered++] = {root, *flow_.expressions[stage.operation.value],
-                stage.operation, stage.operation, stage.edge, stage.handler};
+                stage.operation, stage.operation, stage.edge, stage.handler, copies.stage_after_operands};
           }
         }
         continue;

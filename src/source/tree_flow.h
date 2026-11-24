@@ -30,6 +30,7 @@ struct TreeEdgeCopies {
   std::optional<ExprId> selected;
   std::optional<std::uint32_t> stage_group;
   bool embedded_stage = false; // Independently consumed local snapshot prefix.
+  bool stage_after_operands = false;
 };
 struct TreeSelectionTruth {
   // Owns the retained input's source origin, independently of the raw test

@@ -21,5 +21,10 @@ AppendCopyExpressions(const analysis::ValueProgram& graph,
                       const ExceptionResultStageIndex* results = nullptr,
                       const ForOfEmissionView* iteration = nullptr,
                       const ForInEmissionView* enumeration = nullptr);
+// Lower the same normal schedule directly into an enclosing operand. The
+// caller consumes the returned assignments in order and owns this edge.
+EdgeExpressions AppendSelectedEdgeCopies(const analysis::ValueProgram&,
+    const EvaluationPlan&, ExpressionForest&, FunctionOwnerId, CallableKind,
+    std::size_t bundle, std::uint64_t& work, const ForOfEmissionView*, const ForInEmissionView*);
 }  // namespace abcd::source
 #endif

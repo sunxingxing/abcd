@@ -133,6 +133,7 @@ struct OriginalStageCoverage {
   analysis::OpId entry, operation;
   analysis::EdgeId edge;
   analysis::WorkBlockId handler;
+  bool after_operands = false;
 };
 struct OriginalCloseStageCoverage {
   ControlId unit;

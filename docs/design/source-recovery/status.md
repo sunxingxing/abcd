@@ -19519,3 +19519,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   同时更新后续活跃的寄存器。O0/O2 的实参内局部值更新探针复现同一成员引用
   拒绝，带 catch 与 await 的变体也复现。证据位于
   `build/review/did-service-entry-ordered/`。
+
+## 条件实参的并行复制与调用前快照（2026-11-24，Codex）
+
+- 第 6,447 条 `DIDServiceEntry`（9091790）完整导出。
+  `didProcessCmd`（9092084）先在 PC 2226 读取成员，再在 PC 2254 调用。
+  两条条件入边分别拥有原并行复制，普通汇合后的活跃局部快照在实参内按原顺序
+  更新。成员读取和调用各自保留原来的异常快照，调用继续使用原接收者。
+  原样输出通过 Node 语法检查，Ark API 18 O0/O2 重编译使用等价标识符导出别名。
+- API 12/18 O0/O2 新增 1,792 项差分比较，覆盖两条分支、多项活跃传递、
+  `||`、`&&`、`??`、await 拒绝、getter 抛错、调用抛错和后续纯实参。
+  桌面 Ark VM O0/O2 另通过 384 项原始与恢复源码比较。后续可能抛错的实参
+  仍需证明独立的求值与保存边界。
+- 定向 CTest 13/14。单独重建基线 `9d3434e0` 后确认 `phased_literal_test`
+  在同一 `kAllPathBarrier` 输入、同一断言（452 行）因实际返回
+  `EvaluationPlan` 而抛出 `std::bad_variant_access`。见 `ctest-final.log`
+  和 `baseline-exact-debug.log`。
+- 第 5,901–6,200 条重跑 300/300 完整，峰值 168,280,064 字节。
+  第 6,201–6,500 条重跑 299/300 完整，峰值 162,791,424 字节。此前完整的
+  598 条记录共比较 1,794 份产物，其中 1,792 份逐字节一致，另两份源码
+  经词法绑定归一化确认只有生成局部名编号变化。下一条是第 6,463 条
+  `VCDataHelper.ts`（9098704），`filterVerifiableCredentials`（9099169）
+  在 PC 5560 的环境更新证明拒绝。验证见 `build/review/did-service-entry-ordered/`
+  下的 `*-final-comparison.json`、`final-rename-check.log` 和 `final-vm.log`。

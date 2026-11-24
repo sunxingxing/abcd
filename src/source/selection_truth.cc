@@ -191,7 +191,7 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     cached = result; return result;
   };
   for (auto& region : regions) {
-    budget.Step(); if (!region.consequent) continue;
+    budget.Step(); if (!region.consequent || region.copy_arms) continue;
     const auto* yes = std::get_if<SelectionSnapshot>(&*region.consequent);
     const auto* no = std::get_if<SelectionSnapshot>(&region.right);
     if (!yes && !no) continue;

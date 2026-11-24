@@ -312,7 +312,9 @@ class FlowCheck {
     edges_->BindResults();
     SavedSelections();
     PredicateSnapshots();
-    edges_->EmbeddedStages();
+    edges_->EmbeddedStages([this](analysis::OpId operation, ExprId expression) {
+      RootExpression(operation, expression);
+    });
     edges_->Consume(analysis::MethodEntryKey{},
         sequences_.Block(tree_.body), first_child);
     std::size_t pending = 1;
@@ -1349,7 +1351,10 @@ class FlowCheck {
         conditional_tasks_[pending++] = {index, *flow_.expressions[branch.value], {}};
       }
       Require(current.consequent.has_value(), Error::kPlacement);
-      arm(*current.consequent, consequent); arm(current.right, alternate);
+      if (!current.copy_arms) {
+        arm(*current.consequent, consequent);
+        arm(current.right, alternate);
+      }
       flow_.expressions[current.branch.value] = task.expression;
       if (!current.logical) flow_.conditional_operations[current.branch.value] = 1;
       if (current.logical && current.logical->shared_right) {
@@ -1398,8 +1403,14 @@ class FlowCheck {
   }
   void LogicalEdges(const SelectionRegion& region, std::optional<SymbolId> target, ExprId left, ExprId right,
       StmtId parent, std::uint32_t child) {
-    if (region.keep_input) edges_->Select(*region.keep_input, region.merged, target, left);
-    if (region.evaluate_input) edges_->Select(*region.evaluate_input, region.merged, target, right);
+    if (region.copy_arms) {
+      Require(region.keep_input && region.evaluate_input && !target, Error::kPlacement);
+      edges_->SelectCopies(*region.keep_input, region.merged, left);
+      edges_->SelectCopies(*region.evaluate_input, region.merged, right);
+    } else {
+      if (region.keep_input) edges_->Select(*region.keep_input, region.merged, target, left);
+      if (region.evaluate_input) edges_->Select(*region.evaluate_input, region.merged, target, right);
+    }
     const auto anchors = [&](analysis::WorkBlockId id) {
       const auto& block = graph_.blocks[id.value];
       for (std::uint32_t j = 0; j < block.op_count; ++j) {
