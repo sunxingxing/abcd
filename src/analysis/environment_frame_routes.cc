@@ -9,6 +9,7 @@ namespace abcd::analysis {
 namespace {
 using Error = EnvironmentFrameError;
 using detail::FrameTransition;
+using Position = EnvironmentFrameRoutePosition;
 struct Route {
   std::optional<std::uint32_t> anchor;
   std::uint32_t pops = 0;
@@ -59,14 +60,24 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
   std::pmr::vector<std::size_t> first(count + 1, 0, &memory);
   Routes result(memory);
   result.cuts.resize(anchors.size());
+  bool bounded = false, has_exit = false;
   for (std::uint32_t i = 0; i < anchors.size(); ++i) {
     step();
     const auto id = original ? anchors[i].original : anchors[i].lowered;
     if (id.value >= count || cuts[id.value]) throw Error::kInput;
     cuts[id.value] = i;
+    if (anchors[i].position == Position::kEntry) {
+      bounded = true;
+      reachable.push_back(id);
+      live[id.value] = 1;
+    }
+    has_exit |= anchors[i].position == Position::kExit;
   }
-  reachable.push_back({0});
-  live[0] = 1;
+  if (!bounded) {
+    if (has_exit) throw Error::kInput;
+    reachable.push_back({0});
+    live[0] = 1;
+  }
   for (std::size_t p = 0; p < reachable.size(); ++p) {
     step();
     const auto id = reachable[p].value;
@@ -78,14 +89,15 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     if (!transition) throw Error::kInput;
     if (cuts[id]) {
       auto& cut = result.cuts[*cuts[id]];
+      routes[id] = Route{cuts[id], 0};
+      ready.push_back({id});
+      if (anchors[*cuts[id]].position == Position::kExit) continue;
       cut.phase = node.phase;
       cut.transition = *transition;
       if (*transition == FrameTransition::kPush)
         cut.slots = std::get<PushEnvironment>(instruction.operation).slots;
       cut.successors = node.successor_count;
       cut.caller = node.exception && !node.exception->target;
-      routes[id] = Route{cuts[id], 0};
-      ready.push_back({id});
     } else {
       if (!CanMove(node, instruction, *transition)) throw Error::kCorrespondence;
       left[id] = node.successor_count;
@@ -147,6 +159,7 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     step();
     const auto id = original ? anchors[i].original : anchors[i].lowered;
     if (!live[id.value]) throw Error::kCorrespondence;
+    if (anchors[i].position == Position::kExit) continue;
     const auto& node = flow.nodes[id.value];
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
       step();
@@ -154,7 +167,7 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
       result.cuts[i].ports[e] = {arc.kind, *routes[arc.target.value]};
     }
   }
-  result.entry = *routes[0];
+  if (!bounded) result.entry = *routes[0];
   return result;
 }
 }  // namespace

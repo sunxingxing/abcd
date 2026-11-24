@@ -496,6 +496,8 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
       bytes.push_back(byte(Op::kPOPLEXENV));
     const auto join = bytes.size();
     if (cleanup == FrameCleanup::kShared) bytes.push_back(byte(Op::kPOPLEXENV));
+    const auto exit = bytes.size();
+    bytes.push_back(byte(Op::kNOP));
     const auto read = bytes.size();
     bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
     if (cleanup == FrameCleanup::kLate) bytes.push_back(byte(Op::kPOPLEXENV));
@@ -516,14 +518,15 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
       std::abort();
     };
     const std::array cuts{phase(0, ExceptionPhase::kBefore), phase(0, ExceptionPhase::kCommit),
-        phase(branch, ExceptionPhase::kCommit), phase(read, ExceptionPhase::kBefore)};
+        phase(branch, ExceptionPhase::kCommit), phase(read, ExceptionPhase::kBefore),
+        phase(exit, ExceptionPhase::kCommit)};
     return std::pair{std::move(flow), cuts};
   };
   const auto [original, raw] = build(FrameCleanup::kSeparate);
   const auto check = [&](FrameCleanup form, bool invert = false, SemanticBudget budget = {}) {
     const auto [lowered, projection] = build(form);
     std::vector<EnvironmentFrameRouteAnchor> anchors;
-    for (std::size_t i = 0; i < raw.size(); ++i)
+    for (std::size_t i = 0; i + 1 < raw.size(); ++i)
       anchors.push_back({raw[i], projection[i], invert && i == 2});
     return VerifyEnvironmentFrameRoutes(original, lowered, anchors, budget);
   };
@@ -541,12 +544,22 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
   const auto [asymmetric, first] = build(FrameCleanup::kMissing);
   const auto [inverted, second] = build(FrameCleanup::kInverted);
   std::vector<EnvironmentFrameRouteAnchor> anchors;
-  for (std::size_t i = 0; i < first.size(); ++i)
+  for (std::size_t i = 0; i + 1 < first.size(); ++i)
     anchors.push_back({first[i], second[i], i == 2});
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(asymmetric, inverted, anchors)));
   anchors[2].inverted_branch = false;
   test::Check(std::get<EnvironmentFrameError>(VerifyEnvironmentFrameRoutes(asymmetric, inverted, anchors)) ==
       EnvironmentFrameError::kCorrespondence);
+
+  const auto bounded = [&](FrameCleanup form) {
+    using Position = EnvironmentFrameRoutePosition;
+    const auto [projection, to] = build(form);
+    const EnvironmentFrameRouteAnchor bounds[]{
+        {raw[2], to[2], false, Position::kEntry}, {raw[3], to[4], false, Position::kExit}};
+    return VerifyEnvironmentFrameRoutes(original, projection, bounds);
+  };
+  test::Check(std::holds_alternative<std::uint64_t>(bounded(FrameCleanup::kShared)));
+  test::Check(std::get<EnvironmentFrameError>(bounded(FrameCleanup::kLate)) == EnvironmentFrameError::kCorrespondence);
 }
 
 void CheckFrameExceptionRoutes() {
@@ -588,17 +601,33 @@ void CheckFrameExceptionRoutes() {
     return std::pair{std::move(flow), cuts};
   };
   const auto [original, from] = build(FrameCleanup::kSeparate);
-  const auto check = [&](FrameCleanup cleanup, bool include_read = true) {
+  const auto check = [&](FrameCleanup cleanup, bool include_read = true,
+      bool bounded = false, bool multiple_entries = false) {
+    using Position = EnvironmentFrameRoutePosition;
     const auto [projected, to] = build(cleanup);
     std::vector<EnvironmentFrameRouteAnchor> anchors;
-    for (std::size_t i = 0; i < from.size() - !include_read; ++i)
+    const std::size_t first = bounded ? 2 : 0;
+    for (std::size_t i = first; i < from.size() - !include_read; ++i)
       anchors.push_back({from[i], to[i]});
+    if (bounded) {
+      anchors.front().position = Position::kEntry;
+      if (multiple_entries) anchors[2].position = Position::kEntry;
+      if (include_read) anchors.back().position = Position::kExit;
+    }
     return VerifyEnvironmentFrameRoutes(original, projected, anchors);
   };
   test::Check(std::holds_alternative<std::uint64_t>(check(FrameCleanup::kShared)));
   test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kMissing)) == EnvironmentFrameError::kCorrespondence);
   test::Check(std::get<EnvironmentFrameError>(check(FrameCleanup::kShared, false)) ==
       EnvironmentFrameError::kCorrespondence);
+  for (const bool multiple_entries : {false, true}) {
+    test::Check(std::holds_alternative<std::uint64_t>(
+        check(FrameCleanup::kShared, true, true, multiple_entries)));
+    test::Check(std::get<EnvironmentFrameError>(
+        check(FrameCleanup::kMissing, true, true, multiple_entries)) == EnvironmentFrameError::kCorrespondence);
+    test::Check(std::get<EnvironmentFrameError>(
+        check(FrameCleanup::kShared, false, true, multiple_entries)) == EnvironmentFrameError::kCorrespondence);
+  }
 }
 
 void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
