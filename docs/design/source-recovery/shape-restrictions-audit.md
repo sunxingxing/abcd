@@ -6001,3 +6001,13 @@ later arguments and suspension before acquisition of the member reference.
 Some O0 layouts deliver the child result through a second phi. That boundary
 still needs phased forwarding evidence for the distinct joins and connecting
 edge, as well as explicit ownership of any intervening effects.
+
+## Kept phi inputs after selection fallback (2026-11-24)
+
+A native boolean continuation can consume a selected value in its predicate
+and supply that same value on a separate original phi edge. The route must own
+the continuation for both obligations to hold. If only the predicate fits the
+proposed interval, preserve the original selected binding and physical phi
+transfer. The route's verification repeats the keep-edge check. Compiled tests
+vary short-circuit polarity, control versus eager use, nested optional operands,
+evaluation faults, coercion, and O0/O2 register transport.

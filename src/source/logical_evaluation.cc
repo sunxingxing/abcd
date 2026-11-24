@@ -1158,6 +1158,7 @@ class Domain {
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
   bool Build(std::vector<std::pair<OpId, UseId>>& selected) {
+    if (!OwnsKeepEdges()) return false;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1214,6 +1215,7 @@ class Domain {
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
   void Verify(std::vector<std::uint8_t>& consumed) {
+    Require(OwnsKeepEdges());
     std::size_t serial = 0, definition = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1288,6 +1290,20 @@ class Domain {
  private:
   EvaluationEvidence witness_;
   void Require(bool ok) const { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness_}; }
+  bool OwnsKeepEdges() {
+    for (const auto* region : route_) {
+      budget_.Step();
+      const auto keep = selections_.consumers[region->branch.value].keep;
+      if (!keep) continue;
+      const auto* phi = std::get_if<ValueId>(&graph_.uses[keep->value].owner);
+      // A native logical continuation supplies the kept value itself. If
+      // its original phi still owns the transfer, preserve the evaluated
+      // selection and its binding rather than move just the predicate read.
+      if (phi && !index_.values[phi->value] &&
+          (plan_.logical_values.empty() || !plan_.logical_values[phi->value])) return false;
+    }
+    return true;
+  }
   void AppendCorridor(WorkBlockId first, WorkBlockId last) {
     const auto begin = index_.order.size();
     for (auto at = last;; at = *index_.previous[at.value]) {
