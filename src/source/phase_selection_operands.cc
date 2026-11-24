@@ -4,6 +4,7 @@
 #include <bit>
 #include <tuple>
 
+#include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "call_plan.h"
 #include "checked_read_event.h"
@@ -106,6 +107,8 @@ class OperandSelections {
     if (plan.phis) for (const auto& bundle : plan.phis->bundles) {
       budget.Step(); if (const auto* edge = std::get_if<EdgeId>(&bundle.incoming)) copied_[edge->value] = !bundle.schedule.steps.empty();
     }
+    std::optional<ValueIdentities> receiver_identities;
+    const auto receiver_bytes = budget_.ActiveBytes();
     for (std::size_t i = 0; i < graph.uses.size(); ++i) {
       budget.Step(); const auto& use = graph.uses[i];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
@@ -118,6 +121,10 @@ class OperandSelections {
       }
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
       if (const auto* value = std::get_if<ValueId>(&operand)) {
+        // A native Reference evaluates the property base once. Its VM
+        // receiver supplies that same value even through distinct SSA copies.
+        if (use.role == OperandRole::kReceiver &&
+            ReferenceReceiver(use, *value, receiver_identities)) continue;
         if (use.role == OperandRole::kCallee) {
           if (const auto* owner = std::get_if<OpId>(&use.owner)) {
             const auto* invoke = std::get_if<ValueInvoke>(&graph.ops[owner->value].operation);
@@ -130,6 +137,8 @@ class OperandSelections {
         else uses.first = UseId{static_cast<std::uint32_t>(i)};
       }
     }
+    receiver_identities.reset();
+    budget_.Release(budget_.ActiveBytes() - receiver_bytes);
     IndexReferences();
     predicates_ = IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
         PrefixRegions(plan, regions));
@@ -157,6 +166,30 @@ class OperandSelections {
     std::optional<std::size_t> parent, child, sibling;
     std::optional<OpId> execution;
   };
+  bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
+      std::optional<ValueIdentities>& identities) {
+    const auto* call = std::get_if<OpId>(&use.owner);
+    if (!call || plan_.receiver_uses == ReceiverUses::kExplicit) return false;
+    const auto property = MemberProperty(graph_, plan_, *call);
+    if (!property || !MemberReferenceInline(graph_, plan_, *call, *property)) return false;
+    const auto& read = graph_.ops[property->value];
+    const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[read.first_use.value].operand);
+    const auto* base = std::get_if<ValueId>(&operand);
+    if (!base) return false;
+    if (*base == receiver) return true;
+    if (!identities) {
+      auto analyzed = AnalyzeValueIdentities(graph_, budget_.Remaining());
+      if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
+        if (*error == ValueSimplifyError::kWorkLimit) throw EvaluationError::kWorkLimit;
+        if (*error == ValueSimplifyError::kResourceLimit) throw EvaluationError::kResourceLimit;
+        throw EvaluationError::kOwnership;
+      }
+      identities = std::get<ValueIdentities>(std::move(analyzed));
+      budget_.Admit(identities->allocated_bytes, 1);
+      budget_.Step(identities->work);
+    }
+    return identities->canonical[base->value] == identities->canonical[receiver.value];
+  }
   // `(a || b)?.c`: the value is read only by the pure tests of the selection
   // starting at its join and by the member access on that selection's guarded
   // arm. The first test, in the join itself, consumes the selection.
