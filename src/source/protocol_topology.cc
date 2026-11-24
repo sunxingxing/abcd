@@ -20,10 +20,25 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
   ExceptionTopology t;
   t.mapping.continuations = std::move(continuations);
   std::vector<bool> members;
+  std::vector<std::uint8_t> iterator_boundaries;
   std::vector<std::optional<ControlId>> raw, phase;
   std::vector<EntryIndex> entries;
   q.Size(members,input.flow.nodes.size()); q.Size(raw,input.flow.nodes.size());
   q.Size(phase,g.blocks.size());q.Size(entries,summary.entries.size());
+  const auto& candidates = ownership.Scan().candidates;
+  Require(candidates.size() == summary.iterations.size());
+  for (std::size_t i = 0; i < summary.iterations.size(); ++i) {
+    q.Work(); const auto& iteration = summary.iterations[i];
+    if (iteration.loop_header) continue;
+    if (iterator_boundaries.empty()) q.Size(iterator_boundaries, input.flow.nodes.size());
+    // A single-pass iterator has no loop wrapper in this projection yet.
+    // Keep its original entry and done test out of surrounding short-circuit
+    // decisions so its success path will belong to the later native scope.
+    for (const auto site : {candidates[i].acquisition.before, iteration.advance, iteration.exhausted.source}) {
+      q.Work(); Require(site.value < iterator_boundaries.size());
+      iterator_boundaries[site.value] = 1;
+    }
+  }
   q.Size(t.mapping.regions,plan.regions.size());q.Size(t.mapping.region_roles,plan.regions.size());
   for(std::size_t i=0;i<plan.regions.size();++i) {
     q.Work();t.mapping.region_roles[i]=plan.layout.regions[i].inactive?
@@ -151,6 +166,8 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     if(const auto* block=std::get_if<PhaseControlUnit>(&t.mapping.units[n])) {
       node.termination=BlockTermination(g,g.blocks[block->block.value]);
       const auto& b=g.blocks[block->block.value];
+      if (!iterator_boundaries.empty() && iterator_boundaries[g.phases[block->block.value].input.value])
+        node.prefix = ControlPrefixPlacement::kExcluded;
       const auto op=g.phases[block->block.value].operation;
       if(op && (std::holds_alternative<ValueReturn>(g.ops[op->value].operation) ||
           std::holds_alternative<ValueThrow>(g.ops[op->value].operation)))node.termination=ControlTermination::kAbrupt;
