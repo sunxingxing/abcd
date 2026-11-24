@@ -1,5 +1,6 @@
 #include "../../../src/source/lexical_super.h"
 #include "../../../src/source/class_tree.h"
+#include "../../../src/source/original_flow.h"
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -90,6 +91,34 @@ int main() {
   local_store.expressions[3].expression = AssignmentExpr{
       MemberTarget{{2}, NameId{0}}, rhs, analysis::PropertyLookup::kSuper};
   Check(Pass(local_store));
+
+  // Exercise the verifier's occurrence binding separately from the raw
+  // phase/SSA proof producer covered by the corpus regression.
+  auto derived = LocalReceiver(false);
+  derived.callable = CallableKind::kDerivedConstructor;
+  derived.expressions[0].expression = TreeLiteral{UndefinedLiteral{}};
+  OriginalFlow original{};
+  original.identity = derived.identity;
+  original.method = derived.method;
+  original.value_revision = derived.value_revision;
+  original.cfg_revision = derived.cfg_revision;
+  original.uses.push_back({.owner = analysis::OpId{0}, .role = analysis::OperandRole::kBase,
+      .purpose = analysis::ReadPurpose::kOperand, .operand = analysis::ValueId{0}});
+  original.operations.push_back({.first_use = {0}, .use_count = 1, .life = analysis::ValueLife::kLive,
+      .intrinsic_expression = ExprId{3}});
+  original.super_receivers.push_back({{3}, {2}, {0}});
+  const auto accepts = [&] {
+    return std::holds_alternative<analysis::SemanticBudget>(VerifyStandaloneSuper(derived, &original));
+  };
+  Check(!Pass(derived) && accepts());
+  original.super_receivers.front().base = {0};
+  Check(!accepts());
+  original.super_receivers.front().base = {2};
+  original.operations.front().intrinsic_expression = ExprId{2};
+  Check(!accepts());
+  original.operations.front().intrinsic_expression = ExprId{3};
+  original.uses.front().role = analysis::OperandRole::kInput;
+  Check(!accepts());
 
   Check(Pass(EmptyDeclaration(false, false)));
   Check(Pass(EmptyDeclaration(false, true)));

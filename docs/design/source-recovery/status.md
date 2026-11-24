@@ -19246,3 +19246,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `ctest.log`、`production-oracle.log`、`baseline-oracle.log`、
   `reference-oracle.log`、`compat-comparison.json` 和 `next-200/`，以及
   `build/review/admisc-close-groups/prefix-ad-space-verified/comparison.json`。
+
+## 派生构造器属性读取点的接收者证明（2026-11-24，Codex）
+
+- 第 5,426 条 `AdFloatViewModel`（8249857）完整输出，通过 Ark API 18
+  O0/O2 重编译。构造器 8250937 在 PC 16 写入接收者初始值，在 PC 27
+  调用 `super`，在 PC 40 将成功结果写入同一个词法单元。PC 277 读取该
+  单元供 PC 286 的 `super` 属性读取使用。旧版收集整个绑定的历史写入，
+  将初始值与本次可达的接收者合并成未知。
+- 分阶段构造器分析沿成功 Commit 和原始 SSA 验证属性基值，再由操作数
+  校验将这份证明绑到源码中的具体访问和基值表达式。命名和计算属性的读写
+  使用同一证明。无对应原始操作的合并形态、普通构造器路线和未获证的闭包
+  读取继续使用既有校验。新增原生反例拒绝错用基值、访问点或操作数角色。
+- 第 5,401–5,600 条重跑 195 完整、5 拒绝。相对 `0563978d`，原有
+  194 条完整记录的 582 份源码及位置表逐字节一致。首条拒绝为第
+  5,478 条 `EventReportUtils`（8287799），方法 8288670 的
+  `HoleProtocolError` 值 1。该段进程峰值为 209,141,760 字节。
+- 稳定性快照重跑前 5,400 条为 5,391 完整、9 仅结构、0 拒绝。
+  相对共同基线的状态、差异文件列表及已比对文件数与上一轮报告一致。
+  分段最大 RSS 为 247,545,856 字节。证据见
+  `build/review/admisc-close-groups/prefix-ad-float-verified/comparison.json`。
+- 样本回归在 `0563978d` 复现 `AdFloatViewModel` 的原拒绝。Release
+  定向 CTest 28/28，包括普通和带异常处理的派生构造器、命名和计算属性、
+  `super` 前的读取反例、闭包捕获及方法超时。闭包差分用例直接变异
+  箭头函数内的接收者读取，以适应构造器对 `super` 的内联保存形态。
+  证据见 `build/review/ad-float-view-model-ordered/` 的 `production/`、
+  `ctest.log`、`next-200-final-comparison.json` 和两个 SDK 编译产物。整包和
+  设备验收仍待完成。

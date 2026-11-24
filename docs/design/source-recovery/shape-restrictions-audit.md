@@ -5893,3 +5893,21 @@ original scopes for both operations against their shared source expression.
 The corpus test exercises a captured TDZ failure and a parameter getter
 that replaces the saved callee. These paths require the original
 member-reference order and receiver even when the optional operand is absent.
+
+## Derived receiver at a property use (2026-11-24)
+
+The phased derived-constructor analysis carries the receiver from the successful
+`super` Commit through raw register and lexical-cell SSA. Named and computed
+reads and writes use the same typed base-operand proof. The live working use must
+retain the original instruction and its effects, and the canonical value must
+match the original SSA read. Operand verification then binds the use to the
+actual source property and base expressions. Family verification consumes that
+one occurrence, including method and revision checks.
+
+A constructor may write an undefined value to a captured cell before `super`,
+then store its initialized receiver in the same cell. The reaching receiver at
+a later property is independent of earlier writes that cannot reach that use.
+Whole-binding and capture checks still apply to uncertified uses. Mixed SSA
+inputs, changed occurrences and other homes cannot use this certificate.
+The phased path produces the proof. Ordinary constructor projections and
+combined operations without a retained base continue through existing proofs.
