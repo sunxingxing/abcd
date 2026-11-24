@@ -236,7 +236,8 @@ void CheckOperandCorrespondence() {
 }
 
 ValueProgram FrameDecisions(std::uint32_t negations, std::uint32_t decisions, UnaryOperator test,
-                            ValueKinds parameter = ValueKinds::Language()) {
+                            ValueKinds parameter = ValueKinds::Language(),
+                            std::optional<BinaryOperator> comparison = {}) {
   ValueProgram graph;
   graph.values.push_back({EntryDefinition{ParameterEntry{0}}, parameter, {}});
   ValueId condition{0};
@@ -247,8 +248,16 @@ ValueProgram FrameDecisions(std::uint32_t negations, std::uint32_t decisions, Un
     Append(graph, {op, role, ReadPurpose::kOperand, condition});
     return op;
   };
+  if (comparison) {
+    const ValueId result{1};
+    const auto op = append(ValueBinary{*comparison}, OperandRole::kLeft, result);
+    ++graph.ops[op.value].use_count;
+    graph.uses.push_back({op, OperandRole::kRight, ReadPurpose::kOperand, SpecialValue::kUndefined});
+    graph.values.push_back({OpResult{op, {}}, ValueKinds::Language(), {}});
+    condition = result;
+  }
   for (std::uint32_t i = 0; i < negations; ++i) {
-    const ValueId result{i + 1};
+    const ValueId result{static_cast<std::uint32_t>(graph.values.size())};
     const auto op = append(ValueUnary{UnaryOperator::kLogicalNot}, OperandRole::kInput, result);
     graph.values.push_back({OpResult{op, {}}, ValueKinds::Boolean(), {}});
     condition = result;
@@ -295,6 +304,15 @@ void CheckFrameDecisionCorrespondence() {
   const auto unknown = FrameDecisions(0, 1, U::kFalseOrZero);
   Check(std::get<ValueOperandCorrespondenceFailure>(check(positive, unknown, true)).kind == Error::kValue);
   Check(std::holds_alternative<std::uint64_t>(check(negative, unknown, false)));
+  const auto comparison = [](U test, BinaryOperator operation = BinaryOperator::kStrictNotEqual) {
+    return FrameDecisions(0, 1, test, ValueKinds::Language(), operation);
+  };
+  const auto test_false = comparison(U::kFalseOrZero);
+  const auto test_true = comparison(U::kTrueOrNonzeroNumber);
+  Check(std::holds_alternative<std::uint64_t>(check(test_false, test_true, true)));
+  Check(std::get<ValueOperandCorrespondenceFailure>(check(test_false, test_true, false)).kind == Error::kValue);
+  const auto addition = comparison(U::kTrueOrNonzeroNumber, BinaryOperator::kAdd);
+  Check(std::get<ValueOperandCorrespondenceFailure>(check(test_false, addition, true)).kind == Error::kValue);
   auto observable = FrameDecisions(1, 1, U::kTrueOrNonzeroNumber);
   observable.ops.front().normal = LanguageEffect::kUserCode;
   const auto plain = FrameDecisions(0, 1, U::kToBoolean);

@@ -10,6 +10,58 @@
 
 namespace abcd::analysis {
 namespace {
+bool Boolean(UnaryOperator op) {
+  using U = UnaryOperator;
+  switch (op) {
+    case U::kToBoolean: case U::kLogicalNot: case U::kFalseOrZero:
+    case U::kTrueOrNonzeroNumber: return true;
+    case U::kTemplateObject: case U::kToPropertyKey:
+    case U::kLegacyNegate: case U::kNegate: case U::kBitNot: case U::kTypeOf: case U::kToNumber:
+    case U::kToNumeric: case U::kIncrement: case U::kDecrement: return false;
+  }
+  return false;
+}
+bool Boolean(BinaryOperator op) {
+  using B = BinaryOperator;
+  switch (op) {
+    case B::kEqual: case B::kNotEqual: case B::kLess: case B::kLessEqual:
+    case B::kGreater: case B::kGreaterEqual: case B::kStrictEqual:
+    case B::kStrictNotEqual: case B::kInstanceOf: case B::kIn: return true;
+    case B::kAdd: case B::kSubtract: case B::kMultiply: case B::kDivide:
+    case B::kRemainder: case B::kExponent: case B::kShiftLeft:
+    case B::kShiftRightUnsigned: case B::kShiftRightSigned:
+    case B::kBitAnd: case B::kBitOr: case B::kBitXor: return false;
+  }
+  return false;
+}
+bool IsBooleanLiteral(const ValueOperand& operand) {
+  const auto* value = std::get_if<SpecialValue>(&operand);
+  return value && (*value == SpecialValue::kTrue || *value == SpecialValue::kFalse);
+}
+}  // namespace
+
+bool IsBooleanValue(const ValueProgram& graph, const ValueOperand& operand) {
+  if (IsBooleanLiteral(operand)) return true;
+  const auto* value = std::get_if<ValueId>(&operand);
+  if (!value || value->value >= graph.values.size()) return false;
+  // Fresh common value flow carries exact Boolean through copies and unanimous
+  // phi/SCC joins. This is a result fact only: scheduling still owns effects,
+  // catch snapshots and execution count. Null's numeric 0/1 refinement is not
+  // Boolean, so it must keep the original VM predicate semantics.
+  const auto& definition = graph.values[value->value];
+  if (definition.life != ValueLife::kLive) return false;
+  if (definition.domain.IsBoolean()) return true;
+  const auto* result = std::get_if<OpResult>(&definition.origin);
+  if (!result || result->op.value >= graph.ops.size()) return false;
+  const auto& op = graph.ops[result->op.value];
+  if (op.life != ValueLife::kLive || op.result != *value) return false;
+  if (const auto* unary = std::get_if<ValueUnary>(&op.operation)) return Boolean(unary->op);
+  if (const auto* binary = std::get_if<ValueBinary>(&op.operation)) return Boolean(binary->op);
+  return std::holds_alternative<ValueCopy>(op.operation) && op.use_count == 1 &&
+      op.first_use.value < graph.uses.size() && IsBooleanLiteral(graph.uses[op.first_use.value].operand);
+}
+
+namespace {
 using Error = ValueAvailabilityError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
