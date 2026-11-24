@@ -5927,3 +5927,20 @@ polarities, and either of two independently loaded Hole operands as the throw
 payload. The real `EventReportUtils` loop combines the impossible throw with
 genuine outer catch inputs. Compile-time reachability, removal of source-token
 comparisons, and lexical TDZ checks remain separate concerns.
+
+## Completed staged literals on exceptional inputs (2026-11-24)
+
+Phi operands read the value on their original incoming edge. The source of an
+exception edge is the throwing operation's Before phase. Staged literal
+verification therefore asks whether the final write's successful Commit
+dominates that read, using the same full CFG as for normal consumers. The
+allocation's activation constraints still exclude re-entry before completion.
+A throwing initializer can abandon the new object, and its Before phase
+cannot use the successful result of the same write.
+
+The real sample has two handlers with three completed-object inputs each.
+The compiled regression selects a member value, exercises a throwing final
+RHS, catches after the completed object escapes, and observes the replacement
+binding on a later throw. API 12 and 18 at O0/O2 use the same proof. The rule
+applies to every admitted staged aggregate. Some array layouts still require
+additional expression scheduling evidence before source publication.

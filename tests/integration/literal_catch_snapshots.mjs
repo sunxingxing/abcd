@@ -11,6 +11,16 @@ const cases = {
   completed: 'state = first(); state = [x, state, next()]; return consume(state);',
   twice: 'state = first(); const one = [x, state, next()]; state = next(); return [one, x, next()];',
   nested: 'state = first(); return [[x, state, next()], [state, x]];',
+  completedObject: `
+    state = {fixed: 7, dynamic: x === null || x === undefined ? '' : x, tail: next()};
+    try {
+      consume(state);
+      state = first();
+      next();
+    } catch (error) {
+      return {state, error};
+    }
+    return [state];`,
 };
 const catchCase = (name, body) => `
 export function ${name}(first, next, consume, x) {

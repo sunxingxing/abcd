@@ -19293,3 +19293,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   5,499 条 `AOFConfigCenter`（8300058）的方法 8300890，`LiteralError::kObserved`。
   证据见 `build/review/event-report-utils-ordered/` 的 `baseline/`、`first/`、
   `ctest.log`、`oracle.mjs`、`next-200-comparison.json`。
+
+## 已完成字面量的异常边输入（2026-11-24，Codex）
+
+- 第 5,499 条 `AOFConfigCenter`（8300058）完整输出，原始输出通过
+  Ark API 18 O0/O2 重编译。方法 8300890 的暂存对象在 PC 572 分配，
+  PC 714 的成员写入成功后完成，随后进入两个 handler 的六条异常边都
+  保存已完成的同一对象。
+- 暂存字面量复用完整 CFG 中的 Commit 支配检查。异常输入在抛出点的
+  Before 阶段读值，必须已通过最后一次写入的成功 Commit。该规则覆盖
+  对象及已支持的数组形式。初始化中途失败、循环重新分配和最终写入本身
+  失败仍按原有可用性和激活条件处理。部分同时含条件成员与多段快照的数组
+  探针已通过异常输入检查，随后仍被表达式计划拒绝。
+- 编译差分新增对象暂存和嵌套 catch，用 API 12/18 O0/O2 验证最后一项
+  求值失败、发布后异常、更新绑定后的异常及对象身份。旧引擎复现拒绝。
+  定向 CTest 12/13。`literal_plan_test` 对 `await`/`yield` 变异的第
+  1139 行断言在修复前后的二进制上均失败。
+- 第 5,401–5,600 条重跑 197 完整、3 拒绝。前版 196 条完整记录的
+  588 份源码及位置表逐字节一致。进程峰值 201,916,416 字节。接下来
+  是第 5,504 条 `AOFService`（8303389），方法 8304787 在原 PC 4806
+  的树表达式核对失败。证据位于 `build/review/aof-config-ordered/` 的
+  `production/`、`catch-oracle.log`、`baseline-oracle.log`、
+  `ctest.log`、`literal_plan_test-baseline.log`、`next-200-comparison.json`。
