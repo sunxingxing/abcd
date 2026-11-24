@@ -1,4 +1,6 @@
 #include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/analysis/value_edits.h"
+#include "../../../src/analysis/value_operand_correspondence.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/environment_frame_routes.h"
 #include "abcd/analysis/environment_layout_projection.h"
@@ -11,6 +13,77 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 enum class Exit { kReturn, kThrow };
+
+void CheckPairedCatchPayloads() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  constexpr auto kPrefix = static_cast<std::uint8_t>(kThrow);
+  constexpr auto kExtension = static_cast<std::uint8_t>(kThrow >> 8);
+  // The first handler receives either an explicit throw of v4 or an implicit
+  // exception from a user call. It rethrows into the second handler.
+  auto body = test::Body({byte(Op::kLDA_V8), 3, byte(Op::kJEQZ_IMM8), 6,
+      byte(Op::kLDA_V8), 4, kPrefix, kExtension, byte(Op::kLDA_V8), 5,
+      byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED),
+      kPrefix, kExtension, byte(Op::kRETURN)});
+  body.tries = {{{0}, 13, 0, 1}, {{13}, 2, 1, 1}};
+  body.handlers = {{std::nullopt, {13}, 2}, {std::nullopt, {15}, 1}};
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 6, {true, true, false, true}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
+  const auto frames = std::make_shared<const EnvironmentFrames>(
+      std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow)));
+  IdfQuota ssa_work{kDefaultSemanticWork}, value_work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+  const auto facts = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work));
+  const auto imported = std::get<FramedValueProgram>(BuildFramedValues({flow, ssa, facts, frame, frames}));
+  const auto& graph = imported.Graph();
+  const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+  const ValueOperandLayout layout{graph, identities.canonical};
+  const auto block = [&](std::uint32_t pc) {
+    for (std::uint32_t i = 0; i < flow.nodes.size(); ++i)
+      if (flow.nodes[i].phase == ExceptionPhase::kCatch && flow.instructions[flow.nodes[i].instruction.value].pc.value == pc)
+        return WorkBlockId{i};
+    std::abort();
+  };
+  const auto first = block(13), second = block(15);
+  std::vector<ValueArrivalCase> first_cases, second_cases;
+  std::optional<UseId> explicit_throw;
+  for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
+    const auto& edge = graph.edges[i];
+    if (edge.target == second) second_cases.push_back({EdgeId{i}, 0});
+    if (edge.target != first) continue;
+    const auto& op = graph.ops[graph.phases[edge.source.value].operation->value];
+    if (std::holds_alternative<ValueThrow>(op.operation)) {
+      first_cases.push_back({EdgeId{i}, 0});
+      explicit_throw = op.first_use;
+    } else first_cases.push_back({EdgeId{i}, 1, true});
+  }
+  test::Check(first_cases.size() == 2 && second_cases.size() == 1 && explicit_throw.has_value());
+  const auto thrown = std::get<ValueId>(graph.uses[explicit_throw->value].operand);
+  const ValueSourcePair sources[]{{thrown, thrown}};
+  const auto caught = ValueId{ssa.Write({second.value})->value};
+  const ValueOperandPair results[]{{caught, caught}};
+  const auto verify = [&](const ValueProgram& other, std::span<const ValueArrivalCase> lowered) {
+    const ValueJoinPair joins[]{{first, first, first_cases, lowered, 2},
+                              {second, second, second_cases, second_cases, 1}};
+    return VerifyValueOperandCorrespondence(layout, {other, identities.canonical}, results, sources, {}, joins);
+  };
+  using Error = ValueOperandCorrespondenceError;
+  auto reordered = first_cases;
+  std::ranges::reverse(reordered);
+  test::Check(std::holds_alternative<std::uint64_t>(verify(graph, reordered)));
+  const ValueOperandPair forwarded[]{{ValueId{ssa.Write({first.value})->value}, caught}};
+  const ValueJoinPair just_the_origin[]{{first, first, first_cases, reordered, 2}};
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyValueOperandCorrespondence(
+      layout, layout, forwarded, sources, {}, just_the_origin)));
+  auto changed = graph;
+  test::Check(!ReplaceLiteralUse(changed, *explicit_throw, IntegerLiteral{27}));
+  test::Check(std::get<ValueOperandCorrespondenceFailure>(verify(changed, reordered)).kind == Error::kValue);
+  for (auto& edge : reordered) edge.paired_pending_exception = false;
+  test::Check(std::get<ValueOperandCorrespondenceFailure>(verify(graph, reordered)).kind == Error::kUnpairedSource);
+  for (auto& edge : reordered) edge.paired_pending_exception = true;
+  test::Check(std::get<ValueOperandCorrespondenceFailure>(verify(graph, reordered)).kind == Error::kInput);
+}
 void Run(abc::ProfileId profile, std::size_t count = 1, Exit exit = Exit::kReturn) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr std::uint8_t kParameter = 3;
@@ -1132,6 +1205,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 }
 }  // namespace
 int main() {
+  CheckPairedCatchPayloads();
   CheckFrameEntryAndParallelEdges();
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
