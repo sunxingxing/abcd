@@ -207,9 +207,14 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
 std::variant<FramedValueProgram, ValueImportFailure> BuildFramedValues(
     const FramedValueInput& input, SemanticBudget budget) {
   auto imported = BuildPhaseGraph(PhaseImportInput{input}, budget);
-  if (auto* graph = std::get_if<ImportedPhases>(&imported))
-    return FramedValueProgram{std::move(*graph), input.frames};
-  return std::get<ValueImportFailure>(imported);
+  auto* graph = std::get_if<ImportedPhases>(&imported);
+  if (!graph) return std::get<ValueImportFailure>(imported);
+  auto analyzed = AnalyzeEnvironmentSlotWrites(input.flow, *input.frames, {},
+      {budget.bytes - graph->allocated_bytes, budget.work - graph->work});
+  if (const auto* failure = std::get_if<EnvironmentFrameError>(&analyzed))
+    return ValueImportFailure{*failure == EnvironmentFrameError::kWorkLimit ? Error::kWorkLimit :
+        *failure == EnvironmentFrameError::kResourceLimit ? Error::kResourceLimit : Error::kInputMismatch, {}};
+  return FramedValueProgram{std::move(*graph), input.frames, std::get<EnvironmentSlotWrites>(std::move(analyzed))};
 }
 std::variant<ValueProgram, ValueImportFailure> ImportPhasedValues(
     const PhasedValueInput& input, SemanticBudget budget) {

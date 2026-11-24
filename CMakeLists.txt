@@ -75,7 +75,7 @@ target_sources(abcd_analysis PRIVATE src/analysis/exception_ssa.cc)
 target_sources(abcd_analysis PRIVATE src/analysis/exception_value_flow.cc src/analysis/exception_throw_domain.cc)
 target_sources(abcd_analysis PRIVATE src/analysis/exception_environment.cc
   src/analysis/environment_frames.cc src/analysis/environment_frame_observations.cc
-  src/analysis/environment_frame_projection.cc)
+  src/analysis/environment_frame_projection.cc src/analysis/environment_slot_writes.cc)
 target_sources(abcd_analysis PRIVATE src/analysis/exception_inputs.cc)
 target_sources(abcd_analysis PRIVATE src/analysis/exception_regions.cc)
 target_sources(abcd_analysis PRIVATE src/analysis/exception_locals.cc)
