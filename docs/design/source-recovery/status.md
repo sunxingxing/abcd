@@ -20166,12 +20166,17 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   删除 PC 1 的帧及 PC 5、9 的两次写入。为类创建点 PC 33 提供物理
   祖先链需求后，三处均保留。构造器的原始函数与保帧稿 O0/O2 都返回
   同一个 ABI 接收者。实验稿新增两次带守卫的读取，分别指向父帧槽 0
-  和 1。构造器对照已核对读取、守卫的 SSA 输入及返回值。仍需在正式
-  发射前证明所有成员和闭包的可达写入都不会破坏该前提，及验证生成
-  语法的完整效果。正式结果继续标为部分恢复。
+  和 1。构造器对照已核对读取、守卫的 SSA 输入及返回值。
+- 原始记录和两份回编译稿各扫描模块入口以外的 12 个方法，分别发现
+  6、3、3 次可达词法槽写入。所有写入都解析到相应方法本次调用的帧
+  分配，均未写入构造器捕获的父帧。另以类实例身份和实际名称常量核对
+  类创建到发布之间的 `prototype` 读取。原始代码一次，回编译各两次，
+  均读取同一类自身的固定属性。这些定向验证尚未接入正式发射，也未
+  覆盖整个方法及模块的全部效果。正式结果继续标为部分恢复。
 - 第 6,201–6,500 条复扫 299 完整、1 部分，1,500 份记录产物和清单
   逐字节一致，峰值 RSS 176,013,312 字节。定向 CTest 36/37，唯一
   失败仍为基线 `logical_regions_test:767`。证据见
   `build/review/vc-data-helper-ordered/` 下的 `class-layout-retention-orig.log`、
-  `layout-retention-constructor-*.log`、`layout-retention-ctest.log`
+  `layout-retention-constructor-*.log`、`layout-retention-writes-*.log`、
+  `layout-retention-prototype-*.log`、`layout-retention-ctest.log`
   和 `6201-6500-layout-retention/manifest.json`。
