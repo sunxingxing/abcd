@@ -2,6 +2,7 @@
 
 #include "assignment_values.h"
 #include "call_plan.h"
+#include "cell_evaluation.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_sequence.h"
@@ -258,8 +259,12 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     const auto& use = g.uses[u];
     if (use.life != ValueLife::kLive || IsIdentityPhiInput(p, use)) continue;
     const auto* op = std::get_if<OpId>(&use.owner);
+    // A paired module guard belongs to its read. An initialized cell guard
+    // has no independent observation. A live TDZ check still counts.
     if (op && (p.operations[op->value].kind == EvaluationKind::kAlias ||
-               p.operations[op->value].kind == EvaluationKind::kElidedPure))
+               p.operations[op->value].kind == EvaluationKind::kElidedPure ||
+               p.operations[op->value].kind == EvaluationKind::kModuleGuard ||
+               (p.cells && IsInitializedCellGuard(g, *p.cells, *op))))
       continue;
     const auto x = ResolveEvaluationOperand(p, use.operand);
     if (const auto* v = std::get_if<ValueId>(&x)) {
@@ -383,6 +388,12 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
     budget.Step();
     parents[i] = OpId{static_cast<std::uint32_t>(i)};
+    if (p.cells) {
+      if (const auto value = InitializedCellGuardInput(g, *p.cells, parents[i])) {
+        parents[i] = std::get<OpResult>(g.values[value->value].origin).op;
+        continue;
+      }
+    }
     const auto placement = BeforeLogicalFusion(g, p, i);
     if (placement.kind == EvaluationKind::kInline && placement.consumer)
       if (const auto* op =
