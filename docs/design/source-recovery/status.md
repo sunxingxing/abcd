@@ -21386,3 +21386,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   169,263,104 字节。证据见 `build/review/ordered-9704/` 的
   `initializer-record/manifest.json`、`initializer-final-ctest.log`、
   `initializer-final-comparison.json` 和 `derived-runtime-matrix.json`。
+
+### 第 9,704 条的 Sendable 静态字段声明（2026-11-25，Codex）
+
+- 提交 `574a3620` 将原始静态槽的类型约束附到已恢复的自有字段定义上。
+  输出在原定义处以一条声明保留类型、初值与求值顺序。锁定版前端按源码
+  声明顺序生成静态槽描述及初始化事件。打印器逐项核对字段键和位置，
+  验证所有描述均已消费。普通字段打印复用原有路径。
+- Ark API 12/18 的 O0/O2 均回编译了带初值、无初值、带引号的键、联合
+  类型和同类实例字段的样例，类型位掩码及字段描述与输入一致。调换静态
+  描述键但保留原初始化事件的变异输入被拒绝。独立原生对照覆盖字段值、
+  自有键顺序、属性描述符、合法写入和类型错误。200、201、400、800 个
+  静态字段样例全部导出并回编译，字段描述逐项一致。
+- 第 9,704 条越过静态字段布局检查，继续在 `getCards` 的闭包 11389909
+  的 PC 22 遇到模块所有权拒绝。该闭包的创建点在方法 11390141 的
+  PC 1839，读取使用 `ldsendableexternalmodulevar`。真实记录仍无完整源码。
+- 8 项定向 CTest 全部通过。第 9,301 至 9,900 条为 595/600 完整，
+  2,985 份已有文件逐字节一致，只有第 9,704 条诊断变化。进程峰值 RSS
+  169,705,472 字节。证据见 `build/review/ordered-9704/` 的
+  `static-record/manifest.json`、`static-ctest.log`、`static-scale.json`、
+  `static-runtime-matrix.json` 和 `static-range-comparison.json`。
