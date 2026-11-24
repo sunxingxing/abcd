@@ -18,6 +18,9 @@ const cases = [
   {name: 'siblings', args: `route, ${choice}, [value, model.late()], [model.end]`},
   {name: 'earlier', args: `[value, model.late()], ${choice}, route`},
   {name: 'optional-coalesce', args: `route, model.item?.read() ?? "", new Map(${nested})`, levels: [2]},
+  {name: 'later-selection', args: 'model.first?.width, model.second?.height == 0'},
+  {name: 'later-selection-caught', args: 'model.first?.width, model.second?.height == 0', caught: true},
+  {name: 'later-selections-computed', args: 'model.first?.width, model.second?.[model.key] == 0, model.third?.width !== value, model.end'},
 ];
 
 async function observe(run, present, select, fault) {
@@ -47,6 +50,19 @@ async function observe(run, present, select, fault) {
   };
   const model = {
     get item() { step('item'); return present ? model : undefined; },
+    get first() { step('first base'); return present ? model : undefined; },
+    get second() {
+      step('second base');
+      if (fault === 'replace') Object.defineProperty(api, 'nav', {value() { step('replacement'); }});
+      return select ? model : undefined;
+    },
+    get third() { step('third base'); return present || select ? model : undefined; },
+    get key() { step('key'); return 'height'; },
+    get width() { step('width'); return 17; },
+    get height() {
+      step('height');
+      return {[Symbol.toPrimitive]() { step('coerce'); return 0; }};
+    },
     read,
     get select() { step('select'); return select; },
     get left() { step('left'); return 'left value'; },
@@ -98,7 +114,8 @@ try {
       const {run} = await import(pathToFileURL(join(output, record.source)));
       for (const present of [false, true]) for (const select of [false, true])
         for (const fault of [undefined, 'callee', 'item', 'read', 'select', 'left', 'right', 'get ctor',
-          'construct', 'later', 'replace', 'spread source', 'iterator', 'end', 'call', 'reject'])
+          'construct', 'later', 'replace', 'spread source', 'iterator', 'end', 'call', 'reject',
+          'first base', 'second base', 'third base', 'key', 'width', 'height', 'coerce'])
           assert.deepEqual(await observe(run, present, select, fault),
             await observe(original, present, select, fault), `${label} ${present} ${select} ${fault}`);
     }

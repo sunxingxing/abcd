@@ -5,10 +5,12 @@
 namespace abcd::source {
 // Resolve original inline/module ownership as a functional forest. Operation
 // storage order supplies no ownership fact; cycles cannot form source subtrees.
-// When requested, record the original operand use entering each final root.
+// When requested, record the original operand use entering each final root,
+// or the nearest actual invocation argument along the inline path.
 std::vector<analysis::OpId> IndexPhaseInlineRoots(const analysis::ValueProgram&,
     const EvaluationPlan&, TreeCheckBudget&,
-    std::span<std::optional<analysis::UseId>> root_inputs = {});
+    std::span<std::optional<analysis::UseId>> root_inputs = {},
+    std::span<std::optional<analysis::UseId>> argument_inputs = {});
 struct PhasePredicatePrefixes {
   struct Range { std::size_t first = 0, count = 0; };
   std::vector<Range> ranges;
