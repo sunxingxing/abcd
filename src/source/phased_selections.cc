@@ -724,6 +724,23 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     *arguments = std::move(reference_inputs);
   return result;
 }
+namespace {
+template<class T> std::size_t VectorBytes(const std::vector<T>& values) {
+  return values.capacity() * sizeof(T);
+}
+}  // namespace
+std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, TreeCheckBudget& budget) {
+  auto retained = VectorBytes(regions);
+  for (const auto& region : regions) {
+    budget.Step();
+    retained += VectorBytes(region.conditions) + VectorBytes(region.condition_blocks) +
+        VectorBytes(region.prefix_regions) + VectorBytes(region.arm_prefixes) + VectorBytes(region.condition_phases) +
+        VectorBytes(region.original_condition_prefixes) + VectorBytes(region.tests) + VectorBytes(region.constructions);
+    if (region.original_prefix) retained += VectorBytes(*region.original_prefix);
+    if (region.logical) retained += VectorBytes(region.logical->truths) + VectorBytes(region.logical->shared_branches);
+  }
+  return retained;
+}
 std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
     std::optional<ReferenceArguments>* arguments) {
@@ -731,21 +748,10 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
   std::optional<ReferenceArguments> discovered_arguments;
   auto regions = DiscoverPhasedPhiSelections(graph, evaluation, budget,
       arguments ? &discovered_arguments : nullptr);
-  const auto bytes = [](const auto& values) {
-    return values.capacity() * sizeof(typename std::decay_t<decltype(values)>::value_type);
-  };
-  auto retained = bytes(regions);
-  for (const auto& region : regions) {
-    budget.Step();
-    retained += bytes(region.conditions) + bytes(region.condition_blocks) +
-        bytes(region.prefix_regions) + bytes(region.arm_prefixes) + bytes(region.condition_phases) +
-        bytes(region.original_condition_prefixes) + bytes(region.tests) + bytes(region.constructions);
-    if (region.original_prefix) retained += bytes(*region.original_prefix);
-    if (region.logical) retained += bytes(region.logical->truths) + bytes(region.logical->shared_branches);
-  }
+  auto retained = SelectionRegionsBytes(regions, budget);
   if (discovered_arguments) {
-    retained += bytes(discovered_arguments->calls) + bytes(discovered_arguments->arguments) +
-        bytes(discovered_arguments->value_roots);
+    retained += VectorBytes(discovered_arguments->calls) + VectorBytes(discovered_arguments->arguments) +
+        VectorBytes(discovered_arguments->value_roots);
     *arguments = std::move(discovered_arguments);
   }
   // Only the discovered regions and requested argument index outlive the

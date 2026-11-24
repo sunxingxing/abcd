@@ -671,6 +671,11 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       TreeCheckBudget region_budget({});
       const auto selected = FindPhasedSelections(graph, control.skeleton, evaluation, region_budget);
       test::Check(selected.size() == 1 && selected.front().keep_path && selected.front().evaluate_path);
+      TreeCheckBudget tree_budget({});
+      const auto tree_regions = FindSelectionExpressions(graph, control.skeleton, evaluation, tree_budget, &control);
+      test::Check(tree_regions.size() == selected.size());
+      test::Check(tree_budget.ActiveBytes() == SelectionRegionsBytes(tree_regions, tree_budget));
+      test::Check(tree_budget.Bytes() > tree_budget.ActiveBytes());
       auto wrong = control.skeleton;
       bool changed = false;
       for (auto& node : wrong.nodes) if (node.block == selected.front().header && node.arms) {

@@ -20921,3 +20921,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   清单及已有 1,494 份产物逐字节一致，峰值 RSS 为 211,943,424 字节。
   证据见 `build/review/ordered-8183/reuse/` 的 `perf-fixture/comparison.json`、
   `final-ctest.log`、`range-comparison.json` 和 `range.log`。
+
+### 第 8,183 条的选择区域生命周期和关闭异常路由（2026-11-25，Codex）
+
+- 构树先查找选择区域，再校验完整的求值计划。旧版在查找结束后，仍把已销毁
+  的绑定、路径和谓词索引按峰值计入后续校验。阶段化区域返回时重新核对实际
+  存活的结果容量，构树只保留这笔占用。临时数据分配仍受原限额约束，查找
+  使用的工作额度仍累计。该规则适用于阶段化的选择区域，与循环和样本无关。
+- 独立诊断构建通过构树内存关卡后，在初始 `for…of` 对应校验发现不同的关闭
+  异常路由。协议 1 从原始边 `1535:0` 进入内层 return 的关闭，读取 `return`
+  属性抛错后，原始证明直接抵达 Catch 节点 19753。源码流图先进入外层协议 0
+  的关闭入口，再传播至调用方。接下来需核对原始处理器范围和外层关闭的激活
+  在所有完成类型上的对应，保留两条路径的独立验证。正常构建仍在 2 秒处
+  停止目标方法并保留部分源码。见 `tree-scratch-clock.log` 和
+  `diagnose-recovery-owner.log`。
+- 定向 CTest 18/20 通过，包括第 6,463 条。`phase_reference_test` 第 191 行和
+  `phased_literal_test` 完整入口的 `bad_variant_access` 在 `3b20a986` 基线也
+  复现。独立的计算属性及调用样例通过新增生命周期断言，原生命周期的影子
+  二进制在该断言失败。见 `tree-scratch-ctest.log`、`test-scratch-baseline.log`
+  和 `scratch-regression-red.log`。
+- 重跑第 8,101 至 8,400 条仍为 297 条完整、1 条部分、2 条拒绝。1,493 份
+  产物逐字节一致，部分源码和清单仅有超时毫秒数变化。该批峰值 RSS 为
+  212,860,928 字节。证据见 `build/review/ordered-8183/reuse/` 的
+  `tree-scratch-comparison.json` 和 `tree-scratch-range.log`。

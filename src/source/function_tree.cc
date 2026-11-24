@@ -234,7 +234,7 @@ class TreeBuilder {
       } catch (TreeStructureError error) {
         throw error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
       }
-      Admit(logical_budget.Bytes(), 1); Step(logical_budget.Work());
+      Admit(logical_budget.ActiveBytes(), 1); Step(logical_budget.Work());
     }
     OrientBranches();
     std::vector<ModuleSymbol> modules;
