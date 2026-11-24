@@ -152,6 +152,41 @@ function compile(input, output, api, level) {
 }
 
 try {
+  if (semantic) {
+    // Suspension and a module capture need the same contextual inspection
+    // even when neither the source nor the record contains an iterator.
+    const input = join(directory, 'contextual-async.js');
+    writeFileSync(input, `
+const captured = value => value + 7;
+export class Fixture {
+  static async calculate(value) {
+    try { return await captured(value); }
+    catch (error) { return String(error); }
+  }
+}
+`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const output = join(directory, `contextual-async-${api}-${level}`);
+      const binary = output + '.abc';
+      compile(input, binary, api, level);
+      execFileSync(structure, [binary, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = manifest.records.find(row => row.source_status === 0);
+      const metadata = JSON.parse(readFileSync(join(output, record.metadata)));
+      const method = metadata.methods.find(row => row.runtime_name === 'calculate').entity;
+      const report = JSON.parse(execFileSync(semantic, [binary, String(method), '--function-source']));
+      assert.equal(report.source_form, 'record');
+      assert.equal(report.record, record.entity);
+      assert.equal(report.requested_method, method);
+      assert.equal(report.source_complete, true);
+      assert.equal(report.source, readFileSync(join(output, record.source), 'utf8'));
+      const {positions} = JSON.parse(readFileSync(join(output, record.method_positions)));
+      assert.deepEqual(report.method_positions, positions.filter(span => span.method === method));
+      const {Fixture} = await load(report.source);
+      assert.equal(await Fixture.calculate(5), 12);
+    }
+  }
+
   let nativeComparisons = 0;
   let partialClasses = 0;
   let compiledDrafts = 0;
@@ -244,6 +279,16 @@ try {
       ++partialClasses;
 
       if (semantic) {
+        const methodInspection = spawnSync(semantic, [partial + '.abc',
+          String(binding.method), '--function-source'], {encoding: 'utf8'});
+        assert.ifError(methodInspection.error);
+        assert.equal(methodInspection.status, 1, `${label} ${methodInspection.stderr}`);
+        const methodReport = JSON.parse(methodInspection.stdout);
+        assert.equal(methodReport.source_complete, false, label);
+        assert.equal(methodReport.source, undefined, label);
+        assert.equal(methodReport.source_form, undefined, label);
+        assert.equal(methodReport.route_receipt.method, binding.method, label);
+
         const inspection = spawnSync(semantic, [partial + '.abc',
           String(binding.method), '--record-source-draft'], {encoding: 'utf8'});
         assert.equal(inspection.status, 1, `${label} ${inspection.stderr}`);

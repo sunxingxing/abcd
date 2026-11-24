@@ -17,7 +17,10 @@ V1–V10 保留原始数值 ID 8–17 和精确标签；写入、解析与身份
 
 当前 CLI 选择 `kSourceContract = kLanguageSourceV10`。`abc_structure --value-source`
 与 `abc_structure --value-source --language-source` 使用同一恢复路径；
-`abc_semantic --function-source/--record-source` 同样默认 V10。输出选择器不变。
+`abc_semantic --function-source/--record-source` 同样默认 V10。类成员的独立输入
+在求值准备阶段无法证明时，方法入口也可使用所属记录的完整源码。此时结果包含
+`source_form="record"`、`requested_method` 和该实体相对于整份源码的
+`method_positions`。只有完整记录且目标方法具有实际输出范围时才返回成功。
 
 下面保留各版本获批时的语义与证据；其中旧默认、opt-in 和旧命令组合仅为历史记录。
 修改默认不重解释历史版本，不把旧数值/构造器合同的 oracle 证据改标为 V10。

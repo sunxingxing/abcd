@@ -20749,3 +20749,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   在 b9866ca3 基线复现相同失败。证据位于 `build/review/ordered-8018/` 的
   `comparison.json`、`verified-7801-8100/manifest.json`、`native/comparison.json`、
   `verified-ctest.log` 和 `baseline-unit.log`。
+
+### 第 6,463 条的按方法源码入口（2026-11-25，Codex）
+
+- 第 6,463 条 `VCDataHelper.ts`（9098704）在正常批量导出中已经完整。
+  `abc_semantic --function-source` 的独立类成员输入在求值准备时仍返回
+  `input_stage`。该方法的异常重入需要所属记录中已核对的类创建和模块绑定。
+- 对停在解码阶段且输入证明不足的类成员，CLI 复用同文件索引尝试一次正常
+  记录恢复。仅当生成完整记录且源码位置确认目标方法实际输出时返回成功。
+  结果保留类和模块语境，以 `source_form="record"`、`requested_method`
+  和该方法的映射给出读取范围。资源失败和仍带缺口的结果沿用原诊断。
+- 修复前的第 6,463 条集成测试复现退出码 1。修复后按方法入口退出码为
+  0，34,139 字节 ArkTS 与按记录及批量导出逐字节一致，包含 6,018 条
+  原始位置映射。定向 CTest 10/10 通过。同类正例还覆盖无迭代器的异步
+  模块捕获，负例覆盖实际输出了方法但仍带条件绑定的记录。使用 API 12/18
+  的 O0/O2 编译，正例能运行，负例仍返回失败。
+- Ark SDK 对原始方法与按方法导出的 API 18 O0/O2 回编译稿各执行 23 个场景，
+  返回值、异常和事件顺序逐项一致。记录恢复过程触发 1 秒告警后成功返回。
+  证据见 `build/review/fix-6463/latest/` 的 `cli-red.log`、`ctest.log`、
+  `context-fixture.log`、`contextual.json` 和 `VCDataHelper.ets`。

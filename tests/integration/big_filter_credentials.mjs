@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -49,7 +49,7 @@ async function probe(credentialClass, fault, exhausted) {
   }
 }
 
-const [engine, sample, compiler, runner] = process.argv.slice(2);
+const [engine, sample, semantic, compiler, runner] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-vc-reentry-'));
 try {
   const targets = join(directory, 'entities');
@@ -68,8 +68,21 @@ try {
   assert.match(text, /static async filterVerifiableCredentials\(/);
   const bytes = Buffer.from(text);
   const {positions} = JSON.parse(readFileSync(join(output, record.method_positions)));
-  assert.ok(positions.some(s => s.method === 9099169 &&
+  const method = 9099169;
+  const methodPositions = positions.filter(span => span.method === method);
+  assert.ok(methodPositions.some(s =>
     bytes.subarray(s.begin[0], s.end[0]).includes('verificableCredentialEnvelopWithHolderDid')));
+  const inspected = spawnSync(semantic, [sample, String(method), '--function-source'],
+    {encoding: 'utf8'});
+  assert.ifError(inspected.error);
+  assert.equal(inspected.status, 0, inspected.stdout || inspected.stderr);
+  const contextual = JSON.parse(inspected.stdout);
+  assert.equal(contextual.source_form, 'record');
+  assert.equal(contextual.requested_method, method);
+  assert.equal(contextual.record, record.entity);
+  assert.equal(contextual.source_complete, true);
+  assert.equal(contextual.source, text);
+  assert.deepEqual(contextual.method_positions, methodPositions);
   if (runner && compiler) {
     // Only replace the imports at the test boundary. Define the dependencies
     // as globals so the harness cannot add captured bindings to the creator.
