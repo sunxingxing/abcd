@@ -236,6 +236,7 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
     test::Check(graph.ops[operation.value].block == WorkBlockId{access.phase.value} &&
         std::holds_alternative<ValueLexicalLoad>(graph.ops[operation.value].operation));
     test::Check(graph.values[graph.ops[operation.value].result->value].domain == ValueKinds::Unknown());
+    test::Check(working.SlotWrites().uses.empty());
   }
 }
 
@@ -406,6 +407,74 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   test::Check(std::get<EnvironmentFrameError>(check(missing_pop)) == EnvironmentFrameError::kCorrespondence);
 }
 
+void CheckSlotOverwrites(std::size_t count, bool throws) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto wide = [](Op op, std::uint16_t slot) {
+    const auto opcode = static_cast<std::uint16_t>(op);
+    return std::array{static_cast<std::uint8_t>(opcode), static_cast<std::uint8_t>(opcode >> 8),
+        std::uint8_t{}, std::uint8_t{}, static_cast<std::uint8_t>(slot), static_cast<std::uint8_t>(slot >> 8)};
+  };
+  constexpr std::uint8_t kCondition = 3;
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  const auto allocation = static_cast<std::uint16_t>(Op::kWIDE_NEWLEXENV_PREF_IMM16);
+  const auto slots = static_cast<std::uint16_t>(count + 1);
+  std::vector<std::uint8_t> bytes{static_cast<std::uint8_t>(allocation), static_cast<std::uint8_t>(allocation >> 8),
+      static_cast<std::uint8_t>(slots), static_cast<std::uint8_t>(slots >> 8),
+      byte(Op::kLDA_V8), kCondition};
+  const auto branch = bytes.size();
+  bytes.insert(bytes.end(), {byte(Op::kJEQZ_IMM16), 0, 0});
+  const auto stores = [&] {
+    for (std::uint16_t c = 0; c < count; ++c) {
+      const auto store = wide(Op::kWIDE_STLEXVAR_PREF_IMM16_IMM16, c);
+      bytes.insert(bytes.end(), store.begin(), store.end());
+    }
+  };
+  stores();
+  const auto jump = bytes.size();
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 0, 0});
+  const auto other = bytes.size();
+  if (throws) bytes.insert(bytes.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+  else stores();
+  const auto join = bytes.size();
+  const auto target = [&](std::size_t from, std::size_t to) {
+    const auto displacement = static_cast<std::uint16_t>(to - from);
+    bytes[from + 1] = static_cast<std::uint8_t>(displacement);
+    bytes[from + 2] = static_cast<std::uint8_t>(displacement >> 8);
+  };
+  target(branch, other);
+  target(jump, join);
+  for (std::uint16_t c = 0; c < count; ++c) {
+    const auto load = wide(Op::kWIDE_LDLEXVAR_PREF_IMM16_IMM16, c);
+    bytes.insert(bytes.end(), load.begin(), load.end());
+  }
+  bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  if (throws) {
+    abc::TryRegion region;
+    region.offset = {static_cast<std::uint32_t>(other)}; region.length = 2; region.handler_count = 1;
+    abc::CatchHandler handler;
+    handler.offset = {static_cast<std::uint32_t>(join)};
+    handler.length = static_cast<std::uint32_t>(bytes.size() - join);
+    body.tries.push_back(region); body.handlers.push_back(handler);
+  }
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto creation = frames.Observations().back().phase;
+  const EnvironmentCaptureSlot captures[]{{creation, {}, {0}}, {creation, {}, {static_cast<std::uint16_t>(count)}}};
+  const auto checked = AnalyzeEnvironmentSlotWrites(flow, frames, captures);
+  test::Check(std::holds_alternative<EnvironmentSlotWrites>(checked));
+  const auto& facts = std::get<EnvironmentSlotWrites>(checked);
+  test::Check(facts.uses.size() == count + 2);
+  for (const auto& use : facts.uses)
+    test::Check(use.overwritten == (!throws && use.slot.value < count));
+  test::Check(facts.uses.back().use == EnvironmentSlotUse::kCapture);
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures,
+      {SemanticBudget{}.bytes, facts.work - 1})) == EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures, {0})) ==
+      EnvironmentFrameError::kResourceLimit);
+}
+
 void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -523,6 +592,8 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 int main() {
   CheckFrameEntryAndParallelEdges();
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
+  for (const auto count : {1U, 200U, 201U, 402U})
+    for (const bool throws : {false, true}) CheckSlotOverwrites(count, throws);
   for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {

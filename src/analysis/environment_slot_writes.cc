@@ -1,0 +1,244 @@
+#include "abcd/analysis/environment_slot_writes.h"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <tuple>
+#include <type_traits>
+
+#include "abcd/analysis/detail/idf_scratch.h"
+
+namespace abcd::analysis {
+namespace {
+using Error = EnvironmentFrameError;
+struct Cell {
+  EnvironmentFrameId frame;
+  std::uint16_t slot;
+  auto operator<=>(const Cell&) const = default;
+};
+struct Reset {
+  ExceptionNodeId phase;
+  abc::RegisterId cell;
+  auto operator<=>(const Reset&) const = default;
+};
+template <class T>
+Error SsaFailure(const T& failure) {
+  if constexpr (std::is_enum_v<T>) {
+    if constexpr (requires { T::kResourceLimit; })
+      if (failure == T::kResourceLimit) return Error::kResourceLimit;
+    if constexpr (requires { T::kWorkLimit; })
+      if (failure == T::kWorkLimit) return Error::kWorkLimit;
+  } else if constexpr (std::is_same_v<T, RegisterUseFailure>) {
+    return SsaFailure(failure.kind);
+  }
+  return Error::kInput;
+}
+bool Captures(const EnvironmentFrameOperation& operation) {
+  const auto* use = std::get_if<EnvironmentFrameObserver>(&operation);
+  return use && (*use == EnvironmentFrameObserver::kCreateFunction ||
+      *use == EnvironmentFrameObserver::kCreateClass || *use == EnvironmentFrameObserver::kCreateObject ||
+      *use == EnvironmentFrameObserver::kCreateArray);
+}
+}  // namespace
+
+std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlotWrites(
+    const ExceptionFlow& flow, const EnvironmentFrames& frames,
+    std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget) {
+  try {
+    detail::IdfScratch memory{budget.bytes};
+    auto work = budget.work;
+    const auto step = [&](std::uint64_t n = 1) {
+      if (n > work) throw Error::kWorkLimit;
+      work -= n;
+    };
+    EnvironmentSlotWrites result;
+    const auto observations = frames.Observations();
+    if (observations.size() > UINT32_MAX || captures.size() > UINT32_MAX - observations.size() ||
+        flow.nodes.size() > UINT32_MAX) return Error::kResourceLimit;
+    const auto count = observations.size() + captures.size();
+    if (count > memory.Available() / sizeof(EnvironmentSlotOverwrite)) return Error::kResourceLimit;
+    result.uses.reserve(count);
+    memory.Retain(result.AllocatedBytes());
+    std::pmr::vector<Cell> cells(&memory);
+    const auto add = [&](ExceptionNodeId phase, EnvironmentFrameAncestor ancestor, LexicalSlot slot,
+                         EnvironmentSlotUse use) {
+      if (phase.value >= flow.nodes.size()) throw Error::kInput;
+      // Only a selected physical allocation is eligible. A phi or entry
+      // ancestor can alias a different instance and grants no local fact.
+      if (ancestor.depth.value || !std::holds_alternative<EnvironmentFramePush>(frames.Definition(ancestor.frame)))
+        return;
+      cells.push_back({ancestor.frame, slot.value});
+      result.uses.push_back({phase, ancestor.frame, slot, use, false});
+    };
+    for (const auto& observation : observations) {
+      step();
+      const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observation.operation);
+      if (access && access->kind == EnvironmentFrameAccessKind::kRead)
+        add(observation.phase, observation.ancestor, access->address.slot, EnvironmentSlotUse::kRead);
+    }
+    for (const auto& capture : captures) {
+      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+      const auto found = std::lower_bound(observations.begin(), observations.end(), capture.creation,
+          [&](const auto& a, auto b) { step(); return a.phase < b; });
+      if (found == observations.end() || found->phase != capture.creation || !Captures(found->operation))
+        return Error::kInput;
+      const auto resolved = frames.ResolveCell(found->ancestor, capture.depth, capture.slot);
+      if (const auto* error = std::get_if<Error>(&resolved)) return *error;
+      add(capture.creation, std::get<EnvironmentFrameAncestor>(resolved), capture.slot, EnvironmentSlotUse::kCapture);
+    }
+    const auto finish = [&] {
+      result.peak_bytes = memory.Peak();
+      result.work = budget.work - work;
+      return std::move(result);
+    };
+    if (cells.empty()) return finish();
+    std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a < b; });
+    cells.erase(std::unique(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a == b; }), cells.end());
+    const auto reg = [&](Cell key) -> std::optional<abc::RegisterId> {
+      const auto it = std::lower_bound(cells.begin(), cells.end(), key,
+          [&](Cell a, Cell b) { step(); return a < b; });
+      if (it == cells.end() || *it != key) return {};
+      return abc::RegisterId{static_cast<std::uint32_t>(it - cells.begin())};
+    };
+    std::pmr::vector<Reset> resets(&memory);
+    resets.reserve(cells.size());
+    for (std::uint32_t c = 0; c < cells.size(); ++c) {
+      step();
+      const auto& owner = std::get<EnvironmentFramePush>(frames.Definition(cells[c].frame));
+      resets.push_back({owner.phase, {c}});
+    }
+    std::sort(resets.begin(), resets.end(), [&](Reset a, Reset b) { step(); return a < b; });
+    std::sort(result.uses.begin(), result.uses.end(), [&](const auto& a, const auto& b) {
+      step();
+      return std::tuple(a.phase, a.frame, a.slot.value, a.use) < std::tuple(b.phase, b.frame, b.slot.value, b.use);
+    });
+    const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() + result.uses.size();
+    if (site_count > UINT32_MAX) return Error::kResourceLimit;
+    std::pmr::vector<RegisterSite> sites(&memory);
+    std::pmr::vector<std::uint8_t> fresh(&memory);
+    sites.reserve(static_cast<std::size_t>(site_count));
+    fresh.reserve(static_cast<std::size_t>(site_count));
+    NormalFlow graph;
+    if (flow.nodes.size() > memory.Available() / sizeof(FlowBlock)) return Error::kResourceLimit;
+    graph.blocks.reserve(flow.nodes.size());
+    memory.Retain(graph.blocks.capacity() * sizeof(FlowBlock));
+    const auto site = [&](abc::CodeOffset pc, RegisterEffect effect, bool reset = false) {
+      sites.push_back({pc, effect});
+      fresh.push_back(reset);
+    };
+    std::size_t next_read = 0, next_reset = 0;
+    // One register per demanded frame slot. Keep every original phase and
+    // edge, with a short effect list in each block for simultaneous resets
+    // and multiple captures. Commit defines the slot; Before observes it.
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+      step();
+      const auto& node = flow.nodes[n];
+      if (node.instruction.value >= flow.instructions.size() || node.successor_count > node.successors.size())
+        return Error::kInput;
+      const auto& instruction = flow.instructions[node.instruction.value];
+      const auto first = static_cast<std::uint32_t>(sites.size());
+      RegisterEffect effect;
+      if (node.phase == ExceptionPhase::kCommit)
+        if (const auto* store = std::get_if<LexicalStore>(&instruction.operation))
+          if (const auto before = frames.Before({n})) {
+            step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+            const auto resolved = frames.ResolveCell({*before, {}}, {store->address.depth.value}, store->address.slot);
+            if (const auto* error = std::get_if<Error>(&resolved)) return *error;
+            const auto owner = std::get<EnvironmentFrameAncestor>(resolved);
+            if (!owner.depth.value) effect.write = reg({owner.frame, store->address.slot.value});
+          }
+      site(instruction.pc, effect);
+      while (next_reset < resets.size() && resets[next_reset].phase.value == n) {
+        step();
+        RegisterEffect write;
+        write.write = resets[next_reset++].cell;
+        site(instruction.pc, write, true);
+      }
+      while (next_read < result.uses.size() && result.uses[next_read].phase.value == n) {
+        step();
+        const auto& use = result.uses[next_read++];
+        RegisterEffect read;
+        read.reads[read.read_count++] = *reg({use.frame, use.slot.value});
+        site(instruction.pc, read);
+      }
+      FlowBlock block;
+      block.begin = block.end = instruction.pc;
+      block.first_instruction = first;
+      block.instruction_count = static_cast<std::uint32_t>(sites.size() - first);
+      block.successor_count = node.successor_count;
+      for (std::uint8_t i = 0; i < node.successor_count; ++i) {
+        step();
+        const auto& edge = node.successors[i];
+        if (edge.target.value >= flow.nodes.size()) return Error::kInput;
+        block.successors[i] = {BlockId{edge.target.value}, edge.kind == ExceptionArcKind::kFallthrough
+            ? FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken};
+      }
+      graph.blocks.push_back(block);
+    }
+    if (next_read != result.uses.size() || next_reset != resets.size()) return Error::kInput;
+    IdfQuota ssa_work{work};
+    const auto built = RegisterSsa::BuildSites(sites, graph, cells.size(), ssa_work, {memory.Available()});
+    step(ssa_work.Consumed());
+    const auto* ssa = std::get_if<RegisterSsa>(&built);
+    if (!ssa) return std::visit([](const auto& failure) { return SsaFailure(failure); }, built);
+    memory.Observe(ssa->work.peak_bytes);
+    memory.Retain(ssa->AllocatedBytes());
+
+    const auto values = ssa->Values();
+    const auto inputs = ssa->AllInputs();
+    step(values.size());
+    std::pmr::vector<std::size_t> users(values.size() + 1, 0, &memory);
+    std::pmr::vector<SsaValueId> successors(inputs.size(), {}, &memory), pending(&memory);
+    std::pmr::vector<std::uint8_t> unresolved(values.size(), 0, &memory);
+    for (const auto& edge : inputs) {
+      step();
+      ++users[edge.value.value + 1];
+    }
+    for (std::size_t v = 1; v < users.size(); ++v) {
+      step();
+      users[v] += users[v - 1];
+    }
+    auto insertion = std::pmr::vector<std::size_t>{users, &memory};
+    for (const auto& edge : inputs) {
+      step();
+      successors[insertion[edge.value.value]++] = edge.phi;
+    }
+    const auto enqueue = [&](SsaValueId value) {
+      if (unresolved[value.value]) return;
+      unresolved[value.value] = 1;
+      pending.push_back(value);
+    };
+    for (std::uint32_t v = 0; v < values.size(); ++v) {
+      step();
+      const auto& origin = values[v].origin;
+      const auto* definition = std::get_if<InstructionValue>(&origin);
+      if (std::holds_alternative<MethodEntry>(origin) || (definition && fresh[definition->instruction.value]))
+        enqueue({v});
+    }
+    // May-reach from entry or any fresh instance gives the complement of
+    // definite overwrite. A phi whose arms have different real writers can
+    // be proved without choosing a dominating store or ignoring an exception.
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      step();
+      const auto v = pending[i].value;
+      for (auto p = users[v]; p < users[v + 1]; ++p) {
+        step();
+        enqueue(successors[p]);
+      }
+    }
+    const auto reads = ssa->AllReads();
+    if (reads.size() != result.uses.size()) return Error::kCorrespondence;
+    for (std::size_t i = 0; i < reads.size(); ++i) {
+      step();
+      result.uses[i].overwritten = !unresolved[reads[i].value.value];
+    }
+    return finish();
+  } catch (Error error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
+  }
+}
+}  // namespace abcd::analysis

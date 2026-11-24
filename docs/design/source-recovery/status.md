@@ -19681,3 +19681,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `frame-projection-results.log`、`frame-selection-vm.log`、
   `layout-roundtrip-frame-route.log`、
   `layout-selection-final-tests.log` 和 `6201-6500-frame-projection/manifest.json`。
+
+### 逐相位槽覆盖证明（2026-11-24，Codex）
+
+- 工作值图现在附带确定分配实例的槽覆盖事实。使用现有稀疏 SSA 给每个被
+  观察的槽建立状态。分配 Commit 重置当轮实例，存储 Commit 覆盖初值，
+  原始异常边参与合流。不同分支分别写入也能共同证明覆盖。调用方可提交
+  闭包的实际捕获需求，动态选中的槽保留原有未知状态。
+- 第 6,463 条方法 9099169 的 5 次本地槽读与 PC 22993 的直接闭包捕获均
+  获得覆盖证据。移除 PC 9544 的成功存储，6 项都回到未覆盖。
+  生产路径保留直接读证明，诊断另行根据闭包原指令验证捕获需求。
+  分析峰值约 2.37 MB。原始值域保持独立。
+- 定向 CTest 8/8 通过，新增原生规模覆盖 1/200/201/402 槽、分支各自
+  存储、异常绕过、一次创建观察多个槽和资源边界。API 12/18 O0/O2 的桌面
+  Ark VM 比对包含 32 项提前初始化行为一致、8 项提前读取区分
+  `ReferenceError` 和 `undefined`。
+- 第 6,201–6,500 条生产复扫 299 完整、1 部分，1,501 份产物逐字节一致，
+  峰值 RSS 168,771,584 字节。完整发布仍需验证所有发射出口的帧操作，
+  并将实际源码布局与逐边帧选择、槽初值和保留存储的证明绑定。
+- 证据见 `build/review/vc-data-helper-ordered/` 的
+  `frame-slot-writes-audit.log`、`frame-slot-writes-tests.log`、
+  `slot-overwrite-vm.log` 和 `6201-6500-slot-writes/manifest.json`。

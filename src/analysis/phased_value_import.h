@@ -1,11 +1,11 @@
 #ifndef ABCD_ANALYSIS_PHASED_VALUE_IMPORT_H_
 #define ABCD_ANALYSIS_PHASED_VALUE_IMPORT_H_
 
+#include "abcd/analysis/environment_slot_writes.h"
 #include "abcd/analysis/exception_inputs.h"
 #include "abcd/analysis/value_import.h"
 
 namespace abcd::analysis {
-class EnvironmentFrames;
 // All analyses must belong to the same unchanged BuildExceptionFlow input.
 // Borrowed for this call only; source owners must separately certify creation,
 // module/capture bindings, normalization, dispatch and source-contract premises.
@@ -37,16 +37,19 @@ class FramedValueProgram {
  public:
   [[nodiscard]] const ValueProgram& Graph() const { return imported_.graph; }
   [[nodiscard]] const std::shared_ptr<const EnvironmentFrames>& Frames() const { return frames_; }
-  [[nodiscard]] std::size_t AllocatedBytes() const { return imported_.allocated_bytes; }
-  [[nodiscard]] std::uint64_t Work() const { return imported_.work; }
+  [[nodiscard]] const EnvironmentSlotWrites& SlotWrites() const { return slot_writes_; }
+  [[nodiscard]] std::size_t AllocatedBytes() const { return imported_.allocated_bytes + slot_writes_.AllocatedBytes(); }
+  [[nodiscard]] std::uint64_t Work() const { return imported_.work + slot_writes_.work; }
 
  private:
   friend std::variant<FramedValueProgram, ValueImportFailure>
       BuildFramedValues(const FramedValueInput&, SemanticBudget);
-  FramedValueProgram(ImportedPhases graph, std::shared_ptr<const EnvironmentFrames> frames)
-      : imported_(std::move(graph)), frames_(std::move(frames)) {}
+  FramedValueProgram(ImportedPhases graph, std::shared_ptr<const EnvironmentFrames> frames,
+                     EnvironmentSlotWrites slot_writes)
+      : imported_(std::move(graph)), frames_(std::move(frames)), slot_writes_(std::move(slot_writes)) {}
   ImportedPhases imported_;
   std::shared_ptr<const EnvironmentFrames> frames_;
+  EnvironmentSlotWrites slot_writes_;
 };
 [[nodiscard]] std::variant<FramedValueProgram, ValueImportFailure>
 BuildFramedValues(const FramedValueInput&, SemanticBudget = {});
