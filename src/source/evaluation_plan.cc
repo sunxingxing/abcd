@@ -1116,19 +1116,23 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       admit(selection_budget.Bytes(), 1); step(selection_budget.Work());
       bytes += phased_dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
       phased_dominators = {};
+    }
+    if (plan.literals) {
       // All construction proofs have reported their costs at this point.
-      // Report an unresolved indexed projection before the original module
-      // and phase verifiers consume the remaining selection retry budget.
-      if (plan.literals) for (const auto& object : plan.literals->objects) {
-        step();
-        if (!object.indexed_first ||
-            (!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value])) continue;
+      // An unresolved native literal can retry with the actual work remaining.
+      TreeCheckBudget literal_storage({bytes, work});
+      for (const auto& object : plan.literals->objects) {
+        literal_storage.Step();
+        if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
+            !RequiresNativeObjectLiteral(graph, *plan.literals, object, literal_storage)) continue;
+        step(literal_storage.Work());
         auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
         evidence.plan_cause = LiteralError::kDefinition;
         evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
         measured = true;
         return EvaluationFailure{Error::kUnsupportedOperation, evidence};
       }
+      step(literal_storage.Work());
     }
     if(flow==EvaluationFlow::kNormal){TreeCheckBudget members({bytes,work});BuildMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work());}
     const auto normalized = BuildIntegerNaNs(graph, plan, {bytes, work});
