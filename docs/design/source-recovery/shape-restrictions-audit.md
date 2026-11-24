@@ -6011,3 +6011,15 @@ proposed interval, preserve the original selected binding and physical phi
 transfer. The route's verification repeats the keep-edge check. Compiled tests
 vary short-circuit polarity, control versus eager use, nested optional operands,
 evaluation faults, coercion, and O0/O2 register transport.
+
+## Checked lexical reads in selection prefixes (2026-11-24)
+
+The lexical load and its verified TDZ guard share one source read and one
+selection owner. The guard's operand is a protocol dependency. Predicate
+prefix discovery groups its ordered event with the load, and the phase
+interval still visits both original events. Admission queries catch state
+and staging at the actual throwing guard. This applies to tested values
+inside eager argument expressions even if the read must keep a local
+snapshot for several uses. Differential cases exercise escaped callbacks
+before initialization, initialized reads, repeated reads, and exceptions
+from earlier and later operands.

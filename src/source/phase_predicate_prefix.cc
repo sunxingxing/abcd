@@ -1,4 +1,5 @@
 #include "selection_scope_meet.h"
+#include "checked_read_event.h"
 #include "phase_predicate_prefix.h"
 #include "phase_corridor.h"
 #include "evaluation_aliases.h"
@@ -38,7 +39,11 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
   }
   for (const auto& pair : plan.guarded_reads) {
     budget.Step();
-    if (plan.operations[pair.read.value].kind == EvaluationKind::kInline)
+    // The standalone checked read can be a retained predicate input. Its
+    // guard is part of that one source read even before it is composed.
+    if (plan.operations[pair.read.value].kind == EvaluationKind::kInline ||
+        (plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+         CheckedReadPlacement(plan, pair.read) == CheckedReadOwner::kRoot))
       checked_read(pair.guard, pair.read);
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -161,6 +166,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
       if (discharge_cell_guards && placement == EvaluationKind::kCellGuard &&
           plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
       const auto root = roots[owner->value];
+      if (root == source && GuardedInput(plan, root) && GuardedPeer(plan, root) == *owner) continue;
       target = !conditional.empty() && conditional[source.value] ? root : enclosures[root.value].value_or(root);
     } else if (use.role == OperandRole::kPhiInput && use.incoming) {
       if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
