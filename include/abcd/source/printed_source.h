@@ -132,6 +132,7 @@ struct OmittedClassMember {
   std::vector<FrameCloseArrival> frame_close_arrivals;
   std::optional<std::size_t> frame_binding_candidates;
   bool frame_capture_ancestry_required = false;
+  std::optional<FrameSlotRangeEvidence> frame_slot_range;
 };
 struct PrintedSource {
   SourceText text;

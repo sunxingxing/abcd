@@ -111,6 +111,11 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
           item["frame_binding_candidates"] = *member.frame_binding_candidates;
         if (member.frame_capture_ancestry_required)
           item["frame_capture_ancestry_required"] = true;
+        if (const auto& range = member.frame_slot_range) {
+          item["frame_slot_range"] = {{"pc", range->pc.value}, {"creator", range->creator.value},
+              {"creation_pc", range->creation_pc.value}, {"slot", range->slot.value},
+              {"slots", range->slots}};
+        }
         if (!member.frame_close_arrivals.empty()) {
           DescribeArrivals(item, member.frame_close_arrivals);
         }

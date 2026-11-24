@@ -945,6 +945,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           };
           if (const auto* proof = std::get_if<PhasedFlowFailure>(&gap.failure)) {
             item.node = proof->renewal->frame_join->phase;
+            item.frame_slot_range = proof->frame_slot_range;
             retain(proof->frame_close_arrivals.size() * sizeof(FrameCloseArrival));
             item.frame_close_arrivals = proof->frame_close_arrivals;
             retain((item.frame_close_arrivals.capacity() - item.frame_close_arrivals.size()) * sizeof(FrameCloseArrival));

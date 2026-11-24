@@ -22,6 +22,10 @@
 namespace abcd::source {
 namespace {
 using Error = FamilyFileError;
+struct CaptureCreation {
+  FamilyId parent;
+  analysis::InstructionId site;
+};
 // Ordered active-method set: storage/work depend on this occurrence family,
 // not on every unrelated method in the file. std::set gives logarithmic cycle
 // checks; its rebound allocator charges the actual node before allocation.
@@ -357,7 +361,8 @@ class FamilyReader {
       const auto& renewal = parent.Graph().environment_renewal;
       const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology());
       auto child = ReadMethod(target, &context, InputCaptureMode::kConditional,
-          module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment);
+          module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
+          CaptureCreation{cursor.member, site});
       // The literal home object has no source binding yet: super lookups in an
       // object-literal method stay a typed refusal at its creation.
       if (literal_method || object_method)
@@ -574,16 +579,65 @@ class FamilyReader {
     auto* body = std::get_if<abc::MethodBody>(&decoded);
     return body && analysis::EraseTransparentRethrowRegions(*body) && body->tries.empty();
   }
+  std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
+      std::span<const CloseCaptureDemand> demands, CaptureCreation occurrence) {
+    using namespace analysis;
+    std::uint64_t consumed = 0, skipped = 0;
+    // Demands are ordered by captured depth. Walk each actual creator once,
+    // serving every request in its local prefix before moving to its parent.
+    while (!demands.empty() && work_) {
+      Step();
+      const auto& member = result_.members[occurrence.parent.value];
+      const auto& function = member.function;
+      const auto* phase = function.Phase();
+      const auto creator = phase ? ClassCreator{*phase} : ClassCreator{function.Normal()};
+      const auto* environments = creator.Environments();
+      const auto& sites = creator.Graph().input.sites;
+      if (!environments || environments->flow.renewal || (phase && phase->Phases().ConditionalBindingJoin()) ||
+          occurrence.site.value >= sites.size() || !sites[occurrence.site.value]) return {};
+      const auto& before = environments->flow.before;
+      const auto op = sites[occurrence.site.value]->value;
+      if (op >= before.size() || !before[op]) return {};
+      const auto& index = environments->flow.environments;
+      const auto chain = index.Chain(*before[op]);
+      if (!chain) return {};
+      while (!demands.empty()) {
+        const auto& demand = demands.front();
+        const auto depth = demand.selection.depth.value + skipped - consumed;
+        if (depth >= chain->locals) break;
+        const auto work = 1 + std::bit_width(depth);
+        if (work > work_) return {};
+        Step(work);
+        const auto resolved = index.AncestorAt(*before[op], {static_cast<std::uint32_t>(depth)});
+        const auto* ref = std::get_if<EnvironmentRef>(&resolved);
+        const auto* local = ref ? std::get_if<EnvironmentId>(ref) : nullptr;
+        const auto* frame = local ? index.Find(*local) : nullptr;
+        if (!frame) return {};
+        if (demand.selection.slot.value >= frame->allocation.slots) {
+          const auto& instruction = creator.Instructions()[occurrence.site.value];
+          return FrameSlotRangeEvidence{demand.pc, creator.Method(), instruction.origin.value_or(instruction.pc),
+              demand.selection.slot, frame->allocation.slots};
+        }
+        demands = demands.subspan(1);
+      }
+      if (!member.incoming) return {};
+      consumed += chain->locals;
+      skipped += chain->outer.value;
+      occurrence = {member.incoming->parent, member.incoming->site};
+    }
+    return {};
+  }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
-      const InheritedModuleInput* inherited = nullptr, bool carried_environment = false) {
+      const InheritedModuleInput* inherited = nullptr, bool carried_environment = false,
+      std::optional<CaptureCreation> occurrence = {}) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
     try {
       MethodTiming timing(index_.methods[position.value].offset, elapsed);
       auto function = [&] {
         const MethodPerformanceScope performance(MethodPhase::kRead);
-        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment);
+        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment, occurrence);
       }();
       timing.Finish();
       function.Elapsed() = elapsed;
@@ -592,7 +646,7 @@ class FamilyReader {
   }
   FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
-      bool carried_environment) {
+      bool carried_environment, std::optional<CaptureCreation> occurrence) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const bool regions = index_.methods[position.value].code->try_count &&
@@ -617,6 +671,7 @@ class FamilyReader {
           failed->work += budget_.work - work_;
         }
         if (auto* failed = std::get_if<PhasedFlowFailure>(error); failed && IsOmittablePhasedFrame(*failed)) {
+          if (occurrence) failed->frame_slot_range = FindCloseSlotRange(failed->close_capture_demands, *occurrence);
           failed->allocated_bytes += budget_.bytes - bytes_;
           failed->work += budget_.work - work_;
         }
@@ -624,7 +679,7 @@ class FamilyReader {
           failed->input_gap->allocated_bytes += budget_.bytes - bytes_;
           failed->input_gap->work += budget_.work - work_;
         }
-        Fail(*error);
+        Fail(std::move(*error));
       }
       auto function = std::get<FilePhasedFunction>(std::move(read));
       Admit(function.AllocatedBytes(), 1); Step(function.Work());

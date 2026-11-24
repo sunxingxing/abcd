@@ -1,6 +1,7 @@
 #include "abcd/analysis/module_initialization.h"
 #include "phased_method.h"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -343,6 +344,64 @@ std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
   quota.Step(framed.flow.nodes.size() * kVisitsPerPhase);
   return {};
 }
+
+std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
+    const analysis::ExceptionBindingView& view, std::span<const FrameCloseArrival> arrivals, PhaseBudget& owner) {
+  using namespace analysis;
+  if (view.CaptureAncestry() != EnvironmentCaptureAncestry::kPreserveChain) return {};
+  PhaseBudget scratch(owner.Remaining());
+  std::vector<EnvironmentFrameEdge> transitions, inactive;
+  std::vector<ExceptionNodeId> observations;
+  const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t count) {
+    scratch.Admit(count, sizeof(T));
+    rows.reserve(count);
+    scratch.Admit(rows.capacity() - count, sizeof(T));
+  };
+  reserve(transitions, arrivals.size());
+  reserve(inactive, arrivals.size());
+  for (const auto& arrival : arrivals) {
+    scratch.Step();
+    auto& edges = arrival.kind == FrameCloseArrivalKind::kCloseFailure ? transitions : inactive;
+    edges.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
+  }
+  if (transitions.empty()) return {};
+  reserve(observations, view.Bindings().size());
+  for (const auto& binding : view.Bindings()) {
+    scratch.Step();
+    observations.push_back({binding.instruction});
+  }
+  auto traced = ProveEnvironmentCaptureTransition(flow, transitions, {}, observations, scratch.Remaining(), inactive);
+  const auto* proof = std::get_if<EnvironmentCaptureTransitionProof>(&traced);
+  if (!proof) return {};
+  scratch.Admit(proof->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
+  scratch.Step(proof->work);
+
+  std::vector<CloseCaptureDemand> reads;
+  reserve(reads, proof->sites.size());
+  for (std::size_t i = 0; i < proof->sites.size(); ++i) {
+    scratch.Step();
+    const auto& site = proof->sites[i];
+    if (!site.after_transition) continue;
+    const auto& insn = flow.instructions[flow.nodes[site.phase.value].instruction.value];
+    const auto* load = std::get_if<LexicalLoad>(&insn.operation);
+    const auto* store = std::get_if<LexicalStore>(&insn.operation);
+    if (!load && !store) return {};
+    const auto& address = load ? load->address : store->address;
+    const auto [locals, outer] = *site.after_transition;
+    if (address.depth.value < locals) continue;
+    const auto selected = std::uint64_t{outer.value} + address.depth.value - locals;
+    const auto* nominal = std::get_if<CapturedDepth>(&view.Bindings()[i].binding.environment);
+    if (selected > UINT32_MAX || (nominal && nominal->value == selected)) continue;
+    reads.push_back({insn.origin.value_or(insn.pc), {{static_cast<std::uint32_t>(selected)}, address.slot}});
+  }
+  std::sort(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {
+    scratch.Step();
+    return std::pair{a.selection.depth, a.pc} < std::pair{b.selection.depth, b.pc};
+  });
+  owner.Admit(reads.capacity(), sizeof(CloseCaptureDemand));
+  owner.Step(scratch.Work());
+  return reads;
+}
 }  // namespace
 
 PhasedMethod::PhasedMethod(std::unique_ptr<const Storage> storage) : storage_(std::move(storage)) {}
@@ -594,8 +653,17 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         auto candidate = BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
                         const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
                             context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
-                        if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft)
+                        if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {
                           failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
+                          if (context.CreationSite() && !context.ClassContext()) {
+                            try {
+                              failure.close_capture_demands = CloseCaptureDemands(framed.flow, *failure.frame_bindings,
+                                  failure.frame_close_arrivals, bindings);
+                            } catch (Error error) {
+                              if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+                            }
+                          }
+                        }
                         physical.Admit(bindings.Bytes()); physical.Step(bindings.Work());
                         if (candidate && (partial || lexical_bindings == LexicalBindingMode::kDraft)) {
                           if (partial) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(

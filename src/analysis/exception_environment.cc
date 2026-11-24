@@ -261,6 +261,7 @@ struct CaptureRouteTable {
   std::span<RouteDepth> after_transition = {};
   std::span<const std::uint8_t> transition_edges = {};
   std::span<const std::uint8_t> blocked_commits = {};
+  std::span<const std::uint8_t> inactive_edges = {};
 };
 
 void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, CaptureRouteQuota& quota) {
@@ -299,10 +300,11 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, Capt
     }
     for (std::size_t j = 0; j < node.successor_count; ++j) {
       quota.Step();
+      const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << j);
+      if (!table.inactive_edges.empty() && (table.inactive_edges[phase.value] & bit)) continue;
       const auto target = node.successors[j].target;
       if (target.value >= table.before_transition.size()) throw CaptureRouteError::kInput;
-      const bool changes = !table.transition_edges.empty() &&
-          (table.transition_edges[phase.value] & (std::uint8_t{1} << j));
+      const bool changes = !table.transition_edges.empty() && (table.transition_edges[phase.value] & bit);
       const bool next_state = transitioned || changes;
       if (next_state && table.blocked_commits[target.value]) continue;
       if (transitioned && changes) throw CaptureRouteError::kCorrespondence;
@@ -364,7 +366,7 @@ std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironment
 std::variant<EnvironmentCaptureTransitionProof, EnvironmentFrameError>
 ProveEnvironmentCaptureTransition(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> transitions,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
-    SemanticBudget budget) {
+    SemanticBudget budget, std::span<const EnvironmentFrameEdge> inactive) {
   using Error = EnvironmentFrameError;
   try {
     const auto count = flow.nodes.size();
@@ -373,23 +375,30 @@ ProveEnvironmentCaptureTransition(const ExceptionFlow& flow, std::span<const Env
     quota.Step(count);
     std::pmr::vector<RouteDepth> before(count, {}, &quota.memory), after(count, {}, &quota.memory);
     std::pmr::vector<std::uint8_t> edges(count, 0, &quota.memory), blocked(count, 0, &quota.memory);
-    for (const auto& edge : transitions) {
-      quota.Step();
-      if (edge.source.value >= count) return Error::kInput;
-      const auto& node = flow.nodes[edge.source.value];
-      if (edge.ordinal >= node.successors.size() || edge.ordinal >= node.successor_count ||
-          node.successors[edge.ordinal].kind != edge.kind) return Error::kInput;
-      const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << edge.ordinal);
-      if (edges[edge.source.value] & bit) return Error::kInput;
-      edges[edge.source.value] |= bit;
-    }
+    std::pmr::vector<std::uint8_t> excluded(&quota.memory);
+    if (!inactive.empty()) { quota.Step(count); excluded.resize(count); }
+    const auto index_edges = [&](std::span<const EnvironmentFrameEdge> list, std::span<std::uint8_t> mask) {
+      for (const auto& edge : list) {
+        quota.Step();
+        if (edge.source.value >= count) throw Error::kInput;
+        const auto& node = flow.nodes[edge.source.value];
+        if (edge.ordinal >= node.successors.size() || edge.ordinal >= node.successor_count ||
+            node.successors[edge.ordinal].kind != edge.kind) throw Error::kInput;
+        const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << edge.ordinal);
+        if ((mask[edge.source.value] & bit) ||
+            (!excluded.empty() && (excluded[edge.source.value] & bit))) throw Error::kInput;
+        mask[edge.source.value] |= bit;
+      }
+    };
+    index_edges(inactive, excluded);
+    index_edges(transitions, edges);
     for (const auto phase : blocked_commits) {
       quota.Step();
       if (phase.value >= count || flow.nodes[phase.value].phase != ExceptionPhase::kCommit ||
           blocked[phase.value]) return Error::kInput;
       blocked[phase.value] = 1;
     }
-    TraceCaptureRoutes(flow, {before, after, edges, blocked}, quota);
+    TraceCaptureRoutes(flow, {before, after, edges, blocked, excluded}, quota);
     EnvironmentCaptureTransitionProof proof;
     if (observations.size() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
       return Error::kResourceLimit;

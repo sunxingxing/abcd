@@ -11,6 +11,15 @@ struct FrameCloseArrival {
   analysis::ExceptionNodeId source;
   std::uint8_t successor;
 };
+// A close path selects a known creator allocation whose slot capacity is
+// smaller than the operand. Unknown ancestor capacity does not form evidence.
+struct FrameSlotRangeEvidence {
+  abc::CodeOffset pc;
+  abc::EntityOffset creator;
+  abc::CodeOffset creation_pc;
+  analysis::LexicalSlot slot;
+  std::uint16_t slots;
+};
 struct ConditionalFrameBinding {
   abc::EntityOffset method;
   abc::CodeOffset join;

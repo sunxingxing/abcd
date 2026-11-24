@@ -774,6 +774,15 @@ std::uint64_t CheckCaptureTransition(std::size_t padding) {
       EnvironmentFrameError::kCorrespondence);
   test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow,
       std::span(transitions).first(1), commits, sites)) == EnvironmentFrameError::kCorrespondence);
+  const auto one = std::span(transitions).first(1);
+  const auto inactive = std::span(transitions).last(1);
+  const auto filtered = ProveEnvironmentCaptureTransition(flow, one, commits, sites, {}, inactive);
+  const auto& filtered_proof = std::get<EnvironmentCaptureTransitionProof>(filtered);
+  const auto& selected = filtered_proof.sites[0];
+  test::Check(selected.before_transition && selected.before_transition->outer == CapturedDepth{0} &&
+      selected.after_transition && selected.after_transition->outer == CapturedDepth{1});
+  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow,
+      transitions, commits, sites, {}, inactive)) == EnvironmentFrameError::kInput);
   const ExceptionNodeId not_commit[]{sites[0]};
   test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, not_commit, sites)) ==
       EnvironmentFrameError::kInput);

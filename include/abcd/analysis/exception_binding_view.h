@@ -31,12 +31,13 @@ struct EnvironmentCaptureTransitionProof {
 // The caller must prove that the listed Commit phases cannot execute in the
 // second state, e.g. a property access on a proved nullish receiver. All
 // exceptional successors of the corresponding Before phase still participate.
+// Inactive edges require independent evidence that the arc cannot execute.
 // A second transition or an ambiguous chain at a requested phase refuses the
 // proof. Slot identities and values remain separate obligations.
 [[nodiscard]] std::variant<EnvironmentCaptureTransitionProof, EnvironmentFrameError>
 ProveEnvironmentCaptureTransition(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
-    SemanticBudget = {});
+    SemanticBudget = {}, std::span<const EnvironmentFrameEdge> inactive = {});
 
 // Source binding candidates use representative arrivals to identify lexical
 // declarations. The physical graph still governs all effects and slot values.
