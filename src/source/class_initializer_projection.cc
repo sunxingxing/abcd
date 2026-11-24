@@ -1,5 +1,6 @@
 #include "class_initializers.h"
 #include "../analysis/value_edits.h"
+#include "../analysis/value_phi.h"
 #include "class_self_order.h"
 #include "effect_order.h"
 #include "abcd/analysis/value_environment.h"
@@ -8,6 +9,66 @@
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
+namespace {
+// Use one SSA identity index for the local Sendable writes. The environment
+// verifier owns slot addressing, including ancestor slots and Commit state.
+// Static initializer ordering is checked separately on the same write facts.
+template <class Step, class Admit>
+void FindSendableClassStores(const analysis::ValueProgram& graph,
+    const analysis::ValueEnvironments& topology, analysis::SemanticBudget& budget,
+    std::vector<SendableClassStore>& stores, const Step& step, const Admit& admit) {
+  using namespace analysis;
+  using Error = ClassInitializerError;
+  std::optional<ValueIdentities> identities;
+  for (const auto& site : topology.flow.bindings) {
+    step();
+    if (site.instruction >= graph.ops.size()) throw Error::kInput;
+    const auto& op = graph.ops[site.instruction];
+    const auto* environment = std::get_if<EnvironmentId>(&site.binding.environment);
+    if (!environment || !std::holds_alternative<SendableStore>(op.operation)) continue;
+    if (op.life != ValueLife::kLive || !HasOrderedEffect(op) || op.use_count != 1 ||
+        op.first_use.value >= graph.uses.size()) throw Error::kInput;
+    const auto& use = graph.uses[op.first_use.value];
+    const auto* value = std::get_if<ValueId>(&use.operand);
+    if (!value || use.role != OperandRole::kStoredValue ||
+        use.owner != decltype(use.owner){OpId{site.instruction}} ||
+        value->value >= graph.values.size()) throw Error::kInput;
+    if (!identities) {
+      auto analyzed = AnalyzeValueIdentities(graph, budget);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
+        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kInput;
+      }
+      identities.emplace(std::get<ValueIdentities>(std::move(analyzed)));
+      admit(identities->canonical.capacity(), sizeof(ValueId));
+      step(identities->work);
+    }
+    const auto root = identities->canonical[value->value];
+    const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
+    if (!result) continue;
+    const auto& producer = graph.ops[result->op.value];
+    const auto* creation = std::get_if<ValueClassCreation>(&producer.operation);
+    if (!creation || creation->kind != abc::ClassKind::kSendable) continue;
+    if (stores.size() == stores.capacity()) {
+      const auto previous = stores.capacity();
+      const auto capacity = previous ? previous * 2 : 1;
+      if (capacity <= previous) throw Error::kResourceLimit;
+      admit(capacity, sizeof(SendableClassStore));
+      stores.reserve(capacity);
+      admit(stores.capacity() - capacity, sizeof(SendableClassStore));
+      budget.bytes += previous * sizeof(SendableClassStore);
+    }
+    stores.push_back({result->op, OpId{site.instruction}, *environment,
+                      site.binding.slot, std::nullopt});
+  }
+  if (identities) budget.bytes += identities->canonical.capacity() * sizeof(ValueId);
+  std::sort(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
+    step(); return a.store < b.store;
+  });
+}
+}  // namespace
+
 std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
     analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
@@ -27,6 +88,8 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         sendable->revision == graph.revision && sendable->cfg_revision == graph.cfg_revision &&
         sendable->flow.before.size() == graph.ops.size()));
     ClassProjection result;
+    if (sendable)
+      FindSendableClassStores(graph, *sendable, budget, result.sendable_stores, step, admit);
     // Stored instance initializers are discovered from this same graph, so
     // every projection consumer sees them; class syntax must then print them.
     std::optional<ClassInitializerCalls> discovered;
@@ -292,30 +355,20 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         // must occur after the call on all paths. Numeric placement says nothing
         // about an observer in a bypass arm or an earlier loop iteration.
         if (order.Before(graph, call.call, op.block, op.order)) continue;
-        const auto* shared_store = std::get_if<SendableStore>(&op.operation);
-        if (shared_store && sendable && occurrence.role == OperandRole::kStoredValue &&
+        if (sendable && std::holds_alternative<SendableStore>(op.operation) &&
+            occurrence.role == OperandRole::kStoredValue &&
             std::get<ValueClassCreation>(creation.operation).kind == abc::ClassKind::kSendable) {
           const auto& head = sendable->flow.before[call.creation.value];
           require(head && head == sendable->flow.before[owner->value], Error::kFlow);
-          step(std::numeric_limits<std::uint32_t>::digits);
-          const auto bound = sendable->flow.environments.Resolve(
-              *head, {shared_store->address.depth, shared_store->address.slot});
-          const auto* binding = std::get_if<LexicalBinding>(&bound);
-          require(binding && std::holds_alternative<EnvironmentId>(binding->environment) &&
-              op.use_count == 1 && HasOrderedEffect(op) && !effects[owner->value] &&
+          const auto store = std::lower_bound(result.sendable_stores.begin(),
+              result.sendable_stores.end(), *owner, [&](const auto& candidate, OpId id) {
+                step(); return candidate.store < id;
+              });
+          require(store != result.sendable_stores.end() && store->store == *owner &&
+              store->creation == call.creation && !store->initializer_call && !effects[owner->value] &&
               order.Before(graph, call.creation, op.block, op.order) &&
               order.Before(graph, *owner, invoke.block, invoke.order), Error::kFlow);
-          if (result.sendable_stores.size() == result.sendable_stores.capacity()) {
-            const auto capacity = result.sendable_stores.capacity();
-            const auto next = capacity ? capacity * 2 : 1;
-            require(next > capacity, Error::kResourceLimit);
-            admit(next, sizeof(SendableClassStore));
-            result.sendable_stores.reserve(next);
-            admit(result.sendable_stores.capacity() - next, sizeof(SendableClassStore));
-            budget.bytes += capacity * sizeof(SendableClassStore);
-          }
-          result.sendable_stores.push_back({call.creation, call.call, *owner,
-              std::get<EnvironmentId>(binding->environment), binding->slot});
+          store->initializer_call = call.call;
           // Preserve the store in the effect chain and outside the projected
           // owners. A static initializer may read this exact module slot.
           effects[owner->value] = call.creation;

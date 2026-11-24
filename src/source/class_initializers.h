@@ -54,13 +54,14 @@ enum class ClassInitializerError : std::uint8_t { kInput, kFlow, kResourceLimit,
 // Prototype reads with surviving later uses remain ordinary operations; this
 // list also carries their spelling obligation. Initializer/accessor interleaving
 // within one class remains rejected until their common ordering is proved.
-// A retained effect in the initializer corridor. The environment identity is
-// relative to the creator's checked Sendable module topology. Source syntax
-// still has to reproduce the write before any possible initializer read.
+// A retained class-valued write in the creator's Sendable module topology.
+// The optional call witnesses membership in the verified static initializer
+// corridor. A write alone proves neither single assignment nor source binding.
 struct SendableClassStore {
-  analysis::OpId creation, initializer_call, store;
+  analysis::OpId creation, store;
   analysis::EnvironmentId environment;
   analysis::LexicalSlot slot;
+  std::optional<analysis::OpId> initializer_call;
   bool operator==(const SendableClassStore&) const = default;
 };
 struct ClassProjection {
@@ -69,7 +70,7 @@ struct ClassProjection {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
-  std::vector<SendableClassStore> sendable_stores;
+  std::vector<SendableClassStore> sendable_stores;  // Sorted by store.
 };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
