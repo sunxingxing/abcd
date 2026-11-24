@@ -941,8 +941,9 @@ tail_completion；module root 沿用 module_completion，位置在 module owner
 显式 AllowPartial 下，只有原成员根的 normal SemanticProofFailure 或 phased
 ExceptionInputFailure 的 kInternalValue 可产生 `ClassMemberOmission`。
 真正的 ClassTreeContext 仍从同一文件、profile、角色和 literal occurrence 解析；
-它不是一个代替输入证明的 FunctionTree。签名/正文都没有恢复时只输出安全的
-数值身份注释，不合成空函数、return、throw 或成功 source receipt。
+它不是一个代替输入证明的 FunctionTree。正文未恢复时，从已验证的创建点保留静态或原型位置、方法种类、属性名和
+函数 length。动态键只标明 computed。缺口写成单行注释，属性名按字符串字面量
+转义。函数 length 不提供默认值、rest 或参数名。
 
 `DraftPrepared` 独立检查每个缺失槽与 omission 的顺序、身份、原始创建 PC、
 property、site 及类型化原因。`BodiesPrepared` 对任何 omission 返回 false；
