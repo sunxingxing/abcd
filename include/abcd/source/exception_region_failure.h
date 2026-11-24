@@ -11,6 +11,13 @@ struct FrameCloseArrival {
   analysis::ExceptionNodeId source;
   std::uint8_t successor;
 };
+struct ConditionalFrameBinding {
+  abc::EntityOffset method;
+  abc::CodeOffset join;
+  std::size_t bindings;
+  bool preserve_ancestry;
+  std::vector<FrameCloseArrival> arrivals;
+};
 // A normal exit is either a real original edge or a nested region summary.
 // Continuation is the proven corridor endpoint; target is the raw edge target.
 struct ExceptionExitEvidence {

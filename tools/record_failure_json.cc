@@ -36,6 +36,20 @@ nlohmann::json DescribeReference(const source::CallReferenceEvidence& evidence) 
   if (evidence.route) reference["route"] = source::CallRouteJson(*evidence.route);
   return reference;
 }
+void DescribeArrivals(nlohmann::json& item, std::span<const source::FrameCloseArrival> edges) {
+  auto& arrivals = item["frame_close_arrivals"] = nlohmann::json::array();
+  for (const auto& arrival : edges) {
+    const auto kind = [&] {
+      switch (arrival.kind) {
+        case source::FrameCloseArrivalKind::kCloseFailure: return "close_failure";
+        case source::FrameCloseArrivalKind::kNonThrowingComparison: return "non_throwing_comparison";
+      }
+      std::terminate();
+    }();
+    arrivals.push_back({{"pc", arrival.pc.value}, {"kind", kind},
+        {"source", arrival.source.value}, {"successor", arrival.successor}});
+  }
+}
 }  // namespace
 
 void ReportSlowMethod(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
@@ -50,6 +64,13 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
     using T = std::decay_t<decltype(failure)>;
     if constexpr (std::is_same_v<T, source::PrintedSource>) {
       if(failure.arkts)record["source_language"]="arkts";
+      for (const auto& gap : failure.conditional_bindings) {
+        nlohmann::json item{{"method", gap->method.value}, {"pc", gap->join.value},
+            {"frame_binding_candidates", gap->bindings},
+            {"frame_capture_ancestry_required", gap->preserve_ancestry}};
+        DescribeArrivals(item, gap->arrivals);
+        record["source_conditional_bindings"].push_back(std::move(item));
+      }
       if (failure.omitted_members.empty()) return;
       auto& omissions = record["source_omitted_members"];
       omissions = nlohmann::json::array();
@@ -91,18 +112,7 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if (member.frame_capture_ancestry_required)
           item["frame_capture_ancestry_required"] = true;
         if (!member.frame_close_arrivals.empty()) {
-          auto& arrivals = item["frame_close_arrivals"] = nlohmann::json::array();
-          for (const auto& arrival : member.frame_close_arrivals) {
-            const auto kind = [&] {
-              switch (arrival.kind) {
-                case source::FrameCloseArrivalKind::kCloseFailure: return "close_failure";
-                case source::FrameCloseArrivalKind::kNonThrowingComparison: return "non_throwing_comparison";
-              }
-              std::terminate();
-            }();
-            arrivals.push_back({{"pc", arrival.pc.value}, {"kind", kind},
-                {"source", arrival.source.value}, {"successor", arrival.successor}});
-          }
+          DescribeArrivals(item, member.frame_close_arrivals);
         }
         omissions.push_back(std::move(item));
       }

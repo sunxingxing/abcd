@@ -150,6 +150,7 @@ struct PrintedSource {
   bool incomplete = false;
   bool arkts = false;
   std::vector<OmittedClassMember> omitted_members;
+  std::vector<std::shared_ptr<const ConditionalFrameBinding>> conditional_bindings;
   std::vector<std::shared_ptr<const FailureCauseChain>> omission_causes;
   std::vector<EnvironmentCleanupSite> environment_cleanup;
   std::optional<HostOperationRequirements> host_operations;

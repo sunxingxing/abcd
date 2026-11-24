@@ -18,6 +18,7 @@
 
 namespace abcd::source {
 class ClassInnerScopeProof;
+struct ConditionalFrameBinding;
 struct PropertyId { std::uint32_t value = 0; auto operator<=>(const PropertyId&) const = default; };
 struct SymbolId { std::uint32_t value = 0; auto operator<=>(const SymbolId&) const = default; };
 struct ParameterId { std::uint32_t value = 0; auto operator<=>(const ParameterId&) const = default; };
@@ -563,6 +564,11 @@ struct FunctionTree {
   std::vector<OpPlacement> operations;
   std::vector<SignaturePlacement> signature;
   std::vector<RecoveryIssue> recovery_issues;
+  // A representative binding view reconstructs the body on ordinary arrivals.
+  // It cannot certify lexical reads after a caught iterator-close failure.
+  std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
+  // Block-indexed physical slot order for native Ark lexical capture.
+  std::vector<std::vector<SymbolId>> native_capture_slots;
   std::optional<ScopeId> module_scope;
   std::vector<TreeModuleAlias> modules;
   // Creation-proven runtime name. Without self, computed data-property

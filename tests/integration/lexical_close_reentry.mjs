@@ -220,31 +220,32 @@ try {
       assert.equal(classRecord.source_complete, false, label);
       assert.equal(classRecord.executable, false, label);
       assert.ok(classRecord.incomplete_source, label);
-      assert.equal(classRecord.source_omitted_members.length, 1, label);
-      assert.deepEqual(classRecord.source_omitted_members[0].causes, cause, label);
-      const arrivals = classRecord.source_omitted_members[0].frame_close_arrivals;
+      assert.equal(classRecord.source_omitted_members, undefined, label);
+      assert.equal(classRecord.source_conditional_bindings.length, 1, label);
+      const [binding] = classRecord.source_conditional_bindings;
+      const arrivals = binding.frame_close_arrivals;
       assert.deepEqual(arrivals.map(({kind}) => kind).sort(),
         ['close_failure', 'close_failure', 'non_throwing_comparison'], label);
       assert.equal(new Set(arrivals.map(({source, successor}) => `${source}/${successor}`)).size, arrivals.length, label);
-      assert.ok(classRecord.source_omitted_members[0].frame_binding_candidates > 0, label);
-      assert.equal(classRecord.source_omitted_members[0].frame_capture_ancestry_required, true, label);
+      assert.ok(binding.frame_binding_candidates > 0, label);
+      assert.equal(binding.frame_capture_ancestry_required, true, label);
       const draft = readFileSync(join(partial, classRecord.incomplete_source), 'utf8');
       assert.match(draft, /INCOMPLETE/);
       assert.match(draft, /static intact\(/);
-      assert.doesNotMatch(draft, /static (?:async )?probe\(/);
+      assert.match(draft, /static (?:async )?probe\(/);
       const {positions} = JSON.parse(readFileSync(join(partial, classRecord.method_positions)));
       assert.ok(positions.length, label);
-      assert.ok(positions.every(({method}) => method !== classRecord.source_omitted_members[0].method), label);
+      assert.ok(positions.some(({method}) => method === binding.method), label);
       const bytes = Buffer.from(draft);
       assert.ok(positions.some(({begin, end}) => bytes.subarray(begin[0], end[0]).toString().includes(' + 1')), label);
       const {Fixture} = await load(draft);
       for (const value of [-3, 0, 7, 'a']) assert.equal(Fixture.intact(value), value + 1, label);
-      assert.equal(Object.hasOwn(Fixture, 'probe'), false, label);
+      assert.equal(typeof Fixture.probe, 'function', label);
       ++partialClasses;
 
       if (semantic) {
         const inspection = spawnSync(semantic, [partial + '.abc',
-          String(classRecord.source_omitted_members[0].method), '--record-source-draft'], {encoding: 'utf8'});
+          String(binding.method), '--record-source-draft'], {encoding: 'utf8'});
         assert.equal(inspection.status, 1, `${label} ${inspection.stderr}`);
         const report = JSON.parse(inspection.stdout);
         assert.equal(report.source_complete, false, label);
@@ -257,7 +258,7 @@ try {
         assert.match(report.draft_source, /\bfor\s*\([^\n]*\bof\b/, label);
         const candidateBytes = Buffer.from(report.draft_source);
         assert.ok(report.draft_method_positions.every(({method}) =>
-          method === classRecord.source_omitted_members[0].method), label);
+          method === binding.method), label);
         assert.ok(report.draft_method_positions.some(({begin, end}) =>
           candidateBytes.subarray(begin[0], end[0]).toString().includes('for (')), label);
         const candidate = output + '-draft.js';

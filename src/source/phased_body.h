@@ -74,7 +74,7 @@ bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);
 enum class IteratorSurface : std::uint8_t { kNative, kAllowHost };
-enum class LexicalBindingMode : std::uint8_t { kStrict, kDraft };
+enum class LexicalBindingMode : std::uint8_t { kStrict, kPartialMember, kDraft };
 // Owns original exception analyses and the checked working body before child
 // evaluation. Family discovery must inspect actual creation operations here,
 // then discharge child/capture obligations before constructing source trees.
@@ -110,6 +110,7 @@ class PhasedBody {
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const abc::MethodBody&, const TreeCensusFailure&, analysis::SemanticBudget);
   const analysis::ValueProgram& Graph() const;
+  std::shared_ptr<const ConditionalFrameBinding> ConditionalBindingJoin() const;
   std::shared_ptr<const PhasedOmissionRefusal> OmissionRefusal() const;
   const PhasedClassSites& Classes() const;
   const RouteInputIdentity& Identity() const;

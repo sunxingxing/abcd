@@ -297,7 +297,7 @@ class TreePrinter {
     Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
-    Result().incomplete = !Tree().recovery_issues.empty();
+    Result().incomplete = !Tree().recovery_issues.empty() || bool(Tree().conditional_binding_join);
     Site(TreePrintSite::kPositionTable);
     Array(Result().parameters, Tree().parameters.size()); Array(Result().expressions, Tree().expressions.size());
     Array(Result().properties, Tree().properties.size()); Array(Result().statements, Tree().statements.size());
@@ -426,7 +426,7 @@ class TreePrinter {
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
       Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
           ClassRoot() ? FunctionFragment::kClassMember : FunctionFragment::kConditionalExpression;
-      Result().incomplete = !Tree().recovery_issues.empty();
+      Result().incomplete = !Tree().recovery_issues.empty() || bool(Tree().conditional_binding_join);
       if (!Tree().modules.empty() && scope_ && scope_->module_enclosure) {
         if (!family_->members[i].record) throw Error::kUnsupportedContext;
         has_external_binding_ = true;
@@ -1577,7 +1577,13 @@ class TreePrinter {
       Run(EndFunction{start.grouped}); return;
     }
     if (Result().incomplete) {
-      Append("/* INCOMPLETE: partial decompilation; not executable-equivalent. */");
+      if (Tree().conditional_binding_join) {
+        Append("/* INCOMPLETE: lexical binding after caught iterator close, input PC ");
+        Append(std::to_string(Tree().conditional_binding_join->join.value));
+        Append(". */");
+      } else {
+        Append("/* INCOMPLETE: partial decompilation; not executable-equivalent. */");
+      }
       // Nested function expressions can follow return/throw. A newline inside
       // this annotation would insert a semicolon before the recovered value.
       Append(family_ && current_ != family_->root.value ? " " : "\n");
@@ -2217,6 +2223,25 @@ class TreePrinter {
     if(at.id==Tree().body && Tree().sendable) {
       Run(Indent{at.depth+1});Append("\"use sendable\";\n");
     }
+    if (!Tree().native_capture_slots.empty()) {
+      const auto& slots = Tree().native_capture_slots[at.id.value];
+      if (!slots.empty()) {
+        Result().arkts = true;
+        const auto inner = at.depth + (at.id != Tree().body || !ProgramBody());
+        if (at.id != Tree().body) { Run(Indent{inner}); Append("for (;;) {\n"); }
+        Run(Indent{inner + (at.id != Tree().body)});
+        // es2abc assigns captured slots during binding, before dead-code
+        // elimination. The arrow never executes and reads no uninitialized cell.
+        Append("if (false) { void (() => [");
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+          Step();
+          if (i) Append(", ");
+          Name(slots[i]);
+        }
+        Append("]); }\n");
+        if (at.id != Tree().body) ++at.depth;
+      }
+    }
     Push(BlockCursor{at.id, 0, at.depth});
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
@@ -2751,6 +2776,12 @@ class TreePrinter {
     if ((!tail || at.index < end) && !relocated && !(at.index && moved(at.index - 1))) Boundary({at.id, at.index});
     const bool elements = StaticBody() && !static_sequences_.empty() && static_sequences_[at.id.value];
     const bool root = elements || (ProgramBody() && at.id == Tree().body) || at.form!=BlockForm::kBraced;
+    if (at.index == end && !elements && at.id != Tree().body && at.form == BlockForm::kBraced &&
+        !Tree().native_capture_slots.empty() && !Tree().native_capture_slots[at.id.value].empty()) {
+      --at.depth;
+      Run(Indent{at.depth + 2}); Append("break;\n");
+      Run(Indent{at.depth + 1}); Append("}\n");
+    }
     if (at.index == end) { if (!root) { Run(Indent{at.depth}); Append("}"); } return; }
     Push(BlockCursor{at.id, at.index + 1, at.depth, at.form});
     if (relocated) return;

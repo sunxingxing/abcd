@@ -20275,3 +20275,11 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 已在同一输入上独立复现下一条既有失败，第 6,503 条 ConditionUtil
   的 matchCondition（实体 9120591）在树的绑定校验阶段被拒绝。
   见 build/review/condition-util-ordered/baseline/manifest.json。
+
+### 正常导出第 6,463 条的异步凭证筛选方法（2026-11-24，Codex）
+
+- 对有已分类的迭代器关闭异常来边、且可建立代表绑定视图的类成员，部分恢复沿同一次函数准备继续构树。正式源码包含方法体及其输入位置。清单的 `source_conditional_bindings` 保存方法、合流 PC、候选绑定数量和物理关闭来边；该成员没有完整绑定回执。
+- 当子方法需要创建者的原始祖先链时，沿类创建点的环境索引取得各分配的槽顺序并对应到声明块。Ark 输出在不可达的箭头函数中引用这些槽，用只运行一次的循环保持嵌套块的独立环境。检查已有的无标签跳转是否会改变目标。同一声明块无法区分多个原始分配，或槽声明不齐时，保留条件绑定标记。
+- `VCDataHelper.ts`（9098704）的正式产物包含静态异步 `filterVerifiableCredentials`（9099169）和 6,018 条方法位置映射。实测中提前返回的迭代器关闭抛错后，若再次取到元素，仍先读取 issuer 并调用 toString，随后在 undefined 上读取成员时报 TypeError。旧稿在调用步骤才报错。若已耗尽，则保留成功结果。
+- 使用 SDK Ark VM 在原始 ABC 的测试副本中将模块导入绑定到固定替身，保留方法指令的控制流、异常表和创建者帧。原始样本未修改。正式源码回编译到 API 18 的 O0/O2，各 23 个场景的返回、异常、事件顺序和可变输出与原方法一致，涵盖关闭的 getter、调用、非对象结果、返回对象求值、正常筛选、去重和审计。两份回编译稿的帧验证各覆盖 16 个观察点。正常导出仍是 `source_status=4`，PC 5560 的原生帧选择尚未形成可用于任意输入的完整源码回执。
+- 两组定向 CTest 分别为 4/4 和 7/7，另直接运行了真实记录的 SDK O0/O2 原生回归。记录定向导出的进程峰值 RSS 为 170,868,736 字节，方法触发 1 秒告警并完成。证据位于 `build/review/vc-data-helper-ordered/native-method/` 的 `final-record/manifest.json`、`VCDataHelper.ets`、`native-comparison.json` 和 `related-tests.log`。
