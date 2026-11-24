@@ -10,8 +10,20 @@ namespace abcd::analysis {
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySelectionProjection(
     const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
     SemanticBudget budget) const {
+  return CompareSelections(projected, observations, nullptr, budget);
+}
+
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAlignedSelections(
+    const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
+    const EnvironmentFrameSelectionAlignment& alignment, SemanticBudget budget) const {
+  return CompareSelections(projected, observations, &alignment, budget);
+}
+
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::CompareSelections(
+    const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
+    const EnvironmentFrameSelectionAlignment* alignment, SemanticBudget budget) const {
   using Error = EnvironmentFrameError;
-  if (phases_.size() != projected.phases_.size()) return Error::kCorrespondence;
+  if (!alignment && phases_.size() != projected.phases_.size()) return Error::kCorrespondence;
   if (observations.empty()) return std::uint64_t{0};
   auto work = budget.work;
   const auto step = [&](std::uint64_t count = 1) {
@@ -19,12 +31,44 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySele
     work -= count;
   };
   try {
+    const auto sorted = [&](auto pairs) {
+      for (std::size_t i = 1; i < pairs.size(); ++i) {
+        step();
+        if (pairs[i - 1].original >= pairs[i].original) return false;
+      }
+      return true;
+    };
+    if (alignment && (!sorted(alignment->allocations) || !sorted(alignment->joins))) return Error::kInput;
+    const auto peer = [&](auto pairs, auto original) {
+      const auto found = std::lower_bound(pairs.begin(), pairs.end(), original, [&](const auto& row, auto key) {
+        step();
+        return row.original < key;
+      });
+      return found != pairs.end() && found->original == original ? &*found : nullptr;
+    };
     detail::IdfScratch memory(budget.bytes);
     std::pmr::vector<std::optional<EnvironmentFrameSelectionPair>> matched(&memory);
     std::pmr::vector<EnvironmentFrameSelectionPair> pending(&memory);
     std::pmr::vector<EnvironmentFrameInput> original_inputs(&memory), projected_inputs(&memory);
-    // Admit one proved relation per original phi. The worklist grows by
-    // its incoming edges once; sorting is local to that phi.
+    std::pmr::vector<std::optional<EnvironmentFrameAncestor>> original_cases(&memory), projected_cases(&memory);
+    constexpr auto kAncestorWork = std::numeric_limits<decltype(CapturedDepth{}.value)>::digits;
+    const auto collect = [&](const EnvironmentFrames& frames, auto inputs, auto labels,
+        CapturedDepth depth, auto& cases, std::uint32_t count) {
+      step(count);
+      cases.assign(count, std::nullopt);
+      for (std::size_t i = 0; i < inputs.size(); ++i) {
+        step(kAncestorWork);
+        if (labels[i] >= count) throw Error::kInput;
+        const auto selection = frames.SelectAncestor({inputs[i].value, depth}, {});
+        const auto* selected = std::get_if<EnvironmentFrameAncestor>(&selection);
+        if (!selected) throw Error::kBinding;
+        auto& representative = cases[labels[i]];
+        if (representative && *representative != *selected) throw Error::kCorrespondence;
+        representative = *selected;
+      }
+    };
+    // Expand one relation per original phi. Locally normalize each case
+    // before queuing its peer, so edge splitting cannot square the work.
     step(definitions_.size());
     matched.resize(definitions_.size());
     step(observations.size());
@@ -37,7 +81,7 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySele
       // Compose even an ancestor offset above the encoded ISA depth without
       // walking the local spine. Only the unresolved phi or the terminal owner
       // remains. The common ancestry index has one level per depth bit.
-      step(2 * std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+      step(2 * kAncestorWork);
       const auto left = SelectAncestor(pending[i].original, {});
       const auto right = projected.SelectAncestor(pending[i].projected, {});
       const auto* a = std::get_if<EnvironmentFrameAncestor>(&left);
@@ -52,17 +96,22 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySele
       }
       if (const auto* push = std::get_if<EnvironmentFramePush>(&original)) {
         const auto* lowered = std::get_if<EnvironmentFramePush>(&replacement);
-        if (!lowered || push->phase != lowered->phase || a->depth.value || b->depth.value)
+        if (!lowered || a->depth.value || b->depth.value)
           return Error::kCorrespondence;
+        if (alignment) {
+          const auto* match = peer(alignment->allocations, push->phase);
+          if (!match || match->projected != lowered->phase) return Error::kCorrespondence;
+        } else if (push->phase != lowered->phase) return Error::kCorrespondence;
         continue;
       }
       const auto* phi = std::get_if<EnvironmentFramePhi>(&original);
       const auto* lowered = std::get_if<EnvironmentFramePhi>(&replacement);
-      if (!phi || !lowered || phi->phase != lowered->phase || phi->input_count != lowered->input_count)
+      if (!phi || !lowered || (!alignment &&
+          (phi->phase != lowered->phase || phi->input_count != lowered->input_count)))
         return Error::kCorrespondence;
       auto& pair = matched[a->frame.value];
       if (pair) {
-        // Both executions entered this same phi on the same original edge.
+        // Both executions entered the paired joins in the same case.
         // Once two ancestors agree, taking more parents on both sides cannot
         // distinguish them. This closes pop loops by induction on the number
         // of arrivals, without enumerating unbounded depths. An incompatible
@@ -76,6 +125,21 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySele
       pair = EnvironmentFrameSelectionPair{*a, *b};
       const auto lhs = Inputs(a->frame);
       const auto rhs = projected.Inputs(b->frame);
+      if (alignment) {
+        const auto* join = peer(alignment->joins, a->frame);
+        if (!join || join->projected != b->frame) return Error::kCorrespondence;
+        const auto count = join->case_count;
+        if (!count || count > std::min(lhs.size(), rhs.size()) || join->original_cases.size() != lhs.size() ||
+            join->projected_cases.size() != rhs.size()) return Error::kInput;
+        collect(*this, lhs, join->original_cases, a->depth, original_cases, count);
+        collect(projected, rhs, join->projected_cases, b->depth, projected_cases, count);
+        for (std::size_t c = 0; c < count; ++c) {
+          step();
+          if (!original_cases[c] || !projected_cases[c]) return Error::kCorrespondence;
+          pending.push_back({*original_cases[c], *projected_cases[c]});
+        }
+        continue;
+      }
       step(lhs.size() + rhs.size());
       original_inputs.assign(lhs.begin(), lhs.end());
       projected_inputs.assign(rhs.begin(), rhs.end());

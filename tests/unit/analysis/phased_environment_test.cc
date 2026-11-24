@@ -365,16 +365,18 @@ void CheckRebasedFrameSelection(std::size_t padding) {
       [&](const auto& instruction) { return instruction.pc == abc::CodeOffset{read}; });
   std::get<LexicalLoad>(access->operation).address.depth.value = 1;
   const auto projected = std::get<EnvironmentFrames>(EnvironmentFrames::Build(rewritten));
-  const auto check = [&](const EnvironmentFrames& other, SemanticBudget budget = {}) {
-    const auto capture = [](const EnvironmentFrames& frames) {
-      const auto& creation = frames.Observations().back();
-      test::Check(std::get<EnvironmentFrameObserver>(creation.operation) == EnvironmentFrameObserver::kCreateFunction);
-      return std::get<EnvironmentFrameAncestor>(frames.ResolveCell(creation.ancestor, {}, {0}));
-    };
-    const EnvironmentFrameSelectionPair inputs[]{
+  const auto capture = [](const EnvironmentFrames& frames) {
+    const auto& creation = frames.Observations().back();
+    test::Check(std::get<EnvironmentFrameObserver>(creation.operation) == EnvironmentFrameObserver::kCreateFunction);
+    return std::get<EnvironmentFrameAncestor>(frames.ResolveCell(creation.ancestor, {}, {0}));
+  };
+  const auto selections = [&](const EnvironmentFrames& other) {
+    return std::array<EnvironmentFrameSelectionPair, 2>{{
         {original.Observations().front().ancestor, other.Observations().front().ancestor},
-        {capture(original), capture(other)}};
-    return original.VerifySelectionProjection(other, inputs, budget);
+        {capture(original), capture(other)}}};
+  };
+  const auto check = [&](const EnvironmentFrames& other, SemanticBudget budget = {}) {
+    return original.VerifySelectionProjection(other, selections(other), budget);
   };
   // A return-close analogue can pop twice before entering the next iteration.
   // The incoming normal and exceptional frames are not statically uniform.
@@ -406,6 +408,78 @@ void CheckRebasedFrameSelection(std::size_t padding) {
   premature->effects = {};
   const auto missing_pop = std::get<EnvironmentFrames>(EnvironmentFrames::Build(rewritten));
   test::Check(std::get<EnvironmentFrameError>(check(missing_pop)) == EnvironmentFrameError::kCorrespondence);
+
+  // Split the backedge using a scalar test with two routes to the same join.
+  // Both routes select the same frame. The initial route owns a different case.
+  bytes[0] = bytes[1] = byte(Op::kNOP);
+  bytes[read + 1] = 1;
+  const std::array split{byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM16),
+      std::uint8_t{0}, std::uint8_t{0}};
+  bytes.insert(bytes.begin() + cleanup + 1, split.begin(), split.end());
+  target(4, done + split.size());
+  target(cleanup + 3, 2);
+  target(cleanup + 1 + split.size(), 2);
+  auto split_body = test::Body(bytes);
+  split_body.tries = body.tries;
+  split_body.handlers = body.handlers;
+  split_body.handlers.front().length += split.size();
+  const auto split_flow = std::get<ExceptionFlow>(BuildExceptionFlow(split_body, abc::ProfileId::kDynamic1301, 5));
+  const auto split_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(split_flow));
+  const auto paired = selections(split_frames);
+  const auto push_phase = [](const EnvironmentFrames& frames, EnvironmentFrameAncestor selected) {
+    return std::get<EnvironmentFramePush>(frames.Definition(selected.frame)).phase;
+  };
+  const EnvironmentFrameAllocationPair allocations[]{
+      {push_phase(original, paired[1].original), push_phase(split_frames, paired[1].projected)}};
+  const auto incoming_cases = [](const ExceptionFlow& layout, const EnvironmentFrames& frames,
+      EnvironmentFrameId join) {
+    std::vector<std::uint32_t> cases;
+    for (const auto& input : frames.Inputs(join)) {
+      const auto& edge = std::get<EnvironmentFrameEdge>(input.edge);
+      const auto pc = layout.instructions[layout.nodes[edge.source.value].instruction.value].pc;
+      cases.push_back(pc.value < 2 ? 0 : 1);
+    }
+    return cases;
+  };
+  const auto first_join = paired[0].original.frame;
+  const auto second_join = paired[0].projected.frame;
+  const auto original_cases = incoming_cases(flow, original, first_join);
+  auto split_cases = incoming_cases(split_flow, split_frames, second_join);
+  test::Check(original_cases.size() == 2 && split_cases.size() == 3);
+  const auto cleanup_join = [&](const ExceptionFlow& layout, const EnvironmentFrames& frames) {
+    for (std::uint32_t n = 0; n < layout.nodes.size(); ++n) {
+      const auto& node = layout.nodes[n];
+      if (node.phase == ExceptionPhase::kBefore &&
+          layout.instructions[node.instruction.value].pc == abc::CodeOffset{cleanup})
+        return *frames.Before({n});
+    }
+    std::abort();
+  };
+  const auto cleanup_cases = [](const ExceptionFlow& layout, const EnvironmentFrames& frames, EnvironmentFrameId join) {
+    std::vector<std::uint32_t> cases;
+    for (const auto& input : frames.Inputs(join)) {
+      const auto& edge = std::get<EnvironmentFrameEdge>(input.edge);
+      cases.push_back(layout.nodes[edge.source.value].phase == ExceptionPhase::kCatch);
+    }
+    return cases;
+  };
+  const auto first_cleanup = cleanup_join(flow, original);
+  const auto second_cleanup = cleanup_join(split_flow, split_frames);
+  const auto original_cleanup = cleanup_cases(flow, original, first_cleanup);
+  const auto split_cleanup = cleanup_cases(split_flow, split_frames, second_cleanup);
+  std::array joins{EnvironmentFrameJoinPair{first_join, second_join, 2, original_cases, split_cases},
+      EnvironmentFrameJoinPair{first_cleanup, second_cleanup, 2, original_cleanup, split_cleanup}};
+  std::sort(joins.begin(), joins.end(), [](auto a, auto b) { return a.original < b.original; });
+  const EnvironmentFrameSelectionAlignment alignment{allocations, joins};
+  const auto aligned = original.VerifyAlignedSelections(split_frames, paired, alignment);
+  test::Check(std::holds_alternative<std::uint64_t>(aligned));
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedSelections(split_frames, paired,
+      alignment, {SemanticBudget{}.bytes, std::get<std::uint64_t>(aligned) - 1})) == EnvironmentFrameError::kWorkLimit);
+  // Corrupt one split edge's case. It can no longer denote the same frame as
+  // the initial arrival even though the other split edge remains covered.
+  *std::find(split_cases.begin(), split_cases.end(), 1) = 0;
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAlignedSelections(split_frames, paired, alignment)) ==
+      EnvironmentFrameError::kCorrespondence);
 }
 
 void CheckSlotOverwrites(std::size_t count, bool throws) {
