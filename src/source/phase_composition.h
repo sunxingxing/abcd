@@ -38,6 +38,9 @@ std::vector<std::uint8_t> VerifyResultSavedEvaluation(const analysis::ValueProgr
 // proof, when present, remains unchanged except for its execution owner.
 void ComposePhaseExpressions(const analysis::ValueProgram& graph, EvaluationPlan& plan,
     TreeCheckBudget& budget);
+// A private staged literal can own composed fields at its original allocation.
+// The caller and verifier both check the complete construction's order and exits.
+void ComposeNativeLiteralFields(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 // Extend completed operand routes only for references the original schedule
 // could not place. Verification replays only the roots proved in this domain.
 bool ComposeNestedPhaseReferences(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);

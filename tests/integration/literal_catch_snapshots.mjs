@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -33,6 +33,21 @@ const computedSource = `export function computed(key, other, choice, left, right
   let saved;
   try { return {[key]: choice ? (saved = left()) : right(), [other]: tail()}; }
   catch (error) { return [error, saved]; }
+}`;
+const importedKeysSource = `import {Fields} from './fields.mjs';
+export function read(row) {
+  try { return {[Fields.Name]: row?.name, [Fields.Tag]: row.tag ?? ''}; }
+  catch (error) { return error; }
+}
+export function update(row, service, caught) {
+  return async () => {
+    try {
+      if (row.title) {
+        const value = {[Fields.Name]: row.name ?? '', [Fields.Tag]: row.tag ?? ''};
+        await service.write(row.title, value);
+      }
+    } catch (error) { caught(error); }
+  };
 }`;
 const objectSnapshotsSource = `
 export function flat(input) {
@@ -220,6 +235,40 @@ function observeSpread(fn, mode, fault, shadowIterator) {
 }
 
 const directory = mkdtempSync(join(tmpdir(), 'abcd-literal-catch-'));
+const fieldsModule = 'export const Fields = {};';
+async function loadImportedKeys(path, text) {
+  const fields = join(dirname(path), 'fields.mjs');
+  writeFileSync(fields, fieldsModule);
+  writeFileSync(path, text);
+  return {source: await import(pathToFileURL(path)), fields: (await import(pathToFileURL(fields))).Fields};
+}
+async function observeImportedKeys({source, fields}, fault, name) {
+  const events = [];
+  const marker = new Error('field failed');
+  const record = (event, value) => {
+    events.push(event);
+    if (event === fault) throw marker;
+    return value;
+  };
+  for (const key of ['Name', 'Tag']) Object.defineProperty(fields, key, {
+    configurable: true, get() { return record(`key:${key}`, key); },
+  });
+  const row = {
+    get title() { return record('title', 'id'); },
+    get name() { return record('name', name); },
+    get tag() { return record('tag', undefined); },
+  };
+  let saved, error;
+  const service = {get write() {
+    return record('reference', function(id, value) {
+      assert.equal(this, service);
+      saved = record('write', {id, value});
+    });
+  }};
+  await source.update(row, service, caught => { error = caught; })();
+  assert.ok(error === undefined || error === marker);
+  return {events, saved, caught: error === marker};
+}
 function decompile(name, text, api, optimize) {
   const input = join(directory, `${name}.js`);
   const output = join(directory, `${name}-api${api}-O${optimize}`);
@@ -238,8 +287,19 @@ try {
   const objectOracle = await import('data:text/javascript,' + encodeURIComponent(objectSnapshotsSource));
   const spreadOracle = await import('data:text/javascript,' + encodeURIComponent(spreadSource));
   const crossingSpreadOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSpreadSource));
+  const importedKeysOracle = await loadImportedKeys(join(directory, 'keys-oracle.mjs'), importedKeysSource);
   let comparisons = 0, spreadComparisons = 0, objectComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
+    const importedKeys = decompile('imported-keys', importedKeysSource, api, optimize);
+    assert.ok(importedKeys.row?.source_complete, JSON.stringify(importedKeys.row));
+    const importedSource = join(importedKeys.output, importedKeys.row.source);
+    const importedActual = await loadImportedKeys(join(dirname(importedSource), 'keys-recovered.mjs'),
+      readFileSync(importedSource, 'utf8'));
+    for (const fault of [undefined, 'key:Name', 'name', 'key:Tag', 'tag', 'reference', 'write']) {
+      for (const name of [null, 'present']) assert.deepEqual(
+        await observeImportedKeys(importedActual, fault, name),
+        await observeImportedKeys(importedKeysOracle, fault, name));
+    }
     const computed = decompile('computed-catch', computedSource, api, optimize);
     assert.ok(computed.row);
     if (!computed.row.source_complete) {

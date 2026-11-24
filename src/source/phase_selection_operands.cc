@@ -285,7 +285,8 @@ class OperandSelections {
       input = *users.first;
     }
   }
-  bool RetainedBeforeReference(const SelectionRegion& region, OpId consumer) {
+  bool RetainedBeforeReference(const SelectionRegion& region, OpId consumer,
+      std::optional<OpId> local_owner = {}) {
     const auto& operation = graph_.ops[consumer.value];
     if (!std::holds_alternative<ValueInvoke>(operation.operation) ||
         !HasRetainedEvaluationValue(graph_, plan_, region.merged)) return false;
@@ -294,6 +295,11 @@ class OperandSelections {
     const auto* read = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
     if (!read) return false;
     const auto& at = graph_.ops[read->op.value];
+    // Argument ancestry can reach a future call through an expression that
+    // already completed before its Reference. That expression can own the
+    // selection locally, subject to the same interval and exception proof.
+    if (local_owner && !predicates_.order.dominators.nodes.empty() &&
+        predicates_.order.Before(graph_, *local_owner, at.block, at.order)) return false;
     return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
   }
   bool ControlOwns(const SelectionRegion& region) const {
@@ -394,7 +400,7 @@ class OperandSelections {
     // Reference interval participate in the enclosing expression group.
     if (!member_argument && arguments) {
       if (const auto call = arguments->ArgumentCall(use);
-          call && RetainedBeforeReference(region, *call)) return {};
+          call && RetainedBeforeReference(region, *call, roots_[consumer->value])) return {};
     }
     if (!member_argument && !PhaseCorridors::ConsumesOperands(operation.operation)) {
       Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
