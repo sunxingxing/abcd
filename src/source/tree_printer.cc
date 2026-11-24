@@ -1604,6 +1604,13 @@ class TreePrinter {
       const auto key = member ? member->computed_key : std::nullopt;
       if (key != (class_key_ ? std::optional{class_key_->use} : std::nullopt)) throw Error::kUnsupportedContext;
       Run(Indent{depth_});
+      const auto buffered_name = class_root_->Name();
+      const bool keyword_key = !class_root_->Constructor() && !member && !class_root_->ArkLiteralName() &&
+          !IsSourceIdentifier(buffered_name) && ClassifyMethodKey(buffered_name) == MemberKeySyntax::kIdentifier;
+      // Buffered members follow the constructor or another method. Consume a
+      // separator after that body so es2panda's ParseClassElement lexes the
+      // next method key with KEYWORD_TO_IDENT and retains its runtime name.
+      if (keyword_key) Append("; ");
       if (!class_root_->Constructor() && class_root_->Placement() == abc::ClassPlacement::kStatic) Append("static ");
       if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
       if (IsGeneratorCallable(Tree().callable)) Append("*");
@@ -1624,6 +1631,9 @@ class TreePrinter {
         Step(class_root_->Name().size());
         Quoted(class_root_->Name());
         Result().arkts = true;
+      } else if (keyword_key) {
+        Step(buffered_name.size());
+        Identifier(buffered_name);
       } else {
         const auto name = class_root_->Name();
         if (!class_root_->Constructor() && !member && !name.empty() && !IsSourceIdentifier(name)) {
