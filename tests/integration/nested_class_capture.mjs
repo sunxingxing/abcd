@@ -127,6 +127,13 @@ try {
         continue;
       }
       assert.ok(row?.source_complete && row.method_positions && row.entry_positions, JSON.stringify(row));
+      if (name === 'forwarding') {
+        const bytes = readFileSync(join(output, row.source));
+        const {positions} = JSON.parse(readFileSync(join(output, row.method_positions)));
+        const calls = positions.filter(({begin, end}) =>
+          bytes.subarray(begin[0], end[0]).toString().startsWith('$arg0('));
+        assert.equal(new Set(calls.map(({method}) => method)).size, 2, stem);
+      }
       const {factory} = await importFile(join(output, row.source));
       assert.deepEqual(exercise(factory), expected, stem);
     }

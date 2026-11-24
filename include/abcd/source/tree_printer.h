@@ -30,6 +30,7 @@ struct PrintedFunction {
   struct IteratorBindings { std::u16string acquire, check_object; };
   struct ModuleBinding { abc::EntityOffset record; ModuleOwnerId owner; };
   RouteInputIdentity identity;
+  FunctionOwnerId owner;
   abc::EntityOffset method;
   analysis::IrRevision value_revision;
   analysis::CfgRevision cfg_revision;

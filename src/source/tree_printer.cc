@@ -197,6 +197,7 @@ class TreePrinter {
       if (const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&expression.expression)) RecordArgumentSnapshot(snapshot->form);
     }
     Result().identity = Tree().identity;
+    Result().owner = Tree().owner;
     Result().method = Tree().method;
     Result().value_revision = Tree().value_revision;
     Result().cfg_revision = Tree().cfg_revision;
@@ -292,6 +293,7 @@ class TreePrinter {
       }
     }
     Result().identity = Tree().identity; Result().method = Tree().method;
+    Result().owner = Tree().owner;
     Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
@@ -418,6 +420,7 @@ class TreePrinter {
         throw Error::kUnsupportedContext;
       owners_[i] = {Tree().owner, i};
       Result().identity = Tree().identity; Result().method = Tree().method;
+      Result().owner = Tree().owner;
       Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
       if (StaticBody()) CheckStaticBody();
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
@@ -1489,8 +1492,10 @@ class TreePrinter {
       const auto offset = positions.initializer->enclosing_offset;
       retain(std::move(*positions.initializer), offset);
     }
-    if (positions.instance_fields)
-      Result().host_operations.Merge(positions.instance_fields->host_operations);
+    if (positions.instance_fields) {
+      const auto offset = positions.instance_fields->enclosing_offset;
+      retain(std::move(*positions.instance_fields), offset);
+    }
     written_ += positions.bytes;
   }
   void Expression(FunctionExpr node, bool grouped, std::optional<std::u16string_view> declaration = {}) {

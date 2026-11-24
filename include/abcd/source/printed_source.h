@@ -52,6 +52,7 @@ struct SourceFailure {
 struct GeneratedPosition {
   std::size_t byte = 0;
   std::uint32_t line = 1;
+  // Zero-based UTF-8 byte column, relative to the generated line start.
   std::uint32_t column = 0;
   // Template emission cursor: distinguishes before/after a zero-width
   // capture at this byte. Always zero in fully bound source coordinates.

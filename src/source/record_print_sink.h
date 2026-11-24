@@ -15,6 +15,7 @@ class RecordPrintSink final:public std::streambuf {
   }
   ~RecordPrintSink(){if(bytes_){bytes_.reset();lease_.Freed(size_);}}
   std::size_t Written()const{return static_cast<std::size_t>(pptr()-pbase());}
+  std::string_view View()const{return {pbase(),Written()};}
   SourceText Finish(){
     if(Written()!=size_)throw TreePrintFailure{TreePrintError::kUnsupportedContext};
     lease_.Publish();return SourceText(std::move(bytes_),size_);

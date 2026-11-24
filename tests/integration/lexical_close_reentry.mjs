@@ -222,6 +222,11 @@ try {
       assert.match(draft, /INCOMPLETE/);
       assert.match(draft, /static intact\(/);
       assert.doesNotMatch(draft, /static (?:async )?probe\(/);
+      const {positions} = JSON.parse(readFileSync(join(partial, classRecord.method_positions)));
+      assert.ok(positions.length, label);
+      assert.ok(positions.every(({method}) => method !== classRecord.source_omitted_members[0].method), label);
+      const bytes = Buffer.from(draft);
+      assert.ok(positions.some(({begin, end}) => bytes.subarray(begin[0], end[0]).toString().includes(' + 1')), label);
       const {Fixture} = await load(draft);
       for (const value of [-3, 0, 7, 'a']) assert.equal(Fixture.intact(value), value + 1, label);
       assert.equal(Object.hasOwn(Fixture, 'probe'), false, label);

@@ -75,6 +75,30 @@ streams without positions collect nothing. This only maps the field definition;
 literal construction, ABI transport and return instructions require separate
 origin evidence and remain unmapped for this recovered initializer path.
 
+## Value-tree Module Records
+
+The record writer reuses the retained original-flow operation census and the
+final printer's expression, statement, property, parameter and anchor ranges.
+The syntax owner identifies the exact occurrence within a record. The method
+entity and both revisions must match the retained flow. Class fragment bases
+and the import prelude relocate bytes into the record. Line numbers start at
+one, with zero-based UTF-8 byte columns. Ranges are half-open. A zero-width
+anchor denotes a boundary. Several original operations can cover the same
+range, for example the operations composed into one `for…of` statement.
+
+Counting still emits no sidecar data. The final print enumerates mapped ranges
+twice to admit the exact result sizes, then computes line starts with two
+linear scans of the emitted bytes. With `B` emitted bytes, `F` owners and fragments,
+`N` original placements, `S` mapped ranges and `L` lines, this phase uses
+`O(B + F log F + N + S log L)` work and `O(L)` scratch beyond the shared
+owner census and returned ranges. Mapping fits inside the record's remaining
+print allowance. Essential host binding metadata can reclaim the position map
+if required. Unemitted members and printer-elided syntax have no text range.
+The JSON schemas retain `entry_only` and `partial_methods` scopes. A span can
+locate candidates for comparison with a compiler's debug rows. It supplies
+neither branch polarity nor the ordering of individual operations within an
+overlapping range.
+
 ## ABC-Only Evidence
 
 Static-field origin transport builds in both production CLIs and read-only

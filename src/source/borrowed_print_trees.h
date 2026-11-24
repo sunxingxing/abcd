@@ -20,7 +20,6 @@ class BorrowedPrintTrees {
       const PrintMemory::Lease& owner,PrintMemory& scratch,analysis::SemanticBudget budget)
       : BorrowedPrintTrees(trees.size(), [&](std::size_t i) { return trees[i]; },
                            owner, scratch, budget) {}
- private:
   template<class TreeAt>
   BorrowedPrintTrees(std::size_t count, TreeAt tree_at,
       const PrintMemory::Lease& owner,PrintMemory& scratch,analysis::SemanticBudget budget)
@@ -48,7 +47,6 @@ class BorrowedPrintTrees {
     });
     active_=this;
   }
- public:
   ~BorrowedPrintTrees(){active_=previous_;}
   BorrowedPrintTrees(const BorrowedPrintTrees&)=delete;
   static bool Holds(const FunctionTree& tree) {return Find(tree)!=nullptr;}
