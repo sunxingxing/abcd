@@ -332,13 +332,14 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     };
     ClassPreparation result;
     result.recovery = recovery;
+    const auto read_input = FamilyReadInput(globals, record_modules);
     admit(1, sizeof(ClassPreparation));
     result.layout = Take<ClassTree>(BuildClassLayout(file, header, index, lookup, roles, classes,
         creator, operation, identity, budget, initializer, definitions, shared_projection));
     admit(result.layout.allocated_bytes, 1); step(result.layout.work);
     if (auto* self = creator.Self(operation); initializer && self &&
         self->initialization.Evidence().call == *initializer) {
-      const auto desired = FamilyReadInput(globals, record_modules);
+      const auto& desired = read_input;
       const auto& previous = self->read_input;
       const auto matching_modules = [&] {
         if (!desired.context || !previous.context) return desired.context == previous.context;
@@ -444,7 +445,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         roles, creator, operation, identity, budget)), false);
     for (const auto occurrence : result.layout.member_sites) {
       step(1); read(Take<ClassTreeContext>(ClassTreeContext::Resolve(file, header, index, lookup,
-          roles, classes, occurrence, identity, budget)));
+          roles, classes, occurrence, identity, budget, read_input.destination)));
     }
     for (const auto& definition : result.layout.definitions)
       for (const auto& method : definition.site.Methods()) if (method.operation) {
@@ -700,7 +701,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
                     modules ? &*modules : nullptr, creator);
       if (auto gap = omission(prepared, [&] {
             return Take<ClassTreeContext>(ClassTreeContext::Resolve(file, header, index, lookup,
-                roles, classes, occurrence, identity, budget));
+                roles, classes, occurrence, identity, budget, FamilyReadInput(globals).destination));
           })) {
         if (tree.omissions.size() == tree.omissions.capacity()) {
           const auto old = tree.omissions.capacity();

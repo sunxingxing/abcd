@@ -29,7 +29,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& sites,
     analysis::ClassSiteId site, RouteInputIdentity identity,
-    analysis::SemanticBudget budget) {
+    analysis::SemanticBudget budget, FamilySourceDestination destination) {
   try {
     auto work = budget.work;
     const auto step = [&](std::uint64_t count = 1) {
@@ -83,8 +83,15 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     bytes -= sizeof(char16_t);
     step(name.size() + method.name.size());
     const auto runtime_name = RuntimeName(method);
-    Require(runtime_name && name.size() == runtime_name->size() &&
-            std::equal(name.begin(), name.end(), runtime_name->begin()) && !IsElementName(name), Error::kName);
+    Require(runtime_name && !IsElementName(name), Error::kName);
+    // In the pinned Ark frontend Helpers::GetName supplies a method name for
+    // an identifier key. A quoted, noncomputed key creates a template with an
+    // empty name; ClassHelper installs the template under the buffer key.
+    const bool ark_literal = occurrence->creation.kind == abc::ClassKind::kOrdinary &&
+        !name.empty() && runtime_name->empty() &&
+        identity.contract == SourceContract::kLanguageSourceV10 && IsModuleFamilyDestination(destination);
+    Require(ark_literal || (name.size() == runtime_name->size() &&
+        std::equal(name.begin(), name.end(), runtime_name->begin())), Error::kName);
     // Pinned class-layout special properties are not ordinary member syntax.
     Require(occurrence->placement == abc::ClassPlacement::kPrototype
         ? name != u"constructor" : name != u"name" && name != u"length" && name != u"prototype", Error::kName);
@@ -103,6 +110,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     result.frame_ = frame;
     result.callable_ = callable;
     result.name_ = std::move(name);
+    result.ark_literal_name_ = ark_literal;
     result.work_ = budget.work - work;
     return result;
   } catch (const ClassContextFailure& failure) { return failure;

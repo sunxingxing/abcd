@@ -19465,3 +19465,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `5901-6200-comparison.json`、`ctest-final.log` 和 `regression-baseline.log`。
   下一条是第 6,170 条 `BeehiveGetChannelIcon`（8918316），脚本 8918587 的
   PC 43 在类成员名校验中拒绝。
+
+## 分别保留类成员属性键和运行时名称（2026-11-24，Codex）
+
+- 第 6,170 条 `BeehiveGetChannelIcon`（8918316）完整导出为 `.ets`。
+  类缓冲区的 `beehive.getChannelIcon` 键与方法 8918558 的空运行时名称由各自
+  的原始证据证明。原样经 Ark API 18 O0/O2 重编译，再反汇编核对同一个键、
+  空名称、三个形参和原型归属。原样输出无需额外 CLI 参数。
+- 新增 API 12/18 O0/O2 往返回归。另在桌面 Ark VM 验证 O0/O2 的字符串键、
+  `.name`、派生类 `super`、生成器、静态方法和计算键 getter。定向 CTest
+  10/11 通过，`creator_classes_test` 第 128 行的宽类准备在已有二进制上
+  同样失败。证据位于 `build/review/beehive-get-channel-icon-ordered/`。
+- 第 5,901–6,200 条重跑 **300/300 完整**。上一轮 299 条完整记录的 897 份
+  源码和位置表逐字节一致。此次进程峰值为 168,067,072 字节。
+  第 6,201–6,500 条复扫 296 条完整、4 条拒绝。首条为第 6,225 条
+  `TinyNavigatorToAlipayExtension`（8957677），方法 8958044 的循环退出
+  归属检查拒绝。证据为 `5901-6200-comparison.json`、`ctest-final.log`、
+  `6201-6500/manifest.json` 和 `build/review/tiny-navigator-ordered/`。
