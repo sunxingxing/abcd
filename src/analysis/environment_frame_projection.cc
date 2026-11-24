@@ -7,6 +7,66 @@
 #include "abcd/analysis/detail/idf_scratch.h"
 
 namespace abcd::analysis {
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAllocationAbsent(
+    ExceptionNodeId allocation, std::span<const EnvironmentFrameAncestor> roots, SemanticBudget budget) const {
+  using Error = EnvironmentFrameError;
+  try {
+    if (!ancestry_) return Error::kInput;
+    auto work = budget.work;
+    const auto step = [&](std::uint64_t count = 1) {
+      if (count > work) throw Error::kWorkLimit;
+      work -= count;
+    };
+    detail::IdfScratch memory(budget.bytes);
+    step(definitions_.size());
+    if (std::ranges::none_of(definitions_, [&](const auto& definition) {
+          const auto* push = std::get_if<EnvironmentFramePush>(&definition);
+          return push && push->phase == allocation;
+        })) return Error::kInput;
+    step(definitions_.size());
+    std::pmr::vector<std::optional<CapturedDepth>> proved_from(definitions_.size(), {}, &memory);
+    std::pmr::vector<EnvironmentFrameAncestor> pending(&memory);
+    constexpr auto kAncestorWork = std::numeric_limits<decltype(CapturedDepth{}.value)>::digits;
+    const auto discover = [&](EnvironmentFrameAncestor ancestor) {
+      step(kAncestorWork);
+      const auto selected = SelectAncestor(ancestor, {});
+      if (const auto* error = std::get_if<Error>(&selected)) throw *error;
+      const auto position = std::get<EnvironmentFrameAncestor>(selected);
+      const auto& definition = Definition(position.frame);
+      if (std::holds_alternative<EnvironmentFrameEntry>(definition)) return;
+      auto& depth = proved_from[position.frame.value];
+      if (depth) {
+        // The already requested suffix covers any deeper ancestor. These
+        // constraints can close a backedge without unfolding its iterations.
+        if (position.depth < *depth) throw Error::kCorrespondence;
+        return;
+      }
+      depth = position.depth;
+      pending.push_back(position);
+    };
+    for (const auto root : roots) discover(root);
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      step();
+      const auto position = pending[i];
+      if (const auto* push = std::get_if<EnvironmentFramePush>(&Definition(position.frame))) {
+        if (position.depth.value || push->phase == allocation) return Error::kCorrespondence;
+        discover({push->parent, {}});
+      } else {
+        const auto inputs = Inputs(position.frame);
+        if (inputs.empty()) return Error::kInput;
+        for (const auto& input : inputs) discover({input.value, position.depth});
+      }
+    }
+    return budget.work - work;
+  } catch (Error error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
+  }
+}
+
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySelectionProjection(
     const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
     SemanticBudget budget) const {

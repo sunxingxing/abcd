@@ -118,6 +118,14 @@ class EnvironmentFrames {
   // or a proof that a runtime-selected frame contains an initialized slot.
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   ResolveCell(EnvironmentFrameAncestor, CapturedDepth, LexicalSlot) const;
+  // Prove that the selected frames and all their parents exclude every
+  // instance of one local allocation in this invocation. The walk normalizes
+  // known pushes/pops and proves the remaining phi equations by induction.
+  // A shallower cyclic obligation refuses the proof. This is an absence
+  // result, independent of whether a particular environment access is valid.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  VerifyAllocationAbsent(ExceptionNodeId allocation, std::span<const EnvironmentFrameAncestor>,
+      SemanticBudget = {}) const;
   // The caller establishes corresponding dynamic visits to the numbered
   // phases and edges, and a shared invocation entry environment. Each pair
   // then denotes the same allocation instance or entry-relative ancestor.

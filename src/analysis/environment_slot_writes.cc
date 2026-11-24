@@ -43,7 +43,8 @@ bool Captures(const EnvironmentFrameOperation& operation) {
 
 std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlotWrites(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
-    std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget) {
+    std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget,
+    std::optional<ExceptionNodeId> selected_write) {
   try {
     detail::IdfScratch memory{budget.bytes};
     auto work = budget.work;
@@ -52,6 +53,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       work -= n;
     };
     EnvironmentSlotWrites result;
+    if (selected_write) {
+      if (selected_write->value >= flow.nodes.size()) return Error::kInput;
+      const auto& node = flow.nodes[selected_write->value];
+      if (node.phase != ExceptionPhase::kCommit || node.instruction.value >= flow.instructions.size() ||
+          !frames.Before(*selected_write) ||
+          !std::holds_alternative<LexicalStore>(flow.instructions[node.instruction.value].operation)) return Error::kInput;
+    }
     const auto observations = frames.Observations();
     if (observations.size() > UINT32_MAX || captures.size() > UINT32_MAX - observations.size() ||
         flow.nodes.size() > UINT32_MAX) return Error::kResourceLimit;
@@ -115,16 +123,17 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() + result.uses.size();
     if (site_count > UINT32_MAX) return Error::kResourceLimit;
     std::pmr::vector<RegisterSite> sites(&memory);
-    std::pmr::vector<std::uint8_t> fresh(&memory);
+    enum class WriteSource : std::uint8_t { kNone = 0, kFresh = 1, kSelected = 2, kOther = 4 };
+    std::pmr::vector<WriteSource> writers(&memory);
     sites.reserve(static_cast<std::size_t>(site_count));
-    fresh.reserve(static_cast<std::size_t>(site_count));
+    writers.reserve(static_cast<std::size_t>(site_count));
     NormalFlow graph;
     if (flow.nodes.size() > memory.Available() / sizeof(FlowBlock)) return Error::kResourceLimit;
     graph.blocks.reserve(flow.nodes.size());
     memory.Retain(graph.blocks.capacity() * sizeof(FlowBlock));
-    const auto site = [&](abc::CodeOffset pc, RegisterEffect effect, bool reset = false) {
+    const auto site = [&](abc::CodeOffset pc, RegisterEffect effect, WriteSource writer = WriteSource::kNone) {
       sites.push_back({pc, effect});
-      fresh.push_back(reset);
+      writers.push_back(writer);
     };
     std::size_t next_read = 0, next_reset = 0;
     // One register per demanded frame slot. Keep every original phase and
@@ -147,12 +156,15 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
             const auto owner = std::get<EnvironmentFrameAncestor>(resolved);
             if (!owner.depth.value) effect.write = reg({owner.frame, store->address.slot.value});
           }
-      site(instruction.pc, effect);
+      auto writer = WriteSource::kNone;
+      if (selected_write && effect.write)
+        writer = selected_write->value == n ? WriteSource::kSelected : WriteSource::kOther;
+      site(instruction.pc, effect, writer);
       while (next_reset < resets.size() && resets[next_reset].phase.value == n) {
         step();
         RegisterEffect write;
         write.write = resets[next_reset++].cell;
-        site(instruction.pc, write, true);
+        site(instruction.pc, write, WriteSource::kFresh);
       }
       while (next_read < result.uses.size() && result.uses[next_read].phase.value == n) {
         step();
@@ -188,8 +200,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     const auto inputs = ssa->AllInputs();
     step(values.size());
     std::pmr::vector<std::size_t> users(values.size() + 1, 0, &memory);
-    std::pmr::vector<SsaValueId> successors(inputs.size(), {}, &memory), pending(&memory);
-    std::pmr::vector<std::uint8_t> unresolved(values.size(), 0, &memory);
+    std::pmr::vector<SsaValueId> successors(inputs.size(), {}, &memory);
+    struct ReachingWriter { SsaValueId value; WriteSource source; };
+    std::pmr::vector<ReachingWriter> pending(&memory);
+    std::pmr::vector<std::uint8_t> reaching(values.size(), 0, &memory);
     for (const auto& edge : inputs) {
       step();
       ++users[edge.value.value + 1];
@@ -203,34 +217,40 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       successors[insertion[edge.value.value]++] = edge.phi;
     }
-    const auto enqueue = [&](SsaValueId value) {
-      if (unresolved[value.value]) return;
-      unresolved[value.value] = 1;
-      pending.push_back(value);
+    const auto enqueue = [&](SsaValueId value, WriteSource source) {
+      const auto bit = static_cast<std::uint8_t>(source);
+      if (reaching[value.value] & bit) return;
+      reaching[value.value] |= bit;
+      pending.push_back({value, source});
     };
     for (std::uint32_t v = 0; v < values.size(); ++v) {
       step();
       const auto& origin = values[v].origin;
       const auto* definition = std::get_if<InstructionValue>(&origin);
-      if (std::holds_alternative<MethodEntry>(origin) || (definition && fresh[definition->instruction.value]))
-        enqueue({v});
+      if (std::holds_alternative<MethodEntry>(origin)) enqueue({v}, WriteSource::kFresh);
+      else if (definition && writers[definition->instruction.value] != WriteSource::kNone)
+        enqueue({v}, writers[definition->instruction.value]);
     }
-    // May-reach from entry or any fresh instance gives the complement of
-    // definite overwrite. A phi whose arms have different real writers can
-    // be proved without choosing a dominating store or ignoring an exception.
+    // May-reach from entry or a fresh instance is the complement of definite
+    // overwrite. Classifying a selected store needs only two extra facts on
+    // these same SSA edges, including phis with distinct real writers.
     for (std::size_t i = 0; i < pending.size(); ++i) {
       step();
-      const auto v = pending[i].value;
-      for (auto p = users[v]; p < users[v + 1]; ++p) {
+      const auto [value, source] = pending[i];
+      for (auto p = users[value.value]; p < users[value.value + 1]; ++p) {
         step();
-        enqueue(successors[p]);
+        enqueue(successors[p], source);
       }
     }
     const auto reads = ssa->AllReads();
     if (reads.size() != result.uses.size()) return Error::kCorrespondence;
     for (std::size_t i = 0; i < reads.size(); ++i) {
       step();
-      result.uses[i].overwritten = !unresolved[reads[i].value.value];
+      const auto sources = reaching[reads[i].value.value];
+      auto& use = result.uses[i];
+      use.overwritten = !(sources & static_cast<std::uint8_t>(WriteSource::kFresh));
+      if (sources == static_cast<std::uint8_t>(WriteSource::kSelected)) use.writer = EnvironmentSlotWriter::kSelected;
+      if (sources == static_cast<std::uint8_t>(WriteSource::kOther)) use.writer = EnvironmentSlotWriter::kOther;
     }
     return finish();
   } catch (Error error) {

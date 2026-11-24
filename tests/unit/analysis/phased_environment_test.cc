@@ -684,6 +684,15 @@ void CheckRebasedFrameSelection(std::size_t padding) {
     test::Check(std::get<EnvironmentFrameObserver>(creation.operation) == EnvironmentFrameObserver::kCreateFunction);
     return std::get<EnvironmentFrameAncestor>(frames.ResolveCell(creation.ancestor, {}, {0}));
   };
+  const auto local = capture(original);
+  const auto owner = std::get<EnvironmentFramePush>(original.Definition(local.frame)).phase;
+  const auto read_owner = original.Observations().front().ancestor;
+  const auto absent = original.VerifyAllocationAbsent(owner, std::span(&read_owner, 1));
+  test::Check(std::holds_alternative<std::uint64_t>(absent));
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAllocationAbsent(owner, std::span(&local, 1))) ==
+      EnvironmentFrameError::kCorrespondence);
+  test::Check(std::get<EnvironmentFrameError>(original.VerifyAllocationAbsent(owner, std::span(&read_owner, 1),
+      {SemanticBudget{}.bytes, std::get<std::uint64_t>(absent) - 1})) == EnvironmentFrameError::kWorkLimit);
   const auto selections = [&](const EnvironmentFrames& other) {
     return std::array<EnvironmentFrameSelectionPair, 2>{{
         {original.Observations().front().ancestor, other.Observations().front().ancestor},
@@ -796,6 +805,28 @@ void CheckRebasedFrameSelection(std::size_t padding) {
       EnvironmentFrameError::kCorrespondence);
 }
 
+void CheckAllocationAbsenceAtJoin() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto body = test::Body({byte(Op::kLDA_V8), 3, byte(Op::kJEQZ_IMM8), 4,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto target = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+    return node.phase == ExceptionPhase::kCommit &&
+        std::holds_alternative<PushEnvironment>(flow.instructions[node.instruction.value].operation);
+  });
+  test::Check(target != flow.nodes.end());
+  const ExceptionNodeId allocation{static_cast<std::uint32_t>(target - flow.nodes.begin())};
+  const auto selected = frames.Observations().front().ancestor;
+  test::Check(std::holds_alternative<EnvironmentFramePhi>(frames.Definition(selected.frame)));
+  const EnvironmentFrameAncestor tail{selected.frame, {1}};
+  test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyAllocationAbsent(allocation, std::span(&tail, 1))));
+  const EnvironmentFrameAncestor mixed[]{tail, selected};
+  test::Check(std::get<EnvironmentFrameError>(frames.VerifyAllocationAbsent(allocation, mixed)) ==
+      EnvironmentFrameError::kCorrespondence);
+}
+
 void CheckSlotOverwrites(std::size_t count, bool throws) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -862,6 +893,36 @@ void CheckSlotOverwrites(std::size_t count, bool throws) {
       {SemanticBudget{}.bytes, facts.work - 1})) == EnvironmentFrameError::kWorkLimit);
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures, {0})) ==
       EnvironmentFrameError::kResourceLimit);
+}
+
+void CheckSlotWriterProvenance(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto store = byte(Op::kSTLEXVAR_IMM4_IMM4);
+  const auto read = byte(Op::kLDLEXVAR_IMM4_IMM4);
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kLDUNDEFINED), store, 0, read, 0};
+  bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 3, byte(Op::kJEQZ_IMM8), 5,
+      byte(Op::kLDTRUE), store, 0, read, 0, byte(Op::kLDA_V8), 3, store, 0, read, 0,
+      byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0, byte(Op::kRETURN)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto phase = [&](std::uint32_t pc, ExceptionPhase expected) {
+    for (std::uint32_t i = 0; i < flow.nodes.size(); ++i)
+      if (flow.nodes[i].phase == expected && flow.instructions[flow.nodes[i].instruction.value].pc.value == pc)
+        return ExceptionNodeId{i};
+    std::abort();
+  };
+  const EnvironmentCaptureSlot capture[]{{frames.Observations().back().phase, {}, {0}}};
+  const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, capture, {}, phase(3, ExceptionPhase::kCommit));
+  const auto& writes = std::get<EnvironmentSlotWrites>(result).uses;
+  test::Check(writes.size() == 4);
+  test::Check(writes[0].writer == EnvironmentSlotWriter::kSelected);
+  test::Check(writes[1].writer == EnvironmentSlotWriter::kUnproved && writes[1].overwritten);
+  test::Check(writes[2].writer == EnvironmentSlotWriter::kOther && writes[3].writer == EnvironmentSlotWriter::kOther);
+  test::Check(writes[3].use == EnvironmentSlotUse::kCapture);
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, capture, {},
+      phase(3, ExceptionPhase::kBefore))) == EnvironmentFrameError::kInput);
 }
 
 enum class FrameCleanup { kSeparate, kShared, kMissing, kLate, kInverted };
@@ -1206,6 +1267,8 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
 }  // namespace
 int main() {
   CheckPairedCatchPayloads();
+  CheckAllocationAbsenceAtJoin();
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckRebasedFrameSelection(padding);
