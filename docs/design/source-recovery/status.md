@@ -21476,3 +21476,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   RSS 为 170,754,048 字节。证据见
   `build/review/ordered-9704/evaluation-binding/` 的 `root-proof.json`、
   `named-expression-*.runtime.log`、`ctest.log` 及 `comparison.json`。
+
+### Sendable 原始操作的求值计划（2026-11-25，Codex）
+
+- 提交 `9abfbffd` 为环境分配、模块槽读写和类帧读取提供求值形状。
+  分配和读取保留原始结果，写槽保留原始值操作数。操作沿现有的效果顺序
+  与异常边参与求值，保留源码表达限制。没有把模块分配或写槽当作纯操作。
+- 回归先复现旧求值拒绝，再检查写槽和分配能进入验证后的求值计划。
+  篡改写槽为纯消除时验证器拒绝。另核对模块槽读取和类帧读取各自保留
+  结果与调度，原有类提前公开、错误写槽和中间观察的负例继续通过。
+- 正常导出第 9,704 条时，方法 11390083 已进入表达式树构建。
+  当前报告 `ExpressionError::kUnsupportedOperation`，原生类名与隐式
+  模块环境的对应尚未接入源码。因此记录仍未完整导出。
+- 8 项定向 CTest 全部通过。第 9,301 至 9,900 条仍为 596/600，
+  2,988 份已有产物逐字节一致，只有第 9,704 条的诊断变化。该分段进程
+  峰值 RSS 为 170,442,752 字节。证据见
+  `build/review/ordered-9704/evaluation-schedule/` 的 `comparison.json`、
+  `ctest.log` 和 `range.log`。
