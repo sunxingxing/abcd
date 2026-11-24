@@ -61,6 +61,19 @@ bool NativeInitializer(const TreeExpression& expression) {
          std::holds_alternative<FunctionExpr>(expression);
 }
 using Error = TreePrintError;
+template<class Append>
+void WriteSendablePrimitiveTypes(abc::SendableTypeMask mask, bool first, Append&& append) {
+  constexpr std::array<std::pair<abc::SendableFieldType, std::string_view>, 6> types{{
+      {abc::SendableFieldType::kNumber, "number"}, {abc::SendableFieldType::kString, "string"},
+      {abc::SendableFieldType::kBoolean, "boolean"}, {abc::SendableFieldType::kBigInt, "bigint"},
+      {abc::SendableFieldType::kNull, "null"}, {abc::SendableFieldType::kUndefined, "undefined"}}};
+  for (const auto& [bit, name] : types) {
+    if (!(mask.bits & static_cast<unsigned>(bit))) continue;
+    if (!first) append(" | ");
+    first = false;
+    append(name);
+  }
+}
 enum class ClassPrintForm { kExpression, kInferredExpression, kNamedExpression, kBareNamedExpression, kDeclaration, kDerivedBody };
 class TreePrinter;
 std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassPart(
@@ -257,11 +270,12 @@ class TreePrinter {
   }
   PrintedFunction Direct(bool module = false, bool fields = false, std::size_t indent = 0,
       std::optional<ModuleDefaultExport> default_export = {}, bool instance = false,
-      bool initializer_captures = false) {
+      bool initializer_captures = false, const analysis::IndexedSendableLiteral* static_types = nullptr) {
     default_export_ = default_export;
     instance_fields_ = instance;
     module_body_ = module || fields;
     static_fields_ = fields;
+    static_field_types_ = static_types;
     initializer_captures_ = initializer_captures;
     if (Tree().class_scope && !fields) throw Error::kUnsupportedContext;
     TreePrintCensusScope::Visit(Tree());
@@ -363,6 +377,7 @@ class TreePrinter {
   }
   bool StaticBody() const { return static_fields_ && (!family_ || current_ == family_->root.value); }
   void PushStaticBody(std::size_t indent) {
+    if (static_field_types_) next_static_field_ = static_field_types_->fields.instance_count;
     Array(static_bindings_, Tree().symbols.size());
     if (static_block_) PlanStaticElements();
     if (static_block_) {
@@ -371,6 +386,8 @@ class TreePrinter {
     Push(Statement{Tree().body, indent + (static_block_ ? 1 : 0)});
   }
   void EndStaticBody(std::size_t indent) {
+    if (static_field_types_ && next_static_field_ != static_field_types_->fields.fields.size())
+      throw Error::kUnsupportedContext;
     if (!static_block_ && static_scope_) StaticScope({}, indent);
     if (static_block_) { Run(Indent{indent}); Append("}"); }
     for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {
@@ -381,10 +398,12 @@ class TreePrinter {
   }
   PrintedFamilyDraft Draft(std::size_t indent = 0, bool module = false,
       std::optional<ModuleDefaultExport> default_export = {}, bool script = false, bool fields = false,
-      bool instance = false, bool initializer_captures = false) {
+      bool instance = false, bool initializer_captures = false,
+      const analysis::IndexedSendableLiteral* static_types = nullptr) {
     default_export_ = default_export;
     script_body_ = script;
     static_fields_ = fields;
+    static_field_types_ = static_types;
     instance_fields_ = instance;
     initializer_captures_ = initializer_captures;
     module_body_ = module || script || fields;
@@ -1256,9 +1275,25 @@ class TreePrinter {
       Push(ProjectedExpression{node.receiver, written_, written_, GeneratedExtent::kBoundary, {}});
     const auto& name = Tree().names[node.name.value];
     if (!instance_fields_) Append("static ");
-    if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier && name != u"prototype" && name != u"constructor")
+    if (static_field_types_) {
+      // The pinned frontend records static slot descriptors in declaration
+      // order and runs the field definitions in the same order. Preserve both
+      // when giving the recovered own definition its storage type annotation.
+      Step(1 + std::bit_width(static_field_types_->field_names.size()) + name.size());
+      const auto* key = static_field_types_->FieldName(next_static_field_);
+      if (!key || *key != name) throw Error::kUnsupportedContext;
+      const auto& field = static_field_types_->fields.fields[next_static_field_++];
+      if (field.placement != abc::SendableFieldPlacement::kStatic || !PrimitiveSendableType(field.type))
+        throw Error::kUnsupportedContext;
+      if (ClassifyMemberKey(name) == MemberKeySyntax::kIdentifier) Identifier(name);
+      else Quoted(name);
+      Append(": ");
+      WriteSendablePrimitiveTypes(field.type, true, [&](auto text) { Append(text); });
+    } else if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier && name != u"prototype" && name != u"constructor") {
       Identifier(name);
-    else { Append("["); Quoted(name); Append("]"); }
+    } else {
+      Append("["); Quoted(name); Append("]");
+    }
     const auto* literal = std::get_if<TreeLiteral>(&Tree().expressions[node.value.value].expression);
     if (literal && std::holds_alternative<UndefinedLiteral>(*literal)) {
       // A declaration without an initializer still defines an own undefined
@@ -3035,6 +3070,8 @@ class TreePrinter {
   bool module_body_ = false;
   std::optional<ModuleDefaultExport> default_export_;
   bool static_fields_ = false;
+  const analysis::IndexedSendableLiteral* static_field_types_ = nullptr;
+  std::size_t next_static_field_ = 0;
   bool static_block_ = false;
   std::vector<std::uint8_t> static_sequences_;
   std::vector<std::optional<StmtId>> static_groups_,static_bindings_;
@@ -3058,7 +3095,8 @@ class TreePrinter {
 static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const FunctionTree& tree, std::ostream& output, EmitBudget limit, analysis::SemanticBudget budget, std::size_t indent,
     const GlobalScope* scope, std::optional<abc::EntityOffset> record, const OriginalFlow* original, bool instance,
-    const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner) {
+    const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner,
+    const analysis::IndexedSendableLiteral* static_types = nullptr) {
   TreePrintTrace trace;
   TreePrintLocationScope location(tree);
   try {
@@ -3088,7 +3126,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     }
     budget.work -= verified->work;
     auto result = TreePrinter(tree, output, limit, budget, scope, original)
-        .Direct(false, true, indent, {}, instance, captures != nullptr);
+        .Direct(false, true, indent, {}, instance, captures != nullptr, static_types);
     result.work += capture_work + verified->work;
     if (!tree.modules.empty()) result.module_binding = PrintedFunction::ModuleBinding{*record, scope->module_enclosure->Owner()};
     return result;
@@ -3332,15 +3370,12 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       // Storage descriptions have no initializer. OH7's TS transform erases
       // these descriptions while retaining every constructor [[Set]]. Do not
       // enable --use-define-semantic when recompiling this output.
-      constexpr std::array<std::pair<abc::SendableFieldType,std::string_view>,6> types{{
-        {abc::SendableFieldType::kNumber,"number"},{abc::SendableFieldType::kString,"string"},
-        {abc::SendableFieldType::kBoolean,"boolean"},{abc::SendableFieldType::kBigInt,"bigint"},
-        {abc::SendableFieldType::kNull,"null"},{abc::SendableFieldType::kUndefined,"undefined"}}};
-      for(std::size_t i=0;i<tree.sendable->fields.fields.size();++i) {
+      // Static descriptors get their type on the actual definition emitted by
+      // the initializer. Only instance storage is described separately here.
+      for(std::size_t i=0;i<tree.sendable->fields.instance_count;++i) {
         if(!budget.work)throw Failure::kWorkLimit;--budget.work;
         for(std::size_t level=0;level<=indent;++level)append("  ");
         const auto& field=tree.sendable->fields.fields[i];
-        if(field.placement==abc::SendableFieldPlacement::kStatic)append("static ");
         const auto search=std::bit_width(tree.sendable->field_names.size())+1;
         if(search>budget.work)throw Failure::kWorkLimit;budget.work-=search;
         const auto& key=*tree.sendable->FieldName(i);
@@ -3379,9 +3414,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           for(auto part=path.rbegin();part!=path.rend();++part){append(".");emit_name(*part);}
           first=false;
         }
-        for(const auto& [bit,name]:types)if(field.type.bits & static_cast<unsigned>(bit)) {
-          if(!first)append(" | ");first=false;append(name);
-        }
+        WriteSendablePrimitiveTypes(field.type, first, append);
         append(";\n");
       }
     }
@@ -3482,6 +3515,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     const auto fields = [&](const ClassFieldBody& body, bool instance) {
       const auto* site = body.context.CreationSite();
       const auto kind = instance ? ClassInitializerKind::kInstance : ClassInitializerKind::kStatic;
+      const auto* static_types = instance ? nullptr : tree.sendable.get();
       if (!site || body.Tree().identity != tree.identity || body.Tree().method != site->target ||
           site->creator != tree.creation.creator || body.context.Callable() != CallableKind::kMethod ||
           !body.context.InitializerSite() || body.context.InitializerSite()->kind != kind)
@@ -3509,7 +3543,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           budget.work -= std::get<std::uint64_t>(verified);
         }
         auto positions = TreePrinter(*family, output, {limit.bytes - result.bytes}, budget,
-            nullptr, globals, prepared).Draft(indent + 1, false, {}, false, true, instance, body.Captures() != nullptr);
+            nullptr, globals, prepared).Draft(
+                indent + 1, false, {}, false, true, instance, body.Captures() != nullptr, static_types);
         if (positions.allocated_bytes > budget.bytes) throw Failure::kResourceLimit;
         if (positions.work > budget.work) throw Failure::kWorkLimit;
         budget.bytes -= positions.allocated_bytes;
@@ -3526,7 +3561,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         const auto& single = std::get<ClassFieldBody::Body>(body.source);
         auto printed = PrintFields(single.tree, output, {limit.bytes - result.bytes}, budget,
             indent + 1, globals, single.record, single.flow.original.get(), instance,
-            body.Captures(), parent, &body.context);
+            body.Captures(), parent, &body.context, static_types);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}

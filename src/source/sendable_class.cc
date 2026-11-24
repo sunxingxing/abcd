@@ -37,7 +37,11 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   // Derived bodies still pass the common super/receiver protocol checks.
   if(tree.callable!=CallableKind::kBaseConstructor &&
       tree.callable!=CallableKind::kDerivedConstructor)return fail(SendableError::kHeritage);
-  if(tree.initializer_site || !tree.definitions.empty())return fail(SendableError::kPreparationGate);
+  if(!tree.definitions.empty())return fail(SendableError::kPreparationGate);
+  if(source.fields.instance_count>source.fields.fields.size())
+    return fail(SendableError::kCorrespondence);
+  const bool has_static_fields=source.fields.instance_count<source.fields.fields.size();
+  if(has_static_fields && !tree.initializer_site)return fail(SendableError::kPreparationGate);
   for(std::size_t i=0;i<source.fields.fields.size();++i) {
     at.field=static_cast<std::uint32_t>(i);at.mask=source.fields.fields[i].type.bits;
     if(!step(std::bit_width(source.field_names.size())+1))return fail(SendableError::kWorkLimit);
@@ -48,17 +52,25 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     if(*name==u"constructor" || (*name==u"prototype" &&
         source.fields.fields[i].placement==abc::SendableFieldPlacement::kStatic))
       return fail(SendableError::kTypeSpelling);
+    const auto placement=i<source.fields.instance_count
+        ? abc::SendableFieldPlacement::kInstance : abc::SendableFieldPlacement::kStatic;
+    if(source.fields.fields[i].placement!=placement)return fail(SendableError::kCorrespondence);
     if(!PrimitiveSendableType(source.fields.fields[i].type) &&
-        source.fields.fields[i].type.bits != static_cast<unsigned>(abc::SendableFieldType::kGeneric))return fail(SendableError::kTypeSpelling);
-    // The pinned frontend adds a static-initializer member for static storage.
-    // Its timing/literal correspondence is not part of this closed-instance
-    // projection. Do not generate an unmatched initializer from a descriptor.
-    if(source.fields.fields[i].placement==abc::SendableFieldPlacement::kStatic)
-      return fail(SendableError::kPreparationGate);
+        (placement==abc::SendableFieldPlacement::kStatic ||
+         source.fields.fields[i].type.bits!=static_cast<unsigned>(abc::SendableFieldType::kGeneric)))
+      return fail(SendableError::kTypeSpelling);
   }
   at.field.reset();at.mask.reset();
   if(!finished)return {};
-  if(!tree.BodiesPrepared() || tree.initializer || !tree.omissions.empty())return fail(SendableError::kPreparationGate);
+  if(!tree.BodiesPrepared() || !tree.omissions.empty())return fail(SendableError::kPreparationGate);
+  if(tree.initializer) {
+    const auto& initializer=*tree.initializer;
+    const auto& occurrence=initializer.context.InitializerSite();
+    if(initializer.call!=*tree.initializer_site || !occurrence ||
+        occurrence->kind!=ClassInitializerKind::kStatic ||
+        occurrence->creation!=tree.operation || occurrence->method!=initializer.call.method)
+      return fail(SendableError::kCorrespondence);
+  }
   const auto types=VerifySendableTypes(tree,budget);
   if(const auto* failure=std::get_if<SendableFailure>(&types))return *failure;
   if(!step(std::get<SendableTypeCost>(types).work))return fail(SendableError::kWorkLimit);
