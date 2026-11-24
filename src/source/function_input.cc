@@ -100,18 +100,21 @@ bool FunctionOccurrence::MatchesCreation(const analysis::SemanticInstruction& in
 
 FunctionOccurrence FunctionContext::Occurrence() const {
   if (const auto* site = ClassSite())
-    return {site->creator, site->pc, site->property, Callable(), Mode(), Frame(), Length(), site->creation};
+    return {site->creator, site->pc, site->property, Callable(), Mode(), Frame(), Length(),
+        site->creation, ModuleDomain()};
   if (const auto* site = ConstructorSite())
-    return {site->creator, site->pc, {}, Callable(), Mode(), Frame(), Length(), site->creation};
+    return {site->creator, site->pc, {}, Callable(), Mode(), Frame(), Length(),
+        site->creation, ModuleDomain()};
   if (const auto* entry = EntryContext())
-    return {entry->Target(), {}, {}, Callable(), Mode(), Frame(), Length(), entry->Kind()};
+    return {entry->Target(), {}, {}, Callable(), Mode(), Frame(), Length(), entry->Kind(), ModuleDomain()};
   const auto* site = CreationSite();
   const auto property = site->property == analysis::kNoLiteralProperty
       ? std::nullopt : std::optional<std::uint32_t>{site->property};
   if (site->object_literal)
     return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
-            analysis::BufferedObjectCreation{*site->object_literal}};
-  return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(), site->creation};
+            analysis::BufferedObjectCreation{*site->object_literal}, ModuleDomain()};
+  return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
+      site->creation, ModuleDomain()};
 }
 bool FunctionInput::MatchesOwner(const FunctionContext& owner) const {
   return owner_ && identity_ == owner.Identity() && method_ == owner.Target() &&

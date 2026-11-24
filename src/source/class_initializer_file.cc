@@ -3,8 +3,9 @@
 #include <algorithm>
 namespace abcd::source {
 struct ClassInitializerContextAccess {
-  static FunctionContext Make(CreationTreeContext context, ClassInitializerOccurrence occurrence) {
-    return FunctionContext(std::move(context), occurrence);
+  static FunctionContext Make(CreationTreeContext context, ClassInitializerOccurrence occurrence,
+      analysis::ModuleDomain inherited_module) {
+    return FunctionContext(std::move(context), occurrence, inherited_module);
   }
 };
 namespace {
@@ -35,7 +36,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
   if (const auto* failure = std::get_if<CreationContextFailure>(&resolved_context))
     return ClassInitializerReadFailure{*failure};
   return ClassInitializerContextAccess::Make(
-      std::get<CreationTreeContext>(std::move(resolved_context)), initializer);
+      std::get<CreationTreeContext>(std::move(resolved_context)), initializer, parent.ModuleDomain());
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,

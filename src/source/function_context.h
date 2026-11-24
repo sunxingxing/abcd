@@ -19,6 +19,7 @@ struct FunctionOccurrence {
   std::uint32_t length;
   std::variant<RecordEntryKind, analysis::FunctionCreation, analysis::ClassCreation,
                analysis::BufferedObjectCreation> creation;
+  analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   bool operator==(const FunctionOccurrence&) const = default;
   bool MatchesCreation(const analysis::SemanticInstruction& instruction) const;
 };
@@ -51,8 +52,14 @@ class EntryTreeContext {
 // defaults, CFG, cells, AST correspondence and immutable publication pipeline.
 class FunctionContext {
  public:
-  explicit FunctionContext(ClassTreeContext value) : context_(std::move(value)) {}
-  explicit FunctionContext(CreationTreeContext value) : context_(std::move(value)) {}
+  explicit FunctionContext(ClassTreeContext value,
+      analysis::ModuleDomain inherited_module = analysis::ModuleDomain::kOrdinary)
+      : context_(std::move(value)), inherited_module_(inherited_module) {}
+  // A verified ordinary child creation inherits the creator's VM module.
+  // Standalone inspection has no enclosing module evidence.
+  explicit FunctionContext(CreationTreeContext value,
+      analysis::ModuleDomain inherited_module = analysis::ModuleDomain::kOrdinary)
+      : context_(std::move(value)), inherited_module_(inherited_module) {}
   explicit FunctionContext(EntryTreeContext value) : context_(std::move(value)) {}
   const ObjectDefinedMember* ObjectDefinition() const {
     const auto* context = std::get_if<CreationTreeContext>(&context_);
@@ -102,9 +109,11 @@ class FunctionContext {
     return std::visit([](const auto& context) { return context.Name(); }, context_);
   }
   analysis::ModuleDomain ModuleDomain() const {
-    if (const auto* site = ConstructorSite()) return site->creation.kind == abc::ClassKind::kSendable ? analysis::ModuleDomain::kSendable : analysis::ModuleDomain::kOrdinary;
-    if (const auto* site = ClassSite()) return site->creation.kind == abc::ClassKind::kSendable ? analysis::ModuleDomain::kSendable : analysis::ModuleDomain::kOrdinary;
-    return analysis::ModuleDomain::kOrdinary;
+    if (const auto* site = ConstructorSite(); site && site->creation.kind == abc::ClassKind::kSendable)
+      return analysis::ModuleDomain::kSendable;
+    if (const auto* site = ClassSite(); site && site->creation.kind == abc::ClassKind::kSendable)
+      return analysis::ModuleDomain::kSendable;
+    return inherited_module_;
   }
   const ConcurrentMetadata* Concurrent() const { const auto* context=std::get_if<CreationTreeContext>(&context_);return context?context->Concurrent():nullptr; }
   CallableKind Callable() const { return std::visit([](const auto& c) { return c.Callable(); }, context_); }
@@ -114,10 +123,12 @@ class FunctionContext {
   std::uint64_t Work() const { return std::visit([](const auto& c) { return c.Work(); }, context_); }
  private:
   friend struct ClassInitializerContextAccess;
-  FunctionContext(CreationTreeContext value, ClassInitializerOccurrence initializer)
-      : context_(std::move(value)), initializer_(initializer) {}
+  FunctionContext(CreationTreeContext value, ClassInitializerOccurrence initializer,
+      analysis::ModuleDomain inherited_module)
+      : context_(std::move(value)), initializer_(initializer), inherited_module_(inherited_module) {}
   std::variant<ClassTreeContext, CreationTreeContext, EntryTreeContext> context_;
   std::optional<ClassInitializerOccurrence> initializer_;
+  analysis::ModuleDomain inherited_module_ = analysis::ModuleDomain::kOrdinary;
 };
 }  // namespace abcd::source
 #endif

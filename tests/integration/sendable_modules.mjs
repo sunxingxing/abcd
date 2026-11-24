@@ -57,6 +57,81 @@ try {
   const directAbc=compile(direct,'direct'),directResult=exported(directAbc,'direct-out');
   assert.match(directResult.text,/value: Lock;/);const directEts=join(dir,'direct.ets');writeFileSync(directEts,directResult.text);
   assert.deepEqual(proof(compile(directEts,'direct-again')),proof(directAbc));
+  const nested=join(dir,'nested.ts');
+  writeFileSync(nested,`
+import { transform } from './operation.mjs';
+export class Bridge {
+  constructor() { "use sendable"; }
+  read(value: number) {
+    const evaluate = () => {
+      const inner = () => transform(value);
+      return inner();
+    };
+    return evaluate();
+  }
+  async safe(value: number) {
+    const evaluate = async () => {
+      try { return await transform(value); }
+      catch (error) { return error.name; }
+    };
+    return await evaluate();
+  }
+  throughClass(value: number) {
+    class Evaluator {
+      read(input: number) { return transform(input); }
+    }
+    return new Evaluator().read(value);
+  }
+  throughObject(value: number) {
+    const evaluator = { read(input: number) { return transform(input); } };
+    return evaluator.read(value);
+  }
+}
+export function ordinary(value: number) {
+  const evaluate = () => transform(value);
+  return evaluate();
+}
+`);
+  writeFileSync(join(dir,'operation.mjs'),`
+export let transform = value => value * 3;
+export function replace() {
+  transform = value => {
+    if (value < 0) throw new RangeError('negative');
+    return value * 5;
+  };
+}
+`);
+  for (const api of [12,18]) for (const opt of [0,2]) {
+    const label=`nested-${api}-O${opt}`;
+    const emitted=join(dir,label+'.ets');
+    const pack=(path,output)=> {
+      const abc=join(dir,output+'.abc');
+      const assembly=run(compiler,['--module','--merge-abc','--extension=ts','--dump-assembly',
+        `--target-api-version=${api}`,`--opt-level=${opt}`,`--record-name=${label}`,`--output=${abc}`,path]);
+      const domains=[(assembly.match(/^\s+callruntime\.ldsendableexternalmodulevar\b/gm)||[]).length,
+        (assembly.match(/^\s+ldexternalmodulevar\b/gm)||[]).length];
+      return {abc,domains};
+    };
+    const original=pack(nested,label);
+    assert.deepEqual(original.domains,[4,1]);
+    const recovered=exported(original.abc,label+'-out');
+    writeFileSync(emitted,recovered.text);
+    const recompiled=pack(emitted,label+'-again');
+    assert.deepEqual(recompiled.domains,original.domains);
+    const js=join(dir,label+'.mjs');
+    writeFileSync(js,recovered.text);
+    const {Bridge,ordinary}=await import(pathToFileURL(js));
+    const {replace}=await import(pathToFileURL(join(dir,'operation.mjs')));
+    const bridge=new Bridge();
+    assert.equal(bridge.read(2),ordinary(2));
+    replace();
+    assert.equal(bridge.read(2),10);
+    assert.equal(bridge.throughClass(2),10);
+    assert.equal(bridge.throughObject(2),10);
+    assert.equal(ordinary(2),10);
+    assert.equal(await bridge.safe(-1),'RangeError');
+    assert.equal(await bridge.safe(3),15);
+  }
   // GENERIC is never arbitrary any/Object or a guessed import.
   const unknown=join(dir,'unknown.ts');writeFileSync(unknown,'export class Unknown<T>{ value:T;constructor(){"use sendable";}}');
   const unknownAbc=compile(unknown,'unknown'),out=join(dir,'unknown-out');run(structure,[unknownAbc,out,'--value-source','--language-source']);
