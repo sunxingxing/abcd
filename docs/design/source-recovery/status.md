@@ -20153,3 +20153,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `class-ancestry-default-O0.log`、`class-ancestry-retained-O0.log`、
   `class-ancestry-retained-O2.log`、`class-publisher-drift-orig.log`、
   `class-ancestry-ctest.log` 和 `6201-6500-class-ancestry/manifest.json`。
+
+### 保留创建点的物理祖先链（2026-11-24，Codex）
+
+- 布局投影的创建清单可明确要求保留完整祖先链。投影按物理帧 SSA
+  汇总全部创建点的依赖，保留相关分配及槽写入，并以原来的普通、
+  异常和循环来边校验投影后的帧选择。同一帧由多处创建共享时只遍历
+  一次。未知弹帧保守保留可能参与的父链。与这些创建点无关的分配仍
+  可独立消除。覆盖了分支各自分配不同容量、合流后创建、先弹帧后
+  创建以及 200、201、402 个共享父链的创建点。
+- 第 6,463 条原始模块入口 9098995 的定向验证中，固定槽位需求允许
+  删除 PC 1 的帧及 PC 5、9 的两次写入。为类创建点 PC 33 提供物理
+  祖先链需求后，三处均保留。构造器的原始函数与保帧稿 O0/O2 都返回
+  同一个 ABI 接收者。实验稿新增两次带守卫的读取，分别指向父帧槽 0
+  和 1。构造器对照已核对读取、守卫的 SSA 输入及返回值。仍需在正式
+  发射前证明所有成员和闭包的可达写入都不会破坏该前提，及验证生成
+  语法的完整效果。正式结果继续标为部分恢复。
+- 第 6,201–6,500 条复扫 299 完整、1 部分，1,500 份记录产物和清单
+  逐字节一致，峰值 RSS 176,013,312 字节。定向 CTest 36/37，唯一
+  失败仍为基线 `logical_regions_test:767`。证据见
+  `build/review/vc-data-helper-ordered/` 下的 `class-layout-retention-orig.log`、
+  `layout-retention-constructor-*.log`、`layout-retention-ctest.log`
+  和 `6201-6500-layout-retention/manifest.json`。

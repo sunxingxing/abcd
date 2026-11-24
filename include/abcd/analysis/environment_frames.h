@@ -112,6 +112,7 @@ class EnvironmentFrames {
     return definitions_[id.value];
   }
   [[nodiscard]] std::span<const EnvironmentFrameInput> Inputs(EnvironmentFrameId) const;
+  [[nodiscard]] std::size_t Size() const { return definitions_.size(); }
   [[nodiscard]] std::span<const EnvironmentFrameObservation> Observations() const { return observations_; }
   // Rebase an encoded slot address or a callee's entry-relative capture
   // over an observed creator frame. Returns a selector, not a value kind
@@ -133,6 +134,11 @@ class EnvironmentFrames {
   // and definedness of intervening operations require their own proofs.
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   VerifySelectionProjection(const EnvironmentFrames& projected,
+      std::span<const EnvironmentFrameSelectionPair>, SemanticBudget = {}) const;
+  // Same physical graph as VerifySelectionProjection, including the parents
+  // and slot capacity of every selected frame.
+  [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
+  VerifyAncestorChainProjection(const EnvironmentFrames& projected,
       std::span<const EnvironmentFrameSelectionPair>, SemanticBudget = {}) const;
   // For independently aligned layouts. Each visited join must cover all its
   // inputs on both sides. The solver checks that each case selects one ancestor

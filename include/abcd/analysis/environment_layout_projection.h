@@ -8,11 +8,14 @@ namespace abcd::analysis {
 enum class EnvironmentRenewalResources : std::uint8_t;
 class ExceptionSsa;
 
+enum class EnvironmentCaptureAncestry { kRebaseCells, kPreserveChain };
+
 struct EnvironmentCreationCaptures {
   ExceptionNodeId creation;
-  // The family owner supplies all descendant cell uses, including forwarding
-  // and writes. An empty span is evidence of a creation with no captured cells.
+  // Include forwarded cells and writes. If descendants can observe entry
+  // ancestry beyond the fixed captures, preserve the creator's whole chain.
   std::span<const CapturedSlot> cells;
+  EnvironmentCaptureAncestry ancestry = EnvironmentCaptureAncestry::kRebaseCells;
 };
 struct EnvironmentLayoutBindings {
   const EnvironmentIndex& environments;

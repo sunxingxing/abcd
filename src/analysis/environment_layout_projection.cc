@@ -243,6 +243,12 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       quota.Step();
       Require(allocation_phases[i - 1].first != allocation_phases[i].first, Error::kInput);
     }
+    const auto keep_allocation = [&](ExceptionNodeId phase) {
+      const auto found = std::lower_bound(allocation_phases.begin(), allocation_phases.end(), phase,
+          [&](const auto& row, auto key) { quota.Step(); return row.first < key; });
+      Require(found != allocation_phases.end() && found->first == phase, Error::kInput);
+      placements[found->second.value].keep = true;
+    };
     std::pmr::vector<ExceptionNodeId> pops(&quota.memory);
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
       quota.Step();
@@ -255,14 +261,19 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       // the iterator expression has a distinct activation before the first
       // iteration. Erasing it while retaining its pop changes the parent.
       const auto head = frames.AllocationBefore({n});
-      if (!head) continue;
-      const auto found = std::lower_bound(allocation_phases.begin(), allocation_phases.end(), *head,
-          [&](const auto& row, auto id) { quota.Step(); return row.first < id; });
-      Require(found != allocation_phases.end() && found->first == *head, Error::kInput);
-      placements[found->second.value].keep = true;
+      if (head) keep_allocation(*head);
     }
 
     std::pmr::vector<Selection> selections(&quota.memory);
+    std::pmr::vector<ExceptionNodeId> retained_creations(&quota.memory);
+    std::pmr::vector<EnvironmentFrameId> ancestor_frames(&quota.memory);
+    std::pmr::vector<bool> seen_frames(&quota.memory);
+    const auto retain = [&](EnvironmentFrameId frame) {
+      quota.Step();
+      if (seen_frames[frame.value]) return;
+      seen_frames[frame.value] = true;
+      ancestor_frames.push_back(frame);
+    };
     bool opaque = false;
     std::size_t creation = 0;
     const auto observe = [&](ExceptionNodeId phase, CapturedSlot address, UseKind kind) {
@@ -291,9 +302,34 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       opaque |= observer == EnvironmentFrameObserver::kCurrentEnvironment || observer == EnvironmentFrameObserver::kDebugger;
       if (!CapturesCells(observer)) continue;
       Require(creation < captures.size() && captures[creation].creation == phase, Error::kBinding);
-      for (const auto& cell : captures[creation++].cells) observe(phase, cell, UseKind::kCapture);
+      const auto& demand = captures[creation++];
+      for (const auto& cell : demand.cells) observe(phase, cell, UseKind::kCapture);
+      if (demand.ancestry == EnvironmentCaptureAncestry::kPreserveChain) {
+        if (retained_creations.empty()) {
+          quota.Step(frames.Size());
+          seen_frames.resize(frames.Size());
+        }
+        retained_creations.push_back(phase);
+        retain(observation.ancestor.frame);
+      }
     }
     Require(creation == captures.size(), Error::kBinding);
+    // Visit each participating SSA frame once across all creations. At an
+    // unresolved pop, keeping the input chain is conservative. The physical
+    // comparison below checks the selected parent on every original edge.
+    for (std::size_t i = 0; i < ancestor_frames.size(); ++i) {
+      quota.Step();
+      const auto id = ancestor_frames[i];
+      const auto& definition = frames.Definition(id);
+      if (const auto* push = std::get_if<EnvironmentFramePush>(&definition)) {
+        keep_allocation(push->phase);
+        retain(push->parent);
+      } else if (const auto* pop = std::get_if<EnvironmentFramePop>(&definition)) {
+        retain(pop->frame);
+      } else {
+        for (const auto& input : frames.Inputs(id)) retain(input.value);
+      }
+    }
 
     std::size_t erased = 0;
     for (std::uint32_t i = 0; i < placements.size(); ++i) {
@@ -420,6 +456,20 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
     const auto checked = frames.VerifySelectionProjection(projected, compared, quota.Remaining());
     if (const auto* failure = std::get_if<Error>(&checked)) return *failure;
     quota.Step(std::get<std::uint64_t>(checked));
+    if (!retained_creations.empty()) {
+      std::pmr::vector<EnvironmentFrameSelectionPair> ancestor_pairs(&quota.memory);
+      ancestor_pairs.reserve(retained_creations.size());
+      for (const auto phase : retained_creations) {
+        quota.Step();
+        const auto original = frames.Before(phase);
+        const auto replacement = projected.Before(phase);
+        Require(original && replacement, Error::kBinding);
+        ancestor_pairs.push_back({{*original, {}}, {*replacement, {}}});
+      }
+      const auto ancestors = frames.VerifyAncestorChainProjection(projected, ancestor_pairs, quota.Remaining());
+      if (const auto* failure = std::get_if<Error>(&ancestors)) return *failure;
+      quota.Step(std::get<std::uint64_t>(ancestors));
+    }
     quota.Reserve(result.unresolved_pops, pops.size());
     for (const auto phase : pops) {
       quota.Step(2 * kAncestryWork);
