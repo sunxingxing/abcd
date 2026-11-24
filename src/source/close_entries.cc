@@ -998,7 +998,9 @@ class Derivation {
     if(!registers.read_count && !registers.range && !registers.write) return true;
     const auto* assignment=std::get_if<ScalarAssignment>(&instruction.operation);
     const auto* value=assignment?std::get_if<ScalarValue>(&assignment->expression):nullptr;
-    return value && (std::holds_alternative<abc::RegisterId>(*value) || std::holds_alternative<Accumulator>(*value));
+    // The exhaustion route can initialize a scalar before joining a break.
+    // Index the shared boundary while retaining the write on its own edge.
+    return value != nullptr;
   }
   bool SharedBoundary(ExceptionNodeId n) {
     bool reached=false;
@@ -1232,7 +1234,7 @@ class Derivation {
       auto n=Node(close.iteration.exhausted.source).successors[close.iteration.exhausted.successor].target;
       // Only the actual exhaustion corridor is shared. A private jump after
       // a close is still a member of that close, even if it reaches the same
-      // final target. The exhaustion corridor retains its own register copies.
+      // final target. The exhaustion corridor retains its own scalar writes.
       while(n!=close.iteration.exit) {
         q_.Step();q_.Require(Boundary(n)==close.iteration.exit && Node(n).successor_count==1,
             CloseEntryError::kContinuation,n);
@@ -1250,8 +1252,8 @@ class Derivation {
         q_.Step();const auto& edge=node.successors[e];
         const bool external=edge.kind==ExceptionArcKind::kException &&
           (!node.exception || !node.exception->target || node.exception->target->region!=internal);
-        // Cut before the exhaustion corridor. Its jumps and copies belong to
-        // ordinary control; close-only copies keep their original SSA uses.
+        // Cut before the exhaustion corridor. Its jumps and scalar writes
+        // belong to ordinary control; close-only copies keep their SSA uses.
         const bool completion=edge.kind!=ExceptionArcKind::kException && std::holds_alternative<ExceptionNodeId>(target) &&
           (edge.target==std::get<ExceptionNodeId>(target) ||
            (q_.Step(1+std::bit_width(shared.size())),shared.contains(edge.target)));

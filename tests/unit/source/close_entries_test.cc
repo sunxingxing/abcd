@@ -15,17 +15,28 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
     if(flow.nodes[n].phase==phase && flow.instructions[flow.nodes[n].instruction.value].pc.value==pc) return {n};
   Check(false);return {};
 }
-enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kCopyState,kObserveCopiedState,kBackedgeGuard };
+enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard };
 void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
   const bool copy_state=mutation==Mutation::kCopyState || mutation==Mutation::kObserveCopiedState;
-  if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit || mutation==Mutation::kCopyDone) {
+  if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit || mutation==Mutation::kCopyDone ||
+      mutation==Mutation::kInitializeDone) {
     const auto end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
     const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& i){return i.offset.value==56;});
     const auto target=*at->branch_target;
     at->branch_target=abc::CodeOffset{end};at->decoded.branch_delta=std::int64_t(end)-at->offset.value;
     at->decoded.operands[0].raw_bits=static_cast<std::uint32_t>(*at->decoded.branch_delta);
     auto pc=end;
+    if (mutation == Mutation::kInitializeDone) {
+      // The done arm defines a scalar before reaching the same join as an
+      // explicit break. Its value and copies belong only to the done arm.
+      const auto opcode = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+      for (auto instruction : test::Body({opcode(abc::Opcode::kLDTRUE), opcode(abc::Opcode::kSTA_V8), 0}).instructions) {
+        instruction.offset={pc};
+        pc+=instruction.decoded.size;
+        body.instructions.push_back(instruction);
+      }
+    }
     if(mutation==Mutation::kCopyDone) {
       // The done edge alone executes these copies. Its actual continuation
       // still joins the break path, regardless of allocation or block size.
@@ -133,7 +144,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
   auto result=DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan);
   if(mutation!=Mutation::kNone && mutation!=Mutation::kRegisters && mutation!=Mutation::kSplitDone &&
-      mutation!=Mutation::kCopyDone && mutation!=Mutation::kCopyState) {
+      mutation!=Mutation::kCopyDone && mutation!=Mutation::kInitializeDone && mutation!=Mutation::kCopyState) {
     Check(std::holds_alternative<CloseEntryFailure>(result));
     const auto kind=std::get<CloseEntryFailure>(result).kind;
     switch(mutation) {
@@ -147,7 +158,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         Check(std::get<CloseEntryFailure>(result).node==Node(flow,39+padding,ExceptionPhase::kBefore));
         break;
       case Mutation::kNone:case Mutation::kRegisters:case Mutation::kSplitDone:case Mutation::kCopyDone:
-      case Mutation::kCopyState:Check(false);break;
+      case Mutation::kInitializeDone:case Mutation::kCopyState:Check(false);break;
     }
     return;
   }
@@ -320,6 +331,7 @@ int main(int argc,char** argv) {
     Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2);
     for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
     if(method.offset.value==423) {
+      for(unsigned n:{0,200,201}) Method({*file,header,index},method,n,Mutation::kInitializeDone,false,1);
       for(unsigned n:{1,200,201,400,800})
         Method({*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
       for(unsigned n:{0,200,201}) Method({*file,header,index},method,n,Mutation::kBackedgeGuard,false,1);
