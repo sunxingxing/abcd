@@ -19639,3 +19639,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/vc-data-helper-ordered/` 下的
   `mixed-ports-final-tests.log`、`mixed-ports-vm.log`、
   `6201-6500-composed-ports/manifest.json` 和 `current-nominal-composed.log`。
+
+### 表达式组合的临时索引寿命（2026-11-24，Codex）
+
+- 源码求值阶段按生命周期释放普通组合、受保护调用组合和参数区间复验
+  的临时索引额度。跨阶段的候选、已定位拒绝和其他仍活跃的结果继续计费，
+  峰值与累计工作量继续保留。受保护调用的拒绝回放也释放已销毁的候选。
+  同一回归在旧实现上触发断言，更新后定向 CTest 8/8 通过。
+- 第 6,201–6,500 条生产复扫 299 完整、1 部分。清单及 1,501 份产物
+  逐字节一致，进程峰值 165,560,320 字节。第 6,463 条生产继续保留
+  `filterVerifiableCredentials` 缺口。
+- 仅用于诊断的名义帧构建越过原有内存拒绝，得到 34,013 字节的完整候选，
+  可用 Ark API 18 O0/O2 重编译。候选省掉原先存放 new.target 和 this 的
+  方法入口帧，两个外部槽读的深度随之从 2 变成 1。独立的捕获探针使编译器
+  在两级优化下都保留该帧及深度 2；真实异常边、槽初值、各出口弹栈及捕获的
+  等价性仍需统一验证。诊断候选不用于生产发布。
+- 证据见 `build/review/vc-data-helper-ordered/` 的
+  `frame-composition-red.log`、`frame-composition-release-tests.log`、
+  `6201-6500-composition-final/manifest.json`、`final-nominal-composition.log`
+  和 `layout-candidate-O{0,2}.pa`、`layout-retention-O{0,2}.pa`。
