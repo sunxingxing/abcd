@@ -228,7 +228,7 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
   PhaseBudget quota(owner.Remaining());
   const auto has_iterator = std::ranges::any_of(graph.ops, [&](const auto& op) {
     quota.Step();
-    return op.life == ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
+    return op.life == ValueLife::kLive && IsSyncIteratorAcquire(op.operation);
   });
   if (!has_iterator) return {};
   auto exceptions = BuildExceptionPlan(body, graph, framed, quota.Remaining());
@@ -1006,7 +1006,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     bool acquisition=false;
     if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
       for(const auto& op:imported.graph.ops) {
-        quota.Step();acquisition|=op.life==ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
+        quota.Step();acquisition|=op.life==ValueLife::kLive && IsSyncIteratorAcquire(op.operation);
       }
     }
     if(acquisition) {

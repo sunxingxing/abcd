@@ -372,8 +372,12 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::get<EvaluationFailure>(located).evaluation == context_failure);
     test::Check(std::get<EvaluationFailure>(VerifyForOfEvaluation(graph,nullptr,evaluation,{0,location_work-1})).kind == EvaluationError::kWorkLimit);
     auto wrong_binding=evaluation;
-    const auto bound=std::find_if(wrong_binding.for_of->bindings.begin(),wrong_binding.for_of->bindings.end(),[](const auto& b){return b.has_value();});
-    test::Check(bound!=wrong_binding.for_of->bindings.end());bound->reset();
+    auto mutated_bindings = std::make_shared<ForOfEvaluationPlan>(*evaluation.for_of);
+    const auto bound = std::find_if(mutated_bindings->bindings.begin(), mutated_bindings->bindings.end(),
+        [](const auto& binding) { return binding.has_value(); });
+    test::Check(bound != mutated_bindings->bindings.end());
+    bound->reset();
+    wrong_binding.for_of = std::move(mutated_bindings);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,wrong_binding,{},&source)));
     auto missing_plan = evaluation; missing_plan.for_of.reset();
     const auto absent = VerifyPhasedEvaluationPlan(graph,missing_plan,{},&source);
@@ -421,8 +425,10 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       test::Check(std::holds_alternative<ForOfIterationFailure>(VerifyForOfEmissionView(graph,source,*evaluation.for_of,forged_view)));
     }
     auto missing_exception=evaluation;
-    test::Check(!missing_exception.for_of->events.events.empty() && missing_exception.for_of->events.events[0].exception_exit);
-    missing_exception.for_of->events.events[0].exception_exit.reset();
+    auto mutated_events = std::make_shared<ForOfEvaluationPlan>(*evaluation.for_of);
+    test::Check(!mutated_events->events.events.empty() && mutated_events->events.events[0].exception_exit);
+    mutated_events->events.events[0].exception_exit.reset();
+    missing_exception.for_of = std::move(mutated_events);
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph,missing_exception,{},&source)));
     auto constants=Take<TreeConstants>(ResolveTreeConstants(*file,header,index,method->offset,graph),"constants");
     FunctionSyntax syntax{};syntax.owner={0};syntax.method=method->offset;syntax.identity.contract=SourceContract::kLanguageSourceV4;

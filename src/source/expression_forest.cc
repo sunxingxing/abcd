@@ -1840,7 +1840,11 @@ class ForestBuilder {
         return Add(MemberExpr{base,key},origin);
       }
       else if constexpr (std::is_same_v<T, analysis::ValueDynamicImport>) return Add(DynamicImportExpr{operands[0]}, origin);
-      else if constexpr (std::is_same_v<T, analysis::ValueIteratorAcquire>) return Add(HostIteratorExpr{IteratorHostOperation::kAcquire, operands[0]}, origin);
+      else if constexpr (std::is_same_v<T, analysis::ValueIteratorAcquire>) {
+        // The host operation implements raw synchronous acquisition only.
+        Require(operation.mode == analysis::IteratorMode::kSync, Error::kUnsupportedOperation);
+        return Add(HostIteratorExpr{IteratorHostOperation::kAcquire, operands[0]}, origin);
+      }
       else if constexpr (std::is_same_v<T, analysis::ValueObjectCheck>) return Add(HostIteratorExpr{IteratorHostOperation::kCheckObject, operands[0]}, origin);
       else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) return Add(ArrayPatternExpr{operation.action, operands[0]}, origin);
       else if constexpr (std::is_same_v<T, analysis::ValueNewTarget>) return Add(NewTargetExpr{owner_, NewTargetForm::kInstruction}, origin);

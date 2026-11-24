@@ -1271,6 +1271,8 @@ class OperandCheck {
           }
         } else if constexpr (std::is_same_v<T, analysis::ValueIteratorAcquire> ||
                              std::is_same_v<T, analysis::ValueObjectCheck>) {
+          if constexpr (std::is_same_v<T, analysis::ValueIteratorAcquire>)
+            RequireMeaning(operation.mode == analysis::IteratorMode::kSync, Error::kOperator);
           constexpr auto kind = std::is_same_v<T, analysis::ValueIteratorAcquire>
               ? IteratorHostOperation::kAcquire : IteratorHostOperation::kCheckObject;
           const auto& host = Node<HostIteratorExpr>(expression);

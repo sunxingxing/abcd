@@ -24,10 +24,7 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
       // Exhaustion is Undefined; protocol ownership is checked separately.
       return ValueRule{ValueRuleKind::kFixed, ValueKinds::Language()};
     } else if constexpr (std::is_same_v<T, AcquireIterator>) {
-      // RuntimeGetIterator may return the non-callable @@iterator value or a
-      // primitive call result. Never manufacture an Object result premise.
-      return ValueRule{ValueRuleKind::kFixed, calls == CallResultValues::kLanguage
-          ? ValueKinds::Language() : ValueKinds::Unknown()};
+      return IteratorAcquisitionRule(operation.mode, calls);
     } else if constexpr (std::is_same_v<T, PropertyDelete>) {
       return ValueRule{ValueRuleKind::kFixed,ValueKinds::Boolean()};
     } else if constexpr (std::is_same_v<T, ArrayPatternOperation>) {

@@ -1373,6 +1373,15 @@ class TreeBuilder {
     return !(tree_.derived_protocol && result &&
         std::holds_alternative<NativeReceiverBinding>(forest_.bindings.values[result->value]));
   }
+  void MapLiteralInitializer(analysis::OpId id, std::optional<ExprId> expression) {
+    if (IsArrayInitialization(evaluation_, id)) {
+      Require(expression.has_value(), Error::kOwnership);
+      tree_.operations.push_back({id, *expression});
+      return;
+    }
+    Require(forest_.initializers[id.value].has_value(), Error::kOwnership);
+    tree_.operations.push_back({id, *forest_.initializers[id.value]});
+  }
   std::optional<ExprId> EmitCheckedRead(analysis::OpId id, std::optional<ExprId> expression) {
     const auto peer = GuardedPeer(evaluation_, id);
     Require(peer && expression && forest_.operations[peer->value] == expression, Error::kOwnership);
@@ -1445,13 +1454,9 @@ class TreeBuilder {
         if (evaluation.kind == EvaluationKind::kEnvironment) EmitCells(id, draft, origin);
         continue;
       }
-      if (evaluation.kind == EvaluationKind::kInitializer && IsArrayInitialization(evaluation_, id)) {
-        Require(expression.has_value(), Error::kOwnership);
-        tree_.operations.push_back({id, *expression}); continue;
-      }
       if (evaluation.kind == EvaluationKind::kInitializer) {
-        Require(forest_.initializers[id.value].has_value(), Error::kOwnership);
-        tree_.operations.push_back({id, *forest_.initializers[id.value]});
+        MapLiteralInitializer(id, expression);
+        if (IsArrayInitialization(evaluation_, id)) continue;
         if (const auto owner = RetainedArrayCommitOwner(evaluation_, id)) {
           Require(forest_.operations[owner->value].has_value(), Error::kOwnership);
           const auto expression = RootExpression(*owner, *forest_.operations[owner->value]);
@@ -1609,6 +1614,13 @@ class TreeBuilder {
         tree_.operations.push_back({id, anchor}); continue;
       }
       const auto expression = forest_.operations[id.value];
+      if (placement.kind == EvaluationKind::kInitializer) {
+        // A retained allocation needs a separate commit statement. This arm
+        // can map initializers whose commit already belongs to literal syntax.
+        Require(!RetainedArrayCommitOwner(evaluation_, id), Error::kOwnership);
+        MapLiteralInitializer(id, expression);
+        continue;
+      }
       witness_.ownership = ExpressionOwnershipError::kMissingExpression;
       Require(expression.has_value(), Error::kOwnership);
       witness_.ownership = ExpressionOwnershipError::kPlacement;
@@ -1620,7 +1632,11 @@ class TreeBuilder {
       // root is already scheduled in this RHS; recording the guard must not
       // evaluate the live binding twice. Scope/catch-copy checks above still
       // apply to both original throwing sites.
-      if (!OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline &&
+      // The verified literal operand keeps its owner inside the decision's
+      // RHS, just as it does in a linear block. It must not become a root.
+      const bool nested_literal = placement.kind == EvaluationKind::kNestedLiteral &&
+          placement.consumer && placement.consumer == NestedLiteralUse(evaluation_, id);
+      if (!nested_literal && !OwnedExpressionPrefix(id) && placement.kind != EvaluationKind::kInline &&
           !UseSiteSnapshot(id) && placement.kind != EvaluationKind::kModuleGuard) {
         // A lowered root may be sequenced for its effects without offering
         // a value to the operand schedule. Its result is discarded here.
