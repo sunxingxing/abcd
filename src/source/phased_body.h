@@ -11,7 +11,7 @@
 #include "module_aliases.h"
 #include "module_slot_set.h"
 
-namespace abcd::analysis { class FramedValueProgram; }
+namespace abcd::analysis { class ExceptionBindingView; class FramedValueProgram; }
 namespace abcd::source {
 struct PhasedModuleBinding;
 struct ModuleAliases;
@@ -33,6 +33,7 @@ struct PhasedFlowFailure {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   std::vector<FrameCloseArrival> frame_close_arrivals;
+  std::shared_ptr<const analysis::ExceptionBindingView> frame_bindings;
 };
 struct PhasedInputFailure {
   analysis::ExceptionInputFailure cause;

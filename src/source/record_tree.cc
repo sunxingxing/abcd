@@ -6,6 +6,7 @@
 #include "record_positions.h"
 #include "record_host.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
+#include "abcd/analysis/exception_binding_view.h"
 #include "abcd/source/counting_sink.h"
 #include "cell_names.h"
 #include "deferred_failure.h"
@@ -938,6 +939,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             retain(proof->frame_close_arrivals.size() * sizeof(FrameCloseArrival));
             item.frame_close_arrivals = proof->frame_close_arrivals;
             retain((item.frame_close_arrivals.capacity() - item.frame_close_arrivals.size()) * sizeof(FrameCloseArrival));
+            if (proof->frame_bindings)
+              item.frame_binding_candidates = proof->frame_bindings->Bindings().size();
             append_causes(*proof->renewal);
           }
           if (const auto* proof = std::get_if<PhasedControlFailure>(&gap.failure)) {

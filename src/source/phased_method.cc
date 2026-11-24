@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "abcd/analysis/detail/prepaid_shared.h"
+#include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_captures.h"
 #include "abcd/analysis/exception_locals.h"
@@ -312,6 +313,35 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
   owner.Step(quota.Work());
   return result;
 }
+
+std::shared_ptr<const analysis::ExceptionBindingView> BindCloseArrivals(
+    const analysis::FramedValueInput& framed, std::span<const FrameCloseArrival> arrivals,
+    PhaseBudget& quota) {
+  using namespace analysis;
+  if (arrivals.empty()) return {};
+  std::vector<EnvironmentFrameEdge> alternatives;
+  quota.Admit(arrivals.size(), sizeof(EnvironmentFrameEdge));
+  alternatives.reserve(arrivals.size());
+  quota.Admit(alternatives.capacity() - arrivals.size(), sizeof(EnvironmentFrameEdge));
+  for (const auto& arrival : arrivals) {
+    quota.Step();
+    alternatives.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
+  }
+  // ExceptionBindingView shares the imported graph's phase coordinates. Its
+  // chosen declarations cannot certify the physical slot selected on a close
+  // failure. The exact frame graph and its slot facts stay with framed_values.
+  constexpr auto kVisitsPerPhase = 5 + 2 * std::numeric_limits<std::uint32_t>::digits;
+  if (framed.flow.nodes.size() > quota.Remaining().work / kVisitsPerPhase)
+    return {};
+  auto built = ExceptionBindingView::Build(framed.flow, *framed.frames, alternatives,
+      {quota.Remaining().bytes});
+  if (auto* view = std::get_if<ExceptionBindingView>(&built)) {
+    quota.Admit(view->AllocatedBytes()); quota.Step(view->Work());
+    return quota.Shared<const ExceptionBindingView>(std::move(*view));
+  }
+  quota.Step(framed.flow.nodes.size() * kVisitsPerPhase);
+  return {};
+}
 }  // namespace
 
 PhasedMethod::PhasedMethod(std::unique_ptr<const Storage> storage) : storage_(std::move(storage)) {}
@@ -550,6 +580,17 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       quota.Admit(close.Bytes()); quota.Step(close.Work());
                     } catch (Error error) {
                       if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+                    }
+                    allowance = quota.Remaining();
+                    if (!failure.frame_close_arrivals.empty() && values->AllocatedBytes() <= allowance.bytes) {
+                      allowance.bytes -= values->AllocatedBytes();
+                      PhaseBudget bindings(allowance);
+                      try {
+                        failure.frame_bindings = BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
+                        quota.Admit(bindings.Bytes()); quota.Step(bindings.Work());
+                      } catch (Error error) {
+                        if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
+                      }
                     }
                   }
                 }

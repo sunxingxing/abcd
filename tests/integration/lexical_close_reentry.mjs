@@ -222,6 +222,7 @@ try {
       assert.deepEqual(arrivals.map(({kind}) => kind).sort(),
         ['close_failure', 'close_failure', 'non_throwing_comparison'], label);
       assert.equal(new Set(arrivals.map(({source, successor}) => `${source}/${successor}`)).size, arrivals.length, label);
+      assert.ok(classRecord.source_omitted_members[0].frame_binding_candidates > 0, label);
       const draft = readFileSync(join(partial, classRecord.incomplete_source), 'utf8');
       assert.match(draft, /INCOMPLETE/);
       assert.match(draft, /static intact\(/);

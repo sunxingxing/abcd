@@ -130,6 +130,7 @@ struct OmittedClassMember {
   std::optional<CallReferenceEvidence> later_reference;
   std::optional<std::chrono::milliseconds> elapsed;
   std::vector<FrameCloseArrival> frame_close_arrivals;
+  std::optional<std::size_t> frame_binding_candidates;
 };
 struct PrintedSource {
   SourceText text;

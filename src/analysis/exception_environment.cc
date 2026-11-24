@@ -1,4 +1,5 @@
 #include "abcd/analysis/exception_environment.h"
+#include "abcd/analysis/exception_binding_view.h"
 #include "phase_environment.h"
 
 #include <algorithm>
@@ -105,9 +106,10 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
 }
 }
 
-std::variant<EnvironmentFlow, EnvironmentFlowFailure>
-AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget,
-                             ExceptionEnvironmentUse use) {
+static std::variant<EnvironmentFlow, EnvironmentFlowFailure>
+AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
+                ExceptionEnvironmentUse use,
+                std::span<const EnvironmentFrameEdge> alternative_arrivals) {
   const auto count = flow.nodes.size();
   constexpr auto kSiteBytes = sizeof(EnvironmentSite) + sizeof(FlowBlock);
   if (count > UINT32_MAX || count > budget.bytes / kSiteBytes)
@@ -151,16 +153,27 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
       block.end = instruction.pc;
       block.first_instruction = static_cast<std::uint32_t>(i);
       block.instruction_count = 1;
-      block.successor_count = node.successor_count;
-      for (std::size_t e = 0; e < node.successor_count; ++e) {
-        if (node.successors[e].target.value >= count)
+      for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+        const auto& arc = node.successors[e];
+        if (arc.target.value >= count)
           return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
-        block.successors[e] = {BlockId{node.successors[e].target.value},
-            node.successors[e].kind == ExceptionArcKind::kFallthrough
+        if (!alternative_arrivals.empty() && alternative_arrivals.front().source.value == i &&
+            alternative_arrivals.front().ordinal == e) {
+          if (arc.kind != ExceptionArcKind::kException ||
+              alternative_arrivals.front().kind != arc.kind || node.phase != ExceptionPhase::kBefore ||
+              flow.nodes[arc.target.value].phase != ExceptionPhase::kCatch)
+            return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, instruction.pc};
+          alternative_arrivals = alternative_arrivals.subspan(1);
+          continue;
+        }
+        block.successors[block.successor_count++] = {BlockId{arc.target.value},
+            arc.kind == ExceptionArcKind::kFallthrough
                 ? FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken};
       }
       graph.blocks.push_back(block);
     }
+    if (!alternative_arrivals.empty())
+      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
     const auto retained = sites.capacity() * sizeof(EnvironmentSite) +
         graph.blocks.capacity() * sizeof(FlowBlock);
     auto result = AnalyzeEnvironmentSites(sites, graph, {budget.bytes - retained});
@@ -202,5 +215,33 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
   } catch (const std::length_error&) {
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   }
+}
+
+std::variant<EnvironmentFlow, EnvironmentFlowFailure>
+AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget,
+                             ExceptionEnvironmentUse use) {
+  return AnalyzeBindings(flow, budget, use, {});
+}
+
+std::variant<ExceptionBindingView, EnvironmentFlowFailure> ExceptionBindingView::Build(
+    const ExceptionFlow& flow, const EnvironmentFrames& frames,
+    std::span<const EnvironmentFrameEdge> alternative_arrivals, EnvironmentBudget budget) {
+  if (alternative_arrivals.empty())
+    return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
+  for (const auto& edge : alternative_arrivals) {
+    if (!frames.After(edge.source))
+      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, {}};
+  }
+  auto result = AnalyzeBindings(flow, budget, ExceptionEnvironmentUse::kSource, alternative_arrivals);
+  if (const auto* failure = std::get_if<EnvironmentFlowFailure>(&result)) return *failure;
+  auto bindings = std::get<EnvironmentFlow>(std::move(result));
+  for (std::uint32_t n = 0; n < bindings.before.size(); ++n) {
+    const auto before = frames.Before({n});
+    if (before.has_value() != bindings.Reachable(n))
+      return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph,
+          flow.instructions[flow.nodes[n].instruction.value].pc};
+  }
+  bindings.instruction_visits += bindings.before.size() + alternative_arrivals.size();
+  return ExceptionBindingView(std::move(bindings));
 }
 }  // namespace abcd::analysis
