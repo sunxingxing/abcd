@@ -534,6 +534,38 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     return SelectionConstructionArm{*at, origin->op, input, entry, exit};
   };
+  struct PredicateKeep {
+    std::optional<OpId> predicate;
+    std::optional<UseId> keep;
+    bool indexed = false;
+  };
+  std::vector<PredicateKeep> predicate_keeps;
+  const auto predicate_keep = [&](ValueId value) {
+    if (predicate_keeps.empty()) budget.Array(predicate_keeps, graph.values.size());
+    auto& cached = predicate_keeps[value.value];
+    if (cached.indexed) return cached;
+    cached.indexed = true;
+    PredicateKeep candidate;
+    // Ownership of the final call may depend on finding this enclosing arm.
+    // For discovery, record the original predicate uses and the exact keep
+    // edge first. The subsequent truth and interval proofs decide placement.
+    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+      budget.Step(); const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        const auto root = predicate_roots[owner->value];
+        if (!root || (candidate.predicate && candidate.predicate != root)) return cached;
+        candidate.predicate = root;
+      } else {
+        if (candidate.keep || use.role != OperandRole::kPhiInput ||
+            !use.incoming || !std::holds_alternative<EdgeId>(*use.incoming)) return cached;
+        candidate.keep = *at;
+      }
+    }
+    cached.predicate = candidate.predicate;
+    cached.keep = candidate.keep;
+    return cached;
+  };
   struct Path { std::optional<WorkBlockId> block; WorkBlockId join; std::optional<EdgeId> incoming; std::optional<std::size_t> child; bool suffix = false; EdgeId entry; std::optional<std::size_t> prefixes; std::optional<SelectionConstructionArm> construction; };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
     const auto original_entry = entry;
@@ -590,6 +622,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               budget.Step(); const auto* reader=std::get_if<OpId>(&graph.uses[predicate.value].owner);
               const auto root=reader?predicate_roots[reader->value]:std::nullopt;
               if(!root || condition_owner(*root)!=later.branch) transferred=false;
+            }
+          }
+          if (!transferred && use.multiple) {
+            const auto proof = predicate_keep(current->merged);
+            if (proof.predicate == later.branch && proof.keep) {
+              const auto& kept = graph.uses[proof.keep->value];
+              const auto edge = std::get<EdgeId>(*kept.incoming);
+              transferred = kept.owner == decltype(kept.owner){later.merged} &&
+                  (later.keep_input == edge || later.evaluate_input == edge);
             }
           }
           if(!transferred) return {};

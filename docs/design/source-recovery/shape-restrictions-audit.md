@@ -6023,3 +6023,14 @@ inside eager argument expressions even if the read must keep a local
 snapshot for several uses. Differential cases exercise escaped callbacks
 before initialization, initialized reads, repeated reads, and exceptions
 from earlier and later operands.
+
+## Predicate and keep uses during enclosing-arm discovery (2026-11-24)
+
+A selection can transitively supply a later predicate and the original phi
+input that keeps that value. Discover this relation from the original use
+list before requiring the enclosing Reference's certificate. The same
+predicate must own every scalar observation, and the keep must use the exact
+original incoming edge. The memoized census only proposes containment;
+truth-domain, effect order, and keep-edge ownership remain independent
+requirements for publication and verification. A four-term O2 probe still
+requires discovery of an intermediate decision before it can use this proof.
