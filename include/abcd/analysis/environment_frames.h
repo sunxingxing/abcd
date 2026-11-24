@@ -105,6 +105,9 @@ class EnvironmentFrames {
 
   [[nodiscard]] std::optional<EnvironmentFrameId> Before(ExceptionNodeId phase) const;
   [[nodiscard]] std::optional<EnvironmentFrameId> After(ExceptionNodeId phase) const;
+  // Identity of a known local frame at this use, after normalizing earlier
+  // pops. A phi or caller-owned ancestor supplies no allocation witness.
+  [[nodiscard]] std::optional<ExceptionNodeId> AllocationBefore(ExceptionNodeId phase) const;
   [[nodiscard]] const EnvironmentFrameDefinition& Definition(EnvironmentFrameId id) const {
     return definitions_[id.value];
   }
