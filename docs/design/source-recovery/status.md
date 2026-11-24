@@ -20382,3 +20382,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   的分步索引写入仍有独立的存储证明缺口。证据位于
   `build/review/ordered-6620/` 的 `ctest.log`、`verified-comparison.json`、
   `engine-probe.log` 和 `final/manifest.json`。
+
+### 第 6,742 条跨块捕获的 TDZ 声明位置（2026-11-24，Codex）
+
+- `PaymentDemoPage2` 的入口先分配词法环境，经过条件分支后创建异步
+  `aboutToAppear`，到 PC 457 才初始化它读取的外层绑定。子方法在
+  PC 170 读取该绑定。已有的 `SourceAccess` 义务支持在首次 store
+  声明绑定，旧的跨块初始化证明只接收 `Guarded`，因而拒绝同一场景。
+- 两种捕获义务共享 normal owner 的跨块证明。环境分配需支配创建和
+  首次 store，共享初始化索引需覆盖该 cell 的全部直接写入。父树仍
+  独立校验动态分配次数、作用域与声明位置。严格的 Language 义务继续
+  按已有初始化要求校验。
+- 同源 API 18 样例在 O0、O2 各通过 16 个差分场景，覆盖分支两端、
+  初始化前捕获读写、赋值后的共享读取、await 和初始化中断。真实记录
+  的异步方法保留 134 条输入 PC 映射，在平台替身下通过 11 个场景。
+- 第 6,620 至 6,920 条复扫 298/301 完整。与应用第 6,620 条修复后的
+  清单相比，只新增第 6,742 条的完整源码和位置表。其他 300 条的
+  1,491 份产物逐字节相同，峰值 RSS 为 157,499,392 字节。下一条
+  失败为第 6,800 条 `AopConfigMananger.invoke` 的迭代器关闭所有权。
+  产物见 `build/review/ordered-6620/` 的 `through-6742/manifest.json`、
+  `through-6742-comparison.json`、`6742-fixture.log` 和
+  `payment-probe.log`。
+- 11 项定向 CTest 通过 10 项。跨块证明测试覆盖 200/201/400/800 个块和
+  请求、多次写入、分支上的不相交首次写入、循环环境以及未启用 SourceAccess
+  前提的拒绝。现有 `class_deferred_cli_test` 对 `static_early` 的
+  断言在两项修改前的构建也失败，实际清单为完整。见
+  `6742-ctest.log`、`capture-activation-ctest.log` 和
+  `class-deferred-parent.log`。最终构建单独导出的两个记录均完整，
+  源码与批量清单指向的已验证源码逐字节一致。

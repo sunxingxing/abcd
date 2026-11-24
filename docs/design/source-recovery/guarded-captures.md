@@ -475,6 +475,7 @@ An early Guarded capture may now defer through the original allocation's
 normal-flow dominance over creation and the cell's unique direct store.
 Independent working-flow and source-scope checks still require that same
 activation and a declaration at the original store in the allocation's source
-scope. The new rule is Guarded-only; SourceAccess, strict writes and exceptional
-parents keep their previous boundaries. See the
-[proof, evidence and tests](round-68-capture-activation.md).
+scope. The original rollout admitted Guarded requirements. Under the source TDZ
+contract, SourceAccess now shares this normal-owner activation proof. The
+initialization index must associate every direct write with one first store.
+See the original [proof, evidence and tests](round-68-capture-activation.md).
