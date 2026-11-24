@@ -5965,3 +5965,13 @@ operand intervals into an initializer would change their order, use the existing
 staged-literal route and independently verify the original writes, availability,
 publication, and exception state. Unordered intervals only request this route.
 They do not grant permission to reorder a getter, constructor, or call.
+
+## Snapshot availability after selection projection (2026-11-24)
+
+The first read in the final evaluation order must follow its save on every
+executed route. A projected selection can move the original saving read to a
+later operand. Reuse the snapshot use order and retention proof after joint
+ownership is settled. When a read would precede its save, retain the original
+definition and affected inputs. The final verifier rechecks availability.
+Compiled bitwise, arithmetic, and loop cases exercise short circuiting,
+coercion, throwing getters, and value reuse at O0 and O2.

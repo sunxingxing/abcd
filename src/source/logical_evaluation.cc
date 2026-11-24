@@ -2140,7 +2140,7 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   return placement;
 }
 void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::optional<OpId>> module_peers) {
+    std::span<const std::optional<OpId>> module_peers, const ClassKeyOperands& class_keys) {
   auto joint_proposals = FindJointSelectionUses(graph, plan, budget);
   std::vector<std::pair<ValueId, std::optional<OpId>>> joint_origins;
   budget.Array(joint_origins, joint_proposals.size());
@@ -2345,6 +2345,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   if (!unmet) {
     publish_nested_constructions();
+    RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
     return;
   }
   std::vector<std::uint8_t> pending_joint_calls;
@@ -2422,6 +2423,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   construction_dependencies.reset();
   CompleteReferenceRoutes(graph, plan, budget, local_domains, module_peers);
   PublishJointOwners(plan, budget);
+  RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
 }
 namespace {
 std::optional<OpId> IndexedElementProducer(const ValueProgram& graph, const EvaluationPlan& plan,

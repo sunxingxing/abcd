@@ -29,13 +29,15 @@ void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, Tre
 // the guard's null/undefined tests and this call's callee (through moves).
 bool PhasedGuardedCallee(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId property, analysis::OpId call);
 void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
+void RetainProjectedSnapshotInputs(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    const ClassKeyOperands&, std::span<const SelectionRegion>);
 void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
     const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
 // The builder starts from a freshly constructed local forest. Its backwards
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
 void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const std::optional<analysis::OpId>> module_peers);
+    std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&);
 void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,

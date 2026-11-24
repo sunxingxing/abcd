@@ -19338,3 +19338,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   第 5,575 条 `Util`（8351223），方法 8351421 的 PC 130。证据位于
   `build/review/aof-service-ordered/` 的 `production/`、`ctest.log`、
   `iterator-oracle.log` 和 `next-200-comparison.json`。
+
+## 条件选择投影后的快照可用性（2026-11-24，Codex）
+
+- 第 5,575 条 `Util`（8351223）完整输出。方法 8351421 原先把 PC 130
+  的加法延至 PC 137 读值时保存。条件投影到按位与的右操作数后，左操作数
+  会先读同一个值。现在所有权确定后复用求值顺序与快照保留分析，必要时在
+  原位置保留计算及其输入，随后由最终校验复核。
+- API 18 O0/O2 差分新增 94 个行为场景，覆盖按位与、算术、循环、短路、
+  getter、调用失败及数值转换。三个最小样本在旧版都复现拒绝。真实输出
+  的 `Util.hash` 在 Node 中与独立指令语义实现比对了七种输入及异常轨迹。
+- 定向 CTest 13/15。`eager_snapshot_test` 及其 Node 封装在修复前后均
+  触发第 273 行同一断言。第 5,401–5,600 条重跑 199 完整、1 拒绝，
+  之前完整的 198 条记录共 594 份源码及位置表逐字节一致。峰值
+  202,670,080 字节。下一条为第 5,578 条 `BadgeSDKService`（8352953），
+  方法 8353438 原 PC 4410 的迭代绑定证明失败。证据位于
+  `build/review/autotracker-util-ordered/` 的 `production/`、`ctest.log`、
+  `baseline-native/` 和 `next-200-comparison.json`。
