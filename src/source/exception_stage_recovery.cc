@@ -308,7 +308,17 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
             IsUnconditionalExceptionExclusion(*failure));
         continue;
       }
-      need(actual->protocol == close.protocol && actual->before);
+      need(actual->original_exit == *iteration_failures[op->value] && actual->before);
+      if (actual->protocol != close.protocol) {
+        // An inner iterator event can fail before its own close is active.
+        // Verify the actual exception target enters the certified outer close.
+        const auto member = iterations.operations[op->value];
+        need(member && member->protocol == actual->protocol && actual->kind == FlowIterationFailureKind::kStep);
+        const auto statement = iterations.statements[close.protocol.value];
+        need(statement.value < flow.iterations.size() && flow.iterations[statement.value]);
+        const auto outer = flow.iterations[statement.value]->throw_close;
+        need(outer < flow.iteration_closes.size() && actual->thrown == flow.iteration_closes[outer].entry);
+      }
       before = actual->before;
     } else {
       need(stage.unit.value < iterations.closes.size() && iterations.closes[stage.unit.value]);

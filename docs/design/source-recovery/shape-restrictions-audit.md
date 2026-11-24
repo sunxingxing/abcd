@@ -5944,3 +5944,24 @@ RHS, catches after the completed object escapes, and observes the replacement
 binding on a later throw. API 12 and 18 at O0/O2 use the same proof. The rule
 applies to every admitted staged aggregate. Some array layouts still require
 additional expression scheduling evidence before source publication.
+
+## Close snapshots at implicit iterator events (2026-11-24)
+
+A native iterator has a source Before port at acquisition. The other implicit
+events can share that save when acquisition dominates the event, the original
+exception dispatch and close identity agree, and the qualified slot assignments
+match. The source verifier reconstructs the reaching definition at each original
+throw. An intervening overwrite, a changed loop activation, or a different
+dispatch still requires its own proof. A nested iterator event can dispatch
+directly to an outer close. Replay checks the actual close entry while keeping
+the inner iterator as the owner of the throwing operation. The compiled
+regression covers two activations and failures at acquisition, cached `next`,
+advance, object validation, `done`, `value`, and close.
+
+## Preserving aggregate operand intervals (2026-11-24)
+
+An aggregate operand includes its full evaluation interval. When folding two
+operand intervals into an initializer would change their order, use the existing
+staged-literal route and independently verify the original writes, availability,
+publication, and exception state. Unordered intervals only request this route.
+They do not grant permission to reorder a getter, constructor, or call.

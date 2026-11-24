@@ -619,14 +619,25 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         // not just its allocation site. Arguments must be complete, disjoint
         // and in source operand order before their consuming expression.
         const auto finish = ends[result->op.value] ? ends[result->op.value]->value : result->op.value;
-        Require(finish < i &&
-            value_owners[result->op.value] == value_owners[i] &&
-            (!previous || *previous < first_read[result->op.value]), Error::kDefinition);
+        Require(finish < i && value_owners[result->op.value] == value_owners[i], Error::kDefinition);
+        if (previous && *previous >= first_read[result->op.value]) {
+          // The operand interval would change order inside a native literal.
+          // Keep the original operations and let the independent staged
+          // storage and expression verifiers check their publication.
+          EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting,
+              analysis::OpId{static_cast<std::uint32_t>(i)}, use, *value});
+          Require(staging != nullptr, Error::kObserved);
+          staging->Preserve(*value_owners[i], graph.ops.size(), budget);
+        }
         first_read[i] = std::min(first_read[i], first_read[result->op.value]);
         previous = finish;
         if (!inert.empty()) inert[i] &= inert[result->op.value];
       } else Require(result->op.value < value_owners[i]->value, Error::kLateValue);
     }
+  }
+  if (staging && !staging->allocations.empty()) {
+    staging->Close(value_owners, budget);
+    throw Error::kObserved;
   }
   bool class_heritage = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
