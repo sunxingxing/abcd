@@ -4,12 +4,13 @@ const hole = Symbol('Ark Hole');
 const apply = Reflect.apply;
 const isObject = value => value !== null && (typeof value === 'object' || typeof value === 'function');
 const implicitParameters = 3; // Function, new.target and receiver precede the fixture's arguments.
-const replayStepLimit = 1000;
+// A few nested iterations through O2 register transport can exceed 1,000 steps.
+const replayStepLimit = 10_000;
 
 // Replay a fixture's SDK disassembly. The engine and the recovered
 // source never supply the operations, exception intervals, or register reads.
 function readMethod(assembly) {
-  const method = assembly.match(/^\.function any [^\n]*#run\([^\n]*\n([\s\S]*?)^}/m)?.[1];
+  const method = assembly.match(/^\.function any [^\n]*[.#]run\([^\n]*\n([\s\S]*?)^}/m)?.[1];
   assert.ok(method, 'Missing fixture method in SDK disassembly');
   const labels = new Map(), code = [], handlers = [];
   const catchDirective = '.catchall ';
@@ -55,7 +56,9 @@ function replay({code, target, handlers}, args, calls) {
       case 'eq': acc = equal(read(y), acc); break;
       case 'noteq': acc = !equal(read(y), acc); break;
       case 'stricteq': acc = read(y) === acc; break;
+      case 'istrue':
       case 'callruntime.istrue': acc = !!acc; break;
+      case 'isfalse':
       case 'callruntime.isfalse': acc = !acc; break;
       case 'getiterator': {
         const method = acc[Symbol.iterator];

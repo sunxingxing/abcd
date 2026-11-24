@@ -115,7 +115,13 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     Take<std::uint64_t>(verify(control),"verify");
     test::Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(body,graph,input,plan,control)));
     const auto ordinary=BuildExceptionControl(body,graph,input,plan);
-    test::Check(!std::holds_alternative<ExceptionControl>(ordinary));
+    // The ordinary projection may retain the physical exception control.
+    // Projecting native close ports requires the verified protocol owner.
+    if (const auto* projected = std::get_if<ExceptionControl>(&ordinary)) {
+      test::Check(projected->protocol_ports.empty());
+      test::Check(std::ranges::none_of(projected->region_roles,
+          [](auto role) { return role == ExceptionRegionRole::kProtocolOwned; }));
+    }
     const auto refuse=[&](ExceptionControl value){test::Check(std::holds_alternative<ExceptionControlError>(verify(value)));};
     test::Check(!control.protocol_ports.empty());
     auto wrong=control;wrong.protocol_ports[0].pending.payload=CompletionEntryPayload{999};refuse(std::move(wrong));
