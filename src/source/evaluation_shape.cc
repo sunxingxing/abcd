@@ -72,6 +72,19 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     else if constexpr (std::is_same_v<T, analysis::ValueNamedRead>) return EvaluationShape{kNamedRead, true};
     else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) return EvaluationShape{kNoOperands, true};
     else if constexpr (std::is_same_v<T, analysis::ValueModuleRead>) return EvaluationShape{kNoOperands, true};
+    else if constexpr (std::is_same_v<T, analysis::PushSendableEnvironment> ||
+                       std::is_same_v<T, analysis::SendableLoad> ||
+                       std::is_same_v<T, analysis::SendableClassLoad>) {
+      // The schedule retains these original effects. Syntax requires a
+      // separate proof of the native module slot or class-name binding.
+      EvaluationShape shape{kNoOperands, true};
+      shape.source = SourceEvaluation::kUnsupported;
+      return shape;
+    } else if constexpr (std::is_same_v<T, analysis::SendableStore>) {
+      EvaluationShape shape{kCellStore, false};
+      shape.source = SourceEvaluation::kUnsupported;
+      return shape;
+    }
     else if constexpr (std::is_same_v<T, analysis::ValueModuleWrite> || std::is_same_v<T, analysis::ValueGlobalWrite>) return EvaluationShape{kCellStore, false};
     else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
       EvaluationShape shape{kCellStore, false}; shape.assignment_result = Role::kStoredValue; return shape;
@@ -209,8 +222,6 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
                     std::is_same_v<T, analysis::ValueLexicalLoad> || std::is_same_v<T, analysis::ValueLexicalStore> ||
                     std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                     std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
-                    std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
-                    std::is_same_v<T, analysis::SendableStore> || std::is_same_v<T, analysis::SendableClassLoad> ||
                     std::is_same_v<T, analysis::ValueNop>);
       return {};
     }
