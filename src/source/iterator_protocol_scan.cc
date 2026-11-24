@@ -69,7 +69,7 @@ struct Facts {
     std::uint32_t count = 0;
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {
       q.Step(); const auto& op = g.ops[o];
-      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueIteratorAcquire>(op.operation)) continue;
+      if (op.life != ValueLife::kLive || !IsSyncIteratorAcquire(op.operation)) continue;
       q.Require(op.result.has_value());
       const auto value = identities.canonical[op.result->value];
       q.Require(!acquired[value.value], IteratorScanError::kIdentity);
@@ -130,7 +130,7 @@ std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
     q.Reserve(result.regions, keys.uses.size() * 2);
     for (std::uint32_t o = 0; o < graph.ops.size(); ++o) {
       q.Step(); const auto& op = graph.ops[o];
-      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueIteratorAcquire>(op.operation)) continue;
+      if (op.life != ValueLife::kLive || !IsSyncIteratorAcquire(op.operation)) continue;
       const auto value = facts.identities.canonical[op.result->value];
       const auto id = *facts.acquired[value.value];
       IteratorProtocolCandidate c{id, Locate(graph, input, {o}, q), value};
@@ -173,7 +173,7 @@ std::variant<std::uint64_t, IteratorScanFailure> VerifyIteratorCandidates(
     std::size_t candidate = 0;
     for (std::uint32_t o = 0; o < graph.ops.size(); ++o) {
       q.Step(); const auto& op = graph.ops[o];
-      if (op.life != ValueLife::kLive || !std::holds_alternative<ValueIteratorAcquire>(op.operation)) continue;
+      if (op.life != ValueLife::kLive || !IsSyncIteratorAcquire(op.operation)) continue;
       const auto& c = scan.candidates[candidate++];
       const auto value = facts.identities.canonical[op.result->value];
       q.Require(c.id == facts.acquired[value.value] && c.iterator == value && c.acquisition == Locate(graph,input,{o},q));

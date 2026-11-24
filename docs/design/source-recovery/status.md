@@ -20995,3 +20995,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 下一条第 8,185 条 `SkinManager.applySkinForScenes`（10320499）在原始 PC 1077 拒绝
   `getasynciterator`，由生成 ISA 编号和指令日志互相核对。它需要异步迭代器
   获取、推进、关闭及挂起对应的证据。见 `build/review/ordered-8185/instructions.jsonl`。
+
+### 第 8,185 条的异步获取和短路条件内的字面量归属（2026-11-25，Codex）
+
+- 复用锁定 ISA 的 `IteratorMode`，从语义指令到值图保留同步和异步获取的区别。
+  固定 Ark `JSIterator::GetAsyncIterator` 先查 `@@asyncIterator`，必要时获取同步
+  迭代器并分配包装器。获取本身不挂起，正常完成才提交累加器。异常边保留抛错前
+  的寄存器，值域只使用已有的 Defined Language。同步推进、关闭、宿主表达式和
+  操作数校验继续要求同步模式。突变回归改变获取模式或 Commit 归属时拒绝导入。
+- 真实方法 10320499 的原始 PC 1077 已通过语义提升，原生异常处理器仍是 PC
+  2460。随后 record 首个诊断暴露了 `skinResource`（10319561）的条件内字面量
+  归属问题。构树的线性块和短路条件路径现共用初始化位置映射，已证明的嵌套字面量
+  操作数仍归原消费位置。独立验证继续核对字面量顺序、操作数、异常边和 catch 范围。
+  需要独立提交语句的保留分配仍由已有线性路径处理。额外处理为每个操作常数成本。
+- 独立样例用 API 12 beta3 和 API 18 各编译 O0/O2，四份均完整导出并用相同的
+  SDK 配置回编译。替换测试边界的惰性模块绑定后，288 个 Node 对比覆盖短路、
+  数组实参、属性读取顺序和异常身份。另用原始 `for await` 样例比较 Ark VM 的
+  API 18 O0/O2 与 Node，11 个场景结果一致，涉及同步回退、非对象结果、推进拒绝、
+  关闭拒绝和原始异常优先级。这一组核对原始语言行为，尚未生成异步迭代的源码。
+- 定向 CTest 22/22。同步 `for…of` 的绑定与异常映射突变测试改为在副本上修改，
+  与当前不可变求值计划一致。见 `final-regression.log`。
+- 第 8,101 至 8,400 条定向复扫仍为 298 条完整和 2 条拒绝。只有第 8,185 条的
+  首个诊断变化，1,494 对产物逐字节一致，批次峰值 RSS 为 224,149,504 字节。
+  剩余首个拒绝是 `applySkinForScenes` 原始 PC 1093 的缓存 `next` 调用。API 12/18
+  的 O0/O2 最小样例也抵达相同的调用引用拒绝。后续须把同一个迭代器的 `next`
+  调用及其 `await` 成功结果、关闭调用及拒绝边纳入统一的迭代协议证明。证据见
+  `build/review/ordered-8185/` 的 `instructions-typed.jsonl`、`skin-manager-final/manifest.json`、
+  `final-range-comparison.json` 和 `decision-regression.log`。

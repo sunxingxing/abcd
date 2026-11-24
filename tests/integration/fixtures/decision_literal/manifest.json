@@ -1,6 +1,11 @@
 {
   "hashes": {
     "conditions.js": "eed84ea03fa235fb1201bca510774cec3cd7cf0baa553399098c65f6b23350df",
-    "conditions.abc": "d1f55aa29366d031f5fd83760d40c0f2c49b74d318ae1c86b5b86fb96c68199e"
+    "conditions.abc": "d1f55aa29366d031f5fd83760d40c0f2c49b74d318ae1c86b5b86fb96c68199e",
+    "lazy_arguments.js": "c388a3b3823fe8f56e1bd0c07600fe48fcff7cd6f17c84c910be195888561b9c",
+    "lazy-api12-O0.abc": "8c7b0796c16c1a7ea4d5b0b01ff2b78ac8b85dd54ca764009503f295317c136b",
+    "lazy-api12-O2.abc": "510eb129a5038c83427dbbf8affe795bda79fafcedd00be76454a582bee219f9",
+    "lazy-api18-O0.abc": "f01d7c1f8729283d8ebcc4918838d7dc33159180c7b9ebd852831e8357adf73e",
+    "lazy-api18-O2.abc": "e7c80496dc074167ee2fd9635a902208e899e79d3262aff147c569239a255db9"
   }
 }

@@ -32,3 +32,13 @@ Reproduce from the repository root:
 and decodes equivalent register-copy/block-split forms, rechecks initial semantics
 and all recovery projections, mutates ownership/origin/order/branch disposition,
 and checks exact byte/work boundaries at 200/201/400/800 independent predicates.
+
+`lazy_arguments.js` covers nested literal operands and array initializers in
+an async short-circuit condition. Build with the same compiler using
+`--module --merge-abc --extension=js --record-name=lazy_arguments
+--source-file=lazy_arguments.js`, `--target-api-version=12 --target-api-sub-version=beta3`
+or `--target-api-version=18`, and `--opt-level=0` or `--opt-level=2`. The four ABC
+files are exported through the record CLI. The Node oracle replaces the lazy
+import in both sources with the same supplied binding. It checks short-circuit
+coverage, argument values, access order and exception identity across 72 cases
+per ABC. This substitution excludes module loading itself from the comparison.

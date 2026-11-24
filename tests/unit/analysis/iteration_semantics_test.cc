@@ -11,11 +11,12 @@ using namespace abcd::analysis;
 using test::Check;
 namespace {
 constexpr auto kProfile = abc::ProfileId::kDynamic1206;
-void PhasedCommit() {
-  // The acquisition can succeed with a primitive. Checking that result is a
-  // separate instruction, with a separate exceptional edge and no acc write.
-  auto body = test::Body({0x60,1,0x67,0,0x61,0,0xfe,0x05,0,0x64,
-                          0x61,2,0x60,2,0xfe,0});
+void PhasedCommit(IteratorMode mode) {
+  const auto acquisition = mode == IteratorMode::kAsync
+      ? abc::Opcode::kGETASYNCITERATOR_IMM8 : abc::Opcode::kGETITERATOR_IMM8;
+  // An explicit object check has its own exceptional edge and no acc write.
+  auto body = test::Body({0x60, 1, static_cast<std::uint8_t>(acquisition), 0, 0x61, 0,
+                          0xfe, 0x05, 0, 0x64, 0x61, 2, 0x60, 2, 0xfe, 0});
   abc::TryRegion region; region.offset={2}; region.length=7; region.handler_count=1;
   body.tries.push_back(region);
   abc::CatchHandler handler; handler.offset={10}; handler.length=6;
@@ -45,10 +46,16 @@ void PhasedCommit() {
     Check(edge!=graph.exceptional_exits.end() && edge->handler.has_value());
     if (acquire) {
       ++acquisitions; Check(op.result.has_value());
+      Check(std::get<ValueIteratorAcquire>(op.operation).mode == mode);
       const auto& origin=std::get<OpResult>(graph.values[op.result->value].origin);
       Check(origin.commit && graph.phases[origin.commit->value].phase==ExceptionPhase::kCommit);
-      Check(graph.values[op.result->value].domain==ValueKinds::Language());
+      Check(graph.values[op.result->value].domain == (mode == IteratorMode::kAsync
+          ? ValueKinds::Defined() : ValueKinds::Language()));
       auto bad=graph;
+      std::get<ValueIteratorAcquire>(bad.ops[id.value].operation).mode =
+          mode == IteratorMode::kAsync ? IteratorMode::kSync : IteratorMode::kAsync;
+      Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(bad,input)));
+      bad=graph;
       std::get<OpResult>(bad.values[op.result->value].origin).commit=op.block;
       Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(bad,input)));
     } else { ++checks; Check(!op.result); }
@@ -106,13 +113,27 @@ void ScaleAndBudget() {
 }
 }
 int main() {
-  PhasedCommit();
+  PhasedCommit(IteratorMode::kAsync);
+  PhasedCommit(IteratorMode::kSync);
   CopiesAndBlocks();
   ScaleAndBudget();
   constexpr auto profile = abc::ProfileId::kDynamic1206;
   const auto bytes = [](abc::Opcode opcode) { return static_cast<std::uint8_t>(opcode); };
   const auto narrow = test::Body({bytes(abc::Opcode::kGETITERATOR_IMM8), 0, 0x64});
   const auto wide = test::Body({bytes(abc::Opcode::kGETITERATOR_IMM16), 0, 0, 0x64});
+  const auto async = test::Body({bytes(abc::Opcode::kGETASYNCITERATOR_IMM8), 0, 0x64});
+  const auto& async_site = async.instructions[0];
+  const auto async_lifted = std::get<SemanticInstruction>(LiftSemanticInstruction(async_site, profile, 3));
+  Check(std::get<AcquireIterator>(async_lifted.operation).mode == IteratorMode::kAsync);
+  Check(async_lifted.effects.exceptional == ExceptionalCompletion::kMayThrow);
+  Check(async_lifted.effects.normal == async_lifted.effects.before_throw);
+  Check(!ObservesCurrentEnvironment(async_lifted.effects.normal));
+  const auto async_operands = std::get<ValueOperands>(DescribeValueOperands(async_lifted));
+  Check(async_operands.count == 1 && async_operands.write &&
+        std::holds_alternative<Accumulator>(*async_operands.write));
+  const auto raw_rule = std::get<detail::ValueRule>(detail::DescribeRegisterValue(
+      async_site.decoded, 3, ArithmeticSemantics::kPinnedRuntime));
+  Check(raw_rule.seed == ValueKinds::Defined());
   for (const auto* body : {&narrow, &wide}) {
     const auto lifted = std::get<SemanticInstruction>(LiftSemanticInstruction(body->instructions[0], profile, 3));
     Check(std::get<AcquireIterator>(lifted.operation).mode == IteratorMode::kSync);

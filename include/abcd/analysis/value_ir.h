@@ -139,8 +139,11 @@ struct ValueEnumeration {
   EnumerationAction action;
   bool operator==(const ValueEnumeration&) const = default;
 };
-// Raw acquisition retains pinned semantics, including non-object success.
-struct ValueIteratorAcquire { bool operator==(const ValueIteratorAcquire&) const = default; };
+// The VM acquisition is separate from any advance, close, or suspension.
+struct ValueIteratorAcquire {
+  IteratorMode mode = IteratorMode::kSync;
+  bool operator==(const ValueIteratorAcquire&) const = default;
+};
 // Certified array-pattern protocol action (semantic ArrayPatternOperation):
 // acquire has the iterable operand and an internal record result; step reads
 // the record (protocol operand) and yields the element; close reads it.
@@ -335,6 +338,10 @@ using ValueOperation = std::variant<ValueCopy, ValueUnary, ValueBinary, ValueHol
     ValueEnvironmentPush, ValueEnvironmentPop, ValueCurrentEnvironment, ValueModuleRead,
     ValueModuleWrite, ValuePropertyWrite, ValuePropertyDelete, ValueEnumeration, ValueIteratorAcquire, ValueArrayPattern, ValueObjectCheck, ValueDebugger, ValueFrameThis, ValueFrameFunction,
     ValueGlobalObject, ValueSymbolConstructor, ValueRestArguments, ValueArgumentSnapshot, ValueThrow, ValueSuperCall, ValueSuperSpread, ValueSuperCheck, ValueArraySpread, ValueComputedOwnWrite, ValueConcurrentNotification, ValueNewTarget, ValueThisProperty, ValueCopyProperties, ValueObjectRest, ValueGlobalWrite, ValueDynamicImport>;
+[[nodiscard]] inline bool IsSyncIteratorAcquire(const ValueOperation& operation) {
+  const auto* acquisition = std::get_if<ValueIteratorAcquire>(&operation);
+  return acquisition && acquisition->mode == IteratorMode::kSync;
+}
 struct ValueOp {
   ValueOperation operation;
   WorkBlockId block;

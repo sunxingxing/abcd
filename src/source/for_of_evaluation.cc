@@ -437,7 +437,7 @@ std::variant<std::uint64_t,EvaluationFailure> VerifyForOfEvaluation(const ValueP
     for (std::uint32_t op = 0; op < g.ops.size(); ++op) {
       if (op >= budget.work) return EvaluationError::kWorkLimit;
       if (g.ops[op].life == ValueLife::kLive &&
-          std::holds_alternative<ValueIteratorAcquire>(g.ops[op].operation)) {
+          IsSyncIteratorAcquire(g.ops[op].operation)) {
         evidence.location = OperationLocation(g, OpId{op});
         evidence.value = g.ops[op].result;
         break;

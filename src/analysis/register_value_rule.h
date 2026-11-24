@@ -6,6 +6,7 @@
 #include "abcd/analysis/arithmetic_semantics.h"
 #include "abcd/analysis/call_result.h"
 #include "abcd/analysis/frame_receiver.h"
+#include "abcd/analysis/iterator.h"
 #include "abcd/analysis/value_kinds.h"
 
 namespace abcd::analysis {
@@ -43,6 +44,13 @@ struct ValueRule {
   // Some operations return a union of one selected read and an intrinsic value.
   std::optional<std::uint8_t> input;
 };
+// JSIterator::GetAsyncIterator returns an object on normal completion. The
+// current domain can prove Defined Language, not object identity. Preserve
+// the weaker legacy RuntimeGetIterator result on the synchronous path.
+constexpr ValueRule IteratorAcquisitionRule(IteratorMode mode, CallResultValues calls) {
+  return {ValueRuleKind::kFixed, mode == IteratorMode::kAsync ? ValueKinds::Defined() :
+      calls == CallResultValues::kLanguage ? ValueKinds::Language() : ValueKinds::Unknown()};
+}
 // Pinned JSTaggedValue::ToNumber maps Boolean/null to tagged 0/1. A
 // coercion fact never reclassifies the original value as Number or authorizes
 // dropping its conversion. Arbitrary Language/String/Object/BigInt stay unknown.

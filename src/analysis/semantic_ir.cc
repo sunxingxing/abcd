@@ -227,7 +227,7 @@ std::variant<SemanticOperation, SemanticFailure> LiftOperation(
     return Fail(SemanticError::kMalformedInstruction, site.offset);
 
   const auto iterator = LiftIteratorInstruction(decoded, frame_size);
-  if (const auto* acquire = std::get_if<AcquireIterator>(&iterator); acquire && acquire->mode == IteratorMode::kSync) return *acquire;
+  if (const auto* acquire = std::get_if<AcquireIterator>(&iterator)) return *acquire;
   if (const auto* check = std::get_if<ObjectCheck>(&iterator)) return *check;
   if (const auto* acquire = std::get_if<PropertyIterator>(&iterator)) return *acquire;
   if (const auto* next = std::get_if<NextPropertyName>(&iterator)) return *next;
@@ -472,10 +472,10 @@ SemanticEffects Effects(const SemanticOperation& operation,
           effects.exceptional = ExceptionalCompletion::kMayThrow;
         } else if constexpr (std::is_same_v<T, PropertyIterator> ||
                              std::is_same_v<T, NextPropertyName> || std::is_same_v<T, AcquireIterator>) {
-          // Pinned enumeration may run proxy traps; RuntimeGetIterator may
-          // read/call @@iterator. Effects can precede failure; acc commits only
-          // on success (interpreter-inl.cpp:1797/2574/4662/4672). Acquisition
-          // does not establish an object or callable-result premise.
+          // Pinned enumeration may run proxy traps. Iterator acquisition can
+          // run getters and call the selected method; async acquisition can
+          // also allocate an async-from-sync wrapper. These effects precede
+          // Commit even on failure. The opcode itself does not suspend.
           effects.normal = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
                            LanguageEffect::kUserCode | LanguageEffect::kAllocation;
           effects.before_throw = effects.normal;
