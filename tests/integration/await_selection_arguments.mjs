@@ -27,8 +27,16 @@ const afterAwait = {
   distinctArms: `return await root.receiver.write(gate ? null : flags.skip ? 0 : (flags.selected || false));`,
   computedAfterAwait: `return await root.receiver[key](gate ? false : (flags.selected || false));`,
 };
+const armAwaits = {
+  trueArm: `try { return owner.write(extra(), gate ? ${awaited} : gate); }
+    catch (error) { return error; }`,
+  falseArm: `return owner.write(extra(), gate ? gate : ${awaited});`,
+  bothArms: `return owner.write(extra(), gate ? ${awaited} : await supplier.first());`,
+  shortCircuitArm: `return owner.write(extra(), gate ?? (${awaited}));`,
+  compoundPredicate: `return owner.write(key, gate == null || gate === false ? ${awaited} : gate, extra());`,
+};
 
-async function observe(run, name, value, failure) {
+async function observe(run, name, value, failure, gate) {
   const events = [];
   const error = new Error('original error');
   const note = event => {
@@ -79,7 +87,7 @@ async function observe(run, name, value, failure) {
   };
   function extra() { note('extra'); return 'extra'; }
   try {
-    const result = await run(owner, supplier, key, extra);
+    const result = await run(owner, supplier, key, extra, gate);
     if (Array.isArray(result)) return {events, result};
     assert.ok(result === error || result instanceof TypeError);
     return {events, caught: result === error ? 'original' : 'TypeError'};
@@ -129,6 +137,8 @@ try {
   const source = [
     ...Object.entries(variants).map(([name, body]) =>
       `export async function ${name}(owner, supplier, key, extra) { ${body} }`),
+    ...Object.entries(armAwaits).map(([name, body]) =>
+      `export async function ${name}(owner, supplier, key, extra, gate) { ${body} }`),
     ...Object.entries(afterAwait).map(([name, body]) =>
       `export async function ${name}(root, flags, prior, key) { const gate = await prior(); ${body} }`),
   ].join('\n');
@@ -161,6 +171,18 @@ try {
             'argument getter', 'call', 'noncallable']) {
             assert.deepEqual(await observeAfterAwait(actual[name], gate, value, failure),
               await observeAfterAwait(expected[name], gate, value, failure), `${name}/O${level}, ${typeof gate}, ${typeof value}, ${failure}`);
+            compared++;
+          }
+        }
+      }
+    }
+    for (const name of Object.keys(armAwaits)) {
+      for (const gate of [undefined, null, false, true, 0, 1, {}]) {
+        for (const value of [null, 'resumed', {}]) {
+          for (const failure of [undefined, 'callee getter', 'extra', 'first argument', 'supplier getter',
+            'supplier call', 'then getter', 'then call', 'reject', 'call', 'noncallable']) {
+            assert.deepEqual(await observe(actual[name], name, value, failure, gate),
+              await observe(expected[name], name, value, failure, gate), `${name}/O${level}, ${gate}, ${failure}`);
             compared++;
           }
         }
