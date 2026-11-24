@@ -21,6 +21,15 @@ EnvironmentFrameAncestor Extend(EnvironmentFrameAncestor ancestor, std::uint32_t
 }
 }  // namespace
 
+std::optional<ExceptionNodeId> EnvironmentFrames::AllocationBefore(ExceptionNodeId phase) const {
+  const auto current = Before(phase);
+  if (!current) return {};
+  const auto resolved = SelectAncestor({*current, {}}, {});
+  if (const auto* head = std::get_if<EnvironmentFrameAncestor>(&resolved))
+    if (const auto* push = std::get_if<EnvironmentFramePush>(&Definition(head->frame))) return push->phase;
+  return {};
+}
+
 std::variant<EnvironmentFrameAncestor, EnvironmentFrameError> EnvironmentFrames::ResolveCell(
     EnvironmentFrameAncestor base, CapturedDepth distance, LexicalSlot slot) const {
   auto resolved = SelectAncestor(base, distance);

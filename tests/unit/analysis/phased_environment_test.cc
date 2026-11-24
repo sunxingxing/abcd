@@ -1,6 +1,7 @@
 #include "../../../src/analysis/phased_value_import.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/environment_frame_routes.h"
+#include "abcd/analysis/environment_layout_projection.h"
 #include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/value_environment.h"
@@ -324,6 +325,145 @@ void CheckFrameAncestorIndex(std::uint16_t count) {
       EnvironmentFrameAncestor{entry, {}});
   test::Check(std::get<EnvironmentFrameError>(frames.ResolveCell({last, {}}, {depth}, {1})) ==
       EnvironmentFrameError::kBinding);
+}
+
+void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live = false,
+                                      bool observer = false, bool outer_popped = false) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto local = byte(Op::kNEWLEXENV_IMM8);
+  const auto load = byte(Op::kLDA_V8);
+  const auto store = byte(Op::kSTLEXVAR_IMM4_IMM4);
+  const auto pop = byte(Op::kPOPLEXENV);
+  constexpr std::uint8_t kParameter = 3;
+  std::vector<std::uint8_t> bytes{local, 1};
+  if (accumulator_live) bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 0});
+  const auto outer_store = static_cast<std::uint32_t>(bytes.size() + 2);
+  bytes.insert(bytes.end(), {load, kParameter, store, 0, local, 1, load, kParameter, store, 0});
+  bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+  if (observer) bytes.push_back(byte(Op::kDEBUGGER));
+  const auto creation = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+  const auto external_read = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 2, pop});
+  if (outer_popped) bytes.push_back(pop);
+  bytes.push_back(byte(Op::kRETURN));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto nominal = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+  const auto phase = [&](std::uint32_t pc, ExceptionPhase kind) {
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n)
+      if (flow.nodes[n].phase == kind && flow.instructions[flow.nodes[n].instruction.value].pc.value == pc)
+        return ExceptionNodeId{n};
+    std::abort();
+  };
+  const EnvironmentLayoutBindings view{nominal.environments, nominal.before, nominal.allocations};
+  const CapturedSlot cells[]{{{0}, {0}}, {{2}, {0}}};
+  const auto created = phase(creation, ExceptionPhase::kBefore);
+  const EnvironmentCreationCaptures captures[]{{created, cells}};
+  const auto project = [&](EnvironmentRenewalResources resources, SemanticBudget limit = {}) {
+    return ProjectEnvironmentLayout(flow, frames, ssa, view, captures, resources, limit);
+  };
+  const auto checked = project(EnvironmentRenewalResources::kExcluded);
+  if (observer) {
+    test::Check(std::get<EnvironmentFrameError>(checked) == EnvironmentFrameError::kCorrespondence);
+    return;
+  }
+  const auto& proof = std::get<EnvironmentLayoutProjection>(checked);
+  if (accumulator_live || outer_popped) {
+    test::Check(proof.erased_allocations.empty());
+    return;
+  }
+  test::Check(proof.erased_allocations == std::vector{phase(0, ExceptionPhase::kCommit)});
+  test::Check(proof.erased_stores == std::vector{phase(outer_store, ExceptionPhase::kBefore)});
+  test::Check(proof.lexical_depths.size() == 1 && proof.lexical_depths[0].projected == CapturedDepth{1} &&
+      proof.lexical_depths[0].phase == phase(external_read, ExceptionPhase::kBefore));
+  test::Check(proof.capture_depths.size() == 1 && proof.capture_depths[0].phase == created &&
+      proof.capture_depths[0].original.depth == CapturedDepth{2} && proof.capture_depths[0].projected == CapturedDepth{1});
+  test::Check(proof.unresolved_pops.empty());
+  test::Check(std::get<EnvironmentLayoutProjection>(project(EnvironmentRenewalResources::kObservable)).erased_allocations.empty());
+  test::Check(std::get<EnvironmentFrameError>(project(EnvironmentRenewalResources::kExcluded,
+      {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(project(EnvironmentRenewalResources::kExcluded, {0})) ==
+      EnvironmentFrameError::kResourceLimit);
+  test::Check(std::get<EnvironmentFrameError>(ProjectEnvironmentLayout(flow, frames, ssa, view, {},
+      EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kBinding);
+  const CapturedSlot observes_outer[]{{{0}, {0}}, {{1}, {0}}};
+  const EnvironmentCreationCaptures keeps_outer[]{{created, observes_outer}};
+  test::Check(std::get<EnvironmentLayoutProjection>(ProjectEnvironmentLayout(flow, frames, ssa, view,
+      keeps_outer, EnvironmentRenewalResources::kExcluded)).erased_allocations.empty());
+  auto wrong_before = nominal.before;
+  wrong_before[phase(external_read, ExceptionPhase::kBefore).value] = CapturedDepth{};
+  const EnvironmentLayoutBindings wrong{nominal.environments, wrong_before, nominal.allocations};
+  test::Check(std::get<EnvironmentFrameError>(ProjectEnvironmentLayout(flow, frames, ssa, wrong,
+      captures, EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kCorrespondence);
+}
+
+std::vector<std::uint32_t> UnresolvedProjectedPopOffsets(const abc::MethodBody& body) {
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  // The fixture's two arms have independent local scopes and its only cell
+  // accesses address the entry frame before any loop pop.
+  std::vector<EnvironmentDefinition> definitions;
+  std::vector<EnvironmentAllocation> allocations;
+  std::vector<std::optional<EnvironmentRef>> before(flow.nodes.size());
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& phase = flow.nodes[n];
+    const auto& op = flow.instructions[phase.instruction.value].operation;
+    if (phase.phase == ExceptionPhase::kBefore && std::holds_alternative<LexicalLoad>(op)) before[n] = CapturedDepth{};
+    if (phase.phase != ExceptionPhase::kCommit) continue;
+    if (const auto* push = std::get_if<PushEnvironment>(&op)) {
+      allocations.push_back({n, {static_cast<std::uint32_t>(definitions.size())}});
+      definitions.push_back({CapturedDepth{}, *push});
+    }
+  }
+  const auto environments = std::get<EnvironmentIndex>(EnvironmentIndex::Build(definitions));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+  const EnvironmentLayoutBindings view{environments, before, allocations};
+  const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, {},
+      EnvironmentRenewalResources::kExcluded);
+  const auto& proof = std::get<EnvironmentLayoutProjection>(projected);
+  test::Check(proof.erased_allocations.size() == 1);
+  std::vector<std::uint32_t> unresolved;
+  for (const auto phase : proof.unresolved_pops)
+    unresolved.push_back(flow.instructions[flow.nodes[phase.value].instruction.value].pc.value);
+  return unresolved;
+}
+
+void CheckProjectedCallerPops(bool bypass_access) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kCondition = 3;
+  // The first arm has an erasable allocation. The other arm pops caller
+  // frames, whose existence is proved only after a successful depth-1 load.
+  const auto body = test::Body({byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 5,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kRETURNUNDEFINED),
+      bypass_access ? byte(Op::kJEQZ_IMM8) : byte(Op::kNOP),
+      bypass_access ? std::uint8_t{4} : byte(Op::kNOP),
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 1, byte(Op::kPOPLEXENV), byte(Op::kPOPLEXENV),
+      byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+  test::Check(UnresolvedProjectedPopOffsets(body) ==
+      (bypass_access ? std::vector{11U, 12U, 13U} : std::vector{13U}));
+}
+
+void CheckProjectedLoopPops(bool decreases) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kCondition = 3;
+  const auto body = test::Body({byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 5,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kRETURNUNDEFINED),
+      byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 7,
+      decreases ? byte(Op::kPOPLEXENV) : byte(Op::kNEWLEXENV_IMM8),
+      decreases ? byte(Op::kNOP) : std::uint8_t{1},
+      decreases ? byte(Op::kNOP) : byte(Op::kPOPLEXENV),
+      byte(Op::kJMP_IMM8), static_cast<std::uint8_t>(-7),
+      byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+  test::Check(UnresolvedProjectedPopOffsets(body) ==
+      (decreases ? std::vector{13U, 18U} : std::vector<std::uint32_t>{}));
 }
 
 void CheckManyBindingArrivals(std::uint32_t count) {
@@ -998,6 +1138,14 @@ int main() {
   for (const auto count : {1U, 200U, 201U, 402U})
     for (const bool throws : {false, true}) CheckSlotOverwrites(count, throws);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckFrameCleanupRoutes(padding);
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckEnvironmentLayoutProjection(padding);
+  CheckEnvironmentLayoutProjection(0, true);
+  CheckEnvironmentLayoutProjection(0, false, true);
+  CheckEnvironmentLayoutProjection(0, false, false, true);
+  CheckProjectedCallerPops(false);
+  CheckProjectedCallerPops(true);
+  CheckProjectedLoopPops(false);
+  CheckProjectedLoopPops(true);
   CheckFrameExceptionRoutes();
   for (const std::uint16_t count : {200, 201, 402}) CheckFrameAncestorIndex(count);
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
