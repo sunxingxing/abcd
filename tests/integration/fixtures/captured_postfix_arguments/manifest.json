@@ -1,0 +1,10 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "hashes": {
+    "postfix-api12-o0.abc": "48c257bb02508b0ee375f49d243858ddb99e8edf3c882634ffc37b7b16ec7964",
+    "postfix-api12-o2.abc": "312634d1c64b40f46d0958b663c33fd0f590351520a399890adcfbfcaf8231d3",
+    "postfix-api18-o0.abc": "f581e40aec20e7f12207db0b61d5e1aa400041fbceff18eaf6b9d9650e6e292d",
+    "postfix-api18-o2.abc": "763920cbc33213af81743c079eda1076d519145074fd4f489521e4ee97203ab1",
+    "source.js": "a7c7eaa164efbb70a434b0189fcbd7265188f0cdf8dff15aa17484c249b56e9c"
+  }
+}

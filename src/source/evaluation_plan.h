@@ -608,14 +608,21 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
     const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
     return result ? std::optional{result->op} : std::nullopt;
   };
-  // The single live, non-alias reader of an operation's result.
+  const auto transport = [&](OpId id) {
+    const auto kind = plan.operations[id.value].kind;
+    // The common cell-initialization proof owns an initialized TDZ check.
+    // It observes neither the postfix result nor a mutable effect boundary.
+    return kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+        kind == EvaluationKind::kCellGuard;
+  };
+  // The single reader that remains after source evaluation projection.
   const auto only = [&](OpId id) -> std::optional<OpId> {
     std::optional<OpId> found;
     for (auto at = graph.values[graph.ops[id.value].result->value].first_use; at; at = graph.uses[at->value].next) {
       const auto& use = graph.uses[at->value];
       if (use.life != ValueLife::kLive) continue;
       const auto* owner = std::get_if<OpId>(&use.owner);
-      if (owner && plan.operations[owner->value].kind == EvaluationKind::kAlias) continue;
+      if (owner && transport(*owner)) continue;
       if (!owner || found) return {};
       found = *owner;
     }
@@ -646,9 +653,8 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
       graph.ops[update->value].block != block) return {};
   const auto first = graph.blocks[block.value].first_op.value;
   for (auto i = first + graph.ops[load->value].order + 1; i < first + graph.ops[store->value].order; ++i) {
-    const auto kind = plan.operations[i].kind;
     if (i != conversion.value && i != update->value && graph.ops[i].life == ValueLife::kLive &&
-        kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure) return {};
+        !transport({i})) return {};
   }
   if (!(graph.ops[load->value].order < op.order && op.order < graph.ops[update->value].order &&
         graph.ops[update->value].order < graph.ops[store->value].order)) return {};
