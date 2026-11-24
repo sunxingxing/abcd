@@ -21363,3 +21363,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/ordered-9704/` 的 `value-verified-environment.json`、
   `value-verified-fixtures.json`、`value-initializer-variants.json`、
   `value-final-comparison.json` 和 `value-final-ctest.log`。
+
+### 第 9,704 条的写槽顺序与 Sendable 派生构造器（2026-11-25，Codex）
+
+- 提交 `ab3c9431` 将经过核对的模块槽写入接入类布局的初始化顺序证明。
+  通过 SSA 使用边追踪类对象经复制后的身份，以创建时的模块环境解析槽，
+  并用已有的支配关系和有序效果检查写入及调用。写入仍由其原操作所有，
+  供后续源码绑定和初始化证明使用。正例覆盖直接写入、跨块复制和父环境
+  的槽，负例覆盖写入其他值、提前发布和替换环境头。
+- 显式 Sendable 派生构造器通过已有的继承和接收者证明恢复。API 12/18
+  的 O0/O2 各完成一次原 ABC 导出及 ArkTS 回编译，类创建身份区分基类
+  与派生类，字段描述和构造器写入与输入一致。Ark 预览运行器每组对照
+  四种输入，比较实例字段、继承关系和父构造器异常，结果逐项相同。
+- 第 9,704 条通过 `ClassInitializerError::kFlow` 对应的顺序检查，当前
+  停在 `SendableError::kPreparationGate`。静态字段 `TAG` 需要将槽
+  类型与方法 11390489 的实际定义事件合并成一处带初值的源码声明。创建者
+  写槽与源码绑定的对应，以及成员内的 `SFunctionEnv` 类读取仍待验证。
+- 定向 CTest 13/16。失败的 `class_overwrite_test`、
+  `object_definitions_test` 和 `static_fields_source_test` 均以修改前的
+  投影逻辑复现原断言。第 9,301 至 9,900 条复扫仍为 595/600 完整，
+  2,985 份已有产物逐字节一致，只有第 9,704 条诊断变化，进程峰值 RSS
+  169,263,104 字节。证据见 `build/review/ordered-9704/` 的
+  `initializer-record/manifest.json`、`initializer-final-ctest.log`、
+  `initializer-final-comparison.json` 和 `derived-runtime-matrix.json`。
