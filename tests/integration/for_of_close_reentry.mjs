@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {checkReentry} from './for_of_close_reentry_oracle.mjs';
+import {checkReentry, sdkFixtureReplay} from './for_of_close_reentry_oracle.mjs';
 
 const [structure, compiler, disassembler, completionProbe] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-'));
@@ -33,6 +33,112 @@ function checkArkSource(file, output, run, name) {
       const assembly = abc + '.pa';
       execFileSync(disassembler, ['--verbose', abc, assembly]);
       checkReentry(readFileSync(assembly, 'utf8'), run, name, level);
+    }
+  }
+}
+
+function observeNestedClose(run, fault) {
+  const events = [];
+  const saved = {};
+  const marker = {};
+  const iterable = name => ({
+    [Symbol.iterator]() {
+      events.push(name + ':acquire');
+      let index = 0;
+      let closes = 0;
+      const iterator = {
+        get next() {
+          events.push(name + ':next.get');
+          return function () {
+            if (this !== iterator) throw new Error('advance receiver');
+            events.push(name + ':next.call');
+            return {done: index === 2, value: name + index++};
+          };
+        },
+        get return() {
+          events.push(name + ':return.get');
+          if (fault === name + ':get') throw marker;
+          if (fault === name + ':absent') return undefined;
+          return function () {
+            if (this !== iterator) throw new Error('close receiver');
+            events.push(name + ':return.call');
+            if (++closes === 1) {
+              if (fault === name + ':call') throw marker;
+              if (fault === name + ':primitive') return 0;
+            }
+            return {done: true};
+          };
+        },
+      };
+      return iterator;
+    },
+  });
+  const choose = value => {
+    events.push('choose:' + value);
+    if (fault === value + ':choose') throw marker;
+    return value === 'a0' || (value === 'outer0' && fault.startsWith('outer:'));
+  };
+  const describe = value => value === marker ? 'marker' : value === saved ? 'saved' :
+    value instanceof Error ? value.name : String(value);
+  const report = value => events.push('report:' + describe(value));
+  const result = value => ({result: describe(value), events});
+  const failure = error => ({thrown: describe(error), events});
+  try {
+    const returned = run(iterable('outer'), iterable('a'), iterable('b'), choose, report, saved);
+    return returned instanceof Promise ? returned.then(result, failure) : result(returned);
+  } catch (error) {
+    if (error?.name === 'AssertionError') throw error;
+    return failure(error);
+  }
+}
+
+function checkComposedReentry() {
+  const faults = ['none', 'outer:get', 'outer:call', 'outer:primitive', 'outer:absent',
+    'a:get', 'a:call', 'a:primitive', 'a:absent', 'b0:choose'];
+  for (const suspends of [false, true]) {
+    const name = suspends ? 'composed_async' : 'composed_sync';
+    const input = join(directory, name + '.js');
+    writeFileSync(input, `export ${suspends ? 'async ' : ''}function run(outer, a, b, choose, report, saved) {
+      for (const x of outer) {
+        try {
+          if (${suspends ? 'await ' : ''}choose(x)) return saved;
+          try {
+            for (const y of a) { if (choose(y)) break; report(y); }
+          } catch (error) { report(error); }
+          for (const z of b) { if (choose(z)) break; report(z); }
+        } catch (error) { report(error); }
+      }
+      return null;
+    }`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      const flags = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
+      execFileSync(compiler, [...flags, '--extension=js', `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      assert.equal(record.source_language, 'arkts', label);
+      const roundtrip = output + '-roundtrip.abc';
+      execFileSync(compiler, [...flags, '--extension=ts', `--output=${roundtrip}`, join(output, record.source)]);
+      if (!suspends) {
+        const replay = binary => {
+          const assembly = binary + '.pa';
+          execFileSync(disassembler, ['--verbose', binary, assembly]);
+          return sdkFixtureReplay(readFileSync(assembly, 'utf8'));
+        };
+        const expected = replay(abc);
+        const actual = replay(roundtrip);
+        for (const fault of faults) {
+          assert.deepEqual(observeNestedClose(actual, fault), observeNestedClose(expected, fault), `${label}/${fault}`);
+        }
+        assert.deepEqual(observeNestedClose(actual, 'outer:call').events, [
+          'outer:acquire', 'outer:next.get', 'outer:next.call', 'choose:outer0',
+          'outer:return.get', 'outer:return.call', 'report:marker', 'outer:return.call',
+        ], label);
+      }
     }
   }
 }
@@ -273,6 +379,7 @@ try {
     }
   }
   if (completionProbe) {
+    checkComposedReentry();
     const input = join(directory, 'separate-handlers.js');
     writeFileSync(input, `export class Example {
       static run(iterable, choose, report, saved) {

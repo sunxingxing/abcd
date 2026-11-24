@@ -145,6 +145,10 @@ struct CloseCompletionSummary {
   std::vector<MixedIteratorAdvance> mixed_advances;
 };
 [[nodiscard]] CloseCompletionFailure NativeCloseAdvanceFailure(const MixedIteratorAdvance&);
+[[nodiscard]] inline bool SupportsArkAdvance(const MixedIteratorAdvance& advance, SourceContract contract) {
+  return contract == SourceContract::kLanguageSourceV10 &&
+      advance.sources == AdvanceCalleeSources::kProtocolReads;
+}
 // Standalone synchronous diagnostic analysis. Derives/validates its own entries;
 // not caller-supplied assumptions. A result can contain missing obligations.
 // Raw facts for a mixed advance do not authorize native ownership.

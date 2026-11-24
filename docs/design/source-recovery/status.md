@@ -19618,3 +19618,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/vc-data-helper-ordered/` 下的 `production-frame-draft/`、
   `checked-working-frames.log`、`frame-draft-tests.log`、
   `6201-6500-frame-drafts/manifest.json` 和 `nominal-close-region.log`。
+
+### Ark 关闭重入与多层异常保护（2026-11-24，Codex）
+
+- 原始异常边上，外层循环的保护区可以包含内层关闭事件。每一层的关闭
+  处理器仍由各自的证明拥有。独立校验现在允许语言合同 V10 中已证明来源
+  的缓存取步进入现有完成端口分析；分析根据原始边、完成值和关闭状态验证
+  执行或旁路，源码仍需通过现有 Ark 重编译等价性证明。外来取步值保持拒绝。
+- 160 个真实 SDK O0/O2 变体中，32 个从拒绝转为完整，原有 40 个完整保留。
+  覆盖同步、await、两到三个迭代器、内层 break 和嵌套捕获。API 12/18
+  O0/O2 的专项回编译测试覆盖关闭 getter、调用、非对象结果、缺失方法
+  以及后续取步。桌面 Ark VM 上原始与回编译 ABC 的 80 组轨迹一致。
+  定向 CTest 26/26 通过。
+- 复核了原拓扑测试的基线失败。普通异常控制可以保留原始结构；测试现在
+  检查未持有协议证明时不能投影关闭端口或宣称协议归属。
+- 第 6,201–6,500 条复扫 299 完整、1 部分，清单及 1,501 份产物逐字节一致，
+  进程峰值 165,658,624 字节。第 6,463 条的生产缺口仍是
+  `filterVerifiableCredentials` 的运行时帧选择。只在使用名义帧视图的诊断
+  构建内，原始关闭组合已通过，随后遇到求值阶段的内存拒绝；该构建未发布。
+  证据见 `build/review/vc-data-helper-ordered/` 下的
+  `mixed-ports-final-tests.log`、`mixed-ports-vm.log`、
+  `6201-6500-composed-ports/manifest.json` 和 `current-nominal-composed.log`。

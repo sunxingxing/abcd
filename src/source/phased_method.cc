@@ -771,9 +771,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           quota.Step(summary->work);
           if(!summary->mixed_advances.empty()) {
             try_ark_iteration=iterator_surface==IteratorSurface::kNative &&
-                context.Identity().contract==SourceContract::kLanguageSourceV10 &&
                 std::ranges::all_of(summary->mixed_advances,[&](const auto& advance) {
-                  quota.Step();return advance.sources==AdvanceCalleeSources::kProtocolReads;
+                  quota.Step();return SupportsArkAdvance(advance,context.Identity().contract);
                 });
             if(try_ark_iteration) {
               quota.Admit(scan->regions.size(),sizeof(IteratorRegionCandidate));quota.Step(scan->regions.size());
@@ -828,13 +827,14 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         }
         result.completion_ports_failure=std::move(failure);return result;
       };
-      if(mixed_advance && (!try_ark_iteration || completion_retry || values.GuardedPayloads()) &&
+      if(mixed_advance && !try_ark_iteration &&
           std::ranges::any_of(mixed_advance->regions,[&](const auto& region) {
         quota.Step();return region.protocol==mixed_advance->advance.protocol &&
             region.region==original.region && region.role==IteratorRegionRole::kReturnProtection;
       })) {
-        // Keep the original refusal after exhausting the guarded payload
-        // refinement for the close's user catch.
+        // A foreign cached callee cannot be re-lowered as an Ark iterator.
+        // For proved sources, still compose the original multi-exit routes
+        // even when guarded payloads were already available to the first seal.
         return stop({CompletionPortError::kPriority,{},{},NativeCloseAdvanceFailure(mixed_advance->advance)});
       }
       if(!completion_retry && !values.GuardedPayloads()) {

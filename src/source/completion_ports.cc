@@ -408,8 +408,15 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
       throw CompletionPortFailure{Cause(f->kind, Error::kPriority), {}, {}, *f};
     auto& summary = std::get<CloseCompletionSummary>(analyzed);
     q.Step(summary.work);
-    if (!summary.mixed_advances.empty())
-      throw CompletionPortFailure{Error::kPriority,{},{},NativeCloseAdvanceFailure(summary.mixed_advances.front())};
+    // The raw protocol proof retains the actual step callee and closed-state
+    // stores. A pinned Ark reentry can compose with nested closes. Each
+    // qualified port still checks which guard arm executes, and the source
+    // verifier must prove that re-lowering replays every resume.
+    for (const auto& advance : summary.mixed_advances) {
+      q.Step();
+      if (!SupportsArkAdvance(advance, contract))
+        throw CompletionPortFailure{Error::kPriority, {}, {}, NativeCloseAdvanceFailure(advance)};
+    }
     q.Admit(Retained(summary));
     const auto checked = VerifyCloseCompletion(body, profile, graph, input, plan,
         keys, scan, summary, q.Remaining(), contract);

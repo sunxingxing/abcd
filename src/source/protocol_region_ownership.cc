@@ -34,7 +34,7 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     ControlQuota quota(budget);
     for(const auto& advance:summary.mixed_advances) {
       quota.Work();
-      if(contract!=SourceContract::kLanguageSourceV10 || advance.sources!=AdvanceCalleeSources::kProtocolReads)
+      if(!SupportsArkAdvance(advance,contract))
         return NativeCloseAdvanceFailure(advance);
     }
     // Occurrence coverage is checked separately from flags: an omitted close
