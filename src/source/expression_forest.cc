@@ -1393,6 +1393,8 @@ class ForestBuilder {
             forest_.origin_parts.capacity() - forest_.origin_parts.size() >= 2,
             Error::kResourceLimit);
     const auto first = static_cast<std::uint32_t>(forest_.origin_parts.size());
+    // Keep the expression's prior anchor first, including for nested
+    // combinations. The failed-expression census follows this chain.
     forest_.origin_parts.push_back(forest_.expressions[expression.value].origin);
     forest_.origin_parts.push_back(origin);
     const TreeOriginId combined{static_cast<std::uint32_t>(forest_.origins.size())};

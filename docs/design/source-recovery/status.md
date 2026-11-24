@@ -20768,3 +20768,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   返回值、异常和事件顺序逐项一致。记录恢复过程触发 1 秒告警后成功返回。
   证据见 `build/review/fix-6463/latest/` 的 `cli-red.log`、`ctest.log`、
   `context-fixture.log`、`contextual.json` 和 `VCDataHelper.ets`。
+
+### 第 8,033 条的迭代耗尽路径（2026-11-25，Codex）
+
+- `MessageRevertHelper.revertNotification`（10205294）的正常迭代耗尽
+  到达原始 PC 2369 的词法读取和后续 TDZ 检查，随后求值
+  `defaultResult` 并返回。旧树未写出尾部，孤立表达式使用组合来源，
+  失败诊断因而未能把原操作交给已有的续接证明。
+- 失败时沿组合来源的首项找回上一层表达式锚点，每步核对边界与编号顺序。
+  续接点仍用原始耗尽边、异常范围、值复制与所有权证明。第 8,033 条完整
+  导出，目标方法有 607 个原始 PC 的位置映射。
+- 独立 API 12/18 O0/O2 样例完成 3,312 次行为比较，其中新增 504 次，
+  覆盖直接尾部、谓词、尾部调用抛错以及迭代器关闭期间的异常。定向 CTest
+  12/12。原始 ABC 测试副本与回编译稿在 Ark VM 的 O0/O2 各 1,000 个
+  场景行为一致，覆盖普通耗尽、rollback 分支、关闭失败、属性查找和接收者。
+- 第 7,801 至 8,100 条按原顺序复扫，完整记录由 298 增至 299。只有
+  第 8,033 条改变状态，原有 1,494 份产物逐字节一致。批次峰值 RSS
+  为 194,789,376 字节。第 8,061 条 `PushRecordService` 在 PC 27 的
+  原异常保护范围证明处拒绝。证据见 `build/review/ordered-8033/` 的
+  `comparison.json`、`native/comparison.json`、`ctest.log` 及同批清单。
