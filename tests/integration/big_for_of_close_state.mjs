@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const entities = [8068514, 8073008, 8108624];
+const entities = [8068514, 8073008, 8108624, 8198150];
 const sampleSha256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242';
 
 function recoverRecords(engine, sample) {
@@ -35,7 +35,7 @@ function extractMethod(source, indent, signature) {
   return source.slice(head, tail + end.length);
 }
 
-const [source, integrator, float] = recoverRecords(process.argv[2], process.argv[3]);
+const [source, integrator, float, behavior] = recoverRecords(process.argv[2], process.argv[3]);
 const method = extractMethod(source, '    ', 'static downgradeLottieToPic');
 const actual = new Function('_qf_a5244', 'StringUtil', 'AdConstant', 'AdLogUtil', 'ObjectPrinter',
   `return (class { ${method} }).downgradeLottieToPic;`);
@@ -377,3 +377,81 @@ floatTrace([{keys: ['target'], result: false}, {keys: ['*'], close: 'lookup'}],
     'outer 1', 'iterator 1', 'next 1 0', 'lookup 1'], undefined, closeError);
 floatTrace([{keys: ['throw'], close: 'call'}],
   ['outer 0', 'iterator 0', 'next 0 0', 'lookup 0', 'close 0'], undefined, compareError);
+
+// In the original record, a matched row is saved immediately before
+// IteratorClose. Earlier body failures leave the catch value unset.
+const behaviorMethod = extractMethod(behavior, '    ', 'recordIfNeedInner');
+const behaviorRecord = new Function('_qf_b7cb5', 'AdLogUtil', '$local13', 'LandingSpaceManager',
+  `return (class { ${behaviorMethod} }).prototype.recordIfNeedInner;`);
+
+function behaviorTrace(match, bodyFailure, closeFailure) {
+  const events = [];
+  const bodyError = Error('body');
+  const closingError = Error('closing');
+  const value = {
+    toString() { return 'id'; },
+    get toUpperCase() {
+      events.push('lookup member');
+      if (bodyFailure === 'lookup') throw bodyError;
+      return function() {
+        assert.equal(this, value);
+        events.push('call member');
+        if (bodyFailure === 'call') throw bodyError;
+        return match ? 'ID' : 'OTHER';
+      };
+    },
+  };
+  const row = {get objectId() { events.push('objectId'); return value; }};
+  const space = {spaceObjectList: {
+    [Symbol.iterator]() {
+      let progressed = false;
+      const iterator = {
+        next() {
+          assert.equal(this, iterator);
+          events.push('next');
+          if (progressed) return {done: true};
+          progressed = true;
+          return {done: false, value: row};
+        },
+        get return() {
+          events.push('lookup return');
+          if (closeFailure === 'lookup') throw closingError;
+          return function() {
+            assert.equal(this, iterator);
+            events.push('call return');
+            if (closeFailure === 'call') throw closingError;
+            return {};
+          };
+        },
+      };
+      return iterator;
+    },
+  }};
+  const log = {
+    debug() { events.push('debug'); },
+    error(level, tag, text) {
+      assert.equal(level, 0);
+      events.push(text.endsWith(String(bodyError)) ? 'body error' :
+        text.endsWith(String(closingError)) ? 'close error' : text);
+    },
+  };
+  const manager = {recordIfNeeded(input, selected) {
+    assert.equal(input, space);
+    assert.equal(selected, row);
+    events.push('record');
+  }};
+  behaviorRecord(null, log, 'tag', manager).call({}, space, 'id');
+  return events;
+}
+
+const checkedMember = ['next', 'objectId', 'debug', 'objectId', 'lookup member', 'call member'];
+assert.deepEqual(behaviorTrace(false), [...checkedMember, 'next']);
+assert.deepEqual(behaviorTrace(true), [...checkedMember, 'lookup return', 'call return', 'record']);
+assert.deepEqual(behaviorTrace(true, undefined, 'lookup'),
+  [...checkedMember, 'lookup return', 'close error', 'record']);
+assert.deepEqual(behaviorTrace(true, undefined, 'call'),
+  [...checkedMember, 'lookup return', 'call return', 'close error', 'record']);
+assert.deepEqual(behaviorTrace(true, 'lookup', 'call'),
+  [...checkedMember.slice(0, -1), 'lookup return', 'call return', 'body error']);
+assert.deepEqual(behaviorTrace(true, 'call', 'lookup'),
+  [...checkedMember, 'lookup return', 'body error']);

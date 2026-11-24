@@ -19225,3 +19225,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `baseline-ctest.log`、`compatibility-comparison.json` 和
   `scoped-close-variants.log`，以及
   `build/review/admisc-close-groups/prefix-float-verified/comparison.json`。
+
+## 用户 try 中的迭代器关闭与成员暂存（2026-11-24，Codex）
+
+- 第 5,363 条 `AdSpaceBehaviorManager`（8198150）完整输出，通过
+  Ark API 18 O0/O2 重编译。用户异常区覆盖所有可观察关闭事件，跨区尾部
+  只有已证实的寄存器传送。条件表达式中需要暂存时，直接成员调用的基值
+  承载前缀，以便保留接收者。快照校验使用支配和读版本证明两个原始保存
+  读取同一个动态值。
+- Release 定向 CTest 31/31。新增真实记录对照验证成员调用、耗尽、
+  关闭异常优先级和失败时保留目标行，改动前基线拒绝导出该记录。另有
+  5 组旧回调对照验证计算用的成员接收者、nullish 短路和 catch 实例。
+- 前 5,400 条为 5,391 完整、9 仅结构、0 拒绝。分段最大 RSS 为
+  231,653,376 字节。已有完整记录的源码、方法位置表和入口位置表相对
+  `0570ee16` 逐字节一致。随后第 5,401–5,600 条为 194 完整、6 拒绝，
+  其中第一条拒绝是第 5,426 条 `AdFloatViewModel`（8249857）。家族诊断
+  最初指向末尾箭头方法，追踪确认失败发生在派生构造器 8250937 的 PC 277，
+  词法 `super` 的局部接收者身份合并为未知。整包和设备验收待完成。
+- 证据见 `build/review/ad-space-behavior-ordered/` 的 `production/`、
+  `ctest.log`、`production-oracle.log`、`baseline-oracle.log`、
+  `reference-oracle.log`、`compat-comparison.json` 和 `next-200/`，以及
+  `build/review/admisc-close-groups/prefix-ad-space-verified/comparison.json`。
