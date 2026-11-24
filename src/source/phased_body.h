@@ -19,6 +19,10 @@ enum class PhasedMethodError : std::uint8_t {
   kInput, kSsa, kEnvironment, kValues, kImport, kRegion, kControl, kEvaluation,
   kResourceLimit, kWorkLimit, kContract, kModules, kCells
 };
+struct CloseCaptureDemand {
+  abc::CodeOffset pc;
+  analysis::CapturedSlot selection;
+};
 // Preserve the exact failed input proof and consumed analysis work. A checked
 // frame selection can explain an omission; it does not certify a source body.
 struct PhasedFlowFailure {
@@ -34,6 +38,8 @@ struct PhasedFlowFailure {
   std::uint64_t work = 0;
   std::vector<FrameCloseArrival> frame_close_arrivals;
   std::shared_ptr<const analysis::ExceptionBindingView> frame_bindings;
+  std::vector<CloseCaptureDemand> close_capture_demands;
+  std::optional<FrameSlotRangeEvidence> frame_slot_range;
 };
 struct PhasedInputFailure {
   analysis::ExceptionInputFailure cause;

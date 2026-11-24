@@ -20494,3 +20494,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   清单项与 1,395 份产物逐字节一致。进程峰值 RSS 为 198,475,776 字节。
   证据见 `build/review/ordered-7084/6921-7200/manifest.json`、`ctest.log`、
   `fixture.log` 和 `cases-final.log`。
+
+### 第 7,267 条关闭失败路径上的词法槽越界（2026-11-24，Codex）
+
+- `AIXDecisionCloudFeatureAction.doAction`（9703621）创建的 Promise 执行器
+  （9703476）在 PC 570 创建 `onSuccess`（9703882）。后者的两条真实迭代器
+  关闭失败边（PC 8692、8743）进入处理器时少一层局部帧。PC 9638 的原始
+  槽 3 读取随之选中 `doAction` 在 PC 91 创建执行器时的帧。该帧容量为 3，
+  因而没有有效的源码绑定。锁定 VM 的词法读取要求索引在实际帧容量内。
+- 在已有的闭合来边证明上重用帧深度数据流，区分真实关闭失败与已证明
+  不抛异常的比较来边。按实际创建点依次解析固定深度，用 `EnvironmentIndex`
+  检查已知分配的容量。同一创建链仅遍历一次；未知容量或含歧义的深度
+  不生成越界证据。两种深度分析使用原有工作和内存限制。
+- 正式清单保留 `source_status=4` 及可靠的部分源码，缺口新增
+  `frame_slot_range`，记录读取 PC、创建者、创建 PC、槽号和容量。
+  单独的绑定草稿定位了回调内 3,521 条 PC，但依然存在原生词法帧证明缺口。
+  保留源代码的成员缺口，未把非法读取转换成某个固定值或源码异常。
+- 定向 CTest 11/11。新 CLI 样例在旧二进制上复现了诊断缺失。还验证了
+  真实转移与不可达边的冲突、200/201 规模、`filterVerifiableCredentials`
+  和普通 catch 快照。第 7,201 至 7,500 条有 293 条完整；只有第 7,267 条的
+  清单增加诊断，1,482 份已有产物逐字节一致。峰值 RSS 为 171,393,024 字节。
+  证据位于 `build/review/ordered-7201/`，包括 `7201-7500-frame-range/manifest.json`、
+  `close-only-frame-routes.log`、`creator-chain.log` 和 `frame-range-ctest.log`。
