@@ -62,6 +62,31 @@ const fixtures = [
       }
     } catch (outer) { emit(outer); }
     return carried;`],
+  ['shared-while-exit-copies', `
+    let a = route, b = 0;
+    try {
+      while (repeat()) {
+        const x = emit(route);
+        if (route === 1) { a = x; b = route; break; }
+        if (route === 2) { a = route; b = x; break; }
+        a = emit(x);
+      }
+    } catch (error) { a = emit(error); }
+    emit(b);
+    return a;`],
+  ['shared-do-exit-copies', `
+    let a = route, b = 0;
+    try {
+      do {
+        const x = emit(route);
+        if (route === 1) { a = x; b = route; break; }
+        if (route === 2) { a = route; b = x; break; }
+        if (route === 3) { a = true; b = x; break; }
+        a = emit(x);
+      } while (repeat());
+    } catch (error) { a = emit(error); }
+    emit(b);
+    return a;`],
   ['nested-try', `${labels(`
     try { try { ${decision} } ${handler} emit(2); }
     catch (outer) { emit(outer); }
