@@ -16,6 +16,10 @@ void BuildLiteralFieldForests(const analysis::ValueProgram&, EvaluationPlan&,
                               TreeCheckBudget&);
 void VerifyLiteralFieldForests(const analysis::ValueProgram&,
                                const EvaluationPlan&, TreeCheckBudget&);
+// Staged indexed, computed and copied own definitions need native literal
+// syntax; an assignment statement cannot reproduce their effect.
+bool RequiresNativeObjectLiteral(const analysis::ValueProgram&,
+    const LiteralPlan&, const ObjectInit&, TreeCheckBudget&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);

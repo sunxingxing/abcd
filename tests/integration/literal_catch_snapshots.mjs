@@ -29,6 +29,11 @@ export function ${name}(first, next, consume, x) {
 }`;
 const source = Object.entries(cases).map(([name, body]) => catchCase(name, body)).join('\n');
 const crossingSource = catchCase('crossing', 'return [x, state = first(), next()];');
+const computedSource = `export function computed(key, other, choice, left, right, tail) {
+  let saved;
+  try { return {[key]: choice ? (saved = left()) : right(), [other]: tail()}; }
+  catch (error) { return [error, saved]; }
+}`;
 const objectSnapshotsSource = `
 export function flat(input) {
   let state = 0;
@@ -235,6 +240,12 @@ try {
   const crossingSpreadOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSpreadSource));
   let comparisons = 0, spreadComparisons = 0, objectComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
+    const computed = decompile('computed-catch', computedSource, api, optimize);
+    assert.ok(computed.row);
+    if (!computed.row.source_complete) {
+      assert.equal(computed.row.source_failure?.class, 'unproved', JSON.stringify(computed.row));
+      assert.equal(computed.row.source_failure?.evaluation?.input_check, 8, JSON.stringify(computed.row));
+    }
     const {output, row} = decompile('literals', source, api, optimize);
     assert.ok(row?.source_complete && row.method_positions, JSON.stringify(row));
     const actual = await import(pathToFileURL(join(output, row.source)).href);

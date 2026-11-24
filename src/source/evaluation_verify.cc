@@ -485,16 +485,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (plan.literals)
       for (const auto& object : plan.literals->objects) {
         fusion_budget.Step();
-        if (object.form != LiteralForm::kStatements) continue;
-        bool native_only = object.indexed_first.has_value();
-        for (std::uint32_t i = 0; !native_only && i < object.count; ++i) {
-          fusion_budget.Step();
-          const auto definition = plan.literals->definitions[object.first + i];
-          const auto& op = graph.ops[definition.value].operation;
-          native_only = std::holds_alternative<analysis::ValueCopyProperties>(op) ||
-              IsComputedDataDefinition(op);
-        }
-        if (!native_only) continue;
+        if (!RequiresNativeObjectLiteral(graph, *plan.literals, object, fusion_budget)) continue;
         if (plan.logical_objects.empty() ||
             !plan.logical_objects[object.allocation.value]) {
           auto evidence = EvaluationAt(graph, plan, object.allocation,

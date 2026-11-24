@@ -12,6 +12,18 @@
 #include "phase_predicate_prefix.h"
 
 namespace abcd::source {
+bool RequiresNativeObjectLiteral(const analysis::ValueProgram& graph,
+    const LiteralPlan& plan, const ObjectInit& object, TreeCheckBudget& budget) {
+  if (object.form != LiteralForm::kStatements) return false;
+  if (object.indexed_first) return true;
+  for (std::uint32_t i = 0; i < object.count; ++i) {
+    budget.Step();
+    const auto& op = graph.ops[plan.definitions[object.first + i].value].operation;
+    if (std::holds_alternative<analysis::ValueCopyProperties>(op) ||
+        IsComputedDataDefinition(op)) return true;
+  }
+  return false;
+}
 namespace {
 using namespace analysis;
 void Require(bool ok) {
