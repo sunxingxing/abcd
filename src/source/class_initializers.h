@@ -71,10 +71,15 @@ struct ClassProjection {
   std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
   std::vector<SendableClassStore> sendable_stores;  // Sorted by store.
+  // Implicit in native module syntax. The class stores above remain in the
+  // original effect order and have their own class owners in `owners`.
+  std::optional<analysis::OpId> sendable_allocation;
 };
+enum class ClassStorageSource : std::uint8_t { kExplicit, kModulePrologue };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
     std::span<const ClassDefinitionSite> = {}, const ClassSelfOrder* = nullptr,
-    std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr);
+    std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr,
+    ClassStorageSource storage = ClassStorageSource::kExplicit);
 }
 #endif

@@ -770,7 +770,8 @@ BuildEvaluationPlan(
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
     const analysis::ExceptionRegions* exception_regions = nullptr,
-    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {});
+    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
+    ClassStorageSource class_storage = ClassStorageSource::kExplicit);
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* for_of = nullptr,

@@ -55,6 +55,21 @@ try {
     assert.equal(identity.call(class Other {}), binding);
     assert.equal(await read(), binding);
     run(compiler, [...options, `--output=${join(dir, label + '-again.abc')}`, path]);
+    const output = join(dir, label + '-out');
+    run(structure, [binary, output, '--value-source']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json')))
+      .records.find(r => r.source_status !== 2);
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    const recovered = readFileSync(join(output, record.source), 'utf8');
+    assert.match(recovered, /class Owner\b/);
+    const module = join(dir, label + '-recovered.mjs');
+    writeFileSync(module, recovered);
+    const {Owner} = await import(pathToFileURL(module));
+    assert.equal(Owner.identity.call({}), Owner);
+    assert.equal(await Owner.delayed(3)(), Owner);
+    const recompiled = join(dir, label + '-recovered.abc');
+    run(compiler, [...options, `--output=${recompiled}`, module]);
+    assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [binary])));
   }
   function roundtripMutation(label,changed) {
     assert.notEqual(changed,text,label+' mutation located');

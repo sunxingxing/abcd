@@ -2299,6 +2299,9 @@ class FlowCheck {
           const analysis::OpId id = predicate.value_or(analysis::OpId{source.first_op.value + i});
           LocationScope witness(*this, At(id)); location_.statement = region.block;
           const auto& op = graph_.ops[id.value];
+          const bool native_class_store = evaluation_.class_projection.sendable_allocation &&
+              evaluation_.operations[id.value].kind == EvaluationKind::kMemberProjection &&
+              std::holds_alternative<analysis::SendableStore>(op.operation);
           if (iteration_ && iteration_->exit_copies.ExhaustionRoot(id)) continue;
           if(iteration_ && evaluation_.operations[id.value].kind==EvaluationKind::kForOfEvent) {
             Iteration(id,block,child,predicate.has_value());continue;
@@ -2325,13 +2328,15 @@ class FlowCheck {
               evaluation_.operations[id.value].kind == EvaluationKind::kLogicalLeft ||
               evaluation_.operations[id.value].kind == EvaluationKind::kNestedLiteral ||
               evaluation_.operations[id.value].kind == EvaluationKind::kInitializer ||
-              (evaluation_.operations[id.value].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[id.value].kind == EvaluationKind::kMemberProjection) ||
+              (evaluation_.operations[id.value].kind == EvaluationKind::kTemplateConstruction ||
+               (evaluation_.operations[id.value].kind == EvaluationKind::kMemberProjection && !native_class_store)) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kModuleGuard || GuardedInput(evaluation_, id) ||
               (evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead &&
                (CheckedReadPlacement(evaluation_, *GuardedPeer(evaluation_, id)) != CheckedReadOwner::kRoot ||
                 OwnedExpressionPrefix(*GuardedPeer(evaluation_, id))))) continue;
           const auto& placement = tree_.operations[*placements_[id.value]].node;
           if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
+              evaluation_.operations[id.value].kind == EvaluationKind::kModulePrologue || native_class_store ||
               std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kElidedPure || evaluation_.operations[id.value].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[id.value].kind == EvaluationKind::kCellUpdate ||
               evaluation_.operations[id.value].kind == EvaluationKind::kAlias || evaluation_.operations[id.value].kind == EvaluationKind::kArrayCursor) {
@@ -2677,6 +2682,7 @@ class FlowCheck {
         continue;
       }
       if ((evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection) ||
+          evaluation_.operations[i].kind == EvaluationKind::kModulePrologue ||
           evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) {
         Require(std::holds_alternative<AnchorId>(placement), Error::kPlacement);
         continue;

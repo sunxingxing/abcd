@@ -701,7 +701,9 @@ class FamilyReader {
       Step(std::get<std::uint64_t>(qualified));
       return function;
     };
-    if (carried_environment || (regions && !cleanup_entry) ||
+    const bool phased_module_entry = owner && owner->IsModuleEntry() &&
+        class_mode_ == FamilyClassMode::kRetainRoot;
+    if (carried_environment || phased_module_entry || (regions && !cleanup_entry) ||
         (owner && IsGeneratorCallable(owner->Callable()))) return read_phased();
     auto body_mode = cleanup_entry ? FunctionBodyMode::kCleanupEntry : FunctionBodyMode::kOriginal;
     if (owner && owner->Callable() == CallableKind::kDerivedConstructor &&

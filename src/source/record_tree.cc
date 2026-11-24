@@ -145,18 +145,24 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         local_names->rows.size() != slots->Aliases().size()) return fail(Error::kExport);
     for (std::size_t row = 0; row < local_names->rows.size(); ++row)
       if (local_names->rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
-    // Entries whose exception regions are not all environment-cleanup handlers
-    // (real top-level try/catch) are built as a phased family root, like any
-    // phased creator. The route is chosen from the handler shapes, not from a
-    // refusal; cleanup-only entries keep the record route unchanged.
+    // The phased root owns real handler arrivals and the successful Commit
+    // of a Sendable module environment allocation. The class index limits
+    // the latter census to actual Sendable class creators.
     std::optional<FunctionContext> entry_context;
-    if (functions && index.methods[entry.value].code && index.methods[entry.value].code->try_count) {
-      const auto& method = index.methods[entry.value];
+    const auto& entry_method = index.methods[entry.value];
+    const bool sendable_creator = classes && classes->CreatesSendableClass(entry_method.offset);
+    if (functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
+      const auto& method = entry_method;
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.bytes});
       auto* body = std::get_if<abc::MethodBody>(&decoded);
       if (!body) return fail_with(Error::kBody, std::get<abc::BodyFailure>(decoded));
       analysis::EraseTransparentRethrowRegions(*body);
-      if (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body)) {
+      const std::uint64_t frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
+      const bool sendable_storage = sendable_creator && std::ranges::any_of(body->instructions, [&](const auto& instruction) {
+        return std::holds_alternative<analysis::PushSendableEnvironment>(
+            analysis::LiftLexicalInstruction(instruction.decoded, frame_size));
+      });
+      if (sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body))) {
         const auto call = abc::ReadCallType(file, header, index, method.annotations, {budget.bytes});
         const auto* type = std::get_if<abc::CallType>(&call);
         if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));

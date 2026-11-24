@@ -67,7 +67,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
     const analysis::ExceptionRegions* exception_regions = nullptr,
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
-    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {}) {
+    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
+    ClassStorageSource class_storage = ClassStorageSource::kExplicit) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -245,7 +246,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       admit(self_order->AllocatedBytes(),1); plan.self_order = *self_order;
     }
     auto projected = ProjectClassMembers(graph, initializers, {bytes, work}, definitions,
-        plan.self_order ? &*plan.self_order : nullptr, prototype_reads, sendable_environments.get());
+        plan.self_order ? &*plan.self_order : nullptr, prototype_reads, sendable_environments.get(), class_storage);
     if (const auto* error = std::get_if<ClassInitializerError>(&projected))
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
@@ -800,6 +801,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           continue;
         }
         if (projected_op(index)) { plan.operations[index].kind = EvaluationKind::kMemberProjection; continue; }
+        if (plan.class_projection.sendable_allocation == analysis::OpId{index}) {
+          plan.operations[index].kind = EvaluationKind::kModulePrologue;
+          ++serial;
+          continue;
+        }
         const auto shape = DescribeEvaluation(op.operation);
         if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
         if (!shape) {
@@ -1329,7 +1335,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
     const analysis::ExceptionRegions* exception_regions = nullptr,
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
-    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {}) {
+    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
+    ClassStorageSource class_storage = ClassStorageSource::kExplicit) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1367,7 +1374,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
       &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
-      iterator_proof, sendable_environments);
+      iterator_proof, sendable_environments, class_storage);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1391,7 +1398,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
-        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments);
+        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments, class_storage);
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1413,7 +1420,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-      sendable_environments);
+      sendable_environments, class_storage);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1512,7 +1519,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::span<const analysis::OpId> receiver_guards,
     PhaseSelectionDomain selection_placement, EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
     const analysis::ExceptionRegions* exception_regions,
-    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments) {
+    const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
+    ClassStorageSource class_storage) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   std::shared_ptr<const ForOfEvaluationPlan> iterator_proof;
   auto remaining = budget;
@@ -1522,7 +1530,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
         self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
-        exception_regions, &iterator_proof, sendable_environments);
+        exception_regions, &iterator_proof, sendable_environments, class_storage);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1557,7 +1565,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
       self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
       ExceptionStageDomain::kOriginal, nullptr, nullptr, {}, {}, cell_coverage, receiver_uses, exception_regions,
-      &iterator_proof, sendable_environments);
+      &iterator_proof, sendable_environments, class_storage);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) return expanded;
   if (prior->work > remaining.work) return Error::kWorkLimit;
@@ -1597,7 +1605,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
         ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments);
+        &iterator_proof, sendable_environments, class_storage);
   };
   auto staged = build_uniform({remaining.bytes - prior->allocated_bytes, allowance}, {},
       &stage_work, &exact_stage_cost);

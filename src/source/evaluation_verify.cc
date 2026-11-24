@@ -228,7 +228,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       step(std::get<std::uint64_t>(topology));
     }
     auto projected = ProjectClassMembers(graph, plan.class_initializers, {bytes, work}, plan.class_definitions,
-        plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads, plan.sendable_environments.get());
+        plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads, plan.sendable_environments.get(),
+        plan.class_projection.sendable_allocation ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit);
     if (const auto* error = std::get_if<ClassInitializerError>(&projected))
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
@@ -237,7 +238,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     step(projection.key_evaluations.size() + projection.sendable_stores.size());
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
             projection.key_evaluations == plan.class_projection.key_evaluations &&
-            projection.sendable_stores == plan.class_projection.sendable_stores,
+            projection.sendable_stores == plan.class_projection.sendable_stores &&
+            projection.sendable_allocation == plan.class_projection.sendable_allocation,
         Error::kOwnership);
     TreeCheckBudget key_budget({bytes, work});
     const ClassKeyOperands class_keys(graph, plan, key_budget);
@@ -665,6 +667,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       Require(placement.kind != EvaluationKind::kMemberProjection, Error::kOwnership);
+      const bool native_allocation = projection.sendable_allocation == id;
+      Require(native_allocation == (placement.kind == EvaluationKind::kModulePrologue), Error::kOwnership);
+      if (native_allocation) {
+        Require(!placement.consumer && !placement.temporary, Error::kOwnership);
+        visits[i] = EvaluationVisit::kDone;
+        continue;
+      }
       if (placement.kind == EvaluationKind::kCellUpdate) {
         // Re-derived: the conversion's native `x++` reads, converts and stores.
         const auto cell = CellPostfixOwning(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
@@ -842,6 +851,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kInitializer ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kNestedLiteral ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kEnvironment ||
+                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModulePrologue ||
                                   (BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard &&
                                    !module_index.peers.empty() && module_index.peers[expected_op()] &&
                                    (cross(module_index.peers[expected_op()]->value) ||
