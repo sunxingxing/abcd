@@ -16,6 +16,10 @@ const argumentsByShape = {
     nested: {mode: cfg.kind === mode ? cfg.mode : cfg.fallback, assets: saved,
       hit: x => cfg.hit(x), tail: cfg.tail}
   }`,
+  nativeChild: `{
+    url: cfg.url, nested: {mode: cfg.kind, data: [2, 3]},
+    final: cfg.optional()?.(value => cfg.hit(value))
+  }`,
   direct: '{url: cfg.url, mode: cfg.kind === mode ? cfg.mode : cfg.fallback, tail: cfg.tail}',
 };
 
@@ -56,20 +60,29 @@ async function observe(run, mode, fault) {
     get big() { return event('big', 3); },
     get small() { return event('small', 4); },
     get end() { return event('end', 9); },
+    get optional() {
+      return event('optional', () => mode === 1 ? callback => event('register', callback(6)) : undefined);
+    },
     prepare() { assert.equal(this, cfg); return event('prepare', 'assets'); },
     hit(value) { assert.equal(this, cfg); return event('hit', value + 10); },
   };
-  const value = await run(target, cfg, mode);
-  return {events, value: value === marker ? 'original error' : value};
+  try {
+    const value = await run(target, cfg, mode);
+    return {events, value: value === marker ? 'original error' : value};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {events, thrown: 'original error'};
+  }
 }
 
 try {
   let comparisons = 0;
   for (const [name, argument] of Object.entries(argumentsByShape)) {
-    const source = `export async function run(target, cfg, mode) {
+    const awaited = name !== 'nativeChild';
+    const source = `export ${awaited ? 'async ' : ''}function run(target, cfg, mode) {
       try {
         ${name === 'callbacks' ? 'const saved = cfg.prepare();' : ''}
-        return await target.load(${argument});
+        return ${awaited ? 'await ' : ''}target.load(${argument});
       } catch (error) { return target.error(error); }
     }`;
     const input = join(directory, `${name}.js`);
@@ -87,7 +100,7 @@ try {
       assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
       const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
       for (const mode of [0, 1]) for (const fault of ['', 'lookup', 'url', 'kind', 'mode', 'fallback',
-        'tail', 'vertical', 'big', 'small', 'end', 'prepare', 'hit', 'invoke', 'reject']) {
+        'tail', 'vertical', 'big', 'small', 'end', 'prepare', 'optional', 'register', 'hit', 'invoke', 'reject']) {
         assert.deepEqual(await observe(recovered, mode, fault), await observe(original, mode, fault),
           `${label} ${mode} ${fault}`);
         comparisons++;

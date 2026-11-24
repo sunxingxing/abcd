@@ -371,8 +371,11 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       budget.Step();
       const UseId use{op.first_use.value + n};
       const auto& occurrence = graph.uses[use.value];
+      // The initializer's base wires identify its own allocation. Only the
+      // enclosing field observes the completed nested literal as an operand.
       if (IsMemberReceiver(graph, plan, occurrence) ||
-          (definitions[i] && occurrence.role == OperandRole::kBase))
+          ((definitions[i] || kind == EvaluationKind::kInitializer) &&
+           occurrence.role == OperandRole::kBase))
         continue;
       const auto child = EvaluationProducer(graph, plan, use);
       if (!child) continue;
