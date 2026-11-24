@@ -4,6 +4,7 @@
 
 #include "idf_scratch.h"
 #include "value_edits.h"
+#include "value_flow.h"
 
 namespace abcd::analysis {
 namespace {
@@ -327,11 +328,7 @@ class TruthInputs {
     if (predicate == U::kFalseOrZero || predicate == U::kTrueOrNonzeroNumber) {
       // JEQZ/JNEZ use the VM's Boolean-or-number tests. They form a
       // truthiness decision here only with a proved Boolean input.
-      const auto* id = std::get_if<ValueId>(&operand);
-      const auto* literal = std::get_if<SpecialValue>(&operand);
-      if (!(id && Definition(layout_, *id).domain.IsBoolean()) &&
-          !(literal && (*literal == SpecialValue::kTrue || *literal == SpecialValue::kFalse)))
-        return {operand, predicate};
+      if (!IsBooleanValue(layout_.graph, operand)) return {operand, predicate};
       predicate = predicate == U::kFalseOrZero ? U::kLogicalNot : U::kToBoolean;
     }
     if (predicate != U::kToBoolean && predicate != U::kLogicalNot) return {operand, predicate};

@@ -24,6 +24,9 @@ struct PhasedValueFlowProof {
   std::size_t allocated_bytes = 0;
   DominatorTree dominators;
 };
+// Result type on normal completion, inferred from the value domain or the
+// producing operation. This does not prove purity or execution availability.
+[[nodiscard]] bool IsBooleanValue(const ValueProgram&, const ValueOperand&);
 // Query an additional evaluation site using a fresh proof of this graph.
 // Availability is after a successful Commit and at phi/catch block entry;
 // it does not authorize moving effects or reading mutable source storage.

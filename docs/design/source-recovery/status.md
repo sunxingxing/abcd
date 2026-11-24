@@ -20066,3 +20066,34 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `canonical-condition-arrivals-O0.log`、`canonical-condition-arrivals-O2.log`、
   `condition-behavior.log`、`branch-decision-ctest.log` 和
   `6201-6500-branch-decisions-final/manifest.json`。
+
+### 回溯迭代入口的选择值（2026-11-24，Codex）
+
+- 将源码求值已有的布尔结果查询移到共享值分析，供路线校验直接调用。
+  比较和布尔运算的成功结果能提供布尔证据，即使导入图只记录了较宽的
+  值域。JEQZ/JNEZ 出口对应继续核对操作数和实际极性。布尔结果不改变
+  生产操作的求值、效果或异常义务。
+- 第 6,463 条方法 9099169 的 API 18 O0/O2 实验稿中，从凭证的
+  `credentialSubject` 读取到盐表 await 的 20 对路线锚点均对齐。
+  `claims` 的可选读取和构造回退分别核对了两组物理来边。18 个入口及
+  内部操作数通过条件校验，本地凭证槽的读取也在两侧指向对应的分配和
+  构造结果写入。外层捕获的类槽仍需完成动态帧来边及 TDZ 校验。两边实际
+  守卫名称分别为 `VCDataHelper` 和 `$local11`。
+- 键列表从有无 `items` 及长度判断分出两条路径，分别保留原数组身份或
+  取 `Object.keys` 的结果。最终合流按实际可达入口覆盖原始 9 条、O0
+  2 条和 O2 5 条来边，交换组号会被拒绝。纳入这些前提后，第二个内层
+  循环的 32 个中间操作数全部通过同批校验。该结论仍以首个迭代体的
+  效果与外层捕获对应为条件。
+- 第一个内层循环在两版均得到 53 对路线候选锚点。将候选分支按实际后继
+  方向对齐后，47 个中间事件中有 36 个通过条件操作数校验。待核对的是
+  布尔物化后的极性、可选链和调用的合流值，以及本地槽守卫。正式输出仍
+  省略 `filterVerifiableCredentials`。
+- 扩展定向 CTest 36/37。`logical_regions_test:767` 在基线实现上也以
+  同一断言失败。新增测试覆盖值域较宽的比较结果、错误的出口方向和非
+  布尔算术，旧实现无法通过新增的比较结果用例。第 6,201–6,500 条正式
+  复扫为 299 完整、1 部分，清单记录和 1,500 个产物逐字节一致，峰值
+  RSS 175,816,704 字节。证据位于 `build/review/vc-data-helper-ordered/` 的
+  `iteration-prefix-cells-O0.log`、`iteration-prefix-cells-O2.log`、
+  `key-choices-seal-O0.log`、`key-choices-seal-O2.log`、
+  `first-loop-operands-O0.log`、`first-loop-operands-O2.log`、
+  `prefix-boolean-ctest.log` 和 `6201-6500-prefix-boolean/manifest.json`。
