@@ -68,8 +68,10 @@ class CallCompletionOrder {
   analysis::DominatorTree dominance_;
 };
 
-// Unmet References seed their eager argument ancestry. A sealed literal
-// argument retains its own seed after the call's Reference is restored.
+enum class ReferenceArgumentCalls : std::uint8_t { kUnplaced, kAllMembers };
+// Member References seed eager argument ancestry. A sealed literal keeps its
+// seed after call composition. Selection discovery can ask for every original
+// member so an already proven argument can be rederived after composition.
 // This is a proposal for selection discovery, not relocation permission.
 struct ReferenceArguments {
   std::vector<std::uint8_t> calls;
@@ -81,7 +83,8 @@ struct ReferenceArguments {
   // roots rather than discarding value ownership at a register/phi boundary.
   std::vector<std::uint32_t> value_roots;
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-      TreeCheckBudget& budget, std::span<const std::uint8_t> member_calls = {}) {
+      TreeCheckBudget& budget, std::span<const std::uint8_t> member_calls = {},
+      ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced) {
     using namespace analysis;
     RequireTree(member_calls.empty() || member_calls.size() == graph.ops.size(),
                 TreeStructureError::kOwnership);
@@ -96,8 +99,8 @@ struct ReferenceArguments {
       const auto property = MemberProperty(graph, evaluation, OpId{static_cast<std::uint32_t>(i)});
       if (!property) continue;
       const auto placement = BeforeLogicalFusion(graph, evaluation, property->value);
-      calls[i] = placement.kind == EvaluationKind::kRoot &&
-          placement.temporary == TemporaryReason::kCrossRegionValue;
+      calls[i] = domain == ReferenceArgumentCalls::kAllMembers ||
+          (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue);
     }
     const auto retained = budget.ActiveBytes();
     {

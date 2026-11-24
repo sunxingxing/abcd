@@ -90,6 +90,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<std::optional<UseId>> inputs;
   std::vector<std::uint32_t> copies, uses, incoming;
   std::optional<ReferenceArguments> reference_inputs;
+  const auto references = [&]() -> const ReferenceArguments& {
+    if (!reference_inputs) reference_inputs.emplace(graph, evaluation, budget, std::span<const std::uint8_t>{},
+        ReferenceArgumentCalls::kAllMembers);
+    return *reference_inputs;
+  };
   budget.Array(inputs, graph.edges.size()); budget.Array(copies, graph.edges.size());
   budget.Array(uses, graph.values.size()); budget.Array(incoming, graph.blocks.size());
   for (const auto& edge : graph.edges) {
@@ -105,7 +110,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection ||
         copies[edge->value] < 2 || graph.edges[edge->value].kind == FlowEdgeKind::kException) continue;
-    if (!reference_inputs) reference_inputs.emplace(graph, evaluation, budget);
+    const auto& ancestry = references();
     // An argument may observe one destination while later code observes the
     // others. The ancestry census chooses the operand, and the arm's entire
     // original bundle stays executable. A conflict remains a statement path.
@@ -113,7 +118,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       budget.Step();
       if (evaluation.phis->projection[i] != PhiCopyUse::kRetained) continue;
       const auto value = evaluation.phis->copies[i].destination;
-      if (!reference_inputs->value_roots[value.value]) continue;
+      if (!ancestry.value_roots[value.value]) continue;
       if (inputs[edge->value]) {
         inputs[edge->value].reset();
         break;
@@ -548,8 +553,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // A member argument can share a join with an entire conditional arm.
         // Use its original operand ancestry as a discovery seed. Placement
         // still requires the full prefix, scope, catch and ownership proof.
-        if (!reference_inputs) reference_inputs.emplace(graph, evaluation, budget);
-        if (!reference_inputs->value_roots[yes->merged.value]) return;
+        if (!references().value_roots[yes->merged.value]) return;
       }
     }
     const auto join = graph.edges[yes->edge.value].target;
@@ -697,8 +701,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // walk decides which families cover every incoming edge.
   const auto candidates = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
       ? std::span<const SelectionRegion>{result} : std::span<const SelectionRegion>{};
-  if (!reference_inputs) reference_inputs.emplace(graph, evaluation, budget);
-  auto nested = NestedPhaseSelections(graph, evaluation, candidates, staged, *reference_inputs, budget);
+  auto nested = NestedPhaseSelections(graph, evaluation, candidates, staged, references(), budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {
