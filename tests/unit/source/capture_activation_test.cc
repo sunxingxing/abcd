@@ -63,10 +63,18 @@ void Run(unsigned count,bool copy,bool loop=false){
  for(std::size_t b=0;b<method.flow.blocks.size();++b){const auto& block=method.flow.blocks[b];if(block.instruction_count==1 && std::holds_alternative<DebuggerOperation>(method.instructions[block.first_instruction].operation)){locals.allocations[0]=InstructionId{block.first_instruction};break;}}
  ScopeFacts wrong(method,proof.environments,locals,proof.defined_captures,ClosureWrites::kLanguage);
  test::Check(std::holds_alternative<CaptureFailure>(BuildCapturePlan(wrong,input.creation,creation,uses)));
- for(auto domain:{CaptureDomain::kLanguage,CaptureDomain::kDefined,CaptureDomain::kSourceAccess}){
-  CaptureUse strict{{{0},{0}},domain};ScopeFacts premise(method,proof,{},true);
+ const ScopeFacts premise(method,proof,{},true);
+ for(auto domain:{CaptureDomain::kLanguage,CaptureDomain::kDefined}){
+  CaptureUse strict{{{0},{0}},domain};
   test::Check(std::holds_alternative<CaptureFailure>(BuildCapturePlan(premise,input.creation,creation,{&strict,1})));
  }
+ const std::vector<CaptureUse> source_uses(count,CaptureUse{{{0},{0}},CaptureDomain::kSourceAccess});
+ const auto source = BuildCapturePlan(premise,input.creation,creation,source_uses);
+ test::Check(std::holds_alternative<CapturePlan>(source));
+ const auto& source_plan = std::get<CapturePlan>(source);
+ for (const auto& capture : source_plan.bindings) test::Check(capture.deferred == input.store);
+ test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(premise,input.creation,creation,source_uses,source_plan)));
+ test::Check(std::holds_alternative<CaptureFailure>(VerifyCapturePlan(scopes,input.creation,creation,source_uses,source_plan)));
  ScopeFacts unknown(method,proof.environments,proof.locals,proof.defined_captures,ClosureWrites::kUnknown);
  test::Check(std::holds_alternative<CaptureFailure>(BuildCapturePlan(unknown,input.creation,creation,uses)));
  std::cout<<"activation blocks="<<(loop?1:count)<<" uses="<<count<<" copy="<<copy<<" loop="<<loop<<" exact="<<plan.allocated_bytes<<'/'<<plan.work<<'\n';
@@ -115,20 +123,22 @@ void MultipleStores(bool disjoint) {
   const CreationBinding binding{method.instructions[creation.value].pc,
       std::get<FunctionCreation>(method.instructions[creation.value].operation),
       {{0},{}},OrdinaryCapture{EnvironmentId{0}}};
-  const CaptureUse use{{{0},{0}},CaptureDomain::kGuarded};
-  const ScopeFacts scope(method,proof);
-  const auto result=BuildCapturePlan(scope,creation,binding,{&use,1});
-  if (disjoint) {
-    test::Check(std::get<CaptureFailure>(result).cause==decltype(CaptureFailure::cause){ScopeError::kInitialization});
-    return;
+  const ScopeFacts scope(method,proof,{},true);
+  for (const auto domain : {CaptureDomain::kGuarded, CaptureDomain::kSourceAccess}) {
+    const CaptureUse use{{{0},{0}},domain};
+    const auto result=BuildCapturePlan(scope,creation,binding,{&use,1});
+    if (disjoint) {
+      test::Check(std::get<CaptureFailure>(result).cause==decltype(CaptureFailure::cause){ScopeError::kInitialization});
+      continue;
+    }
+    test::Check(std::holds_alternative<CapturePlan>(result));
+    const auto& plan=std::get<CapturePlan>(result);
+    test::Check(proof.locals.stores.size()==2 &&
+        plan.bindings.front().deferred==proof.locals.stores.front().instruction);
+    auto forged=plan;
+    forged.bindings.front().deferred=proof.locals.stores.back().instruction;
+    test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scope,creation,binding,{&use,1},forged))==CaptureError::kBinding);
   }
-  test::Check(std::holds_alternative<CapturePlan>(result));
-  const auto& plan=std::get<CapturePlan>(result);
-  test::Check(proof.locals.stores.size()==2 &&
-      plan.bindings.front().deferred==proof.locals.stores.front().instruction);
-  auto forged=plan;
-  forged.bindings.front().deferred=proof.locals.stores.back().instruction;
-  test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scope,creation,binding,{&use,1},forged))==CaptureError::kBinding);
 }
 }
 int main(){for(unsigned n:{1U,200U,201U,400U,800U}){Run(n,false);Run(n,true);}Run(1,false,true);Make(1,false,false,true);MultipleStores(true);MultipleStores(false);}

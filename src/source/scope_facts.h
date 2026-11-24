@@ -58,9 +58,8 @@ class NormalScopeFacts {
   // stores can use original allocation dominance over creation and store.
   // The tree must retain the allocation's activation
   // and scope and declare exactly at the store; dominance alone cannot do so.
-  // Under the approved source TDZ premise (CaptureReads, language-source.md)
-  // a kSourceAccess use retains the original ordered-local rule; the new
-  // cross-block proof is Guarded-only. It adds no unguarded-access premise.
+  // Under the TDZ premise in language-source.md, a kSourceAccess use shares
+  // the same activation proof.
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId creation, analysis::CapturedSlot capture,
       analysis::CaptureDomain requirement,

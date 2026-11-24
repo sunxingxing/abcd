@@ -126,7 +126,9 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
         initialized = true;
       }
     }
-    if (!initialized && requirement == analysis::CaptureDomain::kGuarded) {
+    if (!initialized) {
+      // Guarded and approved source accesses already establish the child's
+      // TDZ premise. The owner's allocation and store proof is shared.
       const auto initialization = std::lower_bound(locals_.initializations.begin(), locals_.initializations.end(), id,
           [](const auto& fact, auto cell) { return fact.cell.value < cell; });
       const auto last = std::upper_bound(first, locals_.stores.end(), id,

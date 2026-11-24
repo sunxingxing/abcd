@@ -59,8 +59,8 @@ normal 路径要求 `body.tries.empty()`；phased 路径在 async/generator 规�
 phased 子函数也可记录 `kSourceAccess`；仍有 handler 的方法保持 `kLanguage`，包括其中不在 try 范围内的
 访问。这是尚未实现逐访问异常投影的限制，并非语言不变量。父函数一侧：
 - `NormalScopeFacts::Rebase` 在该前提下，对 `kSourceAccess` 需求采用与 Guarded 相同的延迟声明规则：
-  分配之后执行的第一次写，就是该绑定的首次 store，并且满足同块在创建之后、或者是唯一的 store。
-  owner 必须恰好在该 store 处声明这个绑定。
+  跨块时，使用共享初始化索引识别覆盖该绑定所有写入的首次 store，并证明环境分配支配闭包创建和
+  首次 store。owner 须证明源码保留相同的动态作用域和分配次数，并在首次 store 处声明绑定。
 - `capture_cells.cc` 的 `Deferred()` 在该前提下接受 `kSourceAccess` 绑定。其余延迟机制（`CaptureBinding.deferred`、
   `VerifyDeferredCells`、树中声明位置的独立验证）原样复用，见 `guarded-captures.md`。
 - 父 cell 在创建时已有 store（例如 `var` 先存入 `undefined`）的情形不受影响。异常路径的
