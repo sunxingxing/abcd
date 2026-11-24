@@ -21,6 +21,8 @@ struct Port {
   bool operator==(const Port&) const = default;
 };
 struct Cut {
+  ExceptionNodeId node{};
+  Position position = Position::kEvent;
   std::array<Port, kMaxNormalSuccessors> ports{};
   ExceptionPhase phase{};
   FrameTransition transition{};
@@ -44,7 +46,7 @@ bool CanMove(const ExceptionNode& node, const SemanticInstruction& instruction, 
                             : LanguageEffect::kNone);
 }
 Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRouteAnchor> anchors,
-    bool original, detail::IdfScratch& memory, std::uint64_t& work) {
+    bool original, detail::IdfScratch& memory, std::uint64_t& work, bool discover = false) {
   const auto step = [&](std::uint64_t count = 1) {
     if (count > work) throw Error::kWorkLimit;
     work -= count;
@@ -56,6 +58,7 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
   std::pmr::vector<std::optional<Route>> routes(count, {}, &memory);
   std::pmr::vector<std::optional<std::uint32_t>> cuts(count, {}, &memory);
   std::pmr::vector<std::uint8_t> live(count, 0, &memory), left(count, 0, &memory), pops(count, 0, &memory);
+  std::pmr::vector<std::uint8_t> diverges(discover ? count : 0, 0, &memory);
   std::pmr::vector<ExceptionNodeId> reachable(&memory), ready(&memory), incoming(&memory);
   std::pmr::vector<std::size_t> first(count + 1, 0, &memory);
   Routes result(memory);
@@ -66,6 +69,8 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     const auto id = original ? anchors[i].original : anchors[i].lowered;
     if (id.value >= count || cuts[id.value]) throw Error::kInput;
     cuts[id.value] = i;
+    result.cuts[i].node = id;
+    result.cuts[i].position = anchors[i].position;
     if (anchors[i].position == Position::kEntry) {
       bounded = true;
       reachable.push_back(id);
@@ -78,6 +83,10 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     reachable.push_back({0});
     live[0] = 1;
   }
+  const auto add_cut = [&](ExceptionNodeId id) {
+    cuts[id.value] = static_cast<std::uint32_t>(result.cuts.size());
+    result.cuts.push_back(Cut{.node = id});
+  };
   for (std::size_t p = 0; p < reachable.size(); ++p) {
     step();
     const auto id = reachable[p].value;
@@ -87,11 +96,14 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     const auto& instruction = flow.instructions[node.instruction.value];
     const auto transition = detail::EnvironmentTransition(instruction, node.phase);
     if (!transition) throw Error::kInput;
+    const bool movable = CanMove(node, instruction, *transition);
+    if (discover && !cuts[id] && (!movable || (node.phase == ExceptionPhase::kBefore &&
+        std::holds_alternative<ReturnOperation>(instruction.operation)))) add_cut({id});
     if (cuts[id]) {
       auto& cut = result.cuts[*cuts[id]];
       routes[id] = Route{cuts[id], 0};
       ready.push_back({id});
-      if (anchors[*cuts[id]].position == Position::kExit) continue;
+      if (cut.position == Position::kExit) continue;
       cut.phase = node.phase;
       cut.transition = *transition;
       if (*transition == FrameTransition::kPush)
@@ -99,7 +111,7 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
       cut.successors = node.successor_count;
       cut.caller = node.exception && !node.exception->target;
     } else {
-      if (!CanMove(node, instruction, *transition)) throw Error::kCorrespondence;
+      if (!movable) throw Error::kCorrespondence;
       left[id] = node.successor_count;
       pops[id] = *transition == FrameTransition::kPop;
       if (!node.successor_count) {
@@ -146,29 +158,61 @@ Routes IndexRoutes(const ExceptionFlow& flow, std::span<const EnvironmentFrameRo
     for (auto i = first[v]; i < first[v + 1]; ++i) {
       step();
       const auto from = incoming[i].value;
-      if (routes[from] && routes[from] != routes[v]) throw Error::kCorrespondence;
+      if (routes[from] && routes[from] != routes[v]) {
+        if (!discover) throw Error::kCorrespondence;
+        diverges[from] = 1;
+      }
       routes[from] = routes[v];
       if (!--left[from]) {
         routes[from]->pops += pops[from];
+        if (discover && diverges[from]) {
+          const auto& branch = flow.nodes[from];
+          if (branch.phase != ExceptionPhase::kCommit ||
+              !std::holds_alternative<BranchOperation>(flow.instructions[branch.instruction.value].operation))
+            throw Error::kCorrespondence;
+          add_cut({from});
+          auto& cut = result.cuts.back();
+          cut.phase = branch.phase;
+          cut.successors = branch.successor_count;
+          routes[from] = Route{cuts[from], 0};
+        }
         ready.push_back({from});
       }
     }
   }
   if (ready.size() != reachable.size()) throw Error::kCorrespondence;
-  for (std::uint32_t i = 0; i < anchors.size(); ++i) {
+  for (auto& cut : result.cuts) {
     step();
-    const auto id = original ? anchors[i].original : anchors[i].lowered;
+    const auto id = cut.node;
     if (!live[id.value]) throw Error::kCorrespondence;
-    if (anchors[i].position == Position::kExit) continue;
+    if (cut.position == Position::kExit) continue;
     const auto& node = flow.nodes[id.value];
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
       step();
       const auto& arc = node.successors[e];
-      result.cuts[i].ports[e] = {arc.kind, *routes[arc.target.value]};
+      cut.ports[e] = {arc.kind, *routes[arc.target.value]};
     }
   }
   if (!bounded) result.entry = *routes[0];
   return result;
+}
+
+template<class Match>
+bool MatchCut(const Cut& a, const Cut& b, bool inverted, Match match) {
+  if (a.position != b.position || a.phase != b.phase || a.transition != b.transition ||
+      a.slots != b.slots || a.caller != b.caller || a.successors != b.successors) return false;
+  if (inverted) {
+    const auto branch = [](ExceptionArcKind kind) {
+      return kind == ExceptionArcKind::kTaken || kind == ExceptionArcKind::kFallthrough;
+    };
+    if (a.successors != 2 || a.ports[0].kind == a.ports[1].kind ||
+        !branch(a.ports[0].kind) || !branch(a.ports[1].kind)) return false;
+  }
+  for (std::uint8_t e = 0; e < a.successors; ++e) {
+    if (a.ports[e].kind != b.ports[e].kind ||
+        !match(a.ports[e].route, b.ports[inverted ? 1 - e : e].route)) return false;
+  }
+  return true;
 }
 }  // namespace
 
@@ -184,22 +228,82 @@ std::variant<std::uint64_t, EnvironmentFrameError> VerifyEnvironmentFrameRoutes(
     for (std::size_t i = 0; i < anchors.size(); ++i) {
       if (work == 0) return Error::kWorkLimit;
       --work;
-      const auto& a = left.cuts[i];
-      const auto& b = right.cuts[i];
-      if (a.phase != b.phase || a.transition != b.transition || a.slots != b.slots ||
-          a.caller != b.caller || a.successors != b.successors) return Error::kCorrespondence;
-      if (anchors[i].inverted_branch) {
-        if (a.successors != 2 || a.ports[0].kind != b.ports[0].kind ||
-            a.ports[1].kind != b.ports[1].kind || a.ports[0].kind == a.ports[1].kind ||
-            (a.ports[0].kind != ExceptionArcKind::kTaken && a.ports[0].kind != ExceptionArcKind::kFallthrough) ||
-            (a.ports[1].kind != ExceptionArcKind::kTaken && a.ports[1].kind != ExceptionArcKind::kFallthrough) ||
-            a.ports[0].route != b.ports[1].route || a.ports[1].route != b.ports[0].route)
-          return Error::kCorrespondence;
-      } else if (a.ports != b.ports) {
+      if (!MatchCut(left.cuts[i], right.cuts[i], anchors[i].inverted_branch, std::equal_to<Route>{}))
         return Error::kCorrespondence;
-      }
     }
     return budget.work - work;
+  } catch (Error error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
+  }
+}
+
+std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError> ProveEnvironmentFrameRoutes(
+    const ExceptionFlow& original, const ExceptionFlow& lowered,
+    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch& match,
+    SemanticBudget budget) {
+  try {
+    if (!match) return Error::kInput;
+    auto work = budget.work;
+    detail::IdfScratch memory(budget.bytes);
+    for (const auto& boundary : boundaries) {
+      if (!work) return Error::kWorkLimit;
+      --work;
+      if (boundary.position == Position::kEvent || boundary.inverted_branch) return Error::kInput;
+    }
+    const auto left = IndexRoutes(original, boundaries, true, memory, work, true);
+    const auto right = IndexRoutes(lowered, boundaries, false, memory, work, true);
+    if (left.cuts.size() != right.cuts.size()) return Error::kCorrespondence;
+    const auto count = left.cuts.size();
+    std::pmr::vector<std::optional<std::uint32_t>> matched(count, {}, &memory);
+    std::pmr::vector<std::uint8_t> used(count, 0, &memory);
+    std::pmr::vector<std::uint32_t> pending(&memory);
+    pending.reserve(count);
+    const auto align = [&](Route a, Route b) {
+      if (a.pops != b.pops || a.anchor.has_value() != b.anchor.has_value()) return false;
+      if (!a.anchor) return true;
+      const auto l = *a.anchor, r = *b.anchor;
+      if ((l < boundaries.size() || r < boundaries.size()) && l != r) return false;
+      if (matched[l]) return *matched[l] == r;
+      if (used[r]) return false;
+      matched[l] = r;
+      used[r] = 1;
+      pending.push_back(l);
+      return true;
+    };
+    bool bounded = false;
+    for (std::uint32_t i = 0; i < boundaries.size(); ++i) {
+      if (boundaries[i].position != Position::kEntry) continue;
+      bounded = true;
+      if (!align({i, 0}, {i, 0})) return Error::kCorrespondence;
+    }
+    if (!bounded && !align(left.entry, right.entry)) return Error::kCorrespondence;
+    if (count > memory.Available() / sizeof(EnvironmentFrameRouteAnchor)) return Error::kResourceLimit;
+    EnvironmentFrameRouteProof proof;
+    proof.anchors.reserve(count);
+    if (proof.anchors.capacity() > memory.Available() / sizeof(EnvironmentFrameRouteAnchor))
+      return Error::kResourceLimit;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      if (!work) return Error::kWorkLimit;
+      --work;
+      const auto id = pending[i];
+      const auto& a = left.cuts[id];
+      const auto& b = right.cuts[*matched[id]];
+      bool inverted = false;
+      if (a.position != Position::kExit) {
+        const auto order = match(a.node, b.node);
+        if (!order) return Error::kCorrespondence;
+        inverted = *order == EnvironmentFrameBranchOrder::kInverted;
+      }
+      if (!MatchCut(a, b, inverted, align)) return Error::kCorrespondence;
+      proof.anchors.push_back({a.node, b.node, inverted, a.position});
+    }
+    if (pending.size() != count) return Error::kCorrespondence;
+    proof.work = budget.work - work;
+    return proof;
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {

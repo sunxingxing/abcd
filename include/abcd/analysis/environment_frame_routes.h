@@ -1,6 +1,8 @@
 #ifndef ABCD_ANALYSIS_ENVIRONMENT_FRAME_ROUTES_H_
 #define ABCD_ANALYSIS_ENVIRONMENT_FRAME_ROUTES_H_
 
+#include <functional>
+
 #include "abcd/analysis/environment_frames.h"
 
 namespace abcd::analysis {
@@ -26,5 +28,26 @@ struct EnvironmentFrameRouteAnchor {
 [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
 VerifyEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
     std::span<const EnvironmentFrameRouteAnchor>, SemanticBudget = {});
+
+enum class EnvironmentFrameBranchOrder : std::uint8_t { kSame, kInverted };
+using EnvironmentFrameEventMatch = std::function<std::optional<EnvironmentFrameBranchOrder>(
+    ExceptionNodeId original, ExceptionNodeId lowered)>;
+struct EnvironmentFrameRouteProof {
+  std::vector<EnvironmentFrameRouteAnchor> anchors;
+  std::uint64_t work;
+};
+
+// Derive the interior event pairs of matched regions. The caller provides
+// paired entry/exit boundaries and a matcher for the effects and scalar inputs
+// (including branch predicates) at reachable events. The matcher must include
+// value/effect equivalence across any skipped scalar transport. The routine
+// compares the resulting ports and physical pop counts directly. A transparent
+// split or shared tail uses the same route index as explicit verification.
+// The result uses one-to-one event IDs so it can be replayed by Verify. A
+// layout that duplicates an observable event needs a separate correspondence.
+[[nodiscard]] std::variant<EnvironmentFrameRouteProof, EnvironmentFrameError>
+ProveEnvironmentFrameRoutes(const ExceptionFlow& original, const ExceptionFlow& lowered,
+    std::span<const EnvironmentFrameRouteAnchor> boundaries, const EnvironmentFrameEventMatch&,
+    SemanticBudget = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_ENVIRONMENT_FRAME_ROUTES_H_

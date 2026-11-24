@@ -19872,3 +19872,21 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `record-frame-draft-verified.json`、`record-frame-draft-position-audit.log`、
   `record-frame-draft-roundtrip.log`、`record-frame-draft-verified-ctest.log`
   和 `6201-6500-record-frame-draft-verified/manifest.json`。
+
+### 自动对照关闭区间内部的帧事件（2026-11-24，Codex）
+
+- 帧路线校验从已对应的区间入口和出口同步遍历原始及回编译相位。共享尾部
+  只消费一次，标量搬运和同路由分支不会额外制造事件。实际分歧保留分支，
+  逐边核对异常端口、后继事件和弹栈次数。现有逐边校验器可以回放生成的
+  事件对应。输入方仍负责语义事件、标量操作数及区间外的对应。复制了可观察
+  事件的布局还需要支持多次发生的对应证据。
+- 第 6,463 条方法 9099169 的实际 API 18 O0/O2 回编译各使用 18 对给定边界，
+  自动匹配 54 对内部事件。两版各通过七处关闭区间和用户捕获后的重入，
+  删除捕获路径弹栈的变体均被拒绝。正式发射仍需从源码完成流推导区间边界，
+  并核对分支操作数和源语法生成的词法布局。
+- 定向 CTest 25/25。原生回归覆盖拆分及合并弹栈、分支反转、多入口、共享
+  异常续接和 200/201/402 条填充指令。第 6,201–6,500 条正式复扫为 299 完整、
+  1 部分，清单记录和 1,500 个产物逐字节一致，峰值 RSS 179,388,416 字节。
+- 证据位于 `build/review/vc-data-helper-ordered/` 下的
+  `derived-frame-routes-roundtrip.log`、`derived-frame-routes-ctest.log` 和
+  `6201-6500-derived-frame-routes/manifest.json`。

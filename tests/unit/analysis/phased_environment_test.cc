@@ -652,6 +652,29 @@ void CheckSlotOverwrites(std::size_t count, bool throws) {
 }
 
 enum class FrameCleanup { kSeparate, kShared, kMissing, kLate, kInverted };
+EnvironmentFrameEventMatch MatchFrameFixtureEvents(const ExceptionFlow& left, const ExceptionFlow& right,
+    bool allow_inverted = false) {
+  return [&left, &right, allow_inverted](ExceptionNodeId a, ExceptionNodeId b)
+      -> std::optional<EnvironmentFrameBranchOrder> {
+    if (left.nodes[a.value].phase != right.nodes[b.value].phase) return {};
+    if (left.nodes[a.value].phase == ExceptionPhase::kCatch) return EnvironmentFrameBranchOrder::kSame;
+    const auto& l = left.instructions[left.nodes[a.value].instruction.value].operation;
+    const auto& r = right.instructions[right.nodes[b.value].instruction.value].operation;
+    if (l.index() != r.index()) return {};
+    if (const auto* read = std::get_if<LexicalLoad>(&l)) {
+      const auto& address = std::get<LexicalLoad>(r).address;
+      if (read->address.depth.value != address.depth.value || read->address.slot.value != address.slot.value)
+        return {};
+    }
+    if (const auto* branch = std::get_if<BranchOperation>(&l);
+        branch && branch->predicate.op != std::get<BranchOperation>(r).predicate.op) {
+      // The paired test reads the same Boolean parameter on the two arms.
+      if (!allow_inverted) return {};
+      return EnvironmentFrameBranchOrder::kInverted;
+    }
+    return EnvironmentFrameBranchOrder::kSame;
+  };
+}
 void CheckFrameCleanupRoutes(std::size_t padding) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -735,6 +758,36 @@ void CheckFrameCleanupRoutes(std::size_t padding) {
   };
   test::Check(std::holds_alternative<std::uint64_t>(bounded(FrameCleanup::kShared)));
   test::Check(std::get<EnvironmentFrameError>(bounded(FrameCleanup::kLate)) == EnvironmentFrameError::kCorrespondence);
+
+  const auto derive = [&](FrameCleanup form, SemanticBudget limit = {}) {
+    const auto [target, to] = build(form);
+    auto proof = ProveEnvironmentFrameRoutes(original, target, {}, MatchFrameFixtureEvents(original, target), limit);
+    if (const auto* routes = std::get_if<EnvironmentFrameRouteProof>(&proof)) {
+      test::Check(std::ranges::none_of(routes->anchors, [&](const auto& anchor) { return anchor.original == raw[2]; }));
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyEnvironmentFrameRoutes(original, target, routes->anchors)));
+    }
+    return proof;
+  };
+  const auto automatic = derive(FrameCleanup::kShared);
+  const auto derived_work = std::get<EnvironmentFrameRouteProof>(automatic).work;
+  test::Check(std::get<EnvironmentFrameRouteProof>(derive(FrameCleanup::kShared,
+      {SemanticBudget{}.bytes, derived_work})).work == derived_work);
+  test::Check(std::get<EnvironmentFrameError>(derive(FrameCleanup::kShared,
+      {SemanticBudget{}.bytes, derived_work - 1})) == EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(derive(FrameCleanup::kShared, {0})) ==
+      EnvironmentFrameError::kResourceLimit);
+  for (const auto bad : {FrameCleanup::kLate, FrameCleanup::kMissing})
+    test::Check(std::get<EnvironmentFrameError>(derive(bad)) == EnvironmentFrameError::kCorrespondence);
+  const auto automatic_inversion = ProveEnvironmentFrameRoutes(asymmetric, inverted, {},
+      MatchFrameFixtureEvents(asymmetric, inverted, true));
+  const auto& inversion = std::get<EnvironmentFrameRouteProof>(automatic_inversion);
+  test::Check(std::ranges::any_of(inversion.anchors, [&](const auto& anchor) {
+    return anchor.inverted_branch && anchor.original == first[2] && anchor.lowered == second[2];
+  }));
+  test::Check(std::holds_alternative<std::uint64_t>(
+      VerifyEnvironmentFrameRoutes(asymmetric, inverted, inversion.anchors)));
+  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentFrameRoutes(asymmetric, inverted, {},
+      MatchFrameFixtureEvents(asymmetric, inverted))) == EnvironmentFrameError::kCorrespondence);
 }
 
 void CheckFrameExceptionRoutes() {
@@ -803,6 +856,25 @@ void CheckFrameExceptionRoutes() {
     test::Check(std::get<EnvironmentFrameError>(
         check(FrameCleanup::kShared, false, true, multiple_entries)) == EnvironmentFrameError::kCorrespondence);
   }
+  const auto derive = [&](FrameCleanup cleanup) {
+    using Position = EnvironmentFrameRoutePosition;
+    const auto [target, to] = build(cleanup);
+    const EnvironmentFrameRouteAnchor boundaries[]{
+        {from[2], to[2], false, Position::kEntry},
+        {from[4], to[4], false, Position::kEntry},
+        {from[5], to[5], false, Position::kExit}};
+    auto proof = ProveEnvironmentFrameRoutes(original, target, boundaries, MatchFrameFixtureEvents(original, target));
+    if (const auto* routes = std::get_if<EnvironmentFrameRouteProof>(&proof)) {
+      test::Check(std::ranges::any_of(routes->anchors, [&](const auto& anchor) {
+        return anchor.position == Position::kEvent && anchor.original == from[3] && anchor.lowered == to[3];
+      }));
+      test::Check(std::holds_alternative<std::uint64_t>(
+          VerifyEnvironmentFrameRoutes(original, target, routes->anchors)));
+    }
+    return proof;
+  };
+  test::Check(std::holds_alternative<EnvironmentFrameRouteProof>(derive(FrameCleanup::kShared)));
+  test::Check(std::get<EnvironmentFrameError>(derive(FrameCleanup::kMissing)) == EnvironmentFrameError::kCorrespondence);
 }
 
 void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
