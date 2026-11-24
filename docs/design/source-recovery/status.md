@@ -21338,3 +21338,28 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   RSS 171,671,552 字节。证据位于 `build/review/ordered-9704/` 的
   `final/manifest.json`、`class-fields.json`、`fixture-verification.json`、
   `final-ctest.log` 和 `final-range-comparison.json`。
+
+### 第 9,704 条的模块环境快照与静态初始化顺序（2026-11-25，Codex）
+
+- 提交 `da6ff2c3` 将四种 Sendable 环境操作接入值 IR，并复用环境转移
+  校验建立模块环境的独立索引。分配仅在 Commit 之后成为当前环境，异常
+  来边保留原环境。类创建保留该创建点的模块环境头。构建期间复用已校验的
+  值流，仍独立核对环境转移。
+- 真实入口 11390083 的 PC 22 捕获 PC 3 分配的环境。PC 35 写入该环境
+  的槽 0，SSA 复制链指向 PC 22 创建的同一个类对象。PC 40 创建静态
+  初始化器时，紧邻的有序前驱是这次写入，PC 45 调用初始化器。记录通过值
+  导入，仍停在 `ClassInitializerError::kFlow`。普通类静态初始化的私有
+  区间证明尚未覆盖可观察的 Sendable 槽写入。
+- API 12/18 的 O0/O2 已编译样例都复现类创建、写槽、静态初始化的顺序。
+  另用 API 18 的 O0/O2 编译并运行静态字段读取类自身的样例，初始化器
+  经模块槽读取类，并返回 `["seed:configured",true]`。这组路径要求同时
+  核对写入和初始化器读到的值。类成员的 `SFunctionEnv` 绑定和派生类的
+  静态字段源码仍待接入。
+- 12 项定向 CTest 全部通过。200、201、256、400 槽的编译样例核对了全部
+  绑定和类创建点。200 至 400 槽的拓扑工作计数由 181,695 增至 362,095，
+  拓扑存储由 68,240 增至 135,440 字节。第 9,301 至 9,900 条为
+  595/600，2,985 份独立产物逐字节一致，进程峰值 RSS 171,409,408 字节。
+  比较时只计实际文件，`planned_source` 与 `source` 指向同一文件时计一次。
+  证据见 `build/review/ordered-9704/` 的 `value-verified-environment.json`、
+  `value-verified-fixtures.json`、`value-initializer-variants.json`、
+  `value-final-comparison.json` 和 `value-final-ctest.log`。
