@@ -699,7 +699,9 @@ void CheckCloseCopyCensus() {
   EvaluationPlan plan;
   plan.operations.resize(3);
   plan.operations[1].kind = EvaluationKind::kForOfEvent;
-  auto& iteration = plan.for_of.emplace();
+  const auto protocol = std::make_shared<ForOfEvaluationPlan>();
+  plan.for_of = protocol;
+  auto& iteration = *protocol;
   iteration.operations.resize(3);
   iteration.operations[1] = ForOfMember{{0}, ForOfRole::kClose};
   iteration.values.resize(2);  // The result is ordinary, e.g. a retained phi input.

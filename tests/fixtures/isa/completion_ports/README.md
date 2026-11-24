@@ -31,6 +31,11 @@ close. O0 and O2 exercise the shared qualified tail and require an ArkTS output.
 The Node oracle exercises the emitted syntax, and the pinned Ark compiler and
 VM were also used to compare the original and recovered source behavior.
 
+`caught_close_exits.js` catches a failure from the same inline cleanup and
+then returns from the catch or breaks the outer loop. These paths can preserve
+the cached `next` callee and still require Ark's close placement. Both O0 and
+O2 check that an already-closed iterator does not repeat its close effects.
+
 `outer_continue.js` remains an exact typed refusal for an iterator continuation.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.

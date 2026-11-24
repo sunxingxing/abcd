@@ -1274,6 +1274,37 @@ void IndexExhaustionSteps(const ValueProgram& graph, const ForOfEvaluationInput&
   quota.Array(copies.exhaustion_steps, steps.size());
   std::copy(steps.begin(), steps.end(), copies.exhaustion_steps.begin());
 }
+void IndexInlineCloseLowering(const ValueProgram& graph, const ForOfEvaluationInput& source,
+    const ForOfEvaluationPlan& plan, ForOfEmissionView& view, Quota& quota) {
+  const auto* ports = view.completion_ports.get();
+  if (!ports) return;
+  // Ark's IteratorContext::AbortContext emits the close in the abrupt
+  // statement's protection. A retained handler that receives a close error
+  // but does not protect acquisition requires that lowering. The verifier
+  // still replays the actual tree's action, handler and closed-state paths.
+  const auto& nodes = source.input.flow.nodes;
+  for (const auto& transition : ports->transitions) {
+    quota.Step();
+    const auto index = transition.CloseExit();
+    if (!index || transition.next) continue;
+    const auto& exit = ports->exits[*index];
+    if (exit.original.pending.kind != PendingCompletionKind::kThrow ||
+        ports->entries[exit.entry].original.pending.kind == PendingCompletionKind::kThrow) continue;
+    auto& loop = view.loops[exit.protocol.value];
+    if (loop.lowering == ForOfLowering::kArkInlineClose) continue;
+    const auto* edge = std::get_if<CompletionEdge>(&exit.original.exit);
+    if (!edge) continue;
+    const auto& dispatch = nodes[edge->source.value].exception;
+    if (!dispatch || !dispatch->target) continue;
+    const auto region = dispatch->target->region.value;
+    if (source.control.region_roles[region] != ExceptionRegionRole::kOrdinaryTry) continue;
+    const auto acquire = plan.identity.loops[exit.protocol.value].acquisition;
+    const auto at = nodes[graph.phases[graph.ops[acquire.value].block.value].input.value].instruction;
+    const auto& protected_range = source.regions.layout.regions[region].body;
+    if (at < protected_range.begin || at >= protected_range.end)
+      loop.lowering = ForOfLowering::kArkInlineClose;
+  }
+}
 ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source,
     const ForOfEvaluationPlan& plan,Quota& q,const EvaluationPlan* evaluation) {
   // Re-derive all protocol identity, original edges, close priority and ownership
@@ -1335,8 +1366,10 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     const auto& acquire=g.ops[loop.acquisition.value];q.Require(acquire.use_count==1);
     out.loops[i]={loop.protocol,id,*header,decision,arm?*arm:*node.next,*success,*exhausted,acquire.first_use,loop.key};
     out.loops[i].scope=single?ForOfScope{*single}:ForOfScope{NaturalLoopScope{*id}};
+    if (loop.advance_callee) out.loops[i].lowering = ForOfLowering::kArkInlineClose;
     if(single)out.loops[i].exhaustion_only=!breaks[i];
   }
+  IndexInlineCloseLowering(g, source, plan, out, q);
   std::pmr::vector<std::optional<IteratorProtocolId>> nearest(&q.memory);
   if(out.single_pass) {
     q.Require(out.single_pass->parents.size()==out.loops.size());
@@ -1403,7 +1436,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         }
       }
     }
-    if (plan.identity.loops[unit->protocol.value].advance_callee &&
+    if (out.loops[unit->protocol.value].lowering == ForOfLowering::kArkInlineClose &&
         (unit->pending.kind==PendingCompletionKind::kBreak || unit->pending.kind==PendingCompletionKind::kContinue)) {
       close.transfer=close_transfers.Find(out,ControlId{n},close);
       q.Require(close.transfer);

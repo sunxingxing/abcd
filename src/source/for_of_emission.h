@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_FOR_OF_EMISSION_H_
 #define ABCD_SOURCE_FOR_OF_EMISSION_H_
+#include "abcd/source/source_tree.h"
 #include "exception_copy_emission.h"
 #include "loop_step_stages.h"
 #include "for_of_evaluation_plan.h"
@@ -15,6 +16,7 @@ struct ForOfEmissionLoop {
   bool exhaustion_only=true;
   std::optional<IteratorProtocolId> enclosing;
   ForOfScope scope;
+  ForOfLowering lowering = ForOfLowering::kLanguage;
   bool operator==(const ForOfEmissionLoop&) const = default;
 };
 // A close remains effectful. These are entry-qualified native completion

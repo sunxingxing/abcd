@@ -223,7 +223,7 @@ struct EvaluationPlan {
   std::optional<PhiCopies> phis;
   std::optional<ConcurrentCompletion> concurrent;
   std::optional<ForInPlan> for_in;
-  std::optional<ForOfEvaluationPlan> for_of;
+  std::shared_ptr<const ForOfEvaluationPlan> for_of;
   std::optional<ForInEvents> for_in_events;
   std::optional<LiteralPlan> literals;
   std::optional<CellEvaluation> cells;

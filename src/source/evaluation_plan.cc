@@ -65,7 +65,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
-    const analysis::ExceptionRegions* exception_regions = nullptr) {
+    const analysis::ExceptionRegions* exception_regions = nullptr,
+    std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr) {
   EvaluationEvidence witness;
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -88,11 +89,20 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     bytes -= count * width;
   };
   EvaluationPlan plan{graph.revision, graph.cfg_revision, {}};
+  const auto iterator_setup = [&]() -> std::optional<EvaluationFailure> {
+    analysis::SemanticBudget left{bytes, work};
+    const auto error = BuildForOfEvaluation(graph, *for_of, plan, left, iterator_proof);
+    bytes = left.bytes;
+    work = left.work;
+    return error;
+  };
 
   // Only the candidate plan survives assembly. The independent verifier
   // borrows the allowance after all builder indexes and proof scratch die.
   const auto assemble = [&]() -> std::optional<EvaluationFailure> {
     Require(incoming == IncomingCells::kReject || incoming == IncomingCells::kConditional, Error::kUnsupportedOperation);
+    if (for_of && iterator_proof && *iterator_proof)
+      if (const auto error = iterator_setup()) return *error;
     analysis::DominatorTree phased_dominators;
     const bool retain_arrays = flow == EvaluationFlow::kPhased && phased_prefixes == PhasePrefixDomain::kSelection;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work},
@@ -181,11 +191,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (const auto error = BuildForInEvaluation(graph, plan, left)) return *error;
       bytes = left.bytes; work = left.work;
     }
-    if (for_of) {
-      analysis::SemanticBudget left{bytes,work};
-      if(const auto error=BuildForOfEvaluation(graph,for_of,plan,left))return *error;
-      bytes=left.bytes;work=left.work;
-    }
+    if (for_of && !plan.for_of)
+      if (const auto error = iterator_setup()) return *error;
     if (!guarded.empty()) {
       Require(flow == EvaluationFlow::kPhased, Error::kOwnership);
       admit(guarded.size(), sizeof(analysis::GuardedRead));
@@ -1318,7 +1325,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     std::span<const std::optional<analysis::ValueId>> catch_snapshots = {},
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
     ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
-    const analysis::ExceptionRegions* exception_regions = nullptr) {
+    const analysis::ExceptionRegions* exception_regions = nullptr,
+    std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1355,7 +1363,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
-      &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions);
+      &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
+      iterator_proof);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1379,7 +1388,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
-        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions);
+        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof);
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1400,7 +1409,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
-      false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions);
+      false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1500,13 +1509,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     PhaseSelectionDomain selection_placement, EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
     const analysis::ExceptionRegions* exception_regions) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
+  std::shared_ptr<const ForOfEvaluationPlan> iterator_proof;
   auto remaining = budget;
   {
     std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
         self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
-        selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses, exception_regions);
+        selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
+        exception_regions, &iterator_proof);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1540,7 +1551,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
       EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
       self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
-      ExceptionStageDomain::kOriginal, nullptr, nullptr, {}, {}, cell_coverage, receiver_uses, exception_regions);
+      ExceptionStageDomain::kOriginal, nullptr, nullptr, {}, {}, cell_coverage, receiver_uses, exception_regions, &iterator_proof);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) return expanded;
   if (prior->work > remaining.work) return Error::kWorkLimit;
@@ -1579,7 +1590,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
-        ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions);
+        ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
+        &iterator_proof);
   };
   auto staged = build_uniform({remaining.bytes - prior->allocated_bytes, allowance}, {},
       &stage_work, &exact_stage_cost);

@@ -2,15 +2,30 @@
 #define ABCD_SOURCE_FOR_OF_EVALUATION_PLAN_H_
 #include "for_of_events.h"
 namespace abcd::source {
-// Borrowed only for construction/verification. PhasedBody owns every referent;
-// no source view or borrowed pointer is retained in the resulting plan.
+struct EvaluationPlan;
+// Borrowed only for construction/verification. PhasedBody owns every referent.
 struct ForOfEvaluationInput {
+  ForOfEvaluationInput(const abc::MethodBody& body, analysis::PhasedValueInput input,
+      const ExceptionPlan& regions, const ExceptionControl& control,
+      const VerifiedProtocolRegionOwnership& ownership, SourceContract contract)
+      : body(body), input(input), regions(regions), control(control), ownership(ownership), contract(contract) {}
   const abc::MethodBody& body;
   analysis::PhasedValueInput input;
   const ExceptionPlan& regions;
   const ExceptionControl& control;
   const VerifiedProtocolRegionOwnership& ownership;
   SourceContract contract;
+  bool HasPreparedControl() const { return prepared_control_ == &control; }
+  bool MatchesTreeEvaluation(const analysis::ValueProgram& graph, const EvaluationPlan& plan) const {
+    return tree_graph_ == &graph && tree_evaluation_ == &plan;
+  }
+ private:
+  friend class PhasedBody;
+  friend class FunctionTreeEvaluationCheck;
+  const ExceptionControl* prepared_control_ = nullptr;
+  // The verified context is borrowed only inside one function-tree build.
+  const analysis::ValueProgram* tree_graph_ = nullptr;
+  const EvaluationPlan* tree_evaluation_ = nullptr;
 };
 struct ForOfUseDisposition {
   std::optional<IteratorProtocolId> protocol;
@@ -40,6 +55,14 @@ struct ForOfEvaluationPlan {
   std::vector<std::optional<IteratorProtocolId>> bindings;
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
+ private:
+  friend class ForOfEvaluationPublication;
+  // Identity only. Dereference comes from the caller's live prepared input.
+  // A mutable copy or standalone proposal must be verified by reconstruction.
+  const ForOfEvaluationPlan* sealed_ = nullptr;
+  const analysis::ValueProgram* graph_ = nullptr;
+  const ExceptionControl* control_ = nullptr;
+  const VerifiedProtocolRegionOwnership* ownership_ = nullptr;
 };
 [[nodiscard]] std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan(
     const analysis::ValueProgram&,const ForOfEvaluationInput&,analysis::SemanticBudget = {});

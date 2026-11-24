@@ -20968,3 +20968,30 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   构建。证据位于 `build/review/ordered-8183/nested-close/` 下的
   `chain-final-ctest.log`、`runtime-comparison.json`、`inline-chain.log`
   和 `range-comparison.json`。
+
+### 第 8,183 条完整导出（2026-11-25，Codex）
+
+- 源码使用 Ark 的语句现场关闭时机。根据原始完成边、实际用户处理器和采集点
+  的保护范围选择关闭模式，将 `break` 和 `continue` 绑定到控制树已有的真实
+  跳转。保留缓存 `next` 的协议同样可能需要语句现场关闭。异常从关闭传播时，
+  只有由本次或前序关闭证明为已关闭的迭代器才可走无副作用的守卫旁路。
+  按关闭状态共享已证明的路径后缀，验证最终异常目的地和挂起的完成类型。
+- 方法内的求值尝试共享一次独立验证的原始迭代器求值计划。构树在匹配同一份
+  不可变求值计划和相同原始上下文时，重复的表达式、参数和语义检查共享前置
+  校验；各自继续检查实际产物。未匹配的输入仍独立重建，包括可变副本和调用方
+  提交的控制提案。定向单测覆盖零额外字节下复用以及修改计划后的拒绝。
+- 使用正式构建的 2 秒方法限额独立导出三次，目标方法墙钟耗时分别为
+  1,935.27、1,925.96、1,921.64 毫秒，均收到 1 秒告警并完整导出。
+  三份源码逐字节一致，共 22,559 字节，`startMerge` 有 9,751 条位置记录。
+  对正式导出源码执行 SDK API 18 O0/O2 回编译，均成功。
+- 新增 catch 中返回及跳出外层循环的两个 SDK 字节码样例。API 18 O0/O2 的
+  Ark 对照共比较 1,176 个执行场景，返回值、异常、事件顺序均一致。定向
+  CTest 19/19 通过，包括新增固定样例和第 6,463 条真实记录。
+- 第 8,101 至 8,400 条批次为 298 条完整、2 条拒绝。第 8,183 条由部分变为
+  完整，其余记录的清单项及已有产物逐字节一致，峰值 RSS 为 220,610,560
+  字节。见 `build/review/ordered-8183/nested-close/` 的
+  `final-target-comparison.json`、`final-range-comparison.json`、
+  `final-verification.log` 和 `inline-runtime-comparison.json`。
+- 下一条第 8,185 条 `SkinManager.applySkinForScenes`（10320499）在原始 PC 1077 拒绝
+  `getasynciterator`，由生成 ISA 编号和指令日志互相核对。它需要异步迭代器
+  获取、推进、关闭及挂起对应的证据。见 `build/review/ordered-8185/instructions.jsonl`。

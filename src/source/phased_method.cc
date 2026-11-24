@@ -446,7 +446,10 @@ ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
 }
 std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
   if(!storage_->protocols)return {};
-  return ForOfEvaluationInput{*storage_->protocol_body,storage_->Input(),storage_->regions,ExceptionControlPlan(),*storage_->protocols,storage_->identity.contract};
+  ForOfEvaluationInput input{*storage_->protocol_body, storage_->Input(), storage_->regions,
+      ExceptionControlPlan(), *storage_->protocols, storage_->identity.contract};
+  input.prepared_control_ = &input.control;
+  return input;
 }
 std::size_t PhasedBody::AllocatedBytes() const { return storage_->bytes + (continuation_ ? continuation_->bytes : 0); }
 std::uint64_t PhasedBody::Work() const { return storage_->work + (continuation_ ? continuation_->work : 0); }
