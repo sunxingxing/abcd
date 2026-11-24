@@ -19414,3 +19414,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   尚待证明。证据位于 `build/review/cplgs-media-provider-ordered/` 的
   `production/`、`ctest.log`、`verify-renames.log`、`5601-5900-comparison.json`
   和 `5901-6200/manifest.json`。
+
+## 条件前缀共享捕获读取与 TDZ 证明（2026-11-24，Codex）
+
+- 第 6,067 条 `CitySelectorPageModel`（8832698）完整输出并通过 Ark API 18
+  O0/O2 重编译。`loadCardContent`（8833297）在 PC 215 读取捕获变量，PC 219
+  做 TDZ 检查。旧版把检查当成条件前缀外的另一次值观察，拆开已验证的读取对，
+  PC 259 的成员调用因而无法保留原实参区间。现让两者共享读取归属；顺序分析
+  保留原始事件，异常和快照要求以实际检查点为准。
+- API 12/18 O0/O2 新增 528 个差分场景，覆盖可选链、`??`、读取两次、算术、
+  初始化前回调和 getter 抛错。最小探针在旧版 O0/O2 都复现拒绝。包含右侧
+  第二条带检查可选链的探针仍需证明两条链的组合。定向 CTest 15/16，唯一
+  失败 `phase_reference_test:191` 在基线二进制复现。
+- 第 5,901–6,200 条重跑 296 完整、4 失败。原 295 条完整记录的 885 份源码
+  和位置表逐字节一致，峰值 169,164,800 字节。下一条是第 6,145 条
+  `StartAppService`（8893696），方法 8894365 的 PC 192 成员调用。证据位于
+  `build/review/city-selector-ordered/` 的 `production/`、`ctest.log`、
+  `baseline-native/`、`probe-baseline.log` 和 `5901-6200-comparison.json`。

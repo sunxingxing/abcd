@@ -950,7 +950,6 @@ class OperandSelections {
       // not schedule a second execution as a separate prefix root.
       if (OwnsTransport(region.branch, id)) continue;
       const auto next = p + 1 == range.count ? region.branch : predicates_.operations[range.first + p + 1];
-      const auto& op = graph_.ops[id.value];
       const bool adjacent =
           predicates_.order.after[id.value] == next &&
           predicates_.order.before[next.value] == EffectPredecessor{id};
@@ -988,10 +987,10 @@ class OperandSelections {
           !predicates_.order.Before(graph_, id,
                                     graph_.ops[region.branch.value].block,
                                     graph_.ops[region.branch.value].order) ||
-          (placement == Placement::kOriginal &&
+          ((placement == Placement::kOriginal || GuardedInput(plan_, id)) &&
            corridors_.NeedsLocalStage(id)) ||
           (placement == Placement::kConsumer &&
-           op.exceptional == ExceptionalCompletion::kMayThrow &&
+           EvaluationMayThrow(graph_, plan_, id) &&
            !corridors_.SameCatch(id, execution)))
         return {};
       Require(count < prefix_.size()); prefix_[count++] = id;
@@ -1024,12 +1023,11 @@ class OperandSelections {
         budget_.Step(); const auto id = predicates_.operations[range.first + p];
         if (OwnsTransport(branch, id)) continue;
         const auto next = p + 1 == range.count ? branch : predicates_.operations[range.first + p + 1];
-        const auto& op = graph_.ops[id.value];
         if (predicates_.order.after[id.value] != next ||
             predicates_.order.before[next.value] != EffectPredecessor{id} ||
             !predicates_.order.Before(graph_, id, graph_.ops[branch.value].block, graph_.ops[branch.value].order) ||
             corridors_.NeedsLocalStage(id) ||
-            (op.exceptional == ExceptionalCompletion::kMayThrow &&
+            (EvaluationMayThrow(graph_, plan_, id) &&
              !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : selected.execution))) return false;
         selected.condition_prefixes[count++] = {id, branch};
       }

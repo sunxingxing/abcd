@@ -126,6 +126,79 @@ function observeCapturedArgument(setup, count, selected, fault) {
   return {events, early, result: result((made.run ?? made)(input))};
 }
 
+async function checkGuardedSelectionInputs(root) {
+  const variants = {
+    optional: '"before " + input.id + ", value " + captured.value?.id',
+    nullish: '"before " + input.id + ", value " + (captured.value ?? input.fallback)',
+    twice: '"before " + captured.head.id + ", value " + captured.value?.id',
+    arithmetic: '"before " + input.id + ", value " + (captured.value?.id * input.scale)',
+  };
+  function observe(make, mode, fault) {
+    const error = {};
+    const events = [];
+    const at = (name, result) => {
+      events.push(name);
+      if (fault === name) throw error;
+      return result;
+    };
+    const number = {valueOf() { return at('convert', 7); }};
+    const item = {get id() { return at('id', mode === 'zero' ? 0 : number); },
+      toString() { return at('stringify item', 'item'); }};
+    const captured = {
+      get head() { return at('head', item); },
+      get value() { return at('value', mode === 'absent' ? null : item); },
+    };
+    const input = {
+      get id() { return at('input', number); },
+      get fallback() { return at('fallback', 19); },
+      get scale() { return at('scale', 3); },
+    };
+    const receiver = {get send() {
+      return at('member', function (value) { return at('invoke', [this === receiver, value]); });
+    }};
+    const classify = value => value === error ? 'fault' : value instanceof ReferenceError ? 'TDZ' : value;
+    let early;
+    const run = make(receiver, captured, fn => { early = classify(fn(input)); });
+    events.push('initialized');
+    const result = classify(run(input));
+    return {events, early, result};
+  }
+  let checked = 0;
+  for (const [name, expression] of Object.entries(variants)) {
+    const source = `export function make(receiver, initial, expose) {
+      function run(input) {
+        try { return receiver.send(${expression}); }
+        catch (error) { return error; }
+      }
+      expose(run);
+      let captured = initial;
+      return run;
+    }`;
+    const input = join(root, `guarded-selection-${name}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const out = join(root, `guarded-selection-${name}-${api}-${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `guarded-selection-${name}/API${api}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).make;
+      for (const mode of ['present', 'absent', 'zero']) {
+        assert.equal(observe(actual, mode, undefined).early, 'TDZ');
+        for (const fault of [undefined, 'member', 'input', 'convert', 'head', 'value', 'id', 'stringify item', 'fallback', 'scale', 'invoke']) {
+          assert.deepEqual(observe(actual, mode, fault), observe(expected, mode, fault),
+            `guarded-selection-${name}/API${api}/O${level} ${mode} ${fault}`);
+          checked++;
+        }
+      }
+    }
+  }
+  return checked;
+}
+
 async function checkCapturedArguments(root) {
   const cases = [
     {name: 'capturedLet', count: 2},
@@ -389,6 +462,7 @@ try {
     }
   }
   checked += await checkCapturedArguments(root);
+  checked += await checkGuardedSelectionInputs(root);
   console.log(JSON.stringify({checked}));
 } finally {
   rmSync(root, {recursive: true, force: true});
