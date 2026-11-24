@@ -82,7 +82,8 @@ std::vector<std::uint8_t> StagedFieldDependencies(const analysis::ValueProgram& 
 }
 }  // namespace
 std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget) {
+    const EvaluationPlan& evaluation, TreeCheckBudget& budget,
+    std::optional<ReferenceArguments>* arguments) {
   using namespace analysis;
   std::vector<SelectionRegion> result;
   if (!evaluation.phis || evaluation.phis->flow != PhiFlow::kPhased) return result;
@@ -719,6 +720,8 @@ std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgra
     result.resize(kept);
     for (auto& region : nested) { budget.Step(); result.push_back(std::move(region)); }
   }
+  if (arguments && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection)
+    *arguments = std::move(reference_inputs);
   return result;
 }
 // Bind graph candidates to the actual exception-control owner before emission.

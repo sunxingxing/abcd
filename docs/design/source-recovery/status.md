@@ -20620,3 +20620,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   第 7,267 条仍保留部分源码及词法槽范围诊断。证据位于
   `build/review/ordered-7400/` 下的 `signature-final-7201-7500/manifest.json`、
   `signature-final-comparison.json` 和 `signature-final-ctest.log`。
+
+### 第 7,400 条按成员引用边界保留较早的合流值（2026-11-24，Codex）
+
+- `readCapturer`（9786402）在原始 PC 260 读取成员属性前已保存加法的左值，
+  读属性后才求右侧三路合流。旧计划按同一加法消费者给两个合流分组，要求一起
+  迁移，并在跨越成员属性读取时拒绝整个分组。独立样例在 O0、O2 均复现。
+- 选择发现和操作数校验共用成员调用实参归属索引。沿实参的急切求值路径找到
+  原始成员引用，通过支配关系验证合流值在属性读取之前可用，把该值保留在原位。
+  引用区间中的条件树仍独立验证所有来边、求值次数、顺序、异常和作用域。
+  回归包含加法、一元转换、计算属性键、保留对象身份，以及在实参求值中替换
+  被调用属性。O0/O2 新增共 672 个对照执行场景。
+- 第 7,400 条 `WebRtcAudioRecord`（9785477）正式导出 `source_status=0`、
+  `source_complete=true`，目标方法有 267 条输入 PC 映射，源码通过 Node
+  语法检查。SDK Ark VM 对原始方法和 API 18 O0/O2 回编译稿各执行 1,152 个
+  场景，返回、异常身份、调用接收者、回调及状态写入顺序均一致。测试副本绑定
+  了相同的系统与模块替身，验证从方法入口开始；未运行真实音频设备。
+- 第 7,201 至 7,500 条复扫 299/300 完整。与类默认参数修复后的同批结果相比，
+  仅第 7,400 条变化，原有 1,496 份文件逐字节一致，峰值 RSS 174,260,224 字节。
+  定向 CTest 11/12，`phase_reference_test` 的第 191 行断言在历史基线上同样
+  失败。另三项真实记录回归全部通过，包含 `filterVerifiableCredentials`。
+  证据位于 `build/review/ordered-7400/` 的 `reference-final-target/manifest.json`、
+  `reference-final-comparison.json`、`native/comparison.json`、`reference-final-ctest.log`
+  `reference-known-records-ctest.log` 和 `phase-reference-baseline.log`。

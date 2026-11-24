@@ -19,6 +19,7 @@
 #include "phase_composition.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
+#include "reference_arguments.h"
 
 namespace abcd::source {
 namespace {
@@ -266,7 +267,8 @@ class OperandSelections {
     const auto& control = plan_.phase_selection_controls[region.header.value];
     return control && (control->join == region.join || (region.parent && !control->join));
   }
-  std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index) {
+  std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index,
+      const std::optional<ReferenceArguments>& arguments) {
     if (region.parent || !region.complete_phi || !ControlOwns(region)) return {};
     const auto& users = uses_[region.merged.value];
     if (!users.first) return {};
@@ -353,12 +355,20 @@ class OperandSelections {
         std::holds_alternative<ValueInvoke>(operation.operation);
     // A selected value saved before the callee remains an original binding.
     if (member_argument && RetainedBeforeReference(region, *consumer)) return {};
+    // The same boundary applies through eager argument ancestry. Keep the
+    // dominating phi at its original site, so only operands inside the
+    // Reference interval participate in the enclosing expression group.
+    if (!member_argument && arguments) {
+      if (const auto call = arguments->ArgumentCall(use);
+          call && RetainedBeforeReference(region, *call)) return {};
+    }
     if (!member_argument && !PhaseCorridors::ConsumesOperands(operation.operation)) {
       Refuse(*consumer, CallRouteGate::kConsumerShape); return {};
     }
     return OperandSelection{index, *consumer, input, transport};
   }
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
+      const std::optional<ReferenceArguments>& arguments,
       std::span<const std::optional<WorkBlockId>> argument_joins = {}, Mode mode = Mode::kDiscover) {
     regions_ = regions; headers_.clear();
     prefix_calls_.clear();
@@ -381,7 +391,7 @@ class OperandSelections {
       // uncommitted operand can change another group's execution owner.
       // All regions still participate in proving arms, scope and order.
       if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
-      if (auto input = Operand(regions[i], i)) {
+      if (auto input = Operand(regions[i], i, arguments)) {
         operands.push_back(*input);
         // A selection used inside an enclosing predicate supplies a complete
         // operand at its original join. Its expression owner can be reached
@@ -1768,12 +1778,13 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  std::optional<ReferenceArguments> arguments;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
   if (regions.empty()) return;
   OperandSelections proof(graph, plan, budget, regions);
   budget.Array(plan.call_route_refusals, graph.ops.size());
   proof.Record(plan.call_route_refusals);
-  auto operands = proof.CheckAll(regions);
+  auto operands = proof.CheckAll(regions, arguments);
   proof.Account();
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
 }
@@ -1791,9 +1802,10 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
   Require(!joins.empty());
   IncludeSealedJoins(plan, joins, budget);
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  std::optional<ReferenceArguments> arguments;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
   OperandSelections proof(graph, plan, budget, regions);
-  auto operands = proof.CheckAll(regions, joins);
+  auto operands = proof.CheckAll(regions, arguments, joins);
   proof.Account();
   if (operands.size() <= plan.phase_selections.size()) return false;
   auto existing = plan.phase_selections.begin();
@@ -1856,7 +1868,8 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements)
     return plan.phase_selections.empty();
   if (plan.phase_selections.empty() && !discover) return true;
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  std::optional<ReferenceArguments> arguments;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
@@ -1866,7 +1879,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   }
   const auto replay = [&](OperandSelections::Mode mode) {
     OperandSelections proof(graph, plan, budget, regions);
-    auto candidates = proof.CheckAll(regions, joins, mode);
+    auto candidates = proof.CheckAll(regions, arguments, joins, mode);
     proof.Account();
     return candidates;
   };
@@ -1940,7 +1953,8 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
   }
   Require(!plan.logical_values.empty() && plan.phase_transports.size() == graph.ops.size() &&
       plan.phase_prefixes.size() == graph.ops.size() && plan.phase_references.size() == graph.ops.size() && plan.phase_children.size() == graph.ops.size());
-  const auto regions = FindPhasedPhiSelections(graph, plan, budget);
+  std::optional<ReferenceArguments> arguments;
+  const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); if (!selected.composed_join) continue;
@@ -1951,7 +1965,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     joins[selected.input->value] = selected.composed_join;
   }
   OperandSelections proof(graph, plan, budget, regions);
-  auto expected_operands = proof.CheckAll(regions, joins, OperandSelections::Mode::kReplay);
+  auto expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
   Require(RetainSealedSelections(plan, expected_operands, budget));
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm };
   std::vector<BranchPlacement> branches;

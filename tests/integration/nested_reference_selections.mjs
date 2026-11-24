@@ -74,6 +74,60 @@ function run(make, count, input, fail, mode) {
   }
 }
 
+function eagerFixture(argument, reuse) {
+  return `export async function compute(receiver, source, earlier) {
+    try {
+      await source.wait();
+      const state = source.first ? source.left() : source.right();
+      const result = receiver.consume(earlier, ${argument});
+      return ${reuse ? '[result, state]' : 'result'};
+    } catch (error) {
+      return error;
+    }
+  }`;
+}
+
+async function runEager(compute, first, arm, fail) {
+  const events = [];
+  const fault = {};
+  const event = (site, value) => {
+    events.push(site);
+    if (site === fail) throw fault;
+    return value;
+  };
+  const number = (site, value) => ({ [Symbol.toPrimitive]() { return event(site, value); } });
+  const state = number("state conversion", 2);
+  const receiver = {
+    get consume() {
+      return event("lookup", function (earlier, value) {
+        assert.equal(this, receiver);
+        assert.equal(earlier, "earlier");
+        return event("invoke", value);
+      });
+    },
+  };
+  const source = {
+    async wait() { event("await"); },
+    get first() { return event("first", first); },
+    left() { return event("left", state); },
+    right() { return event("right", state); },
+    get primary() { return event("primary", arm === 0); },
+    get fast() { return event("fast", arm === 1); },
+    foo() {
+      Object.defineProperty(receiver, "consume", {
+        value() { return event("replacement"); },
+      });
+      return event("foo", number("selected conversion", 3));
+    },
+    get table() {
+      return event("table", new Proxy({}, {get(_, key) { return event("computed read", key); }}));
+    },
+  };
+  const result = await compute(receiver, source, "earlier");
+  return {events, result: result === fault ? "fault" : Array.isArray(result) ?
+    [result[0], result[1] === state] : result};
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-reference-"));
 try {
   for (const count of [1, 2, 3, 6]) for (const construct of [true, false]) {
@@ -99,6 +153,35 @@ try {
         for (const failure of failures)
           assert.deepEqual(run(make, count, value, failure, mode),
             run(original, count, value, failure, mode), `${name} O${opt} ${failure}`);
+      }
+    }
+  }
+  const selection = "(source.primary ? source.foo() : source.fast ? 100 : 200)";
+  for (const [name, argument] of Object.entries({
+    binary: `state + ${selection}`,
+    unary: `state + -${selection}`,
+    computed: `source.table[state + ${selection}]`,
+    reuse: `state + ${selection}`,
+  })) {
+    const source = eagerFixture(argument, name === "reuse");
+    const {compute: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, `${name}_${opt}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--value-source"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const {compute: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const first of [true, false]) for (const arm of [0, 1, 2]) {
+        for (const fault of [null, "await", "first", "left", "right", "lookup", "primary", "fast", "foo",
+          "state conversion", "selected conversion", "table", "computed read", "invoke"])
+          assert.deepEqual(await runEager(actual, first, arm, fault), await runEager(expected, first, arm, fault),
+            `${name}/O${opt}/${first}/${arm}/${fault}`);
       }
     }
   }
