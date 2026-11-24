@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [structure, compiler] = process.argv.slice(2);
+const [structure, compiler, semantic] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-reference-prefix-'));
 const tests = ['a', 'b', 'c', 'd'].map(key => `(input.read()?.${key} ?? 0) <= 0`);
 const cases = [
@@ -84,6 +84,19 @@ try {
       const record = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const {run} = await import(pathToFileURL(join(output, record.source)));
+      if (deferred) {
+        const metadata = JSON.parse(readFileSync(join(output, record.metadata), 'utf8'));
+        const target = metadata.methods.find(method => method.initial_kind === 'arrow').entity;
+        const contextual = JSON.parse(execFileSync(semantic, [abc, String(target), '--function-source']));
+        const {positions} = JSON.parse(readFileSync(join(output, record.method_positions), 'utf8'));
+        assert.equal(contextual.source_complete, true);
+        assert.equal(contextual.source_form, 'record');
+        assert.equal(contextual.record, record.entity);
+        assert.equal(contextual.requested_method, target);
+        assert.equal(contextual.source, readFileSync(join(output, record.source), 'utf8'));
+        assert.ok(contextual.method_positions.length > 0);
+        assert.deepEqual(contextual.method_positions, positions.filter(span => span.method === target));
+      }
       for (const values of [[1, 1, 1, 1], [0, 0, 0, 0], [null, undefined, 1, 0],
         [1, 1, 1, 0], [1, 0, 1, 0], ['undefined property', 1, 1, 1]])
         for (const fault of [undefined, 'callee', 'noncallable', 'leading', 'key', 'read 2',

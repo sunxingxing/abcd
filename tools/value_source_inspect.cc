@@ -142,7 +142,8 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     const abc::MethodLookup& lookup, abc::EntityOffset record_id, const RouteInputIdentity& identity,
     RecordSourceMode mode, RecordPrintDiagnostics* diagnostics,
     const analysis::MethodRoleIndex* roles = nullptr,
-    const analysis::ClassMethodSites* classes = nullptr) {
+    const analysis::ClassMethodSites* classes = nullptr,
+    const analysis::FunctionCreationSites* functions = nullptr) {
   const auto owner = std::find_if(index.records.begin(), index.records.end(),
       [&](const abc::RecordInfo& record) { return record.offset == record_id; });
   if (owner == index.records.end()) return InspectionError::kLookup;
@@ -160,9 +161,13 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     if (!result) return InspectionError::kLookup;
     roles = &record_roles.emplace(std::move(*result));
   }
-  const auto functions = analysis::FunctionCreationSites::Build(file, header, index, lookup);
-  const auto* function_sites = std::get_if<analysis::FunctionCreationSites>(&functions);
-  if (!function_sites) return InspectionError::kSites;
+  std::optional<analysis::FunctionCreationSites> record_functions;
+  if (!functions) {
+    auto built = analysis::FunctionCreationSites::Build(file, header, index, lookup);
+    auto* result = std::get_if<analysis::FunctionCreationSites>(&built);
+    if (!result) return InspectionError::kSites;
+    functions = &record_functions.emplace(std::move(*result));
+  }
   std::optional<analysis::ClassMethodSites> record_classes;
   if (!classes) {
     auto built = analysis::ClassMethodSites::Build(file, header, index, lookup);
@@ -171,7 +176,7 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     classes = &record_classes.emplace(std::move(*result));
   }
   return BuildRecordSource(file, header, index, lookup, *owner, *ready, *roles,
-      {}, identity, function_sites, classes, diagnostics, tools::ReportSlowMethod, nullptr, mode);
+      {}, identity, functions, classes, diagnostics, tools::ReportSlowMethod, nullptr, mode);
 }
 
 int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
@@ -194,9 +199,30 @@ int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
   return EXIT_SUCCESS;
 }
 
+bool WriteContextualMethod(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& classes,
+    const MethodRouteReceipt& receipt, std::ostream& output,
+    const analysis::FunctionCreationSites* functions = nullptr) {
+  if (!receipt.record) return false;
+  const auto inspected = BuildInspectedRecord(file, header, index, lookup, *receipt.record, receipt.identity,
+      RecordSourceMode::kVerified, nullptr, &roles, &classes, functions);
+  const auto* built = std::get_if<RecordSourceResult>(&inspected);
+  if (!built) return false;
+  const auto* source = std::get_if<PrintedSource>(built);
+  // A complete record answers a method request only if the printer placed
+  // that method in the record. The result keeps the original source scope.
+  if (!source || source->incomplete || !std::ranges::any_of(source->method_spans, [&](const auto& span) {
+        return span.method == receipt.method && span.span.begin.byte < span.span.end.byte;
+      })) return false;
+  WriteInspectedRecord(output, *built, *source, *receipt.record, receipt.method);
+  return true;
+}
+
 int InspectCreated(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    const analysis::MethodRoleIndex& roles, const abc::MethodInfo& method,
+    const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& classes,
+    const abc::MethodInfo& method,
     MethodRouteReceipt receipt, std::ostream& output) {
   auto indexed = analysis::FunctionCreationSites::Build(file, header, index, lookup);
   const auto* sites = std::get_if<analysis::FunctionCreationSites>(&indexed);
@@ -217,6 +243,9 @@ int InspectCreated(const corpus::AbcFile& file, const abc::Header& header,
   auto* family = std::get_if<PreparedFamily>(&prepared);
   if (!family) {
     const auto failure = FamilyRouteFailure(std::get<FamilyPrepareFailure>(prepared));
+    if (failure.failure_class == RouteFailureClass::kUnproved &&
+        WriteContextualMethod(file, header, index, lookup, roles, classes, receipt, output, sites))
+      return EXIT_SUCCESS;
     // A nested failure does not prove the root reached that stage, nor identify
     // its PC as a root PC. Keep the entry receipt at Decoded; report separately.
     return Refused(output, receipt, InspectionError::kPrepare, failure.failure_class,
@@ -481,7 +510,7 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
           std::get<analysis::ClassSiteFailure>(indexed_sites).error));
   const auto range = sites->Find(method.offset);
   if (range.count == 0) {
-    return InspectCreated(file, header, index, *lookup, *roles, method, receipt, output);
+    return InspectCreated(file, header, index, *lookup, *roles, *sites, method, receipt, output);
   }
   if (range.count != 1) return Refused(output, receipt, InspectionError::kAmbiguousSite);
   auto prepared = VerifiedFunction::PrepareClass(file, header, index, *lookup, *roles, *sites, range.first, identity);
@@ -490,20 +519,11 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
     const auto& failure = std::get<FunctionPrepareFailure>(prepared);
     // A refused isolated input may require the creator and module enclosure.
     // Use the verified record route once, borrowing the same file indexes.
-    // A complete record only answers the request if the printer mapped this
-    // method. A contextual artifact cannot certify an independent fragment.
     if (failure.kind == FunctionPrepareError::kValues && failure.values &&
         failure.values->stage == SourceStage::kDecoded && failure.values->failure &&
-        failure.values->failure->failure_class == RouteFailureClass::kUnproved) {
-      const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity,
-          RecordSourceMode::kVerified, nullptr, roles, sites);
-      if (const auto* built = std::get_if<RecordSourceResult>(&inspected)) {
-        if (const auto* source = std::get_if<PrintedSource>(built); source && !source->incomplete &&
-            std::ranges::any_of(source->method_spans, [&](const auto& span) {
-              return span.method == method.offset && span.span.begin.byte < span.span.end.byte;
-            })) return WriteInspectedRecord(output, *built, *source, method.owner_offset, method.offset);
-      }
-    }
+        failure.values->failure->failure_class == RouteFailureClass::kUnproved &&
+        WriteContextualMethod(file, header, index, *lookup, *roles, *sites, receipt, output))
+      return EXIT_SUCCESS;
     if (failure.values) receipt = *failure.values;
     return Refused(output, receipt, InspectionError::kPrepare, PreparationClass(failure.kind),
         failure.values ? ValueRouteError::kTreeStage : ValueRouteError::kContextStage,
