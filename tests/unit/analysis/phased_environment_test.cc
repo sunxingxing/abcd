@@ -401,7 +401,8 @@ void CheckFrameAncestorIndex(std::uint16_t count) {
 }
 
 void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live = false,
-                                      bool observer = false, bool outer_popped = false) {
+                                      bool observer = false, bool outer_popped = false,
+                                      bool independent = false) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   const auto local = byte(Op::kNEWLEXENV_IMM8);
@@ -409,7 +410,11 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
   const auto store = byte(Op::kSTLEXVAR_IMM4_IMM4);
   const auto pop = byte(Op::kPOPLEXENV);
   constexpr std::uint8_t kParameter = 3;
-  std::vector<std::uint8_t> bytes{local, 1};
+  std::vector<std::uint8_t> bytes;
+  if (independent)
+    bytes = {load, kParameter, byte(Op::kJEQZ_IMM8), 5, local, 1, byte(Op::kRETURNUNDEFINED)};
+  const auto outer = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {local, 1});
   if (accumulator_live) bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 0});
   const auto outer_store = static_cast<std::uint32_t>(bytes.size() + 2);
   bytes.insert(bytes.end(), {load, kParameter, store, 0, local, 1, load, kParameter, store, 0});
@@ -449,13 +454,26 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
     test::Check(proof.erased_allocations.empty());
     return;
   }
-  test::Check(proof.erased_allocations == std::vector{phase(0, ExceptionPhase::kCommit)});
+  const auto allocate_outer = phase(outer, ExceptionPhase::kCommit);
+  auto erased = proof.erased_allocations;
+  std::ranges::sort(erased);
+  test::Check(erased == (independent ? std::vector{phase(4, ExceptionPhase::kCommit), allocate_outer}
+                                    : std::vector{allocate_outer}));
   test::Check(proof.erased_stores == std::vector{phase(outer_store, ExceptionPhase::kBefore)});
   test::Check(proof.lexical_depths.size() == 1 && proof.lexical_depths[0].projected == CapturedDepth{1} &&
       proof.lexical_depths[0].phase == phase(external_read, ExceptionPhase::kBefore));
   test::Check(proof.capture_depths.size() == 1 && proof.capture_depths[0].phase == created &&
       proof.capture_depths[0].original.depth == CapturedDepth{2} && proof.capture_depths[0].projected == CapturedDepth{1});
   test::Check(proof.unresolved_pops.empty());
+  const EnvironmentCreationCaptures preserves_chain[]{
+      {created, cells, EnvironmentCaptureAncestry::kPreserveChain}};
+  const auto preserved = ProjectEnvironmentLayout(flow, frames, ssa, view, preserves_chain,
+      EnvironmentRenewalResources::kExcluded);
+  const auto& retained = std::get<EnvironmentLayoutProjection>(preserved);
+  test::Check(retained.erased_allocations == (independent
+      ? std::vector{phase(4, ExceptionPhase::kCommit)} : std::vector<ExceptionNodeId>{}));
+  test::Check(retained.erased_stores.empty() && retained.lexical_depths.empty() &&
+      retained.capture_depths.empty() && retained.unresolved_pops.empty());
   test::Check(std::get<EnvironmentLayoutProjection>(project(EnvironmentRenewalResources::kObservable)).erased_allocations.empty());
   test::Check(std::get<EnvironmentFrameError>(project(EnvironmentRenewalResources::kExcluded,
       {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
@@ -466,12 +484,58 @@ void CheckEnvironmentLayoutProjection(std::size_t padding, bool accumulator_live
   const CapturedSlot observes_outer[]{{{0}, {0}}, {{1}, {0}}};
   const EnvironmentCreationCaptures keeps_outer[]{{created, observes_outer}};
   test::Check(std::get<EnvironmentLayoutProjection>(ProjectEnvironmentLayout(flow, frames, ssa, view,
-      keeps_outer, EnvironmentRenewalResources::kExcluded)).erased_allocations.empty());
+      keeps_outer, EnvironmentRenewalResources::kExcluded)).erased_allocations == retained.erased_allocations);
   auto wrong_before = nominal.before;
   wrong_before[phase(external_read, ExceptionPhase::kBefore).value] = CapturedDepth{};
   const EnvironmentLayoutBindings wrong{nominal.environments, wrong_before, nominal.allocations};
   test::Check(std::get<EnvironmentFrameError>(ProjectEnvironmentLayout(flow, frames, ssa, wrong,
       captures, EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kCorrespondence);
+}
+
+std::uint64_t CheckSharedCreatorAncestry(std::size_t count, bool pop_before_creation) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto allocation = byte(Op::kNEWLEXENV_IMM8);
+  constexpr std::uint8_t kArgument = 3;
+  // An independent early exit and two incoming frames sharing one parent.
+  std::vector<std::uint8_t> bytes{byte(Op::kLDA_V8), kArgument, byte(Op::kJEQZ_IMM8), 5,
+      allocation, 1, byte(Op::kRETURNUNDEFINED), allocation, 1,
+      byte(Op::kLDA_V8), kArgument, byte(Op::kJEQZ_IMM8), 6,
+      allocation, 1, byte(Op::kJMP_IMM8), 4, allocation, 2};
+  if (pop_before_creation) bytes.push_back(byte(Op::kPOPLEXENV));
+  for (std::size_t i = 0; i < count; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+  bytes.push_back(byte(Op::kRETURN));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 5, work));
+  std::vector<EnvironmentDefinition> definitions;
+  std::vector<EnvironmentAllocation> allocations;
+  std::vector<std::optional<EnvironmentRef>> before(flow.nodes.size());
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    if (node.phase != ExceptionPhase::kCommit) continue;
+    const auto& instruction = flow.instructions[node.instruction.value];
+    if (const auto* push = std::get_if<PushEnvironment>(&instruction.operation)) {
+      const EnvironmentRef parent = instruction.pc.value <= 7
+          ? EnvironmentRef{CapturedDepth{}} : EnvironmentRef{EnvironmentId{1}};
+      allocations.push_back({n, {static_cast<std::uint32_t>(definitions.size())}});
+      definitions.push_back({parent, *push});
+    }
+  }
+  const auto environments = std::get<EnvironmentIndex>(EnvironmentIndex::Build(definitions));
+  const EnvironmentLayoutBindings view{environments, before, allocations};
+  std::vector<EnvironmentCreationCaptures> captures;
+  for (const auto& observation : frames.Observations())
+    captures.push_back({observation.phase, {}, EnvironmentCaptureAncestry::kPreserveChain});
+  test::Check(captures.size() == count && allocations.size() == 4);
+  const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, captures,
+      EnvironmentRenewalResources::kExcluded);
+  const auto& proof = std::get<EnvironmentLayoutProjection>(projected);
+  test::Check(proof.erased_allocations == std::vector{ExceptionNodeId{allocations[0].instruction}});
+  test::Check(proof.unresolved_pops.empty());
+  return proof.work;
 }
 
 std::vector<std::uint32_t> UnresolvedProjectedPopOffsets(const abc::MethodBody& body) {
@@ -1299,6 +1363,13 @@ int main() {
     for (const bool throws : {false, true}) CheckSlotOverwrites(count, throws);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckFrameCleanupRoutes(padding);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckEnvironmentLayoutProjection(padding);
+  for (const auto padding : {0U, 200U, 201U, 402U})
+    CheckEnvironmentLayoutProjection(padding, false, false, false, true);
+  for (const bool pop : {false, true}) {
+    const auto small = CheckSharedCreatorAncestry(200, pop);
+    const auto boundary = CheckSharedCreatorAncestry(201, pop);
+    test::Check(CheckSharedCreatorAncestry(402, pop) < 3 * std::max(small, boundary));
+  }
   CheckEnvironmentLayoutProjection(0, true);
   CheckEnvironmentLayoutProjection(0, false, true);
   CheckEnvironmentLayoutProjection(0, false, false, true);

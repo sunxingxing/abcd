@@ -73,6 +73,12 @@ std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifySele
   return CompareSelections(projected, observations, nullptr, SelectionExtent::kFrame, budget);
 }
 
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAncestorChainProjection(
+    const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
+    SemanticBudget budget) const {
+  return CompareSelections(projected, observations, nullptr, SelectionExtent::kAncestors, budget);
+}
+
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAlignedSelections(
     const EnvironmentFrames& projected, std::span<const EnvironmentFrameSelectionPair> observations,
     const EnvironmentFrameSelectionAlignment& alignment, SemanticBudget budget) const {
