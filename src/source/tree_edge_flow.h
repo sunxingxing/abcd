@@ -3,6 +3,7 @@
 
 #include "tree_checks.h"
 #include "tree_flow.h"
+#include <functional>
 
 namespace abcd::source {
 class CompletionTreeView;
@@ -22,11 +23,12 @@ class TreeEdgeFlow {
       bool on_exhaustion = false);
   void Decision(analysis::EdgeId incoming, ExprId expression, bool result);
   void Select(analysis::EdgeId incoming, analysis::ValueId phi, std::optional<SymbolId> target, ExprId value);
+  void SelectCopies(analysis::EdgeId incoming, analysis::ValueId phi, ExprId expression);
   void Stage(analysis::OpId operation, const BlockStmt& block, std::uint32_t& child,
       ExprId* sequence = nullptr);
   void StageClose(ControlId, const BlockStmt&, std::uint32_t&, ExprId* = nullptr,
       std::optional<analysis::OpId> entry = {});
-  void EmbeddedStages();
+  void EmbeddedStages(const std::function<void(analysis::OpId, ExprId)>& root);
   void IndexResults();
   void BindResults();
   void Catch(analysis::WorkBlockId handler, const BlockStmt& block, std::uint32_t& child);

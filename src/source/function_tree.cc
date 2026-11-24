@@ -1648,6 +1648,19 @@ class TreeBuilder {
     Grow(replacements, size); replacements.resize(size);
     struct MemberStage { ExprId member, first, last; };
     std::vector<MemberStage> member_stages;
+    std::vector<const PhaseSelectionOperand*> invocation_stages;
+    std::size_t trailing_nodes = 0;
+    for (const auto& selected : evaluation_.phase_selections) {
+      Step();
+      const auto* reference = std::get_if<PhaseCallReference>(&selected.owner);
+      if (!selected.separate_stages || !reference) continue;
+      if (invocation_stages.empty()) {
+        Grow(invocation_stages, graph_.ops.size()); invocation_stages.resize(graph_.ops.size());
+      }
+      Require(!invocation_stages[reference->call.value], Error::kOwnership);
+      invocation_stages[reference->call.value] = &selected;
+      trailing_nodes += 2 * selected.trailing.size();
+    }
     const auto reference_base = [&](analysis::OpId operation, ExprId root) -> std::optional<ExprId> {
       const auto* member = std::get_if<MemberExpr>(&tree_.expressions[root.value].expression);
       const auto use = evaluation_.operations[operation.value].consumer;
@@ -1661,7 +1674,9 @@ class TreeBuilder {
       return member->base;
     };
     Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
-    Grow(tree_.expressions, size + forest_.throw_assignments.size());
+    const auto added = forest_.throw_assignments.size() + trailing_nodes +
+        (invocation_stages.empty() ? 0 : 2 * forest_.throws.size());
+    Grow(tree_.expressions, size + added);
     // The forest publishes only writes that require syntax. The exception
     // proof independently retains native-consumed and result-saved coverage.
     for (const auto& range : forest_.throws) {
@@ -1669,6 +1684,38 @@ class TreeBuilder {
       const auto entry = range.placement.operation;
       const auto operation = range.root;
       const auto root = forest_.operations[operation.value];
+      const auto* tail = invocation_stages.empty() ? nullptr : invocation_stages[operation.value];
+      if (tail) {
+        Require(root && range.count && entry == operation, Error::kOwnership);
+        const auto* call = std::get_if<CallExpr>(&tree_.expressions[root->value].expression);
+        const auto& invoke = graph_.ops[operation.value];
+        Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
+            call->arguments.count == std::get<analysis::ValueInvoke>(invoke.operation).arguments &&
+            tail->input, Error::kOwnership);
+        const auto first = invoke.first_use.value + invoke.use_count - call->arguments.count;
+        Require(tail->input->value >= first && tail->input->value - first < call->arguments.count, Error::kOwnership);
+        const auto slot = call->arguments.first + (tail->input->value - first);
+        const auto condition = tree_.arguments[slot];
+        Require(forest_.operations[tail->branch.value] == condition, Error::kOwnership);
+        const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[tail->value.value]);
+        Require(symbol, Error::kBinding);
+        const TreeOriginId origin{graph_.ops[operation.value].origin.value};
+        auto result = AddExpression(SymbolExpr{*symbol}, origin);
+        for (auto i = range.count; i != 0; --i) {
+          Step();
+          result = AddExpression(SequenceExpr{forest_.throw_assignments[range.first + i - 1], result}, origin);
+        }
+        for (auto i = tail->trailing.size(); i != 0; --i) {
+          Step();
+          const auto id = tail->trailing[i - 1];
+          Require(forest_.operations[id.value].has_value(), Error::kOwnership);
+          const auto root = RootExpression(id, *forest_.operations[id.value]);
+          result = AddExpression(SequenceExpr{root, result}, origin);
+        }
+        tree_.arguments[slot] = AddExpression(SequenceExpr{condition, result}, origin);
+        embedded_stage_entries_[entry.value] = 1;
+        continue;
+      }
       if (!root || selected[root->value] == Selection::kOutside) continue;
       Require(range.count != 0 && selected[root->value] == Selection::kSelected, Error::kOwnership);
       selected[root->value] = Selection::kStaged;

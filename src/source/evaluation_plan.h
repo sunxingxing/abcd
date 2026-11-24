@@ -178,6 +178,11 @@ struct PhaseSelectionOperand {
   // The final selected argument meets an independently composed suffix at
   // its original join. Both sides independently recheck this boundary.
   std::optional<analysis::WorkBlockId> composed_join;
+  bool copy_arms = false;
+  // The callee read and invocation keep distinct original Before schedules.
+  bool separate_stages = false;
+  // Retained normal definitions between the selected join and invocation.
+  std::vector<analysis::OpId> trailing;
   [[nodiscard]] analysis::OpId Consumer() const {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference->call;
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&owner)) return arm->parent;
@@ -360,6 +365,13 @@ inline bool RetainedArrayAllocation(const EvaluationPlan& plan, analysis::OpId i
 // stays one expression and the other occurrences read its symbol.
 inline bool SavedSelection(const EvaluationPlan& plan, analysis::ValueId value) {
   return std::binary_search(plan.saved_selections.begin(), plan.saved_selections.end(), value);
+}
+inline bool SelectionCopyBinding(const EvaluationPlan& plan, analysis::ValueId value) {
+  if (value.value >= plan.logical_values.size() || !plan.logical_values[value.value]) return false;
+  const auto branch = *plan.logical_values[value.value];
+  const auto found = std::lower_bound(plan.phase_selections.begin(), plan.phase_selections.end(), branch,
+      [](const PhaseSelectionOperand& selection, analysis::OpId target) { return selection.branch < target; });
+  return found != plan.phase_selections.end() && found->branch == branch && found->copy_arms;
 }
 // The register copy carrying a saved selection to its first test (phase
 // transport). Its other reads are reads of the save.

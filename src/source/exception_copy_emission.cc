@@ -190,6 +190,15 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   for (std::size_t i = 0; i < literal_owners.size(); ++i) {
     budget.Step(); if (literal_owners[i]) parents[i] = *literal_owners[i];
   }
+  for (const auto& selection : plan.phase_selections) {
+    budget.Step();
+    if (!selection.separate_stages) continue;
+    const auto& reference = std::get<PhaseCallReference>(selection.owner);
+    // The original member read precedes the argument's normal transfers.
+    // Its Before state cannot share the invocation's later save point.
+    parents[reference.callee.value] = reference.callee;
+    parents[reference.call.value] = reference.call;
+  }
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Visit> state;
   std::vector<OpId> stack;

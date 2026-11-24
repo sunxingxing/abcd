@@ -111,6 +111,9 @@ struct SelectionRegion {
   // Source verification publishes them once; recovery never re-reads opcodes.
   std::vector<SelectionPureTest> tests;
   std::vector<SelectionConstructionArm> constructions;
+  // Each leaf executes its original parallel bundle and reads the selected
+  // destination. Sibling phi destinations stay live after this expression.
+  bool copy_arms = false;
 };
 inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::OpId id) {
   if (id.value >= graph.ops.size()) return false;
