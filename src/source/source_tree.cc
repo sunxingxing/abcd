@@ -2,6 +2,7 @@
 
 #include <type_traits>
 
+#include "close_frame_selection.h"
 #include "parameter_expression_tree.h"
 #include "tree_print_trace.h"
 
@@ -32,6 +33,8 @@ std::variant<TreeStorage, TreeStorageError> MeasureTreeStorage(
       !arena(tree.signature) || !arena(tree.recovery_issues) ||
       !arena(tree.labels) || !arena(tree.finalizers) ||
       !arena(tree.yield_returns))
+    return TreeStorageError::kResourceLimit;
+  if (tree.close_frame_selection && !admit(tree.close_frame_selection->RetainedBytes(), 1))
     return TreeStorageError::kResourceLimit;
   if (tree.derived_protocol && (!arena(tree.derived_protocol->calls) ||
                                 !arena(tree.derived_protocol->returns) ||

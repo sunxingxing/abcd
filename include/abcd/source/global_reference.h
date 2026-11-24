@@ -14,6 +14,7 @@ enum class GlobalOp;
 }
 namespace abcd::source {
 class ModuleEnclosure;
+class RecordCloseFrames;
 class ScriptScopeProof;
 enum class NameEvidence : std::uint8_t;
 // Embedding-host trust boundary, not evidence inferred from a name or ABC.
@@ -80,6 +81,8 @@ struct GlobalScope {
   const HostIteratorBindings* iterator_bindings = nullptr;
   const HostReceiverCallBinding* receiver_call_binding = nullptr;
   const HostConstructApplyBinding* construct_apply_binding = nullptr;
+  // Borrowed exclusively by this record's synchronous source passes.
+  const RecordCloseFrames* close_frames = nullptr;
 };
 
 struct RealmBindingView {

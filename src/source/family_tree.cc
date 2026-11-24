@@ -2,6 +2,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "close_frame_selection.h"
 #include "statement_children.h"
 #include "concurrent_boundary.h"
 #include "descendant_classes.h"
@@ -896,7 +897,6 @@ class FamilyTrees {
           BuildInstructionSources(function.Normal().input, graph, constructed.tree, left_,
               function.Normal().cleanup ? &*function.Normal().cleanup : nullptr));
       Account(sources);
-      timing.Finish();
       std::optional<CaptureCells> cells;
       if (member.incoming) {
         const auto& proved = receiver_cells_[i];
@@ -917,6 +917,17 @@ class FamilyTrees {
       if (!class_plans.creators.empty() && class_plans.creators[i])
         PreserveCaptureScopes(constructed.tree, flow, phase ? ClassCreator{*phase} : ClassCreator{function.Normal()});
       if (phase) constructed.tree.conditional_binding_join = phase->Phases().ConditionalBindingJoin();
+      if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value) {
+        TreeCheckBudget budget(left_);
+        try {
+          constructed.tree.close_frame_selection = ProveCloseFrameSelection(*phase, constructed.tree, flow, *external, budget);
+        } catch (TreeStructureError failure) {
+          if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
+        }
+        Step(budget.Work());
+        if (const auto& proof = constructed.tree.close_frame_selection) Admit(proof->RetainedBytes(), 1);
+      }
+      timing.Finish();
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
                        std::move(abi.abi), std::move(sources), function.Record(),
                        std::move(carried.rows), std::move(source_carried)});
