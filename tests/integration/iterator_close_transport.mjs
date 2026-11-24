@@ -72,6 +72,79 @@ const nested = `export function select(values, check) {
   return saved;
 }`;
 
+const cyclicTransport = [
+  [false, `for (const item of items) {
+    let saved = item, remaining = count;
+    while (remaining-- > 0) if (visit(saved)) saved = item;
+    visit(saved);
+  }`],
+  [false, `for (const item of items) {
+    let saved = item, remaining = count;
+    while (remaining-- > 0) {
+      try { visit(saved); } catch (error) { saved = item; visit(error); }
+    }
+    visit(saved);
+  }`],
+  [true, `for (const item of items) {
+    let saved = item;
+    for (const step of count) {
+      if (visit(saved, step)) saved = item;
+      else visit(saved);
+    }
+    visit(saved);
+  }`],
+  [true, `for (const item of items) {
+    let saved = item;
+    for (const step of count) {
+      try { visit(saved, step); } catch (error) { saved = item; visit(error); }
+    }
+    visit(saved);
+  }`],
+  [false, `let saved = null;
+  for (const item of items) {
+    for (let i = 0; i < count; ++i) if (visit(saved)) saved = item;
+    visit(saved);
+  }`],
+  [false, `for (const item of items) {
+    let saved = item, remaining = count;
+    while (remaining-- > 0) if (visit(saved)) saved = count;
+    visit(saved);
+  }`],
+];
+
+function transportTrace(select, nested, size, tripCount, throwAt, closeFails) {
+  const events = [];
+  function iterable(tag, values) {
+    return { [Symbol.iterator]() {
+      const iterator = values[Symbol.iterator]();
+      events.push([tag, 'acquire']);
+      return {
+        next() { events.push([tag, 'next']); return iterator.next(); },
+        return() {
+          events.push([tag, 'close']);
+          if (closeFails) throw `${tag}:close`;
+          return {};
+        },
+      };
+    } };
+  }
+  const items = Array.from({ length: size }, () => ({}));
+  const fault = {};
+  const identify = value => value === fault ? 'fault' : items.includes(value) ? items.indexOf(value) : value;
+  const count = nested ? iterable('inner', Array.from({ length: tripCount }, (_, index) => index)) : tripCount;
+  let calls = 0;
+  try {
+    select(iterable('outer', items), count, (value, ...rest) => {
+      events.push(['visit', identify(value), ...rest]);
+      if (calls++ === throwAt) throw fault;
+      return calls % 2 === 1;
+    });
+  } catch (exception) {
+    events.push(['throw', identify(exception)]);
+  }
+  return events;
+}
+
 function nestedTrace(select, fault, closeFault) {
   const events = [];
   const failure = new Error('original');
@@ -218,6 +291,20 @@ try {
       assert.deepEqual(nestedTrace(actual, fault, close), nestedTrace(expected, fault, close),
         `nested/API${api}/O${optimization}/${fault}/${close}`);
       cases++;
+    }
+  }
+  for (const [index, [nestedLoop, body]] of cyclicTransport.entries()) {
+    const source = `export function select(items, count, visit) {\n${body}\n}`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
+    for (const api of [12, 18]) for (const optimization of [0, 2]) {
+      const actual = await recover(`cyclic${index}`, source, optimization, api);
+      for (const size of [0, 1, 3]) for (const count of [0, 1, 3])
+        for (const throwAt of [-1, 0, 2, 5]) for (const closeFails of [false, true]) {
+          assert.deepEqual(transportTrace(actual, nestedLoop, size, count, throwAt, closeFails),
+            transportTrace(expected, nestedLoop, size, count, throwAt, closeFails),
+            `cyclic${index}/API${api}/O${optimization}/${size}/${count}/${throwAt}/${closeFails}`);
+          cases++;
+        }
     }
   }
   console.log(JSON.stringify({cases}));
