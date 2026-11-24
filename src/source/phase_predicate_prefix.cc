@@ -13,8 +13,10 @@ void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 }
 std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<std::optional<UseId>> root_inputs) {
+    std::span<std::optional<UseId>> root_inputs,
+    std::span<std::optional<UseId>> argument_inputs) {
   Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
+  Require(argument_inputs.empty() || argument_inputs.size() == graph.ops.size());
   std::vector<std::optional<OpId>> parents;
   std::vector<OpId> roots, stack;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
@@ -25,14 +27,20 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
     if (placement.kind != EvaluationKind::kInline || !placement.consumer) continue;
     Require(placement.consumer->value < graph.uses.size());
-    if (const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner)) {
+    const auto& use = graph.uses[placement.consumer->value];
+    if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+      Require(owner->value < graph.ops.size());
       parents[i] = *owner;
       if (!root_inputs.empty()) root_inputs[i] = placement.consumer;
+      if (!argument_inputs.empty() && use.role == OperandRole::kArgument &&
+          std::holds_alternative<ValueInvoke>(graph.ops[owner->value].operation))
+        argument_inputs[i] = placement.consumer;
     }
   }
   const auto checked_read = [&](OpId guard, OpId read) {
     parents[guard.value] = read;
     if (!root_inputs.empty()) root_inputs[guard.value].reset();
+    if (!argument_inputs.empty()) argument_inputs[guard.value].reset();
   };
   for (const auto& module : plan.modules) {
     budget.Step(); if (module.pair.guard) checked_read(*module.pair.guard, module.pair.read);
@@ -62,6 +70,8 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
       const auto parent = parents[id.value];
       if (!root_inputs.empty() && parent && *parent != root)
         root_inputs[id.value] = root_inputs[parent->value];
+      if (!argument_inputs.empty() && parent && !argument_inputs[id.value])
+        argument_inputs[id.value] = argument_inputs[parent->value];
     }
   }
   return roots;
