@@ -6,6 +6,14 @@
 namespace abcd::source {
 class FilePhasedFunction;
 enum class ModulePrefixError { kResourceLimit, kWorkLimit, kRead, kChanged };
+// OpenHarmony-v7.0-Release RuntimeDefinefunc creates and binds the private
+// function object without invoking its body, including Concurrent targets.
+// Sendable allocation has separate module/environment handling.
+inline bool PrivateCaptureCreation(const abc::MetadataIndex& index,
+    const abc::MethodTarget* target, abc::EntityOffset record) {
+  return target && !target->attributes.sendable &&
+      index.methods[target->position.value].owner_offset == record;
+}
 class ModuleCapturePrefix {
  public:
   static std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> Build(

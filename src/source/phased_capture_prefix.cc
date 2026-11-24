@@ -115,9 +115,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
           return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
               *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
         const auto* resolved = std::get_if<abc::MethodTarget>(&target);
-        private_effect[i] = resolved && !resolved->attributes.sendable &&
-            resolved->attributes.kind != abc::FunctionKind::kConcurrent &&
-            index.methods[resolved->position.value].owner_offset == input.Record();
+        private_effect[i] = PrivateCaptureCreation(index, resolved, input.Record());
       }
     }
     // Join all possible observations reachable after any local allocation.
