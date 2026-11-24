@@ -339,7 +339,12 @@ template<bool Outcomes> class Relation {
               const auto value=Scalar(ret->value,original.instruction,state.environment);
               if(std::holds_alternative<std::monostate>(value.payload) && value.constant!=Constant::kUndefined)
                 Fail(CompletionRelationError::kPayload,node);
-              pending={PendingCompletionKind::kReturn,value.payload,CompletionCaller{}};
+              // An entry may carry Undefined without naming a register. On
+              // that contract, equivalent materialization does not change the
+              // completion. Preserve SSA provenance for other return values.
+              const bool same_undefined=pending.kind==PendingCompletionKind::kReturn &&
+                  std::holds_alternative<std::monostate>(pending.payload) && value.constant==Constant::kUndefined;
+              pending={PendingCompletionKind::kReturn,same_undefined?CompletionPayload{}:value.payload,CompletionCaller{}};
             }
           CheckPending(pending);
           if constexpr(Outcomes) {

@@ -110,6 +110,26 @@ void ClosePriority() {
     }
   }
 }
+void MaterializedUndefined() {
+  for (const auto literal : {abc::Opcode::kLDUNDEFINED, abc::Opcode::kLDNULL}) {
+    // The call can throw before the return value is materialized. Transport
+    // the value through a register and a distinct block to the return.
+    Fixture f(test::Body({0xd5,0x29,0,static_cast<std::uint8_t>(literal),
+                          0x61,3,0x4d,2,0x60,3,0x64}));
+    const std::array entries{CompletionEntry{f.Edge(0,1),
+        {PendingCompletionKind::kReturn,{},CompletionCaller{}}}};
+    const auto exits=Callers(f);const auto relation=Run(f,entries,exits);
+    Check(relation.leaving.size()==2);
+    for (const auto& exit : relation.leaving) {
+      if (exit.pending.kind==PendingCompletionKind::kThrow) {
+        Check(exit.pending.payload==CompletionPayload{CompletionExceptionValue{f.Node(1,ExceptionPhase::kBefore)}});
+      } else {
+        Check(exit.pending.kind==PendingCompletionKind::kReturn);
+        Check((exit.pending.payload==entries[0].pending.payload)==(literal==abc::Opcode::kLDUNDEFINED));
+      }
+    }
+  }
+}
 void Nested() {
   auto body=test::Body({0xd5,0x60,0,0x61,3,0x29,0,0x60,3,0x64,
                        0x61,4,0x60,1,0x29,0,0x60,4,0xfe,0,
@@ -248,5 +268,5 @@ void Scale() {
   }
 }
 }
-int main(){Correlation();ClosePriority();Nested();Targets();Variants();Cycles();Scale();}
+int main(){Correlation();ClosePriority();MaterializedUndefined();Nested();Targets();Variants();Cycles();Scale();}
 

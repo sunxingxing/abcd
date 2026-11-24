@@ -41,6 +41,14 @@ const cases = [
   {name: 'async-iterator', body: `${asyncLoop} ${awaitedExits}`, suspended: true, asyncLoop: true},
   {name: 'async-enclosed', body: `try { ${asyncLoop} ${awaitedExits} } catch (error) { total += visit(error); }`,
     suspended: true, asyncLoop: true},
+  {name: 'return-after-await',
+    body: 'for (const item of items) { if (await wait(item) === mode) return; total += visit(item); }',
+    suspended: true},
+  {name: 'return-through-catch',
+    body: `try {
+      for (const item of items) { if (await wait(item) === mode) return; total += visit(item); }
+    } catch (error) { total += visit(error); }`,
+    suspended: true},
 ];
 
 async function observe(run, length, mode, failure, closeThrows, asyncIterator) {
