@@ -1225,8 +1225,17 @@ class Derivation {
           CompletionPayload payload;
           std::optional<SsaValueId> carrier;
           if(const auto value=Read(n,ret->value)) {
-            payload=Canonical(*value);
             carrier=ReturnCarrier(*value,stamp,order);
+            // A selected literal Undefined is available as a language value
+            // even when the register is written only after IteratorClose.
+            // Replay still checks the actual value returned on every exit.
+            const auto* origin=std::get_if<InstructionValue>(&in_.ssa.Values()[carrier->value].origin);
+            const auto* assignment=origin ?
+                std::get_if<ScalarAssignment>(&Instruction({origin->instruction.value}).operation) : nullptr;
+            const auto* literal=assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+            const auto* special=literal ? std::get_if<SpecialValue>(literal) : nullptr;
+            if(special && *special==SpecialValue::kUndefined) carrier.reset();
+            else payload=Canonical(*value);
           }
           else q_.Require(std::get_if<SpecialValue>(&ret->value) && std::get<SpecialValue>(ret->value)==SpecialValue::kUndefined,CloseEntryError::kPayload,n);
           return {{PendingCompletionKind::kReturn,payload,CompletionCaller{}},n,{},continuation,carrier};
