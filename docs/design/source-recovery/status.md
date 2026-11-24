@@ -20666,6 +20666,7 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-7584/` 的 `final-target/manifest.json`、
   `comparison.json`、`native/comparison.json` 和 `final-ctest.log`。
 
+
 ### 第 7,657 条对象实参的选择归属重放（2026-11-24，Codex）
 
 - `TapShareExtension.doShare`（9943891）在 PC 285 读取构造器属性，随后为
@@ -20702,3 +20703,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `delete` 方法头改用原生键。峰值 RSS 163,643,392 字节。证据位于
   `build/review/ordered-7790/` 的 `final-target/manifest.json`、
   `comparison.json`、`native/comparison.json` 和 `final-ctest.log`。
+
+### 第 7,904 和 7,907 条的条件分支内异步实参（2026-11-25，Codex）
+
+- `InvokeRecorderDB.getMiddlewareInvokeRecord`（10114131）的成员引用在原始
+  PC 247 调用前已经取得。条件分支只在缺少结束时间时查询服务器时间。合流已
+  证明 `await` 恢复后的值交给原始来边，但旧调度跳过该表达式的输入，导致
+  查询调用被独立放置，完整实参无法接入早先取得的成员引用。
+- 分阶段求值规划与独立校验共用急切输入规则。合流来边决定结果的去向，表达式
+  仍按既有作用域、唯一使用、效果顺序和异常快照检查来求值其输入。独立样例
+  覆盖两个方向、双分支挂起、空值短路、复合谓词和后续实参，API 18 O0/O2
+  新增 2,310 个对照执行。合流输入的单元样例还验证跨块传输、额外读取、不同
+  handler 和介入效果。旧构建复现成员引用拒绝。
+- 第 7,904 条完整导出，目标方法有 133 条原始 PC 映射。SDK Ark VM 对两个查询
+  方法的原始字节码与 API 18 O0/O2 回编译稿各执行 300 个场景，行为一致。
+  测试副本把模块导入绑定到固定替身，涵盖返回、异常身份、接收者以及挂起时
+  替换被调用属性的顺序。第 7,907 条 `PermissionFortressBridgeExtension`
+  也完整导出，目标异步回调有 247 条原始 PC 映射，完整输出通过 API 18 O0/O2
+  回编译。
+- 第 7,801 至 8,100 条由 295/300 增至 297/300 完整。原有 1,473 份产物逐字节
+  一致，另有 6 条已完整记录改变了生成的临时名、条件表达式或位置。定向 CTest
+  9/11，通过本地重链接确认 `phase_reference_test:191` 和
+  `guarded_reference_arms_test:249` 与 08b96f2a 基线一致。批次峰值 RSS 为
+  195,182,592 字节。证据位于 `build/review/ordered-7904/` 的 `comparison.json`、
+  `native/comparison.json`、`arm-test-final.log`、`ctest.log` 和 `baseline-unit.log`。

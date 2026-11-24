@@ -24,14 +24,15 @@ std::optional<OpId> Producer(const ValueProgram& graph, const EvaluationPlan& pl
   return EvaluationProducer(graph, plan, use);
 }
 bool Inputs(const ValueOp& op, const OpEvaluation& placement) {
-  const auto shape = DescribeEvaluation(op.operation);
-  const bool assignment = placement.kind == EvaluationKind::kInline && shape && shape->assignment_result;
+  // A phi sink changes where a result is consumed. Its expression still
+  // evaluates its eager inputs before its own event (including suspension).
+  const bool eager_owner = placement.kind == EvaluationKind::kRoot ||
+      placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPhiInput;
   return op.life == ValueLife::kLive && placement.kind != EvaluationKind::kTemplateConstruction && placement.kind != EvaluationKind::kConcurrentNotification && placement.kind != EvaluationKind::kForOfEvent && placement.kind != EvaluationKind::kForInEvent && placement.kind != EvaluationKind::kAlias &&
       placement.kind != EvaluationKind::kElidedPure && placement.kind != EvaluationKind::kMemberProjection &&
       placement.kind != EvaluationKind::kPostfixUpdate &&
       (PhaseCorridors::Expression(op.operation) ||
-       ((placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kInline || assignment) &&
-        PhaseCorridors::ConsumesOperands(op.operation)));
+       (eager_owner && PhaseCorridors::ConsumesOperands(op.operation)));
 }
 std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan, PhaseBudget& budget) {
   std::vector<OpId> roots;

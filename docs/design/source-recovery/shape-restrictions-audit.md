@@ -6002,6 +6002,18 @@ Some O0 layouts deliver the child result through a second phi. That boundary
 still needs phased forwarding evidence for the distinct joins and connecting
 edge, as well as explicit ownership of any intervening effects.
 
+## Eager operands of phased phi inputs (2026-11-25)
+
+A phi input's placement controls which successful edge receives its result.
+Its eager operands retain the same evaluation contract as those of a statement
+root or an inline expression. The phased scheduler and verifier therefore use
+the existing operand semantics for phi-input owners. For an `await` arm, the
+operand must still precede suspension in the original effect corridor, have a
+unique source use, and preserve its catch dispatch and snapshot. The resumed
+result still needs the original edge and scope proof. Tests split the corridor,
+vary the catch target and extra observations, and exercise either or both
+conditional arms, nullish fallback, and arguments on both sides of selection.
+
 ## Kept phi inputs after selection fallback (2026-11-24)
 
 A native boolean continuation can consume a selected value in its predicate

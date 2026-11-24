@@ -7,7 +7,7 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 enum class Boundary { kShared, kEffect, kHandler, kMultiple, kAfterEffect, kAwaitMultiple,
-                      kPhiInput, kCatchCopies, kUniformCopies };
+                      kPhiInput, kPhiEffect, kPhiHandler, kPhiMultiple, kCatchCopies, kUniformCopies };
 std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_event) {
   ValueProgram graph; EvaluationPlan plan; plan.flow = EvaluationFlow::kPhased;
   graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
@@ -39,17 +39,20 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
   };
   const auto read = add(ValueNamedRead{{0}},OperandRole::kBase,ValueId{0},true);
   for(unsigned i=0;i<splits;++i)block({});
-  if(boundary==Boundary::kEffect)add(ValueNamedRead{{1}},OperandRole::kBase,ValueId{0},true);
+  if(boundary==Boundary::kEffect || boundary==Boundary::kPhiEffect)
+    add(ValueNamedRead{{1}},OperandRole::kBase,ValueId{0},true);
   const auto suspension=add(yield ? ValueOperation{ValueYield{}} : ValueOperation{ValueAwait{}},
       OperandRole::kInput,*graph.ops[read.value].result,true);
-  if(boundary==Boundary::kHandler)graph.exceptional_exits.back().handler=ValueHandler{{},{1}};
+  if(boundary==Boundary::kHandler || boundary==Boundary::kPhiHandler)
+    graph.exceptional_exits.back().handler=ValueHandler{{},{1}};
   for(unsigned i=0;i<splits;++i)block({});
   if(boundary==Boundary::kAfterEffect)add(ValueNamedRead{{1}},OperandRole::kBase,ValueId{0},true);
   auto after_input = *graph.ops[suspension.value].result;
-  if (boundary == Boundary::kPhiInput) {
-    // A suspension committed to an edge is a different placement contract
-    // from a native operand. Extending operand fusion must not silently start
-    // absorbing its earlier call/read into the phi-input expression.
+  const bool phi = boundary == Boundary::kPhiInput || boundary == Boundary::kPhiEffect ||
+      boundary == Boundary::kPhiHandler || boundary == Boundary::kPhiMultiple;
+  if (phi) {
+    // The original edge receives the resumed value. Inlined inputs still
+    // execute before the suspension and require the same corridor proof.
     const ValueId phi{static_cast<std::uint32_t>(graph.values.size())};
     const UseId input{static_cast<std::uint32_t>(graph.uses.size())};
     graph.values.push_back({PhiDefinition{{static_cast<std::uint32_t>(graph.blocks.size())}},
@@ -63,7 +66,8 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
   const auto after = consumer_event
       ? add(ValueNamedRead{{2}}, OperandRole::kBase, after_input, true)
       : add(ValueUnary{UnaryOperator::kTypeOf}, OperandRole::kInput, after_input, false);
-  if(boundary==Boundary::kMultiple)add(ValueUnary{UnaryOperator::kTypeOf},OperandRole::kInput,*graph.ops[read.value].result,false);
+  if(boundary==Boundary::kMultiple || boundary==Boundary::kPhiMultiple)
+    add(ValueUnary{UnaryOperator::kTypeOf},OperandRole::kInput,*graph.ops[read.value].result,false);
   if(boundary==Boundary::kAwaitMultiple)add(ValueUnary{UnaryOperator::kTypeOf},OperandRole::kInput,*graph.ops[suspension.value].result,false);
   const bool staged = boundary == Boundary::kCatchCopies || boundary == Boundary::kUniformCopies;
   if (staged) {
@@ -82,12 +86,12 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
   const auto built=BuildPhaseExpressions(graph,plan,{});
   test::Check(std::holds_alternative<PhaseEvaluationCost>(built));
   const bool inline_read = boundary == Boundary::kShared || boundary == Boundary::kAfterEffect ||
-      boundary == Boundary::kAwaitMultiple || staged;
+      boundary == Boundary::kAwaitMultiple || boundary == Boundary::kPhiInput || staged;
   test::Check(plan.operations[read.value].kind==(inline_read ? EvaluationKind::kInline : EvaluationKind::kRoot));
   const bool inline_await = consumer_event && !yield && boundary != Boundary::kHandler &&
-      boundary != Boundary::kAfterEffect && boundary != Boundary::kAwaitMultiple && boundary != Boundary::kPhiInput && !staged;
+      boundary != Boundary::kAfterEffect && boundary != Boundary::kAwaitMultiple && !phi && !staged;
   test::Check(plan.operations[suspension.value].kind ==
-      (boundary == Boundary::kPhiInput ? EvaluationKind::kPhiInput :
+      (phi ? EvaluationKind::kPhiInput :
        inline_await ? EvaluationKind::kInline : EvaluationKind::kRoot));
   test::Check(std::holds_alternative<PhaseEvaluationCost>(VerifyPhaseExpressions(graph,plan,{})));
   auto moved = plan;
@@ -105,7 +109,7 @@ std::uint64_t Run(unsigned splits, bool yield, Boundary boundary, bool consumer_
 }
 int main() {
   unsigned cases=0;
-  for(bool consumer_event:{false,true})for(bool yield:{false,true})for(auto boundary:{Boundary::kShared,Boundary::kEffect,Boundary::kHandler,Boundary::kMultiple,Boundary::kAfterEffect,Boundary::kAwaitMultiple,Boundary::kPhiInput,Boundary::kCatchCopies,Boundary::kUniformCopies}) {
+  for(bool consumer_event:{false,true})for(bool yield:{false,true})for(auto boundary:{Boundary::kShared,Boundary::kEffect,Boundary::kHandler,Boundary::kMultiple,Boundary::kAfterEffect,Boundary::kAwaitMultiple,Boundary::kPhiInput,Boundary::kPhiEffect,Boundary::kPhiHandler,Boundary::kPhiMultiple,Boundary::kCatchCopies,Boundary::kUniformCopies}) {
     std::uint64_t previous=0;
     for(unsigned splits:{0U,1U,200U,201U,400U,800U}) {
       const auto work=Run(splits,yield,boundary,consumer_event);
