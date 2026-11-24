@@ -1099,6 +1099,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         BuildComposedSelectionOperands(graph, plan, selection_budget);
         if (ComposeNestedPhaseReferences(graph, plan, selection_budget))
           BuildComposedSelectionOperands(graph, plan, selection_budget);
+        ComposeNativeLiteralFields(graph, plan, selection_budget);
         // Try the established native interval in both proof domains before
         // moving a private array's materialization to its final own write.
         if (retain_arrays) BuildRetainedArrayCommits(graph, plan, selection_budget, visible, &phased_dominators);

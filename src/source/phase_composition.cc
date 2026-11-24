@@ -47,19 +47,25 @@ struct PendingCheckedArguments {
   std::vector<OpId> suffixes;
   std::vector<OpId> earlier;
 };
+struct NativeLiteralField { OpId allocation, last; };
 template <class T>
 std::size_t Storage(const std::vector<T>& values) {
   return values.capacity() * sizeof(T);
 }
 class Composition {
  public:
-  Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr)
+  Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr,
+      bool propose_native_fields = false)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
         corridors_(normal ? PhaseCorridors(graph, plan, phase_budget_, *normal, normal->entry,
             PhaseLiteralIntervals::kInclude, checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone) :
             PhaseCorridors(graph, plan, phase_budget_, PhaseLiteralIntervals::kInclude,
             checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone)), checked_mode_(checked), transitive_(transitive) {
     budget.Admit(phase_budget_.Cost().bytes, 1);
+    if (transitive && !checked && !normal && (propose_native_fields ||
+        std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
+          budget.Step(); return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, root);
+        }))) IndexNativeFields(propose_native_fields);
     accounted_work_ = phase_budget_.Cost().work; budget.Step(accounted_work_);
     if (normal) {
       snapshot_reads_.emplace(graph, plan, normal->entry, budget);
@@ -432,8 +438,9 @@ class Composition {
       // An inline Reference may be consumed by a comparison, another
       // operand, or a phi input. Publish its verified execution root where
       // the propagated repair is owned, even when that root is not a call.
-      const bool owns_repair = checked_mode_ ? checked_tree_[i] && (repaired_[i] || CheckedField(id)) :
-          transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i];
+      const bool owns_repair = NativeField(id) || (checked_mode_
+          ? checked_tree_[i] && (repaired_[i] || CheckedField(id))
+          : transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
       if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
     }
@@ -463,18 +470,32 @@ class Composition {
     return roots;
   }
   bool Covers(OpId operation) const { return reached_[operation.value] != 0; }
-  std::vector<std::pair<OpId, OpId>> StagedProjections(std::span<const std::pair<OpId, UseId>> edges) {
+  std::vector<std::pair<OpId, OpId>> StagedProjections(
+      std::span<const std::pair<OpId, UseId>> edges, std::span<const OpId> roots) {
     std::vector<std::pair<OpId, OpId>> result;
-    if (staged_objects_.empty()) return result;
-    for (const auto& [producer, use] : edges) {
+    const auto append = [&](OpId allocation, OpId last) {
+      if (result.empty()) {
+        const auto capacity = staged_count_ + (native_fields_.empty() ? 0 : roots.size());
+        budget_.Admit(capacity, sizeof(std::pair<OpId, OpId>)); result.reserve(capacity);
+        budget_.Admit(result.capacity() - capacity, sizeof(std::pair<OpId, OpId>));
+      }
+      result.emplace_back(allocation, last);
+    };
+    if (!staged_objects_.empty()) for (const auto& [producer, use] : edges) {
       budget_.Step();
       const auto& object = staged_objects_[producer.value];
-      if (!object || !valid_[producer.value] || object->argument != use) continue;
-      if (result.empty()) {
-        budget_.Admit(staged_count_, sizeof(std::pair<OpId, OpId>)); result.reserve(staged_count_);
-        budget_.Admit(result.capacity() - staged_count_, sizeof(std::pair<OpId, OpId>));
+      if (object && valid_[producer.value] && object->argument == use) append(producer, object->last);
+    }
+    if (!native_fields_.empty()) {
+      for (const auto root : roots) {
+        budget_.Step();
+        if (const auto& field = native_fields_[root.value]) append(field->allocation, field->last);
       }
-      result.emplace_back(producer, object->last);
+      std::sort(result.begin(), result.end(), [&](const auto& left, const auto& right) {
+        budget_.Step(); return left < right;
+      });
+      budget_.Step(result.size());
+      result.erase(std::unique(result.begin(), result.end()), result.end());
     }
     return result;
   }
@@ -538,8 +559,8 @@ class Composition {
     } else if (reference == ReferenceProof::kEarlierArgument) {
       Require(checked_tree_[root.value]);
     } else {
-      Require(checked_mode_ ? checked_tree_[root.value] && (repaired_[root.value] || CheckedField(root)) :
-          selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value]));
+      Require(NativeField(root) || (checked_mode_ ? checked_tree_[root.value] && (repaired_[root.value] || CheckedField(root)) :
+          selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value])));
     }
     return nodes_;
   }
@@ -629,6 +650,28 @@ class Composition {
   void Account() { budget_.Step(phase_budget_.Cost().work - accounted_work_); accounted_work_ = phase_budget_.Cost().work; }
 
  private:
+  void IndexNativeFields(bool propose) {
+    if (!plan_.literals) return;
+    for (const auto& object : plan_.literals->objects) {
+      budget_.Step();
+      const auto allocation = object.allocation;
+      const auto published = !plan_.logical_objects.empty() ? plan_.logical_objects[allocation.value] : std::nullopt;
+      const bool pending = !published;
+      if (pending != propose ||
+          !RequiresNativeObjectLiteral(graph_, *plan_.literals, object, budget_)) continue;
+      Require(object.count != 0);
+      if (native_fields_.empty()) budget_.Array(native_fields_, graph_.ops.size());
+      const auto last = plan_.literals->definitions[object.first + object.count - 1];
+      Require(!published || published == last);
+      for (const auto field : std::span(plan_.literals->definitions).subspan(object.first, object.count)) {
+        budget_.Step();
+        native_fields_[field.value] = NativeLiteralField{allocation, last};
+      }
+    }
+  }
+  bool NativeField(OpId id) const {
+    return !native_fields_.empty() && native_fields_[id.value].has_value();
+  }
   struct StagedField { OpId allocation, previous; };
   void PrepareStagedFields() {
     if (!transitive_ || checked_mode_ || snapshot_reads_ || !plan_.literals ||
@@ -768,7 +811,7 @@ class Composition {
     const auto& placement = BeforeResultComposition(plan_, id.value);
     return op.life == ValueLife::kLive &&
         (placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPhiInput ||
-         (placement.kind == EvaluationKind::kInitializer && (CheckedField(id) || RetainedArrayCommitOwner(plan_, id) ||
+         (placement.kind == EvaluationKind::kInitializer && (NativeField(id) || CheckedField(id) || RetainedArrayCommitOwner(plan_, id) ||
           (LiteralOwner(id) && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id)) ||
           (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
            IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))))) &&
@@ -1130,6 +1173,7 @@ class Composition {
   std::vector<std::optional<GuardedCallFailure>> failures_;
   std::vector<SelectionRegion> regions_;
   std::vector<std::optional<LiteralReferenceView>> literal_atoms_;
+  std::vector<std::optional<NativeLiteralField>> native_fields_;
   std::vector<std::optional<StagedField>> staged_fields_;
   std::vector<std::optional<LiteralFieldObject>> staged_objects_;
   std::size_t staged_count_ = 0;
@@ -1230,7 +1274,7 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph
   proof.Account(); return covered;
 }
 static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    bool transitive, bool replay_references = false) {
+    bool transitive, bool replay_references = false, bool native_fields = false) {
   if (plan.flow != EvaluationFlow::kPhased || (!transitive && plan.phase_selections.empty() && MemberUpdates(plan).updates.empty() && plan.literal_fields.objects.empty())) return false;
   std::vector<std::pair<OpId, UseId>> edges;
   budget.Admit(graph.ops.size(), sizeof(std::pair<OpId, UseId>)); edges.reserve(graph.ops.size());
@@ -1240,12 +1284,12 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   std::vector<std::pair<OpId, OpId>> staged;
   const auto before = budget.ActiveBytes();
   {
-    Composition proof(graph, plan, budget, false, transitive);
+    Composition proof(graph, plan, budget, false, transitive, nullptr, native_fields);
     proof.ReplayReferences(replay_references);
     roots = proof.Build(edges);
     proof.Account();
     if (!roots.empty()) {
-      staged = proof.StagedProjections(edges);
+      staged = proof.StagedProjections(edges, roots);
       if (replay_references) {
         budget.Array(replays, roots.size());
         budget.Step(roots.size());
@@ -1338,6 +1382,18 @@ void ComposePhaseExpressions(const ValueProgram& graph, EvaluationPlan& plan, Tr
   // of whether that expression also contains a selection or literal.
   if (plan.flow == EvaluationFlow::kPhased &&
       HasUnmetReference(graph, plan, budget)) ComposePhasePass(graph, plan, budget, true);
+}
+void ComposeNativeLiteralFields(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  if (!plan.literals || plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
+        !RequiresNativeObjectLiteral(graph, *plan.literals, object, budget)) continue;
+    // Field ownership is independent of the completed literal's consumer.
+    // Publish only after the whole allocation-to-last-definition interval passes.
+    ComposePhasePass(graph, plan, budget, true, false, true);
+    break;
+  }
 }
 bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements ||
