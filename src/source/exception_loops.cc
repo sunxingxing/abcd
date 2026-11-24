@@ -207,9 +207,13 @@ class Composition {
       Require(!source);
       source = edge.source;
     }
-    struct PortRoute { ControlNodeId continuation; bool abrupt; };
+    struct PortRoute {
+      ControlNodeId continuation;
+      std::optional<ControlNodeId> normal_boundary;
+      bool abrupt;
+    };
     std::vector<std::vector<PortRoute>> routes;
-    std::vector<std::uint8_t> multiple;
+    std::vector<std::uint8_t> multiple, boundary_targets;
     quota_.Size(routes, t_.ports.size());
     quota_.Size(multiple, t_.ports.size());
     // Resolve a summary leaving nested tries using its parent's indexed port,
@@ -224,13 +228,29 @@ class Composition {
         quota_.Work(); const auto& port = ports[p];
         const auto immediate = port.destination;
         auto continuation = immediate;
-        if (const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[immediate.value]))
-          continuation = routes[exit->region.value][Port(exit->region, port.target)].continuation;
+        std::optional<ControlNodeId> normal_boundary;
+        if (const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[immediate.value])) {
+          const auto& parent = routes[exit->region.value][Port(exit->region, port.target)];
+          continuation = parent.continuation;
+          // A lexically enclosing try can still own the single ordinary
+          // continuation after this transfer leaves a loop. Keep that empty
+          // boundary so direct exits and exits through child tries agree.
+          if (parent.abrupt) normal_boundary = parent.normal_boundary;
+          else if (!multiple[exit->region.value]) normal_boundary = immediate;
+        }
         Require(!std::holds_alternative<TryExitUnit>(t_.mapping.units[continuation.value]));
         const auto header = headers_[continuation.value];
         const bool transfer = scope && ((header && Contains(*header, scope)) ||
             !Contains(*scope, t_.loops.owners[continuation.value]));
-        routing[p] = {continuation, transfer};
+        routing[p] = {continuation, normal_boundary, transfer};
+        if (transfer && normal_boundary) {
+          if (boundary_targets.empty()) quota_.Size(boundary_targets, t_.blocks.size());
+          const auto& boundary = std::get<TryExitUnit>(t_.mapping.units[normal_boundary->value]);
+          auto& target = t_.ports[boundary.region.value][Port(boundary.region, boundary.target)];
+          auto& representative = target.normal_exits[boundary.part == CatchPart::kProtected ? 0 : 1];
+          if (!representative) representative = normal_boundary;
+          boundary_targets[representative->value] = 1;
+        }
         if (!transfer) {
           if (planned.exit) {
             if (mode_ == TryExitMode::kSingleContinuation) MultipleExits(region,*planned.exit,port.target);
@@ -272,19 +292,22 @@ class Composition {
           continue;
         }
         const auto owner = source ? t_.loops.owners[source->value] : std::nullopt;
-        if (!owner || Contains(*owner, t_.loops.owners[n])) continue;
+        auto& representative = completion.normal_exits[exit->part == CatchPart::kProtected ? 0 : 1];
+        const bool from_child_transfer = representative && !boundary_targets.empty() &&
+            boundary_targets[representative->value];
+        if (!from_child_transfer && (!owner || Contains(*owner, t_.loops.owners[n]))) continue;
         // Ordinary and protocol projections use the same lexical completion.
         // Share empty normal continuations reached by loop exits in one arm.
-        // Keep ordinary arm layout and all original phi/copy edges intact.
-        auto& representative = completion.normal_exits[exit->part == CatchPart::kProtected ? 0 : 1];
-        if (representative) {
+        // Include paths whose copy prefix becomes loop-owned later. Keep
+        // their original phases and phi edges before this empty boundary.
+        if (representative && representative->value != n) {
           Require(t_.loops.owners[n] == t_.loops.owners[representative->value]);
           normal_aliases_[n] = representative;
           std::get<TryExitUnit>(t_.mapping.units[representative->value]).source = exit->region;
         } else representative = ControlNodeId{static_cast<std::uint32_t>(n)};
         continue;
       }
-      destinations_[n] = route.continuation;
+      destinations_[n] = route.normal_boundary.value_or(route.continuation);
       // Preserve the actual source loop for an exit inside a nested arm loop.
       // Normal ports remain arm terminals; abrupt ports become shared transfers.
       if (const auto* edge = std::get_if<EdgeId>(&exit->source)) {

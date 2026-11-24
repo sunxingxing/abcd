@@ -19482,3 +19482,18 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `TinyNavigatorToAlipayExtension`（8957677），方法 8958044 的循环退出
   归属检查拒绝。证据为 `5901-6200-comparison.json`、`ctest-final.log`、
   `6201-6500/manifest.json` 和 `build/review/tiny-navigator-ordered/`。
+
+## 统一子 try 转移与外层正常出口（2026-11-24，Codex）
+
+- 第 6,225 条 `TinyNavigatorToAlipayExtension`（8957677）完整输出。方法
+  `match`（8958044）的循环自然退出和子 try 的 `break` 均抵达 PC 262。
+  子 try 经过外层正常出口汇合，各路径的操作和 φ 复制仍按原边执行。
+- 定向 CTest 11/11。两份新增 O0/O2 结构探针通过 1,620 项源码、SDK 字节码
+  和恢复源码差分，旧版 O2 复现拒绝。实际方法在 Node 的 45 项替身场景通过，
+  原始产物通过 Node 语法检查，Ark API 18 O0/O2 用等价导出别名的验证副本
+  重编译。设备运行待验。
+- 第 6,201–6,500 条复扫 297 完整、3 拒绝。此前 296 条完整记录的 888 份
+  源码与位置表逐字节一致，峰值 175,800,320 字节。下一条为第 6,433 条
+  `DIDResult`（9084055），方法 9084369 的字面量证明拒绝。证据位于
+  `build/review/tiny-navigator-ordered/` 的 `6201-6500/manifest.json`、
+  `6201-6500-comparison.json`、`ctest.log` 和 `production-final/`。

@@ -33,6 +33,35 @@ const fixtures = [
   ['three-exits', `${labels(protection)} return emit(4);`],
   ['try-in-loop', `while (repeat()) { ${labels(protection)} emit(4); } return emit(5);`],
   ['loop-in-try', `${labels(`try { while (repeat()) { ${decision} } break early; } ${handler}`)} return emit(4);`],
+  ['loop-exit-through-child-try', `
+    let carried = route;
+    try {
+      while (repeat()) {
+        const item = emit(1);
+        try {
+          carried = emit(item);
+          if (route === 1) break;
+        } catch (inner) {
+          emit(inner);
+        }
+      }
+    } catch (outer) { emit(outer); }
+    return carried;`],
+  ['loop-exits-through-child-tries', `
+    let carried = route;
+    try {
+      while (repeat()) {
+        const item = emit(1);
+        try {
+          try {
+            carried = emit(item);
+            if (route === 1) break;
+          } catch (inner) { emit(inner); }
+          if (route === 2) { carried = emit(2); break; }
+        } catch (middle) { emit(middle); }
+      }
+    } catch (outer) { emit(outer); }
+    return carried;`],
   ['nested-try', `${labels(`
     try { try { ${decision} } ${handler} emit(2); }
     catch (outer) { emit(outer); }
@@ -98,7 +127,7 @@ try {
       execFileSync(structure, [abc, output, '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(entry => entry.source_status !== 2);
-      assert.equal(record.source_complete, true, JSON.stringify(record.source_failure));
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
       const restored = await import(pathToFileURL(join(output, record.source)));
       for (const route of [0, 1, 2, 3, 4]) {
         for (const limit of [0, 1, 3]) {
