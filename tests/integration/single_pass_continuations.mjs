@@ -64,6 +64,27 @@ export function closeCaught(take, alternate, items, visit) {
   }
   return visit("tail");
 }
+export function closeConditional(take, alternate, items, visit) {
+  for (const x of items.outer) {
+    if (x && take) {
+      for (const y of items.inner) return visit(y);
+    }
+    visit(x);
+  }
+  return visit("tail");
+}
+export function closeConditionalLabel(take, alternate, items, visit) {
+  finish: for (const x of items.outer) {
+    if (take) {
+      for (const y of items.inner) {
+        visit(y);
+        break finish;
+      }
+    }
+    visit(x);
+  }
+  return visit("tail");
+}
 export function consecutive(take, alternate, items, visit) {
   for (const x of items) { visit(x); break; }
   for (const y of items) { visit(y); break; }
