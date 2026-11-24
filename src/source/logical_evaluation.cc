@@ -1557,7 +1557,6 @@ struct ReferenceRouteIndex {
     const auto uses = IndexEvaluationUses(graph, plan, *modules, allocations, EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr, plan.receiver_guards, budget);
     std::vector<std::optional<OpId>> parents;
-    std::vector<std::uint8_t> bases;
     enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
     std::vector<Visit> state;
     std::vector<OpId> path;
@@ -1609,10 +1608,6 @@ struct ReferenceRouteIndex {
       if (!owner || (!shape && !array_input) || occurrence.role == OperandRole::kReceiver ||
           (!array_input && !snapshot && (shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
                         PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)))) continue;
-      if (roots[i] == id && occurrence.role == OperandRole::kBase) {
-        if (bases.empty()) budget.Array(bases, graph.ops.size());
-        bases[i] = 1;
-      }
       parents[i] = *owner;
     }
     for (const auto& region : regions) {
@@ -1671,9 +1666,9 @@ struct ReferenceRouteIndex {
     }
     // Compress the actual one-consumer forest. Definition/consumer OpId order
     // is not an availability proof or an admission prerequisite.
-    std::vector<std::optional<OpId>> seeds;
-    if (!bases.empty()) { budget.Array(seeds, graph.ops.size()); std::copy(roots.begin(), roots.end(), seeds.begin()); }
-    const auto compress = [&] {
+    const auto retained = budget.ActiveBytes();
+    {
+      CallCompletionOrder completion(graph, plan, budget);
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         budget.Step(); if (state[i] == Visit::kDone) continue;
         OpId cursor{static_cast<std::uint32_t>(i)}; std::size_t count = 0;
@@ -1686,26 +1681,13 @@ struct ReferenceRouteIndex {
         auto root = roots[cursor.value];
         while (count) {
           budget.Step(); const auto id = path[--count];
-          if (!root) root = roots[id.value];
+          const auto seed = roots[id.value];
+          if (!root || (seed && seed != root && completion.BeforeReference(*seed, *root))) root = seed;
           roots[id.value] = root; state[id.value] = Visit::kDone;
         }
       }
-    };
-    compress();
-    // `o.m(x).n(y)`: a saved invocation that is the base of the next callee
-    // read completes before that Reference starts. Unless an enclosing
-    // Reference read earlier covers it, it keeps its own interval.
-    bool cut = false;
-    for (std::size_t i = 0; i < bases.size(); ++i) {
-      budget.Step(); if (!bases[i] || !roots[i] || roots[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
-      const auto read = MemberProperty(graph, plan, *roots[i]);
-      if (read && read->value > i) { parents[i].reset(); cut = true; }
     }
-    if (cut) {
-      std::copy(seeds.begin(), seeds.end(), roots.begin());
-      std::fill(state.begin(), state.end(), Visit::kUnseen); budget.Step(state.size());
-      compress();
-    }
+    budget.Release(budget.ActiveBytes() - retained);
     for (const auto root : roots) { budget.Step(); if (root) ++owner_starts[root->value+1]; }
     const auto order = SelectionOrder(graph, regions, budget);
     // A selection finished before the callee read is an earlier value of the

@@ -7,6 +7,7 @@
 #include "tree_checks.h"
 #include "control_plan.h"
 #include "logical_regions.h"
+#include "reference_arguments.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -173,20 +174,38 @@ std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
       }
     }
   }
-  // Compress the actual value-use forest, including phi keep edges. An outer
-  // owner takes precedence over a literal seed on its operand path. Cycles
-  // prove no owner. Every edge is visited at most once.
-  for(std::size_t i=0;i<parents.size();++i) {
-    budget.Step();if(visited[i]==Visit::kDone)continue;
-    ValueId at{static_cast<std::uint32_t>(i)};std::size_t count=0;
-    while(visited[at.value]==Visit::kUnseen) {
-      budget.Step();visited[at.value]=Visit::kActive;path[count++]=at;
-      if(!parents[at.value])break;at=*parents[at.value];
+  // Compress the value-use forest, including phi keep edges. A completed
+  // Reference owns its inputs even if its result feeds a later call.
+  // Other nested inputs inherit the outer owner. Cycles prove no owner.
+  const auto retained = budget.ActiveBytes();
+  {
+    CallCompletionOrder completion(graph, plan, budget);
+    for (std::size_t i = 0; i < parents.size(); ++i) {
+      budget.Step();
+      if (visited[i] == Visit::kDone) continue;
+      ValueId at{static_cast<std::uint32_t>(i)};
+      std::size_t count = 0;
+      while (visited[at.value] == Visit::kUnseen) {
+        budget.Step(); visited[at.value] = Visit::kActive; path[count++] = at;
+        if (!parents[at.value]) break;
+        at = *parents[at.value];
+      }
+      const bool cycle = parents[at.value] && visited[at.value] != Visit::kDone;
+      auto root = cycle ? std::nullopt : roots[at.value];
+      while (count) {
+        budget.Step(); const auto id = path[--count];
+        const auto seed = roots[id.value];
+        if (!cycle && seed) {
+          const auto* call = std::get_if<JointReferenceOwner>(&*seed);
+          const auto* enclosing = root ? std::get_if<JointReferenceOwner>(&*root) : nullptr;
+          if (!root || (call && enclosing && call->call != enclosing->call &&
+              completion.BeforeReference(call->call, enclosing->call))) root = seed;
+        }
+        roots[id.value] = root; visited[id.value] = Visit::kDone;
+      }
     }
-    auto root=(!parents[at.value] || visited[at.value]==Visit::kDone)?roots[at.value]:std::nullopt;
-    const bool cycle=parents[at.value] && visited[at.value]!=Visit::kDone;
-    while(count){budget.Step();const auto id=path[--count];if(!root && !cycle)root=roots[id.value];roots[id.value]=root;visited[id.value]=Visit::kDone;}
   }
+  budget.Release(budget.ActiveBytes() - retained);
   std::vector<JointSelectionUse> result;
   budget.Admit(graph.values.size(),sizeof(JointSelectionUse));result.reserve(graph.values.size());
   budget.Admit(result.capacity()-graph.values.size(),sizeof(JointSelectionUse));
