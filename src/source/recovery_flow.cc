@@ -1462,6 +1462,14 @@ class FlowBuilder {
     const auto implicit=result_.iteration_closes[ports.throw_close].entry;
     return context.thrown==implicit ? ports.thrown : context.thrown;
   }
+  FlowIteratorAwait IteratorAwait(Point resumed, Point rejected) {
+    const auto before = New({FlowEventKind::kSuspend});
+    events_[before.value].effect = ExpressionEvaluation::kRequired;
+    events_[before.value].effects = CallbackEffects(analysis::LanguageEffect::kSuspension);
+    Link(before, resumed, FlowCompletion::kResumeNext);
+    Link(before, rejected, FlowCompletion::kResumeThrow);
+    return {before, resumed, rejected};
+  }
   std::uint32_t Close(StmtId loop,analysis::PendingCompletionKind pending,Point target,Point thrown,FlowCompletion completion) {
     const auto entry=New(),read=New({FlowEventKind::kEvaluation}),missing=New(),call=New({FlowEventKind::kEvaluation}),check=New(),success=New(),getter_error=New(),call_error=New(),primitive=New();
     for(const auto action:{read,call}){events_[action.value].effects=CallbackEffects();events_[action.value].effect=ExpressionEvaluation::kRequired;}
@@ -1475,14 +1483,26 @@ class FlowBuilder {
     } else Link(entry,read);
     Link(read,missing);Link(read,getter_error,FlowCompletion::kThrow);
     Link(missing,success,FlowCompletion::kTaken);Link(missing,call,FlowCompletion::kNotTaken);
-    Link(call,check);Link(call,call_error,FlowCompletion::kThrow);
+    const bool original_throw=pending==analysis::PendingCompletionKind::kThrow;
+    std::optional<FlowCloseAwait> await;
+    if (syntax.mode == analysis::IteratorMode::kAsync) {
+      const auto rejected = New();
+      const auto port = IteratorAwait(check, rejected);
+      const auto destination = original_throw ? target : thrown;
+      Link(rejected, destination, FlowCompletion::kThrow);
+      await = FlowCloseAwait{port, {analysis::CloseOutcomeKind::kAwaitReject,
+          analysis::PendingCompletionKind::kThrow,
+          original_throw ? FlowClosePayload{FlowPendingPayload{entry}} :
+              FlowClosePayload{FlowCloseErrorPayload{port.before}}, destination}};
+    }
+    Link(call,await ? await->port.before : check);Link(call,call_error,FlowCompletion::kThrow);
     Link(check,success,FlowCompletion::kTaken);Link(check,primitive,FlowCompletion::kNotTaken);
     Link(success,target,completion);
-    const bool original_throw=pending==analysis::PendingCompletionKind::kThrow;
     for(const auto failure:{getter_error,call_error,primitive})Link(failure,original_throw?target:thrown,FlowCompletion::kThrow);
     const auto id=static_cast<std::uint32_t>(result_.iteration_closes.size());
     FlowIterationClose close{loop,pending,entry,read,missing,call,check,success,getter_error,call_error,primitive,target,thrown,completion};
     close.guard_bypass=bypass;
+    close.await=await;
     for(std::size_t i=0;i<close.outcomes.size();++i){
       const auto outcome=static_cast<analysis::CloseOutcomeKind>(i+1);
       const bool preserved=original_throw||outcome==analysis::CloseOutcomeKind::kSuccessObject||outcome==analysis::CloseOutcomeKind::kMissingOrNullish;
@@ -2188,7 +2208,16 @@ class FlowBuilder {
         WriteAction(definitions_.back(),FlowAction{write,commit,{thrown,context.throw_cleanup}});
         events_[write.value].effects=SourceEffects{analysis::LanguageEffect::kLexicalWrite,analysis::LanguageEffect::kNone,analysis::ExceptionalCompletion::kMayThrow};events_[write.value].effect=ExpressionEvaluation::kRequired;
         Link(write,commit);Link(write,thrown,FlowCompletion::kThrow);
-        for(std::uint32_t i=0;i<static_cast<std::uint32_t>(ForOfEventKind::kDoneDecision);++i)Link(ports[i].commit,ports[i+1].before);
+        std::optional<FlowIteratorAwait> await;
+        for(std::uint32_t i=0;i<static_cast<std::uint32_t>(ForOfEventKind::kDoneDecision);++i) {
+          Point successor = ports[i+1].before;
+          if (ports[i].kind == ForOfEventKind::kNextCall && node.mode == analysis::IteratorMode::kAsync) {
+            await = IteratorAwait(New(), context.thrown);
+            Link(await->resumed, successor);
+            successor = await->before;
+          }
+          Link(ports[i].commit, successor);
+        }
         Link(ports[static_cast<std::size_t>(ForOfEventKind::kValueRead)].commit,write);Link(done,context.next,FlowCompletion::kTaken);Link(done,value,FlowCompletion::kNotTaken);
         repeats_[at.id.value]=next;exits_[at.id.value]=context.next;
         auto body_context=context.Child(next,at.id,FlowStatementRetention::kRequired);body_context.thrown=thrown;body_context.iteration=at.id;
@@ -2197,7 +2226,7 @@ class FlowBuilder {
         const auto body=Stmt(node.body,body_context);Link(commit,body);
         const auto rhs=Expr(node.iterable,context.Operand(acquire));Link(start,rhs);
         semantics.progress=FlowStatementProgress::kMayRepeat;semantics.repeat_point=next;semantics.entry_value=node.iterable;
-        result_.iterations[at.id.value]=FlowIteration{at.id,rhs,done,write,commit,body,context.next,context.thrown,context.throw_cleanup,ports,close,context.iteration};
+        result_.iterations[at.id.value]=FlowIteration{at.id,rhs,done,write,commit,body,context.next,context.thrown,context.throw_cleanup,ports,close,context.iteration,await};
       } else if constexpr(std::is_same_v<T,ForInStmt>) {
         RequireTree(node.binding == ForInBinding::kAssignment, Error::kUnsupportedSyntax);
         // RHS once; exhaustion bypasses PutValue entirely. Continue returns to

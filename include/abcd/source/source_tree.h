@@ -404,6 +404,7 @@ struct ForOfStmt {
   ForOfBinding binding = ForOfBinding::kAssignment;
   std::optional<LabelId> label;
   ForOfLowering lowering = ForOfLowering::kLanguage;
+  analysis::IteratorMode mode = analysis::IteratorMode::kSync;
 };
 // Targets are enclosing syntax owners, never CFG/region IDs. Outer transfers
 // carry a preassigned label; the printer must not infer or retarget a jump.

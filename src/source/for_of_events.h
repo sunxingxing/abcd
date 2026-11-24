@@ -3,7 +3,7 @@
 #include "for_of_iteration.h"
 namespace abcd::source {
 enum class ForOfEventKind : std::uint8_t {
-  kAcquire, kNextRead, kNextCall, kObjectCheck, kDoneRead, kDoneDecision, kValueRead
+  kAcquire, kNextRead, kNextCall, kObjectCheck, kDoneRead, kDoneDecision, kValueRead, kNextAwait
 };
 inline constexpr std::size_t kForOfEventCount=static_cast<std::size_t>(ForOfEventKind::kValueRead)+1;
 struct ForOfEvent {

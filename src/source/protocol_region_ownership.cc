@@ -32,14 +32,6 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
         scan.candidates.empty() || summary.iterations.size()!=scan.candidates.size())
       return CloseCompletionFailure{CloseCompletionError::kInput};
     ControlQuota quota(budget);
-    // This certificate currently feeds the synchronous source-event model.
-    // Async evidence is available to callers without granting that projection.
-    for (const auto& candidate : scan.candidates) {
-      quota.Work();
-      const auto operation = candidate.acquisition.operation;
-      if (operation.value >= graph.ops.size() || !IsSyncIteratorAcquire(graph.ops[operation.value].operation))
-        return CloseCompletionFailure{CloseCompletionError::kInput, candidate.id, operation};
-    }
     for(const auto& advance:summary.mixed_advances) {
       quota.Work();
       if(!SupportsArkAdvance(advance,contract))

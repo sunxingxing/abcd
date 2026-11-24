@@ -1006,7 +1006,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     bool acquisition=false;
     if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
       for(const auto& op:imported.graph.ops) {
-        quota.Step();acquisition|=op.life==ValueLife::kLive && IsSyncIteratorAcquire(op.operation);
+        quota.Step();acquisition|=op.life==ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
       }
     }
     if(acquisition) {

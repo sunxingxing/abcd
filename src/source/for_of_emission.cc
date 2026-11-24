@@ -1132,7 +1132,8 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
     quota.Step(); const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
     if (!stage || view.exit_copies.Suppresses(stage->edge)) continue;
     const auto& member = plan.identity.operations[stage->operation.value];
-    if (!member || member->role < ForOfRole::kAdvance || member->role > ForOfRole::kValue) continue;
+    if (!member || (member->role != ForOfRole::kAdvanceAwait &&
+        (member->role < ForOfRole::kAdvance || member->role > ForOfRole::kValue))) continue;
     const auto& loop = plan.identity.loops[member->protocol.value];
     if (!loop.header || !raw_blocks[loop.header->value]) continue;
     const auto& bundle = copies.bundles[b];

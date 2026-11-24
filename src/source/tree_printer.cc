@@ -2559,7 +2559,7 @@ class TreePrinter {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
     if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
     if (node.label) { Label(*node.label); Append(": "); }
-    Append("for (");
+    Append(node.mode == analysis::IteratorMode::kAsync ? "for await (" : "for (");
     // ECMA-262 ForInOfStatement forbids the unparenthesized identifier async
     // as the LHS of synchronous for-of. This is a spelling/grammar boundary.
     const auto target = Initializers().Storage(node.target);
