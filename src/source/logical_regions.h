@@ -116,6 +116,8 @@ struct SelectionRegion {
   // destination. Sibling phi destinations stay live after this expression.
   bool copy_arms = false;
 };
+[[nodiscard]] std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>&,
+    TreeCheckBudget&);
 inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::OpId id) {
   if (id.value >= graph.ops.size()) return false;
   const auto& op = graph.ops[id.value];

@@ -1002,8 +1002,12 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
       evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
       control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
       evaluation.cfg_revision == graph.cfg_revision && evaluation.operations.size() == graph.ops.size()) {
+    const auto before = budget.ActiveBytes();
     auto regions = FindPhasedSelections(graph, control, evaluation, budget, projection);
     ProjectSelectionLogicals(graph, control, evaluation, regions, budget);
+    // Bound regions keep their own paths and truth equations. Placement and
+    // binding indexes are local to this proof and no longer occupy the budget.
+    budget.Release(budget.ActiveBytes() - before - SelectionRegionsBytes(regions, budget));
     return regions;
   }
   if (!graph.phases.empty() || control.view != ControlViewKind::kNormal ||
