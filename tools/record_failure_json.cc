@@ -58,7 +58,11 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if (member.control) {
           source::AppendFailureCause(chain, source::PhasedMethodError::kControl);
           source::AppendFailureCause(chain, *member.control);
-        } else std::visit([&](auto cause) { source::AppendFailureCause(chain, cause); }, member.cause);
+        } else {
+          if (std::holds_alternative<analysis::EnvironmentFlowError>(member.cause))
+            source::AppendFailureCause(chain, source::PhasedMethodError::kEnvironment);
+          std::visit([&](auto cause) { source::AppendFailureCause(chain, cause); }, member.cause);
+        }
         if (member.internal_value) source::AppendFailureCause(chain, member.internal_value->reason);
         if (member.additional_causes) chain.Extend(*failure.omission_causes.at(member.additional_causes->value));
         nlohmann::json item{{"constructor", member.constructor.value}, {"member", member.member.value},

@@ -150,6 +150,7 @@ function compile(input, output, api, level) {
 
 try {
   let nativeComparisons = 0;
+  let partialClasses = 0;
   for (const [name, suspends, writable] of variants) {
     const source = sourceProbe(suspends, writable);
     const modelSource = arkModel(suspends, writable);
@@ -187,6 +188,10 @@ try {
 
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
+    const classInput = join(directory, name + '-class.js');
+    writeFileSync(classInput, source.replace(`export ${suspends ? 'async ' : ''}function probe`,
+      `export class Fixture {\nstatic ${suspends ? 'async ' : ''}probe`) +
+      'static intact(value) { return value + 1; }\n}\n');
     const nativeInput = join(directory, name + '-native.js');
     if (ark) writeFileSync(nativeInput, source + observe.toString() + '\n' + samples.toString() +
       `\nsamples(probe, ${suspends}).then(result => print(JSON.stringify(result)));\n`);
@@ -202,6 +207,26 @@ try {
       assert.deepEqual(record.source_failure?.causes, cause, label);
       assert.equal(record.executable, false, label);
 
+      const partial = output + '-class';
+      compile(classInput, partial + '.abc', api, level);
+      execFileSync(structure, [partial + '.abc', partial, '--value-source']);
+      const classManifest = JSON.parse(readFileSync(join(partial, 'manifest.json'), 'utf8'));
+      const classRecord = classManifest.records.find(row => row.source_status !== 2);
+      assert.equal(classRecord.source_status, 4, `${label} class ${JSON.stringify(classRecord.source_failure)}`);
+      assert.equal(classRecord.source_complete, false, label);
+      assert.equal(classRecord.executable, false, label);
+      assert.ok(classRecord.incomplete_source, label);
+      assert.equal(classRecord.source_omitted_members.length, 1, label);
+      assert.deepEqual(classRecord.source_omitted_members[0].causes, cause, label);
+      const draft = readFileSync(join(partial, classRecord.incomplete_source), 'utf8');
+      assert.match(draft, /INCOMPLETE/);
+      assert.match(draft, /static intact\(/);
+      assert.doesNotMatch(draft, /static (?:async )?probe\(/);
+      const {Fixture} = await load(draft);
+      for (const value of [-3, 0, 7, 'a']) assert.equal(Fixture.intact(value), value + 1, label);
+      assert.equal(Object.hasOwn(Fixture, 'probe'), false, label);
+      ++partialClasses;
+
       if (ark) {
         const moduleName = label + '-native';
         const binary = join(directory, moduleName + '.abc');
@@ -214,7 +239,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({compiledRefusals: 12, nativeComparisons}));
+  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, nativeComparisons}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

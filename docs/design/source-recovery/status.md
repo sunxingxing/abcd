@@ -19596,3 +19596,25 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   产物逐字节一致，进程峰值 167,903,232 字节。证据见
   `build/review/vc-data-helper-ordered/` 下的 `checked-frame-operands.log`、
   `frame-observations-final-test.log` 与 `6201-6500-frame-operands/manifest.json`。
+
+### 带帧选择的工作值图与部分源码（2026-11-24，Codex）
+
+- 共用的相位导入器及独立校验器保留运行时帧证明，并检查原始操作、值和边序号。
+  真实方法 9099169 导入了 12,254 个相位、6,121 个操作、12,636 条边及
+  16 个环境观察。尚未证明的槽值保留原 VM 值域。
+- 第 6,463 条 `VCDataHelper.ts` 从整条拒绝转为 17,971 字节的
+  `INCOMPLETE` 源码，清单只列 `filterVerifiableCredentials` 为缺口。
+  部分成员准入复用类归属验证并计入失败方法的准备成本。缺口带原始 PC 5560
+  和工作 PC 4229，未生成占位方法。产物通过 Node 语法检查及 Ark API 18
+  O0/O2 重编译。源码位置表当前为空。
+- 定向 CTest 10/10。API 12/18 O0/O2 的 12 个类夹具均导出可独立验证的
+  兄弟方法，普通函数对应的 12 个拒绝保持原诊断。桌面 Ark VM 的 288 项
+  关闭重入轨迹再次一致。第 6,201–6,500 条复扫 299 完整、1 部分。只有
+  本条清单变化，897 份已有完整产物逐字节一致，进程峰值 167,493,632 字节。
+- 使用名义帧视图的诊断构建确认 PC 134 的缓存取步有已验证的协议来源。
+  原生关闭验证将 try 11 同时归为关闭专属和需要保留，报
+  `CloseCompletionError::kNested`。该诊断未用于发布。生产缺口仍需把真实
+  运行时帧与关闭范围一同接到源码。证据见
+  `build/review/vc-data-helper-ordered/` 下的 `production-frame-draft/`、
+  `checked-working-frames.log`、`frame-draft-tests.log`、
+  `6201-6500-frame-drafts/manifest.json` 和 `nominal-close-region.log`。

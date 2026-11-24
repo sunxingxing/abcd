@@ -91,6 +91,7 @@ class EnvironmentFrames {
   [[nodiscard]] std::variant<EnvironmentFrameAncestor, EnvironmentFrameError>
   ResolveCell(EnvironmentFrameAncestor, CapturedDepth, LexicalSlot) const;
   [[nodiscard]] std::size_t AllocatedBytes() const;
+  [[nodiscard]] std::uint64_t Work() const { return work_; }
 
  private:
   EnvironmentFrames() = default;
@@ -113,6 +114,7 @@ class EnvironmentFrames {
   std::vector<LocalFrame> local_frames_;
   std::optional<EnvironmentIndex> ancestry_;
   std::vector<EnvironmentFrameObservation> observations_;
+  std::uint64_t work_ = 0;
   [[nodiscard]] std::variant<std::uint64_t, EnvironmentFrameError>
   BuildObservations(const ExceptionFlow&, SemanticBudget);
   [[nodiscard]] static std::optional<EnvironmentFrameOperation> Observe(const SemanticOperation&);

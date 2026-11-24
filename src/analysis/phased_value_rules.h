@@ -40,10 +40,25 @@ inline bool SameSlot(const ScalarSlot& a, const ScalarSlot& b) {
 }
 FlowEdgeKind PhaseEdgeKind(ExceptionArcKind kind);
 OperandView PhaseOperands(const SemanticInstruction& instruction, PhaseQuota& quota);
+struct PhaseImportInput {
+  explicit PhaseImportInput(const PhasedValueInput& bound)
+      : flow(bound.flow), ssa(bound.ssa), values(bound.values), frame(bound.frame), bound(&bound) {}
+  explicit PhaseImportInput(const FramedValueInput& framed)
+      : flow(framed.flow), ssa(framed.ssa), values(framed.values), frame(framed.frame),
+        frames(framed.frames.get()) {}
+  const ExceptionFlow& flow;
+  const ExceptionSsa& ssa;
+  const ExceptionValueFlow& values;
+  const abc::FrameLayout& frame;
+  const PhasedValueInput* bound = nullptr;
+  const EnvironmentFrames* frames = nullptr;
+};
 // Traverses every kind of successor from entry; environment absence is checked
 // against this topology, never used as a reachability oracle.
-std::vector<PhaseReachability> CheckPhaseInput(const PhasedValueInput& input, PhaseQuota& quota);
+std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input, PhaseQuota& quota);
 const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input, PhaseQuota& quota);
+[[nodiscard]] std::variant<PhasedImportProof, ValueImportFailure> VerifyPhaseGraph(
+    const ValueProgram&, const PhaseImportInput&, SemanticBudget);
 ValueOperand PhaseLiteral(const ScalarValue& value);
 }  // namespace abcd::analysis::detail
 #endif

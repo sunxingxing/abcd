@@ -413,6 +413,8 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         }
         const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
         const auto* phase = family ? std::get_if<PhasedFileFailure>(&family->cause) : nullptr;
+        const auto* frame = phase ? std::get_if<PhasedFlowFailure>(phase) : nullptr;
+        const bool frame_omission = frame && IsOmittablePhasedFrame(*frame);
         const auto* control_gap = phase ? std::get_if<PhasedControlFailure>(phase) : nullptr;
         const bool control_omission = control_gap && IsOmittablePhasedControl(*control_gap);
         const auto* input = control_omission && control_gap->input_gap ? &*control_gap->input_gap :
@@ -425,13 +427,16 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         const bool normal_gap = proof && proof->kind == analysis::SemanticProofError::kInternalValue;
         if (!member || recovery != RecoveryMode::kAllowPartial || !family || !family->root || !family->method ||
             family->parent.has_value() != family->creation_pc.has_value() ||
-            (!control_omission && !phased_gap && !normal_gap))
+            (!control_omission && !frame_omission && !phased_gap && !normal_gap))
           throw ClassTreeFailure{failure};
         // A retained input gap consumed scratch/work too. Charge before reading
         // the next member; the finishing stage must not charge it a second time.
         if (control_omission && control_gap->allocated_bytes) {
           admit(control_gap->allocated_bytes, 1);
           step(control_gap->work);
+        } else if (frame_omission) {
+          admit(frame->allocated_bytes, 1);
+          step(frame->work);
         } else {
           admit(phased_gap ? input->allocated_bytes : proof->allocated_bytes, 1);
           step(phased_gap ? input->work : proof->work_units);
@@ -644,6 +649,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       if (!family || !family->root || !family->method ||
           family->parent.has_value() != family->creation_pc.has_value()) return {};
       const auto* phase = std::get_if<PhasedFileFailure>(&family->cause);
+      const auto* frame = phase ? std::get_if<PhasedFlowFailure>(phase) : nullptr;
+      const bool frame_omission = frame && IsOmittablePhasedFrame(*frame);
       const auto* control_gap = phase ? std::get_if<PhasedControlFailure>(phase) : nullptr;
       const bool control_omission = control_gap && IsOmittablePhasedControl(*control_gap);
       const auto* input = control_omission && control_gap->input_gap ? &*control_gap->input_gap :
@@ -654,7 +661,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       const bool phased_gap = input && input->cause.kind == analysis::ExceptionInputError::kInternalValue &&
           input->cause.node && input->cause.value;
       const bool normal_gap = proof && proof->kind == analysis::SemanticProofError::kInternalValue;
-      if (!control_omission && !phased_gap && !normal_gap) return {};
+      if (!control_omission && !frame_omission && !phased_gap && !normal_gap) return {};
       // The reader stamps the requested root before traversing validated
       // creation edges. Keep the entire member absent, never splice an unknown
       // child into a prepared family. Other failures cannot become omissions.
@@ -668,6 +675,9 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         if (control_omission && control_gap->allocated_bytes) {
           admit(control_gap->allocated_bytes, 1);
           step(control_gap->work);
+        } else if (frame_omission) {
+          admit(frame->allocated_bytes, 1);
+          step(frame->work);
         } else {
           admit(phased_gap ? input->allocated_bytes : proof->allocated_bytes, 1);
           step(phased_gap ? input->work : proof->work_units);
@@ -675,9 +685,12 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       }
       auto context = resolve();
       admit(context.AllocatedBytes(), 1); step(context.Work());
-      ClassMemberOmission gap{std::move(context), control_omission ? decltype(ClassMemberOmission::failure){*control_gap} : phased_gap ? decltype(ClassMemberOmission::failure){input->cause} :
-          decltype(ClassMemberOmission::failure){*proof}, *family->root, *family->method, family->parent, family->creation_pc,
-          control_omission ? control_gap->working_pc : phased_gap ? input->working_site : normal_input->working_pc};
+      using Gap = decltype(ClassMemberOmission::failure);
+      ClassMemberOmission gap{std::move(context),
+          control_omission ? Gap{*control_gap} : frame_omission ? Gap{*frame} :
+          phased_gap ? Gap{input->cause} : Gap{*proof}, *family->root, *family->method,
+          family->parent, family->creation_pc, control_omission ? control_gap->working_pc :
+          frame_omission ? frame->working_pc : phased_gap ? input->working_site : normal_input->working_pc};
       gap.later_body=family->later_body;
       if (!gap.InputGap()) throw ClassTreeFailure{Error::kMember};
       if(gap.later_body) {

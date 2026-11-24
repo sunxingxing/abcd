@@ -362,5 +362,16 @@ walk of the phi graph for each access or captured cell.
 The real method has 16 observations. The reads at PC 562 and PC 10032 both
 select slot zero above the frame chosen by the loop re-entry phi at PC 132.
 The function created at PC 22993 captures the current PC 180 allocation.
-The working value graph and source output still need to materialize these
-references with the corresponding frame lifetime and slot effects.
+
+The framed importer now attaches that proof to the working scalar graph.
+The common importer and independent correspondence check preserve the
+original phase, operation, value and edge ordinals. Unresolved lexical
+operands keep their original VM domains. This working owner cannot provide
+the separate certified input used for executable source.
+
+Partial class recovery accepts a checked frame conflict as a member omission.
+It uses the validated class creation and method family and charges the failed
+preparation before continuing. The emitted class identifies the omitted
+member. Constructors still require a complete proof. The omitted method
+needs source placement for the selected frame and a compatible iterator-close
+scope and completion proof.

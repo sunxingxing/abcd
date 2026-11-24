@@ -21,21 +21,23 @@ void LinkUse(ValueProgram& graph, OperandUse use) {
   graph.uses.push_back(use);
 }
 }
-std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
-    const PhasedValueInput& input, SemanticBudget budget) {
+static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
+    const PhaseImportInput& input, SemanticBudget budget) {
   try {
     PhaseQuota quota{budget};
     const auto reachable = CheckPhaseInput(input, quota);
-    const auto* reset = ResetProjection(input, quota);
+    const auto* reset = input.bound ? ResetProjection(*input.bound, quota) : nullptr;
     const auto& flow = input.flow;
     const auto values = input.ssa.Values();
     RequirePhase(!flow.instructions.empty(), Error::kInvalidGraph);
     quota.Admit(1, sizeof(ValueProgram));
     ValueProgram graph;
-    graph.arguments = input.proof.arguments;
-    graph.guarded_catches = input.proof.guarded;
-    graph.environment_renewal = input.environments.renewal;
-    graph.environment_demand = input.environments.demand;
+    if (input.bound) {
+      graph.arguments = input.bound->proof.arguments;
+      graph.guarded_catches = input.bound->proof.guarded;
+      graph.environment_renewal = input.bound->environments.renewal;
+      graph.environment_demand = input.bound->environments.demand;
+    }
     quota.Admit(1, sizeof(OperandView));
     quota.Reserve(graph.phases, flow.nodes.size());
     quota.Reserve(graph.blocks, flow.nodes.size());
@@ -188,7 +190,7 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
       LinkUse(graph, {ValueId{incoming.phi.value}, OperandRole::kPhiInput, ReadPurpose::kOperand,
           ValueId{incoming.value.value}, key, {}, {}, {}, graph.values[incoming.phi.value].life});
     }
-    const auto verified = VerifyImportedPhases(graph, input, quota.Remaining());
+    const auto verified = VerifyPhaseGraph(graph, input, quota.Remaining());
     if (const auto* error = std::get_if<ValueImportFailure>(&verified)) return *error;
     quota.Work(std::get<PhasedImportProof>(verified).work);
     quota.Admit(std::get<PhasedImportProof>(verified).allocated_bytes, 1);
@@ -197,6 +199,17 @@ std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
   } catch (const ValueImportFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ValueImportFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) { return ValueImportFailure{Error::kResourceLimit, {}}; }
+}
+std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
+    const PhasedValueInput& input, SemanticBudget budget) {
+  return BuildPhaseGraph(PhaseImportInput{input}, budget);
+}
+std::variant<FramedValueProgram, ValueImportFailure> BuildFramedValues(
+    const FramedValueInput& input, SemanticBudget budget) {
+  auto imported = BuildPhaseGraph(PhaseImportInput{input}, budget);
+  if (auto* graph = std::get_if<ImportedPhases>(&imported))
+    return FramedValueProgram{std::move(*graph), input.frames};
+  return std::get<ValueImportFailure>(imported);
 }
 std::variant<ValueProgram, ValueImportFailure> ImportPhasedValues(
     const PhasedValueInput& input, SemanticBudget budget) {

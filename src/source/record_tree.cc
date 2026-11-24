@@ -906,6 +906,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
                   if (proof.input_gap) return proof.input_gap->cause.kind;
                   return std::get<ExceptionControlRegionFailure>(proof.cause).kind;
                 }
+                else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedFlowFailure>)
+                  return std::get<analysis::EnvironmentFlowFailure>(proof.cause).kind;
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};
@@ -916,21 +918,28 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (const auto* proof = std::get_if<analysis::ExceptionInputFailure>(&gap.failure)) {
             item.node = proof->node; item.value = proof->value;
           }
+          const auto append_causes = [&](const auto& reason) {
+            retain((kMaxFailureCauses + 1) * kMaxFailureDomainBytes);
+            analysis::detail::IdfScratch memory{budget.bytes};std::size_t charged=0;
+            auto causes = std::allocate_shared<FailureCauseChain>(
+                analysis::detail::PrepaidSharedAllocator<FailureCauseChain>{memory,charged});
+            retain(charged);
+            CollectFailureCauses(reason, *causes);
+            if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kRecordBudget);
+            grow_omissions(omission_causes);
+            item.additional_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
+            omission_causes.push_back(std::move(causes));
+          };
+          if (const auto* proof = std::get_if<PhasedFlowFailure>(&gap.failure)) {
+            item.node = proof->renewal->frame_join->phase;
+            append_causes(*proof->renewal);
+          }
           if (const auto* proof = std::get_if<PhasedControlFailure>(&gap.failure)) {
             const auto& region = std::get<ExceptionControlRegionFailure>(proof->cause);
             item.control = region.kind; item.exception_region = region.exception_region;
             if (proof->completion_ports_failure) {
               item.protocol_location=proof->completion_ports_failure->location;
-              retain((kMaxFailureCauses + 1) * kMaxFailureDomainBytes);
-              analysis::detail::IdfScratch memory{budget.bytes};std::size_t charged=0;
-              auto causes = std::allocate_shared<FailureCauseChain>(
-                  analysis::detail::PrepaidSharedAllocator<FailureCauseChain>{memory,charged});
-              retain(charged);
-              CollectFailureCauses(*proof->completion_ports_failure, *causes);
-              if(omission_causes.size()>=UINT32_MAX)throw fail(Error::kRecordBudget);
-              grow_omissions(omission_causes);
-              item.additional_causes=OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
-              omission_causes.push_back(std::move(causes));
+              append_causes(*proof->completion_ports_failure);
             }
           }
           if(gap.later_body && !item.elapsed) {

@@ -138,8 +138,10 @@ std::variant<EnvironmentFrames, EnvironmentFrameError> EnvironmentFrames::Build(
     }
     const auto observed = frames.BuildObservations(flow, {budget.bytes, work});
     if (const auto* failure = std::get_if<Error>(&observed)) return *failure;
-    const auto verified = frames.Verify(flow, {budget.bytes, work - std::get<std::uint64_t>(observed)});
+    work -= std::get<std::uint64_t>(observed);
+    const auto verified = frames.Verify(flow, {budget.bytes, work});
     if (const auto* failure = std::get_if<Error>(&verified)) return *failure;
+    frames.work_ = budget.work - work + std::get<std::uint64_t>(verified);
     return frames;
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
