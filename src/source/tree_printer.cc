@@ -1599,7 +1599,22 @@ class TreePrinter {
         Admit(rendered.allocated_bytes, 1);
         Step(rendered.work);
         written_ += rendered.bytes;
-      } else Key(class_root_->Name());
+      } else if (class_root_->ArkLiteralName()) {
+        if (!scope_ || !scope_->module_enclosure ||
+            !IsModuleFamilyDestination(scope_->family_destination))
+          throw Error::kUnsupportedContext;
+        Step(class_root_->Name().size());
+        Quoted(class_root_->Name());
+        Result().arkts = true;
+      } else {
+        const auto name = class_root_->Name();
+        if (!class_root_->Constructor() && !member && !name.empty() && !IsSourceIdentifier(name)) {
+          // This buffered template already carries the key as its runtime
+          // name. Ark would erase it when recompiling the quoted spelling.
+          Result().javascript_only = true;
+        }
+        Key(name);
+      }
       Append("(");
     } else if (IsMethodCallable(Tree().callable) != start.method) {
       throw Error::kUnsupportedContext;

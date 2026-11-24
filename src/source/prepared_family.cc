@@ -95,7 +95,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::PrepareClass(
     Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
     auto resolution_budget = allowance; resolution_budget.bytes -= sizeof(Storage);
     auto context = Take<ClassTreeContext, ClassContextFailure>(ClassTreeContext::Resolve(
-        file, header, index, lookup, roles, classes, site, identity, resolution_budget));
+        file, header, index, lookup, roles, classes, site, identity, resolution_budget,
+        FamilyReadInput(destination.globals).destination));
     return Prepare(file, header, index, lookup, roles, functions,
         FunctionContext{std::move(context)}, destination, allowance, recovery, modules, creator);
   } catch (const FamilyPrepareFailure& failure) { return failure;

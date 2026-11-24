@@ -6046,3 +6046,15 @@ requires discovery of an intermediate decision before it can use this proof.
 
 差分覆盖 API 12/18 O0/O2、循环携带值、交换、空迭代、多次推进、不同的
 `break`、循环入口旁路和关闭失败。基线的 O2 探针可复现相同的拒绝。
+
+## 类缓冲区的字符串键与运行时方法名（2026-11-24）
+
+类缓冲区的属性键和模板方法的运行时名称分别取证。Ark 前端
+`Helpers::GetName` 为标识符键推断名称，非计算字符串键的方法模板可以保留
+空名称。运行时 `ClassHelper::CreateJSFunctionFromTemplate` 按缓冲区键安装，
+`JSFunction::NameGetter` 从模板方法读取名称。经过模块封闭检查的默认导出
+可以强制保留引号，并由现有 ArkTS 制品标记承载重编译要求。
+
+API 12/18 O0/O2 往返逐项比较键、模板名称、形参数量及原型和静态成员的分界，
+覆盖点号、空格和需要保留引号的普通标识符。普通有名方法作为同类对照。计算键
+和不同的非空模板名仍需要各自的安装或名称证明。

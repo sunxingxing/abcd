@@ -47,7 +47,8 @@ class ClassTreeContext {
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
       const analysis::MethodRoleIndex& roles, const analysis::ClassMethodSites& sites,
       analysis::ClassSiteId site, RouteInputIdentity identity,
-      analysis::SemanticBudget budget = {});
+      analysis::SemanticBudget budget = {},
+      FamilySourceDestination destination = FamilySourceDestination::kUnspecified);
   // Fresh unchanged ReadFunctionValues caller and same file indexes. The class
   // operation must retain its original occurrence and typed heritage input.
   // Resolving a derived owner does not prove the constructor protocol or
@@ -81,6 +82,7 @@ class ClassTreeContext {
   [[nodiscard]] std::optional<analysis::ClassSiteId> Occurrence() const { return occurrence_; }
   [[nodiscard]] const abc::FrameLayout& Frame() const { return frame_; }
   [[nodiscard]] std::u16string_view Name() const { return name_; }
+  [[nodiscard]] bool ArkLiteralName() const { return ark_literal_name_; }
   [[nodiscard]] CallableKind Callable() const { return callable_; }
   [[nodiscard]] Strictness Mode() const { return Strictness::kStrict; }
   [[nodiscard]] std::size_t AllocatedBytes() const { return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t); }
@@ -98,6 +100,7 @@ class ClassTreeContext {
   std::optional<analysis::ClassSiteId> occurrence_;
   abc::FrameLayout frame_;
   CallableKind callable_ = CallableKind::kMethod;
+  bool ark_literal_name_ = false;
   std::u16string name_;
   std::uint64_t work_ = 0;
 };
