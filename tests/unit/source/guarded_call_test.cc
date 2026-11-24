@@ -205,6 +205,14 @@ void Negative(test::GuardedCallCase variant, bool pure_wrapper = false) {
     if (variant == test::GuardedCallCase::kCatchState || variant == test::GuardedCallCase::kOutsideCatch) {
       const auto& detail = std::get<CallPlanFailure>(failure);
       test::Check(detail.reference && detail.reference->checked && detail.reference->checked->kind == GuardedCallError::kCatchState);
+      auto replayed = plan;
+      TreeCheckBudget budget(SemanticBudget{});
+      ComposeCheckedCalls(graph, replayed, budget);
+      test::Check(replayed.checked_compositions.empty() && !replayed.checked_failures.empty());
+      // Rejected checked-call candidates still publish their failure sites,
+      // but the phased indexes used to find those sites have been destroyed.
+      test::Check(budget.ActiveBytes() >= replayed.checked_failures.capacity() * sizeof(GuardedCallFailure));
+      test::Check(budget.ActiveBytes() < budget.Bytes());
     }
     auto changed = plan;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

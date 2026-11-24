@@ -47,6 +47,10 @@ struct PendingCheckedArguments {
   std::vector<OpId> suffixes;
   std::vector<OpId> earlier;
 };
+template <class T>
+std::size_t Storage(const std::vector<T>& values) {
+  return values.capacity() * sizeof(T);
+}
 class Composition {
  public:
   Composition(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr)
@@ -1234,20 +1238,24 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   std::vector<OpId> roots;
   std::vector<OpId> replays;
   std::vector<std::pair<OpId, OpId>> staged;
+  const auto before = budget.ActiveBytes();
   {
     Composition proof(graph, plan, budget, false, transitive);
     proof.ReplayReferences(replay_references);
     roots = proof.Build(edges);
     proof.Account();
-    if (roots.empty()) return false;
-    staged = proof.StagedProjections(edges);
-    if (replay_references) {
-      budget.Array(replays, roots.size());
-      budget.Step(roots.size());
-      std::copy(roots.begin(), roots.end(), replays.begin());
+    if (!roots.empty()) {
+      staged = proof.StagedProjections(edges);
+      if (replay_references) {
+        budget.Array(replays, roots.size());
+        budget.Step(roots.size());
+        std::copy(roots.begin(), roots.end(), replays.begin());
+      }
+      roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
     }
-    roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
   }
+  budget.Release(budget.ActiveBytes() - before - Storage(roots) - Storage(replays) - Storage(staged));
+  if (roots.empty()) return false;
   std::vector<OpEvaluation> original;
   std::vector<OpEvaluation> staged_original;
   if (!staged.empty()) {
@@ -1308,15 +1316,19 @@ std::vector<std::optional<WorkBlockId>> IndexComposedArgumentJoins(const ValuePr
   for (const auto root : plan.phase_compositions) { budget.Step(); any |= needed(root); }
   if (!any) return joins;
   budget.Array(joins, graph.uses.size());
-  Composition proof(graph, plan, budget, false, true);
-  for (const auto root : plan.phase_compositions) {
-    budget.Step();
-    if (!needed(root)) continue;
-    budget.Step(std::bit_width(plan.phase_reference_replays.size()));
-    proof.ReplayReferences(std::binary_search(plan.phase_reference_replays.begin(), plan.phase_reference_replays.end(), root));
-    proof.Verify(root, joins);
+  const auto retained = budget.ActiveBytes();
+  {
+    Composition proof(graph, plan, budget, false, true);
+    for (const auto root : plan.phase_compositions) {
+      budget.Step();
+      if (!needed(root)) continue;
+      budget.Step(std::bit_width(plan.phase_reference_replays.size()));
+      proof.ReplayReferences(std::binary_search(plan.phase_reference_replays.begin(), plan.phase_reference_replays.end(), root));
+      proof.Verify(root, joins);
+    }
+    proof.Account();
   }
-  proof.Account();
+  budget.Release(budget.ActiveBytes() - retained);
   return joins;
 }
 void ComposePhaseExpressions(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
@@ -1344,21 +1356,30 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   std::optional<std::vector<OpId>> remaining_regular;
   PendingCheckedArguments pending;
   bool completed_arm = false;
+  const auto before = budget.ActiveBytes();
   {
     Composition proof(graph, plan, budget, true, transitive);
     roots = proof.Build(edges, transitive ? &pending : nullptr);
     // An unsuccessful fallback keeps the earlier located refusal.
     if (!transitive) proof.Failures(plan.checked_failures);
     proof.Account();
-    if (roots.empty()) return;
-    completed_arm = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
-      budget.Step(); return plan.operations[root.value].kind == EvaluationKind::kPhiInput;
-    });
-    roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
-    if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
-          budget.Step(); return proof.Covers(root);
-        })) remaining_regular = proof.MergeRoots(plan.phase_compositions, {});
+    if (!roots.empty()) {
+      completed_arm = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
+        budget.Step(); return plan.operations[root.value].kind == EvaluationKind::kPhiInput;
+      });
+      roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
+      if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
+            budget.Step(); return proof.Covers(root);
+          })) remaining_regular = proof.MergeRoots(plan.phase_compositions, {});
+    }
   }
+  // The completed proof's indexes no longer coexist with selection replay
+  // or a subsequent pass. Candidate outputs and located refusals still do.
+  const auto retained = (transitive ? 0 : Storage(plan.checked_failures)) +
+      (remaining_regular ? Storage(*remaining_regular) : 0) +
+      Storage(roots) + Storage(pending.suffixes) + Storage(pending.earlier);
+  budget.Release(budget.ActiveBytes() - before - retained);
+  if (roots.empty()) return;
   std::vector<OpEvaluation> original;
   budget.Admit(edges.size(), sizeof(OpEvaluation)); original.reserve(edges.size());
   budget.Admit(original.capacity() - edges.size(), sizeof(OpEvaluation));
@@ -1368,6 +1389,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   }
   auto previous = std::move(plan.checked_compositions);
   plan.checked_compositions = std::move(roots);
+  const auto before_replay = budget.ActiveBytes();
   bool accepted;
   if (pending.suffixes.empty() && pending.earlier.empty()) {
     accepted = RefreshPhaseSelectionExecutions(graph, plan, budget, completed_arm);
@@ -1375,9 +1397,13 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     std::vector<std::optional<WorkBlockId>> joins;
     budget.Array(joins, graph.uses.size());
     if (!pending.suffixes.empty()) {
-      Composition suffixes(graph, plan, budget, true, true);
-      for (const auto call : pending.suffixes) suffixes.Verify(call, joins, {}, ReferenceProof::kArgumentSuffix);
-      suffixes.Account();
+      const auto retained = budget.ActiveBytes();
+      {
+        Composition suffixes(graph, plan, budget, true, true);
+        for (const auto call : pending.suffixes) suffixes.Verify(call, joins, {}, ReferenceProof::kArgumentSuffix);
+        suffixes.Account();
+      }
+      budget.Release(budget.ActiveBytes() - retained);
     }
     accepted = AdoptComposedSelectionOperands(graph, plan, budget, joins, pending.suffixes, pending.earlier);
   }
@@ -1389,6 +1415,8 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     if (remaining_regular) plan.phase_compositions = std::move(*remaining_regular);
     return;
   }
+  // Rejected selection replay publishes no replacement ownership or storage.
+  budget.Release(budget.ActiveBytes() - before_replay);
   for (std::size_t i = 0; i < edges.size(); ++i) { budget.Step(); plan.operations[edges[i].first.value] = original[i]; }
   plan.checked_compositions = std::move(previous);
 }
