@@ -20542,3 +20542,19 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   状态改变，其他 1,482 份已有产物逐字节一致。峰值 RSS 为 159,924,224 字节。
   证据位于 `build/review/ordered-7319/`，包括 `verified-7201-7500/manifest.json`、
   `verified-ctest.log`、`verified-comparison.json` 和 `native-comparison.json`。
+
+### 第 7,367 条对象初始化与异常快照（2026-11-24，Codex）
+
+- `AIXFormatter.normalizedSpm`（9765597）的对象分配和后续字段求值
+  具有不同的 catch 快照。字面量求值计划现在复用原位暂存路径，分别保留
+  字段的求值顺序和异常状态，继续校验对象存储、所有权和生命周期。
+- API 12/18 的 O0/O2 比较 36 个新增场景，覆盖平坦及嵌套对象、非抛出
+  路径、每处 getter 的异常，以及 catch 观察到的首次值和更新值。旧构建
+  拒绝新样例。定向 CTest 9/10，`phased_literal_test` 的
+  `std::bad_variant_access` 在变更前构建上也能复现。
+- 第 7,201 至 7,500 条复扫仍为 294/300 完整，1,484 份已有产物
+  逐字节一致。进程峰值 RSS 为 173,146,112 字节。第 7,367 条通过原字面量
+  拒绝点后，在 PC 1333 的显式接收者调用拒绝。PC 1152 的绑定检查、
+  PC 1178 的成员读取和后续参数中的多个有副作用事件需要各自保持求值位置。
+  证据位于 `build/review/ordered-7367/` 的 `staging-comparison.json`、
+  `staging-ctest.log`、`snapshot-fixed.log` 和 `phase-probe.log`。
