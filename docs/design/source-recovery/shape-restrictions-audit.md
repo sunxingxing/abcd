@@ -6034,3 +6034,15 @@ original incoming edge. The memoized census only proposes containment;
 truth-domain, effect order, and keep-edge ownership remain independent
 requirements for publication and verification. A four-term O2 probe still
 requires discovery of an intermediate decision before it can use this proof.
+
+## 自然耗尽路径上的求值和边复制（2026-11-24）
+
+当 `for…of` 的自然耗尽和显式退出最终汇合时，按原相位顺序记录自然耗尽路径
+上的纯值快照和 φ 边复制。原图上的可达前驱证明该段路径只有耗尽入口。快照在
+其原始边复制前求值，`break` 经过原有的关闭和续接逻辑，绕过这段路径。
+树流校验逐项重建快照来源、目标绑定和边复制归属。该证明允许任意数量的快照
+和退出路径，当前覆盖单后继的耗尽续接。存在内部条件分支或可观察求值的续接
+需要独立的控制归属和效果顺序证明。
+
+差分覆盖 API 12/18 O0/O2、循环携带值、交换、空迭代、多次推进、不同的
+`break`、循环入口旁路和关闭失败。基线的 O2 探针可复现相同的拒绝。

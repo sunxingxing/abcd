@@ -85,6 +85,7 @@ struct ForOfTransferCopies {
   std::optional<ForOfLoopResume> resume;
   bool operator==(const ForOfTransferCopies&) const = default;
 };
+using ForOfExhaustionStep = std::variant<analysis::OpId, analysis::EdgeId>;
 struct ForOfExitCopies {
   // Per iterator, ordered from the innermost continuation outwards.
   std::vector<std::uint32_t> offsets;
@@ -93,7 +94,8 @@ struct ForOfExitCopies {
   std::vector<std::optional<std::uint32_t>> transfers;
   std::vector<ForOfCopyPlacement> edges;
   std::vector<std::uint32_t> exhaustion_offsets;
-  std::vector<analysis::EdgeId> exhaustion_edges;
+  std::vector<ForOfExhaustionStep> exhaustion_steps;
+  std::vector<std::uint8_t> exhaustion_roots;
   std::vector<std::uint8_t> private_slots, private_phis;
   bool operator==(const ForOfExitCopies&) const = default;
   std::optional<std::uint32_t> Transfer(ControlId id) const {
@@ -113,10 +115,13 @@ struct ForOfExitCopies {
   }
   bool Private(CatchSlotId slot) const { return !private_slots.empty() && private_slots[slot.value]; }
   bool Private(analysis::ValueId phi) const { return !private_phis.empty() && private_phis[phi.value]; }
-  std::span<const analysis::EdgeId> Exhaustion(std::uint32_t protocol) const {
+  bool ExhaustionRoot(analysis::OpId op) const {
+    return !exhaustion_roots.empty() && exhaustion_roots[op.value];
+  }
+  std::span<const ForOfExhaustionStep> Exhaustion(std::uint32_t protocol) const {
     if (exhaustion_offsets.empty()) return {};
     const auto first = exhaustion_offsets[protocol];
-    return std::span(exhaustion_edges).subspan(first, exhaustion_offsets[protocol + 1] - first);
+    return std::span(exhaustion_steps).subspan(first, exhaustion_offsets[protocol + 1] - first);
   }
   std::uint32_t First(std::uint32_t protocol) const {
     return offsets.empty() ? 0 : offsets[protocol];

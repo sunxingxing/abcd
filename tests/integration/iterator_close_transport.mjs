@@ -61,6 +61,14 @@ const variants = {
   }`,
 };
 
+// The O2 exhaustion edge reads a materialized loop-carried value before
+// joining two break routes. In the second form both carried values stay live
+// and the backedge swaps them before the next iteration.
+const exhaustion = {
+  carry: 'left = right; right = item;',
+  swap: 'const saved = left; left = right; right = saved;',
+};
+
 const nested = `export function select(values, check) {
   let saved = 0;
   try {
@@ -279,6 +287,36 @@ try {
                 `${name}/O${optimization}/${length}/${at}/${fail}/${outcome}`);
               cases++;
             }
+    }
+  }
+  for (const [name, update] of Object.entries(exhaustion)) {
+    const source = `export function select(items, choose, first, second, active) {
+      let left = first, right = second;
+      if (active) {
+        for (const item of items) {
+          if (!item) continue;
+          if (choose(item) === 1) { left = right; break; }
+          if (choose(item) === 2) { right = item; break; }
+          ${update}
+        }
+      }
+      return [left, right];
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
+    const first = {initial: 'left'}, second = {initial: 'right'};
+    const route = (select, active, mode) => (values, check) =>
+      select(values, item => check(item) ? mode : 0, first, second, active);
+    for (const api of [12, 18]) for (const optimization of [0, 2]) {
+      const actual = await recover(`exhaustion-${name}`, source, optimization, api);
+      for (const active of [false, true]) for (const mode of [1, 2]) {
+        const recovered = route(actual, active, mode), original = route(expected, active, mode);
+        for (const length of [0, 1, 3]) for (const at of [-1, 0, 1, 2])
+          for (const fail of [0, 1, 2]) for (const outcome of ['object', 'missing', 'null', 'primitive', 'getter throws', 'call throws']) {
+            assert.deepEqual(trace(recovered, length, at, fail, outcome), trace(original, length, at, fail, outcome),
+              `exhaustion-${name}/API${api}/O${optimization}/${active}/${mode}/${length}/${at}/${fail}/${outcome}`);
+            cases++;
+          }
+      }
     }
   }
   const expected = (await import('data:text/javascript,' + encodeURIComponent(nested))).select;

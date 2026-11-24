@@ -2145,7 +2145,21 @@ class FlowCheck {
       Require(sequences_.Child(scope->first_child) == statement, Error::kSequence);
       std::uint32_t copy = 1;
       edges_->Consume(loop.exhausted, *scope, copy);
-      for (const auto edge : exits.Exhaustion(i)) edges_->Consume(edge, *scope, copy, true);
+      for (const auto& step : exits.Exhaustion(i)) {
+        budget_.Step();
+        if (const auto* edge = std::get_if<analysis::EdgeId>(&step)) {
+          edges_->Consume(*edge, *scope, copy, true);
+        } else {
+          const auto id = std::get<analysis::OpId>(step);
+          LocationScope witness(*this, At(id));
+          Require(copy < scope->child_count && !flow_.statements[id.value], Error::kSequence);
+          const auto statement = sequences_.Child(scope->first_child + copy++);
+          const auto& root = tree_.statements[statement.value];
+          Require(root.origin.value == graph_.ops[id.value].origin.value, Error::kPlacement);
+          flow_.statements[id.value] = statement;
+          RootStatement(id, root.statement);
+        }
+      }
       for (auto r = first; r < end; ++r) {
         budget_.Step();
         if (r == first || !exits.routes[r - 1].resume) {
@@ -2268,6 +2282,7 @@ class FlowCheck {
           const analysis::OpId id = predicate.value_or(analysis::OpId{source.first_op.value + i});
           LocationScope witness(*this, At(id)); location_.statement = region.block;
           const auto& op = graph_.ops[id.value];
+          if (iteration_ && iteration_->exit_copies.ExhaustionRoot(id)) continue;
           if(iteration_ && evaluation_.operations[id.value].kind==EvaluationKind::kForOfEvent) {
             Iteration(id,block,child,predicate.has_value());continue;
           }
@@ -2392,13 +2407,16 @@ class FlowCheck {
             Require(thrown != nullptr, Error::kPlacement);
             flow_.expressions[id.value] = thrown->value;
           } else {
-            const auto* expression = std::get_if<ExpressionStmt>(&syntax);
-            Require(expression != nullptr, Error::kSequence);
             const auto owner = evaluation_.operations[id.value].kind == EvaluationKind::kGuardedCellRead
                 ? *GuardedPeer(evaluation_, id) : id;
-            RootExpression(owner, expression->expression);
+            RootStatement(owner, syntax);
           }
         }
+  }
+  void RootStatement(analysis::OpId id, const TreeStatement& syntax) {
+    const auto* expression = std::get_if<ExpressionStmt>(&syntax);
+    Require(expression != nullptr, Error::kSequence);
+    RootExpression(id, expression->expression);
   }
   ScopeId NativeActivation(ScopeId scope) const {
     return native_activations_.empty() ? scope : native_activations_[scope.value].value_or(scope);
