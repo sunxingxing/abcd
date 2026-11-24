@@ -28,6 +28,12 @@ overlap. An ordinary enclosing user try remains ordinary. Raw completion replay
 includes the surviving await/yield and array-pattern normalization certificates,
 so folded coordinates cannot be interpreted as undecorated bytecode.
 
+An enclosing handler may contain several iterator protocols. The port
+certificate indexes the presence of the handler by TryId for boundary
+classification. Each close still carries its protocol, actual entry edge,
+pending payload and original continuation. Replaying the projection checks
+the index against the original exception scopes and candidate scan.
+
 ## Nested routes and coverage
 
 `close_entries`, `close_boundary`, `close_loop_body`, `close_completion`, and

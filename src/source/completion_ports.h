@@ -165,7 +165,9 @@ struct CompletionPorts {
   std::vector<CompletionQualifiedPort> qualified;
   std::vector<CompletionQualifiedTransition> transitions;
   std::vector<std::optional<std::uint32_t>> roots;
-  std::vector<std::optional<IteratorProtocolId>> wrappers;
+  // Presence by TryId. An enclosing handler can serve several protocols;
+  // each close retains its protocol and original entry independently.
+  std::vector<std::uint8_t> enclosing_handlers;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };

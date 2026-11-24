@@ -15,6 +15,8 @@ const relayed = transfer => `for (const item of iterable) {
   catch (error) { throw error; }
 }`;
 const bodies = {
+  sharedCatch: {reentry: true,
+    body: `try { after('enter handler'); } catch (error) { ${loop} ${loop} return error; }`},
   sequential: {body: `${forwarding} ${iteration} after(result);`},
   disjoint: {body: `if (choose(result)) { ${iteration} } else { ${forwarding} }`},
   nested: {body: `${forwarding} try { ${loop} } catch (error) { throw error; }`},
@@ -70,7 +72,13 @@ function trace(assess, selected, failure, selectedLoop) {
         call(`choose ${input}`);
         return input === selected && (selectedLoop === undefined || selectedLoop === count.get('acquire'));
       },
-      input => call(input === exception ? 'after exception' : 'after value', input));
+      input => {
+        if (input === 'enter handler') {
+          call('enter handler');
+          throw exception;
+        }
+        call(input === exception ? 'after exception' : 'after value', input);
+      });
     return {events, result: result === exception ? 'same exception' : result};
   } catch (error) {
     assert.equal(error, exception);

@@ -288,6 +288,8 @@ int main(int argc, char** argv) {
     Check(std::get<CompletionPortFailure>(verify(broken)).kind == CompletionPortError::kCoverage);
     broken = ports; broken.contexts[0].value++;
     Check(std::get<CompletionPortFailure>(verify(broken)).kind == CompletionPortError::kProtection);
+    broken = ports; broken.enclosing_handlers[0] ^= 1;
+    Check(std::get<CompletionPortFailure>(verify(broken)).kind == CompletionPortError::kProtection);
     broken = ports; broken.entries[0].original.edge.successor++;
     Check(std::get<CompletionPortFailure>(verify(broken)).kind == CompletionPortError::kEntry);
     broken = ports; broken.exits[0].original.pending.kind = PendingCompletionKind::kNormal;
