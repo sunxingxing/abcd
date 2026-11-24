@@ -11,6 +11,7 @@
 #include "abcd/source/module_enclosure.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
 #include "class_self_deferred.h"
+#include "class_inner_scope.h"
 #include "runtime_name.h"
 #include "sendable_class.h"
 #include "sendable_types.h"
@@ -582,8 +583,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     const auto destination = [&]() -> FamilyDestination {
       if (next_owner > std::numeric_limits<std::uint32_t>::max())
         throw ClassTreeFailure{Error::kResourceLimit};
-      return {Strictness::kStrict, globals, FunctionFragment::kClassMember,
+      FamilyDestination result{Strictness::kStrict, globals, FunctionFragment::kClassMember,
           {static_cast<std::uint32_t>(next_owner)}, source_parent ? &*source_parent : nullptr};
+      if (tree.sendable) result.class_name = tree.name;
+      return result;
     };
     const auto finish = [&]() -> std::variant<PreparedFamily, FamilyPrepareFailure> {
       if (prepared_body >= bodies.size())
@@ -936,6 +939,18 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       auto types=PrepareSendableTypes(tree,budget);
       if(const auto* error=std::get_if<SendableFailure>(&types))throw ClassTreeFailure{LocateSendable(*error,creator,operation)};
       const auto cost=std::get<SendableTypeCost>(types);admit(cost.allocated_bytes,1);step(cost.work);
+    }
+    if (tree.sendable) {
+      const auto uses_class = [&](const PreparedFamily& family) {
+        for (const auto& member : family.Family().members) {
+          step(1);
+          if (member.tree.class_scope && member.tree.class_scope->Sendable()) return true;
+        }
+        return false;
+      };
+      tree.sendable_needs_name = uses_class(*tree.constructor);
+      for (const auto& member : tree.members)
+        if (member && uses_class(*member)) tree.sendable_needs_name = true;
     }
     std::uint64_t sendable_work=0;
     if(const auto error=VerifySendableClass(tree,true,budget,&sendable_work))throw ClassTreeFailure{LocateSendable(*error,creator,operation)};

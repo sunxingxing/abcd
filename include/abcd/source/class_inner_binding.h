@@ -14,5 +14,14 @@ struct ClassInnerBinding {
            allocation == other.allocation && slot.value == other.slot.value;
   }
 };
+// The SFunctionEnv records the constructor of the actual ClassCreation
+// occurrence. These pool coordinates belong to that creator, not a member.
+struct SendableClassBinding {
+  abc::EntityOffset creator;
+  abc::CodeOffset pc;
+  abc::PoolIndex constructor, literal;
+  bool operator==(const SendableClassBinding&) const = default;
+};
+using ClassNameBinding = std::variant<ClassInnerBinding, SendableClassBinding>;
 }  // namespace abcd::source
 #endif

@@ -1450,8 +1450,8 @@ class TreePrinter {
         name.named ? (known && !grouped ? ClassPrintForm::kBareNamedExpression : ClassPrintForm::kNamedExpression) : ClassPrintForm::kExpression);
   }
   void ClassCreation(const ClassExpr& node, ExprId expression, ClassPrintForm form) {
-    if (node.definition && node.definition->class_self &&
-        node.definition->class_self->certificate) {
+    if (node.definition && (node.definition->sendable_needs_name ||
+        (node.definition->class_self && node.definition->class_self->certificate))) {
       const auto name = Names().Lookup(*node.definition);
       Step(name.work);
       // A certified inner reference requires an actual native name. The
@@ -3272,7 +3272,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         tree.callable !=
         (form == ClassPrintForm::kDerivedBody ? CallableKind::kDerivedConstructor : CallableKind::kBaseConstructor))
       return Failure::kUnsupportedContext;
-    if (tree.class_self && tree.class_self->certificate &&
+    if ((tree.sendable_needs_name || (tree.class_self && tree.class_self->certificate)) &&
         (form == ClassPrintForm::kExpression ||
          form == ClassPrintForm::kInferredExpression))
       return Failure::kUnsupportedContext;
@@ -3328,7 +3328,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (converted.ec != std::errc{}) throw Failure::kUnsupportedContext;
       append(std::string_view(buffer.data(), static_cast<std::size_t>(converted.ptr - buffer.data())));
     };
-    const FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kClassMember, {}, nullptr, parent};
+    FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kClassMember, {}, nullptr, parent};
+    if (tree.sendable_needs_name) destination.sendable_class = &tree;
     const auto member = [&](const PreparedFamily& family, const ClassKeyWriter* key = nullptr) {
       auto printed = family.PrintDraft(destination, output, {limit.bytes - result.bytes}, budget, indent + 1, prepared, key);
       if (const auto* failure = std::get_if<FamilyPrepareFailure>(&printed)) throw *failure;

@@ -6,12 +6,25 @@
 using namespace abcd;
 using namespace abcd::source;
 void Check(bool v,std::source_location at=std::source_location::current()) {if(!v){std::cerr<<at.line()<<": Sendable proof failed\n";std::abort();}}
+template<class T> void Explain(const T& error) {
+  std::cerr << typeid(T).name();
+  if constexpr (std::is_enum_v<T>) std::cerr << ' ' << static_cast<unsigned>(error);
+  if constexpr (requires { error.method.has_value(); })
+    if (error.method) std::cerr << " method " << error.method->value;
+  std::cerr << '\n';
+  if constexpr (requires { error.cause.index(); }) std::visit([](const auto& cause) { Explain(cause); }, error.cause);
+  else if constexpr (requires { error.cause; }) Explain(error.cause);
+  else if constexpr (requires { error.kind; }) Explain(error.kind);
+}
 template<class T,class... V>T Take(std::variant<V...> v,std::source_location at=std::source_location::current()) {
   if(auto* t=std::get_if<T>(&v))return std::move(*t);
-  std::cerr<<at.line()<<": variant "<<v.index()<<'\n';std::abort();
+  std::cerr<<at.line()<<": variant "<<v.index()<<'\n';
+  std::visit([](const auto& value) { Explain(value); }, v);
+  std::abort();
 }
 int main(int argc,char** argv) {
-  Check(argc==2);
+  const bool print_named_class = argc == 3 && std::string_view(argv[2]) == "--print-named-class";
+  Check(argc == 2 || print_named_class);
   for(unsigned mask=0;mask<256;++mask)Check(PrimitiveSendableType({static_cast<std::uint8_t>(mask)})==(mask && !(mask&40)));
   auto file=Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=Take<corpus::FileFingerprint>(file->Fingerprint());
@@ -22,6 +35,29 @@ int main(int argc,char** argv) {
   const auto functions=Take<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(*file,header,index,lookup));
   auto build=[&](analysis::SemanticBudget b=analysis::SemanticBudget{}){return analysis::ClassMethodSites::Build(*file,header,index,lookup,b);};
   const auto classes=Take<analysis::ClassMethodSites>(build());
+  if (print_named_class) {
+    const auto entry = std::ranges::find_if(index.methods, [](const auto& method) { return method.name == "func_main_0"; });
+    Check(entry != index.methods.end() && entry->code.has_value());
+    const auto position = abc::MethodPosition{static_cast<std::uint32_t>(entry - index.methods.begin())};
+    const auto identity = MakeRouteInputIdentity(hash, header);
+    const auto function = Take<FileFunction>(ReadFunctionValues(
+        *file, header, index, position, identity, InputCaptureMode::kConditional));
+    const CreatorClassInput input{*file, header, index, lookup, roles, functions, classes, function,
+        identity, {entry->offset, {0}, {0}}};
+    auto plan = Take<CreatorClasses>(DiscoverCreatorClasses(input));
+    Check(plan.tasks.size() == 1);
+    Take<CreatorClassCost>(PrepareCreatorClasses(input, plan, nullptr, {10}, RecoveryMode::kCompleteOnly));
+    Take<CreatorClassCost>(FinishCreatorClasses(input, plan, nullptr, {10}, nullptr, RecoveryMode::kCompleteOnly));
+    auto& tree = *plan.tasks.front().tree;
+    Check(tree.sendable_needs_name);
+    Check(!VerifySendableClass(tree, true));
+    tree.sendable_needs_name = false;
+    Check(VerifySendableClass(tree, true)->kind == SendableError::kCorrespondence);
+    tree.sendable_needs_name = true;
+    const auto printed = Take<PrintedClassTree>(PrintClassTree(tree, std::cout));
+    Check(!printed.incomplete);
+    return 0;
+  }
   std::size_t lo=0,hi=analysis::SemanticBudget{}.bytes;
   while(lo<hi){const auto mid=lo+(hi-lo)/2;if(std::holds_alternative<analysis::ClassMethodSites>(build({mid})))hi=mid;else lo=mid+1;}
   Check(lo>0 && std::holds_alternative<analysis::ClassMethodSites>(build({lo,classes.Work()})));

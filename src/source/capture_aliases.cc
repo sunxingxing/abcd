@@ -63,7 +63,7 @@ std::variant<CaptureAliases, CaptureTreeError> BindCaptureAliases(
       const auto& source = tree.symbols[symbol.value];
       if (source.kind == BindingKind::kClassInner) {
         Require(tree.class_scope && tree.class_inner &&
-            tree.class_inner->binding == tree.class_scope->Scope().binding &&
+            tree.class_inner->binding == tree.class_scope->Binding() &&
             source.scope == tree.class_inner->scope &&
             source.name == tree.class_inner->name &&
             source.declaration == DeclarationKind::kConst, Error::kCell);
