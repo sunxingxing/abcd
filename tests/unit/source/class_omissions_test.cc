@@ -5,6 +5,7 @@
 #include "../../../src/source/phased_body.h"
 #include "../../../src/source/family_route_failure.h"
 #include "../../../src/source/method_timing.h"
+#include "../../../src/source/tree_checks.h"
 #include "abcd/analysis/class_method_sites.h"
 #include "abcd/analysis/method_roles.h"
 #include <algorithm>
@@ -74,6 +75,30 @@ void TimedScopes() {
     Check(false);
   } catch (const source::MethodTimeout& failure) {
     Check(failure.method == outer && failure.elapsed == 2001ms && warnings == 2);
+  }
+}
+
+void TimedAnalysisPolling() {
+  using namespace std::chrono_literals;
+  constexpr unsigned visits = 256;
+  source::MethodElapsed elapsed;
+  source::MethodTimingSession session(Warn, ManualClock);
+  source::TreeCheckBudget budget({0, visits * 2});
+  slow_method = {1};
+  manual_now = {};
+  warnings = 0;
+  source::MethodTiming timing(slow_method, elapsed);
+  delay = 1s;
+  manual_now += delay;
+  for (unsigned i = 0; i < visits; ++i) budget.Step();
+  Check(warnings == 1 && budget.Work() == visits);
+  delay = 2001ms;
+  manual_now += 1001ms;
+  try {
+    for (unsigned i = 0; i < visits; ++i) budget.Step();
+    Check(false);
+  } catch (const source::MethodTimeout& failure) {
+    Check(failure.method == slow_method && failure.elapsed == delay && warnings == 1);
   }
 }
 
@@ -198,6 +223,7 @@ void TimedClosure(const char* fixture) {
 int main(int argc, char** argv) {
   if (argc == 4) {
     TimedScopes();
+    TimedAnalysisPolling();
     TimedExport(argv[1], argv[2]);
     TimedClosure(argv[3]);
     return 0;
