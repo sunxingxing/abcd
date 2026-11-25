@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -28,8 +29,8 @@ async function load(source, dependency) {
   const intrinsics = realmIntrinsics(context);
   const module = new vm.SourceTextModule(source, { context });
   const modules = new Map([['root', module]]);
-  await module.link(specifier => {
-    assert.equal(specifier, '@normalized:N&&&commons/Index&1.0.0');
+  await linkFixture(module, specifier => {
+    assert.equal(specifier, 'commons/Index');
     assert.ok(dependency, 'missing independent dependency fixture');
     if (!modules.has(specifier)) modules.set(specifier, new vm.SourceTextModule(dependency, { context }));
     return modules.get(specifier);
@@ -117,7 +118,7 @@ try {
         // initializes. Native module read must preserve its ReferenceError.
         const module = new vm.SourceTextModule(candidate, { identifier: 'home' });
         const cycle = new vm.SourceTextModule('import "home"; export let BreakpointType = class {};');
-        await module.link(specifier => specifier === 'home' ? module : cycle);
+        await linkFixture(module, specifier => specifier === 'home' ? module : cycle);
         await assert.rejects(cycle.evaluate(), { name: 'ReferenceError' });
       }
     }

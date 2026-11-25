@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -56,9 +57,9 @@ async function observe(source, serialized, code, failAt, mutate) {
   const context = vm.createContext({JSON: json,
     AppStorage: {setOrCreate(key, value) { event('store', key, value); }}});
   const root = new vm.SourceTextModule(source, {context}), modules = new Map();
-  await root.link(name => {
+  await linkFixture(root, name => {
     if (!modules.has(name)) {
-      const named = name === '@normalized:N&&&commons/Index&1.0.0';
+      const named = name === 'commons/Index';
       modules.set(name, new vm.SyntheticModule(named ? ['WindowUtil'] : ['default'], function() {
         this.setExport(named ? 'WindowUtil' : 'default', named ? WindowUtil :
           name === '@ohos:hilog' ? hilog : class {});

@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -28,7 +29,7 @@ const methods = [
   ['onForeground', 0], ['onBackground', 0], ['registerDefaultEvent', 0], ['registerIMEvent', 0],
   ['registerBackgroundEvent', 0], ['registerVoIPEvent', 0], ['registerEvent', 0],
 ];
-const serviceSpecifier = '@normalized:N&&&entry/src/main/ets/service/VoipCallService&';
+const serviceSpecifier = 'entry/src/main/ets/service/VoipCallService';
 async function observe(source, scenario) {
   const trace = [], callbacks = [], requests = [], originals = new Map();
   const token = {}, abort = {}, failure = {};
@@ -115,7 +116,7 @@ async function observe(source, scenario) {
   ]);
   const dependencies = new Map();
   const module = new vm.SourceTextModule(source, {context});
-  await module.link(name => {
+  await linkFixture(module, name => {
     assert.ok(hosts.has(name), name);
     if (!dependencies.has(name)) {
       const [exportName, value] = hosts.get(name);
@@ -261,7 +262,7 @@ async function connected(abilitySource, serviceSource, reverse, reject) {
     ['@hms:core.push.pushService', push], ['@hms:telephony.voipCall', voip], ['@ohos:multimedia.image', image],
   ]);
   const dependencies = new Map();
-  await module.link(name => {
+  await linkFixture(module, name => {
     if (name === serviceSpecifier) return service;
     assert.ok(hosts.has(name), name);
     if (!dependencies.has(name)) dependencies.set(name, new vm.SyntheticModule(['default'], function() {

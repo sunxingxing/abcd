@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {stripTypeScriptTypes} from 'node:module';
@@ -7,7 +8,7 @@ const [sourcePath, pairedPath] = process.argv.slice(2);
 const source = await readFile(sourcePath, 'utf8');
 // Generation has already completed using only ABC; this is an independent oracle.
 const paired = stripTypeScriptTypes(await readFile(pairedPath, 'utf8'));
-const specifier = '@normalized:N&&&shopping/src/main/ets/constants/HomeConstants&1.0.0';
+const specifier = 'shopping/src/main/ets/constants/HomeConstants';
 assert.match(source, /constructor\(\)/);
 assert.match(source, /this\.tabBarList\s*=\s*\[\]/);
 assert.match(source, /\.map\(/);
@@ -20,7 +21,7 @@ async function load(text, constants) {
     this.setExport('HomeConstants', constants);
   }, {context});
   const module = new vm.SourceTextModule(text, {context});
-  await module.link(name => { assert.equal(name, specifier); return dependency; });
+  await linkFixture(module, name => { assert.equal(name, specifier); return dependency; });
   assert.throws(() => module.namespace.HomeModel, {name: 'ReferenceError'});
   await module.evaluate();
   return {C: module.namespace.HomeModel, dependency};

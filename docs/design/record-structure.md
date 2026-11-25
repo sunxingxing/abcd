@@ -57,9 +57,9 @@ Entry and package are different producer fields: equality is not a prerequisite.
 There is no sidecar, source map, embedded source-code or named-file read.
 
 Plan the producer namespaces once for the whole index. A single entry and
-package version emits `package/relative-stem`; multiple entries add the entry
+package version emits `package/relative-stem`; packages shared between entries add the entry
 prefix, and multiple versions within one entry/package add the version between
-package and relative stem. Sort the full entry/package/version key, then scan
+package and relative stem. Sort the full package/entry/version key, then scan
 each group once. Record order, entity IDs and sample names cannot select a
 filename. Forward-slash package components (including scoped packages) use the
 same component encoder. The output language remains `.mjs`; the original
@@ -69,7 +69,7 @@ Valid UTF-16 scalar filenames convert to canonical UTF-8, then use the common
 reversible ASCII percent encoder. Scalar conversion follows
 [RFC 3629 sections 3–4](https://www.rfc-editor.org/rfc/rfc3629); unpaired
 surrogates never become replacement characters. Literal percent bytes are
-escaped separately. Diagnostic/archive stems remain descriptor-based and
+escaped separately. A literal @ remains readable in a scoped package path. Diagnostic/archive stems remain descriptor-based and
 entity-qualified. The public descriptor-only overload retains its behavior.
 Source AST semantics and method rules revision 137 are unchanged: this is a
 fresh export path plan, outside method recovery/caching.

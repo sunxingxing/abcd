@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -43,12 +44,12 @@ async function observe(source, method, parsed, failAt, replace) {
         new vm.SyntheticModule(['default'], function() {this.setExport('default', class UIAbility {});}, {context}) :
         name === '@ohos:hilog' ? new vm.SyntheticModule(['default'], function() {this.setExport('default', hilog);}, {context}) :
         name === '@hms:core.push.pushService' ? new vm.SyntheticModule(['default'], function() {this.setExport('default', pushService);}, {context}) :
-        name.startsWith('@normalized:') ? new vm.SyntheticModule(['VoipCallService'], function() {this.setExport('VoipCallService', {});}, {context}) : null;
+        name === 'entry/src/main/ets/service/VoipCallService' ? new vm.SyntheticModule(['VoipCallService'], function() {this.setExport('VoipCallService', {});}, {context}) : null;
       assert.ok(module, name); stubs.set(name, module);
     }
     return stubs.get(name);
   };
-  const module = new vm.SourceTextModule(source, {context}); await module.link(dependency); await module.evaluate();
+  const module = new vm.SourceTextModule(source, {context}); await linkFixture(module, dependency); await module.evaluate();
   // Only the two registration methods and their recovered callbacks are tested.
   // Constructing the incomplete recovered derived class is outside this test.
   current = Object.create(module.namespace.default.prototype);

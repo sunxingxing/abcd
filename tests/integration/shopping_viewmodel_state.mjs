@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {GraphTrace} from './graph_trace.mjs';
@@ -16,7 +17,7 @@ const views = [
   {record:'SectionViewModel',name:'SectionViewModel',model:'SectionModel',field:'model',
     methods:[['getSectionProductList',true,'sectionProductList'],['getFlashSaleProductList',true,'flashSaleProductList']]},
 ];
-const specifier = name => '@normalized:N&&&shopping/src/main/ets/'+name+'&1.0.0';
+const specifier = name => 'shopping/src/main/ets/'+name;
 function clean(node,names=new Map()) {
   if(Array.isArray(node))return node.map(value=>clean(value,names));
   if(node===null||typeof node!=='object')return node;
@@ -60,12 +61,12 @@ async function exercise(sources,config={}) {
   const barrel=new vm.SourceTextModule('export {BreakpointType} from "breakpoint";',{context});
   const linker=name=> {
     if(name==='breakpoint')return modules.get('Breakpoint');
-    if(name==='@normalized:N&&&commons/Index&1.0.0')return barrel;
+    if(name==='commons/Index')return barrel;
     const match=[...modules.keys()].find(key=>name===specifier('model/'+key)||name===specifier('constants/'+key));
     assert.ok(match,name);return modules.get(match);
   };
-  await barrel.link(linker);
-  for(const module of modules.values())if(module.status==='unlinked')await module.link(linker);
+  await linkFixture(barrel, linker);
+  for(const module of modules.values())if(module.status==='unlinked')await linkFixture(module, linker);
   for(const view of views)assert.throws(()=>modules.get(view.record).namespace[view.name],{name:'ReferenceError'});
   for(const module of modules.values())await module.evaluate();
   const exports=trace.exports(modules),constants=modules.get('HomeConstants').namespace.HomeConstants;
@@ -141,7 +142,7 @@ async function assignment(source,view,kind,failAt, failure) {
   const initial=peer('initial'),next=peer('next');
   dependency=new vm.SyntheticModule([view.model],function(){this.setExport(view.model,initial);},{context});
   const module=new vm.SourceTextModule(source,{context});
-  await module.link(name=>{assert.equal(name,specifier('model/'+view.model));return dependency;});await module.evaluate();
+  await linkFixture(module, name=>{assert.equal(name,specifier('model/'+view.model));return dependency;});await module.evaluate();
   const C=module.namespace[view.name],fallback=kind===Prototype.fallback||kind===Prototype.foreignFallback;
   const targetContext=kind===Prototype.foreignFallback?foreign:context;
   const prototype=fallback?vm.runInContext('Object.prototype',targetContext):kind===Prototype.class?C.prototype:{};

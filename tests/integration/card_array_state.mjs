@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
@@ -103,9 +104,9 @@ async function observe(source, mode, failureAt = null, failure) {
   root = new vm.SourceTextModule(source, {context});
   base = new vm.SyntheticModule(['CARD_LIST'], function() { this.setExport('CARD_LIST', firstList); }, {context});
   detail = new vm.SyntheticModule(['CardItem'], function() { this.setExport('CardItem', original); }, {context});
-  await root.link(name => {
-    assert.ok(name === '@normalized:N&&&base/Index&1.0.0' ||
-      name === '@normalized:N&&&detail/src/main/ets/viewmodel/CardViewModel&1.0.0');
+  await linkFixture(root, name => {
+    assert.ok(name === 'base/Index' ||
+      name === 'detail/src/main/ets/viewmodel/CardViewModel');
     return name.includes('CardViewModel') ? detail : base;
   });
   assert.throws(() => root.namespace.CardArray, {name: 'ReferenceError'});
@@ -184,7 +185,7 @@ async function assignedConstructor(source, prototypeKind, failureAt = null, fail
   const root = new vm.SourceTextModule(source, {context});
   const base = new vm.SyntheticModule(['CARD_LIST'], function() { this.setExport('CARD_LIST', list); }, {context});
   const detail = new vm.SyntheticModule(['CardItem'], function() { this.setExport('CardItem', CardItem); }, {context});
-  await root.link(name => name.includes('CardViewModel') ? detail : base); await root.evaluate();
+  await linkFixture(root, name => name.includes('CardViewModel') ? detail : base); await root.evaluate();
   const C = root.namespace.CardArray;
   const targetContext = prototypeKind === PrototypeKind.foreignFallback ? vm.createContext({}) : context;
   const fallback = vm.runInContext('Object.prototype', targetContext);

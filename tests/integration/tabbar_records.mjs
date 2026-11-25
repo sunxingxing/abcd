@@ -1,7 +1,8 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-const specifier = '@normalized:N&&&phone/src/main/ets/model/TabBarModel&';
+const specifier = 'phone/src/main/ets/model/TabBarModel';
 const Prototype = Object.freeze({class: Symbol('class'), foreign: Symbol('foreign'),
   fallback: Symbol('fallback'), foreignFallback: Symbol('foreign-fallback')});
 
@@ -42,7 +43,7 @@ async function connected(viewSource, modelSource) {
   context.Object = undefined; context.Array = undefined;
   const model = new vm.SourceTextModule(modelSource, {context});
   const root = new vm.SourceTextModule(viewSource, {context});
-  await root.link(name => { assert.equal(name, specifier); return model; });
+  await linkFixture(root, name => { assert.equal(name, specifier); return model; });
   assert.throws(() => model.namespace.TabBarsInfo, {name: 'ReferenceError'});
   assert.throws(() => root.namespace.TabBarViewModel, {name: 'ReferenceError'});
   await root.evaluate();
@@ -97,7 +98,7 @@ async function imported(viewSource, initial) {
     this.setExport('TabBarsInfo', initial);
   }, {context});
   const root = new vm.SourceTextModule(viewSource, {context});
-  await root.link(name => { assert.equal(name, specifier); return dependency; });
+  await linkFixture(root, name => { assert.equal(name, specifier); return dependency; });
   assert.throws(() => root.namespace.TabBarViewModel, {name: 'ReferenceError'});
   await root.evaluate();
   return {context, C: root.namespace.TabBarViewModel, dependency};

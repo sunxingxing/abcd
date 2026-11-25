@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -61,9 +62,9 @@ async function observe(source, size, failedAt) {
   const root = new vm.SourceTextModule(source, {context});
   const base = new vm.SyntheticModule(['CARD_LIST'], function() { this.setExport('CARD_LIST', list); }, {context});
   const detail = new vm.SyntheticModule(['CardItem'], function() { this.setExport('CardItem', CardItem); }, {context});
-  await root.link(name => {
-    assert.ok(name === '@normalized:N&&&base/Index&1.0.0' ||
-      name === '@normalized:N&&&detail/src/main/ets/viewmodel/CardViewModel&1.0.0');
+  await linkFixture(root, name => {
+    assert.ok(name === 'base/Index' ||
+      name === 'detail/src/main/ets/viewmodel/CardViewModel');
     return name.includes('CardViewModel') ? detail : base;
   });
   assert.throws(() => root.namespace.default, {name: 'ReferenceError'});

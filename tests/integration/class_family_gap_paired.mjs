@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -22,8 +23,8 @@ async function scenario(source, length, mode, failAt) {
   const event = (...args) => {trace.push(args); if (++step === failAt) throw token;};
   const context = vm.createContext({ViewPU: class {}});
   const module = new vm.SourceTextModule(source, {context});
-  await module.link(specifier => {
-    assert.equal(specifier, '@normalized:N&&&commons/Index&1.0.0');
+  await linkFixture(module, specifier => {
+    assert.equal(specifier, 'commons/Index');
     return new vm.SyntheticModule(['CommonConstants', 'BreakpointType'], function() {
       this.setExport('CommonConstants', {}); this.setExport('BreakpointType', class {});
     }, {context});

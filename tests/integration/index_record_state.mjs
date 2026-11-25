@@ -1,9 +1,10 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
-const routeSpecifier = '@normalized:N&&&default/src/main/ets/constants/Constants&';
+const routeSpecifier = 'default/src/main/ets/constants/Constants';
 const childNames = ['Shopping', 'ShoppingAvoid', 'MiniGame', 'ShoppingFullScreen'];
 
 // Execute the complete Index + Constants ESM and real Index methods/closures.
@@ -183,9 +184,9 @@ async function exercise(source, routes, config = {}) {
   const dependency = new vm.SourceTextModule(routes, {context});
   const module = new vm.SourceTextModule(source, {context});
   childModules = new Map();
-  await module.link(specifier => {
+  await linkFixture(module, specifier => {
     if (specifier === routeSpecifier) return dependency;
-    const name = childNames.find(name => specifier.endsWith(`/${name}&`)); assert.ok(name, specifier);
+    const name = childNames.find(name => specifier.endsWith(`/${name}`)); assert.ok(name, specifier);
     const imported = new vm.SyntheticModule([name], function() {this.setExport(name, childTypes[0].get(name));}, {context});
     childModules.set(name, imported); return imported;
   });

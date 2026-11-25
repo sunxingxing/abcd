@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -25,9 +26,9 @@ async function exercise(source, constantsSource, breakpointSource, test) {
   const model = new vm.SourceTextModule(source + `\nexport function replace(next) { ${itemName} = next; }\nexport function readItem() { return ${itemName}; }`, {context});
   const constants = new vm.SourceTextModule(constantsSource, {context});
   const breakpoint = new vm.SourceTextModule(breakpointSource, {context});
-  await model.link(specifier => {
-    if (specifier === '@normalized:N&&&shopping/src/main/ets/constants/HomeConstants&1.0.0') return constants;
-    assert.equal(specifier, '@normalized:N&&&commons/Index&1.0.0'); return breakpoint;
+  await linkFixture(model, specifier => {
+    if (specifier === 'shopping/src/main/ets/constants/HomeConstants') return constants;
+    assert.equal(specifier, 'commons/Index'); return breakpoint;
   });
   // Function declarations are initialized during linking, while class/let
   // bindings are still in TDZ. Both independently built modules must throw.

@@ -97,8 +97,8 @@ const routeCases = await verifyNavMap(async (context, globals) => {
   };
   const module = new vm.SourceTextModule(generatedIndex, {context});
   await module.link(specifier => {
-    const binding = specifier.includes('/Constants&') ? 'ROUTES' :
-      ['ShoppingFullScreen', 'ShoppingAvoid', 'MiniGame', 'Shopping'].find(name => specifier.endsWith('/' + name + '&'));
+    const binding = specifier.endsWith('/Constants') ? 'ROUTES' :
+      ['ShoppingFullScreen', 'ShoppingAvoid', 'MiniGame', 'Shopping'].find(name => specifier.endsWith('/' + name));
     assert.ok(binding, specifier);
     return new vm.SyntheticModule([binding], function() {
       this.setExport(binding, binding === 'ROUTES' ? [] : globals[binding]);

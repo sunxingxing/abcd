@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -34,8 +35,8 @@ async function load(source, exports) {
     for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
   }, { context });
   const module = new vm.SourceTextModule(source, { context });
-  await module.link(specifier => {
-    assert.ok(specifier.startsWith('@normalized:N&&&'));
+  await linkFixture(module, specifier => {
+    assert.ok(/^[\w-]+\/[\w/-]+$/.test(specifier));
     return dependency;
   });
   for (const name of Reflect.ownKeys(module.namespace).filter(key => typeof key === 'string'))

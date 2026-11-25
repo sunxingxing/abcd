@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -13,7 +14,7 @@ const sources = [iconPath, sectionPath, iconModelPath, sectionModelPath].map(p =
 const paired = ['viewmodel/IconInfoViewModel.ts', 'viewmodel/SectionViewModel.ts',
   'model/IconInfoModel.ts', 'model/SectionModel.ts'].map(p =>
   stripTypeScriptTypes(readFileSync(join(pairedRoot, p), 'utf8')));
-const specifier = name => `@normalized:N&&&shopping/src/main/ets/${name}&1.0.0`;
+const specifier = name => `shopping/src/main/ets/${name}`;
 const configs = [
   {view: 'IconInfoViewModel', model: 'IconInfoModel', item: 'IconInfo', field: 'iconInfoModel',
    fields: ['info', 'icon'], getters: ['getInfo', 'getIcon'], groups: [
@@ -38,7 +39,7 @@ async function loadView(text, config, imported, context = vm.createContext({})) 
     this.setExport(config.model, imported);
   }, {context});
   const module = new vm.SourceTextModule(text, {context});
-  await module.link(name => { assert.equal(name, specifier(`model/${config.model}`)); return dependency; });
+  await linkFixture(module, name => { assert.equal(name, specifier(`model/${config.model}`)); return dependency; });
   assert.throws(() => module.namespace[config.view], {name: 'ReferenceError'});
   await module.evaluate();
   assert.deepEqual(Object.keys(module.namespace), [config.view]);
@@ -217,8 +218,8 @@ async function connected(texts, size, mode, throwAt = null, occurrence = 1) {
   }, {context});
   const modules = texts.map(text => new vm.SourceTextModule(text, {context}));
   for (const [index, config] of configs.entries()) {
-    await modules[index + 2].link(name => { assert.equal(name, specifier('constants/HomeConstants')); return dependency; });
-    await modules[index].link(name => { assert.equal(name, specifier(`model/${config.model}`)); return modules[index + 2]; });
+    await linkFixture(modules[index + 2], name => { assert.equal(name, specifier('constants/HomeConstants')); return dependency; });
+    await linkFixture(modules[index], name => { assert.equal(name, specifier(`model/${config.model}`)); return modules[index + 2]; });
     assert.throws(() => modules[index].namespace[config.view], {name: 'ReferenceError'});
     await modules[index].evaluate();
     const Model = modules[index + 2].namespace[config.model];

@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
@@ -13,8 +14,8 @@ async function load(source, context, initial) {
     for (const [key, value] of Object.entries(initial)) this.setExport(key, value);
   }, {context});
   const root = new vm.SourceTextModule(source, {context});
-  await root.link(name => {
-    assert.equal(name, '@normalized:N&&&base/Index&1.0.0'); return dependency;
+  await linkFixture(root, name => {
+    assert.equal(name, 'base/Index'); return dependency;
   });
   assert.throws(() => root.namespace.CardItem, {name: 'ReferenceError'});
   await root.evaluate();
@@ -311,10 +312,10 @@ async function peers(source, commentSource, mode, count, review, sub, fault = nu
   const comment = new vm.SourceTextModule(commentSource, {context});
   const barrel = new vm.SourceTextModule('export { CommentItem } from "comment"; export { COMMENT_LIST, PICTURE_ARRAY_LIST } from "inputs";', {context});
   const root = new vm.SourceTextModule(source, {context});
-  await root.link(name => {
+  await linkFixture(root, name => {
     if (name === 'comment') return comment;
     if (name === 'inputs') return input;
-    assert.equal(name, '@normalized:N&&&base/Index&1.0.0'); return barrel;
+    assert.equal(name, 'base/Index'); return barrel;
   });
   assert.throws(() => root.namespace.CardItem, {name: 'ReferenceError'});
   assert.throws(() => comment.namespace.CommentItem, {name: 'ReferenceError'});

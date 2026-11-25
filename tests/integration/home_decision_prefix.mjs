@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
@@ -52,8 +53,8 @@ async function trace(source, sequence, replace, fail, ordinal) {
     HomeViewModel: OutsideCallback, HomeContent: OutsideCallback};
   const dependencies = new Map();
   const module = new vm.SourceTextModule(source, {context});
-  await module.link(specifier => {
-    assert.ok(specifier.startsWith('@normalized:N&&&'));
+  await linkFixture(module, specifier => {
+    assert.ok(/^[\w-]+\/[\w/-]+$/.test(specifier));
     if (!dependencies.has(specifier)) dependencies.set(specifier, new vm.SyntheticModule(Object.keys(exports), function() {
       for (const [key, value] of Object.entries(exports)) this.setExport(key, value);
     }, {context}));

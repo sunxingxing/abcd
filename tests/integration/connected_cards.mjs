@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
@@ -76,9 +77,9 @@ async function observe(arraySource, itemSource, mode, failedAt = null, failure) 
   }, {context});
   const itemModule = new vm.SourceTextModule(itemSource, {context});
   const root = new vm.SourceTextModule(arraySource, {context});
-  await root.link(name => {
-    if (name === '@normalized:N&&&detail/src/main/ets/viewmodel/CardViewModel&1.0.0') return itemModule;
-    assert.equal(name, '@normalized:N&&&base/Index&1.0.0'); return base;
+  await linkFixture(root, name => {
+    if (name === 'detail/src/main/ets/viewmodel/CardViewModel') return itemModule;
+    assert.equal(name, 'base/Index'); return base;
   });
   assert.throws(() => root.namespace.default, {name: 'ReferenceError'});
   assert.throws(() => itemModule.namespace.CardItem, {name: 'ReferenceError'});

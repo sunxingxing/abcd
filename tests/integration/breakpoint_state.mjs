@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
@@ -10,7 +11,7 @@ const PrototypeKind = Object.freeze({
 
 const defaults = {
   fields: ['sm', 'md', 'lg'], globals: {},
-  dependency: {specifier: '@normalized:N&&&base/src/main/ets/constants/BreakpointConstants&1.0.0',
+  dependency: {specifier: 'base/src/main/ets/constants/BreakpointConstants',
     name: 'BreakpointConstants', value: {BREAKPOINT_MD: 'md', BREAKPOINT_LG: 'lg'}},
   lookups: [['md', 1], ['lg', 2], ['other', 0]],
 };
@@ -22,7 +23,7 @@ async function construct(source, prototypeKind, setters, values, failureAt, fail
   const dependency = entry && new vm.SyntheticModule([entry.name], function() {
     this.setExport(entry.name, entry.value);
   }, {context});
-  await root.link(name => {
+  await linkFixture(root, name => {
     assert.ok(entry); assert.equal(name, entry.specifier);
     return dependency;
   });

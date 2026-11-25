@@ -38,7 +38,7 @@ std::variant<RecordPath, PathError> EncodePath(std::string_view descriptor,
     } else {
       const bool plain =
           (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
-          (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' ||
+          (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' || byte == '@' ||
           (style == PathStyle::kSource && byte == '.' &&
            position + 1 < component_end);
       const auto count = plain ? 1u : 3u;
@@ -183,23 +183,26 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context,
   }
   const auto key = [](const SourceName* name) {
     const auto& source = *name->package;
-    return std::tie(source.entry, source.package, source.version);
+    return std::tie(source.package, source.entry, source.version);
   };
   std::sort(order.begin(), order.end(),
             [&](const auto* a, const auto* b) { return key(a) < key(b); });
-  const bool entries = !order.empty() && order.front()->package->entry !=
-                                             order.back()->package->entry;
   for (std::size_t first = 0; first < order.size();) {
     auto end = first + 1;
     while (end < order.size() &&
-           order[end]->package->entry == order[first]->package->entry &&
            order[end]->package->package == order[first]->package->package)
       ++end;
-    const bool versions =
-        order[first]->package->version != order[end - 1]->package->version;
-    for (auto i = first; i < end; ++i) {
-      order[i]->entry_scope = entries;
-      order[i]->version_scope = versions;
+    const bool shared = order[first]->package->entry != order[end - 1]->package->entry;
+    for (auto entry = first; entry < end;) {
+      auto next = entry + 1;
+      while (next < end && order[next]->package->entry == order[entry]->package->entry)
+        ++next;
+      const bool versions = order[entry]->package->version != order[next - 1]->package->version;
+      for (auto i = entry; i < next; ++i) {
+        order[i]->entry_scope = shared;
+        order[i]->version_scope = versions;
+      }
+      entry = next;
     }
     first = end;
   }
