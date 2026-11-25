@@ -13,5 +13,22 @@ struct BindingMaps {
 [[nodiscard]] std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
     std::span<const std::optional<SymbolId>> aliases,
     std::span<const std::optional<SymbolId>> storage,TreeCheckBudget&);
+// Own rewritten tables, or borrow the unchanged tables, for one synchronous
+// projection. Construction always checks bounds and representative chains.
+class CanonicalBindingProjection {
+ public:
+  CanonicalBindingProjection(std::size_t, std::span<const std::optional<SymbolId>>,
+      std::span<const std::optional<SymbolId>>, TreeCheckBudget&);
+  CanonicalBindingProjection(const CanonicalBindingProjection&) = delete;
+  CanonicalBindingProjection& operator=(const CanonicalBindingProjection&) = delete;
+  [[nodiscard]] auto Aliases() const { return aliases_; }
+  [[nodiscard]] auto Storage() const { return storage_; }
+  [[nodiscard]] bool Matches(std::size_t, std::span<const std::optional<SymbolId>>,
+      std::span<const std::optional<SymbolId>>) const;
+ private:
+  std::optional<BindingMaps> maps_;
+  std::span<const std::optional<SymbolId>> aliases_, storage_;
+  std::size_t bindings_;
+};
 }
 #endif

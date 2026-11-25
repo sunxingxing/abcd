@@ -1,12 +1,13 @@
 #include "method_performance.h"
 #include "flow_value_states.h"
+#include "flow_dominance.h"
 #include "live_bindings.h"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
-    const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow,analysis::SemanticBudget allowance, FlowReachability* reached) {
   using Error=TreeStructureError;
   try {
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
@@ -14,14 +15,30 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     FlowValueStates result;result.owner=&flow;
     const auto count=flow.events.size();
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-    budget.Array(result.reachable,count);
     std::pmr::vector<FlowPoint> pending(&memory);
-    if(count){RequireTree(flow.entry.value<count,Error::kTarget);pending.push_back(flow.entry);result.reachable[flow.entry.value]=1;}
-    while(!pending.empty()) {
-      budget.Step();const auto point=pending.back();pending.pop_back();
-      for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        budget.Step();const auto target=flow.edges[*edge].to;RequireTree(target.value<count,Error::kTarget);
-        if(!result.reachable[target.value]){result.reachable[target.value]=1;pending.push_back(target);}
+    if (reached) {
+      budget.Admit(reached->Bytes(), 1);
+      result.reachable = reached->Take(flow);
+    } else {
+      budget.Array(result.reachable, count);
+      if (count) {
+        RequireTree(flow.entry.value < count, Error::kTarget);
+        pending.push_back(flow.entry);
+        result.reachable[flow.entry.value] = 1;
+      }
+      while (!pending.empty()) {
+        budget.Step();
+        const auto point = pending.back();
+        pending.pop_back();
+        for (auto edge = flow.events[point.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
+          budget.Step();
+          const auto target = flow.edges[*edge].to;
+          RequireTree(target.value < count, Error::kTarget);
+          if (!result.reachable[target.value]) {
+            result.reachable[target.value] = 1;
+            pending.push_back(target);
+          }
+        }
       }
     }
     LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());

@@ -53,7 +53,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names,
-    RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host, RecordSourceMode mode) {
+    RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host, RecordSourceMode mode,
+    RecordPositionOutput position_output) {
   const auto record_limit=budget.bytes;
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
@@ -1179,7 +1180,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           peak += check.Bytes();
           work += check.Work();
         }
-        if (!sink || peak > scratch.Bytes() || work > remaining_work) return;
+        if (position_output == RecordPositionOutput::kOmit || !sink ||
+            peak > scratch.Bytes() || work > remaining_work) return;
         provenance = BuildRecordPositions(print_owners, fragments, printed_root.owner,
             sink->View(), *prelude_bytes, {scratch.Bytes() - peak, remaining_work - work});
       };
@@ -1328,12 +1330,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::optional<RecordPrintSink> sink;
     std::optional<PrintPass> direct;
     if (!diagnostics && mode == RecordSourceMode::kVerified) {
-      // Most records fit in one small buffer. Leave scratch for the verified
-      // printer. The exact-size route remains available at any output size
-      // or when the speculative reservation interferes with admission.
-      constexpr std::size_t kDirectPrintBytes = 64 * 1024;
+      // A bounded reservation avoids repeating analysis to count medium and
+      // large exports. Only written bytes are touched. If scratch or output
+      // exceeds the direct route, retry with the exact-size writer.
+      constexpr std::size_t kDirectPrintBytes = 1024 * 1024;
+      constexpr std::size_t kDirectMappedPrintBytes = 64 * 1024;
+      const auto direct_bytes = position_output == RecordPositionOutput::kOmit ?
+          kDirectPrintBytes : kDirectMappedPrintBytes;
       const auto capacity =
-          std::min({kDirectPrintBytes, budget.output.bytes, memory.Remaining()});
+          std::min({direct_bytes, budget.output.bytes, memory.Remaining()});
       const auto saved_work = remaining_work;
       if (capacity) {
         try {
@@ -1419,10 +1424,10 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     RouteInputIdentity identity, RecordProgramBudget budget, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics,
-    const HostOperationBindings* host, RecordSourceMode mode) {
+    const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput position_output) {
   bool proposed = false;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode);
+      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output);
   if (!proposed || std::holds_alternative<PrintedSource>(result)) return result;
   // Metadata is a naming hint, not authority to capture a descendant's global.
   // A failed name-bearing tree is destroyed before this one bounded retry with
@@ -1437,7 +1442,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
   if (!retry) return result;
   bool unused = false;
   return BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, false, unused, diagnostics, host, mode);
+      budget, lookup, roles, functions, classes, false, unused, diagnostics, host, mode, position_output);
 }
 
 }

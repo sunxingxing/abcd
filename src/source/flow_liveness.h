@@ -39,6 +39,7 @@ struct FlowDemand {
   std::vector<std::uint8_t> definitions, retained;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  const RecoveryFlow* owner = nullptr;
   [[nodiscard]] std::size_t RetainedBytes() const {
     return definitions.capacity() + retained.capacity();
   }

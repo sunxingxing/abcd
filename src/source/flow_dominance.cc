@@ -33,9 +33,30 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     }
     auto tree=std::get<analysis::DominatorTree>(std::move(analyzed));
     budget.Admit(tree.work.allocated_bytes,1);budget.Step(tree.work.steps);
-    return FlowDominance{std::move(tree),budget.Bytes(),budget.Work()};
+    return FlowDominance{std::move(tree),budget.Bytes(),budget.Work(),&flow};
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
+FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
+    const FlowDominance& dominance, TreeCheckBudget& budget) {
+  RequireTree(dominance.owner == &flow && dominance.tree.nodes.size() == flow.events.size(),
+              TreeStructureError::kOwnership);
+  FlowReachability result;
+  result.owner_ = &flow;
+  result.edges_ = flow.edges.size();
+  result.entry_ = flow.entry;
+  budget.Array(result.points_, flow.events.size());
+  budget.Step(flow.events.size());
+  for (std::size_t i = 0; i < result.points_.size(); ++i)
+    result.points_[i] = dominance.tree.nodes[i].begin != 0;
+  return result;
+}
+std::vector<std::uint8_t> FlowReachability::Take(const RecoveryFlow& flow) {
+  RequireTree(owner_ == &flow && edges_ == flow.edges.size() && entry_ == flow.entry &&
+      points_.size() == flow.events.size(), TreeStructureError::kOwnership);
+  owner_ = nullptr;
+  return std::move(points_);
+}
+
 }

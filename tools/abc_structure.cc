@@ -563,7 +563,8 @@ int Export(const std::filesystem::path& input,
                 session.emplace(std::nullopt, PhaseTotals::Collect, &phases);
               return source::BuildRecordSource(file, *header, *index, *lookup, record, *ready, *roles, {}, identity,
                   functions ? &*functions : nullptr, classes ? &*classes : nullptr,
-                  nullptr, tools::ReportSlowMethod);
+                  nullptr, tools::ReportSlowMethod, nullptr, source::RecordSourceMode::kVerified,
+                  debug_artifacts ? source::RecordPositionOutput::kInclude : source::RecordPositionOutput::kOmit);
             }();
             if (performance_record == record.offset) performance.Write(identity, record.offset, *performance_method, built);
             // Out-of-band process faults stop the export; folded error codes

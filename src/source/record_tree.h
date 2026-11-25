@@ -8,6 +8,6 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile&, const abc::Header&,
     abc::MethodPosition, RouteInputIdentity, RecordProgramBudget, const abc::MethodLookup&,
     const analysis::MethodRoleIndex&, const analysis::FunctionCreationSites*, const analysis::ClassMethodSites*,
     RecordPrintDiagnostics* = nullptr, const HostOperationBindings* = nullptr,
-    RecordSourceMode = RecordSourceMode::kVerified);
+    RecordSourceMode = RecordSourceMode::kVerified, RecordPositionOutput = RecordPositionOutput::kInclude);
 }
 #endif

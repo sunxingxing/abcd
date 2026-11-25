@@ -9,6 +9,7 @@ struct FlowDominance {
   analysis::DominatorTree tree;
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
+  const RecoveryFlow* owner = nullptr;
   [[nodiscard]] bool Dominates(FlowPoint before,FlowPoint after) const {
     return tree.Dominates({before.value},{after.value});
   }
@@ -18,6 +19,23 @@ struct FlowDominance {
 // fanout needs no synthetic events and never becomes a recovery admission.
 [[nodiscard]] std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     const RecoveryFlow&,analysis::SemanticBudget = {});
+// A one-time handoff between analyses of the same conservative graph.
+// The consumer takes the backing array and admits it in its own budget.
+class FlowReachability {
+ public:
+  FlowReachability() = default;
+  FlowReachability(FlowReachability&&) noexcept = default;
+  FlowReachability& operator=(FlowReachability&&) noexcept = default;
+  [[nodiscard]] static FlowReachability FromDominance(
+      const RecoveryFlow&, const FlowDominance&, TreeCheckBudget&);
+  [[nodiscard]] std::size_t Bytes() const { return points_.capacity() * sizeof(std::uint8_t); }
+  [[nodiscard]] std::vector<std::uint8_t> Take(const RecoveryFlow&);
+ private:
+  const RecoveryFlow* owner_ = nullptr;
+  std::size_t edges_ = 0;
+  FlowPoint entry_;
+  std::vector<std::uint8_t> points_;
+};
 struct FlowInitializationId {std::uint32_t value;auto operator<=>(const FlowInitializationId&)const=default;};
 enum class FlowInitializationValue : std::uint8_t {kUninitialized,kInitialized};
 using FlowInitializationInput=std::variant<FlowInitializationValue,FlowInitializationId>;
@@ -35,6 +53,7 @@ struct FlowInitializationProgram {
   std::size_t events=0,completions=0,states=0;
   std::vector<FlowInitializationClause> clauses;
   std::vector<FlowInitializationQuery> queries;
+  FlowReachability reachability;
   std::size_t retained_bytes=0,allocated_bytes=0;
   std::uint64_t work=0;
 };

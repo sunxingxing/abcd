@@ -60,16 +60,17 @@ export function choose(specifier) {{ return import(specifier); }}
     assert not list((debug / "sources").rglob("*.json"))
 
 
-    # A record that exceeds the direct print buffer still publishes the
-    # complete source via the exact-size path.
-    long_value = "x" * (70 * 1024)
-    source.write_text(f'export const longValue = "{long_value}";\n')
-    subprocess.run([compiler, "--module", "--merge-abc", "--record-name=large",
-                    f"--output={abc}", source], check=True)
-    large = root / "large"
-    report = subprocess.check_output(
-        [tool, abc, large, "--performance-summary"], env=env)
-    outcome = json.loads(report)
-    assert outcome["counts"]["written"] == 1
-    assert outcome["performance"]["phases"]["print"]["calls"] == 3
-    assert long_value in (large / "large.mjs").read_text()
+    # Medium output takes one pass. An output beyond the bounded buffer
+    # still publishes the complete source via the exact-size path.
+    for size, print_passes in ((70 * 1024, 1), (1024 * 1024 + 256, 3)):
+        long_value = "x" * size
+        source.write_text(f'export const longValue = "{long_value}";\n')
+        subprocess.run([compiler, "--module", "--merge-abc", "--record-name=large",
+                        f"--output={abc}", source], check=True)
+        large = root / f"large-{size}"
+        report = subprocess.check_output(
+            [tool, abc, large, "--performance-summary"], env=env)
+        outcome = json.loads(report)
+        assert outcome["counts"]["written"] == 1
+        assert outcome["performance"]["phases"]["print"]["calls"] == print_passes
+        assert long_value in (large / "large.mjs").read_text()

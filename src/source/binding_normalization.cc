@@ -6,9 +6,6 @@ std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
     std::span<const std::optional<SymbolId>> storage,TreeCheckBudget& budget) {
   RequireTree(bindings<=std::numeric_limits<std::uint32_t>::max()&&
       (aliases.empty()||aliases.size()==bindings)&&(storage.empty()||storage.size()==bindings),TreeStructureError::kOwnership);
-  for(const auto values:{aliases,storage})for(const auto target:values) {
-    budget.Step();RequireTree(!target||target->value<bindings,TreeStructureError::kOwnership);
-  }
   const auto next=[&](SymbolId id)->std::optional<SymbolId> {
     budget.Step();
     if(!aliases.empty())if(const auto target=aliases[id.value];target&&*target!=id)return target;
@@ -17,7 +14,10 @@ std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
   };
   bool flat=true;
   for(const auto values:{aliases,storage})for(const auto target:values) {
-    budget.Step();if(target&&next(*target))flat=false;
+    budget.Step();
+    if (!target) continue;
+    RequireTree(target->value < bindings, TreeStructureError::kOwnership);
+    if (next(*target)) flat = false;
   }
   if(flat)return {};
   BindingMaps result;
@@ -47,4 +47,18 @@ std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
   std::vector<State>{}.swap(states);std::vector<SymbolId>{}.swap(roots);std::vector<SymbolId>{}.swap(path);
   budget.Release(scratch);return result;
 }
+CanonicalBindingProjection::CanonicalBindingProjection(std::size_t bindings,
+    std::span<const std::optional<SymbolId>> aliases, std::span<const std::optional<SymbolId>> storage,
+    TreeCheckBudget& budget)
+    : maps_(NormalizeBindingProjection(bindings, aliases, storage, budget)),
+      aliases_(maps_ ? std::span<const std::optional<SymbolId>>(maps_->aliases) : aliases),
+      storage_(maps_ ? std::span<const std::optional<SymbolId>>(maps_->storage) : storage),
+      bindings_(bindings) {}
+bool CanonicalBindingProjection::Matches(std::size_t bindings,
+    std::span<const std::optional<SymbolId>> aliases,
+    std::span<const std::optional<SymbolId>> storage) const {
+  return bindings == bindings_ && aliases.data() == aliases_.data() && aliases.size() == aliases_.size() &&
+      storage.data() == storage_.data() && storage.size() == storage_.size();
+}
+
 }

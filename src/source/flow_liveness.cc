@@ -147,6 +147,6 @@ std::variant<FlowDemand,TreeStructureError> AnalyzeFlowDemand(
   if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
   auto facts=std::get<LivenessResult>(std::move(solved));
   return FlowDemand{std::move(facts.liveness.live_definitions),std::move(facts.retained),
-      facts.liveness.allocated_bytes,facts.liveness.work};
+      facts.liveness.allocated_bytes,facts.liveness.work,&flow};
 }
 }

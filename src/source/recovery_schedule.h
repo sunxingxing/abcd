@@ -75,7 +75,10 @@ struct RecoveryPassContract {
 }
 [[nodiscard]] inline RecoveryFactSet RequiredFacts(RecoveryPass pass) {
   auto result=PassContract(pass).inputs;
-  if(result.Contains(RecoveryFact::kStatements))result.Add(RecoveryFact::kCycles);
+  if (result.Contains(RecoveryFact::kStatements)) {
+    result.Add(RecoveryFact::kCycles);
+    result.Add(RecoveryFact::kDemand);
+  }
   if(result.Contains(RecoveryFact::kConstants)||result.Contains(RecoveryFact::kCopies))result.Add(RecoveryFact::kLiveness);
   if(result.Contains(RecoveryFact::kCycles)||result.Contains(RecoveryFact::kLiveness)||result.Contains(RecoveryFact::kDemand)||
       result.Contains(RecoveryFact::kInitializations))result.Add(RecoveryFact::kFlow);
