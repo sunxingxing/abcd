@@ -19,15 +19,24 @@
 
 namespace abcd::source {
 namespace {
-// A staged field can consume a selection through a phi or an eager operand
-// tree. Walk only its original value dependencies. This proposes regions;
-// the phase schedule still proves operand ownership, effects and exceptions.
-std::vector<std::uint8_t> StagedFieldDependencies(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+// A staged field or enclosing argument selection can consume a value through
+// a phi even when its other uses are tests of that selection. Follow original
+// dependencies once. Discovery does not grant ownership or movement; the
+// phase schedule must still prove every use, effect and exceptional exit.
+std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, const ReferenceArguments& arguments, TreeCheckBudget& budget) {
   using namespace analysis;
   std::vector<std::uint8_t> seen;
-  if (!plan.literals || std::none_of(plan.literals->objects.begin(), plan.literals->objects.end(),
-      [&](const ObjectInit& object) { budget.Step(); return object.form == LiteralForm::kStatements; })) return seen;
+  const bool fields = plan.literals && std::any_of(plan.literals->objects.begin(), plan.literals->objects.end(),
+      [&](const ObjectInit& object) { budget.Step(); return object.form == LiteralForm::kStatements; });
+  const auto argument_phi = [&](std::size_t i) {
+    budget.Step(); return arguments.value_roots[i] && std::holds_alternative<PhiDefinition>(graph.values[i].origin);
+  };
+  if (!fields) {
+    std::size_t i = 0;
+    while (i < graph.values.size() && !argument_phi(i)) ++i;
+    if (i == graph.values.size()) return seen;
+  }
   budget.Array(seen, graph.values.size());
   const auto retained = budget.ActiveBytes();
   {
@@ -44,14 +53,18 @@ std::vector<std::uint8_t> StagedFieldDependencies(const analysis::ValueProgram& 
       }
     }
     std::size_t size = 0;
+    const auto mark = [&](ValueId value) {
+      if (seen[value.value]) return;
+      seen[value.value] = 1;
+      queue[size++] = value;
+    };
     const auto add = [&](const OperandUse& use) {
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
-      if (const auto* value = std::get_if<ValueId>(&operand); value && !seen[value->value]) {
-        seen[value->value] = 1;
-        queue[size++] = *value;
-      }
+      if (const auto* value = std::get_if<ValueId>(&operand)) mark(*value);
     };
-    for (const auto& object : plan.literals->objects) {
+    for (std::size_t i = 0; i < graph.values.size(); ++i)
+      if (argument_phi(i)) mark(ValueId{static_cast<std::uint32_t>(i)});
+    if (fields) for (const auto& object : plan.literals->objects) {
       budget.Step(); if (object.form != LiteralForm::kStatements) continue;
       for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
         budget.Step(); const auto& op = graph.ops[field.value];
@@ -176,7 +189,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<std::optional<OpId>> prefix_owner;  // selection prefix domain only
   std::vector<std::size_t> region_leaves;
   std::vector<OpId> pending;
-  std::optional<std::vector<std::uint8_t>> staged_inputs;
+  std::optional<std::vector<std::uint8_t>> selection_dependencies;
   std::vector<std::optional<OpId>> predicate_roots;
   std::vector<std::size_t> prefix_visits;
   std::size_t prefix_epoch = 0;
@@ -557,12 +570,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         uses[yes->merged.value] < yes->leaves + no->leaves || (nest && !yes->child && !no->child)) return;
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
-      if (!staged_inputs) staged_inputs = StagedFieldDependencies(graph, evaluation, budget);
-      if (staged_inputs->empty() || !(*staged_inputs)[yes->merged.value]) {
-        // A member argument can share a join with an entire conditional arm.
-        // Use its original operand ancestry as a discovery seed. Placement
-        // still requires the full prefix, scope, catch and ownership proof.
-        if (!references().value_roots[yes->merged.value]) return;
+      const auto& ancestry = references();
+      if (!ancestry.value_roots[yes->merged.value]) {
+        if (!selection_dependencies)
+          selection_dependencies = SelectionDependencies(graph, evaluation, ancestry, budget);
+        if (selection_dependencies->empty() || !(*selection_dependencies)[yes->merged.value]) return;
       }
     }
     const auto join = graph.edges[yes->edge.value].target;

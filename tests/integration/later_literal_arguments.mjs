@@ -25,6 +25,12 @@ const cases = [
   {name: 'later-member-siblings', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}), model.combine(model.measure ?? {}), model.end'},
   {name: 'later-member-nested', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}, model.combine(model.measure ?? {})), model.end'},
   {name: 'later-member-caught', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}), model.end', caught: true},
+  {name: 'forwarded-selection', args: "route, model.route ?? model.optional()?.collect(value) ?? 'fallback'", levels: [2]},
+  {name: 'forwarded-selection-nested', args: "route, model.route ?? model.optional()?.collect(model.input ?? {}) ?? 'fallback'",
+    async: false},
+  {name: 'tested-optional-caught', args: "route, model.first?.width === model.expected ? 'one' : 'other'", caught: true},
+  {name: 'tested-optional-retained', args: "route, model.first?.width === expected ? 'one' : 'other'",
+    before: 'const expected = model.expected;', caught: true},
 ];
 
 async function observe(run, present, select, fault) {
@@ -86,6 +92,12 @@ async function observe(run, present, select, fault) {
     },
     get end() { step('end'); return 'last value'; },
     get route() { step('route'); return select ? 0 : null; },
+    get expected() {
+      step('expected');
+      if (fault === 'replace') Object.defineProperty(api, 'nav', {value() { step('replacement nav'); }});
+      return select ? 17 : 13;
+    },
+    optional() { assert.equal(this, model); step('optional base'); return present ? this : null; },
     get lookup() { step('lookup'); return this; },
     get input() {
       step('input');
@@ -427,10 +439,10 @@ try {
   await checkOptionalConstruction();
   await checkNestedReferences();
   await checkAssignmentReferences();
-  for (const {name, args, caught, levels = [0, 2]} of cases) {
+  for (const {name, args, before = '', caught, async = true, levels = [0, 2]} of cases) {
     const input = join(root, `${name}.js`);
-    const body = `return await api.nav(${args});`;
-    const code = `export async function run(api, model, route, value) {
+    const body = `${before} return ${async ? 'await ' : ''}api.nav(${args});`;
+    const code = `export ${async ? 'async ' : ''}function run(api, model, route, value) {
       ${caught ? `try { ${body} } catch (error) { return model.report(error); }` : body}
     }`;
     writeFileSync(input, code);
@@ -450,7 +462,7 @@ try {
         for (const fault of [undefined, 'callee', 'item', 'read', 'select', 'left', 'right', 'get ctor',
           'construct', 'later', 'replace', 'spread source', 'iterator', 'end', 'call', 'reject',
           'first base', 'second base', 'third base', 'key', 'width', 'height', 'coerce',
-          'route', 'lookup', 'input', 'measure', 'get collect', 'collect', 'get combine', 'combine'])
+          'route', 'expected', 'optional base', 'lookup', 'input', 'measure', 'get collect', 'collect', 'get combine', 'combine'])
           assert.deepEqual(await observe(run, present, select, fault),
             await observe(original, present, select, fault), `${label} ${present} ${select} ${fault}`);
     }
