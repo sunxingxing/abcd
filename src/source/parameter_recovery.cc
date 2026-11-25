@@ -133,6 +133,18 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
       } else if constexpr (std::is_same_v<T, AggregateKind>) {
         const auto* allocation = std::get_if<CellParameterAllocation>(&item.proof.source);
         Require(allocation && allocation->kind == input && EmptyAggregateKind(expression) == input);
+      } else if constexpr (std::is_same_v<T, OriginalParameterLiteral>) {
+        const auto* literal = std::get_if<CellParameterLiteral>(&item.proof.source);
+        const auto* syntax = std::get_if<TreeLiteral>(&expression);
+        Require(literal && syntax);
+        if (const auto* use = std::get_if<analysis::UseId>(&literal->value)) {
+          Require(!input.text && use->value < g.uses.size() && SameLiteral(*syntax, g.uses[use->value].operand));
+        } else {
+          const auto* text = std::get_if<TextId>(syntax);
+          Require(input.text && text && text->value < tree.texts.size());
+          budget.Step(input.text->size());
+          Require(tree.texts[text->value] == *input.text);
+        }
       } else {
         static_assert(std::is_same_v<T, OriginalParameterFunction>);
         Require(std::holds_alternative<CellParameterFunction>(item.proof.source));
@@ -193,6 +205,19 @@ std::variant<DefaultSignatureProof,DefaultSignatureError> RetainParameterDefault
         } else if constexpr (std::is_same_v<T, CellParameterAllocation>) {
           Require(EmptyAggregateKind(expression) == input.kind);
           entry.source = input.kind;
+        } else if constexpr (std::is_same_v<T, CellParameterLiteral>) {
+          OriginalParameterLiteral retained;
+          if (std::holds_alternative<abc::PoolIndex>(input.value)) {
+            const auto* syntax = std::get_if<TreeLiteral>(&expression);
+            const auto* text = syntax ? std::get_if<TextId>(syntax) : nullptr;
+            Require(text && text->value < tree.texts.size());
+            const auto& value = tree.texts[text->value];
+            budget.Admit(value.size(), sizeof(char16_t));
+            budget.Step(value.size());
+            retained.text.emplace(value);
+            budget.Admit(retained.text->capacity() - value.size() + 1, sizeof(char16_t));
+          }
+          entry.source = std::move(retained);
         } else {
           static_assert(std::is_same_v<T, CellParameterFunction>);
           const auto* function = std::get_if<FunctionExpr>(&expression); Require(function);
@@ -274,6 +299,7 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
     const auto* outer = std::get_if<SymbolId>(&input.source);
     const auto* function = std::get_if<OriginalParameterFunction>(&input.source);
     const auto* aggregate = std::get_if<AggregateKind>(&input.source);
+    const bool literal = std::holds_alternative<OriginalParameterLiteral>(input.source);
     if (outer) {
       Require(outer->value < binding_cells.size() && binding_cells[outer->value]);
       const auto& storage = binding_cells[outer->value]->storage;
@@ -282,6 +308,8 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
       Require(capture && depth && *depth == capture->identity.depth && storage.slot.value == capture->identity.slot.value);
     } else if (function) {
       Require(std::holds_alternative<CellParameterFunction>(input.proof.source));
+    } else if (literal) {
+      Require(std::holds_alternative<CellParameterLiteral>(input.proof.source));
     } else {
       const auto* allocation = std::get_if<CellParameterAllocation>(&input.proof.source);
       Require(aggregate && allocation && allocation->kind == *aggregate);
@@ -331,17 +359,22 @@ void VerifyParameterDefaultFlow(const FunctionTree& tree,const RecoveryFlow& flo
           Require(tree.closure_captures[created->captures.first + c] == symbol && expected_captures.size() < expected_captures.capacity());
           expected_captures.emplace_back(action.before, symbol);
         }
-      } else {
+      } else if (aggregate) {
         Require(EmptyAggregateKind(expression) == *aggregate);
+      } else {
+        Require(literal && std::holds_alternative<TreeLiteral>(expression));
       }
     }
     Require(action.normal==port.missing&&action.exceptions.thrown==flow.terminal&&!action.exceptions.finalizer);
     const auto start=flow.expressions[input.initializer.value];
     if(start!=action.before)edges(start,{{action.before,FlowCompletion::kNormal}});
-    // The common adapter retains a conservative throw edge for Required
-    // actions. Its effect descriptor separately marks allocation failures as
-    // excluded by the source contract; this is not a fabricated language throw.
-    edges(action.before,{{port.missing,FlowCompletion::kNormal},{flow.terminal,FlowCompletion::kThrow}});
+    if (literal) {
+      edges(action.before,{{port.missing,FlowCompletion::kNormal}});
+    } else {
+      // Required actions retain the conservative throw edge independently of
+      // the source contract's resource-failure exclusions.
+      edges(action.before,{{port.missing,FlowCompletion::kNormal},{flow.terminal,FlowCompletion::kThrow}});
+    }
   }
   // FunctionExpr carries an exhaustive capture range. Unrelated class-body
   // capability gaps do not weaken this per-creation identity check.
