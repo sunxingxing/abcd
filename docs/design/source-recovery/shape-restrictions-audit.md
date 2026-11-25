@@ -6427,3 +6427,14 @@ nested calls, including mutation, thrown getters and effect order.
 两个分支的闭包都带嵌套受检调用，其中一条同时读取较早的计算索引时，
 独立探针 `checked-carried.js` 的 O0/O2 仍在求值计划的 `kOrder` 处拒绝，
 证据见 `build/review/ordered-11101/next-11317/remaining-variants.json`。
+
+## 向外转送的合流与比较后缀（2026-11-25）
+
+发现沿原始合流来边和 eager 操作数追踪，只从已知实参合流及原位暂存
+的字段写入出发。中途合流同时有测试与转送用途仍可入候选，发布依赖
+完整选择的异常、作用域、执行顺序及父子归属证明。已排序的选择组只在
+最后一个选择的合流之后接收新后缀，且须核对后缀的精确唯一使用和整个
+副作用区间。纯比较提供操作数次序，由已证明的执行点提供派发上下文。
+
+测试覆盖同步、异步、预存操作数、右侧属性访问或 TDZ 失败及成员替换。
+尚拒绝的异步布局见 `next-11401/fixture-matrix/outcomes.json`。
