@@ -62,6 +62,12 @@ class FunctionCreationSites {
   // order. O(log S); the span stays valid for this immutable index.
   [[nodiscard]] std::span<const FunctionSiteId> FindLiteral(abc::EntityOffset creator,
                                                             abc::CodeOffset pc) const;
+  // All indexed creations by this method, ordered by PC and literal ordinal.
+  [[nodiscard]] std::span<const FunctionSiteId> FromCreator(abc::EntityOffset creator) const;
+  // A skipped literal is safe for occurrence lookup, but cannot close a census
+  // of everything the creator can instantiate.
+  [[nodiscard]] bool HasOpenLiteralTargets(abc::EntityOffset creator) const;
+  [[nodiscard]] std::size_t OpenLiteralCreatorCount() const { return open_literal_creators_.size(); }
   [[nodiscard]] bool HasCreations(abc::EntityOffset creator) const;
   [[nodiscard]] std::size_t Size() const { return sites_.size(); }
   [[nodiscard]] const FunctionCreationSite* At(FunctionSiteId site) const {
@@ -69,13 +75,15 @@ class FunctionCreationSites {
   }
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return sizeof(*this) + sites_.capacity() * sizeof(FunctionCreationSite) +
-           creator_order_.capacity() * sizeof(FunctionSiteId);
+           creator_order_.capacity() * sizeof(FunctionSiteId) +
+           open_literal_creators_.capacity() * sizeof(abc::EntityOffset);
   }
   [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
   FunctionCreationSites() = default;
   std::vector<FunctionCreationSite> sites_;
   std::vector<FunctionSiteId> creator_order_;  // Sorted by (creator, pc, property).
+  std::vector<abc::EntityOffset> open_literal_creators_;
   std::uint64_t work_ = 0;
 };
 }  // namespace abcd::analysis

@@ -9,6 +9,44 @@ using namespace abcd::analysis;
 constexpr auto kProfile = abc::ProfileId::kDynamic1301;
 constexpr auto Byte(abc::Opcode op) { return static_cast<std::uint8_t>(op); }
 
+void SendableLoadDomain() {
+  constexpr auto load = abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4;
+  constexpr auto wire = static_cast<std::uint16_t>(load);
+  const auto body = test::Body({Byte(load), static_cast<std::uint8_t>(wire >> 8), 0,
+      Byte(abc::Opcode::kSTA_V8), 0, Byte(abc::Opcode::kRETURNUNDEFINED)});
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 1));
+  IdfQuota work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 1, work));
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  std::optional<ExceptionNodeId> commit, copy;
+  for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+    const auto& node = flow.nodes[n];
+    if (node.phase != ExceptionPhase::kCommit) continue;
+    const auto& instruction = flow.instructions[node.instruction.value];
+    if (instruction.pc.value == 0) commit = ExceptionNodeId{n};
+    if (instruction.pc.value == 3) copy = ExceptionNodeId{n};
+  }
+  test::Check(commit.has_value() && copy.has_value());
+  const auto result = *ssa.Write(*commit);
+  const auto unknown = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work));
+  test::Check(unknown.Facts()[result.value] == ValueKinds::Unknown());
+  const ExceptionLoadFact fact{*commit, ExceptionLoadProof::kSendableClassSlot};
+  const auto refined = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, work,
+      {}, PendingExceptionValues::kUnknown, std::span{&fact, 1}));
+  test::Check(refined.Facts()[result.value] == ValueKinds::Language().Join(ValueKinds::Hole()));
+  test::Check(std::holds_alternative<ExceptionInputFailure>(
+      VerifyExceptionInputs(flow, ssa, env, refined, kDefaultSemanticWork)));
+  test::Check(std::holds_alternative<ExceptionInputProof>(
+      VerifyExceptionInputs(flow, ssa, env, refined, kDefaultSemanticWork, nullptr,
+          ExceptionInputDomain::kHoleTransport)));
+  for (const auto wrong : {ExceptionLoadFact{*copy, ExceptionLoadProof::kSendableClassSlot},
+                          ExceptionLoadFact{*commit, ExceptionLoadProof::kLanguage}}) {
+    const auto failure = ExceptionValueFlow::Build(flow, ssa, {}, work, {},
+        PendingExceptionValues::kUnknown, std::span{&wrong, 1});
+    test::Check(std::get<ValueFlowFailure>(failure).kind == ValueFlowError::kInvalidLoadFact);
+  }
+}
+
 abc::MethodBody Body(std::uint32_t width, bool inverse = false, bool strict = false) {
   std::vector<std::uint8_t> bytes;
   // A branch-selected Hole/language payload, then copies before testing and
@@ -456,6 +494,7 @@ void Fixture(const char* path) {
 
 }
 int main(int argc, char** argv) {
+  SendableLoadDomain();
   for (auto n : {0u, 200u, 201u, 400u, 800u}) for (bool inverse : {false, true}) for (bool strict : {false, true}) Check(n, inverse, strict);
   Unrefined();
   CurrentActivation();

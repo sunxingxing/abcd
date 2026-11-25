@@ -69,6 +69,12 @@ class ClassMethodSites {
   [[nodiscard]] bool CreatesSendableClass(abc::EntityOffset method) const {
     return std::binary_search(sendable_creators_.begin(), sendable_creators_.end(), method);
   }
+  // A creator's literals/constructor can bind foreign code to its environment.
+  // Unresolved constructor ownership is queried as open too.
+  [[nodiscard]] bool HasOpenClassTargets(abc::EntityOffset method) const {
+    return std::binary_search(open_creators_.begin(), open_creators_.end(), method);
+  }
+  [[nodiscard]] std::size_t OpenCreatorCount() const { return open_creators_.size(); }
   [[nodiscard]] std::size_t AllocatedBytes() const { return allocated_bytes_; }
   [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
@@ -76,6 +82,7 @@ class ClassMethodSites {
   std::vector<ClassMethodSite> sites_;
   std::vector<std::shared_ptr<const IndexedSendableLiteral>> sendable_;
   std::vector<abc::EntityOffset> sendable_creators_;
+  std::vector<abc::EntityOffset> open_creators_;
   std::size_t allocated_bytes_ = 0;
   std::uint64_t work_ = 0;
 };

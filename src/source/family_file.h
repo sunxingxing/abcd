@@ -12,6 +12,7 @@
 #include "object_descriptor_file.h"
 #include "phased_creations.h"
 #include "record_array.h"
+#include "abcd/source/sendable_failure.h"
 
 namespace abcd::source {
 [[nodiscard]] IteratorSurface SelectIteratorSurface(const GlobalScope*);
@@ -126,7 +127,7 @@ struct FamilyFileFailure {
   std::optional<ClassSelfInitializationDiagnostic> class_self_initialization;
   std::variant<std::monostate, analysis::CreationError, analysis::CreationBindingError,
       abc::MethodTargetError, abc::MetadataError, abc::MethodAttributeError,
-      ClassContextError, abc::LiteralFailure, abc::ClassBufferError, ClassTreeError> creation_cause;
+      ClassContextError, abc::LiteralFailure, abc::ClassBufferError, ClassTreeError, SendableFailure> creation_cause;
   std::shared_ptr<const FamilyTreeFailure> later_body;
 
 };

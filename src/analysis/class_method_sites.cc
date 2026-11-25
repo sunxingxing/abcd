@@ -1,6 +1,7 @@
 #include "abcd/analysis/class_method_sites.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -38,6 +39,7 @@ class SiteBudget {
     if (count > remaining_.bytes / width) throw ClassSiteFailure{ClassSiteError::kResourceLimit};
     remaining_.bytes -= count * width;
   }
+  void Release(std::size_t bytes) { remaining_.bytes += bytes; }
   [[nodiscard]] std::size_t Bytes() const { return remaining_.bytes; }
   [[nodiscard]] std::uint64_t Work() const { return remaining_.work; }
  private:
@@ -161,6 +163,27 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
     references.reserve(references_count);
     budget.Admit(references.capacity() - references_count, sizeof(ClassReference));
     ClassMethodSites result;
+    const auto retain_open_creator = [&](abc::EntityOffset creator) {
+      auto& open = result.open_creators_;
+      if (open.size() == open.capacity()) {
+        if (open.size() > std::numeric_limits<std::size_t>::max() / 2)
+          throw ClassSiteFailure{ClassSiteError::kResourceLimit};
+        const auto previous = open.capacity();
+        const auto capacity = std::max(std::size_t{1}, previous * 2);
+        budget.Admit(capacity, sizeof(abc::EntityOffset));
+        open.reserve(capacity);
+        budget.Admit(open.capacity() - capacity, sizeof(abc::EntityOffset));
+        budget.Release(previous * sizeof(abc::EntityOffset));
+      }
+      open.push_back(creator);
+    };
+    const auto same_record = [&](abc::EntityOffset creator, abc::EntityOffset target) {
+      budget.Step(2 * (std::bit_width(index.methods.size()) + 1));
+      const auto parent = lookup.Find(creator);
+      const auto child = lookup.Find(target);
+      return parent && parent->value < index.methods.size() && child && child->value < index.methods.size() &&
+          index.methods[parent->value].owner_offset == index.methods[child->value].owner_offset;
+    };
     budget.Admit(sendable_creators_count, sizeof(abc::EntityOffset));
     result.sendable_creators_.reserve(sendable_creators_count);
     budget.Admit(result.sendable_creators_.capacity() - sendable_creators_count, sizeof(abc::EntityOffset));
@@ -169,6 +192,11 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
       const auto target = Take<abc::PoolReference>(abc::ResolvePoolReference(
           file, header, index, method, creation.literal, abc::PoolEntityKind::kLiteralArray));
       references.push_back({method, pc, target.offset, creation});
+      budget.Step(std::bit_width(index.regions.size()) + 1);
+      const auto constructor = abc::ResolvePoolReference(file, header, index, method,
+          creation.constructor, abc::PoolEntityKind::kMethod);
+      const auto* resolved = std::get_if<abc::PoolReference>(&constructor);
+      if (!resolved || !same_record(method, resolved->offset)) retain_open_creator(method);
       auto& creators = result.sendable_creators_;
       if (creation.kind == abc::ClassKind::kSendable && (creators.empty() || creators.back() != method)) {
         if (creators.size() == sendable_creators_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
@@ -204,6 +232,7 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
             if (result.sites_.size() >= count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
             result.sites_.push_back({method.target, site.creator, site.pc, site.literal,
                                     property_index, property.key, method.kind, property.placement, method.length, site.creation});
+            if (!same_record(site.creator, method.target)) retain_open_creator(site.creator);
           }
         });
     if (result.sites_.size() != count || file.CheckUnchanged())
@@ -273,9 +302,15 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
           IndexedSendableLiteral{reference.literal,std::move(members),std::move(fields),std::move(names),field_failure,field_mask});
       result.sendable_.push_back(std::move(original));
     }
+    std::sort(result.open_creators_.begin(), result.open_creators_.end(), [&](auto a, auto b) {
+      budget.Step(); return a < b;
+    });
+    budget.Step(result.open_creators_.size());
+    result.open_creators_.erase(std::unique(result.open_creators_.begin(), result.open_creators_.end()),
+        result.open_creators_.end());
     result.allocated_bytes_ += result.sites_.capacity()*sizeof(ClassMethodSite) +
         result.sendable_.capacity()*sizeof(decltype(result.sendable_)::value_type) +
-        result.sendable_creators_.capacity()*sizeof(abc::EntityOffset);
+        (result.sendable_creators_.capacity() + result.open_creators_.capacity()) * sizeof(abc::EntityOffset);
     for (const auto& literal : result.sendable_) {
       result.allocated_bytes_ +=
           literal->members.properties.capacity()*sizeof(abc::ClassProperty) + literal->fields.fields.capacity()*sizeof(abc::SendableField) +

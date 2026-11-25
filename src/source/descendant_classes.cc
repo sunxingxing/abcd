@@ -52,6 +52,7 @@ class Preparation {
     else if constexpr(std::is_constructible_v<decltype(FamilyTreeFailure::cause),E>) throw FamilyTreeFailure{owner,e};
     else if constexpr(std::is_constructible_v<decltype(FamilyFileFailure::cause),E>)
       throw FamilyTreeFailure{owner,FamilyFileFailure{e,family.members[owner.value].function.Method()}};
+    else if constexpr(std::is_same_v<E,SendableFailure>) Fail(FamilyCreationCheck::kClassPreparationInput, e);
     else if constexpr(requires{e.error;})Error(e.error);
     else if constexpr(requires{e.cause;})Error(e.cause);
     else {
