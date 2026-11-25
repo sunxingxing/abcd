@@ -14,6 +14,7 @@ FlowUnitPresence FlowScopes::Presence(ScopeId unit,FlowPoint point,FlowScopePhas
     else {
       static_assert(std::is_same_v<T,ScopeId>||std::is_same_v<T,EnclosingScope>);
       const auto active=[&]{if constexpr(std::is_same_v<T,ScopeId>)return scope;else return scope.scope;}();
+      const auto regions=Regions();
       if(unit.value>=regions.size()||active.value>=regions.size())return FlowUnitPresence::kUnmodeled;
       const auto& region=regions[unit.value];const auto& nested=regions[active.value];
       if(region.first<=nested.first&&nested.first<region.last)return FlowUnitPresence::kActive;
@@ -115,10 +116,19 @@ FlowUnitPresence FlowScopes::LoopPresence(StmtId unit,FlowPoint point,FlowScopeP
 FlowUnitTransfer FlowScopes::LoopTransfer(StmtId unit,FlowPoint from,FlowPoint to) const {
   return UnitTransfer(LoopPresence(unit,from,FlowScopePhase::kAfter),LoopPresence(unit,to,FlowScopePhase::kBefore));
 }
+std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree& tree,TreeCheckBudget& budget) {
+  auto index=std::allocate_shared<LexicalFlowIndex>(RecoveryAllocator<LexicalFlowIndex>{budget});
+  IndexRegions<ScopeId>(tree.scopes.size(),[&](std::size_t i){return tree.scopes[i].parent;},
+      [](std::size_t){return true;},index->regions,index->paths,budget);
+  return index;
+}
+std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex> lexical,TreeCheckBudget& budget) {
+  auto scopes=std::allocate_shared<FlowScopes>(RecoveryAllocator<FlowScopes>{budget});
+  scopes->lexical=std::move(lexical);
+  return scopes;
+}
 std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree& tree,TreeCheckBudget& budget) {
-  auto result=std::allocate_shared<FlowScopes>(RecoveryAllocator<FlowScopes>{budget});
-  IndexRegions<ScopeId>(tree.scopes.size(),[&](std::size_t i){return tree.scopes[i].parent;},[](std::size_t){return true;},result->regions,result->paths,budget);
-  return result;
+  return MakeFlowScopes(BuildLexicalFlowIndex(tree,budget),budget);
 }
 void IndexFlowLoopScopes(FlowScopes& result,std::span<const std::optional<FlowLoopScope>> scopes,TreeCheckBudget& budget) {
   IndexRegions<StmtId>(scopes.size(),[&](std::size_t i){return scopes[i]?scopes[i]->parent:std::nullopt;},[&](std::size_t i){return scopes[i].has_value();},result.loop_regions,result.loop_paths,budget);

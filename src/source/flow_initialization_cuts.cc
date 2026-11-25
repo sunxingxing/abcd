@@ -24,7 +24,9 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
     std::pmr::vector<std::int64_t> counts(&memory),fenwick(&memory);
     budget.Array(result.clear,flow.bindings.size());budget.Step(flow.bindings.size());counts.resize(flow.bindings.size());
     const auto scopes=flow.scopes.get();
-    const auto physical=scopes?scopes->paths.size():0,iterations=scopes?scopes->loop_paths.size():0;
+    const auto lexical_paths=scopes?scopes->Paths():std::span<const FlowScopePath>{};
+    const auto lexical_regions=scopes?scopes->Regions():std::span<const FlowScopeRegion>{};
+    const auto physical=lexical_paths.size(),iterations=scopes?scopes->loop_paths.size():0;
     RequireTree(physical<=std::numeric_limits<std::size_t>::max()-iterations-1,TreeStructureError::kResourceLimit);
     const auto units=physical+iterations;budget.Step(units+1);fenwick.resize(units+1);
     const auto kill=[&](std::size_t first,std::size_t last,FlowPoint point) {
@@ -56,7 +58,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
       if(!physical)return;
       if(std::holds_alternative<CompletionOnlyScope>(after)) {
         if(!std::holds_alternative<CompletionOnlyScope>(before))kill(0,physical,point);
-      } else difference(scopes->paths,position(before,scopes->regions),position(after,scopes->regions),0,point);
+      } else difference(lexical_paths,position(before,lexical_regions),position(after,lexical_regions),0,point);
     };
     const auto iteration_entry=[&](const FlowLoopContext& before,const FlowLoopContext& after,FlowPoint point) {
       const auto guaranteed=[&](const FlowLoopContext& context)->std::optional<ScopePosition> {
@@ -73,7 +75,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
         budget.Step();const auto& event=flow.events[i];const FlowPoint point{static_cast<std::uint32_t>(i)};
         if(event.scope&&(event.kind==FlowEventKind::kEnterScope||
             (event.kind==FlowEventKind::kLeaveScope&&scopes->Presence(*event.scope,point,FlowScopePhase::kAfter)!=FlowUnitPresence::kInactive)))
-          if(const auto at=position(FlowScopeContext{*event.scope},scopes->regions);at&&at->value<physical)kill(at->value,at->value+1,point);
+          if(const auto at=position(FlowScopeContext{*event.scope},lexical_regions);at&&at->value<physical)kill(at->value,at->value+1,point);
         if(event.loop_environment&&(event.kind==FlowEventKind::kEnterLoopEnvironment||event.kind==FlowEventKind::kEnterIterationEnvironment))
           if(const auto at=position(FlowLoopContext{*event.loop_environment},scopes->loop_regions);at&&at->value<iterations)kill(physical+at->value,physical+at->value+1,point);
         if(i<scopes->events.size())physical_entry(scopes->events[i].before,scopes->events[i].after,point);
@@ -91,7 +93,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
       if(binding.allocation&&binding.allocation!=gen&&order.Dominates(*gen,*binding.allocation))continue;
       std::optional<std::size_t> unit;
       if(const auto* lifetime=std::get_if<ScopeBindingLifetime>(&binding.lifetime)) {
-        if(!physical)continue;const auto at=position(FlowScopeContext{lifetime->scope},scopes->regions);if(!at||at->value>=physical)continue;unit=at->value;
+        if(!physical)continue;const auto at=position(FlowScopeContext{lifetime->scope},lexical_regions);if(!at||at->value>=physical)continue;unit=at->value;
       } else if(const auto* lifetime=std::get_if<LoopBindingLifetime>(&binding.lifetime)) {
         if(!iterations)continue;const auto at=position(FlowLoopContext{lifetime->loop},scopes->loop_regions);if(!at||at->value>=iterations)continue;unit=physical+at->value;
       }

@@ -78,13 +78,13 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
       };
       return unchanged(scopes.events)&&unchanged(scopes.loop_events);
     };
-    std::pmr::vector<std::optional<std::size_t>> parents(&memory);
+    std::pmr::vector<FlowLink> parents(&memory);
     parents.resize(count);budget.Step(count);
     for(std::size_t i=0;i<count;++i) {
       budget.Step();if(!result.reachable[i])continue;
-      std::size_t degree=0;std::optional<std::size_t> only;
+      std::size_t degree=0;FlowLink only;
       for(auto edge=flow.events[i].incoming;edge;edge=flow.edges[*edge].incoming) {
-        budget.Step();if(result.reachable[flow.edges[*edge].from.value]){++degree;only=*edge;}
+        budget.Step();if(result.reachable[flow.edges[*edge].from.value]){++degree;only=edge;}
       }
       if(FlowPoint{static_cast<std::uint32_t>(i)}!=flow.entry&&degree==1&&same_context(flow.edges[*only]))parents[i]=only;
       else pending.push_back({static_cast<std::uint32_t>(i)});
@@ -97,21 +97,41 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const auto action_less=[&](const Action& a,const Action& b){budget.Step();return a<b;};
     std::sort(actions.begin(),actions.end(),action_less);
     actions.erase(std::unique(actions.begin(),actions.end()),actions.end());
+    // Every forest edge examines only the actions at its predecessor.
+    // Keep point order, but find its row without searching all action sites.
+    std::pmr::vector<std::uint32_t> action_offsets(&memory);
+    if(!actions.empty()) {
+      RequireTree(actions.size()<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
+      budget.Step(count+1);action_offsets.resize(count+1);
+      for(const auto& action:actions) {
+        budget.Step();RequireTree(action.point.value<count,Error::kOwnership);
+        ++action_offsets[static_cast<std::size_t>(action.point.value)+1];
+      }
+      for(std::size_t i=1;i<action_offsets.size();++i) {
+        budget.Step();action_offsets[i]+=action_offsets[i-1];
+      }
+    }
+    const auto actions_at=[&](FlowPoint point) -> std::span<const Action> {
+      budget.Step();if(action_offsets.empty())return {};
+      const auto first=action_offsets[point.value];
+      const auto last=action_offsets[static_cast<std::size_t>(point.value)+1];
+      return std::span<const Action>{actions}.subspan(first,last-first);
+    };
     // Path-copying array: O(log B) per actual binding action, O(log B) per
     // query. No B-element environment copy and no graph walk per binding.
-    struct MapNode {std::optional<std::uint32_t> left,right;FlowPoint value;};
+    struct MapNode {FlowLink left,right;FlowPoint value;};
     std::pmr::vector<MapNode> maps(&memory);
-    struct State {std::optional<std::uint32_t> map;FlowPoint root;std::optional<FlowPoint> callback;std::uint32_t depth=0;};
+    struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
     std::pmr::vector<State> states(&memory);states.resize(count);budget.Step(count);
-    const auto set=[&](auto&& self,std::optional<std::uint32_t> prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->std::uint32_t {
+    const auto set=[&](auto&& self,FlowLink prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->FlowLink {
       budget.Step();RequireTree(first<last&&binding.value>=first&&binding.value<last,Error::kBinding);
       RequireTree(maps.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      const auto id=static_cast<std::uint32_t>(maps.size());maps.push_back(prior?maps[*prior]:MapNode{});
-      if(last-first==1){maps[id].value=value;return id;}
+      const auto id=maps.size();maps.push_back(prior?maps[*prior]:MapNode{});
+      if(last-first==1){maps[id].value=value;return FlowLink{id};}
       const auto middle=first+(last-first)/2;
       if(binding.value<middle){const auto child=self(self,maps[id].left,first,middle,binding,value);maps[id].left=child;}
       else {const auto child=self(self,maps[id].right,middle,last,binding,value);maps[id].right=child;}
-      return id;
+      return FlowLink{id};
     };
     std::size_t visited=0;
     while(!pending.empty()) {
@@ -119,8 +139,9 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
       auto& state=states[point.value];
       if(const auto parent=parents[point.value]) {
         const auto& edge=flow.edges[*parent];state=states[edge.from.value];++state.depth;
-        auto action=std::lower_bound(actions.begin(),actions.end(),Action{edge.from,SymbolId{}},action_less);
-        for(;action!=actions.end()&&action->point==edge.from;++action){budget.Step();state.map=set(set,state.map,0,flow.bindings.size(),action->binding,point);}
+        for(const auto& action:actions_at(edge.from)) {
+          budget.Step();state.map=set(set,state.map,0,flow.bindings.size(),action.binding,point);
+        }
         if(flow.events[edge.from.value].MayInvokeUserCode(edge.completion))state.callback=point;
       } else state.root=point;
       for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
@@ -155,8 +176,11 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         if(definition&&flow.definitions[definition->value].binding==fact.binding)continue;
         // Allocation actions are value boundaries too, but only the common
         // transfer above decides whether the unit survives an allocation.
-        const auto action=std::lower_bound(actions.begin(),actions.end(),Action{incoming.from,fact.binding},action_less);
-        if(action!=actions.end()&&action->point==incoming.from&&action->binding==fact.binding)continue;
+        const auto row=actions_at(incoming.from);
+        const auto action=std::lower_bound(row.begin(),row.end(),fact.binding,[&](const Action& a,SymbolId b) {
+          budget.Step();return a.binding<b;
+        });
+        if(action!=row.end()&&action->binding==fact.binding)continue;
         add({incoming.from,fact.binding});
       }
     }
@@ -165,6 +189,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     decltype(pending){std::move(pending)};
     decltype(parents){std::move(parents)};
     decltype(actions){std::move(actions)};
+    decltype(action_offsets){std::move(action_offsets)};
     decltype(queries){std::move(queries)};
     facts.Publish(result.states);
     budget.Array(result.canonical,result.states.size());

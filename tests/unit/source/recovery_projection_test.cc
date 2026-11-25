@@ -183,11 +183,21 @@ void FixedRecoveryInputs() {
   fixture.plan.replacements[fixture.reads.front().value] = fixture.values.front();
   Check(!canonical->For(fixture.tree, input, budget).has_value());
   fixture.plan.replacements[fixture.reads.front().value].reset();
+  std::vector<std::uint8_t> stable_entries(fixture.tree.symbols.size());
+  stable_entries.front() = 1;
+  auto edited_projection = projection;
+  edited_projection.stable_entries = stable_entries;
+  const auto edited = PrepareRecoveryProjection(fixture.tree, edited_projection, input);
   const auto direct = PrepareRecoveryProjection(fixture.tree, fixture.Projection(), fixture.Input());
   Check(std::holds_alternative<RecoveryProjection>(reused));
   Check(std::holds_alternative<RecoveryProjection>(direct));
   const auto& a = std::get<RecoveryProjection>(reused);
   const auto& b = std::get<RecoveryProjection>(direct);
+  const auto& edit = std::get<RecoveryProjection>(edited);
+  Check(a.flow.scopes->lexical == checked.LexicalIndex());
+  Check(edit.flow.scopes != a.flow.scopes && edit.flow.scopes->lexical == a.flow.scopes->lexical);
+  Check(!a.flow.bindings.front().stable_entry && edit.flow.bindings.front().stable_entry);
+  Check(b.flow.scopes->lexical != a.flow.scopes->lexical);
   Check(a.initialized_reads == b.initialized_reads && a.expressions.kinds == b.expressions.kinds);
 
   auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(a.flow));

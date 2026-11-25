@@ -3185,7 +3185,7 @@ void ScopeIndexOracle() {
     TreeCheckBudget budget({});const auto index=MakeFlowScopes(tree,budget);index->events={{{ScopeId{id(size-1)}},{ScopeId{id(size-1)}}}};
     for(unsigned i=0;i<size;++i)Check(index->Presence({id(i)},{0},FlowScopePhase::kBefore)==FlowUnitPresence::kActive);
     const analysis::SemanticBudget exact{budget.Bytes(),budget.Work()};
-    TreeCheckBudget repeated(exact);Check(MakeFlowScopes(tree,repeated)->regions.size()==size);
+    TreeCheckBudget repeated(exact);Check(MakeFlowScopes(tree,repeated)->Regions().size()==size);
     bool short_bytes=false,short_work=false;
     try{TreeCheckBudget short_budget({exact.bytes-1,exact.work});(void)MakeFlowScopes(tree,short_budget);}catch(TreeStructureError error){short_bytes=error==TreeStructureError::kResourceLimit;}
     try{TreeCheckBudget short_budget({exact.bytes,exact.work-1});(void)MakeFlowScopes(tree,short_budget);}catch(TreeStructureError error){short_work=error==TreeStructureError::kWorkLimit;}
@@ -3265,7 +3265,14 @@ void InitializationUnitCapability() {
     }
     if(form==1)flow.scopes.reset();
     if(form==2){if(loop)scopes->loop_events.clear();else scopes->events.clear();}
-    if(form==3){if(loop)scopes->loop_regions.clear();else scopes->regions.clear();}
+    if(form==3) {
+      if(loop)scopes->loop_regions.clear();
+      else {
+        auto missing=std::make_shared<LexicalFlowIndex>();
+        missing->paths=scopes->lexical->paths;
+        scopes->lexical=std::move(missing);
+      }
+    }
     if(form==4){if(loop)scopes->loop_events[point(4).value]={UnmodeledScope{},UnmodeledScope{}};
       else scopes->events[point(4).value]={UnmodeledScope{},UnmodeledScope{}};}
     const std::array<LiveBinding,1> queries{{{point(4),{0}}}};
