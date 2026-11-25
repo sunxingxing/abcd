@@ -495,6 +495,21 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(family.members[0].objects.size() == (object == CallerObject::kPrimitive ? count : 0));
       test::Check(family.members[0].function.Children().size() ==
           family.members[0].children.size() + family.members[0].objects.size());
+      if (child == ChildBody::kEmpty && object == CallerObject::kAbsent && !all_formats) {
+        // This fixture has no owning capture storage or private class/object
+        // plans. Only the published occurrence arena and its payloads survive.
+        std::size_t retained = sizeof(FileFamily) + family.members.capacity() * sizeof(FileFamilyMember);
+        for (const auto& member : family.members) {
+          test::Check(!member.function.Phase() && !member.function.Storage());
+          retained += member.function.Normal().allocated_bytes;
+          retained += member.children.capacity() * sizeof(FunctionBinding);
+          for (const auto& binding : member.children)
+            retained += binding.captures.capacity() * sizeof(CellId);
+          if (member.context) retained += member.context->AllocatedBytes();
+          if (member.incoming) retained += member.incoming->cells.allocated_bytes;
+        }
+        test::Check(family.allocated_bytes == retained);
+      }
       for (std::uint32_t i = 0; i < count; ++i) {
         const auto& member = family.members[i * stride + 1];
         test::Check(member.function.Method() == abc::EntityOffset{kTarget} && member.context && member.incoming);

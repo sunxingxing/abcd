@@ -4,7 +4,12 @@
 #include "family_file.h"
 
 namespace abcd::source {
-struct FamilyCellCost { std::size_t allocated_bytes; std::uint64_t work; };
+struct FamilyCellCost {
+  std::size_t allocated_bytes;
+  std::uint64_t work;
+  std::size_t released_bytes = 0;
+  [[nodiscard]] std::size_t RetainedBytes() const { return allocated_bytes - released_bytes; }
+};
 // An occurrence-local external family requirement. The caller must bind the
 // actual class member against the resulting creator Storage before completion.
 // This summary is not an instruction access or an initialization certificate.
