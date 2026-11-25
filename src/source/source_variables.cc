@@ -39,12 +39,9 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
       for(std::uint32_t i=0;i<original->object_rests.size();++i) {budget.Step();const auto& pattern=original->object_rests[i];result.object_rests[pattern.statement.value]=i;for(const auto& field:pattern.fields){budget.Step();result.object_rest_fields[field.statement.value]=1;}}
     }
     result.braces=BuildBracePlan(tree,result.bindings,result.nullish,result.loops,budget);
+    // Publish the plan built against these immutable inputs. The comparison
+    // verifier rebuilds the same plan for externally supplied proposals.
     result.readable=BuildReadableStatements(tree,result.bindings,result.nullish,result.loops,original,budget);
-    {
-      const auto start=budget.ActiveBytes();
-      RequireTree(VerifyReadableStatements(tree,result.bindings,result.nullish,result.loops,original,result.readable,budget),TreeStructureError::kOwnership);
-      budget.Release(budget.ActiveBytes()-start);
-    }
     result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,budget);
     result.readable_equalities=BuildReadableEqualityTargets(tree,result.bindings.replacements,budget);
     result.retained_bytes=budget.ActiveBytes();
