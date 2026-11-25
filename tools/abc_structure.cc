@@ -32,6 +32,7 @@
 #include "source_cli_options.h"
 #include "record_failure_json.h"
 #include "../src/source/method_performance.h"
+#include "../src/abc/metadata_cursor.h"
 
 namespace {
 using namespace abcd;
@@ -442,6 +443,7 @@ int Export(const std::filesystem::path& input,
     const auto& record = index->records[i];
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
+    abc::MetadataReadWindow metadata(file);
     const auto context = source::ReadRecordModuleContext(file, *header, *index, record, *packaging);
     if (const auto* failure = std::get_if<source::RecordModuleFailure>(&context)) return *failure;
     const auto& ready = std::get<source::RecordModuleContext>(context);

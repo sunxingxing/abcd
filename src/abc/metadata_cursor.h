@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 
@@ -16,12 +17,37 @@ class AbcFile;
 
 namespace abcd::abc {
 
+inline constexpr std::size_t kMetadataWindowBytes = 4096;
+
+// A synchronous record reader may share one aligned input window across
+// cursors. Each cursor still enforces its own limits. Unchanged-file checks
+// guard publishing the staged export.
+class MetadataReadWindow {
+ public:
+  explicit MetadataReadWindow(const corpus::AbcFile& file);
+  ~MetadataReadWindow();
+  MetadataReadWindow(const MetadataReadWindow&) = delete;
+  MetadataReadWindow& operator=(const MetadataReadWindow&) = delete;
+
+ private:
+  friend class MetadataCursor;
+  std::optional<std::size_t> CopyAt(std::uint32_t offset, std::span<std::uint8_t> target);
+  inline static thread_local MetadataReadWindow* active_ = nullptr;
+  MetadataReadWindow* previous_;
+  const corpus::AbcFile& file_;
+  std::uint32_t start_ = 0;
+  std::size_t size_ = 0;
+  std::array<std::uint8_t, kMetadataWindowBytes> bytes_;
+};
+
 // A small positional window keeps metadata reads bounded independently of the
 // ABC size. Cursor errors retain their semantic category for the indexer.
 class MetadataCursor {
  public:
   MetadataCursor(const corpus::AbcFile& file, std::uint32_t offset,
                  std::uint32_t limit);
+  MetadataCursor(const MetadataCursor&) = delete;
+  MetadataCursor& operator=(const MetadataCursor&) = delete;
   std::uint32_t Position() const;
   // Reuse the bounded window for another already range-checked entity.
   bool Seek(std::uint32_t offset) {
@@ -37,13 +63,12 @@ class MetadataCursor {
   bool Skip(std::uint64_t count);
 
  private:
-  static constexpr std::size_t kWindowBytes = 4096;
   const corpus::AbcFile& file_;
   std::uint32_t position_;
   std::uint32_t limit_;
   std::uint32_t buffer_start_ = 0;
   std::uint32_t buffer_end_ = 0;
-  std::array<std::uint8_t, kWindowBytes> buffer_{};
+  std::array<std::uint8_t, kMetadataWindowBytes> buffer_;
 };
 
 std::variant<std::string, MetadataError> ReadMetadataString(
