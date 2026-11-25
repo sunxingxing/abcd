@@ -427,12 +427,9 @@ class Composition {
           AddPending(pending->suffixes, id);
           continue;
         }
-        if (const auto input = ArgumentUse(id)) {
-          const auto call = std::get<OpId>(graph_.uses[input->value].owner);
-          if (seed_[call.value] && !repaired_[call.value]) {
-            AddPending(pending->earlier, id);
-            continue;
-          }
+        if (FeedsUnplacedReference(id)) {
+          AddPending(pending->earlier, id);
+          continue;
         }
       }
       // An inline Reference may be consumed by a comparison, another
@@ -470,6 +467,12 @@ class Composition {
     return roots;
   }
   bool Covers(OpId operation) const { return reached_[operation.value] != 0; }
+  bool FeedsUnplacedReference(OpId root) const {
+    const auto input = ArgumentUse(root);
+    if (!input) return false;
+    const auto call = std::get<OpId>(graph_.uses[input->value].owner);
+    return seed_[call.value] && !repaired_[call.value];
+  }
   std::vector<std::pair<OpId, OpId>> StagedProjections(
       std::span<const std::pair<OpId, UseId>> edges, std::span<const OpId> roots) {
     std::vector<std::pair<OpId, OpId>> result;
@@ -1411,7 +1414,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   std::vector<OpId> roots;
   std::optional<std::vector<OpId>> remaining_regular;
   PendingCheckedArguments pending;
-  bool completed_arm = false;
+  bool discover_selections = false;
   const auto before = budget.ActiveBytes();
   {
     Composition proof(graph, plan, budget, true, transitive);
@@ -1420,8 +1423,12 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
     if (!transitive) proof.Failures(plan.checked_failures);
     proof.Account();
     if (!roots.empty()) {
-      completed_arm = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
-        budget.Step(); return plan.operations[root.value].kind == EvaluationKind::kPhiInput;
+      // A newly closed checked argument can release the outer call's prefix
+      // even when the argument already has an independent expression root.
+      // Replay the original argument/selection intervals with that new proof.
+      discover_selections = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
+        budget.Step(); return plan.operations[root.value].kind == EvaluationKind::kPhiInput ||
+            proof.FeedsUnplacedReference(root);
       });
       roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
       if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
@@ -1448,7 +1455,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
   const auto before_replay = budget.ActiveBytes();
   bool accepted;
   if (pending.suffixes.empty() && pending.earlier.empty()) {
-    accepted = RefreshPhaseSelectionExecutions(graph, plan, budget, completed_arm);
+    accepted = RefreshPhaseSelectionExecutions(graph, plan, budget, discover_selections);
   } else {
     std::vector<std::optional<WorkBlockId>> joins;
     budget.Array(joins, graph.uses.size());

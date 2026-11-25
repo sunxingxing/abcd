@@ -44,6 +44,82 @@ function observe(setup, method, chosen, reassign, failAt) {
   return log;
 }
 
+function observeCarriedReference(collect, choice, fault) {
+  const events = [], callbacks = [], failure = {};
+  const step = (name, ...args) => {
+    events.push([name, ...args]);
+    if (name === fault) throw failure;
+  };
+  const outer = {get send() {
+    step('get send');
+    return function (...args) { assert.equal(this, outer); step('send', ...args); };
+  }};
+  const inner = {get pick() {
+    step('get pick');
+    return function (i) {
+      assert.equal(this, inner);
+      step('pick', i);
+      if (fault === 'replace') Object.defineProperty(outer, 'send', {value(...args) { step('replacement', ...args); }});
+      return i + 10;
+    };
+  }};
+  const items = [0, 1, 2].map(i => ({i, get title() { step('title', i); return choice; }}));
+  const renderer = {
+    skip(item) { return item.i !== 1; },
+    load(value) { step('load', typeof value === 'number' ? value : value.i); return 29; },
+    keep(callback) { callbacks.push(callback); callback(choice); },
+  };
+  const tryCall = fn => {
+    try { events.push(['return', fn()]); }
+    catch (error) { assert.equal(error, failure); events.push(['throw']); }
+  };
+  tryCall(() => collect(items, outer, inner, renderer));
+  for (const callback of callbacks.reverse()) tryCall(() => callback(choice));
+  return events;
+}
+
+async function checkCarriedReferences() {
+  const cases = [
+    ['cached', "const saved = renderer.load(i); return outer.send(inner.pick(i), items[i].title ?? '', saved);"],
+    ['property', "return outer.send(inner.pick(i), items[i].title ?? '');"],
+    ['parameter', "const saved = renderer.load(items[i]); return outer.send(inner.pick(i), choice ?? '', saved);"],
+  ];
+  let compared = 0;
+  for (const [name, body] of cases) {
+    const source = `export function collect(items, outer, inner, renderer) {
+      for (let i = 0; i < items.length; ++i) {
+        const item = items[i];
+        if (renderer.skip(item)) renderer.keep(choice => { ${body} });
+        else {
+          let value = renderer.load(item);
+          renderer.keep(() => value);
+        }
+      }
+    }`;
+    const expected = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(directory, `carried-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const label = `${name}-${api}-O${opt}`;
+      const output = join(directory, `carried-${label}`), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await import(pathToFileURL(join(output, record.source)));
+      for (const choice of [undefined, null, false, 0, '', 'title'])
+        for (const fault of [null, 'get send', 'get pick', 'pick', 'title', 'load', 'send', 'replace']) {
+          assert.deepEqual(observeCarriedReference(actual.collect, choice, fault),
+            observeCarriedReference(expected.collect, choice, fault), `${label} ${choice} ${fault}`);
+          ++compared;
+        }
+    }
+  }
+  console.log(`${compared} carried checked Reference comparisons`);
+}
+
 const message = '"prefix:" + (error?.message || "") + ""';
 const catches = {
   member: `try { return callback(input); } catch (error) { return sink.emit(tag.key, ${message}); }`,
@@ -94,6 +170,7 @@ function observeCatch(make, bind, kind, value, fault) {
 }
 
 try {
+  await checkCarriedReferences();
   let compared = 0;
   for (const api of [12, 24]) for (const opt of [0, 2]) {
     const name = `api${api}-O${opt}`;
