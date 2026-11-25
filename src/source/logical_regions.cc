@@ -1030,26 +1030,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   }
   return result;
 }
-}  // namespace
-std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
-    const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionControl* projection,
-    std::span<const JointSelectionUse> joints, bool committed_joints, ConstructionArmDiscovery constructions) {
-  if (!graph.phases.empty() && control.view == ControlViewKind::kProjection &&
-      evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
-      control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
-      evaluation.cfg_revision == graph.cfg_revision && evaluation.operations.size() == graph.ops.size()) {
-    const auto before = budget.ActiveBytes();
-    auto regions = FindPhasedSelections(graph, control, evaluation, budget, projection);
-    ProjectSelectionLogicals(graph, control, evaluation, regions, budget);
-    // Bound regions keep their own paths and truth equations. Placement and
-    // binding indexes are local to this proof and no longer occupy the budget.
-    budget.Release(budget.ActiveBytes() - before - SelectionRegionsBytes(regions, budget));
-    return regions;
-  }
-  if (!graph.phases.empty() || control.view != ControlViewKind::kNormal ||
-      control.revision != graph.revision || control.cfg_revision != graph.cfg_revision ||
-      evaluation.flow != EvaluationFlow::kNormal || evaluation.operations.size() != graph.ops.size() ||
-      evaluation.revision != graph.revision || evaluation.cfg_revision != graph.cfg_revision) return {};
+std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& graph,
+    const ControlPlan& control, const EvaluationPlan& evaluation, TreeCheckBudget& budget,
+    std::span<const JointSelectionUse> joints, bool committed_joints,
+    ConstructionArmDiscovery constructions) {
   // One peer index for all selected arms, reusing the common exact census,
   // adjacency, operand and effect checker. No per-branch module search.
   const auto indexed = IndexModuleEvaluations(graph, evaluation.modules, budget.Remaining());
@@ -1139,7 +1123,14 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
     }
   }
   regions.resize(count);
-  budget.Admit(conditional.size(), sizeof(SelectionRegion));
+  if (conditional.size() > regions.capacity() - count) {
+    const auto old_capacity = regions.capacity();
+    const auto size = count + conditional.size();
+    budget.Admit(size, sizeof(SelectionRegion));
+    regions.reserve(size);
+    budget.Admit(regions.capacity() - size, sizeof(SelectionRegion));
+    budget.Release(old_capacity * sizeof(SelectionRegion));
+  }
   regions.insert(regions.end(), std::make_move_iterator(conditional.begin()), std::make_move_iterator(conditional.end()));
   ProjectSelectionLogicals(graph, control, evaluation, regions, budget, joints);
   BindConstructionPrefixes(graph, control, regions, budget);
@@ -1164,6 +1155,34 @@ std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph,
     RequireTree(found == evaluation.construction_selections.size() && arms == expected_arms,
                 TreeStructureError::kOwnership);
   }
+  return regions;
+}
+}  // namespace
+std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
+    const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionControl* projection,
+    std::span<const JointSelectionUse> joints, bool committed_joints, ConstructionArmDiscovery constructions) {
+  if (!graph.phases.empty() && control.view == ControlViewKind::kProjection &&
+      evaluation.flow == EvaluationFlow::kPhased && control.revision == graph.revision &&
+      control.cfg_revision == graph.cfg_revision && evaluation.revision == graph.revision &&
+      evaluation.cfg_revision == graph.cfg_revision && evaluation.operations.size() == graph.ops.size()) {
+    const auto before = budget.ActiveBytes();
+    auto regions = FindPhasedSelections(graph, control, evaluation, budget, projection);
+    ProjectSelectionLogicals(graph, control, evaluation, regions, budget);
+    // Bound regions keep their own paths and truth equations. Placement and
+    // binding indexes are local to this proof and no longer occupy the budget.
+    budget.Release(budget.ActiveBytes() - before - SelectionRegionsBytes(regions, budget));
+    return regions;
+  }
+  if (!graph.phases.empty() || control.view != ControlViewKind::kNormal ||
+      control.revision != graph.revision || control.cfg_revision != graph.cfg_revision ||
+      evaluation.flow != EvaluationFlow::kNormal || evaluation.operations.size() != graph.ops.size() ||
+      evaluation.revision != graph.revision || evaluation.cfg_revision != graph.cfg_revision) return {};
+  const auto before = budget.ActiveBytes();
+  auto regions = FindNormalSelectionExpressions(graph, control, evaluation, budget,
+      joints, committed_joints, constructions);
+  // Region discovery owns its worklists, CFG indexes and alternate proposals.
+  // The caller keeps only the selected regions and their nested storage.
+  budget.Release(budget.ActiveBytes() - before - SelectionRegionsBytes(regions, budget));
   return regions;
 }
 std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& graph,

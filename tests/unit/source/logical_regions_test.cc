@@ -788,7 +788,11 @@ void SelectionBudget() {
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
   TreeCheckBudget budget({});
-  Check(FindSelectionExpressions(graph, control, evaluation, budget).size() == 201);
+  const auto regions = FindSelectionExpressions(graph, control, evaluation, budget);
+  Check(regions.size() == 201);
+  TreeCheckBudget census({});
+  Check(budget.ActiveBytes() == SelectionRegionsBytes(regions, census));
+  Check(budget.Bytes() > budget.ActiveBytes());
   for (const bool bytes : {false, true}) {
     TreeCheckBudget limited({budget.Bytes() - (bytes ? 1 : 0), budget.Work() - (bytes ? 0 : 1)});
     bool rejected = false;
@@ -917,6 +921,10 @@ std::string BooleanDecision(unsigned count, abc::ProfileId profile) {
   return Source(graph,true,&*input,false,count == 0,count == 0);
 }
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--selection-budget") {
+    SelectionBudget();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--literal-arm") {
     using namespace analysis;
     for (const unsigned count : {1U, 200U, 201U, 400U, 800U}) {
