@@ -31,7 +31,7 @@ export function choose(specifier) {{ return import(specifier); }}
     release, debug = root / "release", root / "debug"
     for output, options in ((release, []), (debug, ["--debug-artifacts"])):
         report = subprocess.check_output(
-            [tool, abc, output, *options, "--performance-summary"], env=env)
+            [tool, abc, output, *options, "--workers", "1", "--performance-summary"], env=env)
         performance = json.loads(report)["performance"]
         assert performance["workers"] == 1
         assert performance["phases"]["print"]["calls"] == 1
@@ -69,7 +69,7 @@ export function choose(specifier) {{ return import(specifier); }}
                         f"--output={abc}", source], check=True)
         large = root / f"large-{size}"
         report = subprocess.check_output(
-            [tool, abc, large, "--performance-summary"], env=env)
+            [tool, abc, large, "--workers", "1", "--performance-summary"], env=env)
         outcome = json.loads(report)
         assert outcome["counts"]["written"] == 1
         assert outcome["performance"]["phases"]["print"]["calls"] == print_passes

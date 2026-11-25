@@ -9,16 +9,15 @@ namespace abcd::analysis {
 std::span<const SsaRead> RegisterSsa::Reads(InstructionId instruction) const {
   if (!reads_) return {};
   const std::span<const SsaRead> all{reads_.get(), read_count_};
-  const auto first =
-      std::lower_bound(all.begin(), all.end(), instruction,
-                       [](const SsaRead& read, InstructionId id) {
-                         return read.instruction < id;
-                       });
-  const auto last = std::upper_bound(first, all.end(), instruction,
+  // Rename assigns contiguous operand ordinals starting at zero, including
+  // explicit range operands. The last read identifies the complete row.
+  const auto last = std::upper_bound(all.begin(), all.end(), instruction,
                                      [](InstructionId id, const SsaRead& read) {
                                        return id < read.instruction;
                                      });
-  return {first, last};
+  if (last == all.begin() || last[-1].instruction != instruction) return {};
+  const auto count = static_cast<std::size_t>(last[-1].ordinal) + 1;
+  return {last - count, last};
 }
 std::optional<SsaValueId> RegisterSsa::Write(InstructionId instruction) const {
   if (!writes_) return {};

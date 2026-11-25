@@ -16,6 +16,7 @@
 #include "../src/source/evaluation_failure_json.h"
 
 #include <iostream>
+#include <mutex>
 #include <type_traits>
 
 namespace abcd::tools {
@@ -52,10 +53,18 @@ void DescribeArrivals(nlohmann::json& item, std::span<const source::FrameCloseAr
 }
 }  // namespace
 
+// A method warning can arrive while the writer reports another record.
+void WriteExportDiagnostic(const nlohmann::json& value) {
+  const auto line = value.dump();
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  std::cerr << line << '\n';
+}
+
 void ReportSlowMethod(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
-  std::cerr << nlohmann::json{{"warning", "slow_method"},
+  WriteExportDiagnostic({{"warning", "slow_method"},
                             {"method", method.value},
-                            {"elapsed_ms", elapsed.count()}} << '\n';
+                            {"elapsed_ms", elapsed.count()}});
 }
 
 void DescribeRecordFailure(const source::RecordSourceResult& result,

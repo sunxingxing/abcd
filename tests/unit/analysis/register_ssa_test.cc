@@ -77,10 +77,16 @@ int main() {
   Check(irreducible.Inputs(left_phi)[1].value == *irreducible.Write({4}));
   Check(irreducible.Inputs(right_phi)[1].value == *irreducible.Write({2}));
   const auto range = build(Body({0x73, 0, 255, 255, 0x64}), 510);
-  Check(range.Reads({0}).size() == 256 && range.Reads({0})[255].ordinal == 255);
+  const auto range_reads = range.Reads({0});
+  Check(range_reads.size() == 256);
   Check(std::get<abc::RegisterId>(
-            range.Values()[range.Reads({0})[255].value.value].slot)
+            range.Values()[range_reads.back().value.value].slot)
             .value == 509);
+  for (std::size_t ordinal = 0; ordinal < range_reads.size(); ++ordinal) {
+    const auto& read = range_reads[ordinal];
+    Check(read.instruction == InstructionId{0} && read.ordinal == ordinal);
+  }
+  Check(range.Reads({UINT32_MAX}).empty());
   Check(range.Reads({1})[0].value == *range.Write({0}));
   // A compact range plus fixed inputs can exceed the encoded range width.
   // Read occurrences must remain distinct even when their slots are equal.
@@ -112,13 +118,11 @@ int main() {
             legacy.Values()[legacy.Reads({0})[0].value.value].slot)
             .value == 2);
   Check(!legacy.Write({0}));
-  // A valid runtime-call encoding outside scalar recovery keeps the refusal
-  // boundary covered without depending on an operator being unimplemented.
-  constexpr auto kUnsupported = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE);
-  constexpr unsigned kByteBits = 8;
-  constexpr auto kPrefix = static_cast<std::uint8_t>(kUnsupported);
-  constexpr auto kSubopcode = static_cast<std::uint8_t>(kUnsupported >> kByteBits);
-  const auto dead = build(Body({0x65, kPrefix, kSubopcode, 0x65}));
+  // This branch encoding is non-executable on the pinned runtime. The same
+  // instruction exercises both reachable refusal and unreachable omission.
+  constexpr auto kUnsupported =
+      static_cast<std::uint8_t>(abc::Opcode::kJSTRICTEQZ_IMM8);
+  const auto dead = build(Body({0x65, kUnsupported, 2, 0x65}));
   Check(dead.Values().empty() && dead.Reads({1}).empty() &&
         dead.work.rename_instructions == 1);
   const auto sparse = build(body, UINT64_MAX);
@@ -137,7 +141,7 @@ int main() {
   Check(rejected(body, resume).kind == RegisterUseError::kResumeEdge);
   const auto instance = build(Body({0x26, 0, 0, 0x65}));
   Check(instance.Reads({0}).size() == 2 && instance.Write({0}).has_value());
-  const auto unknown = Body({kPrefix, kSubopcode, 0x65});
+  const auto unknown = Body({kUnsupported, 2, 0x65});
   Check(rejected(unknown, std::get<NormalFlow>(BuildNormalFlow(unknown)))
             .instruction == ScalarError::kUnsupportedOpcode);
   Check(rejected(body, {}).kind == RegisterUseError::kInvalidGraph);
