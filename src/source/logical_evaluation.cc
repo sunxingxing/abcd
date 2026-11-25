@@ -2093,7 +2093,9 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
     for(const bool through:{false,true}) {
       const auto& references=through?literal_references:plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
-      if (!std::all_of(route.begin(), route.end(), [&](const auto* region) { return ready(*region); })) continue;
+      if (!std::all_of(route.begin(), route.end(), [&](const auto* region) {
+            budget.Step(); return !reference_owned[region->branch.value] && ready(*region);
+          })) continue;
       selected.clear();
       object=through?ReferenceObject(graph,plan,index,references.Owners(call),construction,budget):std::nullopt;
       if(through && !object)continue;
@@ -2197,8 +2199,6 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   std::sort(plan.joint_selection_uses.begin(), plan.joint_selection_uses.end(), [](const auto& a, const auto& b) { return a.value < b.value; });
   budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
   std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
-  budget.Step(plan.logical_reference_routes.size() * std::bit_width(plan.logical_reference_routes.size()));
-  std::sort(plan.logical_reference_routes.begin(),plan.logical_reference_routes.end(),[](const auto& a,const auto& b){return a.call<b.call;});
 }
 
 void PublishJointOwners(EvaluationPlan& plan, std::span<const ValueId> local_values, TreeCheckBudget& budget) {
@@ -2532,8 +2532,22 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   const ReferencePrefixIndex plain_prefixes(graph, regions, plain_references, budget);
   const ReferencePrefixIndex literal_prefixes(graph, regions, literal_references, budget);
   std::vector<SelectionBlock> empty_used; budget.Array(empty_used,graph.blocks.size());
-  for (std::size_t i=0;i<graph.ops.size();++i) {
-    budget.Step(); const OpId call{static_cast<std::uint32_t>(i)};
+  std::vector<std::uint8_t> enclosing, reference_owned;
+  budget.Array(enclosing, graph.ops.size());
+  budget.Array(reference_owned, graph.ops.size());
+  for (const auto member : literal_references.members) {
+    budget.Step();
+    const auto& region = regions[member];
+    const auto inner = plain_references.roots[region.branch.value];
+    const auto outer = literal_references.roots[region.branch.value];
+    if (inner && outer && inner != outer && !plain_references.Regions(*inner).empty()) enclosing[outer->value] = 1;
+  }
+  // An argument literal can connect a nested Reference to an enclosing one.
+  // Give the enclosing operand tree the first opportunity to prove the full
+  // interval. An unsuccessful proposal leaves the ordinary inner route free.
+  for (const bool containing : {true, false}) for (std::size_t i=0;i<graph.ops.size();++i) {
+    budget.Step(); if (static_cast<bool>(enclosing[i]) != containing) continue;
+    const OpId call{static_cast<std::uint32_t>(i)};
     const auto property=MemberProperty(graph,plan,call);
     if(!property || MemberReferenceInline(graph,plan,call,*property) ||
         (!pending_joint_calls.empty() && pending_joint_calls[i])) continue;
@@ -2545,7 +2559,9 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     for (const bool through : {false, true}) {
       const auto& references = through ? literal_references : plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget)) continue;
-      if (!std::all_of(route.begin(), route.end(), [&](const auto* region) { return construction_ready(*region); })) continue;
+      if (!std::all_of(route.begin(), route.end(), [&](const auto* region) {
+            budget.Step(); return !reference_owned[region->branch.value] && construction_ready(*region);
+          })) continue;
       independent = (through ? literal_prefixes : plain_prefixes).For(call);
       if (!std::all_of(independent.begin(), independent.end(), [&](const auto r) {
             budget.Step(); return !local_domains.empty() && local_domains[regions[r].merged.value] &&
@@ -2577,6 +2593,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     budget.Admit(proof.branches.capacity()-route.size(),sizeof(OpId));
     for(const auto* region:route) {
       budget.Step();publish_construction(*region);proof.branches.push_back(region->branch);
+      reference_owned[region->branch.value] = 1;
       // A reference-only member is committed by this route alone.
       if(plan.logical_values.empty())budget.Array(plan.logical_values,graph.values.size());
       plan.logical_values[region->merged.value]=region->branch;
@@ -2593,6 +2610,9 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   publish_nested_constructions();
   construction_dependencies.reset();
   CompleteReferenceRoutes(graph, plan, budget, local_domains, module_peers);
+  std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return a.call < b.call;
+  });
   PublishJointOwners(plan, local_joint_values, budget);
   RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
 }
