@@ -295,6 +295,24 @@ export class Static {
     run(compiler,[...options,`--output=${outputAbc}`,outputTs]);
     assert.deepEqual(JSON.parse(run(probe,[outputAbc])),JSON.parse(run(probe,[genericAbc])));
   }
+  const cloned=join(dir,'cloned-storage.ts');
+  writeFileSync(cloned,`
+    class Captured { constructor() { "use sendable"; } }
+    export class Publisher {
+      constructor(publish) { "use sendable"; publish(() => Captured); }
+    }`);
+  for (const api of [12,18]) for (const level of [0,2]) {
+    const output=join(dir,`cloned-storage-${api}-${level}`);
+    const binary=output+'.abc';
+    run(compiler,['--module','--merge-abc','--extension=ts',`--target-api-version=${api}`,`--opt-level=${level}`,`--output=${binary}`,cloned]);
+    run(structure,[binary,output,'--value-source','--language-source']);
+    const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
+    assert(record, 'expected the module record');
+    // An ordinary closure in a Sendable constructor inherits the same
+    // module slot domain even though it inherits a cloned SourceTextModule.
+    assert.equal(record.source_failure?.internal_value,undefined,JSON.stringify(record));
+    assert(record.source_complete || record.source_failure?.evaluation,JSON.stringify(record));
+  }
   if(target) {
     const targetOut=join(dir,'target-out');run(structure,[target,targetOut,'--value-source','--language-source']);
     const r=JSON.parse(readFileSync(join(targetOut,'manifest.json'))).records.find(r=>r.entity===28934);
