@@ -1380,8 +1380,9 @@ class FlowBuilder {
     budget_.Step();Append(references_,{point,binding,kind,site,exceptions,owner});
   }
   void Link(Point from,Point to,FlowCompletion completion=FlowCompletion::kNormal) {
-    budget_.Step();Append(edges_,{from,to,completion,events_[to.value].incoming,events_[from.value].outgoing});
-    events_[to.value].incoming=events_[from.value].outgoing=edges_.size()-1;
+    budget_.Step();const FlowLink next = edges_.size();
+    Append(edges_,{from,to,completion,events_[to.value].incoming,events_[from.value].outgoing});
+    events_[to.value].incoming=events_[from.value].outgoing=next;
   }
   SymbolId Resolve(SymbolId symbol) const {
     return BindingProjection{projection_.aliases,projection_.storage,projection_.read_bindings}.Storage(symbol);
@@ -2839,8 +2840,9 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
         if(event.effects&&event.effects->exceptional==analysis::ExceptionalCompletion::kImpossible)continue;
       }
       edge.incoming=flow.events[edge.to.value].incoming;edge.outgoing=flow.events[edge.from.value].outgoing;
-      flow.edges[retained]=edge;flow.events[edge.to.value].incoming=retained;
-      flow.events[edge.from.value].outgoing=retained;++retained;
+      const FlowLink next = retained;
+      flow.edges[retained++] = edge;
+      flow.events[edge.to.value].incoming = flow.events[edge.from.value].outgoing = next;
     }
     flow.edges.resize(retained);
     ResolveObjectInstallationActions(tree, flow, budget);

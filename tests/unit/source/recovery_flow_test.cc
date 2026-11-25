@@ -3677,6 +3677,23 @@ void ScratchAllocationLimit() {
   Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
 }
 
+static void BoundedFlowLinks() {
+  static_assert(sizeof(FlowLink) == sizeof(std::uint32_t));
+  constexpr auto limit = std::numeric_limits<std::uint32_t>::max();
+  FlowLink link;
+  Check(!link);
+  link = limit - 1;
+  Check(link.has_value() && *link == limit - 1);
+  link.reset();
+  Check(!link);
+  try {
+    link = limit;
+    Check(false);
+  } catch (TreeStructureError error) {
+    Check(error == TreeStructureError::kResourceLimit && !link);
+  }
+}
+
 static void BindingWordRows() {
   constexpr std::size_t points = 257;
   constexpr std::array<std::optional<std::size_t>, 7> sizes{64, 65, 128, 129, 256, 257, std::nullopt};
@@ -3701,6 +3718,7 @@ static void BindingWordRows() {
 
 int main(int argc,char** argv){
   ScratchAllocationLimit();
+  BoundedFlowLinks();
   BindingWordRows();
   DefinitionQueries();
   if(argc==2&&std::string_view(argv[1])=="--definition-queries")return 0;
