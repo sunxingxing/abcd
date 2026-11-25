@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [structure, compiler, fixture] = process.argv.slice(2);
-const cases = ['oneArm', 'twoArms', 'chained', 'mixedSelection', 'inLoop',
+const cases = ['oneArm', 'twoArms', 'chained', 'mixedSelection', 'inLoop', 'loopCarried',
   'inClosure', 'acrossAwait', 'inFinally', 'namedStore', 'computedStore'];
 const steps = ['initial', 'first', 'test', 'yes', 'no', 'save', 'middle', 'second',
   'extra', 'last', 'shared', 'fallback', 'items', 'next', 'close', 'cleanup'];
@@ -18,7 +18,8 @@ async function evaluate(module) {
       const bit = n => Boolean(flags & (1 << n));
       const canStore = name === 'namedStore' || name === 'computedStore';
       const failures = canStore ? [...steps, 'target', 'key', 'coerce', 'set', 'read'] : steps;
-      for (const failure of [undefined, ...failures]) {
+      const iterationFailures = name === 'loopCarried' ? ['next second', 'done second', 'value second'] : [];
+      for (const failure of [undefined, ...failures, ...iterationFailures]) {
         const trace = [];
         const raised = new Error('sentinel');
         const initial = {};
@@ -54,8 +55,21 @@ async function evaluate(module) {
           [Symbol.iterator]() { return this; },
           next() {
             trace.push(['next']);
-            if (failure === 'next') throw raised;
-            return count++ < 2 ? {value: count, done: false} : {done: true};
+            if (failure === 'next' || (failure === 'next second' && count === 1)) throw raised;
+            const index = count++;
+            if (name !== 'loopCarried' || index !== 1) return index < 2 ? {value: count, done: false} : {done: true};
+            return {
+              get done() {
+                trace.push(['done second']);
+                if (failure === 'done second') throw raised;
+                return false;
+              },
+              get value() {
+                trace.push(['value second']);
+                if (failure === 'value second') throw raised;
+                return 2;
+              },
+            };
           },
           return() {
             trace.push(['close']);

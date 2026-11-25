@@ -517,7 +517,6 @@ class FlowCheck {
     Objects();
     ExpressionScopes();
     NumericUpdates();
-    PrivateBindingUses(TemporaryReason::kDecisionPredicate, decision_expressions_);
     PrivateBindingUses(TemporaryReason::kEnvironmentCarry, carry_pending_uses_);
     Require(next_carry_declaration_ == flow_.carried_declarations.size() &&
         next_carry_seed_ == flow_.carried_seeds.size(), Error::kPlacement);
@@ -816,11 +815,6 @@ class FlowCheck {
     }
     throw Error::kPlacement;
   }
-  void DecisionRead(ExprId expression, SymbolId saved) {
-    const auto* read = std::get_if<SymbolExpr>(&tree_.expressions[expression.value].expression);
-    Require(read && read->symbol == saved, Error::kSnapshot);
-    decision_expressions_[expression.value] = 1;
-  }
   void PrivateBindingUses(TemporaryReason reason, std::span<const std::uint8_t> permitted) {
     if (permitted.empty()) return;
     // Every access to each private cell belongs to its checked occurrence.
@@ -884,114 +878,84 @@ class FlowCheck {
   }
   void StatementDecision(const ControlNode& root, StmtId wrapper, std::size_t& pending) {
     Require(root.decision && root.arms, Error::kControl);
-    if (decision_expressions_.empty()) ScratchArray(decision_expressions_, tree_.expressions.size());
-    const auto& top = sequences_.Block(wrapper);
-    Require(top.child_count != 0, Error::kSequence);
-    const auto declaration_id = sequences_.Child(top.first_child);
-    const auto* declaration = std::get_if<DeclarationStmt>(&tree_.statements[declaration_id.value].statement);
-    Require(declaration && !declaration->initializer, Error::kSnapshot);
-    const auto saved = declaration->symbol;
-    const auto& symbol = tree_.symbols[saved.value];
-    Require(symbol.kind == BindingKind::kCompilerTemporary && symbol.scope == top.scope &&
-        symbol.declaration == DeclarationKind::kLet && symbol.temporary == TemporaryReason::kDecisionPredicate &&
-        !declared_[saved.value] && !assigned_[saved.value], Error::kSnapshot);
-    const auto* binding = std::get_if<BindingOrigin>(&tree_.origins[tree_.statements[declaration_id.value].origin.value]);
-    Require(binding && binding->symbol == saved, Error::kSnapshot);
-    declared_[saved.value] = assigned_[saved.value] = 1;
     const auto root_predicate = DecisionPredicate(root);
     const TreeOriginId origin{graph_.ops[root_predicate.value].origin.value};
-    Require(tree_.statements[wrapper.value].origin == origin, Error::kPlacement);
-    const auto* part = &root;
-    auto parent = wrapper;
-    std::uint32_t child = 1, top_child = 2;
-    bool selected_taken = root.arms->taken.has_value();
-    while (true) {
-      budget_.Step(); const auto& source = DecisionBlock(*part);
-      const bool copies = DecisionCopies(source);
-      const auto branch = DecisionPredicate(*part);
-      const TreeOriginId here{graph_.ops[branch.value].origin.value};
-      const auto& block = sequences_.Block(parent);
+    const auto& top = sequences_.Block(wrapper);
+    Require(top.child_count == 2 && tree_.statements[wrapper.value].origin == origin, Error::kSequence);
+    const auto gates = sequences_.Child(top.first_child);
+    const auto& body = sequences_.Block(gates);
+    Require(tree_.statements[gates.value].origin == origin, Error::kPlacement);
+    InheritNativeActivation(body.scope, top.scope);
+    const auto local_break = [&](const BlockStmt& block, std::uint32_t& child, StmtId target, TreeOriginId here) {
       Require(child < block.child_count, Error::kSequence);
       const auto statement = sequences_.Child(block.first_child + child++);
-      const auto* expression = std::get_if<ExpressionStmt>(&tree_.statements[statement.value].statement);
-      Require(expression && tree_.statements[statement.value].origin == here, Error::kPlacement);
-      const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[expression->expression.value].expression);
-      Require(assignment && std::get_if<SymbolTarget>(&assignment->target) &&
-          std::get<SymbolTarget>(assignment->target).symbol == saved &&
-          tree_.expressions[expression->expression.value].origin == here, Error::kSnapshot);
-      decision_expressions_[expression->expression.value] = 1;
-      auto predicate_value = assignment->value;
-      if (copies) {
-        const auto* choice = std::get_if<ConditionalExpr>(&tree_.expressions[predicate_value.value].expression);
-        Require(choice, Error::kControl);
-        edges_->Decision(analysis::EdgeId{source.first_edge.value + (selected_taken ? 0U : 1U)}, choice->consequent, true);
-        edges_->Decision(analysis::EdgeId{source.first_edge.value + (selected_taken ? 1U : 0U)}, choice->alternate, false);
-        predicate_value = choice->condition;
-      }
-      if (part != &root) Require(flow_.expressions[branch.value] == predicate_value, Error::kPlacement);
-      flow_.expressions[branch.value] = predicate_value;
+      const auto& node = tree_.statements[statement.value];
+      const auto* jump = std::get_if<BreakStmt>(&node.statement);
+      Require(jump && jump->target == target && node.origin == here && child == block.child_count, Error::kControl);
+    };
+    const auto* part = &root;
+    std::uint32_t child = 0;
+    bool selected_taken = root.arms->taken.has_value();
+    for (;;) {
+      budget_.Step();
+      const auto& source = DecisionBlock(*part);
+      const auto branch = DecisionPredicate(*part);
+      const TreeOriginId here{graph_.ops[branch.value].origin.value};
+      Require(child < body.child_count, Error::kSequence);
+      const auto statement = sequences_.Child(body.first_child + child++);
+      const auto& node = tree_.statements[statement.value];
+      const auto* predicate = std::get_if<IfStmt>(&node.statement);
+      Require(predicate && !predicate->alternate && node.origin == here, Error::kControl);
+      const auto& selected = sequences_.Block(predicate->consequent);
+      Require(tree_.statements[predicate->consequent.value].origin == here, Error::kPlacement);
+      if (part != &root) Require(flow_.expressions[branch.value] == predicate->condition, Error::kPlacement);
+      flow_.expressions[branch.value] = predicate->condition;
       flow_.branch_polarity[branch.value] = selected_taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
-      for (std::uint8_t e = 0; !copies && e < source.edge_count; ++e) {
-        budget_.Step();
-        if (part == &root && e == (root.arms->taken ? 0U : 1U)) continue;
-        if (!part->decision && (selected_taken ? part->arms->fallthrough : part->arms->taken) &&
-            e == (selected_taken ? 1U : 0U)) continue;
-        std::uint32_t empty = 0;
-        edges_->Consume(analysis::EdgeId{source.first_edge.value + e}, BlockStmt{}, empty);
+      const analysis::EdgeId accepted{source.first_edge.value + (selected_taken ? 0U : 1U)};
+      const analysis::EdgeId rejected{source.first_edge.value + (selected_taken ? 1U : 0U)};
+      std::uint32_t selected_child = 0;
+      edges_->Consume(accepted, selected, selected_child);
+      local_break(selected, selected_child, gates, here);
+      edges_->Consume(rejected, body, child);
+      if (!part->decision) {
+        const auto fallback = selected_taken ? part->arms->fallthrough : part->arms->taken;
+        if (fallback) {
+          Require(child < body.child_count, Error::kSequence);
+          Arm(fallback, sequences_.Child(body.first_child + child++), here, rejected, pending, false);
+        }
+        local_break(body, child, wrapper, here);
+        break;
       }
-      if (part != &root) Require(child == block.child_count, Error::kSequence);
-      if (!part->decision) break;
-      Require(top_child < top.child_count, Error::kSequence);
-      const auto guard_id = sequences_.Child(top.first_child + top_child++);
-      const auto* guard = std::get_if<IfStmt>(&tree_.statements[guard_id.value].statement);
-      Require(guard && !guard->alternate && tree_.statements[guard_id.value].origin == here, Error::kSequence);
-      const auto* negated = std::get_if<UnaryExpr>(&tree_.expressions[guard->condition.value].expression);
-      Require(negated && negated->operation == TreeUnary::kNot, Error::kControl);
-      DecisionRead(negated->operand, saved);
-      parent = guard->consequent; child = 0;
+
       auto next = part->decision->evaluate;
-      const auto predicate = part->decision->predicate.value_or(next);
-      while (next != predicate) {
-        budget_.Step(); const auto& linear = control_.nodes[next.value];
+      const auto branch_unit = part->decision->predicate.value_or(next);
+      while (next != branch_unit) {
+        budget_.Step();
+        const auto& linear = control_.nodes[next.value];
         if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
-            [&](const ControlNode& node) { return DecisionSelection(node); })) {
-          const auto& block = sequences_.Block(parent);
-          Require(child < block.child_count, Error::kSequence);
-          const auto prefix = sequences_.Child(block.first_child + child++);
+            [&](const ControlNode& candidate) { return DecisionSelection(candidate); })) {
+          Require(child < body.child_count, Error::kSequence);
+          const auto prefix = sequences_.Child(body.first_child + child++);
           const auto& statement = tree_.statements[prefix.value];
           Require(std::holds_alternative<BlockStmt>(statement.statement) &&
               statement.origin == here, Error::kPlacement);
-          InheritNativeActivation(sequences_.Block(prefix).scope, block.scope);
-          // Rewalk its original control region with the ordinary statement
-          // checker. The ending predicate remains outside this scoped block.
+          InheritNativeActivation(sequences_.Block(prefix).scope, body.scope);
           Require(pending < tasks_.size(), Error::kResourceLimit);
-          tasks_[pending++] = {next, prefix, 0, predicate};
+          tasks_[pending++] = {next, prefix, 0, branch_unit};
           break;
         }
         Require(linear.next && ((!linear.arms && !linear.decision) || DecisionSelection(linear)), Error::kControl);
-        DecisionStatements(next, parent, child, pending, false);
+        DecisionStatements(next, gates, child, pending, false);
         next = *linear.next;
       }
       selected_taken = part->decision->shared_on_taken;
-      part = &control_.nodes[predicate.value];
-      DecisionStatements(predicate, parent, child, pending, true);
+      part = &control_.nodes[branch_unit.value];
+      DecisionStatements(branch_unit, gates, child, pending, true);
     }
-    Require(top_child + 1 == top.child_count, Error::kSequence);
-    const auto final_id = sequences_.Child(top.first_child + top_child);
-    const auto* final = std::get_if<IfStmt>(&tree_.statements[final_id.value].statement);
-    Require(final && tree_.statements[final_id.value].origin == origin, Error::kControl);
-    DecisionRead(final->condition, saved);
     const auto& first = DecisionBlock(root);
-    Arm(root.arms->taken ? root.arms->taken : root.arms->fallthrough, final->consequent, origin,
-        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, pending, !DecisionCopies(first));
-    const auto fallback = selected_taken ? part->arms->fallthrough : part->arms->taken;
-    Require(fallback.has_value() == final->alternate.has_value(), Error::kControl);
-    if (fallback) {
-      const auto& last = DecisionBlock(*part);
-      const auto predicate = DecisionPredicate(*part);
-      Arm(fallback, *final->alternate, TreeOriginId{graph_.ops[predicate.value].origin.value},
-          analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)}, pending, !DecisionCopies(last));
-    }
+    Arm(root.arms->taken ? root.arms->taken : root.arms->fallthrough,
+        sequences_.Child(top.first_child + 1), origin,
+        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, pending, false);
   }
   bool DecisionCopies(const analysis::WorkBlock& block) const {
     return edges_->HasCopies(block.first_edge) || edges_->HasCopies(analysis::EdgeId{block.first_edge.value + 1});
@@ -3081,7 +3045,6 @@ class FlowCheck {
   std::pmr::vector<std::optional<std::size_t>> logical_branches_{&scratch_};
   std::pmr::vector<std::uint8_t> original_prefixes_{&scratch_};
   std::pmr::vector<std::uint8_t> decision_branches_{&scratch_};
-  std::pmr::vector<std::uint8_t> decision_expressions_{&scratch_};
   std::pmr::vector<std::optional<std::size_t>> placements_{&scratch_};
   std::vector<std::uint8_t> assigned_;
   std::vector<std::uint8_t> declared_;

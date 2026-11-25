@@ -75,11 +75,11 @@ constexpr ScopeId kBodyScope{1};
 constexpr ScopeId kCaptureScope{2};
 constexpr std::size_t kFunctionScopes = 2;
 constexpr std::size_t kBranchArms = 2;
-// Staging adds a save, guard read/complement, and final read per predicate;
-// statement storage covers saves/guards and the local declaration once.
+// Bound expression decision links and the extra structured breaks per
+// statement decision, including the final predicate and fallback.
 constexpr std::size_t kDecisionExpressionSlots = 4;
 constexpr std::size_t kDecisionCopyExpressionSlots = 3;
-constexpr std::size_t kDecisionStatementSlots = 3;
+constexpr std::size_t kDecisionBreakSlots = 3;
 
 enum class TreeBuildPurpose : std::uint8_t {
   kFunction,
@@ -799,11 +799,14 @@ class TreeBuilder {
       ++decisions;
       if (node.decision->prefix == DecisionPrefix::kRegion) ++region_prefixes;
     }
+    const auto staged = !exceptions_ || region_prefixes ? decisions : 0;
     const auto scope_limit = kMaxId - kFunctionScopes - capture_scopes - module_scopes - self_scopes;
     Require(region_prefixes <= scope_limit && exhaustion_scopes <= scope_limit - region_prefixes &&
-        control_.nodes.size() <= (scope_limit - region_prefixes - exhaustion_scopes) / kBranchArms,
-            Error::kResourceLimit);
-    const auto blocks = control_.nodes.size() * kBranchArms + region_prefixes + exhaustion_scopes + 1;
+        staged <= (scope_limit - region_prefixes - exhaustion_scopes) / kBranchArms,
+        Error::kResourceLimit);
+    const auto extra_blocks = region_prefixes + exhaustion_scopes + kBranchArms * staged;
+    Require(control_.nodes.size() <= (scope_limit - extra_blocks) / kBranchArms, Error::kResourceLimit);
+    const auto blocks = control_.nodes.size() * kBranchArms + extra_blocks + 1;
     const auto original_controls=exceptions_?exceptions_->control.units.size():graph_.blocks.size();
     Require(original_controls<=control_.nodes.size(),Error::kControl);
     const auto synthetic = control_.nodes.size() - original_controls;
@@ -861,19 +864,16 @@ class TreeBuilder {
         Error::kResourceLimit);
     decision_expressions += carried_bindings + 2 * carried_seeds;
     Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
-    const auto staging = !exceptions_ || region_prefixes ? decisions : 0;
-    Require(staging <= kMaxId - symbols && tree_.names.size() <= kMaxId - symbols - staging &&
-        tree_.origins.size() <= kMaxId - symbols - synthetic - staging &&
-        staging <= (kMaxId - statements) / kDecisionStatementSlots, Error::kResourceLimit);
-    statements += kDecisionStatementSlots * staging;
+    Require(staged <= (kMaxId - statements) / kDecisionBreakSlots, Error::kResourceLimit);
+    statements += kDecisionBreakSlots * staged;
     if(control_.switches) {
       const auto extra=control_.switches->clauses.size()+control_.switches->regions.size();
       Require(extra <= kMaxId-statements,Error::kResourceLimit);statements+=extra;
     }
-    Grow(tree_.names, tree_.names.size() + symbols + staging);
-    Grow(tree_.origins, tree_.origins.size() + symbols + synthetic + staging);
+    Grow(tree_.names, tree_.names.size() + symbols);
+    Grow(tree_.origins, tree_.origins.size() + symbols + synthetic);
     Grow(tree_.expressions, tree_.expressions.size() + symbols + decision_expressions);
-    Grow(tree_.symbols, symbols + staging);
+    Grow(tree_.symbols, symbols);
     Grow(tree_.parameters, forest_.bindings.SourceParameterCount());
     Grow(tree_.captures, syntax_.captures.size());
     if (class_input_ && evaluation_.cells)
@@ -1968,84 +1968,74 @@ class TreeBuilder {
   }
   void EmitStatementDecision(analysis::OpId op, const ControlNode& root, std::size_t parent) {
     WitnessScope witness(*this, TreeObligation::kDecisionPrefix, At(op));
-    // Stage only predicates, leaving all original roots in their conditional
-    // statement regions. One local per decision; shared arms are emitted once.
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
-    const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-    tree_.scopes.push_back({ScopeKind::kBlock, drafts_[parent].scope});
-    const auto wrapper = Block(scope, origin);
-    const SymbolId saved{static_cast<std::uint32_t>(tree_.symbols.size())};
-    tree_.symbols.push_back({scope, SyntheticName(u"$condition", saved.value),
-        BindingKind::kCompilerTemporary, DeclarationKind::kLet,
-        NameEvidence::kSynthesized, TemporaryReason::kDecisionPredicate});
-    const TreeOriginId binding{static_cast<std::uint32_t>(tree_.origins.size())};
-    tree_.origins.emplace_back(BindingOrigin{saved});
-    Append(wrapper, Statement(DeclarationStmt{saved, {}}, binding));
-    auto current = wrapper;
+    const auto scope_block = [&](std::size_t enclosing, TreeOriginId at, bool inherit = false) {
+      const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+      tree_.scopes.push_back({ScopeKind::kBlock, drafts_[enclosing].scope});
+      return Block(scope, at, inherit ? std::optional{drafts_[enclosing].activation} : std::nullopt);
+    };
+    const auto wrapper = scope_block(parent, origin);
+    const auto gates = scope_block(wrapper, origin, true);
+    Append(wrapper, drafts_[gates].statement);
+
+    // The shared arm follows a local break out of the predicate chain. The
+    // fallback skips that arm. Each predicate publishes the original edge
+    // copies on its own route, before either a prefix or a transfer executes.
     const auto* part = &root;
     auto branch = op;
     bool selected_taken = root.arms->taken.has_value();
-    while (true) {
-      Step(); WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(branch));
+    for (;;) {
+      Step();
+      WitnessScope predicate_witness(*this, TreeObligation::kDecisionPrefix, At(branch));
       const auto& block = DecisionBlock(*part);
       const TreeOriginId here{graph_.ops[branch.value].origin.value};
       RequireDecision(forest_.operations[branch.value].has_value(), DecisionPrefixError::kStatementExpression, Error::kOwnership);
-      if (exceptions_ && part != &root)
-        tree_.operations.push_back({branch, *forest_.operations[branch.value]});
-      // A predicate is evaluated once; each edge's phi copies run in the
-      // matching arm of its conditional before the Boolean outcome is saved.
-      const auto saved_value = DecisionEdges(block, *forest_.operations[branch.value], selected_taken, here);
-      const auto save = AddExpression(AssignmentExpr{SymbolTarget{saved}, saved_value}, here);
-      Append(current, Statement(ExpressionStmt{save}, here));
-      if (!part->decision) break;
-      const auto read = AddExpression(SymbolExpr{saved}, here);
-      const auto condition = AddExpression(UnaryExpr{TreeUnary::kNot, read}, here);
-      const ScopeId child_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, drafts_[wrapper].scope});
-      const auto child = Block(child_scope, here);
-      Append(wrapper, Statement(IfStmt{condition, drafts_[child].statement, {}}, here));
-      current = child;
+      if (exceptions_ && part != &root) tree_.operations.push_back({branch, *forest_.operations[branch.value]});
+      const auto selected = scope_block(gates, here);
+      const analysis::EdgeId accepted{block.first_edge.value + (selected_taken ? 0U : 1U)};
+      const analysis::EdgeId rejected{block.first_edge.value + (selected_taken ? 1U : 0U)};
+      EmitEdge(accepted, selected);
+      Append(selected, Statement(BreakStmt{drafts_[gates].statement}, here));
+      Append(gates, Statement(IfStmt{*forest_.operations[branch.value], drafts_[selected].statement, {}}, here));
+      EmitEdge(rejected, gates);
+      if (!part->decision) {
+        const auto fallback = selected_taken ? part->arms->fallthrough : part->arms->taken;
+        if (fallback) {
+          const auto arm = Arm(gates, here, fallback, rejected, false);
+          Append(gates, drafts_[arm].statement);
+        }
+        Append(gates, Statement(BreakStmt{drafts_[wrapper].statement}, here));
+        break;
+      }
+
       auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
       while (next != predicate) {
-        Step(); const auto& linear = control_.nodes[next.value];
+        Step();
+        const auto& linear = control_.nodes[next.value];
         if (DecisionStatementRegion(control_, next, part->decision->prefix, exceptions_,
             [&](const ControlNode& node) { return DecisionSelection(node); })) {
-          // A verified single-entry prefix can own ordinary statement arms.
-          // Keep their evaluation lazy under this guard and stop before the
-          // outer predicate, which still owns its original edge copies.
-          const ScopeId prefix_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-          tree_.scopes.push_back({ScopeKind::kBlock, drafts_[current].scope});
-          // The guard selects the activation. This block only delimits the
-          // statement prefix and keeps its lexical scope.
-          const auto prefix = Block(prefix_scope, here, drafts_[current].activation);
-          Append(current, drafts_[prefix].statement);
+          const auto prefix = scope_block(gates, here, true);
+          Append(gates, drafts_[prefix].statement);
           tasks_.push_back({next, prefix, predicate});
           break;
         }
         RequireDecisionContinuation(linear);
-        if (exceptions_) EmitExceptionUnit(next, current);
-        else EmitBlock(linear, current);
+        if (exceptions_) EmitExceptionUnit(next, gates);
+        else EmitBlock(linear, gates);
         next = *linear.next;
       }
       selected_taken = part->decision->shared_on_taken;
       part = &control_.nodes[predicate.value];
       branch = DecisionPredicate(*part);
-      if (!exceptions_) EmitBlock(*part, current, true);
+      if (!exceptions_) EmitBlock(*part, gates, true);
     }
+
     const auto& first = DecisionBlock(root);
     const auto shared = root.arms->taken ? root.arms->taken : root.arms->fallthrough;
     const auto body = Arm(wrapper, origin, shared,
-        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, !DecisionCopies(first));
-    std::optional<StmtId> alternate;
-    const auto fallback = selected_taken ? part->arms->fallthrough : part->arms->taken;
-    if (fallback) {
-      const auto& last = DecisionBlock(*part);
-      alternate = drafts_[Arm(wrapper, TreeOriginId{graph_.ops[branch.value].origin.value}, fallback,
-          analysis::EdgeId{last.first_edge.value + (selected_taken ? 1U : 0U)}, !DecisionCopies(last))].statement;
-    }
-    const auto condition = AddExpression(SymbolExpr{saved}, origin);
-    Append(wrapper, Statement(IfStmt{condition, drafts_[body].statement, alternate}, origin));
+        analysis::EdgeId{first.first_edge.value + (root.arms->taken ? 0U : 1U)}, false);
+    Append(wrapper, drafts_[body].statement);
     Append(parent, drafts_[wrapper].statement);
     tree_.operations.push_back({op, drafts_[wrapper].statement});
   }

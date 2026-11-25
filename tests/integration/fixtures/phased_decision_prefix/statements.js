@@ -53,6 +53,22 @@ export function inLoop(o) {
   }
 }
 
+export function loopCarried(o) {
+  let value = o.initial();
+  try {
+    for (const item of o.items()) {
+      if (o.first(item) || ((o.test() ? o.yes() : o.no()), o.last())) {
+        value = o.save(item);
+      } else {
+        continue;
+      }
+    }
+    return o.shared(value);
+  } catch (error) {
+    return o.caught(error, value);
+  }
+}
+
 export function inClosure(o) {
   return () => {
     try {
