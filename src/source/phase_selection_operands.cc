@@ -1524,7 +1524,7 @@ class OperandSelections {
     }
   }
   struct LiteralPrefix {
-    OpId allocation;
+    OpId allocation, argument;
     const LiteralReferenceView* view;
     std::size_t remaining_events;
   };
@@ -1539,14 +1539,25 @@ class OperandSelections {
       budget_.Release(budget_.ActiveBytes() - before - retained);
     }
   }
-  const LiteralReferenceView* LiteralArgument(OpId allocation, OpId call, UseId limit) {
+  std::optional<LiteralPrefix> LiteralArgument(OpId allocation, OpId call, UseId limit, EvaluationKind kind) {
     IndexLiteralArguments();
-    if (!literal_arguments_ || literal_arguments_->empty()) return nullptr;
+    if (!literal_arguments_ || literal_arguments_->empty()) return {};
     const auto& literal = (*literal_arguments_)[allocation.value];
-    if (!literal || !literal->input || *literal->input >= limit || !literal->ordered_events) return nullptr;
-    const auto& occurrence = graph_.uses[literal->input->value];
-    const auto* owner = std::get_if<OpId>(&occurrence.owner);
-    return owner && *owner == call && occurrence.role == OperandRole::kArgument ? &*literal : nullptr;
+    if (!literal || !literal->input || !literal->ordered_events) return {};
+    auto argument = allocation;
+    if (kind == EvaluationKind::kInline) {
+      // A native literal's exact use can feed an earlier operand through an
+      // already owned eager expression, such as a constructor. Replay the
+      // literal's original events before recording that operand's root.
+      if (BeforeLogicalFusion(graph_, plan_, allocation.value).consumer != literal->input) return {};
+      argument = roots_[allocation.value];
+      if (!EarlierOperand(argument, call, limit, true)) return {};
+    } else {
+      const auto& occurrence = graph_.uses[literal->input->value];
+      if (occurrence.owner != decltype(OperandUse::owner){call} ||
+          occurrence.role != OperandRole::kArgument || *literal->input >= limit) return {};
+    }
+    return LiteralPrefix{allocation, argument, &*literal, *literal->ordered_events};
   }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
       EvaluationKind placement) {
@@ -1599,9 +1610,11 @@ class OperandSelections {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
-        if (!literal && limit && kind == EvaluationKind::kRoot && PhaseCorridors::Aggregate(op.operation)) {
-          if (const auto* view = LiteralArgument(id, call, *limit))
-            literal = LiteralPrefix{id, view, *view->ordered_events};
+        if (!literal && limit && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline) &&
+            PhaseCorridors::Aggregate(op.operation)) {
+          literal = LiteralArgument(id, call, *limit, kind);
+          if (literal && earlier_result && *earlier_result != literal->argument)
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
         }
         if (literal) {
           // The native literal has its own operand forest. Walk its original
@@ -1618,7 +1631,8 @@ class OperandSelections {
             if (id == literal->view->last) {
               if (literal->remaining_events || operand_count_ >= operands_.size())
                 return Refuse(call, CallRouteGate::kPrefixEvent, id);
-              record(literal->allocation, *literal->view->input, true);
+              if (literal->argument == literal->allocation) record(literal->allocation, *literal->view->input, true);
+              else earlier_result = literal->argument;
               literal.reset();
             }
           } else if (event || chained_join_[id.value] || chain_prefix_[id.value]) {

@@ -17,6 +17,10 @@ const cases = [
   {name: 'spread', args: `route, ${choice}, [["key", value], ...model.later]`},
   {name: 'siblings', args: `route, ${choice}, [value, model.late()], [model.end]`},
   {name: 'earlier', args: `[value, model.late()], ${choice}, route`},
+  {name: 'earlier-map', args: "{stub() {return value;}}, new Map([['key', value]]), model.route || model.late()", caught: true},
+  {name: 'earlier-constructor', args: "{stub() {return value;}}, new model.Ctor([[model.end]], {extra: [model.width]}), model.route || model.late()", caught: true},
+  {name: 'earlier-constructor-spread', args: "{stub() {return value;}}, new model.Ctor([[value], ...model.later]), model.route || model.late()", caught: true},
+  {name: 'earlier-invocation', args: "{stub() {return value;}}, model.collect([[model.end]]), model.route || model.late()", caught: true},
   {name: 'optional-coalesce', args: `route, model.item?.read() ?? "", new Map(${nested})`, levels: [2]},
   {name: 'later-selection', args: 'model.first?.width, model.second?.height == 0'},
   {name: 'later-selection-caught', args: 'model.first?.width, model.second?.height == 0', caught: true},
@@ -49,7 +53,11 @@ async function observe(run, present, select, fault) {
       return {then(resolve, reject) {
         events.push('await');
         if (fault === 'reject') reject(marker);
-        else resolve(args.map(value => value instanceof Map ? [...value] : value));
+        else resolve(args.map(value => {
+          if (value instanceof Map) return [...value];
+          if (typeof value?.stub === 'function') return value.stub();
+          return value;
+        }));
       }};
     };
   }});
