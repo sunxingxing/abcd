@@ -17,7 +17,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     std::shared_ptr<const ExceptionFlow> flow_owner, std::shared_ptr<const ExceptionSsa> ssa_owner) {
   using Error = ValueFlowError;
   using Kind = detail::ValueRuleKind;
-  enum class LoadSeed : std::uint8_t { kNone, kLanguage, kLexicalSnapshot };
+  enum class LoadSeed : std::uint8_t { kNone, kLanguage, kLanguageOrHole };
   const auto invalid = [] { return ValueFlowFailure{Error::kInvalidSsa, {}, {}}; };
   const auto same_slot = [](ScalarSlot left, ScalarSlot right) {
     const auto* a = std::get_if<abc::RegisterId>(&left);
@@ -60,12 +60,18 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
         case ExceptionLoadProof::kLexicalResetSnapshot:
           if (!std::holds_alternative<LexicalLoad>(operation))
             return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
-          seed = LoadSeed::kLexicalSnapshot;
+          seed = LoadSeed::kLanguageOrHole;
+          break;
+        case ExceptionLoadProof::kSendableClassSlot:
+          if (!std::holds_alternative<SendableLoad>(operation))
+            return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
+          seed = LoadSeed::kLanguageOrHole;
           break;
       }
       const auto value = ssa.Write(load.commit);
       if ((!std::holds_alternative<LexicalLoad>(operation) &&
-           !std::holds_alternative<ModuleLoad>(operation)) ||
+           !std::holds_alternative<ModuleLoad>(operation) &&
+           load.proof != ExceptionLoadProof::kSendableClassSlot) ||
           !value || value->value >= count)
         return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
       const auto* origin = std::get_if<InstructionValue>(&ssa.Values()[value->value].origin);

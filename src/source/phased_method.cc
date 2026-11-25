@@ -501,7 +501,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::PatternSite> patterns,
     const ExceptionControlRegionFailure* completion_retry, std::size_t retained_bytes,
     std::uint64_t retained_work, analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
-    LexicalBindingMode lexical_bindings) {
+    LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -803,7 +803,16 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       quota.Admit(captures->AllocatedBytes()); quota.Step(captures->work_units);
     } else if (capture_mode != CapturedValues::kReject) return Error::kValues;
     std::vector<ExceptionLoadFact> loads;
-    const auto load_count = modules.loads.size() + (locals ? locals->loads.size() : 0) +
+    const auto sendable_read = [&](const ExceptionNode& node) {
+      if (node.phase != ExceptionPhase::kCommit || !sendable_class_slots) return false;
+      const auto* load = std::get_if<SendableLoad>(&flow.instructions[node.instruction.value].operation);
+      return load && load->address.depth.value == 0 && load->address.slot.value < *sendable_class_slots;
+    };
+    std::size_t slot_loads = 0;
+    if (sendable_class_slots) for (const auto& node : flow.nodes) {
+      quota.Step(); slot_loads += sendable_read(node);
+    }
+    const auto load_count = slot_loads + modules.loads.size() + (locals ? locals->loads.size() : 0) +
         (captures ? captures->loads.size() : 0);
     quota.Admit(load_count, sizeof(ExceptionLoadFact)); loads.reserve(load_count);
     quota.Admit(loads.capacity() - load_count, sizeof(ExceptionLoadFact));
@@ -811,6 +820,12 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     loads.insert(loads.end(), modules.loads.begin(), modules.loads.end());
     if (locals) loads.insert(loads.end(), locals->loads.begin(), locals->loads.end());
     if (captures) loads.insert(loads.end(), captures->loads.begin(), captures->loads.end());
+    if (slot_loads) for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
+      quota.Step();
+      if (sendable_read(flow.nodes[n]) && environments.Reachable(n))
+        loads.push_back({ExceptionNodeId{static_cast<std::uint32_t>(n)},
+            ExceptionLoadProof::kSendableClassSlot});
+    }
     std::vector<EntryValueFact> entries;
     quota.Admit(ssa.Values().size(), sizeof(EntryValueFact));
     entries.reserve(ssa.Values().size());
@@ -1119,7 +1134,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // every legacy owner stays live and charged until the retry returns.
         return Build(context,body,quota.Remaining(),binding,capture_mode,writes,awaits,
             source_pcs,yields,initialized_modules,entry_modules,patterns,&original,
-            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry,iterator_surface);
+            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry,iterator_surface,
+            lexical_bindings,sendable_class_slots);
       }
       // Legacy sealing consumes its candidate buffers. Retry discovery is
       // charged separately while the immutable legacy input owners stay live.

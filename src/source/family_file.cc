@@ -26,6 +26,7 @@ struct CaptureCreation {
   FamilyId parent;
   analysis::InstructionId site;
 };
+enum class SendableStorageAccess : std::uint8_t { kRead, kWrite };
 // Ordered active-method set: storage/work depend on this occurrence family,
 // not on every unrelated method in the file. std::set gives logarithmic cycle
 // checks; its rebound allocator charges the actual node before allocation.
@@ -134,22 +135,7 @@ class FamilyReader {
       // its class work only at the actual barrier, preserving first-failure order.
       if (!member.class_projection && class_sites_ && !prepared_record_root &&
           std::holds_alternative<analysis::ClassCreation>(operation)) {
-        // A requirement reader visits new class edges through its caller's
-        // worklist. Opening a class-self initializer here would recurse into
-        // an unfinished body and bypass the worklist's cycle check.
-        if (class_mode_ != FamilyClassMode::kRetainDescendants) {
-          if (!parent.Phase()) SelfOrder(member.function.Normal(), cursor.member);
-          else SelfOrder(*member.function.Phase(), cursor.member);
-        }
-        const ClassCreator creator = parent.Phase()
-                                         ? ClassCreator{*parent.Phase()}
-                                         : ClassCreator{parent.Normal()};
-        auto projected = ProjectClassMembers(
-            creator.Graph(), creator.Initializers(), Remaining(),
-            creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments());
-        if(const auto* error=std::get_if<ClassInitializerError>(&projected)) Fail(*error);
-        member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
-        Admit(member.class_projection->allocated_bytes,1);Step(member.class_projection->work);
+        PrepareClassProjection(member, cursor.member);
       }
       if (member.class_projection) {
         const auto& graph = parent.Graph();
@@ -584,6 +570,90 @@ class FamilyReader {
     auto* body = std::get_if<abc::MethodBody>(&decoded);
     return body && analysis::EraseTransparentRethrowRegions(*body) && body->tries.empty();
   }
+  bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access) {
+    const bool writes = access == SendableStorageAccess::kWrite;
+    Step(method.code->instruction_bytes);
+    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_});
+    const auto* body = std::get_if<abc::MethodBody>(&decoded);
+    // A missing or malformed body cannot justify a closed write census.
+    if (!body) return writes;
+    const auto frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
+    for (const auto& instruction : body->instructions) {
+      Step();
+      const auto operation = analysis::LiftLexicalInstruction(instruction.decoded, frame_size);
+      if (writes ? std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
+                       std::holds_alternative<analysis::SendableStore>(operation)
+                 : std::holds_alternative<analysis::SendableLoad>(operation)) return true;
+    }
+    return false;
+  }
+  void PrepareClassProjection(FileFamilyMember& member, FamilyId id) {
+    auto* phase = member.function.Phase();
+    // Requirement readers schedule class edges through their own worklist.
+    if (class_mode_ != FamilyClassMode::kRetainDescendants) {
+      if (phase) SelfOrder(*phase, id);
+      else SelfOrder(member.function.Normal(), id);
+    }
+    const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
+    const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
+        phase && phase->IsModuleEntry() ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+    auto projected = ProjectClassMembers(creator.Graph(), creator.Initializers(), Remaining(),
+        creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(), storage);
+    if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
+    member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
+    Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);
+  }
+  const SendableClassSlots* ModuleClassSlots(const FunctionContext& owner) {
+    const auto& method = index_.methods[owner.Position().value];
+    if (!modules_ || !class_sites_ || class_mode_ != FamilyClassMode::kRetainRoot || result_.members.empty() ||
+        !IsModuleFamilyDestination(result_.destination) ||
+        owner.ModuleDomain() != analysis::ModuleDomain::kOrdinary) return nullptr;
+    auto& root = result_.members.front();
+    const auto* entry = root.function.Phase();
+    if (!entry || !entry->IsModuleEntry() || entry->Record() != method.owner_offset) return nullptr;
+    const auto& topology = entry->Phases().SendableEnvironments();
+    if (!topology || topology->flow.allocations.empty() ||
+        (sendable_slots_checked_ && !sendable_slots_) ||
+        !VisitsSendableStorage(method, SendableStorageAccess::kRead)) return nullptr;
+    if (sendable_slots_) return &*sendable_slots_;
+    sendable_slots_checked_ = true;
+    if (!modules_->OrdinarySynchronous(file_, method.owner_offset)) return nullptr;
+    // A hoisted function can be discovered before the first class barrier.
+    // Both discovery orders borrow the same creator projection.
+    if (!root.class_projection) PrepareClassProjection(root, FileFamily::kRoot);
+    if (!root.class_projection->sendable_allocation) return nullptr;
+    const auto count = std::get<analysis::PushSendableEnvironment>(
+        root.function.Graph().ops[root.class_projection->sendable_allocation->value].operation).slots;
+    // Hold the original module topology fixed for the ordinary-family route.
+    // Any write or publication of a new head by another body invalidates the
+    // class-only premise, even when that body is outside this family.
+    // Metadata records are sorted by entity offset and own contiguous methods.
+    Step(std::bit_width(index_.records.size()) + 1);
+    const auto record = std::lower_bound(index_.records.begin(), index_.records.end(), method.owner_offset,
+        [](const auto& item, auto offset) { return item.offset < offset; });
+    if (record == index_.records.end() || record->offset != method.owner_offset ||
+        record->first_method > owner.Position().value ||
+        record->method_count > index_.methods.size() - record->first_method ||
+        owner.Position().value - record->first_method >= record->method_count) return nullptr;
+    const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
+    for (const auto& candidate : methods) {
+      Step(2 * std::bit_width(sites_.Size()) + std::bit_width(class_sites_->OpenCreatorCount()) +
+          std::bit_width(sites_.OpenLiteralCreatorCount()) + 4);
+      if (candidate.owner_offset != record->offset ||
+          class_sites_->HasOpenClassTargets(candidate.offset) ||
+          sites_.HasOpenLiteralTargets(candidate.offset) ||
+          (candidate.code && candidate.offset != root.function.Method() &&
+           VisitsSendableStorage(candidate, SendableStorageAccess::kWrite)))
+        return nullptr;
+      for (const auto id : sites_.FromCreator(candidate.offset)) {
+        Step(); const auto* site = sites_.At(id);
+        if (!site || site->resolved.position.value >= index_.methods.size() ||
+            index_.methods[site->resolved.position.value].owner_offset != record->offset) return nullptr;
+      }
+    }
+    sendable_slots_.emplace(SendableClassSlots{identity_, record->offset, count});
+    return &*sendable_slots_;
+  }
   std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
       std::span<const CloseCaptureDemand> demands, CaptureCreation occurrence) {
     using namespace analysis;
@@ -660,7 +730,7 @@ class FamilyReader {
     // The phase graph retains an original exceptional port even for a guard
     // which propagates to the caller. A native binding's implicit TDZ cannot
     // replace that guard once an enclosing generation uses private storage.
-    const auto read_phased = [&]() -> FamilyFunction {
+    const auto read_phased = [&](const SendableClassSlots* sendable = nullptr) -> FamilyFunction {
       Require(owner != nullptr, Error::kOccurrence);
       Require(owner->Position() == position && owner->Target() == index_.methods[position.value].offset &&
           owner->Identity() == identity_, Error::kOccurrence);
@@ -668,8 +738,21 @@ class FamilyReader {
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
-      auto read = FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
-          modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_, result_.lexical_bindings);
+      const auto read_body = [&](const SendableClassSlots* slots) {
+        return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
+            modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_, result_.lexical_bindings, slots);
+      };
+      auto read = read_body(sendable);
+      if (!sendable) {
+        const auto* error = std::get_if<PhasedFileFailure>(&read);
+        const auto* failed = error ? std::get_if<PhasedInputFailure>(error) : nullptr;
+        if (failed && failed->cause.kind == analysis::ExceptionInputError::kInternalValue) {
+          if (const auto* slots = ModuleClassSlots(*owner)) {
+            Step(failed->work);
+            read = read_body(slots);
+          }
+        }
+      }
       if (auto* error = std::get_if<PhasedFileFailure>(&read)) {
         if (auto* failed = std::get_if<PhasedInputFailure>(error)) {
           failed->allocated_bytes += budget_.bytes - bytes_;
@@ -719,6 +802,12 @@ class FamilyReader {
           if (owner && failed->definite_named_tdz) {
             Step(failed->work_units);
             return read_phased();
+          }
+          if (owner && failed->kind == analysis::SemanticProofError::kInternalValue) {
+            if (const auto* sendable = ModuleClassSlots(*owner)) {
+              Step(failed->work_units);
+              return read_phased(sendable);
+            }
           }
           failed->allocated_bytes += budget_.bytes - bytes_;
           failed->work_units += budget_.work - work_;
@@ -878,6 +967,8 @@ class FamilyReader {
   ModuleOwnerId module_owner_;
   const analysis::ClassMethodSites* class_sites_ = nullptr;
   FileFamily result_;
+  std::optional<SendableClassSlots> sendable_slots_;
+  bool sendable_slots_checked_ = false;
   FamilyClassMode class_mode_ = FamilyClassMode::kReject;
   IteratorSurface iterator_surface_ = IteratorSurface::kNative;
   std::vector<FamilyCursor> stack_;

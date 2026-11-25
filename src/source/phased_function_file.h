@@ -18,6 +18,14 @@ enum class PhasedFileError : std::uint8_t {
 };
 using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
     abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError>;
+// Family-owned premise for ordinary functions in one native module. A single
+// entry allocation and the entire write census bound its cells to Hole or
+// a language class value. This input fact grants no source binding or elision.
+struct SendableClassSlots {
+  RouteInputIdentity identity;
+  abc::EntityOffset record;
+  std::uint16_t count;
+};
 // File-backed conditional method input, NOT a prepared source family. The
 // immutable heap owner keeps working body, phase analyses and capture scopes
 // together across moves/vector growth. Views never point into a moved envelope.
@@ -37,7 +45,8 @@ class FilePhasedFunction {
       const InheritedModuleInput* inherited = nullptr,
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
       IteratorSurface iterator_surface = IteratorSurface::kNative,
-      LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict);
+      LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
+      const SendableClassSlots* sendable_slots = nullptr);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
   const abc::MethodBody& Body() const;

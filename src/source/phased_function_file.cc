@@ -143,7 +143,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const FunctionContext& context, analysis::SemanticBudget budget, const PhasedModuleBinding* modules,
     InputCaptureMode mode, const ParentModuleInput* parent_modules, const InheritedModuleInput* inherited,
-    analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings) {
+    analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
+    const SendableClassSlots* sendable_slots) {
   try {
     auto left = budget;
     const auto admit = [&](std::size_t count, std::size_t width = 1) {
@@ -161,6 +162,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     Require(position < index.methods.size() && index.methods[position].offset == context.Target() &&
         index.methods[position].code.has_value(), Error::kMethod);
     const auto& method = index.methods[position];
+    Require(!sendable_slots || (sendable_slots->identity == identity &&
+        sendable_slots->record == method.owner_offset && sendable_slots->count &&
+        context.ModuleDomain() == analysis::ModuleDomain::kOrdinary && !context.IsModuleEntry()),
+        Error::kIdentity);
+    const auto slot_count = sendable_slots ? std::optional{sendable_slots->count} : std::nullopt;
     if (modules) {
       // One reader/binder transaction. A descriptor from another file or
       // metadata snapshot must not smuggle unrelated module aliases into it.
@@ -321,7 +327,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto analyzed = PhasedBody::Build(context, body, left, modules,
         mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
         analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-        nullptr, 0, 0, carry, iterator_surface, lexical_bindings);
+        nullptr, 0, 0, carry, iterator_surface, lexical_bindings, slot_count);
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
@@ -359,7 +365,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       phases = Take<PhasedBody>(PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          nullptr, 0, 0, carry, iterator_surface, lexical_bindings));
+          nullptr, 0, 0, carry, iterator_surface, lexical_bindings, slot_count));
       admit(phases.AllocatedBytes()); step(phases.Work());
     }
     const auto input = phases.TreeInput(body).input;
