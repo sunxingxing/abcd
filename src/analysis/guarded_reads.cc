@@ -39,6 +39,18 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     };
     if (graph.blocks.empty() || graph.phases.size() != graph.blocks.size() ||
         graph.blocks.size() >= UINT32_MAX || graph.ops.size() >= UINT32_MAX) return Error::kInput;
+    const auto named_guard = [](const ValueOp& op) {
+      const auto* guard = std::get_if<ValueGuard>(&op.operation);
+      return guard && guard->name.has_value();
+    };
+    // The phased importer has already verified this graph. A guarded read
+    // must own a live named guard, so an empty census needs no value or path
+    // equations. For a possible guard, solve and check the full graph below.
+    const auto required = std::ranges::any_of(graph.ops, [&](const auto& op) {
+      step(); return op.life == ValueLife::kLive && named_guard(op);
+    });
+    if (!required) return GuardedReads{graph.revision, graph.cfg_revision, {}, 0,
+                                      budget.work - remaining.work};
     detail::IdfScratch memory{remaining.bytes};
     auto identities = AnalyzeValueIdentities(graph, {memory.Available(), remaining.work});
     if (const auto* error = std::get_if<ValueSimplifyError>(&identities)) {
@@ -120,7 +132,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
       for (std::uint32_t n = 0; n < block.op_count; ++n) {
         step(); const OpId id{block.first_op.value + n}; const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
-        if (std::holds_alternative<ValueGuard>(op.operation) && std::get<ValueGuard>(op.operation).name && op.use_count == 1 && !op.result && commits[id.value]) {
+        if (named_guard(op) && op.use_count == 1 && !op.result && commits[id.value]) {
           if (!exits[id.value] || op.exceptional != ExceptionalCompletion::kMayThrow ||
               op.normal != LanguageEffect::kGuard || op.before_throw != LanguageEffect::kGuard) return Error::kCatchState;
           const auto& exit = graph.exceptional_exits[*exits[id.value]];

@@ -114,6 +114,17 @@ void SendableSlotGuard() {
     if (std::holds_alternative<ValueLexicalLoad>(op.operation)) op.operation = SendableLoad{{{0}, {0}}};
   test::Check(std::get<GuardedReads>(ProveGuardedReads(escapes)).reads.empty());
 }
+void EmptyGuardCensus() {
+  const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED)});
+  test::WithCapturedExceptionGraph(body, 0, [](const auto& graph, const auto&, const auto&) {
+    test::Check(!graph.ops.empty());
+    const auto proof = std::get<GuardedReads>(ProveGuardedReads(graph, {0, graph.ops.size()}));
+    test::Check(proof.reads.empty() && proof.allocated_bytes == 0 && proof.work == graph.ops.size());
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, proof, {0, proof.work})));
+    const auto limited = ProveGuardedReads(graph, {0, proof.work - 1});
+    test::Check(std::get<GuardedReadError>(limited) == GuardedReadError::kWorkLimit);
+  });
+}
 }
 int main() {
   std::pair<std::uint64_t, std::size_t> previous{};
@@ -134,4 +145,5 @@ int main() {
   MixedCatchInput(false, true);
   MixedCatchInput(false, true, true);
   SendableSlotGuard();
+  EmptyGuardCensus();
 }
