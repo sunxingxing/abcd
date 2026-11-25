@@ -240,7 +240,8 @@ constexpr InstructionId Commit(std::size_t i) {
 }
 
 std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::ProfileId profile,
-                                         const abc::FrameLayout& frame, std::size_t bytes) {
+                                         const abc::FrameLayout& frame,
+                                         std::span<std::uint8_t> unreachable, std::size_t bytes) {
   RawEventArena arena({bytes});
   RawEventGraph graph(body, arena);
   const auto dispatch = graph.Select(profile);
@@ -267,6 +268,10 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
         reached[target] = 1;
         pending.push_back(target);
       }
+    }
+    for (std::size_t i = 0; i < unreachable.size(); ++i) {
+      MethodTiming::Poll();
+      unreachable[i] = !reached[Before(i).value];
     }
   }
   // RegisterSsa consumes a topology with one effect per event. Its ordinary
@@ -434,18 +439,22 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
       enter >= body.instructions.size() || body.instructions.size() - enter <= 1)
     return {};
   try {
-    const auto ssa = AsyncStateSsa(body, profile, frame, bytes);
+    const auto size = body.instructions.size();
+    Storage storage(bytes);
+    std::vector<std::uint8_t> unreachable;
+    if (!storage.Reserve(unreachable, size)) throw std::bad_alloc{};
+    unreachable.resize(size);
+    const auto ssa = AsyncStateSsa(body, profile, frame, unreachable, storage.Remaining());
     if (!ssa) return {};
     const auto seed = ssa->Write(Commit(enter));
     const auto store = ssa->Write(Commit(enter + 1));
     if (!seed || !store) return {};
-    RawEventArena arena({bytes});
+    RawEventArena arena({storage.Remaining()});
     arena.Retain(ssa->AllocatedBytes());
     const auto origins = AsyncOrigins(body, frame.registers, *ssa, *seed, arena);
     if (origins[store->value] != Origin::kAsync) return {};
 
     AsyncStateCopies result;
-    const auto size = body.instructions.size();
     if (size > arena.Available() / 2) throw std::bad_alloc{};
     result.removed.resize(size);
     result.operands.resize(size);
@@ -540,6 +549,18 @@ std::optional<AsyncStateCopies> ProveAsyncStateCopies(
       pivot = std::ranges::find_if(candidates, qualified);
     if (pivot == candidates.end()) return {};
     result.state = pivot->first;
+    // SSA has no definitions or reads for an unreachable handler or block.
+    // Its pure copies that touch the reserved state still have to disappear
+    // before the layout checker can reserve that register for the protocol.
+    // Reuse the original Before/Commit/Catch/Resume reachability for this
+    // decision. Normal entries, selected throws and resumes all count.
+    for (std::size_t i = 0; i < size; ++i) {
+      MethodTiming::Poll();
+      if (!unreachable[i]) continue;
+      const auto copy = RegisterCopy(body.instructions[i], frame.registers);
+      if (copy && (copy->source == result.state.value || copy->destination == result.state.value))
+        result.removed[i] = 1;
+    }
     // The caller established the entry's single encoded register write.
     result.operands[enter + 1] = 1;
     return result;

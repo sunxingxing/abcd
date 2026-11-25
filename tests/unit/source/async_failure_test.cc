@@ -295,6 +295,52 @@ void AsyncCopyPaths(AsyncCopyPath path) {
     }
   }
 }
+void UnreachableAsyncCopies(std::size_t count, bool throwing) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op code) { return static_cast<std::uint8_t>(code); };
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(8, 1, {}));
+  std::vector<std::uint8_t> code{byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0};
+  const auto pc = [&] { return static_cast<std::uint32_t>(code.size()); };
+  const auto begin = pc();
+  code.insert(code.end(), {byte(Op::kLDA_V8), 5});
+  if (throwing) code.insert(code.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  const auto leave = pc();
+  code.insert(code.end(), {byte(Op::kJMP_IMM16), 0, 0});
+  const auto local_catch = pc();
+  code.insert(code.end(), {byte(Op::kSTA_V8), 3});
+  const auto copy_pc = pc();
+  for (std::size_t i = 0; i < count; ++i)
+    code.insert(code.end(), {byte(Op::kMOV_V8_V8), 4, 0});
+  const auto observe = pc();
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  code.insert(code.end(), {byte(Op::kLDA_V8), 4,
+      static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+  const auto exit = pc();
+  code[leave + 1] = static_cast<std::uint8_t>(exit - leave);
+  code[leave + 2] = static_cast<std::uint8_t>((exit - leave) >> 8);
+  code.insert(code.end(), {byte(Op::kLDUNDEFINED), byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN)});
+  const auto outer_catch = pc();
+  code.insert(code.end(), {byte(Op::kSTA_V8), 3, byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
+  auto body = test::Body(code);
+  body.tries = {{{begin}, leave - begin, 0, 1}, {{begin}, outer_catch - begin, 1, 1}};
+  body.handlers = {{{}, {local_catch}, exit - local_catch}, {{}, {outer_catch}, pc() - outer_catch}};
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  std::vector<abc::CodeOffset> origins;
+  const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes,
+      &origins, nullptr, profile, ResourceFailureScope::kExcluded);
+  if (throwing) {
+    // The catch would throw the VM's promise as a user value. Its reachable
+    // observation stays rejected even when the register copy can be rebased.
+    const auto* error = std::get_if<AsyncCompletionFailure>(&result);
+    test::Check(error && error->async.check == AsyncCompletionCheck::kPromiseUse &&
+        error->async.location.pc == abc::CodeOffset{observe});
+  } else {
+    test::Check(std::holds_alternative<abc::MethodBody>(result));
+    const auto removed = std::ranges::lower_bound(origins, abc::CodeOffset{copy_pc});
+    test::Check(removed != origins.end() && *removed == abc::CodeOffset{observe});
+    test::Check(std::ranges::binary_search(origins, abc::CodeOffset{local_catch}));
+  }
+}
 void RegisterCopiesAtCatch() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -345,6 +391,8 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 int main() {
   AwaitSpillCopies();
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) UnreachableAsyncCopies(count, false);
+  UnreachableAsyncCopies(1, true);
   DetachedAwaitRejections(1, 0, RejectionRoute::kPrivate);
   DetachedAwaitRejections(3, 2, RejectionRoute::kBackward);
   DetachedAwaitRejections(3, 2, RejectionRoute::kSharedWithNormal);
