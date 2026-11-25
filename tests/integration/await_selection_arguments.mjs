@@ -35,6 +35,12 @@ const armAwaits = {
   shortCircuitArm: `return owner.write(extra(), gate ?? (${awaited}));`,
   compoundPredicate: `return owner.write(key, gate == null || gate === false ? ${awaited} : gate, extra());`,
 };
+const capturedAwait = `export function capturedAwait(decode) {
+  return async function (owner, input, key) {
+    try { return owner.write(key, await decode(input.value ?? 'fallback')); }
+    catch (error) { return error; }
+  };
+}`;
 
 async function observe(run, name, value, failure, gate) {
   const events = [];
@@ -68,7 +74,8 @@ async function observe(run, name, value, failure, gate) {
       note('supplier getter');
       return function (...args) {
         assert.equal(this, supplier);
-        assert.deepEqual(args, name === 'nestedAwait' ? ['first'] : []);
+        assert.deepEqual(args, name === 'capturedAwait' ? [gate ?? 'fallback'] :
+          name === 'nestedAwait' ? ['first'] : []);
         note('supplier call');
         return {get then() {
           note('then getter');
@@ -87,7 +94,10 @@ async function observe(run, name, value, failure, gate) {
   };
   function extra() { note('extra'); return 'extra'; }
   try {
-    const result = await run(owner, supplier, key, extra, gate);
+    const result = await (name === 'capturedAwait'
+      ? run(value => { note('decode'); return supplier.read(value); })(owner,
+          {get value() { note('argument getter'); return gate; }}, key)
+      : run(owner, supplier, key, extra, gate));
     if (Array.isArray(result)) return {events, result};
     assert.ok(result === error || result instanceof TypeError);
     return {events, caught: result === error ? 'original' : 'TypeError'};
@@ -141,19 +151,30 @@ try {
       `export async function ${name}(owner, supplier, key, extra, gate) { ${body} }`),
     ...Object.entries(afterAwait).map(([name, body]) =>
       `export async function ${name}(root, flags, prior, key) { const gate = await prior(); ${body} }`),
+    capturedAwait,
   ].join('\n');
   const input = join(scratch, 'await_selections.js');
   writeFileSync(input, source);
   const expected = await import('data:text/javascript,' + encodeURIComponent(source));
-  for (const level of [0, 2]) {
-    const out = join(scratch, `O${level}`);
-    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+  for (const api of [12, 18]) for (const level of [0, 2]) {
+    const label = `API${api}/O${level}`;
+    const out = join(scratch, `api${api}-O${level}`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
       `--opt-level=${level}`, `--output=${out}.abc`, input]);
     execFileSync(engine, [`${out}.abc`, out, '--value-source']);
     const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const [record] = manifest.records.filter(row => row.source_status !== 2);
-    assert.equal(record.source_complete, true, `O${level}: ${JSON.stringify(record.source_failure)}`);
+    assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
     const actual = await import(pathToFileURL(join(out, record.source)));
+    for (const value of [undefined, null, false, 0, '', 'selected']) {
+      for (const failure of [undefined, 'callee getter', 'argument getter', 'decode', 'supplier getter',
+        'supplier call', 'then getter', 'then call', 'reject', 'call', 'noncallable']) {
+        assert.deepEqual(await observe(actual.capturedAwait, 'capturedAwait', 'resumed', failure, value),
+          await observe(expected.capturedAwait, 'capturedAwait', 'resumed', failure, value),
+          `capturedAwait/${label}/${value}/${failure}`);
+        compared++;
+      }
+    }
     for (const name of Object.keys(variants)) {
       for (const value of [undefined, null, false, 0, -0, NaN, '', 'resumed', {}, Symbol('value')]) {
         for (const failure of [undefined, 'callee getter', 'coerce key', 'extra', 'first argument', 'first resumption',
