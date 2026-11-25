@@ -460,6 +460,19 @@ class Construction {
       Require(read.read.value < g_.ops.size() && read.guard.value < g_.ops.size(), Error::kCorrespondence);
       plan.guards[read.read.value] = read.guard;
     }
+    // A proved initialized receiver check belongs to its original read.
+    // Keep it in the ordered replay without counting its VM operand as
+    // a second source observation of the captured receiver.
+    if (evaluation_) for (const auto guard : evaluation_->receiver_guards) {
+      b_.Step();
+      Require(guard.value < g_.ops.size(), Error::kCorrespondence);
+      const auto& op = g_.ops[guard.value];
+      const auto* check = std::get_if<ValueSuperCheck>(&op.operation);
+      if (!check || check->kind != SuperCheckKind::kRequireInitialized) continue;
+      const auto* value = std::get_if<ValueId>(&Input(op, 0));
+      const auto* source = value ? std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin) : nullptr;
+      if (source && !plan.guards[source->op.value]) plan.guards[source->op.value] = guard;
+    }
     // A cell read's TDZ check, already proved satisfied, pairs with its read
     // exactly as a module read's guard does.
     if (evaluation_ && evaluation_->cells) for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
