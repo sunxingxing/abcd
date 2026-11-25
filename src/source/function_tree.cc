@@ -2896,8 +2896,10 @@ class TreeBuilder {
           tree_.class_scope=incoming_->class_inner;
           VerifyClassInnerScope(tree_,q);
           TreeSemanticFailure detail;
+          // Class capture projection changes the tree. The original exception
+          // control has already been checked for this graph in Build().
           auto checked = exceptions_
-              ? VerifyExceptionTreeSemantics(graph_,*exceptions_,evaluation_,tree_,constants_,q.Remaining(),TreeControlCheck::kFresh,&detail)
+              ? VerifyExceptionTreeSemantics(graph_,*exceptions_,evaluation_,tree_,constants_,q.Remaining(),TreeControlCheck::kReuseInBuild,&detail)
               : VerifyTreeSemantics(graph_,control_,evaluation_,tree_,constants_,q.Remaining(),&detail);
           if (const auto* error=std::get_if<TreeSemanticError>(&checked)) {
             if (*error==TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
