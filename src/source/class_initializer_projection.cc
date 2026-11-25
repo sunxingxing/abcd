@@ -248,7 +248,13 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         step(checked.Work());
         admit(result.owners.capacity() - capacity, sizeof(std::optional<OpId>));
       }
-      result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
+      // The caller keeps only the projected ownership and source evidence.
+      // Every temporary arena was admitted against the delegated budget.
+      result.allocated_bytes = result.owners.capacity() * sizeof(std::optional<OpId>) +
+          result.prototypes.capacity() * sizeof(OpId) +
+          result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
+          result.sendable_stores.capacity() * sizeof(SendableClassStore);
+      result.work = initial.work - budget.work;
       return std::move(result);
     };
     if (!native_storage && requested.empty() && instances.empty()) {

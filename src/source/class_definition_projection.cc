@@ -420,7 +420,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
       if (exclusively_owned && creation) result.owners[i] = creation;
     }
-    result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
+    // Discovery, dominance and corridor scratch all expire here.
+    result.allocated_bytes = result.owners.capacity() * sizeof(std::optional<OpId>) +
+        result.prototypes.capacity() * sizeof(OpId) +
+        result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation);
+    result.work = initial.work - budget.work;
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }

@@ -74,8 +74,8 @@ class FramedValueProgram {
 };
 [[nodiscard]] std::variant<FramedValueProgram, ValueImportFailure>
 BuildFramedValues(const FramedValueInput&, SemanticBudget = {});
-// Includes importer and independent correspondence work; byte charge retains
-// scratch conservatively so an owning method can share one stage allowance.
+// Import and independent verification share the supplied peak allowance.
+// The result reports total work and retained graph bytes for the caller.
 [[nodiscard]] std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
     const PhasedValueInput& input, SemanticBudget budget = {});
 // Low-level import, not a source receipt. Retains typed Hole operations and

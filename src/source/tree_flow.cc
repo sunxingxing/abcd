@@ -1205,6 +1205,9 @@ class FlowCheck {
           for (std::uint8_t i = 0; i < block.edge_count; ++i) {
             budget_.Step(); std::uint32_t empty = 0;
             const analysis::EdgeId edge{block.first_edge.value + i};
+            // A protected condition can throw while establishing its value.
+            // Its snapshots belong to Stage/Catch, never to normal arm copies.
+            if (graph_.edges[edge.value].kind == analysis::FlowEdgeKind::kException) continue;
             // A bare arm leaves a condition block; LogicalEdges selects it.
             if (edge == current.keep_input || edge == current.evaluate_input) continue;
             edges_->Consume(edge, BlockStmt{}, empty);
