@@ -7,6 +7,7 @@
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "literal_event_view.h"
+#include "literal_field_forest.h"
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "phase_corridor.h"
@@ -862,7 +863,9 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
   auto bindings = FindPhaseSelectionBindings(graph, evaluation, regions, budget);
   std::vector<std::optional<std::size_t>> binding_indices;
   budget.Array(binding_indices, graph.ops.size());
-  for (std::size_t i = 0; i < bindings.size(); ++i) { budget.Step(); binding_indices[bindings[i].branch.value] = i; }
+  for (std::size_t i = 0; i < bindings.size(); ++i) {
+    budget.Step(); binding_indices[bindings[i].branch.value] = i;
+  }
   std::vector<std::optional<ControlId>> headers;
   std::vector<std::uint8_t> counts;
   budget.Array(headers, graph.blocks.size()); budget.Array(counts, graph.blocks.size());
@@ -880,19 +883,50 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     if (predicate_prefixes.empty()) budget.Array(predicate_prefixes, graph.blocks.size());
     predicate_prefixes[region.header.value] = PredicatePrefix{*region.prefix_parent, region.join};
   }
-  const auto path = [&](std::optional<ControlId> first, EdgeId edge, WorkBlockId terminal, bool child, OpId owner) {
+  const auto path = [&](std::optional<ControlId> first, EdgeId edge, WorkBlockId terminal,
+                        bool child, const SelectionRegion& owner) {
+    // A retained binding may use nested selections as operands on the arm.
+    // Their graph discovery admits proposed prefix roots, so recheck that
+    // those roots actually belong to an emitted expression after composition.
+    const bool check_prefixes = binding_indices[owner.branch.value] && !owner.arm_prefixes.empty();
+    std::span<const OpId> child_prefix;
+    if (check_prefixes && child) {
+      const auto branch = graph.phases[terminal.value].operation;
+      if (branch && binding_indices[branch->value])
+        child_prefix = bindings[*binding_indices[branch->value]].prefix;
+    }
     auto expected = graph.edges[edge.value].target;
     for (std::size_t visited = 0; first && visited < control.nodes.size(); ++visited) {
       budget.Step(); const auto& node = control.nodes[first->value];
       const auto original = source_block(node);
       if (!original || *original != expected) return false;
-      if (original == terminal) return child ? node.arms.has_value() : !node.arms && !node.next;
+      const auto& block = graph.blocks[original->value];
+      // Graph discovery may propose an expression prefix for a nested operand.
+      // Replaying the source path requires an actual owner for each retained
+      // root. Otherwise the ordinary statement arm must keep that root lazy.
+      for (std::uint32_t i = 0; check_prefixes && i < block.op_count; ++i) {
+        budget.Step();
+        const OpId id{block.first_op.value + i};
+        const auto& op = graph.ops[id.value];
+        if (!child_prefix.empty() && child_prefix.front() == id) {
+          child_prefix = child_prefix.subspan(1);
+          continue;
+        }
+        if (op.life != ValueLife::kLive ||
+            evaluation.operations[id.value].kind != EvaluationKind::kRoot ||
+            std::holds_alternative<ValueBranch>(op.operation) ||
+            RetainedArrayAllocation(evaluation, id) || LiteralFieldPrefix(evaluation, id) ||
+            evaluation.argument_prefixes.Owns(id) ||
+            (id.value < evaluation.phase_prefixes.size() && evaluation.phase_prefixes[id.value])) continue;
+        return false;
+      }
+      if (original == terminal)
+        return child_prefix.empty() && (child ? node.arms.has_value() : !node.arms && !node.next);
       if (const auto prefix = predicate_prefixes.empty() ? std::nullopt : predicate_prefixes[original->value];
-          node.arms && prefix && prefix->parent == owner) {
+          node.arms && prefix && prefix->parent == owner.branch) {
         expected = prefix->join; first = node.next; continue;
       }
       if (node.arms || node.decision) return false;
-      const auto& block = graph.blocks[original->value];
       std::optional<EdgeId> normal;
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
         budget.Step(); const EdgeId candidate{block.first_edge.value + e};
@@ -980,7 +1014,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     const auto bound_arm = [&](std::optional<ControlId> start, EdgeId edge,
                                std::optional<WorkBlockId> terminal, bool child) {
       if (!terminal) return !start && graph.edges[edge.value].target == region.join;
-      return path(start, edge, *terminal, child, region.branch);
+      return path(start, edge, *terminal, child, region);
     };
     if (!bound_arm(shared, EdgeId{first.value + (first_taken ? 0U : 1U)}, region.keep,
             std::holds_alternative<SelectionChild>(*region.consequent)) ||
