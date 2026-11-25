@@ -21,8 +21,12 @@ struct InstructionSources {
   // every occurrence of the original site, including elisions and anchors.
   std::vector<InstructionSource> occurrences;
   std::size_t input_sites = 0;
+  // Peak admission includes the temporary coverage and target indexes.
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return occurrences.capacity() * sizeof(InstructionSource);
+  }
 };
 enum class InstructionSourceError : std::uint8_t {
   kIdentity, kRevision, kOrigin, kPlacement, kCoverage, kResourceLimit, kWorkLimit

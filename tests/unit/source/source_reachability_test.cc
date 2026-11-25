@@ -44,6 +44,13 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
   Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, view)));
   const auto sources = std::get<InstructionSources>(BuildInstructionSources(input, graph, tree));
   Check(sources.input_sites == body.instructions.size() && sources.occurrences.size() == body.instructions.size());
+  Check(sources.RetainedBytes() == sources.occurrences.capacity() * sizeof(InstructionSource));
+  Check(sources.RetainedBytes() < sources.allocated_bytes);
+  const analysis::SemanticBudget exact{sources.allocated_bytes, sources.work};
+  Check(std::holds_alternative<InstructionSources>(BuildInstructionSources(input, graph, tree, exact)));
+  const analysis::SemanticBudget retained_only{sources.RetainedBytes(), sources.work};
+  Check(std::get<InstructionSourceError>(BuildInstructionSources(input, graph, tree, retained_only)) ==
+        InstructionSourceError::kResourceLimit);
   unsigned unreachable = 0;
   for (const auto& source : sources.occurrences) {
     const bool dead = !input.Proof().environments.before[source.site.value];
