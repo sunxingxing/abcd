@@ -14,21 +14,6 @@ struct ValueStateView {
   std::span<const std::uint8_t> reachable;
   std::span<const FlowPoint> canonical;
 };
-// Solver adjacency addresses bounded arenas. Reserve one index for the end
-// of a list and check every size_t conversion at the graph boundary.
-class FlowLink {
- public:
-  FlowLink() = default;
-  explicit FlowLink(std::size_t index) {
-    RequireTree(index < kEnd, TreeStructureError::kResourceLimit);
-    index_ = static_cast<std::uint32_t>(index);
-  }
-  explicit operator bool() const { return index_ != kEnd; }
-  std::uint32_t operator*() const { return index_; }
- private:
-  static constexpr auto kEnd = std::numeric_limits<std::uint32_t>::max();
-  std::uint32_t index_ = kEnd;
-};
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live,
     const RecoveryExpressionInput& input,analysis::SemanticBudget allowance,const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {

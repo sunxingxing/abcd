@@ -8,6 +8,7 @@
 #include "flow_scopes.h"
 #include "cell_access.h"
 #include "truth_domains.h"
+#include <limits>
 #include <type_traits>
 namespace abcd::source {
 struct FlowPoint { std::uint32_t value = 0; auto operator<=>(const FlowPoint&) const = default; };
@@ -460,10 +461,27 @@ struct FlowStatement {
 // or that raw effects equal source effects. Legacy graph clients lack it.
 enum class FlowProvenance : std::uint8_t {kUnmodeled,kPreserved,kChanged};
 enum class FlowReadCompletion : std::uint8_t {kUnproved,kInitialized};
+// One link in a bounded flow arena. Check the size_t conversion before
+// reserving the terminal representation. No completion edges are discarded.
+class FlowLink {
+ public:
+  FlowLink() = default;
+  FlowLink(std::nullopt_t) {}
+  FlowLink(std::size_t index) {
+    if (index >= kEnd) throw TreeStructureError::kResourceLimit;
+    index_ = static_cast<std::uint32_t>(index);
+  }
+  [[nodiscard]] bool has_value() const { return index_ != kEnd; }
+  explicit operator bool() const { return has_value(); }
+  [[nodiscard]] std::uint32_t operator*() const { return index_; }
+  void reset() { index_ = kEnd; }
+  bool operator==(const FlowLink&) const = default;
+ private:
+  static constexpr auto kEnd = std::numeric_limits<std::uint32_t>::max();
+  std::uint32_t index_ = kEnd;
+};
 struct FlowEvent {
-  // Group narrow fields before the size_t links; retain all phase facts without
-  // increasing padding in every admitted event. Construction uses the typed
-  // kind/read/definition/expression/scope prefix, never physical field offsets.
+  // Construction uses the typed kind/read/definition/expression/scope prefix.
   FlowEventKind kind = FlowEventKind::kControl;
   std::optional<SymbolId> read;
   std::optional<FlowDefinitionId> definition;
@@ -473,7 +491,7 @@ struct FlowEvent {
   std::optional<StmtId> owner;
   std::optional<FlowPropertySite> property;
   std::optional<FlowInputId> input;
-  std::optional<std::size_t> incoming, outgoing;
+  FlowLink incoming, outgoing;
   std::optional<StmtId> loop_environment;
   // Explicit throw evaluates this value before publishing the exception.
   // Implicit exceptions/resume failures have no known language payload.
@@ -519,7 +537,7 @@ struct FlowEvent {
 struct FlowEdge {
   FlowPoint from, to;
   FlowCompletion completion;
-  std::optional<std::size_t> incoming, outgoing;
+  FlowLink incoming, outgoing;
 };
 // Only fixed tree/original inputs are certified here. Each proposal still
 // establishes its own event ownership, executable edges and binding lifetimes.

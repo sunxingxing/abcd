@@ -459,3 +459,16 @@ RSS 使用内核提供的进程峰值。以首次正式输出的 290,865,152 字
 0 字节，峰值仍为 582,434,816 字节。该试验未进入正式导出。
 记录见 `build/review/shared-projection/` 下的 `source-only-acceptance.log`、
 `memory-profile-combined-eight/` 和 `allocator-relief-32/`。
+
+### 源码控制流的紧凑邻接索引
+
+图的入边和出边表使用求值器已有的 32 位有界链接。构图与边精化在
+转换前检查编号，越界返回资源错误。arm64 上每个 `FlowEvent` 由
+136 减为 112 字节，每条 `FlowEdge` 由 48 减为 20 字节。18 项
+Release 回归通过，覆盖最大可用编号、缺失链接、选择边及作用域。
+
+合并版基础上单 worker 为 409.61 秒、330,317,824 字节，8 worker
+为 93.94 秒、567,574,528 字节。324 条样本及两次整包各 13,965
+份源码逐字节一致。进程峰值仍受其他分配和驻留的影响。8 worker
+的这次测量高于前一轮 21,004,288 字节。整包报告见
+`build/review/shared-projection/compact-acceptance.log`。
