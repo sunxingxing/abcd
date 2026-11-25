@@ -66,7 +66,7 @@ class ExceptionValueFlow {
     return {facts_.get(), facts_ ? count_ : 0};
   }
   [[nodiscard]] std::size_t AllocatedBytes() const {
-    return Facts().size_bytes() + (guarded_ ? guarded_->owner_bytes + guarded_->arena.Peak() : 0);
+    return Facts().size_bytes() + (guarded_ ? guarded_->AllocatedBytes() : 0);
   }
   const std::shared_ptr<const GuardedCatchEvidence>& GuardedPayloads() const { return guarded_; }
   ValueFlowWork work;

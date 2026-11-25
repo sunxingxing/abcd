@@ -3,6 +3,7 @@
 #include "loop_forest.h"
 #include "protocol_performance.h"
 #include "../analysis/idf_scratch.h"
+#include "../analysis/completion_relation_inputs.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
 #include "abcd/abc/control_transfer.h"
@@ -1498,7 +1499,24 @@ class Derivation {
     Exits(close,region.region);
     std::pmr::vector<CompletionEntry> entries(&q_.memory);
     for(const auto& e:close.entries)entries.push_back(e.entry);
-    auto relation=AnalyzeCompletionRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,entries,close.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_});
+    if (!relation_inputs_) {
+      try {
+        relation_inputs_.emplace(body_, profile_, in_.frame.registers, in_.flow,
+            in_.ssa, replay_, std::nullopt, q_.Remaining());
+      } catch (const RawEventFailure& failure) {
+        throw CloseEntryFailure{
+            failure.kind == RawEventError::kResourceLimit ? CloseEntryError::kResourceLimit :
+            failure.kind == RawEventError::kWorkLimit ? CloseEntryError::kWorkLimit :
+                                                      CloseEntryError::kCorrespondence,
+            region.protocol, region.read.operation};
+      }
+      q_.memory.Observe(relation_inputs_->Peak());
+      q_.memory.Retain(relation_inputs_->Bytes());
+      q_.Step(relation_inputs_->Work());
+    }
+    auto relation=AnalyzeCompletionRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
+        entries,close.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
+        &*relation_inputs_);
     if(const auto* failure=std::get_if<CompletionRelationFailure>(&relation))
       throw CloseEntryFailure{failure->kind==CompletionRelationError::kResourceLimit?CloseEntryError::kResourceLimit:
           failure->kind==CompletionRelationError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kCorrespondence,
@@ -1511,6 +1529,7 @@ class Derivation {
   const abc::MethodBody& body_;abc::ProfileId profile_;const ValueProgram& g_;
   const PhasedControlInput& in_;const ExceptionPlan& regions_;const IteratorKeys& keys_;const IteratorProtocolScan& scan_;
   mutable Quota q_;ValueIdentities identities_;DominatorTree dom_;EdgeDominance edge_dom_;LoopForest loops_;
+  std::optional<CompletionRelationInputs> relation_inputs_;
   std::pmr::vector<std::optional<ExceptionNodeId>> before_,commit_,catch_;
   std::pmr::vector<std::optional<SsaValueId>> copy_;
   std::pmr::vector<Dependency> deps_;std::pmr::vector<std::uint8_t> ready_;

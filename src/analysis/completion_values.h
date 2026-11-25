@@ -60,13 +60,16 @@ class BasicCompletionValues {
     return values_[nodes_[root].atom];
   }
   std::uint32_t Set(std::uint32_t root, SsaValueId key, const Value& value) {
-    const auto found = Get(root,key); if (found && *found == value) return root;
+    Key(key);
+    // Keep the path when reading the old value. A changed value copies that
+    // same path, including zero roots for previously absent branches.
     std::array<std::uint32_t,kBits> path{};
     auto cursor=root;
-    for (unsigned bit=bits_;bit;--bit) {
+    for (unsigned bit=bits_;cursor && bit;--bit) {
       arena_.Step(); path[bits_-bit]=cursor;
-      if (cursor) cursor=(key.value>>(bit-1))&1 ? nodes_[cursor].right : nodes_[cursor].left;
+      cursor=(key.value>>(bit-1))&1 ? nodes_[cursor].right : nodes_[cursor].left;
     }
+    if (cursor && values_[nodes_[cursor].atom] == value) return root;
     auto at=values_index_.find(value);
     std::uint32_t atom;
     if (at!=values_index_.end()) atom=at->second;

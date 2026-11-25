@@ -1,4 +1,5 @@
 #include "forward_value_regions.h"
+#include "../analysis/phased_availability_scope.h"
 #include "object_rest_plan.h"
 #include "recovery_scratch.h"
 #include "numeric_update.h"
@@ -1540,8 +1541,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
     ClassStorageSource class_storage) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
+  const analysis::PhasedAvailabilityScope availability(graph, budget);
+  budget.bytes -= availability.Bytes();
   std::shared_ptr<const ForOfEvaluationPlan> iterator_proof;
   auto remaining = budget;
+  remaining.work -= availability.Work();
   {
     std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,

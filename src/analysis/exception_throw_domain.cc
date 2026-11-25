@@ -480,10 +480,4 @@ void VerifyGuardedCatchPayloads(const ExceptionFlow& flow, const ExceptionSsa& s
   check(supplied.inputs, expected.inputs, ExceptionThrowDomainError::kPhi);
   check(supplied.constraints, expected.constraints, ExceptionThrowDomainError::kCoverage);
 }
-std::uint64_t VerifyGuardedCatchEvidence(const GuardedCatchEvidence& evidence, SemanticBudget budget) {
-  if (!evidence.flow || !evidence.ssa) throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kInput};
-  RawEventArena arena{budget};
-  VerifyGuardedCatchPayloads(*evidence.flow, *evidence.ssa, evidence.proof, arena);
-  return arena.Work();
-}
 }  // namespace abcd::analysis

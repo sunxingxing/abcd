@@ -5,6 +5,7 @@
 #include "abcd/analysis/catch_payload_domain.h"
 
 namespace abcd::analysis {
+class CompletionRelationInputs;
 enum class CloseOutcomeKind : std::uint8_t {
   kUnproved, kSuccessObject, kMissingOrNullish, kGetterThrow, kCallThrow, kPrimitiveResult,
   kGuardBypass, kUncheckedReturn, kAwaitReject
@@ -85,14 +86,16 @@ struct CloseOutcomeRelation {
 [[nodiscard]] std::variant<CloseOutcomeRelation, CompletionRelationFailure> AnalyzeCloseOutcomeRelation(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
     const ExceptionFlow&, const ExceptionSsa&, CloseOutcomeQuery,
-    std::span<const CompletionEntry>, std::span<const CompletionExit>, CompletionRelationBudget = {});
-// Immutable raw events and dispatch are rebuilt, observed roles are re-derived,
-// and the relation is recomputed with the opposite worklist order. Producer
-// outcomes, predicate evidence and supplied classification are never trusted.
+    std::span<const CompletionEntry>, std::span<const CompletionExit>,
+    CompletionRelationBudget = {}, const CompletionRelationInputs* = nullptr);
+// Observed roles are re-derived and the relation is recomputed with the
+// opposite worklist order. Optional shared facts come from immutable raw
+// inputs. Producer outcomes and predicate evidence are never trusted.
 [[nodiscard]] std::variant<CompletionRelationCost, CompletionRelationFailure> VerifyCloseOutcomeRelation(
     const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size,
     const ExceptionFlow&, const ExceptionSsa&, CloseOutcomeQuery,
     std::span<const CompletionEntry>, std::span<const CompletionExit>,
-    const CloseOutcomeRelation&, CompletionRelationBudget = {});
+    const CloseOutcomeRelation&, CompletionRelationBudget = {},
+    const CompletionRelationInputs* = nullptr);
 }  // namespace abcd::analysis
 #endif

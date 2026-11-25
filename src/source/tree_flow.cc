@@ -79,7 +79,7 @@ class FlowCheck {
       : scratch_(budget), graph_(graph), control_(control), evaluation_(evaluation), tree_(tree), budget_(budget),
         exceptions_(exceptions), incoming_carriers_(incoming), sequences_(sequences), expression_scopes_(expression_scopes) {
     VerifyRenewalTopologyInput(graph, budget);
-    VerifyGuardedCatchInput(graph.guarded_catches, budget);
+    VerifyGuardedCatchInput(graph.guarded_catches);
     VerifyPhasedDefaultInput(graph, tree, budget);
     Require(tree.derived_protocol == evaluation.derived_protocol,
             Error::kPlacement);

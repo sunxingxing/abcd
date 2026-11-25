@@ -136,10 +136,14 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     }
     std::shared_ptr<GuardedCatchEvidence> guarded;
     if (throws == ExceptionThrowRefinement::kGuardedCatchPayload) {
+      if ((flow_owner && flow_owner.get() != &flow) ||
+          (ssa_owner && ssa_owner.get() != &ssa))
+        return invalid();
       std::size_t owner_bytes = 0;
       guarded = std::allocate_shared<GuardedCatchEvidence>(
           detail::PrepaidSharedAllocator<GuardedCatchEvidence>{memory, owner_bytes},
-          std::move(flow_owner), std::move(ssa_owner), memory, quota.Remaining());
+          GuardedCatchEvidence::Key{}, std::move(flow_owner), std::move(ssa_owner),
+          memory, quota.Remaining());
       guarded->owner_bytes = owner_bytes;
       guarded->proof = DeriveGuardedCatchPayloads(flow, ssa, guarded->arena);
       charge(guarded->arena.Work()); memory.Observe(guarded->arena.Peak());
