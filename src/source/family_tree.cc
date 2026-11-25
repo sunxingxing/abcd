@@ -990,7 +990,7 @@ class FamilyTrees {
           BuildInstructionSources(phase->Phases(), phase->Body(), constructed.tree, left_) :
           BuildInstructionSources(function.Normal().input, graph, constructed.tree, left_,
               function.Normal().cleanup ? &*function.Normal().cleanup : nullptr));
-      Account(sources);
+      Admit(sources.RetainedBytes(), 1); Step(sources.work);
       std::optional<CaptureCells> cells;
       if (member.incoming) {
         const auto& proved = receiver_cells_[i];

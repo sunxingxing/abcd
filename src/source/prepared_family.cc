@@ -304,17 +304,6 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       Require(enclosure.Identity() == root.Identity(), Error::kModules);
       modules = &enclosure.Context(); module_owner = enclosure.Owner();
     }
-    Require(input.members.size() <= budget.Left().bytes / sizeof(MethodRouteReceipt), Error::kResourceLimit);
-    std::vector<MethodRouteReceipt> receipts;
-    budget.Account(input.members.size() * sizeof(MethodRouteReceipt), input.members.size());
-    receipts.reserve(input.members.size());
-    budget.Account((receipts.capacity() - input.members.size()) * sizeof(MethodRouteReceipt), 0);
-    for (const auto& member : input.members) {
-      MethodRouteReceipt receipt;
-      receipt.identity = member.function.Identity();
-      receipt.method = member.function.Method(); receipt.record = member.function.Record();
-      receipts.push_back(receipt); // Identity only; no stage claim until all proofs close.
-    }
     std::optional<ExternalFamilyCapture> external;
     if (destination.captures) {
       Require(static_cast<bool>(creator), Error::kPlacement);
@@ -402,10 +391,22 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     // The destination checker has released its private indexes. The family
     // stays charged to its owner as it is moved into PreparedFamily.
     budget.Account(0, enclosure.work);
-    Require(receipts.size() == family.members.size(), Error::kReceipt);
+    // Receipt storage is needed only after construction and destination
+    // checks. Verify each tree against its file occurrence before publishing.
+    Require(input.members.size() == family.members.size(), Error::kReceipt);
+    Require(family.members.size() <= budget.Left().bytes / sizeof(MethodRouteReceipt), Error::kResourceLimit);
+    std::vector<MethodRouteReceipt> receipts;
+    budget.Account(family.members.size() * sizeof(MethodRouteReceipt), 0);
+    receipts.reserve(family.members.size());
+    budget.Account((receipts.capacity() - family.members.size()) * sizeof(MethodRouteReceipt), 0);
     for (std::size_t i = 0; i < family.members.size(); ++i) {
       budget.Account(0, 1);
-      const auto& member = family.members[i]; auto& receipt = receipts[i];
+      const auto& member = family.members[i];
+      const auto& original = input.members[i].function;
+      MethodRouteReceipt receipt;
+      receipt.identity = original.Identity();
+      receipt.method = original.Method();
+      receipt.record = original.Record();
       Require(receipt.identity == member.tree.identity && receipt.method == member.tree.method, Error::kReceipt);
       Require(member.record == receipt.record, Error::kReceipt);
       receipt.route = SourceRoute::kValueTree;
@@ -415,6 +416,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       else receipt.stage = member.tree.recovery_issues.empty() ? SourceStage::kTreeVerified : SourceStage::kBindingsFrozen;
       receipt.coverage = Coverage::kIncomplete; receipt.work_revision = member.tree.value_revision.value;
       Require(!ValidateRouteReceipt(receipt), Error::kReceipt);
+      receipts.push_back(std::move(receipt));
     }
     Require(!file.CheckUnchanged(), Error::kFileChanged);
     // No external pointers or mutable input/SSA products survive this boundary.
