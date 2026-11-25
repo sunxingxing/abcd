@@ -382,10 +382,18 @@ class Proof {
     for(const auto& e:c.entries){q_.Step();incoming.push_back(e.entry);}
     const CloseOutcomeQuery query{g_.phases[g_.ops[c.read.value].block.value].input,
         g_.phases[g_.ops[r.call->value].block.value].input,ExternalExceptionNoHole(contract_),c.guard_bypass,c.await};
+    const auto fail_relation = [&](const CompletionRelationFailure& failure) {
+      throw CloseCompletionFailure{
+          failure.kind == CompletionRelationError::kResourceLimit ? CloseCompletionError::kResourceLimit :
+          failure.kind == CompletionRelationError::kWorkLimit ? CloseCompletionError::kWorkLimit : CloseCompletionError::kCorrespondence,
+          c.protocol, c.read, failure.entry, failure.node, failure.edge};
+    };
     if (!inputs) {
       try {
         inputs.emplace(body_, profile_, in_.frame.registers, in_.flow, in_.ssa,
                        replay_, query.exceptions, q_.Remaining());
+      } catch (const CompletionRelationFailure& failure) {
+        fail_relation(failure);
       } catch (const RawEventFailure& failure) {
         throw CloseCompletionFailure{
             failure.kind == RawEventError::kResourceLimit ? CloseCompletionError::kResourceLimit :
@@ -400,10 +408,7 @@ class Proof {
     auto result=AnalyzeCloseOutcomeRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
         query,incoming,c.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
         &*inputs);
-    if(const auto* f=std::get_if<CompletionRelationFailure>(&result))
-      throw CloseCompletionFailure{f->kind==CompletionRelationError::kResourceLimit?CloseCompletionError::kResourceLimit:
-          f->kind==CompletionRelationError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence,
-          c.protocol,c.read,f->entry,f->node,f->edge};
+    if(const auto* failure=std::get_if<CompletionRelationFailure>(&result)) fail_relation(*failure);
     r.outcomes=std::get<CloseOutcomeRelation>(std::move(result));
     q_.memory.Observe(r.outcomes->peak_bytes);q_.Step(r.outcomes->work);
     q_.memory.Retain(r.outcomes->arrivals.capacity()*sizeof(CompletionArrival)+r.outcomes->leaving.capacity()*sizeof(CloseOutcomeLeaving)+
@@ -412,10 +417,7 @@ class Proof {
       const auto verified=VerifyCloseOutcomeRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
           query,incoming,c.exits,*r.outcomes,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
           &*inputs);
-      if(const auto* f=std::get_if<CompletionRelationFailure>(&verified))
-        throw CloseCompletionFailure{f->kind==CompletionRelationError::kResourceLimit?CloseCompletionError::kResourceLimit:
-            f->kind==CompletionRelationError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence,
-            c.protocol,c.read,f->entry,f->node,f->edge};
+      if(const auto* failure=std::get_if<CompletionRelationFailure>(&verified)) fail_relation(*failure);
       const auto cost=std::get<CompletionRelationCost>(verified);
       q_.memory.Observe(cost.peak_bytes);q_.Step(cost.work);
     }

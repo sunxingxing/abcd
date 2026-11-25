@@ -1499,10 +1499,18 @@ class Derivation {
     Exits(close,region.region);
     std::pmr::vector<CompletionEntry> entries(&q_.memory);
     for(const auto& e:close.entries)entries.push_back(e.entry);
+    const auto fail_relation = [&](const CompletionRelationFailure& failure) {
+      throw CloseEntryFailure{
+          failure.kind == CompletionRelationError::kResourceLimit ? CloseEntryError::kResourceLimit :
+          failure.kind == CompletionRelationError::kWorkLimit ? CloseEntryError::kWorkLimit : CloseEntryError::kCorrespondence,
+          region.protocol, region.read.operation, failure.node, failure};
+    };
     if (!relation_inputs_) {
       try {
         relation_inputs_.emplace(body_, profile_, in_.frame.registers, in_.flow,
             in_.ssa, replay_, std::nullopt, q_.Remaining());
+      } catch (const CompletionRelationFailure& failure) {
+        fail_relation(failure);
       } catch (const RawEventFailure& failure) {
         throw CloseEntryFailure{
             failure.kind == RawEventError::kResourceLimit ? CloseEntryError::kResourceLimit :
@@ -1517,10 +1525,7 @@ class Derivation {
     auto relation=AnalyzeCompletionRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
         entries,close.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
         &*relation_inputs_);
-    if(const auto* failure=std::get_if<CompletionRelationFailure>(&relation))
-      throw CloseEntryFailure{failure->kind==CompletionRelationError::kResourceLimit?CloseEntryError::kResourceLimit:
-          failure->kind==CompletionRelationError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kCorrespondence,
-          region.protocol,region.read.operation,failure->node,*failure};
+    if(const auto* failure=std::get_if<CompletionRelationFailure>(&relation)) fail_relation(*failure);
     close.relation=std::get<CompletionRelation>(std::move(relation));
     q_.memory.Observe(close.relation.peak_bytes);q_.Step(close.relation.work);
     q_.memory.Retain(close.relation.arrivals.capacity()*sizeof(CompletionArrival)+close.relation.leaving.capacity()*sizeof(CompletionLeaving));
