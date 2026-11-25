@@ -1033,34 +1033,22 @@ struct Builder {
   void CloseTransfers(const ScalarIdentities& index) {
     using Key = std::pair<std::uint32_t, std::uint16_t>;
     const auto& [heads, next, targets, roots] = index;
-    // Transfer values are private binding transport. No other use may consume
-    // them, even when a register name is reused in a later iteration.
-    std::vector<std::uint8_t> copied;
-    q.Size(copied, values.Values().size());
-    for (const auto& t : out.transfers) {
-      const auto value =
-          values.Write(commits[f.nodes[t.read.value].instruction.value]);
-      Need(value.has_value(), Error::kCopyValue);
-      copied[value->value] = 1;
-    }
-    for (const auto& read : values.AllReads())
-      if (roots[read.value.value] && copied[roots[read.value.value]->value]) {
-        q.Step();
-        const auto n = read.instruction.value;
-        const auto* a = std::get_if<ScalarAssignment>(&Op(n));
-        Need((a && std::holds_alternative<ScalarValue>(a->expression)) ||
-                 out.coverage[f.nodes[n].instruction.value] ==
-                     EnvironmentRenewalRole::kTransferStore,
-             Error::kCoverage, Pc(n));
-      }
-    if (out.resets.empty()) return;
+    if (out.transfers.empty()) return;
+    // Both kinds of snapshot are private transport, including through mixed
+    // phis. Only snapshots of erased resets also mark removable copies.
+    enum class Snapshot : std::uint8_t { kNone = 0, kReset = 1, kCarried = 2, kBoth = 3 };
+    std::vector<Snapshot> snapshots;
     std::vector<SsaValueId> pending;
-    q.Size(out.reset_values, roots.size());
-    q.Reserve(pending, roots.size());
-    const auto mark = [&](SsaValueId value) {
+    q.Size(snapshots, roots.size());
+    Need(roots.size() <= std::numeric_limits<std::size_t>::max() / 2, Error::kResourceLimit);
+    q.Reserve(pending, 2 * roots.size());
+    const auto mark = [&](SsaValueId value, Snapshot incoming) {
       q.Step();
-      if (out.reset_values[value.value]) return;
-      out.reset_values[value.value] = 1;
+      auto& current = snapshots[value.value];
+      const auto joined = static_cast<Snapshot>(static_cast<std::uint8_t>(current) |
+          static_cast<std::uint8_t>(incoming));
+      if (joined == current) return;
+      current = joined;
       pending.push_back(value);
     };
     const auto key = [](const EnvironmentReset& reset) { return Key{reset.family.value, reset.slot}; };
@@ -1069,7 +1057,7 @@ struct Builder {
       const auto reset = std::lower_bound(out.resets.begin(), out.resets.end(), cell,
           [&](const EnvironmentReset& reset, Key expected) { q.Step(); return key(reset) < expected; });
       q.Step();
-      if (reset == out.resets.end() || key(*reset) != cell) continue;
+      const bool erased = reset != out.resets.end() && key(*reset) == cell;
       const auto read = f.nodes[t.read.value].instruction;
       const auto store = f.nodes[t.store.value].instruction;
       const auto check_access = [&](InstructionId site, LanguageEffect access, ExceptionNodeId before) {
@@ -1078,33 +1066,46 @@ struct Builder {
             effects.before_throw == LanguageEffect::kNone &&
             effects.exceptional == ExceptionalCompletion::kImpossible, Error::kCoverage, Pc(before.value));
       };
-      check_access(read, LanguageEffect::kLexicalRead, t.read);
-      check_access(store, LanguageEffect::kLexicalWrite, t.store);
-      out.coverage[read.value] = EnvironmentRenewalRole::kResetSnapshot;
-      out.coverage[store.value] = EnvironmentRenewalRole::kResetRestore;
+      if (erased) {
+        check_access(read, LanguageEffect::kLexicalRead, t.read);
+        check_access(store, LanguageEffect::kLexicalWrite, t.store);
+        out.coverage[read.value] = EnvironmentRenewalRole::kResetSnapshot;
+        out.coverage[store.value] = EnvironmentRenewalRole::kResetRestore;
+      }
       const auto value = values.Write(commits[read.value]);
       Need(value.has_value(), Error::kCopyValue);
-      mark(*value);
+      mark(*value, erased ? Snapshot::kReset : Snapshot::kCarried);
     }
     // A mixed phi is not an exact identity but can still carry the snapshot.
     for (std::size_t at = 0; at < pending.size(); ++at)
       for (auto edge = heads[pending[at].value]; edge != UINT32_MAX; edge = next[edge])
-        mark(SsaValueId{targets[edge]});
+        mark(SsaValueId{targets[edge]}, snapshots[pending[at].value]);
     for (const auto& read : values.AllReads()) {
       q.Step();
-      if (!out.reset_values[read.value.value]) continue;
+      const auto snapshot = snapshots[read.value.value];
+      if (snapshot == Snapshot::kNone) continue;
       const auto node = read.instruction.value;
       const auto site = f.nodes[node].instruction;
       auto& role = out.coverage[site.value];
-      if (role == EnvironmentRenewalRole::kResetRestore) continue;
+      if ((role == EnvironmentRenewalRole::kResetRestore && snapshot == Snapshot::kReset) ||
+          (role == EnvironmentRenewalRole::kTransferStore && snapshot == Snapshot::kCarried)) continue;
       const auto* copy = std::get_if<ScalarAssignment>(&Op(node));
       const auto result = values.Write(commits[site.value]);
       const auto& effects = f.instructions[site.value].effects;
       Need(copy && std::holds_alternative<ScalarValue>(copy->expression) && result &&
-          out.reset_values[result->value] && effects.normal == LanguageEffect::kNone &&
+          snapshots[result->value] == snapshot && effects.normal == LanguageEffect::kNone &&
           effects.before_throw == LanguageEffect::kNone &&
           effects.exceptional == ExceptionalCompletion::kImpossible, Error::kCoverage, Pc(node));
-      role = EnvironmentRenewalRole::kResetCopy;
+      if (static_cast<std::uint8_t>(snapshot) & static_cast<std::uint8_t>(Snapshot::kReset))
+        role = EnvironmentRenewalRole::kResetCopy;
+    }
+    if (!out.resets.empty()) {
+      q.Size(out.reset_values, snapshots.size());
+      for (std::size_t i = 0; i < snapshots.size(); ++i) {
+        q.Step();
+        out.reset_values[i] = (static_cast<std::uint8_t>(snapshots[i]) &
+            static_cast<std::uint8_t>(Snapshot::kReset)) != 0;
+      }
     }
   }
   EnvironmentRenewal Run() {

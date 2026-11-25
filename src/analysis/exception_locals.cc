@@ -197,6 +197,10 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       return environments.renewal ? environments.renewal->proof.coverage[site.value] :
           EnvironmentRenewalRole::kOrdinary;
     };
+    const auto restores = [&](InstructionId site) {
+      const auto access = role(site);
+      return access == EnvironmentRenewalRole::kResetRestore || access == EnvironmentRenewalRole::kTransferStore;
+    };
     for (const auto& binding : environments.bindings) {
       charge();
       if (!std::holds_alternative<EnvironmentId>(binding.binding.environment)) continue;
@@ -214,7 +218,9 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       plan.accesses.push_back({node.instruction, cell, store ? LocalAccessKind::kStore : LocalAccessKind::kLoad});
       if (!store) continue;
       plan.stores.push_back({cell, node.instruction});
-      if (role(node.instruction) == EnvironmentRenewalRole::kResetRestore) continue;
+      // A frame restore copies the previous slot's payload, possibly Hole.
+      // Only an ordinary store can establish a new initialization here.
+      if (restores(node.instruction)) continue;
       const auto commit = commits[node.instruction.value]->value;
       if (dominance->Dominates(BlockId{allocations[owner]->value}, BlockId{commit})) {
         const auto& scope = dominance->nodes[commit];
@@ -251,10 +257,16 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
           [&](auto a, const auto& b) { charge(); return a < std::tuple(b.cell.value, b.begin); });
       const bool initialized = point && found != stores.begin() && (found - 1)->cell.value == cell.value &&
           point < (found - 1)->end;
-      if (!initialized && role(node.instruction) != EnvironmentRenewalRole::kResetSnapshot)
-        return fail(Error::kUninitialized, instruction.pc);
-      result.loads.push_back({*commits[node.instruction.value], initialized ? ExceptionLoadProof::kLanguage :
-          ExceptionLoadProof::kLexicalResetSnapshot});
+      auto proof = ExceptionLoadProof::kLanguage;
+      if (!initialized) {
+        const auto renewal = role(node.instruction);
+        if (renewal == EnvironmentRenewalRole::kResetSnapshot)
+          proof = ExceptionLoadProof::kLexicalResetSnapshot;
+        else if (renewal == EnvironmentRenewalRole::kTransferRead)
+          proof = ExceptionLoadProof::kLexicalCarriedSnapshot;
+        else return fail(Error::kUninitialized, instruction.pc);
+      }
+      result.loads.push_back({*commits[node.instruction.value], proof});
     }
     std::sort(plan.stores.begin(), plan.stores.end(), [&](auto a, auto b) {
       charge();
@@ -277,7 +289,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       for (std::size_t k = first; k < i; ++k) {
         charge();
         const auto site = plan.stores[k].instruction;
-        if (role(site) == EnvironmentRenewalRole::kResetRestore) continue;
+        if (restores(site)) continue;
         if (!commits[site.value]) { committed = false; break; }
         if (!chosen || dominance->nodes[commits[site.value]->value].begin <
             dominance->nodes[commits[plan.stores[*chosen].instruction.value]->value].begin) chosen = k;
@@ -287,7 +299,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       for (std::size_t k = first; k < i && dominates_all; ++k) {
         charge();
         const auto site = plan.stores[k].instruction;
-        if (k != *chosen && role(site) != EnvironmentRenewalRole::kResetRestore &&
+        if (k != *chosen && !restores(site) &&
             !dominance->Dominates({commits[plan.stores[*chosen].instruction.value]->value},
                                   {commits[site.value]->value}))
           dominates_all = false;

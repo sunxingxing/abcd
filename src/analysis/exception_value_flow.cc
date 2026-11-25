@@ -58,6 +58,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
             return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
           break;
         case ExceptionLoadProof::kLexicalResetSnapshot:
+        case ExceptionLoadProof::kLexicalCarriedSnapshot:
           if (!std::holds_alternative<LexicalLoad>(operation))
             return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
           seed = LoadSeed::kLanguageOrHole;

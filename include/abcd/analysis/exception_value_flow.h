@@ -9,7 +9,7 @@ enum class ExceptionThrowRefinement : std::uint8_t { kNone, kGuardedNonHole, kGu
 enum class PendingExceptionValues : std::uint8_t { kUnknown, kLanguage };
 enum class ExceptionLoadProof : std::uint8_t {
   kLanguage, kCallerGuardedModule, kCatchGuardedModule, kLexicalResetSnapshot,
-  kSendableClassSlot
+  kSendableClassSlot, kLexicalCarriedSnapshot
 };
 struct ExceptionLoadFact {
   // Must name the reachable Commit for the corresponding load operation.
@@ -17,7 +17,7 @@ struct ExceptionLoadFact {
   ExceptionNodeId commit;
   // Guarded module facts describe the LOWERED pair, not the raw load
   // (which may return Hole). The owner must emit its certified fused read.
-  // A lexical reset snapshot retains Language | Hole on the raw load.
+  // A lexical frame snapshot retains Language | Hole on the raw load.
   // Its renewal owner verifies storage and source use separately.
   // A Sendable class slot also retains Hole until its original store commits.
   // The module owner verifies the allocation and every possible slot write.
