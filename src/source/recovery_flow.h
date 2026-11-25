@@ -309,6 +309,10 @@ struct FlowNumericUpdate {
   FlowAction conversion, calculation, set;
 };
 struct FlowOriginalAction {FlowPoint before;std::optional<FlowPoint> normal;FlowExceptionContext exceptions;};
+// Only the exception of the enclosing native class action. The member's
+// original Before/Commit and result must still have their own correspondence.
+[[nodiscard]] std::optional<FlowOriginalAction> FindClassMemberExceptionAction(
+    const RecoveryFlow&, analysis::OpId);
 // Statement actions share the same Before/Commit/exception contract as
 // expression actions. Payload evaluation precedes return/throw endpoints;
 // a normal statement's next point is its own successful completion.

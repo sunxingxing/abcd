@@ -82,7 +82,10 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   }
   std::pmr::vector<std::optional<FlowPoint>> ordinary(raw.blocks.size(),{},&memory),targets(f.regions.size(),{},&memory);
   for(const auto& c:raw.catches){budget.Step();if(c && !f.blocks[c->handler.value]){
-    Need(c->handler.value<ordinary.size());const auto point=FindOriginalPhase(flow,c->handler,ExceptionPhase::kCatch);Need(point);ordinary[c->handler.value]=*point;
+    Need(c->handler.value<ordinary.size());
+    // Only a catch reached by a forwarded route must supply a port here.
+    // Independent ordinary catches keep their own correspondence obligations.
+    ordinary[c->handler.value]=FindOriginalPhase(flow,c->handler,ExceptionPhase::kCatch);
   }}
   std::pmr::vector<std::uint32_t> degrees(f.regions.size(),0,&memory),parents(f.regions.size()+1,0,&memory),children(f.regions.size(),0,&memory),ready(&memory);ready.reserve(f.regions.size());
   for(std::uint32_t r=0;r<f.regions.size();++r){budget.Step();if(!f.regions[r])continue;
@@ -129,6 +132,9 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         const auto id = *raw.action_region_members[exit.op.value];
         const auto& action = flow.original_regions[id.value];
         Need(action && action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
+        before = action->before;
+      } else if (const auto action = FindClassMemberExceptionAction(flow, exit.op)) {
+        Need(action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
         before = action->before;
       } else {
         // A native for-in acquisition has an event port, not a fabricated

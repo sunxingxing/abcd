@@ -1183,6 +1183,10 @@ class FlowBuilder {
           }
         }
       }
+      if (!action) {
+        action = FindClassMemberExceptionAction(result, exit.op);
+        if (action) before = action->before;
+      }
       const auto target=exit.handler?FindOriginalPhase(result,exit.handler->entry,analysis::ExceptionPhase::kCatch):std::optional{result.terminal};
       if(target)if(const auto input=FindFlowOriginalNumberIdentity(result,exit.op)) {
         // A proved Number identity has no native conversion action. Preserve
@@ -2428,6 +2432,15 @@ class FlowBuilder {
   bool precharged_storage_ = false;
   RecoveryFlow result_;
 };
+}
+std::optional<FlowOriginalAction> FindClassMemberExceptionAction(
+    const RecoveryFlow& flow, analysis::OpId member) {
+  if (!flow.original || member.value >= flow.original->operations.size()) return {};
+  const auto owner = flow.original->operations[member.value].class_member_owner;
+  if (!owner || owner->value >= flow.original_actions.size()) return {};
+  const auto& action = flow.original_actions[owner->value];
+  if (!action) return {};
+  return FlowOriginalAction{action->before, {}, action->exceptions};
 }
 const FlowReference* FindFlowOriginalCellReference(const RecoveryFlow& flow,analysis::OpId operation) {
   if(!flow.original||!flow.original->cells||operation.value>=flow.original_cell_references.size())return nullptr;
