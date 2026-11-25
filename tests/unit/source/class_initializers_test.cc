@@ -17,6 +17,23 @@ using namespace abcd::source;
 enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
 enum class KeyCase { kValid, kCopies, kBranchEffects, kLoop, kReversed, kObserved, kShared, kImplicit, kBypass, kProtected };
+template<class Project>
+std::size_t ProjectionAdmission(Project project, std::size_t retained, std::uint64_t work) {
+  auto low = retained;
+  auto high = SemanticBudget{}.bytes;
+  while (low < high) {
+    const auto candidate = low + (high - low) / 2;
+    auto result = project(SemanticBudget{candidate, work});
+    using Error = std::variant_alternative_t<1, decltype(result)>;
+    if (const auto* error = std::get_if<Error>(&result)) {
+      test::Check(*error == Error::kResourceLimit);
+      low = candidate + 1;
+    } else {
+      high = candidate;
+    }
+  }
+  return low;
+}
 ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame) {
   const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, {}, &frame);
   test::Check(std::holds_alternative<ExceptionFlow>(flowed));
@@ -542,7 +559,10 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         test::Check(std::holds_alternative<MemberDefinitionProjection>(projected));
         const auto& proof = std::get<MemberDefinitionProjection>(projected);
         test::Check(proof.prototypes.empty());
-        SemanticBudget exact_projection{proof.allocated_bytes, proof.work};
+        const auto bytes = ProjectionAdmission([&](SemanticBudget budget) {
+          return ProjectObjectDefinitions(graph, result.sites, budget);
+        }, proof.allocated_bytes, proof.work);
+        SemanticBudget exact_projection{bytes, proof.work};
         test::Check(std::holds_alternative<MemberDefinitionProjection>(ProjectObjectDefinitions(graph, result.sites, exact_projection)));
         --exact_projection.work;
         test::Check(std::get<MemberDefinitionError>(ProjectObjectDefinitions(graph, result.sites, exact_projection)) == MemberDefinitionError::kWorkLimit);
@@ -597,6 +617,10 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
     }
     test::Check(std::holds_alternative<ClassProjection>(projected));
     const auto& proof = std::get<ClassProjection>(projected);
+    test::Check(proof.allocated_bytes == proof.owners.capacity() * sizeof(std::optional<OpId>) +
+        proof.prototypes.capacity() * sizeof(OpId) +
+        proof.key_evaluations.capacity() * sizeof(ClassKeyEvaluation) +
+        proof.sendable_stores.capacity() * sizeof(SendableClassStore));
     SemanticBudget exact; exact.work = proof.work;
     test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, calls.calls, exact, result.sites)));
     --exact.work;
@@ -747,9 +771,12 @@ std::uint64_t Overwrites(unsigned count, bool split = false, OverwriteCase chang
   }
   test::Check(std::holds_alternative<ClassDefinitionProjection>(checked));
   const auto& proof = std::get<ClassDefinitionProjection>(checked);
-  test::Check(std::holds_alternative<ClassDefinitionProjection>(ProjectClassDefinitions(graph, sites.sites, {proof.allocated_bytes, proof.work})));
-  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {proof.allocated_bytes - 1, proof.work})) == ClassDefinitionError::kResourceLimit);
-  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {proof.allocated_bytes, proof.work - 1})) == ClassDefinitionError::kWorkLimit);
+  const auto minimum_bytes = ProjectionAdmission([&](SemanticBudget budget) {
+    return ProjectClassDefinitions(graph, sites.sites, budget);
+  }, proof.allocated_bytes, proof.work);
+  test::Check(std::holds_alternative<ClassDefinitionProjection>(ProjectClassDefinitions(graph, sites.sites, {minimum_bytes, proof.work})));
+  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {minimum_bytes - 1, proof.work})) == ClassDefinitionError::kResourceLimit);
+  test::Check(std::get<ClassDefinitionError>(ProjectClassDefinitions(graph, sites.sites, {minimum_bytes, proof.work - 1})) == ClassDefinitionError::kWorkLimit);
   std::size_t writes = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i)
     if (std::holds_alternative<ValueOwnWrite>(graph.ops[i].operation)) { test::Check(proof.owners[i].has_value()); ++writes; }

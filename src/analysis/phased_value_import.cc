@@ -30,6 +30,8 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
     const auto& flow = input.flow;
     const auto values = input.ssa.Values();
     RequirePhase(!flow.instructions.empty(), Error::kInvalidGraph);
+    quota.Admit(1, sizeof(OperandView));
+    const auto graph_allowance = quota.Remaining().bytes;
     quota.Admit(1, sizeof(ValueProgram));
     ValueProgram graph;
     if (input.bound) {
@@ -38,7 +40,6 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
       graph.environment_renewal = input.bound->environments.renewal;
       graph.environment_demand = input.bound->environments.demand;
     }
-    quota.Admit(1, sizeof(OperandView));
     quota.Reserve(graph.phases, flow.nodes.size());
     quota.Reserve(graph.blocks, flow.nodes.size());
     quota.Reserve(graph.ops, flow.instructions.size());
@@ -190,12 +191,14 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
       LinkUse(graph, {ValueId{incoming.phi.value}, OperandRole::kPhiInput, ReadPurpose::kOperand,
           ValueId{incoming.value.value}, key, {}, {}, {}, graph.values[incoming.phi.value].life});
     }
+    const auto graph_bytes = graph_allowance - quota.Remaining().bytes;
     const auto verified = VerifyPhaseGraph(graph, input, quota.Remaining());
     if (const auto* error = std::get_if<ValueImportFailure>(&verified)) return *error;
     quota.Work(std::get<PhasedImportProof>(verified).work);
-    quota.Admit(std::get<PhasedImportProof>(verified).allocated_bytes, 1);
-    return ImportedPhases{std::move(graph), budget.bytes - quota.Remaining().bytes,
-        budget.work - quota.Remaining().work};
+    // The verifier admits its scratch alongside the live graph. Only the
+    // graph crosses this boundary; keeping that scratch charged accumulates
+    // it for every imported method in a family.
+    return ImportedPhases{std::move(graph), graph_bytes, budget.work - quota.Remaining().work};
   } catch (const ValueImportFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ValueImportFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) { return ValueImportFailure{Error::kResourceLimit, {}}; }

@@ -96,7 +96,9 @@ std::uint64_t Run(abc::ProfileId profile, Case kind, unsigned count) {
     test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, {}, nullptr, forged)));
     forged = reads.reads; forged.insert(forged.begin(), forged.front());
     test::Check(std::holds_alternative<ClassInitializerError>(ProjectClassMembers(graph, {}, {}, {}, nullptr, forged)));
-    auto exact = SemanticBudget{projection.allocated_bytes, projection.work};
+    test::Check(projection.allocated_bytes == projection.owners.capacity() * sizeof(std::optional<OpId>) +
+        projection.prototypes.capacity() * sizeof(OpId));
+    auto exact = SemanticBudget{SemanticBudget{}.bytes, projection.work};
     test::Check(std::holds_alternative<ClassProjection>(ProjectClassMembers(graph, {}, exact, {}, nullptr, reads.reads)));
     --exact.work;
     test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, {}, exact, {}, nullptr, reads.reads)) == ClassInitializerError::kWorkLimit);

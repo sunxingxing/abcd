@@ -937,13 +937,15 @@ class FamilyTrees {
                 (*definition)->BodiesPrepared(), FamilyTreeError::kContext);
           }
         }
+        RetireTreeProof(constructed);
         auto checked = Take<TreeSemantics, TreeSemanticError>(
             phase ? VerifyExceptionTreeSemantics(
                         graph, phase->Phases().TreeInput(phase->Body()),
                         evaluation, constructed.tree, constants, left_)
                   : VerifyTreeSemantics(graph, control, evaluation,
                                         constructed.tree, constants, left_));
-        Account(checked);constructed.flow=std::move(checked.flow);
+        Admit(checked.flow.RetainedBytes(), 1); Step(checked.work);
+        constructed.flow = std::move(checked.flow);
       } else Require(!evaluation.class_projection.sendable_allocation, FamilyTreeError::kContext);
       // Naming evidence is creation-specific and must survive arena growth and
       // capture/module alias insertion. The runtime name stays creation-proven
@@ -973,7 +975,7 @@ class FamilyTrees {
         BuildPhasedDefaultSignature(phase->ParameterDefaults(), graph,
                                    constructed.tree, constants, q);
         Step(q.Work());
-        RetireDefaultBodyProof(constructed);
+        RetireTreeProof(constructed);
         auto semantics = Take<TreeSemantics, TreeSemanticError>(VerifyExceptionTreeSemantics(
             graph, phase->Phases().TreeInput(phase->Body()), evaluation,
             constructed.tree, constants, left_));
@@ -985,7 +987,7 @@ class FamilyTrees {
                                               aliases, default_functions ?
             std::span<const SignatureFunctionBinding>(default_functions->signature) :
             std::span<const SignatureFunctionBinding>{}};
-        RetireDefaultBodyProof(constructed);
+        RetireTreeProof(constructed);
         auto signature = Take<DefaultSignatureProof, DefaultSignatureError>(
             BuildDefaultSignature(*family.members[i].function.Defaults(), constructed.tree, left_, &capture));
         Step(signature.work);
@@ -1386,10 +1388,10 @@ class FamilyTrees {
     tree.native_capture_slots = std::move(blocks);
   }
 
-  void RetireDefaultBodyProof(ConstructedFunction& function) {
-    // Signature migration invalidates the old body's correspondence. Retire
-    // that owner before checking the final tree. Its report includes the tree
-    // input once, which the next signature/body check admits again.
+  void RetireTreeProof(ConstructedFunction& function) {
+    // Finalizing descendants or moving a default into the signature requires
+    // a fresh correspondence check. After the old owner's last use, retire
+    // its charge, including the tree input that the replacement check admits.
     Require(function.flow.has_value(), FamilyTreeError::kContext);
     const auto bytes = function.flow->RetainedBytes();
     function.flow.reset();

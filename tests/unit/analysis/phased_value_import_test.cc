@@ -148,6 +148,16 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
     changed.ops[2].result = value;
     test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(changed, input)));
     const auto built = std::get<ImportedPhases>(BuildPhasedValues(input));
+    const auto capacity_bytes = []<class T>(const std::vector<T>& arena) {
+      return arena.capacity() * sizeof(T);
+    };
+    const auto& retained = built.graph;
+    test::Check(built.allocated_bytes == sizeof(ValueProgram) +
+        capacity_bytes(retained.blocks) + capacity_bytes(retained.edges) +
+        capacity_bytes(retained.ops) + capacity_bytes(retained.values) +
+        capacity_bytes(retained.uses) + capacity_bytes(retained.origins) +
+        capacity_bytes(retained.exceptional_exits) + capacity_bytes(retained.phases) +
+        capacity_bytes(retained.input.sites) + capacity_bytes(retained.input.values));
     static std::uint64_t previous_work = 0;
     static std::size_t previous_bytes = 0;
     if (parameters >= 200) {

@@ -534,6 +534,7 @@ class TreeBuilder {
       return FinishFunction();
     }
     if(iteration_) {
+      CompactTreeStorage();
       const auto measured=MeasureTreeStorage(tree_,{budget_.bytes,work_});
       Require(std::holds_alternative<TreeStorage>(measured),Error::kResourceLimit);
       const auto storage=std::get<TreeStorage>(measured);Step(storage.work);
@@ -578,43 +579,39 @@ class TreeBuilder {
   }
 
  private:
-  ExceptionFunctionDraft FinishFunction() {
-    if (flow_) {
-      // Construction reserves for potential syntax expansion. At publication
-      // the checked correspondence uses IDs, so compacting unused capacity
-      // leaves every node and origin intact. Count both buffers during the move.
-      const auto compact_arena = [&]<class T>(std::vector<T>& items) {
-        const auto used = items.size();
-        const auto reserved = items.capacity();
-        if (used >= reserved - used || used > bytes_ / sizeof(T)) return;
-        Step(used);
-        std::size_t replacement;
-        {
-          std::vector<T> compact;
-          Grow(compact, used);
-          replacement = compact.capacity();
-          if (replacement >= reserved) {
-            released_bytes_ += replacement * sizeof(T);
-            return;
-          }
+  void CompactTreeStorage() {
+    // Assembly reserves for potential syntax expansion. After the last
+    // structural edit, all references use IDs and validation can start with
+    // the smaller arenas. Both buffers must fit during each move.
+    const auto compact_arena = [&]<class T>(std::vector<T>& items) {
+      const auto used = items.size();
+      const auto reserved = items.capacity();
+      if (used >= reserved - used || used > bytes_ / sizeof(T)) return;
+      Step(used);
+      auto released = reserved;
+      {
+        std::vector<T> compact;
+        Grow(compact, used);
+        if (compact.capacity() < reserved) {
           compact.assign(std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
           items.swap(compact);
+        } else {
+          released = compact.capacity();
         }
-        // Gross admission keeps the replacement charge. The old allocation
-        // has died, and the surviving flow now borrows the smaller tree.
-        released_bytes_ += reserved * sizeof(T);
-        flow_->allocated_bytes -= (reserved - replacement) * sizeof(T);
-      };
-      compact_arena(tree_.expressions);
-      compact_arena(tree_.statements);
-      compact_arena(tree_.origins);
-      compact_arena(tree_.anchors);
-      compact_arena(tree_.scopes);
-      compact_arena(tree_.origin_parts);
-      compact_arena(tree_.children);
-      compact_arena(tree_.operations);
-      compact_arena(tree_.arguments);
-    }
+      }
+      bytes_ += released * sizeof(T);
+    };
+    compact_arena(tree_.expressions);
+    compact_arena(tree_.statements);
+    compact_arena(tree_.origins);
+    compact_arena(tree_.anchors);
+    compact_arena(tree_.scopes);
+    compact_arena(tree_.origin_parts);
+    compact_arena(tree_.children);
+    compact_arena(tree_.operations);
+    compact_arena(tree_.arguments);
+  }
+  ExceptionFunctionDraft FinishFunction() {
     return {std::move(tree_), budget_.bytes - bytes_, budget_.work - work_,
             std::move(flow_), {}, {}, released_bytes_};
   }
@@ -2821,6 +2818,7 @@ class TreeBuilder {
   }
   void CheckSemantics() {
     WitnessScope witness(*this, TreeObligation::kSemantics, {});
+    CompactTreeStorage();
     // The checker admits tree storage too. Recredit only that already-admitted
     // output, not builder scratch; both remain live throughout verification.
     const auto measured = MeasureTreeStorage(tree_, {budget_.bytes, work_});
