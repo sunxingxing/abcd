@@ -114,16 +114,23 @@ std::vector<SelectionRegion> Regions(const ValueProgram& graph, const Evaluation
     if (op.life == ValueLife::kLive && branch) { predicate = true; break; }
   }
   if (!predicate) return {};
-  auto built = BuildControlPlan(graph, budget.Remaining());
-  const auto* control = std::get_if<ControlPlan>(&built);
-  if (!control) {
-    const auto error = ControlResultError(built);
-    if (error == ControlError::kResourceLimit) throw EvaluationError::kResourceLimit;
-    if (error == ControlError::kWorkLimit) throw EvaluationError::kWorkLimit;
-    return {};
+  std::vector<SelectionRegion> regions;
+  std::size_t control_bytes;
+  {
+    const auto built = BuildControlPlan(graph, budget.Remaining());
+    const auto* control = std::get_if<ControlPlan>(&built);
+    if (!control) {
+      const auto error = ControlResultError(built);
+      if (error == ControlError::kResourceLimit) throw EvaluationError::kResourceLimit;
+      if (error == ControlError::kWorkLimit) throw EvaluationError::kWorkLimit;
+      return {};
+    }
+    control_bytes = control->allocated_bytes;
+    budget.Admit(control_bytes, 1); budget.Step(control->work);
+    regions = FindSelectionExpressions(graph, *control, plan, budget, nullptr, joints, true, constructions);
   }
-  budget.Admit(control->allocated_bytes, 1); budget.Step(control->work);
-  return FindSelectionExpressions(graph, *control, plan, budget, nullptr, joints, true, constructions);
+  budget.Release(control_bytes);
+  return regions;
 }
 std::size_t Events(const ValueOp& op, const OpEvaluation& placement) {
   // Proven liveness omissions and guards have no separate event, as in the
