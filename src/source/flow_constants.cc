@@ -1,4 +1,5 @@
 #include "flow_constants.h"
+#include "point_binding_index.h"
 #include "primitive_value.h"
 #include "recovery_scratch.h"
 #include <limits>
@@ -180,10 +181,12 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         }else RequireTree(node->value>=read_begin,TreeStructureError::kOwnership);
       }
     }
+    const PointBindingIndex facts_by_point(std::span<const LiveFactId>{fact_ids},
+        flow.events.size(), bindings, [&](LiveFactId id) { return live.live_in[id.value]; }, budget);
     const auto fact_node=[&](LiveBinding fact)->std::optional<ValueId> {
-      const auto found=std::lower_bound(fact_ids.begin(),fact_ids.end(),fact,[&](LiveFactId id,const LiveBinding& key){budget.Step();return live.live_in[id.value]<key;});
-      if(found==fact_ids.end()||live.live_in[found->value]!=fact)return {};
-      return ValueId{static_cast<std::uint32_t>(fact_begin+(found-fact_ids.begin()))};
+      const auto found = facts_by_point.Find(fact);
+      if (!found) return {};
+      return ValueId{static_cast<std::uint32_t>(fact_begin + *found)};
     };
     const auto fact_inputs=[&](LiveFactId id,const auto& node,const auto& definition) {
       const auto& fact=live.live_in[id.value];const auto& event=flow.events[fact.point.value];

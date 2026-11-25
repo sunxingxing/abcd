@@ -1,4 +1,5 @@
 #include "flow_copies.h"
+#include "point_binding_index.h"
 #include "tree_checks.h"
 #include <algorithm>
 #include <limits>
@@ -82,10 +83,12 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
     }
     budget.Array(facts,count);std::size_t next=0;
     for(std::size_t i=0;i<live.live_in.size();++i){budget.Step();const auto& fact=live.live_in[i];if(selected[fact.binding.value]&&reachable(fact.point))facts[next++]=static_cast<std::uint32_t>(i);}
+    const PointBindingIndex facts_by_point(std::span<const std::uint32_t>{facts},
+        flow.events.size(), flow.bindings.size(), [&](std::uint32_t id) { return live.live_in[id]; }, budget);
     const auto find=[&](LiveBinding fact)->std::optional<FactId> {
-      const auto found=std::lower_bound(facts.begin(),facts.end(),fact,[&](std::uint32_t id,const LiveBinding& key){budget.Step();return live.live_in[id]<key;});
-      if(found==facts.end()||live.live_in[*found]!=fact)return {};
-      return FactId{static_cast<std::uint32_t>(found-facts.begin())};
+      const auto found = facts_by_point.Find(fact);
+      if (!found) return {};
+      return FactId{static_cast<std::uint32_t>(*found)};
     };
     enum class Kind : std::uint8_t {kUnresolved,kCopy,kUnknown};
     struct Value {Kind kind=Kind::kUnresolved;std::optional<SymbolId> source;};
