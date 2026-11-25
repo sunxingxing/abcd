@@ -60,7 +60,7 @@ class OperandCheck {
     RequireMeaning(original_.environment_renewal == graph_.environment_renewal,
                    Error::kOperand);
     if (flow_.carried_declarations.empty()) VerifyRenewalBindings(tree_, original_, budget_);
-    VerifyGuardedCatchInput(graph_.guarded_catches, budget_);
+    VerifyGuardedCatchInput(graph_.guarded_catches);
     RequireMeaning(original_.guarded_catches == graph_.guarded_catches, Error::kOperand);
     RequireMeaning(constants_.operations.size() == graph_.ops.size() &&
                    constants_.name_count <= tree_.names.size() &&

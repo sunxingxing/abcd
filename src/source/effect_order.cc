@@ -108,11 +108,23 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     size(result.after, graph.ops.size());
     size(result.normal_return, graph.ops.size());
     std::vector<std::size_t> successors; size(successors, count);
+    // The projection is fixed for this query. Classify each occurrence once
+    // for the forward and backward equations.
+    enum class Event : std::uint8_t { kInert, kOrdered, kReturn };
+    std::vector<Event> events;
+    size(events, graph.ops.size());
     for (std::size_t b = 0; b < count; ++b) {
       step(); const auto& block = graph.blocks[b];
       for (std::uint32_t p = 0; p < block.op_count; ++p) {
         step(); const OpId id{block.first_op.value + p};
-        if (ordered(id)) tails[b] = id;
+        if (ordered(id)) {
+          tails[b] = id;
+          events[id.value] = Event::kOrdered;
+        } else {
+          const auto& op = graph.ops[id.value];
+          if (op.life == ValueLife::kLive && std::holds_alternative<ValueReturn>(op.operation))
+            events[id.value] = Event::kReturn;
+        }
       }
       for (std::uint32_t e = 0; e < block.edge_count; ++e) {
         step(); const auto& edge = graph.edges[block.first_edge.value + e];
@@ -197,7 +209,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
       step(); auto previous = entries[*components[b]]; const auto& block = graph.blocks[b];
       for (std::uint32_t p = 0; p < block.op_count; ++p) {
         step(); const OpId id{block.first_op.value + p}; result.before[id.value] = previous;
-        if (ordered(id)) previous = id;
+        if (events[id.value] == Event::kOrdered) previous = id;
       }
     }
     // Backwards must-reach equations stop at each block's first real effect.
@@ -207,28 +219,27 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     // This complements before[] (past identity), rather than comparing counts.
     struct NormalReturn { bool operator==(const NormalReturn&) const = default; };
     using Endpoint = std::variant<std::monostate, OpId, NormalReturn>;
-    std::vector<std::optional<OpId>> heads;
     std::vector<Endpoint> endpoints;
     std::vector<std::size_t> pending;
     std::vector<std::uint8_t> failed, queued;
-    size(heads, count); size(endpoints, count); size(pending, count);
+    size(endpoints, count); size(pending, count);
     size(failed, count); size(queued, count);
     std::size_t queue_size = 0;
     for (std::size_t b = 0; b < count; ++b) {
       step(); const auto& block = graph.blocks[b];
+      std::optional<OpId> head;
       for (std::uint32_t p = 0; p < block.op_count; ++p) {
         step(); const OpId id{block.first_op.value + p};
-        const auto& op = graph.ops[id.value];
-        if (ordered(id)) { heads[b] = id; break; }
+        if (events[id.value] == Event::kOrdered) { head = id; break; }
         // Semantic return ends normal source execution. Phased IR may still
         // retain its valueless Commit; that synthetic successor is not a
         // missing source return or permission to execute another language event.
-        if (op.life == ValueLife::kLive && std::holds_alternative<ValueReturn>(op.operation)) {
+        if (events[id.value] == Event::kReturn) {
           endpoints[b] = NormalReturn{}; break;
         }
       }
-      if (heads[b] || std::holds_alternative<NormalReturn>(endpoints[b]) || !successors[b]) {
-        if (heads[b]) endpoints[b] = *heads[b];
+      if (head || std::holds_alternative<NormalReturn>(endpoints[b]) || !successors[b]) {
+        if (head) endpoints[b] = *head;
         else if (!std::holds_alternative<NormalReturn>(endpoints[b])) for (auto p = block.op_count; p; --p) {
           step(); const auto& op = graph.ops[block.first_op.value+p-1];
           if (op.life != ValueLife::kLive) continue;
@@ -269,9 +280,8 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
         step(); const OpId id{block.first_op.value + p - 1};
         if (const auto* next_effect = std::get_if<OpId>(&following)) result.after[id.value] = *next_effect;
         result.normal_return[id.value] = std::holds_alternative<NormalReturn>(following);
-        const auto& op = graph.ops[id.value];
-        if (ordered(id)) following = id;
-        else if (op.life == ValueLife::kLive && std::holds_alternative<ValueReturn>(op.operation)) following = NormalReturn{};
+        if (events[id.value] == Event::kOrdered) following = id;
+        else if (events[id.value] == Event::kReturn) following = NormalReturn{};
       }
     }
     result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;

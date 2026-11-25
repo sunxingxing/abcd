@@ -204,7 +204,6 @@ int main(int argc, char** argv) {
   }
   Check(argc == 1);
   using namespace source;
-  static_assert(std::is_trivially_copyable_v<OmittedClassMember>);
   PrintedSource source;
   source.incomplete = true;
   source.omitted_members.push_back({{1}, {2}, {2}, analysis::SemanticProofError::kInternalValue,

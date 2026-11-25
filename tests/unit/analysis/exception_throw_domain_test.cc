@@ -203,11 +203,48 @@ void UnguardedHole() {
   IdfQuota quota{kDefaultSemanticWork};const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,0,quota));
   auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,{},quota,{},PendingExceptionValues::kLanguage,{}, {},
       CallResultValues::kLanguage,FrameReceiver::kUnknown,ArithmeticSemantics::kPinnedRuntime,ExceptionThrowRefinement::kGuardedCatchPayload));
-  test::Check(values.GuardedPayloads() && values.GuardedPayloads()->proof.constraints.empty());
+  test::Check(values.GuardedPayloads() && values.GuardedPayloads()->Payloads().constraints.empty());
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto checked=VerifyExceptionInputs(flow,ssa,env,values);
   const auto* refused=std::get_if<ExceptionInputFailure>(&checked);
   test::Check(refused && refused->kind==ExceptionInputError::kInternalValue && refused->pc.value==1 && !refused->throw_domain);
+}
+
+void ReuseOwnedGuardedCatchEvidence() {
+  const auto body = test::Body({Byte(abc::Opcode::kLDAI_IMM32), 1, 0, 0, 0,
+                              Byte(abc::Opcode::kRETURN)});
+  const auto flow = std::make_shared<const ExceptionFlow>(
+      std::get<ExceptionFlow>(BuildExceptionFlow(body, kProfile, 0)));
+  IdfQuota quota{kDefaultSemanticWork};
+  const auto ssa = std::make_shared<const ExceptionSsa>(
+      std::get<ExceptionSsa>(ExceptionSsa::Build(*flow, 0, quota)));
+  const auto build = [&](const ExceptionFlow& input, bool owned) {
+    return ExceptionValueFlow::Build(input, *ssa, {}, quota, {},
+        PendingExceptionValues::kLanguage, {}, {}, CallResultValues::kLanguage,
+        FrameReceiver::kUnknown, ArithmeticSemantics::kPinnedRuntime,
+        ExceptionThrowRefinement::kGuardedCatchPayload, GlobalReadValues::kUnknown,
+        owned ? flow : nullptr, owned ? ssa : nullptr);
+  };
+  const auto values = std::get<ExceptionValueFlow>(build(*flow, true));
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(*flow));
+  // The handoff can check ownership even when the caller has no scratch
+  // space for another copy of the original graph.
+  const auto accepted = VerifyExceptionInputs(*flow, *ssa, env, values,
+      kDefaultSemanticWork, nullptr, ExceptionInputDomain::kHoleTransport, {}, 0);
+  test::Check(std::holds_alternative<ExceptionInputProof>(accepted));
+  test::Check(std::get<ExceptionInputProof>(accepted).guarded == values.GuardedPayloads());
+  const auto different_flow = *flow;
+  const auto rejected = VerifyExceptionInputs(different_flow, *ssa, env, values);
+  test::Check(std::get<ExceptionInputFailure>(rejected).kind ==
+             ExceptionInputError::kMismatchedAnalysis);
+  test::Check(std::holds_alternative<ValueFlowFailure>(build(different_flow, true)));
+  const auto borrowed = std::get<ExceptionValueFlow>(build(*flow, false));
+  test::Check(std::holds_alternative<ExceptionInputProof>(
+      VerifyExceptionInputs(*flow, *ssa, env, borrowed)));
+  test::Check(std::get<ExceptionInputFailure>(VerifyExceptionInputs(*flow,
+      *ssa, env, borrowed, kDefaultSemanticWork, nullptr,
+      ExceptionInputDomain::kHoleTransport, {}, 0)).kind ==
+      ExceptionInputError::kResourceLimit);
 }
 void FixedHoleOperands() {
   // Compare two independently loaded Hole values, with both choices of
@@ -501,6 +538,7 @@ int main(int argc, char** argv) {
   PhiTransport();
   CatchTransport();
   UnguardedHole();
+  ReuseOwnedGuardedCatchEvidence();
   FixedHoleOperands();
   for (auto n : {200u, 201u, 400u, 800u}) Width(n);
   test::Check(argc == 2); Fixture(argv[1]);

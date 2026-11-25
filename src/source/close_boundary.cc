@@ -5,6 +5,7 @@
 #include "exception_forwarding.h"
 #include "abcd/analysis/raw_event_graph.h"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <limits>
 #include <map>
@@ -414,11 +415,24 @@ class Boundary {
     // Neighbouring raw nodes share a visited word for the same slot and
     // origin. Allocate only reached words, even for sparse register IDs.
     std::pmr::map<State,std::uint64_t,WorkLess> seen(WorkLess{&arena_},arena_.Resource());
+    // The sparse map owns the words. Cache recent map entries through stable
+    // pointers so successive nodes in the same word avoid another tree walk.
+    // A collision only evicts a pointer and never changes the visited set.
+    constexpr std::size_t kCachedWords = 64;
+    std::array<decltype(seen)::value_type*, kCachedWords> recent{};
     std::pmr::vector<State> todo(arena_.Resource());
     const auto add = [&](State state) {
       arena_.Step();
       const auto& [node, slot, origin] = state;
-      auto& word = seen.try_emplace(State{node / kNodesPerWord, slot, origin}, 0).first->second;
+      const auto block = node / kNodesPerWord;
+      const auto register_key = slot.reg ? std::uint64_t{slot.reg->value} + 1 : 0;
+      const auto slot_key = register_key * 2 + static_cast<unsigned>(origin);
+      const auto index = (block ^ slot_key) % recent.size();
+      auto*& cached = recent[index];
+      const State key{block, slot, origin};
+      if (!cached || cached->first != key)
+        cached = &*seen.try_emplace(key, 0).first;
+      auto& word = cached->second;
       const auto bit = std::uint64_t{1} << (node % kNodesPerWord);
       if (word & bit) return;
       word |= bit;
