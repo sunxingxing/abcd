@@ -120,6 +120,36 @@ void SharedResult() {
   fixture.flow.definitions[1].kind = FlowDefinitionKind::kInitializer;
   TreeCheckBudget declaration({}); Verify(fixture, declaration);
 }
+void EquivalentResultReads() {
+  for (const bool changed : {false, true}) for (const bool direct : {false, true}) {
+    Fixture fixture(2, false);
+    const SymbolId saved{0}, input{1};
+    fixture.flow.actions.resize(fixture.flow.expressions.size());
+    for (std::uint32_t i = 0; i < 2; ++i) {
+      const FlowPoint read{i * 6 + 1};
+      fixture.flow.events[read.value].read = input;
+      fixture.flow.events[read.value].expression = ExprId{i};
+      fixture.flow.actions[i] = FlowAction{read, FlowPoint{read.value + 1}, {fixture.flow.terminal, {}}};
+    }
+    // Two original throw sites share a native operation boundary. The second
+    // normal-result save reaches it. Source can represent both only if it
+    // captured the same binding version.
+    fixture.original.definitions[3]->binding = saved;
+    fixture.flow.definitions[1].binding = saved;
+    fixture.flow.original_actions[1]->before = FlowPoint{9};
+    fixture.flow.definitions.push_back({FlowPoint{0}, input, FlowDefinitionKind::kInitializer});
+    fixture.flow.events[0].definition = FlowDefinitionId{2};
+    if (changed) {
+      fixture.flow.definitions.push_back({FlowPoint{5}, input, FlowDefinitionKind::kAssignment});
+      fixture.flow.events[5].definition = FlowDefinitionId{3};
+    }
+    if (!direct) fixture.flow.events[7].expression = ExprId{0}; // An enclosing expression's entry read.
+    bool accepted = false;
+    try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
+    catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (!changed && direct));
+  }
+}
 void RetainedWrites() {
   Fixture fixture(2, false);
   FlowDemand demand; demand.definitions.resize(2);
@@ -163,6 +193,7 @@ int main() {
   Refusals();
   ConservativeCompletion();
   SharedResult();
+  EquivalentResultReads();
   RetainedWrites();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
     std::uint64_t previous = 0;

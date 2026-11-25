@@ -149,12 +149,14 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   std::vector<FlowPoint> queries;
   budget.Array(boundaries, flow.events.size()); budget.Array(queries, flow.events.size());
   std::vector<ResultStageBoundary> result_boundaries;
+  std::vector<std::uint8_t> normal_writes;
   if (has_result_stages) {
     constexpr std::size_t kResultBoundaries = 2; // Normal completion and the successful write.
     const auto count = flow.original->exception_stages.size();
     budget.Admit(count, sizeof(ResultStageBoundary) * kResultBoundaries);
     result_boundaries.reserve(count * kResultBoundaries);
     budget.Admit(result_boundaries.capacity() - count * kResultBoundaries, sizeof(ResultStageBoundary));
+    budget.Array(normal_writes, flow.definitions.size());
   }
   std::size_t query_count = 0;
   const auto boundary = [&](FlowPoint point, ExprId root, BoundaryKind kind) {
@@ -205,6 +207,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
           result->expression == definition.original->input && definition.original->binding == expected->binding);
       completed = flow.original_results[normal->operation.value]->normal;
       need(order.Dominates(*completed, definition.point));
+      normal_writes[id->value] = 1;
       result_boundaries.push_back({*completed, *completed, true, false});
       result_boundaries.push_back({definition.point, *completed, false, true});
     } else {
@@ -478,47 +481,63 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto* symbol = std::get_if<SymbolExpr>(&tree->expressions[input.value].expression);
     return symbol ? projection->ReadLiteral(input, symbol->symbol) : std::nullopt;
   };
+  const auto result_read = [&](FlowDefinitionId id) -> std::optional<LiveBinding> {
+    if (normal_writes.empty() || !normal_writes[id.value]) return {};
+    const auto& definition = flow.definitions[id.value];
+    // A normal-result save can be a physical read of a retained binding.
+    // An expression whose first operand is a read does not yield that read.
+    if (definition.value != definition.original->input) return {};
+    const auto read = input_read(definition);
+    if (!read || flow.events[read->point.value].expression != definition.original->input) return {};
+    return read;
+  };
   std::optional<FlowReadVersions> versions;
   const auto same_saved_value = [&](FlowDefinitionId a, FlowDefinitionId b, bool actual = false) {
     if (a == b) return true;
-    if (flow.original->close_exception_stages.empty() && flow.original->forwarded_exception_stages.empty()) return false;
     const auto& left = flow.definitions[a.value];
     const auto& right = flow.definitions[b.value];
     if (!left.original || !right.original) return false;
     const auto* x = std::get_if<OriginalSavedDefinition>(&left.original->origin);
     const auto* y = std::get_if<OriginalSavedDefinition>(&right.original->origin);
-    if (!x || !y) return false;
-    const auto value = canonical(x->operand);
-    if (!SameStageOperand(value, canonical(y->operand))) return false;
-    if (!std::holds_alternative<analysis::ValueId>(value)) return true;
-    const auto literal = input_literal(left);
-    if (literal && literal == input_literal(right)) return true;
-    const auto input = input_definition(left);
-    if (input && input == input_definition(right)) {
-      if (!cycles) {
-        auto built = AnalyzeFlowCycles(flow, budget.Remaining());
-        if (const auto* error = std::get_if<Error>(&built)) throw *error;
-        cycles = std::get<FlowCycles>(std::move(built));
-        budget.Admit(cycles->allocated_bytes, 1); budget.Step(cycles->work);
+    const bool saved = x && y && (!flow.original->close_exception_stages.empty() ||
+        !flow.original->forwarded_exception_stages.empty());
+    // Prefix saves already have a raw operand correspondence. Distinct
+    // verified normal-result saves can share the same runtime value only
+    // through their exact reads and the binding-version proof below.
+    if (saved) {
+      const auto value = canonical(x->operand);
+      if (!SameStageOperand(value, canonical(y->operand))) return false;
+      if (!std::holds_alternative<analysis::ValueId>(value)) return true;
+      const auto literal = input_literal(left);
+      if (literal && literal == input_literal(right)) return true;
+      const auto input = input_definition(left);
+      if (input && input == input_definition(right)) {
+        if (!cycles) {
+          auto built = AnalyzeFlowCycles(flow, budget.Remaining());
+          if (const auto* error = std::get_if<Error>(&built)) throw *error;
+          cycles = std::get<FlowCycles>(std::move(built));
+          budget.Admit(cycles->allocated_bytes, 1); budget.Step(cycles->work);
+        }
+        if (!cycles->cyclic[flow.definitions[input->value].point.value]) return true;
       }
-      if (!cycles->cyclic[flow.definitions[input->value].point.value]) return true;
     }
     // Original stages sharing a native action can be enumerated in either
     // order. Reaching writes still need the expected stage to dominate them.
     const bool right_before = order.Dominates(right.point, left.point);
     const bool left_before = !actual && !right_before && order.Dominates(left.point, right.point);
     if (right_before || left_before) {
-      const auto from = input_read(right_before ? right : left);
-      const auto to = input_read(right_before ? left : right);
+      const auto from = saved ? input_read(right_before ? right : left) : result_read(right_before ? b : a);
+      const auto to = saved ? input_read(right_before ? left : right) : result_read(right_before ? a : b);
       if (from && to && from->binding == to->binding && !flow.bindings[from->binding.value].MayBeChangedByUserCode()) {
         if (!versions) {
           std::vector<std::uint8_t> bindings;
           budget.Array(bindings, flow.bindings.size());
-          for (const auto& candidate : flow.definitions) {
+          for (std::uint32_t i = 0; i < flow.definitions.size(); ++i) {
             budget.Step();
-            if (candidate.original && std::holds_alternative<OriginalSavedDefinition>(candidate.original->origin))
-              if (const auto read = input_read(candidate); read && !flow.bindings[read->binding.value].MayBeChangedByUserCode())
-                bindings[read->binding.value] = 1;
+            const auto& candidate = flow.definitions[i];
+            const auto read = candidate.original && std::holds_alternative<OriginalSavedDefinition>(candidate.original->origin)
+                ? input_read(candidate) : result_read({i});
+            if (read && !flow.bindings[read->binding.value].MayBeChangedByUserCode()) bindings[read->binding.value] = 1;
           }
           versions.emplace(flow, live, bindings, budget);
           const auto bytes = bindings.capacity();
