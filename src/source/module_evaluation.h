@@ -36,7 +36,7 @@ struct EvaluationUses {
 // The original source-use census also applies when an operand tree is
 // restored to a root and its result is retained in a binding.
 [[nodiscard]] std::optional<TemporaryReason> RootTemporaryReason(
-    const analysis::ValueProgram&, analysis::OpId, EvaluationUses);
+    const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId, EvaluationUses);
 // Project verified observations: absorb the indexed guard dependency and, for
 // a freshly verified normal LiteralPlan allocation, its initializer receivers.
 // A member reference consumes its matching explicit VM receiver without a

@@ -15,6 +15,41 @@ if('wide' in old){
  assert.deepEqual(run(now),run(old));for(const input of [null,undefined])for(const module of [old,now])assert.throws(()=>module.wide(input),TypeError);
  console.log(JSON.stringify({cases:5}));process.exit(0);
 }
+if ('discarded' in old) {
+ const marker = {};
+ const tail = Symbol('rest tail');
+ function observe(module, entry, failure) {
+  const events = [];
+  const source = {};
+  for (const key of ['first', 'second', 'tail', tail]) {
+   Object.defineProperty(source, key, {enumerable: true, get() {
+    assert.equal(this, source);
+    events.push(key);
+    if (failure === key) throw marker;
+    return key;
+   }});
+  }
+  try {
+   return {events, result: module[entry](source)};
+  } catch (error) {
+   assert.equal(error, marker);
+   return {events, threw: true};
+  }
+ }
+ let cases = 0;
+ for (const name of ['discarded', 'mixed', 'noResult']) {
+  for (const failure of [undefined, 'first', 'second', 'tail', tail]) {
+   const expected = observe(old, name, failure);
+   assert.deepEqual(observe(now, name, failure), expected, name);
+   cases++;
+  }
+  for (const source of [null, undefined]) {
+   for (const module of [old, now]) assert.throws(() => module[name](source), TypeError);
+   cases++;
+  }
+ }
+ console.log(JSON.stringify({cases}));process.exit(0);
+}
 if('f' in old){for(const source of [null,undefined,3,false,'abc',{}, {a:1},Object.create({inherited:2})]){let a,b;try{a=old.f(source);}catch(e){a=e.constructor.name;}try{b=now.f(source);}catch(e){b=e.constructor.name;}assert.deepEqual(b,a);}console.log(JSON.stringify({cases:8}));process.exit(0);}
 function exercise(m){
  const results=[],trace=[];const symbol=Symbol.for('rest');

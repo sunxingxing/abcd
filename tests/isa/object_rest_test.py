@@ -71,6 +71,33 @@ class ObjectRest(unittest.TestCase):
     keys=[f'k{i}' for i in range(count)];source=root/f'scale{count}.js';source.write_text('export function wide(o){const {'+','.join(keys)+',...rest}=o;return [rest,'+','.join(keys)+'];}\n');abc=root/f'{count}.abc';subprocess.run([COMPILER,'--module','--merge-abc',source,'--output='+str(abc)],check=True,capture_output=True)
     out=root/str(count);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record)
     subprocess.run(['node','--check',out/record['source']],check=True,capture_output=True);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,out/record['source']],check=True,capture_output=True)
+ def test_discarded_pattern_values(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);source=root/'discarded.js'
+   source.write_text("""
+export function discarded(input) {
+  const {first, second, ...rest} = input;
+  return rest;
+}
+export function mixed(input) {
+  const {first, second, ...rest} = input;
+  return [second, rest];
+}
+export function noResult(input) {
+  const {first, second, ...rest} = input;
+  return 1;
+}
+""")
+   for api in [12,18]:
+    for level in [0,2]:
+     with self.subTest(api=api,level=level):
+      out=root/f'api{api}-O{level}';abc=out.with_suffix('.abc')
+      subprocess.run([COMPILER,'--module','--merge-abc','--extension=js',
+          f'--target-api-version={api}',f'--opt-level={level}',f'--output={abc}',source],check=True)
+      subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
+      self.assertEqual(record['source_status'],0,record)
+      subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,out/record['source']],check=True)
  def test_refusals(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
