@@ -30,7 +30,11 @@ export function choose(specifier) {{ return import(specifier); }}
                     f"--output={abc}", source], check=True)
     release, debug = root / "release", root / "debug"
     for output, options in ((release, []), (debug, ["--debug-artifacts"])):
-        subprocess.run([tool, abc, output, *options], check=True, env=env)
+        report = subprocess.check_output(
+            [tool, abc, output, *options, "--performance-summary"], env=env)
+        performance = json.loads(report)["performance"]
+        assert performance["workers"] == 1
+        assert performance["phases"]["print"]["calls"] == 1
     files = [p for p in release.rglob("*") if p.is_file()]
     assert len(files) == 1 and files[0].suffix == ".mjs", files
     rendered = files[0].read_bytes()
@@ -54,3 +58,18 @@ export function choose(specifier) {{ return import(specifier); }}
         assert positions
         assert all(0 <= span["begin"][0] <= span["end"][0] <= len(rendered) for span in positions)
     assert not list((debug / "sources").rglob("*.json"))
+
+
+    # A record that exceeds the direct print buffer still publishes the
+    # complete source via the exact-size path.
+    long_value = "x" * (70 * 1024)
+    source.write_text(f'export const longValue = "{long_value}";\n')
+    subprocess.run([compiler, "--module", "--merge-abc", "--record-name=large",
+                    f"--output={abc}", source], check=True)
+    large = root / "large"
+    report = subprocess.check_output(
+        [tool, abc, large, "--performance-summary"], env=env)
+    outcome = json.loads(report)
+    assert outcome["counts"]["written"] == 1
+    assert outcome["performance"]["phases"]["print"]["calls"] == 3
+    assert long_value in (large / "large.mjs").read_text()

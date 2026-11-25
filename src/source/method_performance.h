@@ -11,7 +11,8 @@ namespace abcd::source {
 
 enum class MethodPhase : std::uint8_t {
   kMethod, kRead, kPrepare, kEvaluation, kTree, kTreeValidation, kControl, kControlValidation,
-  kCloseSolve, kPortSolve, kCloseReuse, kCloseEntries,
+  kCloseSolve, kPortSolve, kCloseReuse, kCloseEntries, kPrint,
+  kSourceVariables, kRecoveryProjection, kFlowValueStates, kLiveness, kEffectOrder, kCount,
 };
 struct MethodAnalysisInput {
   // Arena identity is scoped to a single export; diagnostics renumber it.
@@ -38,11 +39,11 @@ class MethodPerformanceScope;
 class MethodPerformanceFrame;
 
 // Diagnostics belong to one synchronous export and never authorize reuse or
-// affect timeout/admission. Only a selected method reads clocks or emits rows.
+// affect timeout/admission. A diagnostic session selects one method or aggregates the export.
 class MethodPerformanceSession {
  public:
   using Observer = void (*)(void*, const MethodPerformanceSample&) noexcept;
-  MethodPerformanceSession(abc::EntityOffset target, Observer observer, void* state)
+  MethodPerformanceSession(std::optional<abc::EntityOffset> target, Observer observer, void* state)
       : prior_(active_), target_(target), observer_(observer), state_(state) { active_ = this; }
   ~MethodPerformanceSession() { active_ = prior_; }
   MethodPerformanceSession(const MethodPerformanceSession&) = delete;
@@ -53,7 +54,7 @@ class MethodPerformanceSession {
   friend class MethodPerformanceScope;
   inline static thread_local MethodPerformanceSession* active_ = nullptr;
   MethodPerformanceSession* prior_;
-  abc::EntityOffset target_;
+  std::optional<abc::EntityOffset> target_;
   Observer observer_;
   void* state_;
   bool selected_ = false;
@@ -62,9 +63,9 @@ class MethodPerformanceSession {
 
 class MethodPerformanceScope {
  public:
-  explicit MethodPerformanceScope(MethodPhase phase)
+  explicit MethodPerformanceScope(MethodPhase phase, bool outside_method = false)
       : session_(MethodPerformanceSession::active_), sample_{phase} {
-    if (!session_ || !session_->selected_) { session_ = nullptr; return; }
+    if (!session_ || (!session_->selected_ && (!outside_method || session_->target_))) { session_ = nullptr; return; }
     const auto now = Now();
     parent_ = session_->top_;
     if (parent_) {
@@ -137,7 +138,7 @@ class MethodPerformanceFrame {
     selected_ = session_->selected_;
     if (prior_) prior_->Pause(MethodPerformanceScope::Now());
     session_->top_ = nullptr;
-    session_->selected_ = method == session_->target_;
+    session_->selected_ = !session_->target_ || method == *session_->target_;
     if (session_->selected_) total_.emplace(MethodPhase::kMethod);
   }
   ~MethodPerformanceFrame() { Close(); }

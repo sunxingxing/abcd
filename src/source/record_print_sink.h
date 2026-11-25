@@ -6,8 +6,8 @@
 #include <climits>
 #include <streambuf>
 namespace abcd::source {
-// A counting proof supplies the exact bound. Allocation is charged before new[]
-// and the final artifact takes that allocation directly (no string copy).
+// Charge the complete reservation before writing. Exact mode follows a
+// counting pass. Bounded mode can transfer a shorter prefix of its allocation.
 class RecordPrintSink final:public std::streambuf {
  public:
   RecordPrintSink(PrintMemory& memory,std::size_t bytes):lease_(memory.Reserve(bytes)),size_(bytes),bytes_(std::make_unique<char[]>(bytes)) {
@@ -16,9 +16,10 @@ class RecordPrintSink final:public std::streambuf {
   ~RecordPrintSink(){if(bytes_){bytes_.reset();lease_.Freed(size_);}}
   std::size_t Written()const{return static_cast<std::size_t>(pptr()-pbase());}
   std::string_view View()const{return {pbase(),Written()};}
-  SourceText Finish(){
-    if(Written()!=size_)throw TreePrintFailure{TreePrintError::kUnsupportedContext};
-    lease_.Publish();return SourceText(std::move(bytes_),size_);
+  SourceText Finish(bool exact = true){
+    const auto written = Written();
+    if(exact && written!=size_)throw TreePrintFailure{TreePrintError::kUnsupportedContext};
+    lease_.Publish();return SourceText(std::move(bytes_),written);
   }
  protected:
   std::streamsize xsputn(const char* data,std::streamsize count)override{

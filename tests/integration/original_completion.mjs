@@ -47,8 +47,12 @@ try {
     assert.ok(debuggerNode);
     const skipped=Function('return '+source.slice(0,debuggerNode.start)+';'+source.slice(debuggerNode.end))();
     assert.notDeepEqual(outcome(skipped,0),outcome(reference,0));++mutants;
-    const equality=ast.find(node=>node.type==='BinaryExpression'&&node.operator==='===');assert.ok(equality);
-    const wrong=Function('return '+source.slice(0,equality.start)+'false'+source.slice(equality.end))();
+    const comparison=ast.find(node=>node.type==='BinaryExpression'&&['===','!=='].includes(node.operator));
+    assert.ok(comparison);
+    // The printer can invert the predicate and swap branches. In either
+    // spelling the mutant must reverse the branch selected for input zero.
+    const reversed=comparison.operator==='==='?'false':'true';
+    const wrong=Function('return '+source.slice(0,comparison.start)+reversed+source.slice(comparison.end))();
     assert.notDeepEqual(outcome(wrong,0),outcome(reference,0));++mutants;
   }
   assert.equal(rows.length,208);

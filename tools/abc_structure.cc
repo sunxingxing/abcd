@@ -3,6 +3,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
@@ -112,6 +114,13 @@ std::string_view PhaseName(source::MethodPhase phase) {
     case source::MethodPhase::kPortSolve: return "port_solve";
     case source::MethodPhase::kCloseReuse: return "close_reuse";
     case source::MethodPhase::kCloseEntries: return "close_entries";
+    case source::MethodPhase::kPrint: return "print";
+    case source::MethodPhase::kSourceVariables: return "source_variables";
+    case source::MethodPhase::kRecoveryProjection: return "recovery_projection";
+    case source::MethodPhase::kFlowValueStates: return "flow_value_states";
+    case source::MethodPhase::kLiveness: return "liveness";
+    case source::MethodPhase::kEffectOrder: return "effect_order";
+    case source::MethodPhase::kCount: break;
   }
   std::terminate();
 }
@@ -160,6 +169,36 @@ struct MethodPerformanceReport {
         {"workers", 1}, {"dropped", dropped}, {"samples", rows}} << '\n';
   }
 };
+struct PhaseTotals {
+  struct Totals {
+    std::uint64_t calls = 0, validation = 0, wall_ns = 0, cpu_ns = 0;
+    bool has_cpu = true;
+  };
+  std::array<Totals, static_cast<std::size_t>(source::MethodPhase::kCount)> phases{};
+  static void Collect(void* state, const source::MethodPerformanceSample& sample) noexcept {
+    auto& phase = static_cast<PhaseTotals*>(state)->phases[static_cast<std::size_t>(sample.phase)];
+    ++phase.calls;
+    phase.validation += sample.verification;
+    phase.wall_ns += sample.exclusive_wall_ns;
+    phase.cpu_ns += sample.exclusive_cpu_ns.value_or(0);
+    phase.has_cpu &= sample.exclusive_cpu_ns.has_value();
+  }
+  nlohmann::json Report() const {
+    nlohmann::json result = nlohmann::json::object();
+    for (std::size_t i = 0; i < phases.size(); ++i) {
+      const auto& phase = phases[i];
+      result[PhaseName(static_cast<source::MethodPhase>(i))] = {
+          {"calls", phase.calls}, {"validation_calls", phase.validation},
+          {"exclusive_wall_ns", phase.wall_ns},
+          {"exclusive_cpu_ns", phase.has_cpu ? nlohmann::json(phase.cpu_ns) : nlohmann::json(nullptr)}};
+    }
+    return result;
+  }
+};
+using ExportClock = std::chrono::steady_clock;
+auto ElapsedNs(ExportClock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(ExportClock::now() - start).count();
+}
 bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem::path& map_stem,
                        abc::EntityOffset entity, const source::PrintedSource& artifact,
                        nlohmann::json& record_manifest) {
@@ -215,7 +254,9 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
-           const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard, std::optional<abc::EntityOffset> performance_method) {
+           const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard, std::optional<abc::EntityOffset> performance_method,
+           bool performance_summary) {
+  const auto started = ExportClock::now();
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
   const bool emit_source = mode == SourceMode::kValueTree;
@@ -352,6 +393,9 @@ int Export(const std::filesystem::path& input,
                                                      header->version.bytes.end()))
              << ",\"records\":[";
   }
+  const auto setup_ns = ElapsedNs(started);
+  PhaseTotals phases;
+  std::size_t source_bytes = 0;
   structure::RecordCounts totals;
   std::size_t written = 0, incomplete = 0, skipped = 0;
   bool comma = false;
@@ -515,6 +559,8 @@ int Export(const std::filesystem::path& input,
               std::optional<source::MethodPerformanceSession> session;
               if (performance_record == record.offset)
                 session.emplace(*performance_method, MethodPerformanceReport::Collect, &performance);
+              else if (performance_summary)
+                session.emplace(std::nullopt, PhaseTotals::Collect, &phases);
               return source::BuildRecordSource(file, *header, *index, *lookup, record, *ready, *roles, {}, identity,
                   functions ? &*functions : nullptr, classes ? &*classes : nullptr,
                   nullptr, tools::ReportSlowMethod);
@@ -547,6 +593,7 @@ int Export(const std::filesystem::path& input,
               program << artifact->text;
               program.close();
               if (!program) return Fail(ExportError::kOutput, record.offset.value);
+              source_bytes += artifact->text.size();
               const bool complete = !artifact->incomplete;
               record_manifest["source_status"] = static_cast<unsigned>(complete ? SourceStatus::kWritten : SourceStatus::kIncomplete);
               record_manifest["source_complete"] = complete;
@@ -616,6 +663,11 @@ int Export(const std::filesystem::path& input,
   auto report_fields = nlohmann::json{
       {"output", output.string()},
       {"counts", counts}};
+  if (performance_summary) {
+    report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
+        {"workers", 1}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
+        {"source_bytes", source_bytes}, {"phases", phases.Report()}};
+  }
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
   if (!tree.Publish(output)) return Fail(ExportError::kDestination);
@@ -629,10 +681,11 @@ int main(int argc, char** argv) {
   SourceMode mode = SourceMode::kNone;
   unsigned modes = 0, source = 0;
   const auto removed = tools::FindRemovedSourceOption(argc, argv);
-  bool valid = argc >= 3 && argc <= 12 && !removed;
+  bool valid = argc >= 3 && argc <= 13 && !removed;
   Shard shard;
   std::optional<abc::EntityOffset> performance_method;
   unsigned shards = 0;
+  bool performance_summary = false;
   for (int i = 3; valid && i < argc; ++i) {
     const std::string_view option{argv[i]};
     if (option == "--debug-artifacts") {
@@ -661,6 +714,10 @@ int main(int argc, char** argv) {
       std::sort(shard.entities.begin(), shard.entities.end());
       continue;
     }
+    if (option == "--performance-summary" && !performance_summary) {
+      performance_summary = true;
+      continue;
+    }
     if (option == "--performance-method" && i + 1 < argc && !performance_method) {
       const std::string_view value = argv[++i];
       std::uint32_t method = 0;
@@ -676,8 +733,9 @@ int main(int argc, char** argv) {
   }
   if (!debug_artifacts) mode = SourceMode::kValueTree;
   if (!valid || modes > 1 || source > 1 || shards > 1 ||
-      ((source || performance_method) && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--shard K/N] [--entities FILE] [--performance-method ID]\n"
+      (performance_summary && performance_method) ||
+      ((source || performance_method || performance_summary) && mode != SourceMode::kValueTree)) {
+    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary]\n"
                  "  default export writes source files only; --debug-artifacts enables structure, manifest and maps; --language-source is an alias\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);
@@ -690,7 +748,7 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
   try {
-    return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method);
+    return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method, performance_summary);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;

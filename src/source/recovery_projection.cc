@@ -1,3 +1,4 @@
+#include "method_performance.h"
 #include "numeric_update_recovery.h"
 #include "binding_normalization.h"
 #include "recovery_projection.h"
@@ -104,16 +105,15 @@ bool WritableRecoveryBinding(const FunctionTree& tree,SymbolId symbol) {
   }
   throw TreeStructureError::kBinding;
 }
-RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
-    const RecoveryExpressionInput& input,std::span<const std::uint8_t> initialized,TreeCheckBudget& budget,
+static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree& tree,
+    const RecoveryExpressionInput& input, std::span<const ExprId> order,
+    std::span<const std::uint8_t> initialized, TreeCheckBudget& budget,
     std::span<const std::uint8_t> retained) {
   const auto size=tree.expressions.size();
   RequireTree(input.equations.size()==size&&input.bindings.replacements.size()==size&&input.bindings.transports.size()==size&&
       (initialized.empty()||initialized.size()==size),TreeStructureError::kOwnership);
   RequireTree(input.normal_kinds.empty()||input.normal_kinds.size()==size,TreeStructureError::kOwnership);
   RequireTree(retained.empty()||retained.size()==size,TreeStructureError::kOwnership);
-  if(input.original)CheckOriginalFlow(tree,*input.original);
-  const auto order=DependencyOrder(tree,input,budget);
   RecoveryExpressions facts;
   budget.Array(facts.bindings, tree.expressions.size());
   budget.Array(facts.literals, tree.expressions.size());
@@ -248,33 +248,54 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
   }
   return facts;
 }
+RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
+    const RecoveryExpressionInput& input, std::span<const std::uint8_t> initialized,
+    TreeCheckBudget& budget, std::span<const std::uint8_t> retained) {
+  RequireTree(input.bindings.replacements.size() == tree.expressions.size() &&
+      input.bindings.transports.size() == tree.expressions.size(), TreeStructureError::kOwnership);
+  if (input.original) CheckOriginalFlow(tree, *input.original);
+  const auto order = DependencyOrder(tree, input, budget);
+  return AnalyzeOrderedRecoveryExpressions(tree, input, order, initialized, budget, retained);
+}
 std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     const FunctionTree& tree,LegacyFlowProjection projection,const RecoveryExpressionInput& supplied,
     analysis::SemanticBudget allowance) {
   try {
     // Only this bootstrap may attach a completed domain product. Accepting an
     // external span here would let a trial borrow another plan's type proof.
+    const MethodPerformanceScope performance(MethodPhase::kRecoveryProjection, true);
     RequireTree(supplied.normal_kinds.empty(),TreeStructureError::kOwnership);
     TreeCheckBudget budget(allowance);RecoveryProjection result;auto input=supplied;
     const auto normalized=NormalizeBindingProjection(tree.symbols.size(),input.bindings.aliases,input.bindings.storage,budget);
     if(normalized){input.bindings.aliases=normalized->aliases;input.bindings.storage=normalized->storage;}
-    const auto normalization_bytes=budget.ActiveBytes();
+    std::size_t projection_bytes=budget.ActiveBytes();
     std::size_t peak=budget.Bytes();
     const auto remaining=[&](std::size_t live) {
-      RequireTree(normalization_bytes<=allowance.bytes&&live<=allowance.bytes-normalization_bytes,TreeStructureError::kResourceLimit);
-      return analysis::SemanticBudget{allowance.bytes-normalization_bytes-live,budget.Remaining().work};
+      RequireTree(projection_bytes<=allowance.bytes&&live<=allowance.bytes-projection_bytes,TreeStructureError::kResourceLimit);
+      return analysis::SemanticBudget{allowance.bytes-projection_bytes-live,budget.Remaining().work};
     };
     const auto charge=[&](std::size_t live,std::size_t bytes,std::uint64_t work) {
       RequireTree(bytes<=remaining(live).bytes,TreeStructureError::kResourceLimit);
-      peak=std::max(peak,normalization_bytes+live+bytes);budget.Step(work);
+      peak=std::max(peak,projection_bytes+live+bytes);budget.Step(work);
     };
+    // These passes refine initialization and domains of one unchanged
+    // expression plan. Its replacement/transport edges do not change.
+    RequireTree(input.bindings.replacements.size() == tree.expressions.size() &&
+        input.bindings.transports.size() == tree.expressions.size(), TreeStructureError::kOwnership);
+    if (input.original) CheckOriginalFlow(tree, *input.original);
+    TreeCheckBudget order_budget(remaining(0));
+    const auto order = DependencyOrder(tree, input, order_budget);
+    charge(0, order_budget.Bytes(), order_budget.Work());
+    projection_bytes += order.capacity() * sizeof(ExprId);
     // Sequential scratch is released at these ownership boundaries. Every
     // phase is admitted against ALL simultaneously live output/scratch. Work
     // remains cumulative. Reporting cumulative freed bytes as retained storage
     // would exhaust the later printer without representing real peak memory.
+    std::vector<ExpressionEvaluation> conservative_effects;
+    std::vector<std::uint8_t> conservative_stores;
     {
       TreeCheckBudget expression_budget(remaining(0));
-      const auto conservative=AnalyzeRecoveryExpressions(tree,input,{},expression_budget);
+      auto conservative=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},expression_budget,{});
       charge(0,expression_budget.Bytes(),expression_budget.Work());
       Apply(projection,input,conservative);
       const auto live=ExpressionBytes(conservative);
@@ -282,7 +303,11 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
       if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;
       result.flow=std::get<RecoveryFlow>(std::move(built));
       charge(live,result.flow.allocated_bytes,result.flow.work);
+      conservative_effects = std::move(conservative.evaluations);
+      conservative_stores = std::move(conservative.normal_stores);
     }
+    projection_bytes += conservative_effects.capacity() * sizeof(ExpressionEvaluation) +
+        conservative_stores.capacity() * sizeof(std::uint8_t);
     // Provider accounting is a conservative bound on its retained flow; using
     // it as the live charge includes all owned vectors and control metadata.
     const auto flow_bytes=result.flow.retained_bytes;
@@ -302,10 +327,10 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     // same executable completions. Original evidence refines proven raw
     // identities when present; its absence does not select another solver.
     {
-      TreeCheckBudget read_budget(remaining(retained));
-      const auto reads=AnalyzeRecoveryExpressions(tree,input,result.initialized_reads,read_budget);
-      charge(retained,read_budget.Bytes(),read_budget.Work());
-      const auto live=retained+ExpressionBytes(reads);
+      // The initialization array is still all zero before the joint solve.
+      // An all-zero array and an absent initialization input give the same
+      // conservative expression effects; keep that pair of arrays only.
+      const auto live = retained;
       // Joint clauses keep the conservative graph's edge identity until the
       // solve finishes. Early compaction would invalidate their guards.
       {
@@ -326,7 +351,7 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         }
         charge(analysis_live,assignment_budget.Bytes(),assignment_budget.Work());
         const auto typed_live=analysis_live+assignment_budget.Bytes();
-        const FlowEffectInput completion{reads.evaluations,reads.normal_stores,assignments,{}};
+        const FlowEffectInput completion{conservative_effects,conservative_stores,assignments,{}};
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,remaining(typed_live),&completion,&initialization_program);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
@@ -353,7 +378,7 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     TreeCheckBudget expression_budget(remaining(retained+domains_bytes));
     // The joint solve can exclude a throw without discharging the physical
     // occurrence consumed by an original handler/close correspondence.
-    result.expressions=AnalyzeRecoveryExpressions(tree,refined_input,result.initialized_reads,
+    result.expressions=AnalyzeOrderedRecoveryExpressions(tree,refined_input,order,result.initialized_reads,
         expression_budget,result.flow.original_evaluation_demand);
     charge(retained+domains_bytes,expression_budget.Bytes(),expression_budget.Work());
     std::copy(result.expressions.kinds.begin(),result.expressions.kinds.end(),result.flow.normal_kinds.begin());

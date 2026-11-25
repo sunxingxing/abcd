@@ -1,3 +1,4 @@
+#include "method_performance.h"
 #include "flow_liveness.h"
 #include "flow_definition_index.h"
 #include "live_bindings.h"
@@ -9,6 +10,7 @@ enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };
 std::variant<LivenessResult,TreeStructureError> Solve(
     const RecoveryFlow& flow,Roots roots,analysis::SemanticBudget allowance, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr) {
+  const MethodPerformanceScope performance(MethodPhase::kLiveness, true);
   using Error=TreeStructureError;
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);LivenessResult result;
