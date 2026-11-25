@@ -20,6 +20,8 @@
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/flow_kinds.h"
+#include "../../../src/source/live_bindings.h"
+#include "../../../src/source/point_binding_index.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_rewrite.h"
@@ -2364,8 +2366,40 @@ void RetainedReceiverTrees() {
     }
   }
 }
+void PointOrderedBindingFacts() {
+  for (const std::uint32_t points : {200U, 201U}) {
+    for (const std::uint32_t bindings : {64U, 65U, 400U}) {
+      TreeCheckBudget budget({});
+      RecoveryScratch memory(budget);
+      LiveBindings facts(budget, memory, points, bindings);
+      std::vector<LiveBinding> expected;
+      for (auto point = points; point > 0; --point) {
+        if (point % 3 == 0) continue;
+        for (const auto binding : {bindings - 1, 0U, 1U}) {
+          const LiveBinding fact{{point - 1}, {binding}};
+          Check(facts.Insert(fact));
+          Check(!facts.Insert(fact));
+          expected.push_back(fact);
+        }
+      }
+      std::sort(expected.begin(), expected.end());
+      std::vector<LiveBinding> published;
+      facts.Publish(published);
+      Check(published == expected && facts.Size() == 0);
+      const PointBindingIndex index(std::span<const LiveBinding>(published), points,
+          bindings, std::identity{}, budget);
+      for (std::size_t i = 0; i < published.size(); ++i)
+        Check(index.Find(published[i]) == i);
+      Check(!index.Find({{2}, {0}}));
+      Check(!index.Find({{points}, {0}}));
+      Check(!index.Find({{0}, {2}}));
+    }
+  }
+}
+
 }  // namespace
 int main(int argc,char** argv) {
+  if (argc == 1) PointOrderedBindingFacts();
   for(const auto profile:{abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301})
     // Four pinned lexical allocation encodings, including named metadata and
     // wide operands. The production classifier consumes their typed meaning.

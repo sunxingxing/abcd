@@ -111,7 +111,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
           states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
       return LiveBinding{point,fact.binding};
     };
-    LiveBindings facts(budget, memory);
+    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
     std::pmr::vector<LiveBinding> queries(&memory);
     const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
     for(const auto& reference:flow.references){budget.Step();if(reference.kind==FlowReferenceKind::kRead)add({reference.point,reference.binding});}

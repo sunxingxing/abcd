@@ -15,7 +15,8 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);LivenessResult result;
     budget.Array(result.liveness.live_definitions,flow.definitions.size());
-    LiveBindings facts(budget, memory), unavailable(budget, memory);
+    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
+    LiveBindings unavailable(budget, memory, flow.events.size(), flow.bindings.size());
     std::pmr::vector<LiveBinding> pending(&memory);
     std::pmr::vector<std::optional<FlowPoint>> heads(&memory),next(&memory);
     if(roots==Roots::kObservable) {

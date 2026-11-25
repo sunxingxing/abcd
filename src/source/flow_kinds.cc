@@ -1,3 +1,4 @@
+#include "point_binding_index.h"
 #include "flow_kinds.h"
 #include "recovery_projection.h"
 #include "expression_children.h"
@@ -121,11 +122,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       RequireTree(binding.value<entries.size(),Error::kOwnership);
       entries[binding.value]=entries[binding.value].Join(value.domain);original_entries[binding.value]=1;
     }
-    const auto fact_node=[&](LiveBinding key)->std::optional<NodeId> {
-      const auto found=std::lower_bound(live.live_in.begin(),live.live_in.end(),key,
-          [&](const auto& a,const auto& b){budget.Step();return a<b;});
-      if(found==live.live_in.end()||*found!=key)return {};
-      return NodeId{static_cast<std::uint32_t>(expressions+(found-live.live_in.begin()))};
+    const PointBindingIndex value_index(live.live_in, events, flow.bindings.size(),
+        std::identity{}, budget);
+    const auto fact_node = [&](LiveBinding key) -> std::optional<NodeId> {
+      if (const auto found = value_index.Find(key))
+        return NodeId{static_cast<std::uint32_t>(expressions + *found)};
+      return {};
     };
     std::vector<std::optional<NodeId>> captured_nodes;
     std::vector<K> captured_values;
@@ -292,8 +294,6 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       }
       for(std::size_t i=0;i<facts;++i) {
         budget.Step();const auto& fact=live.live_in[i];
-        RequireTree(fact.point.value<flow.events.size()&&fact.binding.value<flow.bindings.size()&&
-            (i==0||live.live_in[i-1]<fact),Error::kOwnership);
         const NodeId target{static_cast<std::uint32_t>(expressions+i)};
         if(!tracked_binding(fact.binding)||!live.reachable[fact.point.value]){constant(target,K::Language());invalidate(target);continue;}
         const auto& event=flow.events[fact.point.value];
@@ -553,15 +553,21 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           link.completion_next=initialization_edges[*clause.completion];initialization_edges[*clause.completion]=FlowLink(i);
         } else update_initialization(clause.target,initialization_input(clause.input));
       }
-      for(std::size_t i=0;i<flow.references.size();++i) {
-        budget.Step();const auto& reference=flow.references[i];const LiveBinding key{reference.point,reference.binding};
-        const auto found=std::lower_bound(initialization->queries.begin(),initialization->queries.end(),key,
-            [&](const auto& query,const auto& target){budget.Step();return query.fact<target;});
-        RequireTree(found!=initialization->queries.end()&&found->fact==key,Error::kOwnership);
-        if(const auto* source=std::get_if<FlowInitializationId>(&found->input)) {
-          RequireTree(source->value<initialization_count,Error::kOwnership);
-          observer_next[i]=observers[source->value];observers[source->value]=FlowLink(i);++missing[reference.point.value];
-        } else publish_initialization(i,initialization_input(found->input));
+      const PointBindingIndex query_index(
+          std::span<const FlowInitializationQuery>(initialization->queries), events,
+          flow.bindings.size(), [](const auto& query) { return query.fact; }, budget);
+      for (std::size_t i = 0; i < flow.references.size(); ++i) {
+        budget.Step();
+        const auto& reference = flow.references[i];
+        const auto found = query_index.Find({reference.point, reference.binding});
+        RequireTree(found.has_value(), Error::kOwnership);
+        const auto& query = initialization->queries[*found];
+        if (const auto* source = std::get_if<FlowInitializationId>(&query.input)) {
+          RequireTree(source->value < initialization_count, Error::kOwnership);
+          observer_next[i] = observers[source->value];
+          observers[source->value] = FlowLink(i);
+          ++missing[reference.point.value];
+        } else publish_initialization(i, initialization_input(query.input));
       }
     }
     for(const auto& constant:constants){budget.Step();if(!constant.guard.edge)update(constant.target,constant.value);}
