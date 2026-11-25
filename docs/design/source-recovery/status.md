@@ -22367,3 +22367,31 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 下一条为第 12,469 条，`updateRecommendationList`（13872375）在
   迭代器求值计划返回 `ForOfIterationError::kCorrespondence`。
   原始指令见 `build/review/ordered-12301/next-12469/instructions.jsonl`。
+
+### 第 12,469 条的迭代器关闭合流（2026-11-25，Codex）
+
+- `SocialRecommendationFriendStoreManager.updateRecommendationList`（13872375）
+  依次对同一可迭代对象执行两次遍历。第一个关闭协议拥有 PC 2610 的
+  寄存器副本，第二个关闭协议通过原始 phi 输入引用该副本。求值计划以原来
+  单一的存储归属拒绝这条输入，虽已证明没有普通源码读者。
+- `c1be8fe3` 在没有全局完成端口图时，按 phi 原始输入边允许由已有活跃值
+  分析证实无普通读者的纯值共享存储。合流和两侧原始值都须通过证明。
+  具备协议身份的值、带效果的关闭操作、异常和其他普通读者由原有证明负责。
+  对每个已索引输入仅增加常数判定。测试覆盖两次和三次遍历、显式和隐式
+  异常、异步恢复与控制转移，API 18 O0/O2 生成的 48 份对照产物逐字节一致。
+- 第 12,469 条（13871583）输出 21,495 字节，目标方法包含 1,097 条
+  位置映射，两个循环的原始入口 PC 241、533 均有映射。完整原稿经 SDK
+  API 18 O0/O2 回编译。将固定模块替身绑定到原始 ABC 的测试副本和
+  两个回编译稿，Ark VM 各验证 200 个场景。返回、异常、调用顺序和可变
+  输出逐项一致，涵盖首轮和次轮失败、缺失或抛错的 return 及合并闭包。
+- 定向 CTest 16/16 通过。另测 `for_of_multiple_source_test` 的
+  nested 子项预期拒绝，但新旧构建均完整导出。新增加的真实记录回归
+  在旧构建复现原拒绝，在新构建核对九组关闭顺序和异常优先级。
+- 第 12,301 至 12,900 条从 596/600 增至 597/600，仅本条状态改变，
+  2,988 份已有产物逐字节一致，进程峰值 RSS 为 210,944,000 字节。
+  证据位于 `build/review/ordered-12301/next-12469/` 的
+  `comparison.json`、`source-verification.json`、`native-comparison.json`、
+  `fixture-comparison.json` 和 `ctest-final.log`。
+- 下一条为第 12,515 条 `SocialH5ChatExtension`（13899242）。其子方法
+  13899756 在分相值导入阶段报内存限制，基线证据见
+  `build/review/ordered-12301/next-12515/baseline/manifest.json`。
