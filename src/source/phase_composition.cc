@@ -436,7 +436,7 @@ class Composition {
       // operand, or a phi input. Publish its verified execution root where
       // the propagated repair is owned, even when that root is not a call.
       const bool owns_repair = NativeField(id) || (checked_mode_
-          ? checked_tree_[i] && (repaired_[i] || CheckedField(id))
+          ? OwnsCheckedTree(id)
           : transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
       if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) { roots.push_back(id); continue; }
       Withdraw(id);
@@ -562,7 +562,7 @@ class Composition {
     } else if (reference == ReferenceProof::kEarlierArgument) {
       Require(checked_tree_[root.value]);
     } else {
-      Require(NativeField(root) || (checked_mode_ ? checked_tree_[root.value] && (repaired_[root.value] || CheckedField(root)) :
+      Require(NativeField(root) || (checked_mode_ ? OwnsCheckedTree(root) :
           selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value])));
     }
     return nodes_;
@@ -808,6 +808,18 @@ class Composition {
     // already have a valid callee and receiver. The order/dispatch equations
     // still prove the complete RHS up to its private definition.
     return checked_mode_ && transitive_ && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id);
+  }
+  bool OwnsCheckedTree(OpId id) const {
+    if (!checked_tree_[id.value]) return false;
+    if (repaired_[id.value] || CheckedField(id)) return true;
+    // The original phi occurrence already owns this arm's RHS. Retain its
+    // verified read/guard interval so the enclosing selection can discover
+    // the complete argument. The arm still executes only on its own edge.
+    const auto placement = BeforeResultComposition(plan_, id.value);
+    if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer) return false;
+    const auto& input = graph_.uses[placement.consumer->value];
+    return input.role == OperandRole::kPhiInput && std::holds_alternative<ValueId>(input.owner) &&
+        input.incoming && std::holds_alternative<EdgeId>(*input.incoming);
   }
   bool StatementRoot(OpId id) const {
     const auto& op = graph_.ops[id.value];

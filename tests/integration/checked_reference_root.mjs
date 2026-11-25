@@ -120,6 +120,90 @@ async function checkCarriedReferences() {
   console.log(`${compared} carried checked Reference comparisons`);
 }
 
+async function observeCheckedArm(setup, chosen, fault) {
+  const events = [], marker = {};
+  const note = name => {
+    events.push(name);
+    if (name === fault) throw marker;
+  };
+  let reads = 0, setTarget;
+  const replacement = {
+    get folder() { note('replacement folder'); return {get name() { note('replacement name'); return 'later'; }}; },
+    get send() { assert.fail('the callee was read again'); },
+  };
+  const initial = {
+    get first() { note('first argument'); return 9; },
+    get folder() {
+      note(`folder ${++reads}`);
+      if (reads === 1 && fault === 'replace') setTarget(replacement);
+      return {get name() { note(`name ${reads}`); return reads === 1 ? chosen : 'second'; }};
+    },
+    get send() {
+      note('member lookup');
+      return function (...args) {
+        assert.equal(this, initial);
+        note('invoke');
+        return args;
+      };
+    },
+  };
+  const key = { [Symbol.toPrimitive]() { note(`key ${reads}`); return 'name'; } };
+  const report = error => {
+    assert.ok(error === marker || error instanceof ReferenceError);
+    const result = error === marker ? 'marker' : error.name;
+    events.push(result);
+    return result;
+  };
+  let early;
+  const [run, replace] = setup(callback => { early = callback('value', key); }, initial, report);
+  setTarget = replace;
+  await early;
+  const late = await run('value', key);
+  return {events, late};
+}
+
+async function checkCheckedArms() {
+  const named = "target.folder.name === '' ? '' : target.folder.name";
+  const computed = "target.folder[key] === '' ? '' : target.folder[key]";
+  const cases = [
+    ['named', '', `target.send(${named}, value, 1, 2, 3)`],
+    ['computed', 'async ', `await target.send(${computed}, value, 1, 2, 3)`],
+    ['earlier', 'async ', `await target.send(target.first, ${named}, value, 2, 3)`],
+  ];
+  let compared = 0;
+  for (const [name, modifier, body] of cases) {
+    const source = `export function setup(probe, initial, report) {
+      ${modifier}function run(value, key) {
+        try { return ${body}; } catch (error) { return report(error); }
+      }
+      probe(run);
+      let target = initial;
+      return [run, next => { target = next; }];
+    }`;
+    const input = join(directory, `checked-arm-${name}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).setup;
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const label = `checked-arm-${name}-${api}-O${opt}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).setup;
+      for (const choice of ['', 'first']) for (const fault of [null, 'member lookup', 'first argument',
+        'folder 1', 'folder 2', 'key 1', 'key 2', 'name 1', 'name 2', 'invoke', 'replace']) {
+        assert.deepEqual(await observeCheckedArm(actual, choice, fault),
+          await observeCheckedArm(expected, choice, fault), `${label}/${choice}/${fault}`);
+        ++compared;
+      }
+    }
+  }
+  console.log(`${compared} checked selection arm comparisons`);
+}
+
 const message = '"prefix:" + (error?.message || "") + ""';
 const catches = {
   member: `try { return callback(input); } catch (error) { return sink.emit(tag.key, ${message}); }`,
@@ -170,6 +254,7 @@ function observeCatch(make, bind, kind, value, fault) {
 }
 
 try {
+  await checkCheckedArms();
   await checkCarriedReferences();
   let compared = 0;
   for (const api of [12, 24]) for (const opt of [0, 2]) {
