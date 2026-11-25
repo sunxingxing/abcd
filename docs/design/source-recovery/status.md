@@ -21605,3 +21605,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `native-order/comparison.json` 和 `comparison.json`。下一条失败为
   第 9,707 条 `LIVVideoConfig.setLIVExtra`（11391691），树语义校验
   `kSuperStoreOrder`。
+
+### 第 9,707 条 super 写入的右值与引用顺序（2026-11-25，Codex）
+
+- 提交 `aa6c4963` 完整恢复 `LIVVideoConfig.ts`（11391309）。方法
+  `setLIVExtra`（11391691）的 PC 113 把构造结果写入 `super.extraInfo`。
+  命名和计算键的 super 写入共用已有右值保存规则。源级分析明确在右值
+  前取得 super 原型，键转换仍归 PutValue。一般的快照保留把有副作用的
+  右值保持在引用之前，最终提交再用共同初始化和效果证明核对实际右值。
+  原始 home object、接收者、键和值及其异常检查继续适用。
+- SDK API 12/18 的 O0/O2 重新编译实际 ArkTS 成功。Ark VM 上每种配置
+  对独立样例比较 30 个场景，覆盖实例和静态的命名写入、计算键、已保存
+  右值、catch、更换父原型、右值抛错和 setter 抛错。原始与回编译结果
+  一致。SDK 样例运行只去除测试入口的模块导出。实际应用依赖下的运行
+  尚未验证。Node 回归还覆盖派生构造器里的数组和对象展开、计算键字面量
+  及对象原型初始化，未知 super 键和未初始化接收者仍按原证明拒绝。
+- 设备 SDK 固定夹具的两个旧 `effectful` 拒绝已改为行为回归。CTest 走
+  本次构建的二进制。定向 14/15，唯一失败 `phase_reference_test:191`
+  在 `5d88a353` 复链基线已有相同断言。第 9,301 至 9,900 条复扫由
+  597 增至 598 条完整，只有第 9,707 条清单项变化，原 2,991 份文件
+  逐字节一致，峰值 RSS 为 169,754,624 字节。
+- 证据位于 `build/review/ordered-9707/` 的 `LIVVideoConfig.ets`、
+  `native/comparison.json`、`verified-ctest.log` 和 `comparison.json`。
+  下一条失败第 9,712 条 `LIVCacheWhiteListMatcher`（11393406）的
+  子方法 11393595 在 PC 0 从 Sendable 帧的第 1 槽读取，PC 3 保存
+  SSA 值，PC 5 做 TDZ 检查。创建点为方法 11393769 的 PC 81，需核对
+  实际帧和槽的值域证明。指令见 `build/review/ordered-9712/`。
