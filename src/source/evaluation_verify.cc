@@ -152,11 +152,6 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
     admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
-    admit(graph.uses.size(), sizeof(std::uint8_t));
-    step(graph.values.size()); step(graph.ops.size());
-    step(graph.uses.size()); step(graph.uses.size()); step(graph.uses.size());
-    if (const auto error = analysis::VerifyValueUses(graph, graph.uses.size()))
-      return *error == analysis::ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
     bool has_holes = false;
     for (const auto& op : graph.ops) { step(); has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation); }
     Require(plan.holes.has_value() == has_holes, Error::kOwnership);

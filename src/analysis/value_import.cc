@@ -302,7 +302,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
             std::numeric_limits<std::size_t>::max() - operands, Error::kResourceLimit);
     const auto use_capacity = operands + method.ssa.AllInputs().size();
     quota.Reserve(graph.uses, use_capacity);
-    quota.Admit(use_capacity, sizeof(std::uint8_t));  // VerifyValueUses scratch.
     // Preserve physical instruction/OpId identity, including dead arena slots.
     // Only executable blocks/edges enter the work CFG. Dead storage following
     // a live block belongs to that block as removed slots, never as effects or
@@ -467,10 +466,8 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       LinkUse(graph, {ValueId{incoming.phi.value}, OperandRole::kPhiInput,
           ReadPurpose::kOperand, ValueId{incoming.value.value}, key, {}, {}, {}});
     }
-    quota.Work(graph.values.size());
-    quota.Work(graph.uses.size());
-    quota.Work(graph.ops.size());
-    Require(!VerifyValueUses(graph, use_capacity), Error::kInvalidGraph);
+    // Availability validates and budgets the occurrence lists before walking
+    // the CFG. This is the same private graph that will be published below.
     const auto flow = VerifyValueFlow(graph, quota.Remaining());
     if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
       switch (*error) {

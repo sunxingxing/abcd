@@ -5,13 +5,26 @@
 #include "../analysis/value_flow.h"
 
 namespace abcd::source {
+// The phased availability proof includes the use lists. A normal evaluation
+// stops at the use lists here and proves ordering for each proposal separately.
 inline std::variant<std::uint64_t, EvaluationFailure> CheckEvaluationFlow(
     const analysis::ValueProgram& graph, EvaluationFlow flow, analysis::SemanticBudget budget,
     analysis::DominatorTree* dominators = nullptr) {
   switch (flow) {
-    case EvaluationFlow::kNormal:
+    case EvaluationFlow::kNormal: {
       if (!graph.phases.empty()) return EvaluationError::kUnsupportedOperation;
-      return std::uint64_t{0};
+      if (graph.uses.size() > budget.bytes) return EvaluationError::kResourceLimit;
+      auto remaining = budget.work;
+      for (const auto count : {graph.values.size(), graph.ops.size(), graph.uses.size(),
+                               graph.uses.size(), graph.uses.size()}) {
+        if (count > remaining) return EvaluationError::kWorkLimit;
+        remaining -= count;
+      }
+      if (const auto error = analysis::VerifyValueUses(graph, budget.bytes))
+        return *error == analysis::ValueGraphError::kResourceLimit
+            ? EvaluationError::kResourceLimit : EvaluationError::kInvalidGraph;
+      return budget.work - remaining;
+    }
     case EvaluationFlow::kPhased: {
       if (graph.phases.empty()) return EvaluationError::kUnsupportedOperation;
       auto checked = analysis::VerifyPhasedValueFlow(graph, budget);

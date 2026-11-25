@@ -114,11 +114,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     step(std::get<std::uint64_t>(availability));
     admit(phased_dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
     Require(graph.ops.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    admit(graph.uses.size(), sizeof(std::uint8_t));
-    step(graph.values.size()); step(graph.ops.size());
-    step(graph.uses.size()); step(graph.uses.size()); step(graph.uses.size());
-    if (const auto error = analysis::VerifyValueUses(graph, graph.uses.size()))
-      return *error == analysis::ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
     bool has_phi = false;
     for (const auto& value : graph.values) {
       step();
