@@ -21807,3 +21807,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   变化，已有的 2,985 份文件逐字节一致。进程峰值 RSS 为 209,469,440 字节。
   证据见 `build/review/ordered-10767/` 的 `MBoxPaymentTabView.ets`、
   `comparison.json`、`verified-ctest.log` 和 `range.log`。
+
+### 第 10,891 条成员调用消费选择赋值结果（2026-11-25，Codex）
+
+- `71013264` 将既有赋值结果对应接入选择消费者和求值区间。赋值写操作
+  消费右值，后续调用消费写操作成功完成后的结果。选择构建与独立验证
+  都沿这条关系重放 callee、右值、写操作和调用；计算属性按当前赋值
+  计划判定是否需要保留原右值快照。真正多次独立读取的值仍保留绑定。
+- `MyAppItemViewCollect`（12422711）及原 PC 432 的回调（12424035）
+  完整导出，正式 ArkTS 经 SDK API 18 O0/O2 回编译。API 12/18 O0/O2
+  的夹具在 Node 对照 1,120 项行为，覆盖具名和计算属性、选择表达式、
+  后续实参、独立重复读取、getter 及 setter 抛出、键转值和被替换 callee。
+  定向 CTest 19/19 通过，包含赋值、成员更新、选择归属和迭代异常回归。
+  多重写入、带 `catch` 的赋值和空值合并的额外夹具仍有独立的源码缺口。
+- 第 10,501 至 11,100 条从 596/600 增至 597/600，仅第 10,891 条变化，
+  已有的 2,988 份文件逐字节一致。进程峰值 RSS 为 212,942,848 字节。
+  下一条为第 10,916 条 `MyAppOperationManager.resolveMultiOperation`
+  （12451260），初始迭代恢复验证返回 `kOwnership`。证据见
+  `build/review/ordered-10891/` 的 `MyAppItemViewCollect.ets`、
+  `comparison.json`、`unsupported-variants.json`、`verified-ctest.log` 和
+  `additional-ctest.log`。
