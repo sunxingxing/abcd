@@ -156,6 +156,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     q.Array(retain,g.ops.size()); q.Array(late_join,g.ops.size());
     q.Array(incompatible_joins,g.ops.size());
     std::size_t pending_count=0;
+    bool has_late_join = false;
     const auto constrain=[&](OpId array,OpId dependency){
       const auto& op=g.ops[dependency.value];auto& target=targets[array.value];
       Need(target.has_value());const auto common=WorkBlockId{ancestors.Common(target->value,op.block.value)};
@@ -169,6 +170,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       if(ValueAvailableAt(g,flow.dominators,canonical,original.block,original.order))return;
       const auto& definition = g.values[canonical.value].origin;
       if (const auto* phi = std::get_if<PhiDefinition>(&definition)) {
+        has_late_join = true;
         auto& join = late_join[array.value];
         if (!join || flow.dominators.Dominates({join->value}, {phi->block.value})) join = phi->block;
         else if (!flow.dominators.Dominates({phi->block.value}, {join->value})) incompatible_joins[array.value] = 1;
@@ -193,9 +195,9 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       for(std::uint32_t n=0;n<op.use_count;++n)dependency(item.array,g.uses[op.first_use.value+n]);
     }
 
-    // A late spread can also follow an early own-element prefix. Keep every
-    // RHS at its evaluation point and move only the private writes together
-    // with their allocation. Remaining actual uses constrain the target,
+    // At a late join, keep every operand at its original point. The same
+    // private motion covers an allocation alone or with its early own writes.
+    // Actual observations constrain the target,
     // including surviving copies, phi edges, length reads and escapes.
     std::vector<std::optional<OpId>> private_writes;
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
@@ -211,7 +213,8 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     std::vector<std::optional<OpId>> first_write, last_write;
     std::vector<std::optional<OpId>> before,next;q.Array(before,g.ops.size());q.Array(next,g.ops.size());
     std::vector<std::uint8_t> moved;q.Array(moved,g.ops.size());
-    if (!private_writes.empty()) {
+    if (has_late_join) {
+      if (private_writes.empty()) q.Array(private_writes, g.ops.size());
       const auto begins_before = [&](OpId operation, MotionSite site) {
         q.Step(); return Precedes(g.ops[operation.value], site, flow.dominators);
       };
@@ -241,11 +244,20 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       }
       for (const auto& use : g.uses) {
         q.Step(); const auto array = allocation(use); if (!array) continue;
+        if (!late_join[array->value] || incompatible_joins[array->value]) continue;
         const auto block = block_of(use);
         const auto* operation = std::get_if<OpId>(&use.owner);
         if (operation && use.role == OperandRole::kBase && private_writes[operation->value] == array) continue;
         const auto count = g.blocks[block.value].op_count;
         include(private_destinations[array->value], {block, operation ? g.ops[operation->value].order : count ? count - 1 : 0});
+      }
+      for (std::size_t i = 0; i < private_destinations.size(); ++i) {
+        q.Step();
+        auto& at = private_destinations[i];
+        if (!at) continue;
+        if (!g.blocks[at->block.value].op_count || cyclic[at->block.value] ||
+            !begins_before(OpId{static_cast<std::uint32_t>(i)}, *at) ||
+            !flow.dominators.Dominates({late_join[i]->value}, {at->block.value})) at.reset();
       }
       std::vector<OpId> ordered;
       q.Array(ordered, g.ops.size()); std::size_t count = 0;
@@ -258,9 +270,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
         // All first observations must follow every original prefix write.
         // Acyclic source/target sites retain one activation. Verify the raw
         // stored operand, since an alias's original read may still be live.
-        if (!g.blocks[at->block.value].op_count || cyclic[at->block.value] ||
-            !flow.dominators.Dominates({late_join[array->value]->value}, {at->block.value}) ||
-            !begins_before(OpId{i}, *at) ||
+        if (!begins_before(OpId{i}, *at) ||
             (value && !ValueAvailableAt(g, flow.dominators, *value, at->block, at->order))) {
           at.reset(); continue;
         }
@@ -287,9 +297,11 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       OpId tail{static_cast<std::uint32_t>(i)};
       MotionSite at{*targets[i], orders[i]};
       const auto& op = g.ops[i];
-      if (!first_write.empty() && first_write[i]) {
+      if (!private_destinations.empty() && private_destinations[i]) {
         at = *private_destinations[i];
-        next[i] = first_write[i]; tail = *last_write[i];
+        if (first_write[i]) {
+          next[i] = first_write[i]; tail = *last_write[i];
+        } else if (at.block == op.block && at.order == op.order + 1) continue;
       } else if (retain[i] || cyclic[at.block.value] ||
           !Precedes(op, at, flow.dominators) || (at.block == op.block && at.order == op.order + 1)) continue;
       const auto anchor = g.blocks[at.block.value].first_op.value + at.order;
