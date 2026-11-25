@@ -21752,3 +21752,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-9712/declaration/` 的 `LIVCacheWhiteListMatcher.ets`、
   `verified-comparison.json`、`native-comparison.json`、
   `two-slots-O{0,2}-recovered-runtime.log` 和 `verified-ctest.log`。
+
+### 第 10,659 条导入可选链参与成员调用（2026-11-25，Codex）
+
+- `f4824fd4` 修正快照分析的源码读取清单。已验证的模块 TDZ 守卫使用
+  原始 SSA 值，但同模块读取一起执行，因此不占一次源码读取。计算快照
+  最早使用点、构建和独立验证共用这份清单，原模块读取与守卫仍作为原有的
+  有序事件核验。`log.emit(settings?.state)` 可在取得 `emit` 之后按原顺序
+  读取受守卫的导入值，并保持其余实参和原接收者。
+- `SecCamService.isSupportSecureCamera`（12078263）及 record 12076552
+  完整导出。API 12/18 O0/O2 的独立夹具覆盖具名和计算属性、字符串转值、
+  两个实参、`catch`、空值、导入重绑定和替换 callee。Node 对比原始及正式
+  源码的值、异常和顺序。SDK 回编译夹具和原记录时，将引号包裹的合法出口
+  标识符转换为 SDK 接受的写法。原记录 O0/O2 仍有两项设备版本属性读取。
+- 第 10,501 至 11,100 条从 593/600 增至 594/600。仅第 10,659 条清单项
+  变化，已有的 2,979 份文件逐字节一致。进程峰值 RSS 为 212,336,640 字节。
+  16 项 CTest 中 12 项通过，`eager_snapshot_test` 与其源码封装、
+  `snapshot_optional_test` 在基线复现失败，后者的源码封装依赖未运行。
+  证据见 `build/review/ordered-10501/` 的 `SecCamService.mjs`、
+  `batch-comparison.json`、`verified-ctest.log` 及 `baseline-check/`。
