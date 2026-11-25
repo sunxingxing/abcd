@@ -21631,3 +21631,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   子方法 11393595 在 PC 0 从 Sendable 帧的第 1 槽读取，PC 3 保存
   SSA 值，PC 5 做 TDZ 检查。创建点为方法 11393769 的 PC 81，需核对
   实际帧和槽的值域证明。指令见 `build/review/ordered-9712/`。
+
+### 第 9,712 条普通闭包的 Sendable 槽值域（2026-11-25，Codex）
+
+- `ldsendablevar` 从当前模块的 Sendable 环境读取，`ldsendableclass`
+  从函数的 Sendable 类帧读取。普通同步模块复用入口的类存储投影，
+  核对一次分配和各槽的类值写入。提升函数先于类被发现时也使用同一投影。
+  逐个核对 record 内的方法写入、环境分配和跨 record 创建，遇到未知
+  字面量成员或不完整目标索引时保持保守。只有原始读取的成功 Commit
+  获得 `Language | Hole`，原 TDZ 检查和作用域证明继续成立。
+- 第 9,712 条的旧拒绝位于方法 11393595 的 PC 3。现在实际拒绝位于
+  入口方法 11393769 的 PC 17，原生诊断为 `SendableError::kTypeSpelling`。
+  `CacheWhiteElement` 的 `_act_src` 和 `offerList` 原始存储掩码均为
+  `GENERIC | undefined`（160）。构造器没有可证明该类型拼写的赋值。
+  当前还需能够表达此字段存储约束，并给普通闭包验证模块类声明的实际绑定。
+- API 12/18 O0/O2 的普通闭包和 API 18 O0/O2 带 catch 的变体通过值域
+  检查，继续在后续树阶段拒绝。API 18 O0/O2 的同模块槽改写变体在
+  值域检查拒绝。单位回归覆盖错误的指令来源、默认语言值条件不能代替
+  Sendable 槽前提，以及保留 Hole 的原始读值。200、201、400、800 个读取
+  闭包的定向运行耗时分别约 0.03、0.03、0.06、0.12 秒，测到后续树拒绝。
+- 第 9,301 至 9,900 条复扫仍有 598/600 条完整，2,994 份已有产物逐字节
+  一致。仅第 9,712、9,713 条失败条目的诊断变化。该批次峰值 RSS 为
+  170,491,904 字节。定向 CTest 14/14 通过，包含第 6,463 条的按方法导出。
+  证据位于 `build/review/ordered-9712/` 的 `comparison.json`、
+  `range-final/manifest.json`、`final-ctest.log` 和 `native/`。
