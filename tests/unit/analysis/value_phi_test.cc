@@ -218,6 +218,11 @@ void CheckOperandCorrespondence() {
   for (const auto count : {1U, 200U, 201U, 402U}) {
     const auto original = ScalarEquations(count, false, {1});
     const auto lowered = ScalarEquations(count, true, {1});
+    const auto identity = std::get<ValueIdentities>(AnalyzeValueIdentities(original));
+    Check(identity.collapsed_values == 0 && identity.canonical.size() == original.values.size());
+    Check(identity.allocated_bytes == identity.canonical.capacity() * sizeof(ValueId));
+    const auto exact = AnalyzeValueIdentities(original, {identity.allocated_bytes, identity.work});
+    Check(std::get<ValueIdentities>(exact).canonical == identity.canonical);
     const auto work = std::get<std::uint64_t>(check(original, lowered, parameters));
     if (count == 201) work_at_201 = work;
     if (count == 402) Check(work <= 3 * work_at_201);
