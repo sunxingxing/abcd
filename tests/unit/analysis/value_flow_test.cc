@@ -49,6 +49,16 @@ int main() {
   Check(proof->allocated_bytes != 0);
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(graph, {proof->allocated_bytes, proof->work})));
   Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph, {proof->allocated_bytes - 1, proof->work})) == ValueAvailabilityError::kResourceLimit);
+  for (const std::size_t value_count : {200, 201, 402}) {
+    auto sparse = ParallelEdges();
+    while (sparse.values.size() < value_count) {
+      const auto index = static_cast<std::uint32_t>(sparse.values.size());
+      sparse.values.push_back({EntryDefinition{ParameterEntry{index}}, ValueKinds::Language(), {}});
+    }
+    const auto checked = VerifyValueFlow(sparse);
+    const auto* sparse_proof = std::get_if<ValueFlowProof>(&checked);
+    Check(sparse_proof && sparse_proof->allocated_bytes == proof->allocated_bytes);
+  }
   graph.uses[3].incoming = EdgeId{0};
   Check(std::get<ValueAvailabilityError>(VerifyValueFlow(graph)) == ValueAvailabilityError::kInvalidPhi);
   graph.uses[3].incoming = EdgeId{1};

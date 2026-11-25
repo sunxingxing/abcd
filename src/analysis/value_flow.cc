@@ -1,5 +1,6 @@
 #include "value_flow.h"
 #include "phased_availability_scope.h"
+#include "value_use_topology.h"
 
 #include <algorithm>
 #include <limits>
@@ -298,7 +299,8 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
     quota.Work(graph.uses.size());
     quota.Work(graph.uses.size());
     quota.Work(graph.uses.size());
-    if (const auto error = VerifyValueUses(graph, graph.uses.size()))
+    const auto uses = VerifyValueUseTopology(graph, graph.uses.size());
+    if (const auto* error = std::get_if<ValueGraphError>(&uses))
       throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
     std::vector<std::size_t> predecessors;
     auto flow = ReadFlow(graph, quota, predecessors);
@@ -323,11 +325,7 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
           Error::kUnreachableBlock);
     }
     std::vector<PhiKey> keys;
-    std::vector<std::size_t> counts;
-    quota.Reserve(keys, graph.uses.size());
-    quota.Reserve(counts, graph.values.size());
-    quota.Work(graph.values.size());
-    counts.resize(graph.values.size());
+    quota.Reserve(keys, std::get<ValueUseTopology>(uses).live_phi_inputs);
     for (const auto& use : graph.uses) {
       quota.Work();
       if (use.life != ValueLife::kLive) continue;
@@ -340,7 +338,6 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
       } else {
         const auto phi_owner = std::get<ValueId>(use.owner);
         const auto phi = std::get<PhiDefinition>(graph.values[phi_owner.value].origin);
-        ++counts[phi_owner.value];
         if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
           Require(edge->value < graph.edges.size(), Error::kInvalidPhi);
           const auto& incoming = graph.edges[edge->value];
@@ -357,24 +354,27 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
         }
       }
     }
-    // Sorting sparse occurrence keys detects duplicate parallel-edge inputs
-    // without a dense values-by-edges table or one CFG scan per phi.
+    // Walk the sorted phi inputs against their definitions. Real edge IDs
+    // distinguish parallel predecessors. Method entry has its own key.
     std::sort(keys.begin(), keys.end(), [&](const PhiKey& a, const PhiKey& b) {
       quota.Work();
       return a < b;
     });
-    for (std::size_t i = 1; i < keys.size(); ++i) {
-      quota.Work();
-      Require(keys[i - 1] != keys[i], Error::kInvalidPhi);
-    }
+    std::size_t next = 0;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {
       quota.Work();
       const auto& value = graph.values[i];
       const auto* phi = std::get_if<PhiDefinition>(&value.origin);
       if (!phi || value.life != ValueLife::kLive) continue;
       const auto expected = predecessors[phi->block.value] + (phi->block.value == 0);
-      Require(counts[i] == expected && expected != 0, Error::kInvalidPhi);
+      Require(expected != 0 && expected <= keys.size() - next, Error::kInvalidPhi);
+      for (std::size_t input = 0; input < expected; ++input, ++next) {
+        quota.Work();
+        Require(keys[next].phi.value == i && (input == 0 || keys[next] != keys[next - 1]),
+                Error::kInvalidPhi);
+      }
     }
+    Require(next == keys.size(), Error::kInvalidPhi);
     return ValueFlowProof{graph.revision, graph.cfg_revision,
                           budget.work - quota.Remaining().work,
                           budget.bytes - quota.Remaining().bytes, std::move(*dominators)};

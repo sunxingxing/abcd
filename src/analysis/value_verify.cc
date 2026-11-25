@@ -1,16 +1,17 @@
-#include "abcd/analysis/value_ir.h"
+#include "value_use_topology.h"
 
 #include <new>
 #include <stdexcept>
 
 namespace abcd::analysis {
-std::optional<ValueGraphError> VerifyValueUses(
+std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
     const ValueProgram& program, std::size_t scratch_bytes) {
   if (program.uses.size() > scratch_bytes)
     return ValueGraphError::kResourceLimit;
   if (!program.phases.empty() && program.phases.size() != program.blocks.size())
     return ValueGraphError::kDefinition;
   try {
+    ValueUseTopology topology;
     std::vector<std::uint8_t> linked(program.uses.size());
     for (std::size_t index = 0; index < program.values.size(); ++index) {
       const auto& definition = program.values[index];
@@ -127,13 +128,21 @@ std::optional<ValueGraphError> VerifyValueUses(
             !std::holds_alternative<ValueId>(use.operand) ||
             !std::holds_alternative<PhiDefinition>(program.values[phi.value].origin))
           return ValueGraphError::kUseOwner;
+        ++topology.live_phi_inputs;
       }
     }
-    return {};
+    return topology;
   } catch (const std::bad_alloc&) {
     return ValueGraphError::kResourceLimit;
   } catch (const std::length_error&) {
     return ValueGraphError::kResourceLimit;
   }
+}
+
+std::optional<ValueGraphError> VerifyValueUses(
+    const ValueProgram& program, std::size_t scratch_bytes) {
+  const auto checked = VerifyValueUseTopology(program, scratch_bytes);
+  if (const auto* error = std::get_if<ValueGraphError>(&checked)) return *error;
+  return {};
 }
 }  // namespace abcd::analysis
