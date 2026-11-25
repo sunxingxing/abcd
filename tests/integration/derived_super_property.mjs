@@ -27,14 +27,29 @@ const cases = [
   {name: 'spread', args: '...args', body: 'super(...args); this.first = [280]; this.second = super.read(7);'},
   {name: 'uninitialized', body: 'this.second = super.read(7); super(mode);', refused: true},
   {name: 'unknown_key', args: 'mode, key', body: `${initialize} this.second = super[key];`, refused: true},
-  {name: 'effectful_store', args: 'mode, rhs', body: `${initialize} super.read = rhs();`, refused: true},
-  {name: 'array_spread_store', args: 'mode, input', body: 'super(mode); super.read = [...input];', refused: true},
-  {name: 'object_spread_store', args: 'mode, input', body: 'super(mode); super.read = {...input};', refused: true},
-  {name: 'object_key_store', args: 'mode, key', body: 'super(mode); super.read = {[key]: 1};', refused: true},
-  {name: 'object_prototype_store', args: 'mode, proto', body: 'super(mode); super.read = {__proto__: proto};', refused: true},
+  {name: 'effectful_store', args: 'mode, rhs', body: `${initialize} super.read = rhs();`},
+  {name: 'array_spread_store', args: 'mode, input', body: 'super(mode); super.read = [...input];'},
+  {name: 'object_spread_store', args: 'mode, input', body: 'super(mode); super.read = {...input};'},
+  {name: 'object_key_store', args: 'mode, key', body: 'super(mode); super.read = {[key]: 1};'},
+  {name: 'object_prototype_store', args: 'mode, proto', body: 'super(mode); super.read = {__proto__: proto};'},
 ];
 
-async function evaluate(file) {
+function storedOperand(name, observe, scenario) {
+  switch (name) {
+    case 'effectful_store': return () => observe('rhs', 17);
+    case 'array_spread_store': {
+      const input = [0];
+      Object.defineProperty(input, '0', {get() { return observe('array element', 17); }});
+      return input;
+    }
+    case 'object_spread_store': return {get value() { return observe('spread getter', 17); }};
+    case 'object_key_store': return {toString() { return observe('key conversion', 'converted'); }};
+    case 'object_prototype_store': return scenario === 'plain' ? null : Object.prototype;
+    default: return undefined;
+  }
+}
+
+async function evaluate(file, name) {
   const {Base, default: Child} = await import(pathToFileURL(file).href);
   Object.defineProperty(Child.prototype, 'read', {
     get() { throw new EvalError(); },
@@ -45,6 +60,11 @@ async function evaluate(file) {
     for (const scenario of ['plain', 'getter', 'setter', 'method', 'uncallable']) {
       const notes = [];
       const failure = new SyntaxError();
+      const operand = storedOperand(name, (event, value) => {
+        notes.push(event);
+        if (scenario === 'getter') throw failure;
+        return value;
+      }, scenario);
       for (const key of ['read', '1']) {
         Object.defineProperty(Base.prototype, key, {
           configurable: true,
@@ -66,9 +86,10 @@ async function evaluate(file) {
         });
       }
       try {
-        const result = new Child(mode);
+        const result = new Child(mode, operand);
         const {token, first, written, second} = result;
-        outcomes.push({token, first, written, second: typeof second === 'function' ? 'function' : second, notes});
+        const prototype = name === 'object_prototype_store' && Object.getPrototypeOf(written) === operand;
+        outcomes.push({token, first, written, prototype, second: typeof second === 'function' ? 'function' : second, notes});
       } catch (error) {
         outcomes.push({error: error.name, same: error === failure, notes});
       }
@@ -85,7 +106,7 @@ try {
     const original = join(temp, name + '.mjs');
     writeFileSync(input, text);
     writeFileSync(original, text);
-    const expected = refused ? undefined : await evaluate(original);
+    const expected = refused ? undefined : await evaluate(original, name);
     for (const level of [0, 2]) {
       const output = join(temp, `${name}-O${level}`);
       const abc = output + '.abc';
@@ -105,13 +126,13 @@ try {
         continue;
       }
       const source = join(output, record.source);
-      assert.deepEqual(await evaluate(source), expected, label);
+      assert.deepEqual(await evaluate(source, name), expected, label);
       if (name === 'named_call') {
         const mutation = output + '-wrong-base.mjs';
         const printed = readFileSync(source, 'utf8');
         assert.match(printed, /super\.read/);
         writeFileSync(mutation, printed.replaceAll('super.read', 'this.read'));
-        assert.notDeepEqual(await evaluate(mutation), expected, 'must detect an incorrect lookup base');
+        assert.notDeepEqual(await evaluate(mutation, name), expected, 'must detect an incorrect lookup base');
       }
     }
   }

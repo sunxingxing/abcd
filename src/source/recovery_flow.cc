@@ -24,7 +24,6 @@
 #include "parameter_recovery.h"
 #include "phased_parameter_defaults.h"
 #include "recovery_scratch.h"
-#include "super_store.h"
 #include "switch_syntax.h"
 #include "template_tree.h"
 namespace abcd::source {
@@ -114,14 +113,6 @@ class FlowBuilder {
   RecoveryFlow Run() {
     if (tree_.class_inner) VerifyClassInnerScope(tree_, budget_);
     VerifyAllSwitchSyntax(tree_, budget_);
-    const auto super_rhs = SuperStoreRhsSafety(tree_, budget_);
-    if(!super_rhs.empty()) for(const auto& node:tree_.expressions) {
-      budget_.Step();
-      if(const auto* a=std::get_if<AssignmentExpr>(&node.expression))
-        if(const auto* m=std::get_if<MemberTarget>(&a->target);m && a->lookup==analysis::PropertyLookup::kSuper)
-          RequireTree(a->value.value<super_rhs.size() && super_rhs[a->value.value],Error::kOwnership);
-    }
-
     const auto normalized=NormalizeBindingProjection(tree_.symbols.size(),projection_.aliases,projection_.storage,budget_);
     if(normalized){projection_.aliases=normalized->aliases;projection_.storage=normalized->storage;}
     result_.scopes.reset();
@@ -1402,7 +1393,9 @@ class FlowBuilder {
     return result;
   }
   Point Expr(ExprId id,Context context){tasks_.push_back(Expression{id,context});return expressions_[id.value];}
-  Point Property(ExprId site,ExprId base,MemberKey key,FlowReferenceKind kind,Point access,const Context& context, analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject) {
+  Point Property(ExprId site,ExprId base,MemberKey key,FlowReferenceKind kind,Point access,const Context& context,
+      analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject,
+      std::optional<ExprId> after_reference = {}) {
     RequireTree(result_.properties.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     const FlowPropertyId id{static_cast<std::uint32_t>(result_.properties.size())};
     const auto acquisition=New({FlowEventKind::kPropertyReference,{},{},site});
@@ -1428,7 +1421,8 @@ class FlowBuilder {
         CallbackEffects() : NormalPropertyReceiverEffects(base,result_.normal_kinds,resources));
     const auto conversion=phase(FlowPropertyPhase::kKey,NormalPropertyKeyEffects(key,result_.normal_kinds,resources));
     if(!result_.actions.empty())result_.actions[site.value]->before=receiver;
-    Link(receiver,conversion);Link(conversion,access);
+    Link(receiver,after_reference ? Expr(*after_reference,context.Operand(conversion)) : conversion);
+    Link(conversion,access);
     FlowPropertyReference reference{acquisition,receiver,conversion,access,context.next,kind,site,base,key,context.Exceptions(),context.owner};
     reference.lookup = lookup;
     if(result_.original) {
@@ -1949,8 +1943,13 @@ class FlowBuilder {
       Link(start,Expr(member->base,context.Operand(next)));return;
     }
     if(const auto* assignment=std::get_if<AssignmentExpr>(&node))if(const auto* member=std::get_if<MemberTarget>(&assignment->target)) {
-      auto next=Property(at.id,member->base,member->key,FlowReferenceKind::kWrite,effect,context,assignment->lookup);
-      Link(next,Expr(assignment->value,context.Operand(result_.properties.back().receiver)));
+      // Native super acquires its base before the RHS. Make this effect
+      // visible to the same snapshot-motion proof used by ordinary operands.
+      const bool super = assignment->lookup == analysis::PropertyLookup::kSuper;
+      auto next=Property(at.id,member->base,member->key,FlowReferenceKind::kWrite,effect,context,
+          assignment->lookup,super ? std::optional{assignment->value} : std::nullopt);
+      const auto receiver=result_.properties.back().receiver;
+      Link(next,super ? receiver : Expr(assignment->value,context.Operand(receiver)));
       if(const auto* key=std::get_if<ComputedKey>(&member->key))next=Expr(key->expression,context.Operand(next));
       Link(start,Expr(member->base,context.Operand(next)));return;
     }

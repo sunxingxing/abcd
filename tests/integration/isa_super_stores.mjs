@@ -9,4 +9,32 @@ for(const fail of [false,true])for(const value of [undefined,null,0,-0,NaN,1n,'x
   const results=[];for(const who of [receiver,A])for(const name of ['named','computed'])if(typeof who[name]==='function'){try{results.push(who[name](value));}catch(e){results.push([e.name,e.message]);}}
   return {trace,results};};assert.deepEqual(await run(sources[0]),await run(sources[1]));++cases;
 }
+const {A: Recovered} = await import('data:text/javascript;base64,' + Buffer.from(sources[1]).toString('base64'));
+if (typeof Recovered.prototype.f === 'function') {
+  // Ark looks up the current super base at the store. The original JS text
+  // runs under a different ordering in Node, so use the pinned order here.
+  for (const failure of [undefined, 'rhs', 'setter']) {
+    const events = [];
+    const receiver = new Recovered();
+    const marker = new Error('original failure');
+    const previous = {set value(_) { events.push('previous setter'); }};
+    const following = {set value(value) {
+      events.push(['following setter', this === receiver, value]);
+      if (failure === 'setter') throw marker;
+    }};
+    Object.setPrototypeOf(Recovered.prototype, previous);
+    let caught;
+    try {
+      receiver.f(() => {
+        events.push('rhs');
+        Object.setPrototypeOf(Recovered.prototype, following);
+        if (failure === 'rhs') throw marker;
+        return 31;
+      });
+    } catch (error) { caught = error; }
+    assert.equal(caught, failure ? marker : undefined);
+    assert.deepEqual(events, failure === 'rhs' ? ['rhs'] : ['rhs', ['following setter', true, 31]]);
+    ++cases;
+  }
+}
 console.log(JSON.stringify({cases}));
