@@ -1,5 +1,6 @@
 #include "abcd/abc/string_entity.h"
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdlib>
@@ -7,13 +8,15 @@
 #include <vector>
 
 #include "abcd/corpus/abc_file.h"
+#include "../../../src/abc/metadata_cursor.h"
 
 namespace {
 void Check(bool condition) {
   if (!condition) std::abort();
 }
 abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
-                             std::size_t budget = 1024) {
+                             std::size_t budget = 1024,
+                             bool check_changed = false) {
   using namespace abcd::abc;
   std::vector<std::uint8_t> bytes(kDynamicHeaderSize);
   bytes.insert(bytes.end(), payload.begin(), payload.end());
@@ -22,7 +25,6 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   Check(fd >= 0);
   Check(write(fd, bytes.data(), bytes.size()) ==
         static_cast<ssize_t>(bytes.size()));
-  close(fd);
   auto opened = abcd::corpus::AbcFile::Open(path);
   Check(std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
   Header header;
@@ -32,6 +34,11 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   header.file_size = bytes.size();
   const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
   auto result = ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget});
+  {
+    MetadataReadWindow window(file);
+    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
+    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
+  }
   Check(std::get<MetadataError>(ReadStringEntity(file, header, {0})) ==
         MetadataError::kReference);
   Check(std::get<MetadataError>(ReadStringEntity(
@@ -40,6 +47,18 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   Check(std::get<MetadataError>(
             ReadStringEntity(file, header, {kDynamicHeaderSize})) ==
         MetadataError::kUnsupportedProfile);
+  if (check_changed) {
+    header.profile = ProfileId::kDynamic1206;
+    MetadataReadWindow window(file);
+    Check(ReadStringEntity(file, header, {kDynamicHeaderSize}, {budget}) == result);
+    const char replacement = 'z';
+    Check(pwrite(fd, &replacement, 1, kDynamicHeaderSize + 1) == 1);
+    const timespec changed[]{ {0, UTIME_OMIT}, {1, 0} };
+    Check(futimens(fd, changed) == 0);
+    Check(std::get<MetadataError>(ReadStringEntity(file, header, {kDynamicHeaderSize})) ==
+          MetadataError::kFileChanged);
+  }
+  close(fd);
   unlink(path);
   return result;
 }
@@ -49,6 +68,16 @@ int main() {
   using namespace abcd::abc;
   Check(std::get<std::u16string>(Read({1, 0})).empty());
   Check(std::get<std::u16string>(Read({7, 'a', 'b', 'c', 0})) == u"abc");
+  Check(std::get<std::u16string>(Read({3, 'a', 0}, 1024, true)) == u"a");
+  const auto units = kMetadataWindowBytes;
+  const auto tag = 2 * units + 1;
+  std::vector<std::uint8_t> spanning{static_cast<std::uint8_t>((tag & 0x7f) | 0x80),
+                                      static_cast<std::uint8_t>(tag >> 7)};
+  spanning.insert(spanning.end(), units, 'a');
+  spanning.push_back(0);
+  Check(std::get<std::u16string>(Read(spanning, 4 * units)) == std::u16string(units, u'a'));
+  spanning.pop_back();
+  Check(std::get<MetadataError>(Read(spanning, 4 * units)) == MetadataError::kTruncated);
   Check(std::get<std::u16string>(Read({4, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0})) ==
         std::u16string({0x00e9, 0x20ac}));
   Check(std::get<std::u16string>(Read({2, 0xc0, 0x80, 0})) ==

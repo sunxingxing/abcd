@@ -46,6 +46,29 @@ constexpr std::uint32_t kSurrogatePairUnits = 2;
 
 }  // namespace
 
+MetadataReadWindow::MetadataReadWindow(const corpus::AbcFile& file)
+    : previous_(active_), file_(file) {
+  active_ = this;
+}
+
+MetadataReadWindow::~MetadataReadWindow() { active_ = previous_; }
+
+std::optional<std::size_t> MetadataReadWindow::CopyAt(
+    std::uint32_t offset, std::span<std::uint8_t> target) {
+  if (offset < start_ || offset - start_ >= size_) {
+    const auto start = static_cast<std::uint32_t>(offset - offset % bytes_.size());
+    const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(bytes_.size(), file_.Size() - start));
+    size_ = 0;
+    if (file_.ReadAt(start, std::span(bytes_).first(size))) return {};
+    start_ = start;
+    size_ = size;
+  }
+  const auto begin = offset - start_;
+  const auto size = std::min(target.size(), size_ - begin);
+  std::copy_n(bytes_.data() + begin, size, target.data());
+  return size;
+}
+
 MetadataCursor::MetadataCursor(const corpus::AbcFile& file,
                                std::uint32_t offset, std::uint32_t limit)
     : file_(file), position_(offset), limit_(limit) {}
@@ -55,11 +78,18 @@ std::uint32_t MetadataCursor::Position() const { return position_; }
 std::variant<std::uint8_t, MetadataError> MetadataCursor::U8() {
   if (position_ >= limit_) return MetadataError::kTruncated;
   if (position_ < buffer_start_ || position_ >= buffer_end_) {
-    buffer_start_ = position_;
-    const auto length = static_cast<std::size_t>(
-        std::min<std::uint32_t>(kWindowBytes, limit_ - position_));
-    if (file_.ReadAt(position_, std::span(buffer_).first(length)))
+    buffer_end_ = 0;
+    auto length = std::min(buffer_.size(), static_cast<std::size_t>(limit_ - position_));
+    const auto target = std::span(buffer_).first(length);
+    if (auto* window = MetadataReadWindow::active_;
+        window && &window->file_ == &file_ && limit_ <= file_.Size()) {
+      const auto copied = window->CopyAt(position_, target);
+      if (!copied) return MetadataError::kRead;
+      length = *copied;
+    } else if (file_.ReadAt(position_, target)) {
       return MetadataError::kRead;
+    }
+    buffer_start_ = position_;
     buffer_end_ = position_ + static_cast<std::uint32_t>(length);
   }
   return buffer_[position_++ - buffer_start_];
