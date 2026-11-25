@@ -22558,3 +22558,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   为 169,246,720 字节。证据见 `build/review/ordered-12901/next-13797/`
   下的 `tail-comparison.json`、`native-comparison.json`、
   `final-ctest.log` 和 `initialized-guard-baseline.log`。
+
+### 普通流的私有数组恢复顺序与全量复扫（2026-11-25，Codex）
+
+- 含词法代际修复的固定构建全量导出 13,974 条。13,961 条完整，9 条
+  为无方法的注解或外部模块记录，2 条拒绝，2 条保留部分源码。峰值 RSS
+  为 341,344,256 字节。失败记录为第 59、793、7,267、8,183 条，详见
+  `build/review/ordered-12901/next-13797/full-summary.json`。
+- 第 59 条 `seedrandom` 和第 793 条 `protobuf` 均在普通流的私有数组
+  恢复运行前触发了共同的字面量检查。`9254854a` 在普通及分阶段的恢复
+  都提交投影后执行同一项检查，仍由独立验证器核对原始数组分配、索引定义、
+  可观察事件和异常。无需新增样本匹配或改变私有初始化的语义条件。
+- 前 900 条有 891 条完整、9 条仅结构。只有第 59 和 793 条清单变化，
+  4,467 份已有产物逐字节一致，峰值 RSS 为 245,334,016 字节。两份
+  恢复源码通过 Node 语法检查。7 项定向 CTest 通过，覆盖数组操作数保留、
+  前后置更新、共享转换、用户 catch、继承 setter 及 200/201 批次。
+  两项源码测试在修复前均失败。证据见
+  `build/review/ordered-1/next-59/` 的 `prefix-comparison.json`、
+  `ctest-red.log`、`ctest-green.log` 与 `staged-differential.log`。
+- 第 7,267 条仍保留词法槽范围诊断，第 8,183 条仍有构树位置缺口。
+  这两个结果已在含 `9254854a` 的定向导出中复现。
