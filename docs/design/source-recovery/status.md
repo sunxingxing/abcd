@@ -21843,3 +21843,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   判定分开，留下了一条跨越前次快照更新的虚假路径。证据见
   `build/review/ordered-10916/` 的 `read.log`、`stage-ctest.log`、
   `unit-red.log` 和 `step-origins.log`。
+
+### 第 10,916 条完整恢复共享分支与循环步进快照（2026-11-25，Codex）
+
+- `5d03edd4` 把带语句前缀的短路分支恢复为显式控制路径。每次测试在
+  自己的边上执行并行复制或步进快照，再进入共享分支、继续测试或走末尾
+  分支。共享分支只生成一次，独立树验证按原始边逐一核对复制和实际的
+  `break` 目标。最末分支的 `continue` 与它的快照更新在同一路径上。
+- `MyAppOperationManager`（12449879）完整导出，包含
+  `resolveMultiOperation` 和 `getMpgPointCodeListForAlwaysQuery`。
+  原样 ArkTS 经 SDK API 18 O0/O2 回编译。O0/O2 决策源码测试共做
+  12,800 项 Node 行为对照，新场景覆盖跨迭代的值、直接 `continue` 和
+  第二次迭代的 `next`、`done`、`value` 各自抛错。复链旧树构建对象后的
+  真实记录仍复现第二个方法的拒绝。25 项 CTest 中 23 项通过，余下两项
+  `retained_decision_prefix_test` 与 `phased_decision_prefix_test` 在
+  同一基线复现。
+- 第 10,501 至 11,100 条从 597/600 增至 598/600。仅目标清单项变化，
+  原有 2,973 份文件逐字节一致。另六份已有源码及其位置映射改用直接
+  分支。将合法出口标识符的引号转成 SDK 接受的写法后，旧有记录的
+  12 次 API 18 O0/O2 回编译中 11 次通过。`NFCLandingMemberLocalService`
+  的 O2 优化器断言在旧产物上同样复现。进程峰值 RSS 为 210,665,472 字节。
+  证据见 `build/review/ordered-10916/` 的 `comparison.json`、
+  `MyAppOperationManager.ets`、`verified-decision-ctest.log`、
+  `verified-statements.log`、`record-before-decision/` 和 `recompile-neighbors/`。
