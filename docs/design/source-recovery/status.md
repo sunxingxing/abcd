@@ -22681,3 +22681,10 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-1/next-7267/handler.L59r2J/` 下的
   `doAction.source-fragment.txt`、`doAction.fragment.json`、
   `ordinary-handler-comparison.json`、`frame-audit.json` 和 `ctest.log`。
+
+### 第 7,267 条 doAction 可读源码（2026-11-25）
+
+已将已恢复的方法和嵌套回调整理为
+[标注 INCOMPLETE 的可读片段](../../validation/AIXDecisionCloudFeatureAction.doAction.md)。
+核对原片段后按绑定重命名，比较完整草稿的语法树节点种类及 481 个标识符
+对应的声明位置。外层 catch 单独标明两条关闭失败来路。此次交付为阅读稿。
