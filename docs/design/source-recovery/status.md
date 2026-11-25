@@ -22518,3 +22518,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/ordered-12901/next-13553/` 的 `source-verification.json`、
   `range-comparison.json`、`native-behavior.json` 和 `regression-ctest.log`。
   下一条为 `H5AppUtils`（14735111），方法 14735368 的树语义校验拒绝。
+
+### 第 13,558 条的对象解构读取（2026-11-25，Codex）
+
+- `H5AppUtils.composeRPCBody`（14735368）的原始 PC 43、54、65 读取
+  三个被排除属性，PC 77 构造剩余对象。三个读取结果均无后续 SSA 用户。
+  旧树仍执行读取，但源码模式要求每个参与读取有赋值目标，独立校验拒绝
+  把这些裸读取拼进模式。故障在 API 12/18 的 O0/O2 独立样例中重现。
+- `b4c546db` 在求值计划中保留已经核对的模式目标。树验证复用该计划，
+  保留有副作用或会抛错的读取与剩余复制，并继续校验原始读取次序、异常
+  和词法身份。84 个新增 Node 源码行为对照、原有对象解构 ISA 测试及
+  8 项定向 CTest 通过。200/201/400/800 个字段结果全部未使用时仍能
+  完整输出，800 字段样例约 60 毫秒，峰值 RSS 为 37,322,752 字节。
+- 正式导出 2,080 字节，目标方法有 53 条位置映射。原文件通过 Node
+  语法检查。API 18 SDK 要求导出别名为标识符，运行对照时只把六个合法
+  标识符别名去引号。以同样方式从测试副本暴露目标函数后，两份回编译
+  ABC 各与原始 ABC 在 204 个场景中的结果、异常及 getter 顺序一致。
+- 第 12,901 至 13,974 条由 1,072/1,074 增至 1,073/1,074，5,364 份已有
+  产物逐字节相同，进程峰值 RSS 为 169,410,560 字节。证据见
+  `build/review/ordered-12901/next-13558/` 的 `native-comparison.json`、
+  `range-comparison.json`、`discard-regression-red.log`、`object-rest-isa.log`
+  和 `final-ctest.log`。尾段余第 13,797 条 `NebulaUtil`（14925575）。
