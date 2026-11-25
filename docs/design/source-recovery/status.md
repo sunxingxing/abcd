@@ -21708,3 +21708,21 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   169,689,088 字节。证据在 `build/review/ordered-9712/clone/` 的
   `range/manifest.json`、`comparison.json`、`slot-guards.json`、
   `final-ctest.log` 和 `baseline-omissions.log`。
+
+### 第 9,712 条复用命名 TDZ 守卫证明（2026-11-25，Codex）
+
+- `cf15f3da` 让 Sendable 槽读取使用普通词法槽的 `ProveGuardedReads`。
+  同一套 SSA 身份、支配、效果顺序和异常来边校验确定读取及守卫的归属。
+  解码测试覆盖正常复制、混合 catch 来边以及守卫前插入可观察操作；图级
+  变体验证纯复制与拆块通过，未经守卫的值逃入 catch 仍拒绝。
+- 原始方法 11393595 和 11393682 均证明 PC 0 对第 1 槽的读取由
+  PC 5 守卫。API 12/18 的 O0/O2 构造器闭包与 API 18 O0/O2 双层闭包
+  也通过原始守卫校验，后两项保留各自的 catch 归属。探针使用先前核对的
+  入口槽数和类创建模块域。真实记录仍停在源码求值阶段，需将这个槽与
+  模块级 `CacheWhiteElement` 类声明绑定并验证实际生成的位置和名字。
+- 第 9,301 至 9,900 条重新导出，599/600 条完整。600 条清单项和
+  2,997 份其他产物与改动前逐字节一致，进程峰值 RSS 为 169,263,104 字节。
+  11 项定向 CTest 通过，包含第 6,463 条凭证筛选方法回归。证据在
+  `build/review/ordered-9712/binding/` 的 `real-clone-pairs.log`、
+  `nested-O0-pairs.log`、`nested-O2-pairs.log`、`comparison.json` 和
+  `verified-ctest.log`。
