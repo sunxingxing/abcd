@@ -174,7 +174,96 @@ async function observeReference(Derived, fault) {
   return {log, result};
 }
 
+async function observeSelection(Item, enabled, inputKind, fault) {
+  const events = [];
+  const marker = new Error(fault);
+  function event(name, value) {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  }
+  const target = {
+    get outer() {
+      return event('outer getter', function(value) {
+        assert.equal(this, target);
+        return event('outer call', value);
+      });
+    },
+  };
+  const payload = {get next() { return event('next', 8); }};
+  const input = {
+    get inner() {
+      return event('inner getter', function(value) {
+        assert.equal(this, input);
+        event('inner call', value);
+        return payload;
+      });
+    },
+  };
+  const state = {
+    get enabled() {
+      if (fault === 'replace') Object.defineProperty(target, 'outer', {
+        configurable: true, value() { return event('replacement', -9); },
+      });
+      return event('enabled', enabled);
+    },
+    get input() { return event('input', inputKind === 'object' ? input : inputKind === 'null' ? null : undefined); },
+    get method() { return event('method key', 'outer'); },
+    get member() { return event('member key', 'inner'); },
+  };
+  const item = new Item(target, state);
+  const update = item.update;
+  const normalize = value => value === marker ? 'caught' : value === payload ? 'inner result' : value;
+  try {
+    const result = await update(async () => event('await', 7));
+    return [events, normalize(result), normalize(item.selected)];
+  } catch (error) {
+    assert.equal(error, marker);
+    return [events, 'thrown', normalize(item.selected)];
+  }
+}
+
+async function checkSelectedReferences() {
+  const named = 'this.selected = this.target.outer(this.state.enabled && this.state.input?.inner(result));';
+  const bodies = [
+    ['named', named],
+    ['computed', 'this.selected = this.target[this.state.method](this.state.enabled && this.state.input?.[this.state.member](result));'],
+    ['caught', `try { ${named} } catch (error) { return error; }`],
+    ['loop', `for (let i = 0; i < 2; ++i) ${named}`],
+    ['optional-chain', 'this.selected = this.target.outer(this.state.enabled && this.state.input?.inner(result)?.next);'],
+  ];
+  for (const [name, body] of bodies) {
+    const code = `export class Item extends Object {
+      constructor(target, state) {
+        super();
+        this.target = target;
+        this.state = state;
+        this.update = async (lookup) => {
+          const result = await lookup();
+          ${body}
+          return this.selected;
+        };
+      }
+    }`;
+    const {Item: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const api of [12, 18]) {
+      // O2 puts the short-circuit and optional exits on the same phi. O0
+      // emits a second result phi connected by a separate transfer.
+      const label = `selection-${name}-api${api}`;
+      const {row, output} = compile(label, 2, code, api);
+      assert.ok(row.source_complete, `${label} ${JSON.stringify(row.source_failure)}`);
+      const {Item: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const enabled of [false, 0, true]) for (const input of ['null', 'undefined', 'object'])
+        for (const fault of ['', 'await', 'outer getter', 'enabled', 'input', 'method key', 'member key',
+          'inner getter', 'inner call', 'next', 'outer call', 'replace'])
+          assert.deepEqual(await observeSelection(recovered, enabled, input, fault),
+            await observeSelection(original, enabled, input, fault), `${label} ${enabled} ${input} ${fault}`);
+    }
+  }
+}
+
 try {
+  await checkSelectedReferences();
   let comparisons = 0;
   for (const [name, body, state] of [
     ['await', 'await schedule(); return this.value;'],
