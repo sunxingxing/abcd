@@ -21790,3 +21790,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   后仍于第 93 行复现。证据见 `build/review/ordered-10732/` 的
   `MBoxCubeProviderView.ets`、`comparison.json`、`owners.log`、
   `verified-ctest.log` 和 `baseline-check/`。
+
+### 第 10,767 条数组展开读取捕获的派生接收者（2026-11-25，Codex）
+
+- `c78c9fa7` 将已经证明通过的接收者初始化检查与原始读取配对。数组
+  初始化的使用计数只观察实际源码读取。构建和验证仍按原顺序重放读取与
+  VM 守卫，沿用接收者初始化以及有序求值证明。第 10,767 条
+  `MBoxPaymentTabView`（12238046）的箭头函数（12238336）在此之前把
+  初始化检查的 VM 输入算成了另一次源码读取，导致展开操作数被拒绝。
+- 真实记录完整导出，正式 ArkTS 经 SDK API 18 O0/O2 回编译。API 12/18
+  O0/O2 的独立夹具在 Node 对照了 160 项行为，覆盖替换接收者、嵌套闭包、
+  多次和嵌套展开、捕获异常、挂起、取值和赋值顺序。另用 API 18 O0/O2
+  验证了在 `super()` 之前执行闭包的对照仍保留缺口。7 项定向 CTest 全部
+  通过，包含数组初始化、派生接收者、实际词法 `super` 和第 6,463 条。
+- 第 10,501 至 11,100 条从 595/600 增至 596/600。仅第 10,767 条清单项
+  变化，已有的 2,985 份文件逐字节一致。进程峰值 RSS 为 209,469,440 字节。
+  证据见 `build/review/ordered-10767/` 的 `MBoxPaymentTabView.ets`、
+  `comparison.json`、`verified-ctest.log` 和 `range.log`。
