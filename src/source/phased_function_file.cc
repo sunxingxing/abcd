@@ -235,14 +235,19 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       const GeneratorNames names{file, header, index, method.offset};
       auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, left.bytes);
       if (const auto* error = std::get_if<abc::MetadataError>(&folded)) throw PhasedFileFailure{*error};
-      auto normalized = std::get<ArrayPatternBody>(std::move(folded));
+      auto* normalized = std::get_if<ArrayPatternBody>(&folded);
       // The remapper borrows both live bodies; include all returned arenas in
-      // the live grant before allocating its verification scratch.
-      arena(normalized.body.instructions); arena(normalized.body.tries); arena(normalized.body.handlers);
-      arena(normalized.source_pcs); arena(normalized.sites);
-      arena(normalized.folds);
-      const ProtocolRebaseInput relocation{body, normalized.body, source_pcs,
-          normalized.source_pcs, normalized.folds, awaits, yields, header.profile};
+      // the live grant before allocating its verification scratch. Without a
+      // fold both sides borrow the original working body and its coordinates.
+      if (normalized) {
+        arena(normalized->body.instructions); arena(normalized->body.tries); arena(normalized->body.handlers);
+        arena(normalized->source_pcs); arena(normalized->sites); arena(normalized->folds);
+      }
+      const auto& after = normalized ? normalized->body : body;
+      const auto& after_origins = normalized ? normalized->source_pcs : source_pcs;
+      const auto folds = normalized ? std::span<const FoldRange>(normalized->folds) : std::span<const FoldRange>{};
+      const ProtocolRebaseInput relocation{body, after, source_pcs,
+          after_origins, folds, awaits, yields, header.profile};
       // File-stage limits follow the existing generic quota convention;
       // semantic relocation refusals retain their own domain and exact value.
       const auto rebase_error = [](ProtocolRebaseError error) -> PhasedFileFailure {
@@ -264,10 +269,10 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       if (const auto* error = std::get_if<ProtocolRebaseError>(&checked)) throw rebase_error(*error);
       step(std::get<std::uint64_t>(checked));
       awaits = std::move(protocols.awaits); yields = std::move(protocols.yields);
-      if (!normalized.sites.empty()) {
-        source_pcs = std::move(normalized.source_pcs);
-        if (!original) original.emplace(body);
-        body = std::move(normalized.body); patterns = std::move(normalized.sites);
+      if (normalized) {
+        source_pcs = std::move(normalized->source_pcs);
+        if (!original) original.emplace(std::move(body));
+        body = std::move(normalized->body); patterns = std::move(normalized->sites);
       }
     }
     Require(mode == InputCaptureMode::kClosed || mode == InputCaptureMode::kConditional, Error::kIdentity);

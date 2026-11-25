@@ -14,6 +14,7 @@ struct ProtocolRebaseInput {
   const abc::MethodBody& after;
   // Original-coordinate provenance, parallel to the respective instructions.
   // Empty before_origins means the input working offsets are original offsets.
+  // An unchanged body may also borrow those offsets for after_origins.
   std::span<const abc::CodeOffset> before_origins, after_origins;
   std::span<const FoldRange> folds;
   std::span<const analysis::AwaitSite> awaits;

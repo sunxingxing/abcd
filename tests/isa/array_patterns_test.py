@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """array destructuring patterns (certified GETITERATOR protocol folding), with a Node oracle."""
-import json,subprocess,sys,tempfile,unittest
+import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/array_patterns'
+ABC_STRUCTURE=Path(os.environ.get('ABCD_STRUCTURE',ROOT/'build/regression'/'abc_structure'))
+FIX=ROOT/'tests/fixtures/isa/array_patterns'
 HARNESS=ROOT/'tests/integration/array_patterns.mjs'
 LOOP_HARNESS=ROOT/'tests/integration/array_pattern_iterator_loop.mjs'
 class ArrayPatterns(unittest.TestCase):
@@ -15,14 +16,14 @@ class ArrayPatterns(unittest.TestCase):
    root=Path(d)
    for i,e in enumerate(manifest['fixtures']):
     abc=ROOT/e['path'];source=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-    out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/str(i);subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];text=emitted.read_text()
     subprocess.run(['node','--check',emitted],check=True,capture_output=True)
     self.assertIn('const [',text);self.assertIn(', , ',text);self.assertNotIn('Symbol.iterator',text)
     observed=json.loads(subprocess.check_output(['node',HARNESS,source,emitted],text=True))
     self.assertGreaterEqual(observed['cases'],39)
-    record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[HARNESS])
+    record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[HARNESS])
 
  def test_optimized_iterator_loop(self):
   fixture=json.loads((FIX/'manifest.json').read_text())['optimized_loop']
@@ -31,7 +32,7 @@ class ArrayPatterns(unittest.TestCase):
   self.assertEqual(sha(source),fixture['source_sha256'])
   with tempfile.TemporaryDirectory() as directory:
    out=Path(directory)/'recovered'
-   subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+   subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source'],check=True,capture_output=True)
    record=json.loads((out/'manifest.json').read_text())['records'][-1]
    self.assertEqual(record['source_status'],0,record)
    emitted=out/record['source']
@@ -40,5 +41,5 @@ class ArrayPatterns(unittest.TestCase):
    self.assertIn('] = ',emitted.read_text())
    observed=json.loads(subprocess.check_output(['node',LOOP_HARNESS,source,emitted],text=True))
    self.assertEqual(observed['cases'],1152)
-   record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',dependencies=[LOOP_HARNESS])
+   record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[LOOP_HARNESS])
 if __name__=='__main__':unittest.main()

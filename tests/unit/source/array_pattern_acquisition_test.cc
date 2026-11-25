@@ -22,10 +22,9 @@ int main(int argc, char** argv) {
   auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   const auto fold = [&] {
-    return std::get<source::ArrayPatternBody>(source::NormalizeArrayPatterns(
-        body, {}, frame, names, analysis::SemanticBudget{}.bytes));
+    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
   };
-  const auto original = fold();
+  const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
   const auto acquire = std::find_if(body.instructions.begin(), body.instructions.end(), [](const auto& site) {
     return site.decoded.opcode == abc::Opcode::kGETITERATOR_IMM8;
@@ -42,13 +41,13 @@ int main(int argc, char** argv) {
   const std::uint8_t operands = static_cast<std::uint8_t>(wire | (wire << 4));
   load = test::Body({op, operands}).instructions.front().decoded;
   Check(load.size == old_load.size);
-  const auto retained = fold();
+  const auto retained = std::get<source::ArrayPatternBody>(fold());
   Check(retained.folds.size() == 1 && retained.folds[0].begin == original.folds[0].begin &&
       retained.folds[0].end == original.folds[0].end && retained.source_pcs == original.source_pcs);
   // An unrelated receiver must never be treated as the acquired iterator.
   load = old_load;
   load.operands[0].raw_bits = wire == 0 ? 1 : 0;
-  Check(fold().folds.empty());
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
   load = old_load;
 
   const auto checked = std::find_if(acquire, body.instructions.end(), [](const auto& site) {
@@ -63,9 +62,9 @@ int main(int argc, char** argv) {
   // The object check leaves acc untouched. Keep an equivalent copy that the
   // semantic step proof must accept even without the original reload.
   result_load = test::Body({op, result_copy}).instructions.front().decoded;
-  const auto stepped = fold();
+  const auto stepped = std::get<source::ArrayPatternBody>(fold());
   Check(stepped.folds.size() == original.folds.size() && stepped.source_pcs == original.source_pcs);
   result_load = old_result;
   result_load.operands[0].raw_bits = wire;
-  Check(fold().folds.empty());
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }

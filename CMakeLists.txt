@@ -581,7 +581,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/instance_fields_test.py)
     add_test(NAME isa_const_assignment_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/const_assignment_test.py)
-    add_test(NAME isa_array_patterns_source_test COMMAND ${Python3_EXECUTABLE}
+    add_test(NAME isa_array_patterns_source_test COMMAND ${CMAKE_COMMAND} -E env
+      "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/array_patterns_test.py)
     add_test(NAME isa_normalized_protocols_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/normalized_protocols_test.py)

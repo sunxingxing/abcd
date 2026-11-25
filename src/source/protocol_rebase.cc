@@ -29,9 +29,14 @@ class Rebaser {
   void Prepare() {
     const auto& old = in_.before.instructions;
     const auto& now = in_.after.instructions;
+    const bool unchanged_offsets = &in_.before == &in_.after && in_.folds.empty() &&
+        in_.before_origins.empty() && in_.after_origins.empty();
     Require(!old.empty() && !now.empty() &&
         (in_.before_origins.empty() || in_.before_origins.size() == old.size()) &&
-        in_.after_origins.size() == now.size());
+        (unchanged_offsets || in_.after_origins.size() == now.size()));
+    const auto after_origin = [&](std::size_t index) {
+      return unchanged_offsets ? now[index].offset : in_.after_origins[index];
+    };
     Array(mapping_, old.size());
     std::size_t next = 0;
     for (std::size_t i = 0; i < old.size(); ++i) {
@@ -39,8 +44,8 @@ class Rebaser {
       Require(old[i].decoded.size && (!i || old[i - 1].offset < old[i].offset));
       const auto origin = Origin(i);
       Require(!i || Origin(i - 1) < origin);
-      if (next == now.size() || origin < in_.after_origins[next]) continue;
-      Require(origin == in_.after_origins[next]);
+      if (next == now.size() || origin < after_origin(next)) continue;
+      Require(origin == after_origin(next));
       Require(now[next].decoded.size == old[i].decoded.size &&
           now[next].decoded.opcode == old[i].decoded.opcode &&
           now[next].decoded.operand_count == old[i].decoded.operand_count &&
@@ -48,13 +53,15 @@ class Rebaser {
           now[next].decoded.conditional == old[i].decoded.conditional &&
           now[next].decoded.accumulator_read == old[i].decoded.accumulator_read &&
           now[next].decoded.accumulator_write == old[i].decoded.accumulator_write &&
-          (!next || in_.after_origins[next - 1] < in_.after_origins[next]) &&
+          (!next || after_origin(next - 1) < after_origin(next)) &&
           (!next || now[next - 1].offset.value + now[next - 1].decoded.size == now[next].offset.value));
       Require(old[i].decoded.operand_count <= old[i].decoded.operands.size());
-      for (std::size_t j = 0; j < old[i].decoded.operand_count; ++j) {
-        Step(); const auto& a = old[i].decoded.operands[j]; const auto& b = now[next].decoded.operands[j];
-        Require(a.raw_bits == b.raw_bits && a.kind == b.kind && a.access == b.access &&
-            a.width_bits == b.width_bits && a.is_signed == b.is_signed && a.is_float == b.is_float);
+      if (&old[i] != &now[next]) {
+        for (std::size_t j = 0; j < old[i].decoded.operand_count; ++j) {
+          Step(); const auto& a = old[i].decoded.operands[j]; const auto& b = now[next].decoded.operands[j];
+          Require(a.raw_bits == b.raw_bits && a.kind == b.kind && a.access == b.access &&
+              a.width_bits == b.width_bits && a.is_signed == b.is_signed && a.is_float == b.is_float);
+        }
       }
       mapping_[i] = now[next++].offset;
     }
@@ -64,20 +71,22 @@ class Rebaser {
       Require(f.begin < f.end && (!i || in_.folds[i - 1].end <= f.begin));
       Index(f.begin); Index(f.end);
     }
+    next = 0;
     for (std::size_t i = 0; i < old.size(); ++i) {
       Step();
       Require(mapping_[i] || Folded(old[i].offset));
-      if (!mapping_[i] || Folded(old[i].offset)) continue;
-      Step(1 + std::bit_width(now.size()));
-      const auto at = std::lower_bound(now.begin(), now.end(), *mapping_[i],
-          [](const auto& s, auto pc) { return s.offset < pc; });
-      Require(old[i].branch_target.has_value() == at->branch_target.has_value());
+      if (!mapping_[i]) continue;
+      // The first pass publishes each kept instruction exactly once, in the
+      // after-body order. Revisit that sequence directly for branch checks.
+      const auto& site = now[next++];
+      if (Folded(old[i].offset)) continue;
+      Require(old[i].branch_target.has_value() == site.branch_target.has_value());
       if (old[i].branch_target) {
         const auto target = Index(*old[i].branch_target);
-        Require(mapping_[target] && mapping_[target] == at->branch_target);
-        Require(at->decoded.branch_delta ==
-            std::int64_t(at->branch_target->value) - at->offset.value);
-      } else Require(old[i].decoded.branch_delta == at->decoded.branch_delta);
+        Require(mapping_[target] && mapping_[target] == site.branch_target);
+        Require(site.decoded.branch_delta ==
+            std::int64_t(site.branch_target->value) - site.offset.value);
+      } else Require(old[i].decoded.branch_delta == site.decoded.branch_delta);
     }
     // No selected-handler comparison is needed on an identity transaction.
     // Nontrivial folds retain the original catch even after TryId renumbering.
