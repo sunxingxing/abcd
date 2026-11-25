@@ -43,7 +43,9 @@ struct BindingUses {
   bool escaped = false, outside_body = false;
   bool private_storage = false, module_alias = false, named_creation = false;
   bool required_snapshot = false;
+  bool generation_storage = false;
   bool field_receiver_write = false;
+  [[nodiscard]] bool RetainsStorage() const { return required_snapshot || generation_storage; }
 };
 using DeclarationSite=RecoveryDeclarationSite;
 struct DeclarationEdit { DeclarationSite site; BindingInitializer initializer; StmtId previous; };
@@ -118,6 +120,18 @@ class Initializers {
       uses_[definition->binding.value].required_snapshot = true;
     };
     if (original_) {
+      // The generation proof owns both the installed cell and its private
+      // pending slot. Ordinary declaration, copy, and storage proofs work
+      // on values; they cannot move or share either slot's lexical unit.
+      for (const auto& slot : original_->carried_slots) {
+        budget.Step();
+        RequireTree(original_->cells && slot.cell.value < original_->cells->bindings.size() &&
+            slot.pending.value < uses_.size(), TreeStructureError::kOwnership);
+        const auto binding = original_->cells->bindings[slot.cell.value].binding;
+        RequireTree(binding.value < uses_.size(), TreeStructureError::kOwnership);
+        uses_[binding.value].generation_storage = true;
+        uses_[slot.pending.value].generation_storage = true;
+      }
       for (const auto& stage : original_->exception_stages) require_snapshot(stage.assignment);
       for (const auto& stage : original_->close_exception_stages) require_snapshot(stage.assignment);
       for (const auto& stage : original_->forwarded_exception_stages) require_snapshot(stage.assignment);
@@ -508,7 +522,7 @@ class Initializers {
     budget_.Array(candidates,uses_.size());
     bool candidate=false;
     for(const auto& use:uses_) {
-      budget_.Step();candidate |= use.declaration && !use.escaped;
+      budget_.Step();candidate |= use.declaration && !use.escaped && !use.generation_storage;
     }
     if(!candidate)return candidates;
     const auto& flow=CurrentFlow();const auto& expressions=AnalyzeExpressions();
@@ -521,7 +535,7 @@ class Initializers {
       order_bytes=order.allocated_bytes;
       for(const auto& definition:flow.definitions) {
         budget_.Step();const auto& use=uses_[definition.binding.value];
-        if(!use.declaration || use.escaped || !definition.write ||
+        if(!use.declaration || use.escaped || use.generation_storage || !definition.write ||
             flow.bindings[definition.binding.value].initialization==FlowDefinitionKind::kInitializer ||
             !expressions.normal_stores[definition.write->value])continue;
         // Declaration spelling needs an owned whole-statement assignment (or a
@@ -563,7 +577,7 @@ class Initializers {
     budget_.Array(proposed,uses_.size());std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
       budget_.Step(); const auto& use = uses_[i];
-      if(!use.declaration)continue;
+      if(!use.declaration || use.generation_storage)continue;
       std::optional<DeclarationSite> site;std::optional<ExprId> assignment;
       // This grammar action replaces a later assignment with initialization;
       // an existing lexical initializer already owns that binding completion.
@@ -830,7 +844,7 @@ class Initializers {
   void ForwardSnapshots() {
     const auto eligible=[&](std::size_t i) {
       const auto& use=uses_[i];
-      return use.private_storage && use.declaration && !use.required_snapshot &&
+      return use.private_storage && use.declaration && !use.RetainsStorage() &&
           !use.escaped && !plan_.aliases[i] && !plan_.literals[i];
     };
     bool candidate=false;
@@ -1219,7 +1233,7 @@ class Initializers {
     // common demand, initialization and exception checks still own elision.
     return !use.escaped && (kind == BindingKind::kCompilerTemporary ||
         (original_ && kind == BindingKind::kLocal && use.field_receiver_write &&
-         use.declaration && !use.outside_body && !use.required_snapshot));
+         use.declaration && !use.outside_body && !use.RetainsStorage()));
   }
   bool HasPrivateBindings() const {
     bool candidate=false;
@@ -1306,7 +1320,7 @@ class Initializers {
   void Coalesce() {
     const auto eligible = [&](SymbolId symbol) {
       const auto& use = uses_[symbol.value];
-      return use.private_storage && !use.required_snapshot && use.declaration && MutableBinding(symbol) && !use.escaped && !use.outside_body &&
+      return use.private_storage && !use.RetainsStorage() && use.declaration && MutableBinding(symbol) && !use.escaped && !use.outside_body &&
           !plan_.aliases[symbol.value] && !plan_.literals[symbol.value];
     };
     bool candidate = false;
@@ -1800,19 +1814,19 @@ class Initializers {
   }
   void Constants() {
     bool candidate=false;
-    for(const auto& use:uses_){budget_.Step();candidate|=use.private_storage&&!use.required_snapshot&&use.declaration&&!use.escaped;}
+    for(const auto& use:uses_){budget_.Step();candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped;}
     if(!candidate||!HasPrivateReads())return;
     const auto& values=CurrentConstants();
     std::vector<std::optional<PrimitiveId>> proposed;budget_.Array(proposed,uses_.size());
     for(std::size_t i=0;i<uses_.size();++i) {
       budget_.Step();const auto& use=uses_[i];
-      if(use.private_storage&&!use.required_snapshot&&use.declaration&&!use.escaped&&values.values[i])proposed[i]=values.values[i]->literal;
+      if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&values.values[i])proposed[i]=values.values[i]->literal;
     }
     std::vector<FlowReadConstant> read_proposals;budget_.Array(read_proposals,values.reads.size());std::size_t read_count=0;
     for(const auto& read:values.reads) {
       budget_.Step();const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
       RequireTree(source!=nullptr,TreeStructureError::kOwnership);const auto& use=uses_[source->binding.value];
-      if(use.private_storage&&!use.required_snapshot&&use.declaration&&!use.escaped&&
+      if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&
           (!plan_.read_literals[read.expression.value]||!SameLiteral(*plan_.read_literals[read.expression.value],read.primitive)))
         read_proposals[read_count++]=read;
     }
@@ -1826,7 +1840,7 @@ class Initializers {
   }
   void BindingValues() {
     bool candidate=false;
-    for(const auto& use:uses_){budget_.Step();candidate|=use.private_storage&&!use.required_snapshot&&use.declaration&&!use.escaped&&!use.outside_body;}
+    for(const auto& use:uses_){budget_.Step();candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&!use.outside_body;}
     if(!candidate||!HasPrivateReads())return;
     const auto& values=CurrentConstants();
     const auto& copies=CurrentCopies();
@@ -1845,7 +1859,8 @@ class Initializers {
       }else {const auto& copy=copies.reads[copy_at++];read={copy.expression,copy.source};}
       budget_.Step();const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
       RequireTree(source!=nullptr,TreeStructureError::kOwnership);const auto& use=uses_[source->binding.value];
-      if(use.private_storage&&!use.required_snapshot&&use.declaration&&!use.escaped&&!use.outside_body&&
+      if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&!use.outside_body&&
+          !uses_[read.binding.value].generation_storage&&
           plan_.ReadBinding(read.expression,source->binding)!=read.binding)reads[read_count++]=read;
     }
     reads.resize(read_count);
@@ -1886,7 +1901,7 @@ class Initializers {
     bool candidate=false;
     for(std::size_t i=0;i<uses_.size();++i) {
       budget_.Step();const auto& use=uses_[i];
-      if(!use.private_storage || use.required_snapshot || !use.declaration || use.escaped || plan_.literals[i])continue;
+      if(!use.private_storage || use.RetainsStorage() || !use.declaration || use.escaped || plan_.literals[i])continue;
       candidate=true;
     }
     if(!candidate)return;
@@ -1937,7 +1952,7 @@ class Initializers {
       }
       if(coverage.writes[i]!=1||use.escaped||!coverage.covered_writes[i]||plan_.literals[i])continue;
       const auto& selected=*coverage.covered_writes[i];
-      if(!use.private_storage || use.required_snapshot || !use.declaration ||
+      if(!use.private_storage || use.RetainsStorage() || !use.declaration ||
           (selected.kind==FlowDefinitionKind::kAssignment && selected.effect!=FlowWriteEffect::kInert)) {
         // Keep observable writes and source/cell storage as roots. Coverage
         // permits copying their successful value, not deleting their completion.
@@ -1949,7 +1964,7 @@ class Initializers {
       discard_rhs[i]=expressions.evaluations[rhs.value]==ExpressionEvaluation::kInert;
       // Normal-result identity is shared across sequence, choice and assignment
       // composition. Eliminating storage never authorizes dropping RHS effects.
-      if(const auto copy=expressions.bindings[rhs.value]) {
+      if(const auto copy=expressions.bindings[rhs.value];copy && !uses_[copy->value].generation_storage) {
         constant_next_[i]=constant_heads_[copy->value];constant_heads_[copy->value]=symbol;
       } else {roots[i]=symbol;constant_queue_[ready++]=symbol;}
     }
