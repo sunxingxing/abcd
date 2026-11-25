@@ -27,9 +27,9 @@ inline void CheckPhasedFamilyEmission(const corpus::AbcFile& file, const abc::He
       functions, classes, site, identity, destination);
   check(std::holds_alternative<PreparedFamily>(prepared));
   auto family = std::get<PreparedFamily>(std::move(prepared));
-  check(family.Family().members.size() == 1 && family.Receipts().size() == 1);
-  check(family.Receipts()[0].coverage == Coverage::kIncomplete &&
-      family.Receipts()[0].stage == SourceStage::kTreeVerified);
+  check(family.Family().members.size() == 1);
+  const auto receipt = family.Receipt(family.Family().root);
+  check(receipt.coverage == Coverage::kIncomplete && receipt.stage == SourceStage::kTreeVerified);
   std::ostringstream denied;
   const auto misplaced = family.PrintDraft({Strictness::kStrict, nullptr}, denied);
   check(std::get<FamilyPrepareError>(std::get<FamilyPrepareFailure>(misplaced).cause) == FamilyPrepareError::kPlacement);

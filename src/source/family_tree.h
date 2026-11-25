@@ -66,6 +66,10 @@ struct FamilyTreeFailure {
 // exists. Only Prepare can construct it; Build consumes it without reprojection.
 struct DescendantClasses;
 struct FamilyCellDemand;
+struct FamilyInputRetirement {
+  std::size_t prepaid_bytes;
+  std::size_t released_bytes = 0;
+};
 class FamilyTreeInput {
  public:
   FamilyTreeInput(FamilyTreeInput&&) noexcept;
@@ -96,7 +100,8 @@ class FamilyTreeInput {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const FunctionContext&, analysis::SemanticBudget, const RecordModuleContext*,
       ModuleOwnerId, const abc::MethodLookup*, RecoveryMode, const ExternalFamilyCapture*,
-      const GlobalScope* globals = nullptr, std::u16string_view sendable_class_name = {}) &&;
+      const GlobalScope* globals = nullptr, std::u16string_view sendable_class_name = {},
+      FamilyInputRetirement* retirement = nullptr) &&;
  private:
   FamilyTreeInput(FileFamily, std::size_t, std::uint64_t, std::unique_ptr<DescendantClasses>, bool);
   std::unique_ptr<DescendantClasses> classes_;

@@ -10,10 +10,23 @@
 #include "abcd/source/module_enclosure.h"
 
 namespace abcd::source {
+namespace {
+MethodRouteReceipt ConstructionReceipt(const FamilyMember& member) {
+  MethodRouteReceipt receipt;
+  receipt.identity = member.tree.identity;
+  receipt.method = member.tree.method;
+  receipt.record = member.record;
+  receipt.route = SourceRoute::kValueTree;
+  if (member.tree.conditional_binding_join) receipt.stage = SourceStage::kControlFrozen;
+  else receipt.stage = member.tree.recovery_issues.empty() ? SourceStage::kTreeVerified : SourceStage::kBindingsFrozen;
+  receipt.coverage = Coverage::kIncomplete;
+  receipt.work_revision = member.tree.value_revision.value;
+  return receipt;
+}
+}  // namespace
 struct PreparedFamily::Storage {
   FunctionContext context;
   ConstructedFamily family;
-  std::vector<MethodRouteReceipt> receipts;
   std::size_t allocated_bytes;
   std::uint64_t work;
 };
@@ -30,7 +43,9 @@ const ClassDefinedMember* PreparedFamily::DefinedMemberCreation() const {
 }
 const analysis::FunctionCreationSite* PreparedFamily::FunctionCreation() const { return storage_->context.CreationSite(); }
 std::u16string_view PreparedFamily::Name() const { return storage_->context.Name(); }
-std::span<const MethodRouteReceipt> PreparedFamily::Receipts() const { return storage_->receipts; }
+MethodRouteReceipt PreparedFamily::Receipt(FamilyId member) const {
+  return ConstructionReceipt(storage_->family.members.at(member.value));
+}
 std::size_t PreparedFamily::AllocatedBytes() const { return storage_->allocated_bytes + preparation_bytes_; }
 std::uint64_t PreparedFamily::Work() const { return storage_->work + preparation_work_; }
 namespace {
@@ -54,6 +69,7 @@ class Budget {
     left_.bytes -= bytes; left_.work -= work;
   }
   analysis::SemanticBudget Left() const { return left_; }
+  void Credit(std::size_t released) { left_.bytes += released; }
  private:
   analysis::SemanticBudget left_;
 };
@@ -286,7 +302,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     FamilyPreparation preparation, FamilyDestination destination,
     analysis::SemanticBudget allowance, ClassCreator creator,
-    const CaptureStorage* creator_storage) {
+    const CaptureStorage* creator_storage, std::size_t prepaid_input_bytes) {
   try {
     Require(!preparation.requirements_only_, Error::kClassRequirements);
     auto& root = preparation.root_;
@@ -311,9 +327,16 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           creator, *destination.captures, creator_storage,
           destination.class_inner, destination.class_family, destination.class_name});
     }
+    Require(prepaid_input_bytes <= input.released_bytes &&
+        prepaid_input_bytes <= std::numeric_limits<std::size_t>::max() - allowance.bytes,
+        Error::kResourceLimit);
+    FamilyInputRetirement retirement{prepaid_input_bytes};
     auto built=std::move(preparation.input_).Build(
         file, header, index, root, budget.Left(), modules, module_owner, &lookup, recovery,
-        external ? &*external : nullptr, destination.globals, destination.class_name);
+        external ? &*external : nullptr, destination.globals, destination.class_name,
+        prepaid_input_bytes ? &retirement : nullptr);
+    allowance.bytes += retirement.released_bytes;
+    budget.Credit(retirement.released_bytes);
     if(auto* failure=std::get_if<FamilyTreeFailure>(&built);
         failure && failure->omission_refusal && failure->method &&
         recovery==RecoveryMode::kAllowPartial && root.ClassContext() && !root.ClassContext()->Constructor() &&
@@ -391,37 +414,21 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     // The destination checker has released its private indexes. The family
     // stays charged to its owner as it is moved into PreparedFamily.
     budget.Account(0, enclosure.work);
-    // Receipt storage is needed only after construction and destination
-    // checks. Verify each tree against its file occurrence before publishing.
+    // The immutable family stores every field of the construction receipt.
+    // Validate it against the original occurrence before publishing the owner.
     Require(input.members.size() == family.members.size(), Error::kReceipt);
-    Require(family.members.size() <= budget.Left().bytes / sizeof(MethodRouteReceipt), Error::kResourceLimit);
-    std::vector<MethodRouteReceipt> receipts;
-    budget.Account(family.members.size() * sizeof(MethodRouteReceipt), 0);
-    receipts.reserve(family.members.size());
-    budget.Account((receipts.capacity() - family.members.size()) * sizeof(MethodRouteReceipt), 0);
     for (std::size_t i = 0; i < family.members.size(); ++i) {
       budget.Account(0, 1);
       const auto& member = family.members[i];
       const auto& original = input.members[i].function;
-      MethodRouteReceipt receipt;
-      receipt.identity = original.Identity();
-      receipt.method = original.Method();
-      receipt.record = original.Record();
-      Require(receipt.identity == member.tree.identity && receipt.method == member.tree.method, Error::kReceipt);
-      Require(member.record == receipt.record, Error::kReceipt);
-      receipt.route = SourceRoute::kValueTree;
-      // Partial trees retain checked bindings, not whole-body flow/ABI/source
-      // proof. FamilyEmission rejects this stage before it can publish bytes.
-      if (member.tree.conditional_binding_join) receipt.stage = SourceStage::kControlFrozen;
-      else receipt.stage = member.tree.recovery_issues.empty() ? SourceStage::kTreeVerified : SourceStage::kBindingsFrozen;
-      receipt.coverage = Coverage::kIncomplete; receipt.work_revision = member.tree.value_revision.value;
-      Require(!ValidateRouteReceipt(receipt), Error::kReceipt);
-      receipts.push_back(std::move(receipt));
+      Require(original.Identity() == member.tree.identity && original.Method() == member.tree.method &&
+          original.Record() == member.record, Error::kReceipt);
+      Require(!ValidateRouteReceipt(ConstructionReceipt(member)), Error::kReceipt);
     }
     Require(!file.CheckUnchanged(), Error::kFileChanged);
     // No external pointers or mutable input/SSA products survive this boundary.
     // The factory's actual passes, not FamilyWriteFacts counters, authorize it.
-    return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family), std::move(receipts),
+    return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family),
         allowance.bytes - budget.Left().bytes, allowance.work - budget.Left().work}));
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};

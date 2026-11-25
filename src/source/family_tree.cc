@@ -66,7 +66,7 @@ class FamilyTrees {
   ConstructedFamily Build(FileFamily& family, const FunctionContext* root, std::optional<FamilyMember> entry = {},
       const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
       DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr,
-      std::u16string_view sendable_class_name = {}) try {
+      std::u16string_view sendable_class_name = {}, FamilyInputRetirement* retirement = nullptr) try {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
     Require(!family.root_capture || (external && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
@@ -373,6 +373,73 @@ class FamilyTrees {
     bool incomplete = false;
     bool carrying = false;
     Reserve(trees, family.members.size());
+    std::optional<ClassRootWriteInput> root_writes;
+    if (external && (family.root_capture || (root && root->InitializerSite())))
+      root_writes.emplace(ClassRootWriteInput{
+          file_, header_, *lookup_, external->creator, *root, external->source, external->storage});
+    std::optional<FamilyWriteCheck> write_check;
+    std::optional<FamilyWriteFailure> write_failure;
+    std::vector<FamilyId> close_order;
+    std::size_t next_close = 0;
+    const auto fail_writes = [&](FamilyWriteFailure failure) {
+      member_ = failure.member;
+      if (recovery_ == RecoveryMode::kCompleteOnly) Fail(failure);
+      // A later incomplete leaf can make this a draft with no write receipt.
+      // Keep the original refusal for a complete family, and stop retiring.
+      write_failure = failure;
+      write_check.reset();
+    };
+    if (retirement) {
+      Require(!entry && !initializer, FamilyTreeError::kContext);
+      Reserve(close_order, family.members.size());
+      for (std::size_t i = 0; i < family.members.size(); ++i) {
+        Step(1);
+        close_order.push_back({static_cast<std::uint32_t>(i)});
+      }
+      std::sort(close_order.begin(), close_order.end(), [&](FamilyId a, FamilyId b) {
+        Step(1);
+        const auto end_a = subtree_end_[a.value], end_b = subtree_end_[b.value];
+        return end_a != end_b ? end_a < end_b : a.value > b.value;
+      });
+      try {
+        write_check.emplace(index_, family, trees, left_, lookup_,
+                            root_writes ? &*root_writes : nullptr);
+      } catch (const FamilyWriteFailure& failure) { fail_writes(failure); }
+    }
+    const auto check_completed = [&](std::size_t i) {
+      if (!write_check) return;
+      if (!trees[i].tree.recovery_issues.empty()) {
+        write_check.reset();
+        return;
+      }
+      try {
+        member_ = {static_cast<std::uint32_t>(i)};
+        auto& current = family.members[i].function;
+        {
+          MethodTiming timing(current.Method(), current.Elapsed());
+          write_check->Check(member_);
+          timing.Finish();
+        }
+        // Run after the member's construction scope has destroyed all
+        // borrowed views. Descendants have now checked every edge and the
+        // raw creation barriers can be discharged before releasing inputs.
+        while (next_close < close_order.size() &&
+               subtree_end_[close_order[next_close].value] == i + 1) {
+          member_ = close_order[next_close++];
+          auto& closed = family.members[member_.value].function;
+          MethodTiming timing(closed.Method(), closed.Elapsed());
+          write_check->Close(member_);
+          timing.Finish();
+          const auto released = closed.RetirePrivateInput();
+          Require(released <= retirement->prepaid_bytes - retirement->released_bytes &&
+              released <= std::numeric_limits<std::size_t>::max() - initial_.bytes,
+              FamilyTreeError::kResourceLimit);
+          retirement->released_bytes += released;
+          initial_.bytes += released;
+          left_.bytes += released;
+        }
+      } catch (const FamilyWriteFailure& failure) { fail_writes(failure); }
+    };
     if (entry) {
       if (!class_plans.creators.empty() && class_plans.creators.front()) {
         member_ = FileFamily::kRoot;
@@ -398,6 +465,7 @@ class FamilyTrees {
     // these facts beyond its own tree construction.
     std::vector<std::optional<PhasedDerivedProjection>> phased_receivers;
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
+      if (i && retirement) check_completed(i - 1);
       member_ = {static_cast<std::uint32_t>(i)};
       default_candidates_.reset();
       defaults_proved_ = false;
@@ -1026,6 +1094,19 @@ class FamilyTrees {
                        std::move(abi.abi), std::move(sources), function.Record(),
                        std::move(carried.rows), std::move(source_carried)});
     }
+    std::optional<FamilyWriteFacts> checked_incrementally;
+    if (retirement) {
+      check_completed(family.members.size() - 1);
+      if (write_check) {
+        try {
+          checked_incrementally = write_check->Finish();
+        } catch (const FamilyWriteFailure& failure) { fail_writes(failure); }
+      }
+      write_check.reset();
+      const auto bytes = close_order.capacity() * sizeof(FamilyId);
+      std::vector<FamilyId>().swap(close_order);
+      left_.bytes += bytes;
+    }
     std::sort(receiver_captures.begin(), receiver_captures.end(), [&](const auto& a, const auto& b) {
       Step(1); return a.Key() < b.Key();
     });
@@ -1060,15 +1141,28 @@ class FamilyTrees {
       result.work = initial_.work - left_.work;
       return result;
     }
-    std::optional<ClassRootWriteInput> root_writes;
-    if (external && (result.root_capture || (root && root->InitializerSite()))) root_writes.emplace(ClassRootWriteInput{
-        file_, header_, *lookup_, external->creator, *root, external->source, external->storage});
-    const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_, root_writes ? &*root_writes : nullptr, initializer);
-    if (const auto* failure = std::get_if<FamilyWriteFailure>(&writes)) {
-      member_ = failure->member; Fail(*failure);
+    if (write_failure) { member_ = write_failure->member; Fail(*write_failure); }
+    if (checked_incrementally) {
+      // The write pass sees the original creation order before a complete AST
+      // exists. Verify that the independently built layout has the same owners.
+      Require(result.root == FileFamily::kRoot && !result.parents.front(),
+              FamilyTreeError::kParent);
+      for (std::size_t i = 1; i < family.members.size(); ++i) {
+        Step(1); member_ = {static_cast<std::uint32_t>(i)};
+        Require(family.members[i].incoming && result.parents[i] &&
+                family.members[i].incoming->parent == result.parents[i]->function,
+                FamilyTreeError::kParent);
+      }
+      result.writes = *checked_incrementally;
+    } else {
+      const auto writes = VerifyFamilyWrites(index_, family, result, left_, lookup_,
+          root_writes ? &*root_writes : nullptr, initializer);
+      if (const auto* failure = std::get_if<FamilyWriteFailure>(&writes)) {
+        member_ = failure->member; Fail(*failure);
+      }
+      const auto& checked_writes = std::get<FamilyWrites>(writes);
+      Step(checked_writes.work); result.writes = checked_writes.facts;
     }
-    const auto& checked_writes = std::get<FamilyWrites>(writes);
-    Step(checked_writes.work); result.writes = checked_writes.facts;
     result.allocated_bytes = initial_.bytes - left_.bytes;
     result.work = initial_.work - left_.work;
     return result;
@@ -2018,10 +2112,12 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const FunctionContext& root, analysis::SemanticBudget budget, const RecordModuleContext* modules,
     ModuleOwnerId owner, const abc::MethodLookup* lookup, RecoveryMode recovery,
-    const ExternalFamilyCapture* external, const GlobalScope* globals, std::u16string_view sendable_class_name) && {
+    const ExternalFamilyCapture* external, const GlobalScope* globals, std::u16string_view sendable_class_name,
+    FamilyInputRetirement* retirement) && {
   if (deferred_classes_) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
   FamilyTrees builder(file,header,index,budget,modules,owner,lookup,recovery);
-  try { return builder.Build(family_, &root, {}, external, globals, classes_.get(), nullptr, sendable_class_name);
+  try { return builder.Build(family_, &root, {}, external, globals, classes_.get(), nullptr,
+                            sendable_class_name, retirement);
   } catch (const FamilyTreeFailure& error) {
     auto located = error;
     const auto member = std::get_if<FamilyWriteFailure>(&error.cause)
@@ -2030,6 +2126,7 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
     located.family_root=root.Target();located.first_owner=family_.first_owner;located.reserved_owners=OwnerCount();
     LocateTimeout(located, family_, root);
     const auto cost=builder.Cost();located.allocated_bytes=cost.allocated_bytes;located.work=cost.work;
+    if (retirement) budget.bytes += retirement->released_bytes;
     if(const auto* tree=std::get_if<FunctionTreeFailure>(&located.cause)) {
       // Resource/work failures are terminal. Only a local body-tree refusal
       // can reuse an independently safe earlier omission of that same member.

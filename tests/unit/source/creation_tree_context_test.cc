@@ -582,6 +582,25 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       const auto tree_family = BuildFileFamilyTrees(file, header, index, std::move(root_family), context);
       test::Check(std::holds_alternative<ConstructedFamily>(tree_family));
       const auto& built = std::get<ConstructedFamily>(tree_family);
+      auto prepaid = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
+          lookup, roles, sites, {1}, identity, {}, nullptr, &context));
+      FamilyInputRetirement retirement{prepaid.released_bytes};
+      std::size_t expected_release = 0;
+      for (const auto& member : prepaid.members) expected_release += member.function.PrivateInputBytes();
+      auto staged = std::get<FamilyTreeInput>(FamilyTreeInput::Prepare(file, header, index,
+          std::move(prepaid), context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr));
+      const auto retired = std::get<ConstructedFamily>(std::move(staged).Build(file, header,
+          index, context, {}, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly, nullptr,
+          nullptr, {}, &retirement));
+      test::Check(retirement.released_bytes == expected_release && expected_release > 0);
+      test::Check(retired.writes && built.writes && retired.writes->stores == built.writes->stores &&
+          retired.writes->captured_stores == built.writes->captured_stores &&
+          retired.writes->creations == built.writes->creations);
+      for (std::size_t i = 0; i < retired.members.size(); ++i) {
+        const auto& closed = staged.Input().members[i].function;
+        test::Check(closed.Method() == retired.members[i].tree.method &&
+            closed.Identity() == retired.members[i].tree.identity);
+      }
       for(const auto& member:built.members) {
         test::Check(member.flow.original!=nullptr);
         test::CheckNativeActions(member.tree,*member.flow.original);
@@ -612,6 +631,18 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       auto write_inputs = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
           lookup, roles, sites, {1}, identity));
       const auto stores = std::get<FamilyWrites>(VerifyFamilyWrites(index, write_inputs, built));
+      if (writer_code) {
+        SemanticBudget premature_budget;
+        FamilyWriteCheck premature(index, write_inputs, built.members, premature_budget, &lookup, nullptr);
+        premature.Check(FileFamily::kRoot);
+        bool rejected = false;
+        try {
+          premature.Close(FileFamily::kRoot);
+        } catch (const FamilyWriteFailure& error) {
+          rejected = error.kind == FamilyWriteError::kCoverage;
+        }
+        test::Check(rejected);
+      }
       std::vector<FamilyWriteInput> write_views;
       for (const auto& member : write_inputs.members) {
         std::optional<FamilyWriteEdge> edge;
@@ -673,10 +704,13 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       test::Check(std::holds_alternative<PreparedFamily>(prepared_result));
       auto prepared = std::get<PreparedFamily>(std::move(prepared_result));
       test::Check(prepared.Family().members.size() == built.members.size() && prepared.Identity() == identity);
-      test::Check(prepared.Receipts().size() == built.members.size());
-      for (const auto& receipt : prepared.Receipts())
+      for (std::size_t i = 0; i < built.members.size(); ++i) {
+        const auto receipt = prepared.Receipt({static_cast<std::uint32_t>(i)});
         test::Check(!ValidateRouteReceipt(receipt) && receipt.stage == SourceStage::kTreeVerified &&
-            receipt.coverage == Coverage::kIncomplete && receipt.route == abcd::source::SourceRoute::kValueTree);
+            receipt.coverage == Coverage::kIncomplete && receipt.route == abcd::source::SourceRoute::kValueTree &&
+            receipt.method == built.members[i].tree.method && receipt.record == built.members[i].record &&
+            receipt.work_revision == built.members[i].tree.value_revision.value);
+      }
       std::ostringstream prepared_output;
       test::Check(std::holds_alternative<PrintedFamilyDraft>(prepared.PrintDraft(
           {Strictness::kStrict, nullptr}, prepared_output)));

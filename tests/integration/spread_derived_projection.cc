@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
       parent, *creation, identity, destination, {}, RecoveryMode::kAllowPartial);
   Check(std::holds_alternative<PreparedFamily>(ready));
   auto& prepared = std::get<PreparedFamily>(ready);
-  Check(prepared.Receipts().front().stage == SourceStage::kTreeVerified);
+  Check(prepared.Receipt(prepared.Family().root).stage == SourceStage::kTreeVerified);
   std::ostringstream draft_output;
   Check(std::holds_alternative<PrintedFamilyDraft>(prepared.PrintDraft(destination, draft_output)));
   Check(draft_output.str() == output.str());

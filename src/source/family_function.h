@@ -20,9 +20,37 @@ class FamilyFunction {
   const FilePhasedFunction* Phase() const { return std::get_if<FilePhasedFunction>(&input_); }
   const abc::MethodBody& Body() const { return Phase() ? Phase()->Body() : Normal().body; }
   const analysis::ValueProgram& Graph() const { return Phase() ? Phase()->Phases().Graph() : Normal().values.graph; }
-  const RouteInputIdentity& Identity() const { return Phase() ? Phase()->Phases().Identity() : Normal().input.Identity(); }
-  abc::EntityOffset Method() const { return Phase() ? Phase()->Phases().Target() : Normal().input.Method(); }
-  abc::EntityOffset Record() const { return Phase() ? Phase()->Record() : Normal().input.Record(); }
+  const RouteInputIdentity& Identity() const {
+    if (const auto* retired = std::get_if<RetiredInput>(&input_)) return retired->identity;
+    return Phase() ? Phase()->Phases().Identity() : Normal().input.Identity();
+  }
+  abc::EntityOffset Method() const {
+    if (const auto* retired = std::get_if<RetiredInput>(&input_)) return retired->method;
+    return Phase() ? Phase()->Phases().Target() : Normal().input.Method();
+  }
+  abc::EntityOffset Record() const {
+    if (const auto* retired = std::get_if<RetiredInput>(&input_)) return retired->record;
+    return Phase() ? Phase()->Record() : Normal().input.Record();
+  }
+  // The file reader admits these arrays with this occurrence. Revisions made
+  // after discovery and shared phase owners cannot borrow that admission.
+  std::size_t PrivateInputBytes() const {
+    const auto bytes = []<class T>(const std::vector<T>& array) { return array.capacity() * sizeof(T); };
+    const auto& body = Body();
+    const auto& graph = Graph();
+    return bytes(body.instructions) + bytes(body.tries) + bytes(body.handlers) +
+        bytes(graph.blocks) + bytes(graph.edges) + bytes(graph.ops) + bytes(graph.values) +
+        bytes(graph.uses) + bytes(graph.origins) + bytes(graph.exceptional_exits) +
+        bytes(graph.input.sites) + bytes(graph.input.values) + bytes(graph.phases) +
+        (Phase() ? 0 : Normal().input.Input().allocated_bytes);
+  }
+  std::size_t RetirePrivateInput() {
+    if (!std::holds_alternative<FileFunction>(input_) || Defaults()) return 0;
+    const auto bytes = PrivateInputBytes();
+    const RetiredInput stamp{Identity(), Method(), Record()};
+    input_.emplace<RetiredInput>(stamp);
+    return bytes;
+  }
   CaptureChild Capture() const {
     return Phase() ? CaptureChild{*Phase(), Storage()} : CaptureChild{NormalCapture()};
   }
@@ -40,7 +68,12 @@ class FamilyFunction {
                    : std::span<const analysis::SemanticInstruction>(Normal().input.Input().instructions);
   }
  private:
-  std::variant<FileFunction, FilePhasedFunction> input_;
+  struct RetiredInput {
+    RouteInputIdentity identity;
+    abc::EntityOffset method;
+    abc::EntityOffset record;
+  };
+  std::variant<FileFunction, FilePhasedFunction, RetiredInput> input_;
   std::optional<CaptureStorage> storage_;
   std::optional<DefaultBody> defaults_;
   MethodElapsed elapsed_;
