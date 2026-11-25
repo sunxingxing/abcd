@@ -28,6 +28,21 @@ def contents(tree):
     return {p.relative_to(tree): digest(p) for p in tree.rglob("*") if p.is_file()}
 
 
+def compare_output(expected, root, workers):
+    actual = contents(root / str(workers))
+    missing = expected.keys() - actual.keys()
+    extra = actual.keys() - expected.keys()
+    changed = {key for key in expected.keys() & actual.keys() if expected[key] != actual[key]}
+    print(f"{workers} workers: {len(missing)} missing, {len(extra)} extra, {len(changed)} changed",
+          flush=True)
+    if not (missing or extra or changed):
+        return True
+    differences = {kind: sorted(path.as_posix() for path in paths) for kind, paths in
+                   (("missing", missing), ("extra", extra), ("changed", changed))}
+    (root / f"{workers}-differences.json").write_text(json.dumps(differences, indent=2) + "\n")
+    return False
+
+
 def main():
     tool, abc, reference, root = (Path(arg).resolve() for arg in sys.argv[1:])
     root.mkdir(exist_ok=False)
@@ -57,12 +72,7 @@ def main():
     if len(expected) != EXPECTED["written"] + EXPECTED["incomplete"]:
         raise SystemExit("the verified tree does not contain the expected source files")
     for workers in (1, 8):
-        actual = contents(root / str(workers))
-        missing, extra = expected.keys() - actual.keys(), actual.keys() - expected.keys()
-        changed = [key for key in expected.keys() & actual.keys() if expected[key] != actual[key]]
-        print(f"{workers} workers: {len(missing)} missing, {len(extra)} extra, {len(changed)} changed",
-              flush=True)
-        if missing or extra or changed:
+        if not compare_output(expected, root, workers):
             failures.append(workers)
     if failures:
         raise SystemExit(f"big.abc acceptance failed for {sorted(set(failures))}")

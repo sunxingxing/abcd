@@ -700,8 +700,11 @@ int Export(const std::filesystem::path& input,
     return EXIT_SUCCESS;
   };
   tools::RecordPipelineMetrics pipeline;
+  const auto write_order = debug_artifacts ? tools::RecordWriteOrder::kInput
+                                           : tools::RecordWriteOrder::kCompletion;
   if (const auto status = tools::ExportRecords(selected.size(), workers, prepare, charge, write,
-                                               performance_summary ? &pipeline : nullptr)) return status;
+                                               performance_summary ? &pipeline : nullptr,
+                                               write_order)) return status;
   if (const auto code = process_failed(0)) return *code;
   nlohmann::json counts{
       {"records", index->records.size()}, {"methods", totals.methods},
