@@ -122,6 +122,11 @@ std::string_view PhaseName(source::MethodPhase phase) {
     case source::MethodPhase::kFlowValueStates: return "flow_value_states";
     case source::MethodPhase::kLiveness: return "liveness";
     case source::MethodPhase::kEffectOrder: return "effect_order";
+    case source::MethodPhase::kProjectionExpressions: return "projection_expressions";
+    case source::MethodPhase::kProjectionGraph: return "projection_graph";
+    case source::MethodPhase::kFlowInitialization: return "flow_initialization";
+    case source::MethodPhase::kFlowNormalKinds: return "flow_normal_kinds";
+    case source::MethodPhase::kFlowRefinement: return "flow_refinement";
     case source::MethodPhase::kCount: break;
   }
   std::terminate();

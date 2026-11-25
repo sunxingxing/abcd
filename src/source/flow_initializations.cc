@@ -1,6 +1,7 @@
 #include "point_binding_index.h"
 #include "flow_dominance.h"
 #include "flow_initialization_cuts.h"
+#include "method_performance.h"
 #include "tree_checks.h"
 #include "recovery_scratch.h"
 #include "live_bindings.h"
@@ -271,6 +272,7 @@ std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
 }
 std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
     const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
+  const MethodPerformanceScope performance(MethodPhase::kFlowInitialization, true);
   FlowInitializationProgram result;
   if (flow.references.empty() && flow.entry.value < flow.events.size()) {
     result.owner = &flow;

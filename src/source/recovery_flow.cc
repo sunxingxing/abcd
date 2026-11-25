@@ -1,5 +1,6 @@
 #include "object_installation_flow.h"
 #include "recovery_flow.h"
+#include "method_performance.h"
 
 #include <algorithm>
 #include <limits>
@@ -2691,6 +2692,7 @@ analysis::ValueKinds OriginalCatchKinds(const RecoveryFlow& flow,const OriginalC
 }
 std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
     const FunctionTree& tree,LegacyFlowProjection projection,analysis::SemanticBudget budget,RecoveryFlow storage) {
+  const MethodPerformanceScope performance(MethodPhase::kProjectionGraph, true);
   try{return FlowBuilder(tree,projection,budget,std::move(storage)).Run();}
   catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
@@ -2817,6 +2819,7 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     RecoveryFlow& flow,const FunctionTree& tree,std::span<const ExpressionEvaluation> evaluations,
     std::span<const std::uint8_t> normal_stores,analysis::SemanticBudget allowance,
     std::span<const std::uint8_t> executable) {
+  const MethodPerformanceScope performance(MethodPhase::kFlowRefinement, true);
   try {
     TreeCheckBudget budget(allowance);
     RequireTree(executable.empty()||executable.size()==flow.edges.size(),TreeStructureError::kOwnership);

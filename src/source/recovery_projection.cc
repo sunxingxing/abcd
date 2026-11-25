@@ -143,6 +143,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     const RecoveryExpressionInput& input, std::span<const ExprId> order,
     std::span<const std::uint8_t> initialized, TreeCheckBudget& budget,
     std::span<const std::uint8_t> retained) {
+  const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
   const auto size=tree.expressions.size();
   RequireTree(input.equations.size()==size&&input.bindings.replacements.size()==size&&input.bindings.transports.size()==size&&
       (initialized.empty()||initialized.size()==size),TreeStructureError::kOwnership);
