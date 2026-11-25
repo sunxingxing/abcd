@@ -219,7 +219,7 @@ void IdentityReadLiveness() {
     evaluation.exceptions.emplace();
     const auto staged = PhiInputDemand(graph, evaluation, copied_input);
     Check(staged && std::get<ValueId>(*staged) == copy);
-    evaluation.exceptions->projection = ExceptionCopyProjection::kForOfClose;
+    evaluation.exceptions->projection = ExceptionCopyProjection::kForOfProtocol;
     Check(!PhiInputDemand(graph, evaluation, copied_input));
     // That same value can be observed by a source completion even when its
     // original phi occurrence is only a private VM snapshot.

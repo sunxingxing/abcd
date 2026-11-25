@@ -46,11 +46,11 @@ std::vector<std::uint8_t> ProtocolPhis(const ValueProgram& graph,
   }
   return owned;
 }
-// Catch phis without a slot: for-of protocol phis under a close projection and
-// identity phis, whose readers use the root value.
+// Native iteration owns its private phis even when a source catch continues
+// the loop without closing it. Identity phis read their root directly.
 std::vector<std::uint8_t> SlotlessPhis(const ValueProgram& graph, const PhiCopies& copies,
     std::span<const ForOfUseDisposition> for_of, ExceptionCopyProjection projection, CopyBudget& budget) {
-  auto owned=projection==ExceptionCopyProjection::kForOfClose ? ProtocolPhis(graph,for_of,budget) : std::vector<std::uint8_t>{};
+  auto owned=projection==ExceptionCopyProjection::kForOfProtocol ? ProtocolPhis(graph,for_of,budget) : std::vector<std::uint8_t>{};
   for(std::size_t i=0;i<copies.copies.size();++i) {
     budget.Step();
     if(copies.projection[i]!=PhiCopyUse::kIdentity)continue;

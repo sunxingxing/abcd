@@ -412,11 +412,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       admit(phis->allocated_bytes, 1); step(phis->work);
       plan.phis = std::move(*phis);
       if (flow == EvaluationFlow::kPhased) {
-        auto projection=ExceptionCopyProjection::kOriginal;
-        if(for_of)for(const auto& region:for_of->ownership.Summary().regions)
-          for(const auto& range:region.boundary->protected_ranges) {
-            step();projection=ExceptionCopyProjection::kForOfClose;
-          }
+        const auto projection = plan.for_of ? ExceptionCopyProjection::kForOfProtocol :
+            ExceptionCopyProjection::kOriginal;
         auto staged = BuildExceptionCopies(graph, *plan.phis, {bytes, work}, plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) : std::span<const ForOfUseDisposition>{},projection);
         if (const auto* error = std::get_if<ExceptionCopyError>(&staged)) {
           if (*error == ExceptionCopyError::kResourceLimit) return Error::kResourceLimit;

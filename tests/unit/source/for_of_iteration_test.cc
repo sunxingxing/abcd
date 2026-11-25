@@ -320,15 +320,15 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     CheckEnumerationComposition(graph,source,evaluation);
 #endif
     Take<std::uint64_t>(VerifyPhasedEvaluationPlan(graph,evaluation,{},&source),"verify-evaluation");
-    if(evaluation.phis && evaluation.exceptions &&
-        evaluation.exceptions->projection==ExceptionCopyProjection::kForOfClose) {
+    if(evaluation.phis && evaluation.exceptions) {
+      test::Check(evaluation.exceptions->projection==ExceptionCopyProjection::kForOfProtocol);
       for(std::size_t c=0;c<evaluation.phis->copies.size();++c) {
         if(evaluation.phis->projection[c]!=PhiCopyUse::kForOfProtocol)continue;
         test::Check(!evaluation.exceptions->staging[c]);
         auto forged=*evaluation.exceptions;
         forged.staging[c]=CatchSlotId{UINT32_MAX};
         test::Check(std::holds_alternative<ExceptionCopyError>(VerifyExceptionCopies(
-            graph,*evaluation.phis,forged,{},evaluation_protocol.uses,ExceptionCopyProjection::kForOfClose)));
+            graph,*evaluation.phis,forged,{},evaluation_protocol.uses,ExceptionCopyProjection::kForOfProtocol)));
       }
       for(const auto& slot:evaluation.exceptions->slots)
         test::Check(!evaluation_protocol.values[slot.destination.value]);
