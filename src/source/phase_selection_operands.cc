@@ -598,6 +598,7 @@ class OperandSelections {
             Require(!prefix_calls_[reference->callee.value] ||
                 prefix_calls_[reference->callee.value] == reference->call);
             prefix_calls_[reference->callee.value] = reference->call;
+            IndexLaterReference(*reference, *execution, group_index);
           }
         } else if (!calls.empty() && !group.parent) {
           IndexEarlierSelection(*execution, group_index, std::span(selected).subspan(base), region_indices);
@@ -1401,7 +1402,18 @@ class OperandSelections {
     std::optional<WorkBlockId> join;
     std::optional<std::size_t> dependent;
     bool ambiguous = false;
+    std::optional<OpId> reference;
   };
+  void IndexLaterReference(PhaseCallReference reference, OpId execution, std::size_t group) {
+    auto input = argument_inputs_[reference.call.value];
+    if (!input && execution == reference.call) input = SavedArgument(reference.call, true);
+    if (!input) return;
+    if (later_steps_.empty()) budget_.Array(later_steps_, graph_.ops.size());
+    auto& step = later_steps_[reference.callee.value];
+    if (step) step->ambiguous = true;
+    else step = LaterSelectionStep{.argument = *input, .execution = execution, .group = group,
+        .reference = reference.call};
+  }
   void IndexLaterSelection(OpId consumer, std::size_t group,
       std::span<const PhaseSelectionOperand> selected,
       std::span<const std::optional<std::size_t>> region_indices) {
@@ -1484,16 +1496,17 @@ class OperandSelections {
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
     return owner && *owner == call && occurrence.role == OperandRole::kArgument ? &*literal : nullptr;
   }
-  std::optional<CompletedCall> CallPrefix(OpId callee, OpId outer, WorkBlockId end) {
+  std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
+      EvaluationKind placement) {
     if (prefix_calls_.empty() || !prefix_calls_[callee.value]) return {};
     const auto call = *prefix_calls_[callee.value];
     const auto& inner = graph_.ops[call.value];
     const auto& entry = graph_.phases[graph_.ops[callee.value].block.value];
-    // Replay starts from the original root even when an enclosing call's
-    // published argument already owns it. An originally inline call remains
-    // owned by its expression tree.
+    // Replay consults the original placement even when a published argument
+    // already owns the result. The inner call must have completed on every
+    // normal route to the enclosing consumer.
     if (call == outer || entry.phase != ExceptionPhase::kBefore || entry.operation != callee ||
-        BeforeLogicalFusion(graph_, plan_, call.value).kind != EvaluationKind::kRoot ||
+        BeforeLogicalFusion(graph_, plan_, call.value).kind != placement ||
         !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, outer)) return {};
     const auto& result = std::get<OpResult>(graph_.values[inner.result->value].origin);
     if (!result.commit || !ValueAvailableAt(graph_, Availability(), *inner.result, end, 0) ||
@@ -1601,7 +1614,7 @@ class OperandSelections {
             }
           }
         }
-        if (const auto inner = CallPrefix(id, call, end)) {
+        if (const auto inner = ReferenceCommit(id, call, end, EvaluationKind::kRoot)) {
           // A completed nested call may be an earlier argument, whose result
           // is already needed before this selection runs. It must use the
           // exact earlier operand and the same order check as other roots.
@@ -1693,6 +1706,15 @@ class OperandSelections {
     const auto& occurrence = graph_.uses[input->value];
     return occurrence.role == OperandRole::kArgument && occurrence.owner == decltype(occurrence.owner){consumer};
   }
+  void SaveLaterArgument(std::vector<PhaseArgumentOperand>& saved, OpId root, UseId argument) {
+    if (saved.size() == saved.capacity()) {
+      const auto capacity = std::min(graph_.ops.size(), std::max<std::size_t>(1, 2 * saved.size()));
+      Require(capacity > saved.size());
+      budget_.Admit(capacity, sizeof(PhaseArgumentOperand)); saved.reserve(capacity);
+      budget_.Admit(saved.capacity() - capacity, sizeof(PhaseArgumentOperand));
+    }
+    saved.push_back({root, argument});
+  }
   bool LaterOperands(WorkBlockId at, OpId consumer, UseId last, std::size_t group,
       std::vector<PhaseArgumentOperand>& saved) {
     const auto end = graph_.ops[consumer.value].block;
@@ -1709,7 +1731,7 @@ class OperandSelections {
       if ((visited && !selected_join && incoming_[at.value] != 1) ||
           graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(consumer, CallRouteGate::kLaterEntry);
       selected_join = false;
-      std::optional<WorkBlockId> join;
+      std::optional<WorkBlockId> join, completed_call;
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
@@ -1719,8 +1741,32 @@ class OperandSelections {
         if (plan_.operations[id.value].kind == EvaluationKind::kReceiverGuard &&
             InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
+        const auto root = roots_[id.value];
+        // A later call already proved its own Reference and arguments. Its
+        // callee's inline inputs still run on this corridor, then its normal
+        // completion resumes the outer argument order. Depend on the whole
+        // proof so a later scope rejection also invalidates this route.
+        if (!later_steps_.empty()) {
+          auto& step = later_steps_[root.value];
+          if (step && step->reference && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
+              (step->execution == roots_[consumer.value] || step->execution == *step->reference)) {
+            if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer))
+              return Refuse(consumer, CallRouteGate::kLaterCatch, id);
+            if (!follows(step->argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+            if (id != root) continue;
+            const bool saved_call = step->execution == *step->reference;
+            const auto inner = ReferenceCommit(id, consumer, end,
+                saved_call ? EvaluationKind::kRoot : EvaluationKind::kInline);
+            if (!inner || (saved_call && pending_argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+            Require(!step->dependent || *step->dependent == group);
+            step->dependent = group;
+            if (saved_call) SaveLaterArgument(saved, inner->call, step->argument);
+            completed_call = inner->commit;
+            break;
+          }
+        }
         if (!later_steps_.empty()) if (auto& step = later_steps_[id.value];
-            step && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
+            step && !step->reference && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
             (step->execution == roots_[consumer.value] ||
              (!later_roots_.empty() && later_roots_[step->execution.value] == step->argument &&
               corridors_.SameCatch(step->execution, consumer)))) {
@@ -1741,7 +1787,6 @@ class OperandSelections {
           }
           continue;
         }
-        const auto root = roots_[id.value];
         if (!later_roots_.empty() && IsLaterArgument(later_roots_[root.value], consumer, last)) {
           const auto argument = *later_roots_[root.value];
           if (!corridors_.SameCatch(root, consumer) ||
@@ -1753,13 +1798,7 @@ class OperandSelections {
             // subtree to have been covered in this same argument interval.
             if (pending_argument != root) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
             pending_argument.reset();
-            if (saved.size() == saved.capacity()) {
-              const auto capacity = std::min(graph_.ops.size(), std::max<std::size_t>(1, 2 * saved.size()));
-              Require(capacity > saved.size());
-              budget_.Admit(capacity, sizeof(PhaseArgumentOperand)); saved.reserve(capacity);
-              budget_.Admit(saved.capacity() - capacity, sizeof(PhaseArgumentOperand));
-            }
-            saved.push_back({id, argument});
+            SaveLaterArgument(saved, id, argument);
           }
           continue;
         }
@@ -1772,6 +1811,7 @@ class OperandSelections {
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
         if (!OwnsLaterInput(id, consumer, last)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
       }
+      if (completed_call) { at = *completed_call; continue; }
       if (join) { at = *join; selected_join = true; continue; }
       if (at == end) return Refuse(consumer, CallRouteGate::kLaterUnfinished);
       std::optional<EdgeId> normal;
