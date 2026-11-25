@@ -22598,3 +22598,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   用例。证据见 `build/review/ordered-1/next-8183/` 下的
   `final-range-comparison.json`、`final-verification.json`、
   `native-final/comparison.json`、`real-red.log` 和 `final-regression.log`。
+
+### 最终构建的全量复扫与第 7,267 条（2026-11-25，Codex）
+
+- 含 `5299bc37` 的固定构建导出全部 13,974 条。13,964 条完整，9 条
+  无方法且仅有结构，1 条部分源码。无完全拒绝的记录。全程实测峰值 RSS
+  为 330,006,528 字节，墙钟 927.40 秒。清单及其引用文件均作存在性和
+  非空检查。第 59、793、6,463、8,183、13,797 条均有完整产物，后三条
+  与运行对照验证的源码哈希一致。
+- 对比上一个完成的全量构建，第 59、793、8,183 条变为完整。69,825 份
+  可比较产物逐字节相同。其他三条的源码差异分别是条件值暂存、
+  已有绑定的声明位置、以及三元表达式展开。两份 JS 通过语法校验；
+  `StockTradeCubeComponent` 的旧、新 ArkTS 各通过 API 18 O0/O2，
+  改写段在 144 个 getter、接收者和异常场景中行为一致。
+- 剩余 `AIXDecisionCloudFeatureAction` 的两条关闭失败边均进入 PC
+  8749。独立遍历原始 425 个清理相位，所有有限出口均进入 PC 9608，
+  经 PC 8787 与 9207 各弹出一次词法帧。解释器在同一帧进行 catch
+  派发时保留实际词法链。因此，经这些来路到达 PC 9638 时，
+  `ldlexvar 1,3` 从容量为 3 的 `doAction` 帧取槽。锁定 VM 的
+  `LexicalEnv::GetProperties` 使用 `TaggedArray::Get` 的槽范围
+  前置条件。部分源码保留 9 个方法实体的 113 处位置映射，清单保留
+  出错的回调、创建点和槽范围；该路径没有已证明等价的源码。
+- 全量证据见 `build/review/ordered-1/next-8183/final-scan/` 内的
+  `results/manifest.json`、`summary.json`、`final-audit.json`、
+  `key-records.json`、`structure-only.json` 和 `delta-check/`。
+  独立清理路径证据见 `build/review/ordered-1/next-7267/` 的
+  `cleanup-convergence.log` 和 `physical-frames-recheck.log`。
