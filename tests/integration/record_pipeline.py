@@ -30,14 +30,19 @@ with TemporaryDirectory() as scratch:
                     f"--output={abc}", f"@{entries}"], check=True)
     for mode, options in (("source", []), ("debug", ["--debug-artifacts"])):
         trees = []
+        calls = []
         for count in (1, 8):
             out = root / f"{mode}-{count}"
-            result = subprocess.run([tool, abc, out, "--workers", str(count), *options],
+            result = subprocess.run([tool, abc, out, "--workers", str(count), "--performance-summary", *options],
                                     check=True, env=env, capture_output=True, text=True)
             report = json.loads(result.stdout)
             assert report["workers"] == count, report
+            performance = report["performance"]
+            assert performance["workers"] == count and performance["writer_work_ns"] > 0
+            assert performance["source_bytes"] > 0 and performance["peak_output_bytes"] > 0
+            calls.append({phase: values["calls"] for phase, values in performance["phases"].items()})
             trees.append(files(out))
-        assert trees[0] == trees[1], mode
+        assert trees[0] == trees[1] and calls[0] == calls[1], mode
     release = files(root / "source-1")
     assert len(release) == len(inputs) and all(p.suffix == ".mjs" for p in release)
     manifest = json.loads((root / "debug-8/manifest.json").read_bytes())

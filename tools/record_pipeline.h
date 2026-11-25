@@ -4,8 +4,10 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <mutex>
@@ -22,6 +24,14 @@ namespace abcd::tools {
 // disk writer and owns the ordered manifest and atomic publication.
 inline constexpr unsigned kMaxRecordWorkers = 8;
 inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
+
+struct RecordPipelineMetrics {
+  std::uint64_t worker_window_wait_ns = 0;
+  std::uint64_t worker_output_wait_ns = 0;
+  std::uint64_t writer_input_wait_ns = 0;
+  std::uint64_t writer_work_ns = 0;
+  std::size_t peak_output_bytes = 0;
+};
 
 class RecordThreads {
  public:
@@ -41,7 +51,8 @@ class RecordThreads {
 // record can transfer directly to the writer even if it exceeds the queue
 // budget. Only this one record may bypass it, so reorder cannot deadlock.
 template<class Prepare, class Charge, class Write>
-int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge charge, Write write) {
+int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge charge, Write write,
+                  RecordPipelineMetrics* metrics = nullptr) {
   if (!count) return 0;
   if (!requested || requested > kMaxRecordWorkers) throw std::invalid_argument("record workers");
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(count, requested));
@@ -66,28 +77,40 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     }
     changed.notify_all();
   };
+  using Clock = std::chrono::steady_clock;
+  const auto elapsed = [](Clock::time_point since) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - since).count();
+  };
+  const auto wait = [&](std::unique_lock<std::mutex>& lock, auto ready,
+                        std::uint64_t RecordPipelineMetrics::* metric) {
+    if (ready()) return;
+    const auto start = metrics ? Clock::now() : Clock::time_point{};
+    changed.wait(lock, ready);
+    if (metrics) metrics->*metric += elapsed(start);
+  };
   RecordThreads pool([&] {
     try {
       std::unique_lock lock(mutex);
       for (;;) {
-        changed.wait(lock, [&] {
+        wait(lock, [&] {
           return stopping || claimed == count || claimed - written < slots.size();
-        });
+        }, &RecordPipelineMetrics::worker_window_wait_ns);
         if (stopping || claimed == count) return;
         const auto ordinal = claimed++;
         lock.unlock();
         auto result = prepare(ordinal);
         const auto bytes = charge(result);
         lock.lock();
-        changed.wait(lock, [&] {
+        wait(lock, [&] {
           return stopping || ordinal == written ||
               (bytes <= kQueuedSourceBytes && queued_bytes <= kQueuedSourceBytes - bytes);
-        });
+        }, &RecordPipelineMetrics::worker_output_wait_ns);
         if (stopping) return;
         auto& slot = slots[ordinal % slots.size()];
         slot.result.emplace(std::move(result));
         slot.bytes = bytes;
         queued_bytes += bytes;
+        if (metrics) metrics->peak_output_bytes = std::max(metrics->peak_output_bytes, queued_bytes);
         changed.notify_all();
       }
     } catch (...) {
@@ -104,14 +127,17 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
       std::unique_lock lock(mutex);
       auto& slot = slots[ordinal % slots.size()];
-      changed.wait(lock, [&] { return stopping || slot.result.has_value(); });
+      wait(lock, [&] { return stopping || slot.result.has_value(); },
+           &RecordPipelineMetrics::writer_input_wait_ns);
       if (failure) std::rethrow_exception(failure);
       const auto bytes = slot.bytes;
       {
         auto result = std::move(*slot.result);
         slot.result.reset();
         lock.unlock();
+        const auto start = metrics ? Clock::now() : Clock::time_point{};
         const int status = write(ordinal, result);
+        if (metrics) metrics->writer_work_ns += elapsed(start);
         if (status) {
           stop();
           return status;
