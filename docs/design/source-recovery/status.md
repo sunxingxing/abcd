@@ -22624,3 +22624,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `key-records.json`、`structure-only.json` 和 `delta-check/`。
   独立清理路径证据见 `build/review/ordered-1/next-7267/` 的
   `cleanup-convergence.log` 和 `physical-frames-recheck.log`。
+
+### 第 7,267 条的 `doAction` 已核对片段（2026-11-25，Codex）
+
+- 用当前构建按实际创建关系导出词法绑定草稿。单独交付 `doAction`、
+  Promise 执行器和 `onError` 的源码片段，内容来自同一次源码投影。
+  `onSuccess` 方法以显式缺口标记，连同其后代从片段省略。片段标为
+  `INCOMPLETE` 和不可执行，包含三份方法的 204 个原始位置映射，其中
+  六个跨缺口的位置单独标注。
+- 用相同模块替身绑定原始 ABC 与草稿的 API 18 O0/O2 回编译稿，各执行
+  88 个场景。返回值、Promise 结果、异常身份与事件顺序一致。覆盖
+  参数校验、设备与用户标识、请求参数、即时和延迟回调及异常。回编译仅
+  对五个标识符导出别名去除引号。`onSuccess` 的运行对照局限于失败响应
+  和空列表的提前返回。
+- 另用 API 18 O0/O2 核对数组类型检查对迭代器关闭的约束。通过
+  `instanceof Array` 的对象仍可提供自定义迭代器，关闭 getter 和调用
+  可分别抛出原对象，关闭返回整数可触发 `TypeError`。因此，数组类型
+  本身不足以证明原异常图中的关闭失败边可以消除。
+- 片段、位置与验证结果见
+  `build/review/ordered-1/next-7267/recovery.QDlFxV/` 中的
+  `doAction.source-fragment.txt`、`doAction.fragment.json`、
+  `native-comparison.json` 和 `array-iterator-close-result.json`。
