@@ -751,3 +751,18 @@ ThinLTO 整包单 worker 为 393.62 秒、322,142,208 字节，8 worker 为
 其余方法工作 49.19 秒。控制校验为 1,256,499 次、12.38 秒。
 10 项 Release 回归通过。阶段计数、CPU 和产物比对见同目录
 `normal-phase-summary.log` 和 `normal-phase-scopes-tests.log`。
+
+### 普通构树复用同一次控制校验
+
+普通和异常路径都在构树入口校验当前原图及控制。构树内部校验产生的
+源码树时沿用同一原图控制。源码归属、绑定、求值与完成边仍逐项核对。
+独立树流和树语义入口默认重新校验原始控制。
+
+324 条交错样本的控制校验次数从 25,246 降至 19,510，减少 22.7%。
+四次源码比对一致，12 项 Release 定向回归通过。证据见
+`normal-control-comparison.log` 和 `normal-control-reuse-tests.log`。
+
+普通 Release 整包单 worker 为 399.19 秒、320,307,200 字节，
+8 worker 为 88.40 秒、571,031,552 字节。两档各有 13,965 份源码
+与基准逐字节一致。两个时间目标和八并发 RSS 增幅目标仍开放。
+见同目录 `normal-control-acceptance.log`。

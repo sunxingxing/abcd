@@ -2837,7 +2837,7 @@ class TreeBuilder {
         ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
                                        {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure)
         : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-                              {bytes_ + storage->bytes, work_}, &semantic_failure);
+                              {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild);
     auto* semantics = std::get_if<TreeSemantics>(&checked);
     if (!semantics) {
       const auto error = std::get<TreeSemanticError>(checked);
@@ -2896,11 +2896,11 @@ class TreeBuilder {
           tree_.class_scope=incoming_->class_inner;
           VerifyClassInnerScope(tree_,q);
           TreeSemanticFailure detail;
-          // Class capture projection changes the tree. The original exception
-          // control has already been checked for this graph in Build().
+          // Class capture projection changes the tree. Build() has already
+          // checked the original control for this graph.
           auto checked = exceptions_
               ? VerifyExceptionTreeSemantics(graph_,*exceptions_,evaluation_,tree_,constants_,q.Remaining(),TreeControlCheck::kReuseInBuild,&detail)
-              : VerifyTreeSemantics(graph_,control_,evaluation_,tree_,constants_,q.Remaining(),&detail);
+              : VerifyTreeSemantics(graph_,control_,evaluation_,tree_,constants_,q.Remaining(),&detail,TreeControlCheck::kReuseInBuild);
           if (const auto* error=std::get_if<TreeSemanticError>(&checked)) {
             if (*error==TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
             if (*error==TreeSemanticError::kWorkLimit) throw Error::kWorkLimit;
