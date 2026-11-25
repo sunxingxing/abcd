@@ -16,7 +16,7 @@ class ConstructionDependencies {
   ~ConstructionDependencies();
   ConstructionDependencies(const ConstructionDependencies&) = delete;
   ConstructionDependencies& operator=(const ConstructionDependencies&) = delete;
-  [[nodiscard]] bool Ready(const SelectionConstructionArm&) const;
+  [[nodiscard]] bool Ready(const SelectionRegion&) const;
   void Refresh(analysis::OpId);
   void Refresh(analysis::ValueId);
  private:

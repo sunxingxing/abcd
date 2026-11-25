@@ -29,6 +29,10 @@ struct ConstructionDependencies::Impl {
   std::vector<Events> events;
   std::vector<std::size_t> begin, end, fenwick, prefix;
   std::vector<std::uint32_t> incoming;
+  struct ConstructionGroup { std::size_t first = 0, count = 0; bool covered = true; };
+  std::vector<ConstructionGroup> groups;
+  std::vector<std::size_t> group_for_branch;
+  std::vector<OpId> required_arms;
   std::size_t Slot(const Node& node) const {
     if (const auto* op = std::get_if<OpId>(&node)) return op->value;
     return graph.ops.size() + std::get<ValueId>(node).value;
@@ -261,16 +265,68 @@ struct ConstructionDependencies::Impl {
     budget.Release(budget.ActiveBytes() - retained);
     for (std::size_t i = 1; i < prefix.size(); ++i) { budget.Step(); prefix[i] += prefix[i - 1]; }
     for (const auto& edge : graph.edges) { budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value]; }
+    IndexConstructionGroups(regions);
   }
-  bool Ready(const SelectionConstructionArm& arm) const {
+  bool CoversArm(const SelectionConstructionArm& arm) const {
     budget.Step();
     if (arm.entry.value >= graph.edges.size() || arm.producer.value >= graph.ops.size()) return false;
     const auto start = graph.edges[arm.entry.value].target;
     const auto range = dominators.nodes[start.value]; const auto& owned = events[arm.producer.value];
     return incoming[start.value] == 1 && range.begin && owned.first && owned.last &&
         *owned.first >= range.begin && *owned.last < range.end &&
-        owned.count == prefix[range.end] - prefix[range.begin] &&
-        Sum(end[arm.producer.value]) == Sum(begin[arm.producer.value]);
+        owned.count == prefix[range.end] - prefix[range.begin];
+  }
+  void IndexConstructionGroups(std::span<const SelectionRegion> regions) {
+    budget.Array(groups, regions.size());
+    budget.Array(group_for_branch, graph.ops.size());
+    const auto retained = budget.ActiveBytes();
+    std::size_t scratch;
+    {
+      std::vector<std::optional<ValueId>> visited;
+      budget.Array(visited, graph.ops.size());
+      scratch = budget.ActiveBytes() - retained;
+      // Discovery lists children before their owners. A contained decision
+      // with the same phi is emitted by the parent, so its construction arms
+      // must pass the same admission check before the parent can publish.
+      for (auto i = regions.size(); i-- > 0;) {
+        budget.Step(); const auto& region = regions[i];
+        auto index = i;
+        if (region.parent) {
+          const auto parent = *region.parent;
+          RequireTree(visited[parent.value].has_value(), TreeStructureError::kOwnership);
+          if (visited[parent.value] == region.merged) index = group_for_branch[parent.value];
+        }
+        visited[region.branch.value] = region.merged;
+        group_for_branch[region.branch.value] = index;
+        auto& group = groups[index];
+        group.count += region.constructions.size();
+        for (const auto& arm : region.constructions) group.covered &= CoversArm(arm);
+      }
+      std::size_t total = 0;
+      for (auto& group : groups) {
+        budget.Step(); group.first = total; total += group.count; group.count = 0;
+      }
+      budget.Array(required_arms, total);
+      for (const auto& region : regions) {
+        budget.Step(); auto& group = groups[group_for_branch[region.branch.value]];
+        for (const auto& arm : region.constructions) {
+          budget.Step(); required_arms[group.first + group.count++] = arm.producer;
+        }
+      }
+    }
+    budget.Release(scratch);
+  }
+  bool Ready(const SelectionRegion& region) const {
+    budget.Step();
+    const auto& group = groups[group_for_branch[region.branch.value]];
+    if (!group.covered) return false;
+    // Topology and arm coverage stay fixed. Recheck native dependencies
+    // against the placements changed since this group was indexed.
+    for (const auto root : std::span(required_arms).subspan(group.first, group.count)) {
+      budget.Step();
+      if (Sum(end[root.value]) != Sum(begin[root.value])) return false;
+    }
+    return true;
   }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
@@ -281,7 +337,7 @@ ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, co
   bytes_ = budget.ActiveBytes() - retained;
 }
 ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
-bool ConstructionDependencies::Ready(const SelectionConstructionArm& arm) const { return impl_->Ready(arm); }
+bool ConstructionDependencies::Ready(const SelectionRegion& region) const { return impl_->Ready(region); }
 void ConstructionDependencies::Refresh(OpId op) { impl_->Refresh(op.value); }
 void ConstructionDependencies::Refresh(ValueId value) { impl_->Refresh(impl_->graph.ops.size() + value.value); }
 }

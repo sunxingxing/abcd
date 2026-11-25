@@ -33,6 +33,70 @@ const independentVariants = {
   independentConstructor: `return new sink.View(choose, ${independentObject});`,
 };
 
+function observeFallthrough(run, kind, fault) {
+  const events = [];
+  const marker = new Error('marker');
+  let reads = 0;
+  const note = event => {
+    events.push(event);
+    if (event === fault) throw marker;
+  };
+  const value = { [Symbol.toPrimitive]() { note(`convert ${reads + 1}`); return 7; } };
+  const env = {
+    get one() { note(`one ${++reads}`); return reads; },
+    get two() { note(`two ${reads}`); return reads * 2; },
+  };
+  const sink = {set result(item) { note('store'); events.push(item); }};
+  try {
+    run(kind, value, env, sink);
+  } catch (error) {
+    assert.equal(error, marker);
+    events.push('thrown');
+  }
+  return events;
+}
+
+async function checkFallthrough() {
+  let cases = 0;
+  for (const [count, fallthrough] of [[3, 1], [6, 3]]) {
+    const assign = i => `value = {width: -input, names: [${i}, ${i + 1}], one: env.one, two: env.two};`;
+    const ordinary = Array.from({length: count - 1}, (_, i) => `case ${i}: ${assign(i)} break;`).join('\n');
+    const chain = Array.from({length: fallthrough}, (_, i) => `case ${count + i}: ${assign(count + i)}`).join('\n');
+    const source = `export function run(kind, input, env, sink) {
+      let value;
+      switch (kind) {
+        ${ordinary}
+        ${chain}
+        default: ${assign(count + fallthrough)}
+      }
+      sink.result = value;
+    }`;
+    const input = join(root, `fallthrough-${count}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `fallthrough-${count}-API${api}-O${level}`;
+      const output = join(root, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      const faults = [null, 'store'];
+      for (let i = 1; i <= fallthrough + 1; ++i) faults.push(`convert ${i}`, `one ${i}`, `two ${i}`);
+      for (const kind of [0, count - 2, count, count + fallthrough - 1, -1])
+        for (const fault of faults) {
+          assert.deepEqual(observeFallthrough(actual, kind, fault), observeFallthrough(expected, kind, fault),
+            `${label}/${kind}/${fault}`);
+          ++cases;
+        }
+    }
+  }
+  return cases;
+}
+
 function trace(run, choose, fault, early, caption) {
   const events = [];
   const sentinel = new RangeError('sentinel');
@@ -114,7 +178,7 @@ function trace(run, choose, fault, early, caption) {
 }
 
 try {
-  let cases = 0;
+  let cases = await checkFallthrough();
   const fixtures = new Map(Object.entries(variants).map(([name, details]) =>
     [name, `export function run(sink, service, choose, left, right, mark) {
       try {
