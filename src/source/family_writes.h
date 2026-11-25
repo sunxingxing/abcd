@@ -67,6 +67,26 @@ struct ClassRootWriteInput {
   ClassCaptureParent parent;
   const CaptureStorage* creator_storage = nullptr;
 };
+// Verifies the same write obligations as the batch checker, with a borrowed
+// prefix of finished trees. After Close, no check borrows that member's input.
+// The caller must still compare original parent IDs with the final AST layout.
+class FamilyWriteCheck {
+ public:
+  FamilyWriteCheck(const abc::MetadataIndex&, const FileFamily&,
+      const std::vector<FamilyMember>&, analysis::SemanticBudget&,
+      const abc::MethodLookup*, const ClassRootWriteInput*);
+  ~FamilyWriteCheck();
+  FamilyWriteCheck(const FamilyWriteCheck&) = delete;
+  FamilyWriteCheck& operator=(const FamilyWriteCheck&) = delete;
+  void Check(FamilyId);
+  void Close(FamilyId);
+  [[nodiscard]] FamilyWriteFacts Finish();
+ private:
+  struct State;
+  std::unique_ptr<State> state_;
+  analysis::SemanticBudget& budget_;
+  std::size_t bytes_ = 0;
+};
 // Requires unchanged, complete file-family inputs and freshly verified semantic
 // trees/default signatures/flows/capture layout. Rechecks every original store's
 // Language domain and residual placement, every capture edge and every barrier.

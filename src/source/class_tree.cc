@@ -614,7 +614,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       auto completed = PreparedFamily::Finish(
           file, header, index, lookup,
           std::move(body), target, budget,
-          creator, creator_storage);
+          creator, creator_storage, released);
       release_input(released);
       return completed;
     };

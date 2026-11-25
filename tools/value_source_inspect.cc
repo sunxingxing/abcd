@@ -253,7 +253,7 @@ int InspectCreated(const corpus::AbcFile& file, const abc::Header& header,
   }
   constexpr std::size_t kInspectionSourceBytes = 4 * 1024 * 1024;
   std::ostringstream source;
-  receipt = family->Receipts()[family->Family().root.value];
+  receipt = family->Receipt(family->Family().root);
   auto printing = FamilyEmission::Write(std::move(*family), destination, source,
       GeneratedOffset{0}, {kInspectionSourceBytes});
   const auto* emission = std::get_if<FamilyEmission>(&printing);

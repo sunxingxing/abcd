@@ -143,16 +143,16 @@ class PreparedFamily {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, FamilyPreparation, FamilyDestination,
       analysis::SemanticBudget, ClassCreator,
-      const CaptureStorage* creator_storage = nullptr);
+      const CaptureStorage* creator_storage = nullptr, std::size_t prepaid_input_bytes = 0);
   [[nodiscard]] const ConstructedFamily& Family() const;
   [[nodiscard]] const RouteInputIdentity& Identity() const;
   [[nodiscard]] const analysis::ClassMethodSite* ClassCreation() const;
   [[nodiscard]] const ClassDefinedMember* DefinedMemberCreation() const;
   [[nodiscard]] const analysis::FunctionCreationSite* FunctionCreation() const;
   [[nodiscard]] std::u16string_view Name() const;
-  // Occurrence/member order, not deduplicated by method entity. TreeVerified
-  // remains Incomplete until the owning emission succeeds in its destination.
-  [[nodiscard]] std::span<const MethodRouteReceipt> Receipts() const;
+  // The immutable occurrence already owns the checked route fields. Build the
+  // boundary receipt on demand; a construction receipt cannot claim printing.
+  [[nodiscard]] MethodRouteReceipt Receipt(FamilyId) const;
   // Conservative preparation charge, including released scratch, not RSS.
   [[nodiscard]] std::size_t AllocatedBytes() const;
   [[nodiscard]] std::uint64_t Work() const;

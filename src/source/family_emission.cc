@@ -88,16 +88,19 @@ std::variant<FamilyEmission, FamilyEmitFailure> FamilyEmission::Write(
     EmissionBudget budget(scratch);
     budget.Admit(1, sizeof(FamilyEmission));
     const auto count = family.Family().members.size();
-    Require(family.Receipts().size() == count, Error::kReceipt);
-    budget.Admit(count, sizeof(MethodRouteReceipt)); budget.Step(count);
-    std::vector<MethodRouteReceipt> receipts(family.Receipts().begin(), family.Receipts().end());
+    budget.Admit(count, sizeof(MethodRouteReceipt));
+    std::vector<MethodRouteReceipt> receipts;
+    receipts.reserve(count);
     budget.Admit(receipts.capacity() - count, sizeof(MethodRouteReceipt));
     for (std::size_t i = 0; i < count; ++i) {
-      budget.Step(); const auto& receipt = receipts[i]; const auto& tree = family.Family().members[i].tree;
+      budget.Step();
+      auto receipt = family.Receipt({static_cast<std::uint32_t>(i)});
+      const auto& tree = family.Family().members[i].tree;
       Require(!ValidateRouteReceipt(receipt) && receipt.route == SourceRoute::kValueTree &&
           receipt.stage == SourceStage::kTreeVerified && receipt.coverage == Coverage::kIncomplete &&
           receipt.identity == tree.identity && receipt.method == tree.method &&
           receipt.work_revision == tree.value_revision.value, Error::kReceipt);
+      receipts.push_back(std::move(receipt));
     }
     limit.bytes = std::min(limit.bytes, std::numeric_limits<std::size_t>::max() - destination.byte);
     auto result = family.PrintDraft(context, output, limit, budget.Left());
