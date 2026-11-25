@@ -21938,3 +21938,20 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   现有失败保护。证据见 `build/review/ordered-11101/` 的
   `lifetime-comparison.json`、`lifetime-ctest.log`、`first-stage-probe.log`、
   `family-working-set.json` 和 `record-headroom.log`。
+
+### 第 11,191 条的函数族准备存储回收（2026-11-25，Codex）
+
+- `d0bc58d1` 在函数族发现的向量扩容期间同时计入新旧缓冲区，旧缓冲区
+  释放后归还额度。创建路径索引、遍历栈和替换后的捕获映射按实际生命周期
+  回收。成员数组在满足峰值额度和线性工作条件时收紧容量，保持原有序号。
+- 捕获需求规划借用同一额度管理临时数组。子方法向父方法传播需求后即可
+  释放自己的临时需求表。规划返回值区分已核对的峰值和转交给调用者的
+  存储。回归覆盖 200/201、400/800 个创建点和捕获需求传播，旧构建
+  在保留容量断言处失败。11 项定向 CTest 通过。
+- `SkinCenterDetail` 的 1,323 个方法在准备结束后的记账量由
+  85,953,905 降至 67,806,161 字节。默认额度下最早失败推进至方法
+  12712212，记录仍不完整。第 11,101 至 11,700 条复扫仍为 589/600
+  完整，2,967 份已有文件逐字节一致，两条记录的失败位置变化。该批
+  峰值 RSS 为 259,309,568 字节。验证见 `build/review/ordered-11101/`
+  下的 `family-compact-comparison.json`、`family-compact-ctest.log`
+  和 `family-compact.stderr`。
