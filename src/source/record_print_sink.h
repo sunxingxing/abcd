@@ -19,7 +19,7 @@ class RecordPrintSink final:public std::streambuf {
   SourceText Finish(bool exact = true){
     const auto written = Written();
     if(exact && written!=size_)throw TreePrintFailure{TreePrintError::kUnsupportedContext};
-    lease_.Publish();return SourceText(std::move(bytes_),written);
+    lease_.Publish();return SourceText(std::move(bytes_),written,size_);
   }
  protected:
   std::streamsize xsputn(const char* data,std::streamsize count)override{

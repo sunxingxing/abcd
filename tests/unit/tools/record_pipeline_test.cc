@@ -1,0 +1,62 @@
+#include "record_pipeline.h"
+
+#include <array>
+#include <atomic>
+#include <cstdlib>
+#include <future>
+#include <latch>
+#include <stdexcept>
+
+namespace {
+void Check(bool value) {
+  if (!value) std::abort();
+}
+}  // namespace
+
+int main() {
+  using namespace abcd::tools;
+  constexpr unsigned workers = kMaxRecordWorkers;
+  constexpr std::size_t records = 201;
+  std::array<std::atomic<unsigned>, records> visits{};
+  std::latch started(workers);
+  std::size_t written = 0;
+  const auto prepare = [&](std::size_t i) {
+    ++visits[i];
+    if (i < workers) started.arrive_and_wait();
+    return i;
+  };
+  const auto bytes = [](std::size_t i) {
+    return i % 3 ? kQueuedSourceBytes / 2 : kQueuedSourceBytes + 1;
+  };
+  Check(ExportRecords(records, workers, prepare, bytes, [&](std::size_t i, std::size_t result) {
+    Check(i == written++ && result == i);
+    return 0;
+  }) == 0);
+  Check(written == records);
+  for (auto& visit : visits) Check(visit == 1);
+
+  // One CPU worker can prepare the second record while the first is on disk.
+  std::promise<void> next;
+  auto second = next.get_future();
+  Check(ExportRecords(2, 1, [&](std::size_t i) {
+    if (i == 1) next.set_value();
+    return i;
+  }, [](std::size_t) { return 1; }, [&](std::size_t i, std::size_t) {
+    if (!i) Check(second.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    return 0;
+  }) == 0);
+
+  // An output error or compute exception wakes blocked publishers and joins
+  // every worker before the staging tree and borrowed input are destroyed.
+  Check(ExportRecords(records, workers, [](std::size_t i) { return i; }, bytes,
+                      [](std::size_t i, std::size_t) { return i == 3 ? 19 : 0; }) == 19);
+  try {
+    ExportRecords(records, workers, [](std::size_t i) {
+      if (i == 4) throw std::runtime_error("record");
+      return i;
+    }, bytes, [](std::size_t, std::size_t) { return 0; });
+    std::abort();
+  } catch (const std::runtime_error&) {}
+  Check(ExportRecords(0, 0, [](std::size_t) { std::abort(); return 0; },
+                      bytes, [](std::size_t, int) { std::abort(); return 0; }) == 0);
+}
