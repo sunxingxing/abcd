@@ -1,8 +1,9 @@
+#include "point_binding_index.h"
 #include "flow_dominance.h"
 #include "flow_initialization_cuts.h"
 #include "tree_checks.h"
 #include "recovery_scratch.h"
-#include <set>
+#include "live_bindings.h"
 #include <algorithm>
 #include <tuple>
 #include <limits>
@@ -15,8 +16,9 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     InitializationOutput output,FlowInitializationProgram* equations) {
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);FlowInitializations result;
-    const auto less=[&](const LiveBinding& a,const LiveBinding& b){budget.Step();return a<b;};
-    std::pmr::set<LiveBinding,decltype(less)> generated(less,&memory),facts(less,&memory),roots(less,&memory);
+    LiveBindings generated(budget, memory, flow.events.size(), flow.bindings.size());
+    LiveBindings roots(budget, memory, flow.events.size(), flow.bindings.size());
+    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
     std::pmr::vector<LiveBinding> pending(&memory);
     budget.Array(result.declarations,flow.bindings.size());
     for(const auto& definition:flow.definitions) {
@@ -31,9 +33,9 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
           selected=definition.declaration && definition.declaration==flow.bindings[definition.binding.value].declaration;break;
         case FlowDefinitionKind::kAssignment: case FlowDefinitionKind::kUpdate:
         case FlowDefinitionKind::kUndefinedStore:break;
-        case FlowDefinitionKind::kIterationCopy:generated.insert({definition.point,definition.binding});break;
+        case FlowDefinitionKind::kIterationCopy:generated.Insert({definition.point,definition.binding});break;
       }
-      if(selected){result.declarations[definition.binding.value]=definition.point;generated.insert({definition.point,definition.binding});}
+      if(selected){result.declarations[definition.binding.value]=definition.point;generated.Insert({definition.point,definition.binding});}
     }
     auto analyzed=AnalyzeFlowDominance(flow,budget.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
@@ -54,7 +56,6 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     // dominance anchor can complete this binding. Index once, avoiding sparse
     // backward walks for every early read of declarations after termination.
     std::pmr::vector<std::uint8_t> generated_reachable(&memory);budget.Step(flow.bindings.size());generated_reachable.resize(flow.bindings.size());
-    for(const auto fact:generated){budget.Step();if(result.order.tree.nodes[fact.point.value].begin)generated_reachable[fact.binding.value]=1;}
     auto proof=FindFlowInitializationCertificates(flow,result.order,result.declarations,budget.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&proof))throw *error;
     const auto& certified=std::get<FlowInitializationCertificates>(proof);
@@ -104,7 +105,16 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     std::pmr::vector<BindingAction> initializations(&memory);
     std::pmr::vector<ScopeAction> scope_resets(&memory);
     std::pmr::vector<LoopAction> loop_resets(&memory);
-    for(const auto fact:generated){budget.Step();if(reached(fact.point)){const auto at=locations[fact.point.value];RequireTree(at.block.has_value(),TreeStructureError::kOwnership);initializations.emplace_back(fact.binding,*at.block,at.offset);}}
+    generated.ForEach([&](LiveBinding fact) {
+      budget.Step();
+      if (reached(fact.point)) {
+        generated_reachable[fact.binding.value] = 1;
+        const auto at = locations[fact.point.value];
+        RequireTree(at.block.has_value(), TreeStructureError::kOwnership);
+        initializations.emplace_back(fact.binding, *at.block, at.offset);
+      }
+    });
+    generated.Clear();
     for(std::size_t i=0;i<size;++i) {
       budget.Step();const FlowPoint point{static_cast<std::uint32_t>(i)};if(!reached(point))continue;
       const auto at=locations[i];RequireTree(at.block.has_value(),TreeStructureError::kOwnership);const auto& event=flow.events[i];
@@ -140,10 +150,10 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       if(certified.clear[fact.binding.value]&&result.order.Dominates(*result.declarations[fact.binding.value],fact.point)){constant(true);return;}
       dependency(LiveBinding{blocks[at.block->value].first,fact.binding});
     };
-    const auto add=[&](LiveBinding fact){if(facts.insert(fact).second)pending.push_back(fact);};
+    const auto add=[&](LiveBinding fact){if(facts.Insert(fact))pending.push_back(fact);};
     const auto root=[&](LiveBinding fact) {
       RequireTree(fact.point.value<size&&fact.binding.value<flow.bindings.size(),TreeStructureError::kOwnership);
-      if(roots.insert(fact).second)local(fact,[](bool){},add);
+      if(roots.Insert(fact))local(fact,[](bool){},add);
     };
     for(const auto& reference:flow.references){budget.Step();root({reference.point,reference.binding});}
     for(std::size_t i=0;i<size;++i){budget.Step();if(flow.events[i].read)root({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
@@ -165,12 +175,15 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       input_edge.reset();if(!predecessor)constant(false);
     };
     while(!pending.empty()){budget.Step();const auto fact=pending.back();pending.pop_back();inputs(fact,[](bool){},add);}
-    std::pmr::vector<LiveBinding> states(&memory);budget.Step(facts.size());states.assign(facts.begin(),facts.end());
+    std::vector<LiveBinding> states;
+    facts.Publish(states);
     RequireTree(states.size()<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    const auto find=[&](LiveBinding fact) {
-      const auto position=std::lower_bound(states.begin(),states.end(),fact,less);
-      RequireTree(position!=states.end()&&*position==fact,TreeStructureError::kOwnership);
-      return static_cast<std::uint32_t>(position-states.begin());
+    const PointBindingIndex index(std::span<const LiveBinding>(states), size,
+        flow.bindings.size(), std::identity{}, budget);
+    const auto find = [&](LiveBinding fact) {
+      const auto position = index.Find(fact);
+      RequireTree(position.has_value(), TreeStructureError::kOwnership);
+      return static_cast<std::uint32_t>(*position);
     };
     FlowInitializationProgram program;program.owner=&flow;program.events=flow.events.size();
     program.completions=flow.edges.size();program.states=states.size();
@@ -183,12 +196,13 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       inputs(states[i],[&](bool value){program.clauses[next++]={target,literal(value),input_edge};},
           [&](LiveBinding source){program.clauses[next++]={target,FlowInitializationId{find(source)},input_edge};});
     }
-    budget.Array(program.queries,roots.size());next=0;
-    for(const auto fact:roots) {
+    budget.Array(program.queries,roots.Size());next=0;
+    roots.ForEach([&](LiveBinding fact) {
       budget.Step();FlowInitializationInput input;
       local(fact,[&](bool value){input=literal(value);},[&](LiveBinding source){input=FlowInitializationId{find(source)};});
       program.queries[next++]={fact,input};
-    }
+    });
+    roots.Clear();
     program.retained_bytes=program.clauses.capacity()*sizeof(FlowInitializationClause)+program.queries.capacity()*sizeof(FlowInitializationQuery);
     if(output==InitializationOutput::kEquations) {
       RequireTree(equations!=nullptr,TreeStructureError::kOwnership);
@@ -216,7 +230,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       budget.Step();const auto source=rejected.back();rejected.pop_back();
       for(auto edge=heads[source];edge;edge=dependencies[*edge].next){budget.Step();reject(dependencies[*edge].target);}
     }
-    budget.Array(result.completed,roots.size());std::size_t completed=0;
+    budget.Array(result.completed,program.queries.size());std::size_t completed=0;
     for(const auto& query:program.queries) {
       budget.Step();const bool initialized=std::holds_alternative<FlowInitializationValue>(query.input)?
           std::get<FlowInitializationValue>(query.input)==FlowInitializationValue::kInitialized:

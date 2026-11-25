@@ -970,14 +970,23 @@ class Initializers {
       auto delta=std::get<SnapshotProjection>(std::move(planned));
       budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);return delta;
     };
-    // Full motion proposal -> indexed restoration closure -> actual transaction.
-    // These are separate proof phases, not a per-binding graph retry loop.
-    // Destroy each temporary graph before crediting its admission or building
-    // the next one. The current flow remains immutable throughout the pass.
-    const auto scratch=budget_.ActiveBytes();
-    {
-      const auto delta=prepare();
-      const auto trial=BuildProjectedFlow(delta.View(plan_),declaration_sites_,delta.transported_reads);
+    const auto verify = [&](const RecoveryProjection& trial) {
+      std::vector<SourceNameQuery> queries;
+      RequireTree(trial.flow.references.size()<=std::numeric_limits<std::size_t>::max()-trial.flow.names.size(),TreeStructureError::kResourceLimit);
+      budget_.Array(queries,trial.flow.references.size()+trial.flow.names.size());std::size_t size=0;
+      for(const auto& reference:trial.flow.references) {
+        budget_.Step();const auto* expression=std::get_if<ExprId>(&reference.site);if(!expression)continue;
+        if(trial.flow.expression_transports[expression->value])queries[size++]={reference.binding,reference.owner};
+      }
+      for(const auto& name:trial.flow.names) {
+        budget_.Step();if(trial.flow.expression_transports[name.site.value])queries[size++]={name.name,name.owner};
+      }
+      queries.resize(size);const auto resolved=ResolveNames(trial.flow,queries);
+      // The indexed closure certifies this exact selected projection. A proof
+      // inconsistency is a typed model error, never an optimistic subset commit.
+      for(const auto resolution:resolved){budget_.Step();RequireTree(resolution==SourceNameResolution::kResolved,TreeStructureError::kOwnership);}
+    };
+    const auto select = [&](const RecoveryProjection& trial) {
       const auto& projected=trial.flow;
       std::vector<SourceRetentionDemand> demands;budget_.Array(demands,count);
       std::size_t demand_count=0;
@@ -997,29 +1006,37 @@ class Initializers {
       auto retirement=std::get<SnapshotRetention>(std::move(analyzed));
       budget_.Admit(retirement.allocated_bytes,1);budget_.Step(retirement.work);
       std::copy(retirement.selections.begin(),retirement.selections.end(),selections.begin());
-    }
-    budget_.Release(budget_.ActiveBytes()-scratch);
-    if(std::none_of(selections.begin(),selections.end(),[](auto selection){return selection==SnapshotSelection::kForward;}))return;
-    auto final_delta=prepare();
-    const auto final_scratch=budget_.ActiveBytes();
+    };
+    // Selection starts from this exact immutable projection. Reuse it for
+    // name verification when no move was restored; changed selections need
+    // their own graph. Keep the syntax and scope checks in both routes.
+    const auto scratch = budget_.ActiveBytes();
+    std::optional<SnapshotProjection> accepted;
+    std::size_t forwards = 0;
     {
-      const auto trial=BuildProjectedFlow(final_delta.View(plan_),declaration_sites_,final_delta.transported_reads);
-      std::vector<SourceNameQuery> queries;
-      RequireTree(trial.flow.references.size()<=std::numeric_limits<std::size_t>::max()-trial.flow.names.size(),TreeStructureError::kResourceLimit);
-      budget_.Array(queries,trial.flow.references.size()+trial.flow.names.size());std::size_t size=0;
-      for(const auto& reference:trial.flow.references) {
-        budget_.Step();const auto* expression=std::get_if<ExprId>(&reference.site);if(!expression)continue;
-        if(trial.flow.expression_transports[expression->value])queries[size++]={reference.binding,reference.owner};
+      auto delta = prepare();
+      const auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      const auto selection_scratch = budget_.ActiveBytes();
+      select(trial);
+      budget_.Release(budget_.ActiveBytes() - selection_scratch);
+      forwards = std::count(selections.begin(), selections.end(), SnapshotSelection::kForward);
+      if (forwards == selections.size()) {
+        verify(trial);
+        accepted.emplace(std::move(delta));
       }
-      for(const auto& name:trial.flow.names) {
-        budget_.Step();if(trial.flow.expression_transports[name.site.value])queries[size++]={name.name,name.owner};
-      }
-      queries.resize(size);const auto resolved=ResolveNames(trial.flow,queries);
-      // The indexed closure certifies this exact selected projection. A proof
-      // inconsistency is a typed model error, never an optimistic subset commit.
-      for(const auto resolution:resolved){budget_.Step();RequireTree(resolution==SourceNameResolution::kResolved,TreeStructureError::kOwnership);}
     }
-    budget_.Release(budget_.ActiveBytes()-final_scratch);
+    budget_.Release(budget_.ActiveBytes() - scratch - (accepted ? accepted->allocated_bytes : 0));
+    if (forwards == 0) return;
+    if (!accepted) {
+      accepted.emplace(prepare());
+      const auto final_scratch = budget_.ActiveBytes();
+      {
+        const auto trial = BuildProjectedFlow(accepted->View(plan_), declaration_sites_, accepted->transported_reads);
+        verify(trial);
+      }
+      budget_.Release(budget_.ActiveBytes() - final_scratch);
+    }
+    auto& final_delta = *accepted;
     const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
     const auto old_bytes=bytes(plan_.statements)+bytes(plan_.omitted)+bytes(plan_.declaration_values)+
         bytes(plan_.declaration_completions)+bytes(plan_.replacements)+bytes(plan_.forwarded_values)+bytes(plan_.transports);
