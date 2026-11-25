@@ -1,5 +1,6 @@
 #include <algorithm>
 
+#include "derived_native_protocol.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
 #include "exception_control.h"
@@ -147,6 +148,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     budget.Step(evaluation.phis->bundles[i].count);
     if (StagedCopyCount(*evaluation.exceptions, *evaluation.phis, i)) staged[stage->operation.value] = 1;
   }
+  const auto discharged_receiver = [&](OpId id, EvaluationKind kind) {
+    return !staged[id.value] && kind == EvaluationKind::kReceiverGuard &&
+        InitializedReceiverCheckInput(graph, id).has_value();
+  };
   std::optional<LiteralEventView> literal_events;
   if (!evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation))
     literal_events = BuildLiteralEventView(graph, evaluation, budget);
@@ -285,6 +290,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         pure &= op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
             op.exceptional == ExceptionalCompletion::kImpossible;
         const auto kind = evaluation.operations[id.value].kind;
+        // The initialized-receiver proof has already discharged the guard.
+        // Its source anchor does not interrupt a child predicate's prefix.
+        if (discharged_receiver(id, kind)) continue;
         // The shared cell proof discharges only this guard, not the ordered
         // lexical read. Staged catch copies above still forbid moving it.
         if (kind == EvaluationKind::kCellGuard && evaluation.cells &&
@@ -423,6 +431,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (op.life != ValueLife::kLive) continue;
           if (staged[id.value]) return false;
           const auto kind = BeforeLogicalFusion(graph, evaluation, id.value).kind;
+          if (discharged_receiver(id, kind)) continue;
           if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
               IsForOfTransport(graph, evaluation, id) || IsForInTransport(graph, evaluation, id) ||
               std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
