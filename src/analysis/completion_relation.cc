@@ -1,6 +1,7 @@
 #include "normalized_raw_semantics.h"
 #include "abcd/analysis/completion_relation.h"
 #include "abcd/analysis/close_outcome_relation.h"
+#include "completion_relation_inputs.h"
 #include "completion_values.h"
 #include <algorithm>
 #include <bit>
@@ -8,6 +9,67 @@
 #include <stdexcept>
 
 namespace abcd::analysis {
+namespace {
+void BuildRawEvents(RawEventGraph& raw, abc::ProfileId profile,
+    std::uint64_t frame, const ExceptionFlow& flow, CompletionReplay replay) {
+  const auto dispatch = raw.Select(profile);
+  raw.Allocate();
+  const bool all = replay == CompletionReplay::kAllProtocols;
+  detail::NormalizedRawSemantics semantics(profile, frame, flow.awaits,
+      flow.frame ? &*flow.frame : nullptr,
+      all ? std::span<const YieldSite>{flow.yields} : std::span<const YieldSite>{},
+      all ? std::span<const PatternSite>{flow.patterns} : std::span<const PatternSite>{});
+  raw.Connect(dispatch, profile, frame, nullptr,
+      (!all && flow.awaits.empty()) ? nullptr : &semantics);
+}
+DominatorTree BuildEntryDominance(const ExceptionFlow& flow, RawEventArena& arena) {
+  std::pmr::vector<std::uint32_t> offsets(arena.Resource());
+  std::pmr::vector<BlockId> edges(arena.Resource());
+  offsets.push_back(0);
+  for (const auto& node : flow.nodes) {
+    arena.Step();
+    if (node.successor_count > node.successors.size())
+      throw RawEventFailure{RawEventError::kCorrespondence};
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      arena.Step();
+      if (edges.size() == UINT32_MAX) throw RawEventFailure{RawEventError::kResourceLimit};
+      edges.push_back({node.successors[e].target.value});
+    }
+    offsets.push_back(static_cast<std::uint32_t>(edges.size()));
+  }
+  auto built = BuildDominators({offsets, edges}, {0}, {arena.Available(), arena.RemainingWork()});
+  if (const auto* error = std::get_if<DominatorError>(&built)) {
+    if (*error == DominatorError::kResourceLimit) throw RawEventFailure{RawEventError::kResourceLimit};
+    if (*error == DominatorError::kWorkLimit) throw RawEventFailure{RawEventError::kWorkLimit};
+    throw RawEventFailure{RawEventError::kCorrespondence};
+  }
+  auto& tree = std::get<DominatorTree>(built);
+  arena.Observe(tree.work.allocated_bytes);
+  arena.Step(tree.work.steps);
+  return std::move(tree);
+}
+}  // namespace
+
+CompletionRelationInputs::CompletionRelationInputs(const abc::MethodBody& body,
+    abc::ProfileId profile, std::uint64_t frame, const ExceptionFlow& flow,
+    const ExceptionSsa& ssa, CompletionReplay replay,
+    std::optional<ExternalExceptionPolicy> policy,
+    SemanticBudget budget)
+    : body_(body), profile_(profile), frame_(frame), flow_(flow), ssa_(ssa),
+      replay_(replay), policy_(policy), grant_(budget.bytes),
+      arena_(budget), raw_(body, arena_), catches_(arena_.Resource()) {
+  BuildRawEvents(raw_, profile, frame, flow, replay);
+  if (policy) catches_ = DeriveCatchPayloadDomains(flow, ssa, *policy, arena_);
+  entry_dominance_ = BuildEntryDominance(flow, arena_);
+  arena_.Retain(entry_dominance_.nodes.capacity() * sizeof(DominatorNode));
+}
+bool CompletionRelationInputs::Matches(const abc::MethodBody& body, abc::ProfileId profile,
+    std::uint64_t frame, const ExceptionFlow& flow, const ExceptionSsa& ssa,
+    CompletionReplay replay, std::optional<ExternalExceptionPolicy> policy) const {
+  return &body == &body_ && profile == profile_ && frame == frame_ &&
+      &flow == &flow_ && &ssa == &ssa_ && replay == replay_ && policy == policy_;
+}
+
 namespace {
 using Value = detail::CompletionValue;
 using Constant = detail::CompletionConstant;
@@ -33,6 +95,10 @@ struct PhiKey {
   std::uint8_t successor;
   SsaValueId phi;
   auto operator<=>(const PhiKey&) const = default;
+};
+struct PhiArm {
+  PhiKey key;
+  SsaValueId value;
 };
 struct NoOutcome { auto operator<=>(const NoOutcome&) const = default; };
 enum class OutcomeStage : std::uint8_t { kEntry, kRead, kCalled, kAwaited, kFinished, kFailed, kUnproved };
@@ -114,16 +180,17 @@ template<bool Outcomes> class Relation {
   Relation(const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
       const ExceptionFlow& flow,const ExceptionSsa& ssa,
       std::span<const CompletionEntry> entries,std::span<const CompletionExit> exits,
-      CompletionRelationBudget budget,CloseOutcomeQuery query={})
+      CompletionRelationBudget budget,CloseOutcomeQuery query={},
+      const CompletionRelationInputs* shared = nullptr)
       : flow_(flow),ssa_(ssa),entries_(entries),arena_(budget.resources),raw_(body,arena_),
         values_(arena_,ssa.Values().size()),raw_to_flow_(arena_.Resource()),flow_to_raw_(arena_.Resource()),
-        outgoing_(arena_.Resource()),phi_count_(arena_.Resource()),fallback_(arena_.Resource()),phi_index_(
-          detail::CompletionLess<PhiKey>{&arena_},arena_.Resource()),
+        outgoing_(arena_.Resource()),phi_count_(arena_.Resource()),fallback_(arena_.Resource()),
+        phi_index_(arena_.Resource()),
         exits_(detail::CompletionLess<CompletionExit>{&arena_},arena_.Resource()),
         seen_(detail::CompletionLess<State>{&arena_},arena_.Resource()),
         queue_(arena_.Resource()),leaving_(detail::CompletionLess<Leaving>{&arena_},arena_.Resource()),
         comparisons_(detail::CompletionLess<NonThrowingComparison>{&arena_},arena_.Resource()),
-        catch_payloads_(arena_.Resource()),
+        owned_payloads_(arena_.Resource()),
         events_(detail::CompletionLess<ExceptionNodeId>{&arena_},arena_.Resource()),query_(query) {
     for(const auto size:{body.instructions.size(),flow.nodes.size(),ssa.Values().size(),
         ssa.AllInputs().size(),entries.size(),exits.size()})
@@ -134,14 +201,16 @@ template<bool Outcomes> class Relation {
     limit_=std::min(budget.states,static_cast<std::size_t>(input)*kStatesPerInput);
     work_limit_=std::min(budget.resources.work,kWorkPerInput*input*(1+std::bit_width(input)));
     arena_.LimitWork(work_limit_);
-    const auto dispatch=raw_.Select(profile);
-    raw_.Allocate();
-    const bool all=budget.replay==CompletionReplay::kAllProtocols;
-    detail::NormalizedRawSemantics semantics(profile,frame,flow.awaits,flow.frame?&*flow.frame:nullptr,
-        all?std::span<const YieldSite>{flow.yields}:std::span<const YieldSite>{},
-        all?std::span<const PatternSite>{flow.patterns}:std::span<const PatternSite>{});
-    raw_.Connect(dispatch,profile,frame,nullptr,(!all && flow.awaits.empty())?nullptr:&semantics);
-    const auto nodes=raw_.Nodes();
+    if (shared) {
+      const auto policy = Outcomes ? std::optional{query.exceptions} : std::nullopt;
+      if (!shared->Matches(body, profile, frame, flow, ssa, budget.replay, policy))
+        Fail(CompletionRelationError::kInput);
+      nodes_ = shared->Nodes();
+    } else {
+      BuildRawEvents(raw_, profile, frame, flow, budget.replay);
+      nodes_ = raw_.Nodes();
+    }
+    const auto nodes = nodes_;
     if(flow.instructions.size()!=body.instructions.size()) Fail(CompletionRelationError::kInput);
     raw_to_flow_.resize(nodes.size());flow_to_raw_.resize(flow.nodes.size());
     outgoing_.resize(nodes.size());phi_count_.resize(flow.nodes.size());fallback_.resize(ssa.Values().size());
@@ -192,9 +261,13 @@ template<bool Outcomes> class Relation {
       arena_.Step();(void)Edge(CompletionExit{e.edge});CheckPending(e.pending);
       if(e.binding && e.binding->value>=ssa_.Values().size()) Fail(CompletionRelationError::kPayload,{},e.binding);
     }
-    AvailableEntries();
+    AvailableEntries(shared ? &shared->EntryDominance() : nullptr);
     if constexpr(Outcomes) {
-      catch_payloads_=DeriveCatchPayloadDomains(flow_,ssa_,query_.exceptions,arena_);
+      if (shared) catch_payloads_ = shared->CatchPayloads();
+      else {
+        owned_payloads_ = DeriveCatchPayloadDomains(flow_, ssa_, query_.exceptions, arena_);
+        catch_payloads_ = owned_payloads_;
+      }
       if(query_.read.value>=flow_.nodes.size() || query_.call.value>=flow_.nodes.size())Fail(CompletionRelationError::kInput);
       const auto& read=flow_.nodes[query_.read.value];const auto& call=flow_.nodes[query_.call.value];
       if(read.phase!=ExceptionPhase::kBefore || call.phase!=ExceptionPhase::kBefore ||
@@ -280,7 +353,7 @@ template<bool Outcomes> class Relation {
       const auto node=*raw_to_flow_[state.node];
       const auto& original=flow_.nodes[node.value];
       const auto& op=flow_.instructions[original.instruction.value].operation;
-      if(raw_.Nodes()[state.node].unknown) Fail(CompletionRelationError::kUnknownEffect,node);
+      if(nodes_[state.node].unknown) Fail(CompletionRelationError::kUnknownEffect,node);
       if(original.phase==ExceptionPhase::kCommit) {
         if(const auto write=ssa_.Write(node)) {
           if(write->value>=ssa_.Values().size()) Fail(CompletionRelationError::kInput,node,*write);
@@ -308,7 +381,7 @@ template<bool Outcomes> class Relation {
         if(comparison)comparisons_.insert(*comparison);
         Classify(state,node,comparison);
       }
-      const auto& raw_node=raw_.Nodes()[state.node];
+      const auto& raw_node=nodes_[state.node];
       for(std::uint8_t i=0;i<raw_node.count;++i) {
         arena_.Step();const auto exit=*outgoing_[state.node][i];
         // A3d is a standalone refinement only. Keep the immutable raw graph and
@@ -392,33 +465,17 @@ template<bool Outcomes> class Relation {
     arena_.Retain(size*sizeof(T));out.reserve(size);
     if(out.capacity()!=size) Fail(CompletionRelationError::kResourceLimit);
   }
-  void AvailableEntries() {
+  void AvailableEntries(const DominatorTree* shared) {
     const bool needed=std::any_of(entries_.begin(),entries_.end(),[](const auto& e){
       return e.binding || std::holds_alternative<SsaValueId>(e.pending.payload);
     });
     if(!needed) return;
-    std::pmr::vector<std::uint32_t> offsets(arena_.Resource());
-    std::pmr::vector<BlockId> edges(arena_.Resource());
-    offsets.push_back(0);
-    for(const auto& node:flow_.nodes) {
-      arena_.Step();
-      for(std::uint8_t e=0;e<node.successor_count;++e) {
-        arena_.Step();if(edges.size()==UINT32_MAX) Fail(CompletionRelationError::kResourceLimit);
-        edges.push_back({node.successors[e].target.value});
-      }
-      offsets.push_back(static_cast<std::uint32_t>(edges.size()));
+    DominatorTree owned;
+    if (!shared) {
+      owned = BuildEntryDominance(flow_, arena_);
+      arena_.Retain(owned.nodes.capacity() * sizeof(DominatorNode));
     }
-    // The delegated solver precharges all its buffers against this exclusive
-    // remaining grant. Conservatively retain its whole peak for this query;
-    // never credit still-alive CSR, tree or solver scratch prematurely.
-    auto built=BuildDominators({offsets,edges},{0},{arena_.Available(),work_limit_-arena_.Work()});
-    if(const auto* e=std::get_if<DominatorError>(&built)) {
-      if(*e==DominatorError::kResourceLimit) Fail(CompletionRelationError::kResourceLimit);
-      if(*e==DominatorError::kWorkLimit) Fail(CompletionRelationError::kWorkLimit);
-      Fail(CompletionRelationError::kInput);
-    }
-    const auto& tree=std::get<DominatorTree>(built);
-    arena_.Retain(tree.work.allocated_bytes);arena_.Step(tree.work.steps);
+    const auto& tree = shared ? *shared : owned;
     const auto available=[&](SsaValueId value,ExceptionNodeId source) {
       const auto& origin=ssa_.Values()[value.value].origin;
       std::optional<BlockId> definition;
@@ -456,7 +513,7 @@ template<bool Outcomes> class Relation {
     const auto source=std::visit([](const auto& e){return e.source;},exit);
     if(source.value>=flow_to_raw_.size()) Fail(CompletionRelationError::kInput,source);
     const auto r=flow_to_raw_[source.value];
-    for(std::uint8_t j=0;j<raw_.Nodes()[r].count;++j) {
+    for(std::uint8_t j=0;j<nodes_[r].count;++j) {
       arena_.Step();if(outgoing_[r][j] && *outgoing_[r][j]==exit) return {r,j};
     }
     Fail(CompletionRelationError::kInput,source);
@@ -518,6 +575,7 @@ template<bool Outcomes> class Relation {
         color[id]=2;
       }
     }
+    phi_index_.reserve(ssa_.AllInputs().size());
     for(const auto& arm:ssa_.AllInputs()) {
       arena_.Step();if(arm.phi.value>=ssa_.Values().size() || arm.value.value>=ssa_.Values().size())
         Fail(CompletionRelationError::kInput);
@@ -525,10 +583,22 @@ template<bool Outcomes> class Relation {
       if(!phi || phi->block.value>=flow_.nodes.size()) Fail(CompletionRelationError::kPhi,{},arm.phi);
       if(const auto* e=std::get_if<SsaEdge>(&arm.edge)) {
         if(e->source.value>=flow_.nodes.size()) Fail(CompletionRelationError::kPhi,{},arm.phi);
-        if(!phi_index_.emplace(PhiKey{phi->block.value,e->source.value,e->successor,arm.phi},arm.value).second)
-          Fail(CompletionRelationError::kPhi,{},arm.phi);
+        phi_index_.push_back({{phi->block.value,e->source.value,e->successor,arm.phi},arm.value});
       }
     }
+    // Inputs are immutable after indexing. Keep the exact physical-edge keys
+    // in one sorted array for both worklist orders, with no per-arm allocation.
+    const auto less = [this](const PhiArm& a, const PhiArm& b) {
+      arena_.Step();
+      return a.key < b.key;
+    };
+    std::sort(phi_index_.begin(), phi_index_.end(), less);
+    const auto duplicate = std::adjacent_find(phi_index_.begin(), phi_index_.end(),
+        [this](const PhiArm& a, const PhiArm& b) {
+          arena_.Step();
+          return a.key == b.key;
+        });
+    if (duplicate != phi_index_.end()) Fail(CompletionRelationError::kPhi, {}, duplicate->key.phi);
   }
   Value Get(SsaValueId v,std::uint32_t root) {
     arena_.Step();if(v.value>=fallback_.size()) Fail(CompletionRelationError::kPayload,{},v);
@@ -879,13 +949,22 @@ template<bool Outcomes> class Relation {
     if(!edge) Fail(CompletionRelationError::kEntry,from);
     const auto target=flow_.nodes[edge->source.value].successors[edge->successor].target;
     auto root=state.environment;
-    const PhiKey first{target.value,from.value,edge->successor,{0}};
-    std::uint32_t covered=0;
-    for(auto at=phi_index_.lower_bound(first);at!=phi_index_.end() && at->first.node==first.node &&
-        at->first.source==first.source && at->first.successor==first.successor;++at) {
-      arena_.Step();++covered;root=values_.Set(root,at->first.phi,Get(at->second,state.environment));
+    if (const auto expected = phi_count_[target.value]) {
+      const PhiKey first{target.value, from.value, edge->successor, {0}};
+      const auto begin = std::lower_bound(phi_index_.begin(), phi_index_.end(), first,
+          [this](const PhiArm& arm, const PhiKey& key) {
+            arena_.Step();
+            return arm.key < key;
+          });
+      std::uint32_t covered = 0;
+      for (auto at = begin; at != phi_index_.end() && at->key.node == first.node &&
+           at->key.source == first.source && at->key.successor == first.successor; ++at) {
+        arena_.Step();
+        ++covered;
+        root = values_.Set(root, at->key.phi, Get(at->value, state.environment));
+      }
+      if (covered != expected) Fail(CompletionRelationError::kPhi, target);
     }
-    if(covered!=phi_count_[target.value]) Fail(CompletionRelationError::kPhi,target);
     if(flow_.nodes[target.value].phase==ExceptionPhase::kCatch) {
       if(!IsException(exit)) Fail(CompletionRelationError::kInput,target);
       const auto write=ssa_.Write(target);if(!write) Fail(CompletionRelationError::kInput,target);
@@ -902,25 +981,29 @@ template<bool Outcomes> class Relation {
       root=values_.Set(root,*write,payload);
     }
     State next{flow_to_raw_[target.value],state.entry,root,state.trace};
-    if(seen_.contains(next)) return;
+    const auto position = seen_.lower_bound(next);
+    if (position != seen_.end() && *position == next) return;
     if(seen_.size()>=limit_) Fail(CompletionRelationError::kResourceLimit,target);
-    seen_.insert(next);queue_.push_back(next);
+    seen_.emplace_hint(position, next);
+    queue_.push_back(next);
   }
   const ExceptionFlow& flow_;const ExceptionSsa& ssa_;
   std::span<const CompletionEntry> entries_;
   RawEventArena arena_;RawEventGraph raw_;detail::BasicCompletionValues<Value> values_;
+  std::span<const RawEventNode> nodes_;
   std::pmr::vector<std::optional<ExceptionNodeId>> raw_to_flow_;
   std::pmr::vector<std::uint32_t> flow_to_raw_;
   std::pmr::vector<std::array<std::optional<CompletionExit>,3>> outgoing_;
   std::pmr::vector<std::uint32_t> phi_count_;
   std::pmr::vector<Value> fallback_;
-  std::pmr::map<PhiKey,SsaValueId,detail::CompletionLess<PhiKey>> phi_index_;
+  std::pmr::vector<PhiArm> phi_index_;
   std::pmr::set<CompletionExit,detail::CompletionLess<CompletionExit>> exits_;
   std::pmr::set<State,detail::CompletionLess<State>> seen_;
   std::pmr::vector<State> queue_;
   std::pmr::set<Leaving,detail::CompletionLess<Leaving>> leaving_;
   std::pmr::set<NonThrowingComparison,detail::CompletionLess<NonThrowingComparison>> comparisons_;
-  std::pmr::vector<CatchPayloadFact> catch_payloads_;
+  std::pmr::vector<CatchPayloadFact> owned_payloads_;
+  std::span<const CatchPayloadFact> catch_payloads_;
   std::pmr::map<ExceptionNodeId,CloseEventFact,detail::CompletionLess<ExceptionNodeId>> events_;
   CloseOutcomeQuery query_;
   std::size_t limit_=0;
@@ -939,7 +1022,14 @@ std::variant<CompletionRelation,CompletionRelationFailure> AnalyzeCompletionRela
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
     const ExceptionFlow& flow,const ExceptionSsa& ssa,std::span<const CompletionEntry> entries,
     std::span<const CompletionExit> exits,CompletionRelationBudget budget) {
-  try {return Relation<false>(body,profile,frame,flow,ssa,entries,exits,budget).Run(false);}
+  return AnalyzeCompletionRelation(body, profile, frame, flow, ssa, entries, exits, budget, nullptr);
+}
+std::variant<CompletionRelation,CompletionRelationFailure> AnalyzeCompletionRelation(
+    const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,
+    const ExceptionFlow& flow,const ExceptionSsa& ssa,std::span<const CompletionEntry> entries,
+    std::span<const CompletionExit> exits,CompletionRelationBudget budget,
+    const CompletionRelationInputs* shared) {
+  try {return Relation<false>(body,profile,frame,flow,ssa,entries,exits,budget,{},shared).Run(false);}
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
@@ -959,8 +1049,9 @@ std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCompletionR
 std::variant<CloseOutcomeRelation,CompletionRelationFailure> AnalyzeCloseOutcomeRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,const ExceptionFlow& flow,
     const ExceptionSsa& ssa,CloseOutcomeQuery query,std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits,CompletionRelationBudget budget) {
-  try {return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query).Run(false);}
+    std::span<const CompletionExit> exits,CompletionRelationBudget budget,
+    const CompletionRelationInputs* inputs) {
+  try {return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Run(false);}
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}
@@ -969,8 +1060,9 @@ std::variant<CloseOutcomeRelation,CompletionRelationFailure> AnalyzeCloseOutcome
 std::variant<CompletionRelationCost,CompletionRelationFailure> VerifyCloseOutcomeRelation(
     const abc::MethodBody& body,abc::ProfileId profile,std::uint64_t frame,const ExceptionFlow& flow,
     const ExceptionSsa& ssa,CloseOutcomeQuery query,std::span<const CompletionEntry> entries,
-    std::span<const CompletionExit> exits,const CloseOutcomeRelation& relation,CompletionRelationBudget budget) {
-  try {return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query).Verify(relation);}
+    std::span<const CompletionExit> exits,const CloseOutcomeRelation& relation,
+    CompletionRelationBudget budget, const CompletionRelationInputs* inputs) {
+  try {return Relation<true>(body,profile,frame,flow,ssa,entries,exits,budget,query,inputs).Verify(relation);}
   catch(const CompletionRelationFailure& f){return f;}
   catch(const RawEventFailure& f){return RawFailure(f);}
   catch(const std::bad_alloc&){return CompletionRelationFailure{CompletionRelationError::kResourceLimit};}

@@ -8,7 +8,7 @@
 #include "abcd/analysis/value_kinds.h"
 
 namespace abcd::analysis {
-struct GuardedCatchEvidence;
+class GuardedCatchEvidence;
 struct EnvironmentRenewalEvidence;
 struct EnvironmentDemand;
 struct ValueId {

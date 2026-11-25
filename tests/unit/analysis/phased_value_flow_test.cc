@@ -1,4 +1,5 @@
 #include "../../../src/analysis/value_flow.h"
+#include "../../../src/analysis/phased_availability_scope.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_rewrite.h"
 #include "abcd/analysis/value_simplify.h"
@@ -109,6 +110,24 @@ int main() {
   Check(!VerifyValueUses(graph, graph.uses.size()));
   const auto checked = VerifyPhasedValueFlow(graph);
   Check(std::holds_alternative<PhasedValueFlowProof>(checked));
+  {
+    const auto& proof = std::get<PhasedValueFlowProof>(checked);
+    const PhasedAvailabilityScope shared(graph, {});
+    Check(shared.Work() == proof.work);
+    const auto reused = std::get<PhasedValueFlowProof>(
+        VerifyPhasedValueFlow(graph, {shared.Bytes(), graph.blocks.size()}));
+    Check(reused.work < proof.work);
+    for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
+      const auto& actual = reused.dominators.nodes[block];
+      const auto& expected = proof.dominators.nodes[block];
+      Check(actual.begin == expected.begin && actual.end == expected.end &&
+            actual.parent == expected.parent);
+    }
+    auto edited = graph;
+    Check(!ReplaceUse(edited, {2}, ValueId{1}));
+    Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(edited)) ==
+          ValueAvailabilityError::kUnavailableValue);
+  }
   Check(std::holds_alternative<ValueAvailabilityError>(VerifyValueFlow(graph)));
   Check(std::get<ValueSimplifyError>(SimplifyValues(graph, graph.revision)) ==
       ValueSimplifyError::kUnsupportedFlow);

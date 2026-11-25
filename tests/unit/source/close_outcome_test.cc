@@ -1,4 +1,5 @@
 #include "../../../src/source/close_completion.h"
+#include "../../../src/analysis/completion_relation_inputs.h"
 #include "abcd/analysis/close_outcome_relation.h"
 #include "abcd/corpus/abc_file.h"
 #include "analysis/ssa_fixture.h"
@@ -97,6 +98,25 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     auto analyzed=AnalyzeCloseOutcomeRelation(body,file.header.profile,frame.registers,flow,ssa,{read,*call},incoming,c.exits);
     Check(std::holds_alternative<CloseOutcomeRelation>(analyzed));
     const auto& relation=std::get<CloseOutcomeRelation>(analyzed);
+    const CloseOutcomeQuery query{read, *call};
+    const CompletionRelationInputs inputs(body, file.header.profile, frame.registers,
+        flow, ssa, CompletionReplay::kAwaits, query.exceptions, {});
+    const auto shared = std::get<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(
+        body, file.header.profile, frame.registers, flow, ssa, query, incoming, c.exits,
+        {}, &inputs));
+    Check(shared.arrivals == relation.arrivals && shared.leaving == relation.leaving &&
+          shared.events == relation.events && shared.comparisons == relation.comparisons &&
+          shared.catch_payloads == relation.catch_payloads);
+    Check(shared.work < relation.work);
+    Check(std::holds_alternative<CompletionRelationCost>(VerifyCloseOutcomeRelation(
+        body, file.header.profile, frame.registers, flow, ssa, query, incoming, c.exits,
+        relation, {}, &inputs)));
+    auto other_policy = query;
+    other_policy.exceptions = query.exceptions == ExternalExceptionPolicy::kPinnedRuntime
+        ? ExternalExceptionPolicy::kNoHoleV1 : ExternalExceptionPolicy::kPinnedRuntime;
+    Check(std::get<CompletionRelationFailure>(AnalyzeCloseOutcomeRelation(
+        body, file.header.profile, frame.registers, flow, ssa, other_policy, incoming,
+        c.exits, {}, &inputs)).kind == CompletionRelationError::kInput);
     if(method.offset.value==423 && mutation==Mutation::kNone &&
         flow.instructions[flow.nodes[read.value].instruction.value].pc.value==271+padding) {
       const auto& guard=flow.nodes[c.predicate.value];
