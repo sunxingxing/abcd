@@ -21976,3 +21976,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-11101/` 下的 `receipt-lifetime-ctest.log`、
   `receipt-lifetime-comparison.json`、`family-lifetime-curve.stderr`
   和 `family-lifetime-projection.json`。
+
+### 第 11,191 条与第 11,198 条完整导出（2026-11-25，Codex）
+
+- `c9dac707` 让批量和增量写入校验使用共同的词法写入、捕获边及原始
+  屏障检查。消费已预付的普通函数输入时，构树完成的子树在所有后代边和
+  屏障通过校验后释放私有输入，只保留文件、记录和方法标识。最终 AST
+  仍独立验证捕获映射、创建者唯一性和作用域，并核对原始父子关系。
+  分相输入及重写了默认参数的普通输入继续保留原有生命周期。
+- 单独启用提前释放时，SkinCenterDetail 构树已完成，打印只剩
+  36,002 字节。正式发布改为从不可变函数族按需构造回执，仍在发布前
+  对照原始记录、方法和 IR 修订。移除每个方法的预存回执后，默认额度
+  完整导出，无需增加 record 或方法限额。
+- `SkinCenterDetail`（12700307）输出 680,219 字节 ArkTS，覆盖
+  1,324 个方法的 33,835 条位置。源码及两份位置映射与诊断产物逐字节
+  一致。第 11,198 条 `SkinHalfScreenDetail`（12788175）也完整输出
+  552,902 字节，涵盖 1,043 个方法的 31,195 条位置。两份实物源码均通过
+  SDK API 18 O0/O2 回编译。
+- 两组定向 CTest 17/17 与 5/5，含捕获写入、过早封闭父函数的拒绝、
+  默认参数、分相捕获和真实 `filterVerifiableCredentials` 回归。第
+  11,101 至 11,700 条由 589/600 增至 591/600 完整，仅两条清单发生
+  变化，2,967 份已有文件保持一致，新增六份文件。该批进程峰值 RSS
+  为 263,618,560 字节。
+- 第 11,196 条 `SkinCenterMySkin`（12764019）仍是该批的第一条失败。
+  方法 12766528 的 PC 538 对先前保存的属性结果保留了显式接收者，但
+  属性结果被分类为跨区域临时值，拒绝形成成员调用。证据位于
+  `build/review/ordered-11101/` 的 `subtree-publication-comparison.json`、
+  `subtree-publication-first-verification.json`、
+  `subtree-publication-12788175-verification.json`、两份 CTest 日志和
+  `next-11196/12766528-instructions.jsonl`。
