@@ -421,6 +421,7 @@ class OperandSelections {
       for (const auto& condition : region.conditions) { budget_.Step(); selection_branches_[condition.branch.value] = 1; }
     }
     std::vector<OperandSelection> operands;
+    std::vector<std::optional<UseId>> eager_inputs;
     budget_.Admit(regions.size(), sizeof(OperandSelection)); operands.reserve(regions.size());
     budget_.Admit(operands.capacity() - regions.size(), sizeof(OperandSelection));
     std::vector<std::uint8_t> committed;
@@ -439,12 +440,33 @@ class OperandSelections {
         const auto root = OperandOwner(*input);
         if (input->saved || (root != regions[i].branch && selection_branches_[root.value])) {
           chained_join_[regions[i].branch.value] = regions[i].join;
+          if (root != regions[i].branch && selection_branches_[root.value] &&
+              !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation)) {
+            if (eager_inputs.empty()) {
+              budget_.Array(eager_inputs, graph_.ops.size());
+              budget_.Array(chained_consumers_, graph_.ops.size());
+            }
+            chained_consumers_[regions[i].branch.value] = input->consumer;
+            eager_inputs[input->consumer.value] = input->input;
+          }
           if (input->transport) chain_prefix_[input->transport->value] = 1;
           const auto range = predicates_.ranges[regions[i].branch.value];
           for (std::size_t p = 0; p < range.count; ++p) { budget_.Step(); chain_prefix_[predicates_.operations[range.first + p].value] = 1; }
         }
         if (input->transport) transport_owners_[input->transport->value] = input->consumer;
       }
+    }
+    if (!eager_inputs.empty()) {
+      // LaterOperands starts at the final selected input's join. Effects
+      // between sibling selections still belong to the sibling-order check.
+      for (const auto& operand : operands) {
+        budget_.Step();
+        auto& last = eager_inputs[operand.consumer.value];
+        if (last && *last < operand.input) last = operand.input;
+      }
+      IndexEagerSuffixes(eager_inputs);
+      budget_.Release(eager_inputs.capacity() * sizeof(eager_inputs.front()));
+      std::vector<std::optional<UseId>>{}.swap(eager_inputs);
     }
     std::sort(operands.begin(), operands.end(), [&](const auto& a, const auto& b) {
       budget_.Step(); return a.consumer != b.consumer ? a.consumer < b.consumer : a.input < b.input;
@@ -584,7 +606,8 @@ class OperandSelections {
         const auto last = operands[end - 1].input;
         if (!argument_joins.empty() && argument_joins[last.value] == previous)
           selected[last_selected].composed_join = previous;
-        else complete = LaterOperands(*previous, consumer, last, group_index, selected[last_selected].operands);
+        else complete = LaterOperands(*previous, consumer, *execution, last, group_index,
+            selected[last_selected].operands);
       }
       if (!complete) {
         selected.resize(base); publication_groups.resize(base); publication_inputs.resize(base);
@@ -1391,6 +1414,35 @@ class OperandSelections {
         !corridors_.SameCatch(id, call) ? std::nullopt : argument;
   }
   struct CompletedCall { OpId call; WorkBlockId commit; };
+  struct EagerSuffix { UseId input; OpId consumer; std::size_t events = 0; };
+  void IndexEagerSuffixes(std::span<const std::optional<UseId>> last) {
+    for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
+      budget_.Step(); const auto& op = graph_.ops[i];
+      if (!op.result) continue;
+      const auto& observed = uses_[op.result->value];
+      if (!observed.first || observed.multiple) continue;
+      const auto input = *observed.first;
+      const auto& occurrence = graph_.uses[input.value];
+      const auto* consumer = std::get_if<OpId>(&occurrence.owner);
+      if (!consumer || !last[consumer->value] || input <= *last[consumer->value]) continue;
+      const auto placement = BeforeLogicalFusion(graph_, plan_, i);
+      const OpId id{static_cast<std::uint32_t>(i)};
+      if (placement.kind != EvaluationKind::kRoot || placement.temporary != TemporaryReason::kCrossRegionValue)
+        continue;
+      const auto& owner = graph_.ops[consumer->value];
+      const auto shape = DescribeEvaluation(owner.operation);
+      if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *consumer, occurrence.role) ||
+          PredicateSnapshot(graph_, owner, occurrence.operand) || !corridors_.FuseSemantics(id, *consumer, input)) continue;
+      if (eager_suffixes_.empty()) budget_.Array(eager_suffixes_, graph_.ops.size());
+      eager_suffixes_[i] = EagerSuffix{input, *consumer};
+    }
+    if (eager_suffixes_.empty()) return;
+    for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
+      budget_.Step(); const auto& op = graph_.ops[i];
+      auto& suffix = eager_suffixes_[roots_[i].value];
+      if (suffix && op.life == ValueLife::kLive && !Pure(op)) ++suffix->events;
+    }
+  }
   struct EarlierSelectionStep {
     OpId argument;
     std::optional<WorkBlockId> join;
@@ -1523,6 +1575,7 @@ class OperandSelections {
     std::optional<LiteralPrefix> literal;
     std::optional<OpId> prefix_guard;
     std::optional<OpId> earlier_result;
+    std::optional<OpId> chained_consumer;
     const auto record = [&](OpId id, UseId input, bool checked) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
@@ -1588,8 +1641,20 @@ class OperandSelections {
         if (earlier_result && id != *earlier_result && roots_[id.value] != *earlier_result &&
             (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]))
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
-        if (chained_join_[id.value]) { chained = chained_join_[id.value]; continue; }
+        if (id == chained_consumer) chained_consumer.reset();
+        if (chained_join_[id.value]) {
+          chained = chained_join_[id.value];
+          if (!chained_consumers_.empty() && chained_consumers_[id.value]) chained_consumer = chained_consumers_[id.value];
+          continue;
+        }
         if (chain_prefix_[id.value]) continue;
+        // The dependency group checks these operations from the child join
+        // to the exact operand use. They must stay after the child value,
+        // rather than becoming an unconditional predicate prefix.
+        if (chained_consumer && !eager_suffixes_.empty()) {
+          const auto& suffix = eager_suffixes_[roots_[id.value].value];
+          if (suffix && suffix->consumer == *chained_consumer) continue;
+        }
         // Family receiver proof has discharged this check. Its VM anchor is
         // retained, but it supplies no throwing event to the call prefix.
         if (kind == EvaluationKind::kReceiverGuard && InitializedReceiverCheckInput(graph_, id)) continue;
@@ -1715,12 +1780,17 @@ class OperandSelections {
     }
     saved.push_back({root, argument});
   }
-  bool LaterOperands(WorkBlockId at, OpId consumer, UseId last, std::size_t group,
+  bool LaterOperands(WorkBlockId at, OpId consumer, OpId execution, UseId last, std::size_t group,
       std::vector<PhaseArgumentOperand>& saved) {
     const auto end = graph_.ops[consumer.value].block;
+    // A pure consumer such as strict equality supplies operand order but
+    // has no throw dispatch. Its proved execution owner supplies the scope
+    // for throwing later operands inside the enclosing expression.
+    const auto dispatch = EvaluationMayThrow(graph_, plan_, consumer) ? consumer : execution;
     bool selected_join = false;
     auto ordered = last;
     std::optional<OpId> pending_argument;
+    std::size_t eager_events = 0;
     const auto follows = [&](UseId argument) {
       if (argument < ordered || (pending_argument && argument != ordered)) return false;
       ordered = argument;
@@ -1742,6 +1812,23 @@ class OperandSelections {
             InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
         const auto root = roots_[id.value];
+        if (!eager_suffixes_.empty()) {
+          const auto& suffix = eager_suffixes_[root.value];
+          if (suffix && suffix->consumer == consumer && suffix->input > last) {
+            if ((pending_argument && pending_argument != root) || !follows(suffix->input))
+              return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
+              return Refuse(consumer, CallRouteGate::kLaterCatch, id);
+            pending_argument = root;
+            if (!Pure(op)) ++eager_events;
+            if (id == root) {
+              if (eager_events != suffix->events) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+              pending_argument.reset(); eager_events = 0;
+              SaveLaterArgument(saved, id, suffix->input);
+            }
+            continue;
+          }
+        }
         // A later call already proved its own Reference and arguments. Its
         // callee's inline inputs still run on this corridor, then its normal
         // completion resumes the outer argument order. Depend on the whole
@@ -1750,7 +1837,7 @@ class OperandSelections {
           auto& step = later_steps_[root.value];
           if (step && step->reference && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
               (step->execution == roots_[consumer.value] || step->execution == *step->reference)) {
-            if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer))
+            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
               return Refuse(consumer, CallRouteGate::kLaterCatch, id);
             if (!follows(step->argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
             if (id != root) continue;
@@ -1769,10 +1856,10 @@ class OperandSelections {
             step && !step->reference && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
             (step->execution == roots_[consumer.value] ||
              (!later_roots_.empty() && later_roots_[step->execution.value] == step->argument &&
-              corridors_.SameCatch(step->execution, consumer)))) {
+              corridors_.SameCatch(step->execution, dispatch)))) {
           // The later expression keeps its own consumer and complete
           // conditional interval. This route owns only the argument order.
-          if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer))
+          if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
             return Refuse(consumer, CallRouteGate::kLaterCatch, id);
           if (!follows(step->argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
           if (step->join) {
@@ -1789,8 +1876,8 @@ class OperandSelections {
         }
         if (!later_roots_.empty() && IsLaterArgument(later_roots_[root.value], consumer, last)) {
           const auto argument = *later_roots_[root.value];
-          if (!corridors_.SameCatch(root, consumer) ||
-              (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer)))
+          if (!corridors_.SameCatch(root, dispatch) ||
+              (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch)))
             return Refuse(consumer, CallRouteGate::kLaterCatch, id);
           if (!follows(argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
           if (id == root) {
@@ -1805,7 +1892,8 @@ class OperandSelections {
         if (Pure(op)) continue;
         if (plan_.operations[id.value].kind == EvaluationKind::kCellGuard && plan_.cells &&
             IsInitializedCellGuard(graph_, *plan_.cells, id)) continue;
-        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, consumer)) return Refuse(consumer, CallRouteGate::kLaterCatch, id);
+        if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
+          return Refuse(consumer, CallRouteGate::kLaterCatch, id);
         if (pending_argument) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
         if (IsLaterArgument(argument_inputs_[id.value], consumer, last) && !follows(*argument_inputs_[id.value]))
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
@@ -1889,6 +1977,8 @@ class OperandSelections {
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
   std::vector<std::optional<WorkBlockId>> chained_join_;
+  std::vector<std::optional<OpId>> chained_consumers_;
+  std::vector<std::optional<EagerSuffix>> eager_suffixes_;
   std::vector<std::optional<EarlierSelectionStep>> earlier_steps_;
   std::vector<std::optional<LaterSelectionStep>> later_steps_;
   std::vector<std::optional<UseId>> later_roots_;

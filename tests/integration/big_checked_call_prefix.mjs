@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const entity = 8106942;
+const monitorEntity = 12975714;
+const monitorMethod = 12975983;
 const sampleHash = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242';
 
 function recover(engine, sample) {
@@ -12,14 +14,21 @@ function recover(engine, sample) {
   try {
     const targets = join(root, 'entities');
     const output = join(root, 'output');
-    writeFileSync(targets, `${entity}\n`);
+    writeFileSync(targets, `${entity}\n${monitorEntity}\n`);
     execFileSync(engine, [sample, output, '--value-source', '--entities', targets], {timeout: 60_000});
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     assert.equal(manifest.sha256, sampleHash);
-    assert.deepEqual(manifest.records.map(record => record.entity), [entity]);
-    const [record] = manifest.records;
-    assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
-    assert.equal(record.source_complete, true);
+    assert.deepEqual(manifest.records.map(record => record.entity), [entity, monitorEntity]);
+    const [record, monitor] = manifest.records;
+    for (const item of manifest.records) {
+      assert.equal(item.source_status, 0, JSON.stringify(item.source_failure));
+      assert.equal(item.source_complete, true);
+    }
+    const {positions} = JSON.parse(readFileSync(join(output, monitor.method_positions), 'utf8'));
+    // Cover both the forwarded nullish argument and the optional read followed
+    // by a comparison. Both original calls must own emitted source.
+    for (const pc of [376, 636])
+      assert.ok(positions.some(span => span.method === monitorMethod && span.pc === pc && span.begin[0] < span.end[0]));
     const text = readFileSync(join(output, record.source), 'utf8');
     const first = text.indexOf('\n    static check(');
     const last = text.indexOf('\n    }\n', first + 1);
