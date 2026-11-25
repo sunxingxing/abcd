@@ -4,6 +4,7 @@
 #include "statement_expressions.h"
 #include "expression_children.h"
 #include "tree_checks.h"
+#include "sendable_class.h"
 #include "abcd/source/module_enclosure.h"
 #include <algorithm>
 #include <functional>
@@ -147,6 +148,7 @@ class NamePlan {
     else Push(EnterClass{Find(*root_class), {}});
     while (pending_) { budget_.Step(); const auto task = tasks_[--pending_]; std::visit([&](auto at) { Walk(at); }, task); }
     ClassNames result;result.scope=scope_;
+    if (needs_sendable_storage_) result.sendable_storage_namespace = SendableStorageNamespace();
     budget_.Array(result.entries, candidates_.size());
     for (std::size_t i = 0; i < candidates_.size(); ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
@@ -208,6 +210,13 @@ class NamePlan {
   }
   void AddClass(const ClassTree& tree) {
     Grow(candidates_, Candidate{&tree});
+    if (!needs_sendable_storage_ && ownership_ == Ownership::kPrinted && tree.sendable) {
+      std::size_t generic = 0;
+      for (const auto& field : tree.sendable->fields.fields) {
+        budget_.Step(); generic += GenericSendableType(field.type);
+      }
+      needs_sendable_storage_ = generic > tree.sendable_types.size();
+    }
     if (tree.constructor) AddFamily(tree.constructor->Family(), &tree);
     for (const auto& member : tree.members) { budget_.Step(); if (member) AddFamily(member->Family(), &tree); }
     for (const auto& definition : tree.definitions)
@@ -221,6 +230,51 @@ class NamePlan {
       else if (tree.instance_fields->Captures())
         Grow(trees_, TreeView{&tree.instance_fields->Tree(), tree.instance_fields->Flow().original.get()});
     }
+  }
+  std::size_t SendableStorageNamespace() {
+    // Reserve names from every destination layer and class body once. The
+    // general name planner already visits the same immutable tree inventory.
+    std::vector<std::size_t> used;
+    const auto remember = [&]<class Text>(const Text& name) {
+      constexpr auto prefix = kSendableStorageNamespace;
+      budget_.Step();
+      if (name.size() <= prefix.size()) return;
+      for (std::size_t i = 0; i < prefix.size(); ++i) {
+        budget_.Step(); if (name[i] != prefix[i]) return;
+      }
+      if (name.size() > prefix.size() + 1 && name[prefix.size()] == '0') return;
+      std::size_t number = 0;
+      for (std::size_t i = prefix.size(); i < name.size(); ++i) {
+        budget_.Step();
+        if (name[i] < '0' || name[i] > '9') return;
+        const auto digit = static_cast<std::size_t>(name[i] - '0');
+        if (number > (std::numeric_limits<std::size_t>::max() - digit) / 10) return;
+        number = number * 10 + digit;
+      }
+      Grow(used, number);
+    };
+    for (const auto& view : trees_) for (const auto& name : view.tree->names) remember(name);
+    for (const auto& candidate : candidates_) remember(candidate.definition->name);
+    if (scope_) {
+      for (const auto name : scope_->enclosing_bindings) remember(name);
+      for (const auto name : scope_->record_bindings) remember(name);
+      for (const auto& name : scope_->module_local_names) remember(name);
+      for (const auto name : scope_->import_names) remember(name);
+      for (const auto& name : scope_->import_bindings) remember(name);
+      for (const auto name : scope_->parameter_bindings) remember(name);
+      remember(scope_->class_binding);
+      remember(scope_->self_binding);
+      if (scope_->module_enclosure)
+        for (const auto& name : scope_->module_enclosure->Names()) remember(name);
+    }
+    std::sort(used.begin(), used.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
+    std::size_t name = 0;
+    for (const auto reserved : used) {
+      budget_.Step();
+      if (reserved > name) break;
+      if (reserved == name) ++name;
+    }
+    return name;
   }
   bool Less(std::u16string_view a, std::u16string_view b) {
     budget_.Step(std::min(a.size(), b.size()) + 1); return a < b;
@@ -395,6 +449,7 @@ class NamePlan {
   std::vector<Task> tasks_;
   std::optional<std::size_t> tail_;
   std::size_t pending_ = 0, depth_ = 0;
+  bool needs_sendable_storage_ = false;
 };
 template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {
   TreePrintTrace trace(true);

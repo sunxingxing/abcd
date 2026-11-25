@@ -8,6 +8,10 @@ bool PrimitiveSendableType(abc::SendableTypeMask type) {
       static_cast<unsigned>(abc::SendableFieldType::kGeneric);
   return type.bits && !(type.bits & unsupported);
 }
+bool GenericSendableType(abc::SendableTypeMask type) {
+  return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric)) &&
+      !(type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference));
+}
 std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool finished,analysis::SemanticBudget budget,std::uint64_t* work) {
   struct Cost {std::uint64_t initial;const analysis::SemanticBudget& budget;std::uint64_t* out;
     ~Cost(){if(out)*out=initial-budget.work;}} cost{budget.work,budget,work};
@@ -58,7 +62,7 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     if(source.fields.fields[i].placement!=placement)return fail(SendableError::kCorrespondence);
     if(!PrimitiveSendableType(source.fields.fields[i].type) &&
         (placement==abc::SendableFieldPlacement::kStatic ||
-         source.fields.fields[i].type.bits!=static_cast<unsigned>(abc::SendableFieldType::kGeneric)))
+         !GenericSendableType(source.fields.fields[i].type)))
       return fail(SendableError::kTypeSpelling);
   }
   at.field.reset();at.mask.reset();

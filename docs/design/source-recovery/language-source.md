@@ -511,8 +511,8 @@ ABC 的 kind、sendable、async protocol、请求及两种通知完成端口检�
 
 后续闭合类增量才会采用无 initializer 的 TS 字段存储描述、构造器首条
 `"use sendable"` 和原有 [[Set]] 写入；需要类型注解的 `.ets` 用 `--extension=ts`
-重编译，并标记 `source_language: arkts`。GENERIC 仍须有真实 binding 支撑的可验证
-拼写，否则 `kTypeSpelling`。详见 [Sendable/shared 设计](sendable-shared.md)。
+重编译，并标记 `source_language: arkts`。GENERIC 使用可验证的导入类型，或由
+同一模块的纯类型声明表示实际存储掩码。详见 [Sendable/shared 设计](sendable-shared.md)。
 
 
 ### Round 74 增量 II：闭合 Sendable 类
@@ -566,8 +566,10 @@ ModuleCapturePrefix 的普通同步模块条件没有删除。静态初始化器
 GENERIC(32) 没有唯一原始类型。`SendableTypeSpelling` 只为已验证构造器中的
 `this.field = new importBinding.member.path(...)` 选择一个真实 import 支撑的可重编译
 类型拼写。该路径与原赋值/constructor ExprId、binding、字段 ordinal 绑定；独立验证器
-重算，不增加 import、运行时读取或初始化，也不替换原 [[Set]]。未证明的类型、歧义赋值、
-NONE/TYPE_REF、静态字段继续类型化拒绝；并非将 GENERIC 擦除为 any/Object。
+重算，不增加 import、运行时读取或初始化，也不替换原 [[Set]]。无此证据的实例
+GENERIC 使用模块级、无冲突的 `declare namespace` 类型绑定。限定类型引用重建
+GENERIC 位，联合中的其他已知存储位逐项保留。类型声明在编译时擦除，原始名义类型
+保持未知。NONE、TYPE_REF 与含 GENERIC 的静态字段继续类型化拒绝。
 
 shared record 由 `SharedModuleProof` 独立验证所属文件/record/模块表、shared=true、
 非 CommonJS/非 TLA/非 JSON 和当前 eager 请求范围；不调用 OrdinarySynchronous 冒充普通
