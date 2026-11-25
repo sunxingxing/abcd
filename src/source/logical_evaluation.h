@@ -21,6 +21,12 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
     const EvaluationPlan&, TreeCheckBudget&, PredicateCopies = PredicateCopies::kRetained,
     SelectionRoots = SelectionRoots::kPurePredicate,
     std::span<const std::optional<analysis::OpId>> module_peers = {});
+// Candidate eager ancestry through inline values and uniquely observed saved
+// results. Optional output indexes sole canonical observations. The
+// consuming proof still checks interval ownership, exception and effects.
+std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram&,
+    const EvaluationPlan&, TreeCheckBudget&,
+    std::span<std::optional<analysis::UseId>> observations = {});
 // Eager expressions can assign their retained private slot at the earliest
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.

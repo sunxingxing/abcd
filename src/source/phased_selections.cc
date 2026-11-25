@@ -214,6 +214,23 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     return {};
   };
+  std::vector<OpId> eager_roots;
+  std::vector<std::optional<UseId>> observations;
+  const auto phi_producer = [&](ValueId value) -> std::optional<OpId> {
+    if (eager_roots.empty()) {
+      budget.Array(observations, graph.values.size());
+      eager_roots = ScopedExpressionRoots(graph, evaluation, budget, observations);
+    }
+    const auto use = observations[value.value];
+    const auto* owner = use ? std::get_if<OpId>(&graph.uses[use->value].owner) : nullptr;
+    if (!owner) return {};
+    const auto root = eager_roots[owner->value];
+    return BeforeLogicalFusion(graph, evaluation, root.value).kind == EvaluationKind::kPhiInput
+        ? std::optional{root} : std::nullopt;
+  };
+  const auto belongs_to_operand = [&](OpId id, OpId producer, std::optional<OpId> callee) {
+    return eager_roots[id.value] == producer || roots[id.value] == callee;
+  };
   // An inert arm forwards an original available binding. Resolve verified
   // copy aliases once; preserve the first phi/catch materialization and
   // all authoritative exception edges instead of replaying its producer.
@@ -231,7 +248,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
                        std::vector<std::size_t>& prefixes) -> std::optional<Arm> {
     auto at = graph.edges[entry.value].target;
     std::optional<OpId> producer;
-    std::optional<OpId> expected_predicate;
+    std::optional<OpId> expected_predicate, expected_producer;
     bool from_join = false;
     bool pure = true;
     pending.clear();
@@ -254,23 +271,31 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto index = header_regions[at.value] - 1; const auto& inner = result[index];
         const auto into = inner.evaluate_input ? inner.evaluate_input : inner.keep_input;
         if (producer || inner.parent || inner.prefix_parent || inner.copy_arms || !into) return {};
+        // A nested selection may be an eager operand of the arm's final
+        // producer. Propose the dependency through its sole canonical use.
+        // The operand and Reference proofs still own the original effects.
+        const auto consumer = inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
+            ? predicate_consumer(inner.merged, true) : std::nullopt;
+        const auto eager = !consumer && inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
+            ? phi_producer(inner.merged) : std::nullopt;
+        const auto callee = eager ? MemberProperty(graph, evaluation, *eager) : std::nullopt;
         const auto decides = [&](OpId id) {
           if (id == inner.branch) return true;
           for (const auto& condition : inner.conditions) { budget.Step(); if (id == condition.branch) return true; }
           return false;
         };
         for (const auto id : pending) {
-          budget.Step(); if (decides(id)) continue;
+          budget.Step();
+          if (decides(id) || (eager && belongs_to_operand(id, *eager, callee))) continue;
           // The tested value (`a.b`) is retained: only the selection-domain
           // proof may own it, and every use is the inner tests or its arm.
           // The operand proof's own prefix index must place it before the
           // inner predicate, or it would stay a separate statement.
           if (prefix_owner.empty() || prefix_owner[id.value] != inner.branch) return {};
         }
-        const auto consumer = inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
-            ? predicate_consumer(inner.merged, true) : std::nullopt;
-        if (consumer && *consumer != inner.branch &&
-            (!expected_predicate || expected_predicate == inner.branch || expected_predicate == consumer)) {
+        if ((consumer && *consumer != inner.branch && !expected_producer &&
+            (!expected_predicate || expected_predicate == inner.branch || expected_predicate == consumer)) ||
+            (eager && !expected_predicate && (!expected_producer || expected_producer == eager))) {
           if (prefix_visits.empty()) budget.Array(prefix_visits, result.capacity());
           if (prefix_visits[index] == prefix_epoch) return {};
           prefix_visits[index] = prefix_epoch;
@@ -283,9 +308,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           }
           prefixes.push_back(index);
           expected_predicate = consumer;
+          expected_producer = eager;
           pending.clear(); at = inner.join; from_join = true; continue;
         }
-        if (expected_predicate && expected_predicate != inner.branch) return {};
+        if (expected_producer || (expected_predicate && expected_predicate != inner.branch)) return {};
         return Arm{at, *into, SelectionChild{inner.branch}, inner.merged, index, region_leaves[index]};
       }
       std::optional<EdgeId> normal;
@@ -355,7 +381,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       const auto edge = *normal;
       if (graph.edges[edge.value].kind == FlowEdgeKind::kException) return {};
       if (copies[edge.value]) {
-        if (!inputs[edge.value] || expected_predicate) return {};
+        if (!inputs[edge.value] || expected_predicate ||
+            (expected_producer && producer != expected_producer)) return {};
+        if (expected_producer) {
+          const auto callee = MemberProperty(graph, evaluation, *expected_producer);
+          for (const auto op : pending) {
+            budget.Step();
+            if (!belongs_to_operand(op, *expected_producer, callee)) return {};
+          }
+        }
         const auto input = *inputs[edge.value]; const auto& use = graph.uses[input.value];
         const auto* value = std::get_if<ValueId>(&use.operand);
         const auto* merged = std::get_if<ValueId>(&use.owner);
@@ -567,7 +601,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto yes = arm(shared, condition_count, nest, arm_prefixes);
     const auto no = arm(fallback, 1, nest, arm_prefixes);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
-        uses[yes->merged.value] < yes->leaves + no->leaves || (nest && !yes->child && !no->child)) return;
+        uses[yes->merged.value] < yes->leaves + no->leaves ||
+        (nest && !yes->child && !no->child && arm_prefixes.empty())) return;
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       const auto& ancestry = references();
@@ -692,7 +727,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // not. Each round adds at least one enclosing link; a constant bound keeps
   // discovery linear (a longer chain stays opaque).
   bool partial = false;
-  for (const auto& region : result) { budget.Step(); partial |= !region.complete_phi; }
+  for (const auto& region : result) {
+    budget.Step();
+    partial |= !region.complete_phi ||
+        (evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection && phi_producer(region.merged).has_value());
+  }
   if (partial && header_regions.empty()) {
     budget.Array(header_regions, graph.blocks.size());
     for (std::size_t i = 0; i < result.size(); ++i) { budget.Step(); header_regions[result[i].header.value] = static_cast<std::uint32_t>(i + 1); }

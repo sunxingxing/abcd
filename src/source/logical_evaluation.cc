@@ -237,15 +237,25 @@ struct CanonicalUses {
     }
   }
 };
+}  // namespace
+
 // A pending cross-region value still has its original single use. Index
 // these eager ancestors once so a run of sibling selections can be offered
 // to the interval proof even when an intermediate operand is still saved.
-std::vector<OpId> ScopedExpressionRoots(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget, std::span<std::optional<analysis::UseId>> observations) {
+  using namespace analysis;
+  Require(observations.empty() || observations.size() == graph.values.size());
   std::vector<OpId> roots;
   budget.Array(roots, graph.ops.size());
   const auto retained = budget.ActiveBytes();
   {
     const CanonicalUses uses(graph, plan, budget);
+    for (std::size_t i = 0; i < observations.size(); ++i) {
+      budget.Step();
+      const auto use = uses.heads[i];
+      observations[i] = use && !uses.next[use->value] ? use : std::nullopt;
+    }
     std::vector<std::optional<OpId>> parents;
     std::vector<std::uint8_t> visited;
     std::vector<OpId> path;
@@ -284,6 +294,8 @@ std::vector<OpId> ScopedExpressionRoots(const ValueProgram& graph, const Evaluat
   budget.Release(budget.ActiveBytes() - retained);
   return roots;
 }
+
+namespace {
 std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit& object,
     const LiteralPlan& literals, const SelectionIndex& index, const CanonicalUses& uses, TreeCheckBudget& budget) {
   if (!object.count) return {};
