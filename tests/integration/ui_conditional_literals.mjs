@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
@@ -51,8 +52,8 @@ async function trace(source, name, target, state, device, fail) {
   };
   const dependencies = new Map();
   const module = new vm.SourceTextModule(source, {context});
-  await module.link(specifier => {
-    assert.ok(specifier === '@ohos:deviceInfo' || specifier.startsWith('@normalized:N&&&'));
+  await linkFixture(module, specifier => {
+    assert.ok(specifier === '@ohos:deviceInfo' || /^[\w-]+\/[\w/-]+$/.test(specifier));
     if (!dependencies.has(specifier)) {
       const values = specifier === '@ohos:deviceInfo' ? {default: {get deviceType() {
         event('device'); return device;

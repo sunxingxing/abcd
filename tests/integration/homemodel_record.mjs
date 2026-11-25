@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -13,11 +14,10 @@ const identity = JSON.parse(readFileSync(new URL('../corpus/abc-index.json', imp
 const input = readFileSync(join(root, 'modules.abc'));
 assert.ok(identity);assert.equal(input.length,identity.size);
 assert.equal(createHash('sha256').update(input).digest('hex'),identity.sha256);
-const prefix = '@normalized:N&&&';
 const records = [
-  [7395, `${prefix}commons/Index&1.0.0`, 'commons/src/main/ets/utils/Breakpoint.ts'],
-  [16247, `${prefix}shopping/src/main/ets/constants/HomeConstants&1.0.0`, 'shopping/src/main/ets/constants/HomeConstants.ts'],
-  [16474, `${prefix}shopping/src/main/ets/model/HomeModel&1.0.0`, 'shopping/src/main/ets/model/HomeModel.ts'],
+  [7395, 'commons/Index', 'commons/src/main/ets/utils/Breakpoint.ts'],
+  [16247, 'shopping/src/main/ets/constants/HomeConstants', 'shopping/src/main/ets/constants/HomeConstants.ts'],
+  [16474, 'shopping/src/main/ets/model/HomeModel', 'shopping/src/main/ets/model/HomeModel.ts'],
   [28887, 'viewmodel', 'shopping/src/main/ets/viewmodel/HomeViewModel.ts'],
 ];
 function snapshot(value) {
@@ -31,7 +31,7 @@ async function exercise(sources) {
   const context = vm.createContext({});
   const modules = new Map([...sources].map(([id, source]) => [id, new vm.SourceTextModule(source, {context, identifier: id})]));
   const rootModule = modules.get('viewmodel');
-  await rootModule.link(specifier => { assert.ok(modules.has(specifier), specifier); return modules.get(specifier); });
+  await linkFixture(rootModule, specifier => { assert.ok(modules.has(specifier), specifier); return modules.get(specifier); });
   await rootModule.evaluate();
   const HomeModel = modules.get(records[2][1]).namespace.HomeModel;
   const constants = modules.get(records[1][1]).namespace.HomeConstants;

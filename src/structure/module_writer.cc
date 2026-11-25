@@ -1,5 +1,6 @@
 #include <map>
 
+#include "../abc/module_request_spellings.h"
 #include "record_text.h"
 
 namespace abcd::structure {
@@ -57,19 +58,24 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     bindings.Add(entry.local, BindingKind::kImport);
   for (const auto& entry : module.namespace_imports)
     bindings.Add(entry.local, BindingKind::kNamespace);
-  const auto request = [&](abc::ModuleRequestId id) {
-    if (id.value >= module.requests.size())
+  const auto shorten = abc::ShortenableRequests(text.file, text.header, module.requests,
+                                              text.budget.module_bytes, {text.budget.string_bytes});
+  const auto write_request = [&](std::size_t index) {
+    if (index >= module.requests.size())
       throw StructureFailure{{}, StructureFault::kBindings};
-    return module.requests[id.value];
+    const auto raw = text.Read(module.requests[index]);
+    text.String(declarations, !shorten.empty() && shorten[index] ?
+        abc::SourceModuleSpecifier(raw) : raw);
   };
   metadata << "{\"requests\":[";
   bool comma = false;
-  for (const auto offset : module.requests) {
+  for (std::size_t index = 0; index < module.requests.size(); ++index) {
+    const auto offset = module.requests[index];
     if (comma) metadata << ',';
     comma = true;
     text.String(metadata, offset);
     declarations << "import ";
-    text.String(declarations, offset);
+    write_request(index);
     declarations << ";\n";
   }
   metadata << "],\"imports\":[";
@@ -91,7 +97,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
       text.String(declarations, imported);
       declarations << " as $binding" << binding.id << " } from ";
     }
-    text.String(declarations, request(entry.request));
+    write_request(entry.request.value);
     declarations << ";\n";
   }
   metadata << "],\"namespace_imports\":[";
@@ -104,7 +110,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     text.String(metadata, entry.local);
     metadata << ",\"request\":" << entry.request.value << '}';
     declarations << "import * as $binding" << binding.id << " from ";
-    text.String(declarations, request(entry.request));
+    write_request(entry.request.value);
     declarations << ";\n";
   }
   metadata << "],\"local_exports\":[";
@@ -163,7 +169,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     declarations << " as ";
     text.String(declarations, entry.exported);
     declarations << " } from ";
-    text.String(declarations, request(entry.request));
+    write_request(entry.request.value);
     declarations << ";\n";
   }
   metadata << "],\"star_exports\":[";
@@ -173,7 +179,7 @@ void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
     comma = true;
     metadata << entry.value;
     declarations << "export * from ";
-    text.String(declarations, request(entry));
+    write_request(entry.value);
     declarations << ";\n";
   }
   metadata << "]}";

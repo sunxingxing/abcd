@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {editExpression} from './expression_edits.mjs';
@@ -7,7 +8,7 @@ const methods = [['onCreate',2],['onDestroy',0],['onWindowStageCreate',1],
 
 async function load(source,context,exports) {
   const root = new vm.SourceTextModule(source,{context}), dependencies = new Map();
-  await root.link(name => {
+  await linkFixture(root, name => {
     assert.ok(exports.has(name),name);
     if (!dependencies.has(name)) {
       const values = exports.get(name);
@@ -98,13 +99,13 @@ async function observe(source,app,options = {}) {
     ['@ohos:hilog',{default:logger('hilog')}],['@ohos:display',{default:display('display')}],
     ['@ohos:window',{default:windowImport('window')}],['@ohos:deviceInfo',{default:deviceInfo('device')}],
     ['@bundle:com.example.pasteboard/entry/ets/common/Logger',{default:logger('logger')}],
-    ['@normalized:N&&&base/Index&1.0.0',{CommonConstants:baseCommon('common'),BreakpointConstants:constants('breakpoints')}],
+    ['base/Index',{CommonConstants:baseCommon('common'),BreakpointConstants:constants('breakpoints')}],
   ]);
   const replacementExports = new Map([
     ['@ohos:hilog',{default:logger('new-hilog')}],['@ohos:display',{default:display('new-display')}],
     ['@ohos:window',{default:windowImport('new-window')}],['@ohos:deviceInfo',{default:deviceInfo('new-device')}],
     ['@bundle:com.example.pasteboard/entry/ets/common/Logger',{default:logger('new-logger')}],
-    ['@normalized:N&&&base/Index&1.0.0',{CommonConstants:baseCommon('new-common'),BreakpointConstants:constants('new-breakpoints')}],
+    ['base/Index',{CommonConstants:baseCommon('new-common'),BreakpointConstants:constants('new-breakpoints')}],
   ]);
   function Base() {}
   exports.set('@ohos:app.ability.UIAbility',{default:Base});
@@ -209,7 +210,7 @@ async function assignments(source,app,fail,count = 201) {
     ['@ohos:app.ability.UIAbility',{default:Base}],['@ohos:hilog',{default:{}}],
     ['@ohos:display',{default:{}}],['@ohos:window',{default:{}}],['@ohos:deviceInfo',{default:{}}],
     ['@bundle:com.example.pasteboard/entry/ets/common/Logger',{default:{}}],
-    ['@normalized:N&&&base/Index&1.0.0',{CommonConstants:{},BreakpointConstants:{}}],
+    ['base/Index',{CommonConstants:{},BreakpointConstants:{}}],
   ]);
   const {C} = await load(source,vm.createContext({}),exports);
   if (app === 'pasteboard' && fail) assert.throws(() => Reflect.construct(C,args),error => error === original);

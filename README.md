@@ -15,6 +15,20 @@ C++20 项目，目标是从动态 ABC 恢复语义可信的 JS/TS/ArkTS，并为
 record 结构和部分函数体可输出源码。解码、方法体源码准入与整个 record 的行为等价
 是不同验收层级，不能互相替代。
 
+## 导出反编译源码
+
+`abc_structure 输入.abc 输出目录` 直接按包路径写入源码。输出目录须是新目录。
+需要排查反编译结果时，添加 `--debug-artifacts`。此时 `sources/` 存放同一份源码，
+`positions/` 存放字节码与源码位置映射，`records/` 存放原始模块元数据及结构声明，
+`manifest.json` 记录每条 record 的输出路径与状态。独立运行需要清单的回归脚本时可设
+`ABCD_DEBUG_ARTIFACTS=1`，CTest 已为这些回归启用该环境设置。
+
+对于未限定部署模块和 bundle 的 normalized OHMURL，源码显示其包路径或原生库名。
+例如 `@normalized:N&&&@alipay/antcube/Index&1.0.260312161853` 显示为
+`@alipay/antcube/Index`。该路径来自编译后的模块请求，原项目的别名、相对路径写法
+和依赖锁定信息可能需要原工程配置才能确定。调试元数据保留原始静态请求。
+同一模块的不同静态请求如会缩写成相同路径则保留原文。
+
 ## 鸿蒙参考源码
 
 三个官方参考仓库以 submodule 放在 `references/openharmony/arkcompiler/` 下：

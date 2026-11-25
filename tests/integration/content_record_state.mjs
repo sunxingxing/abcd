@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
@@ -133,7 +134,7 @@ async function exercise(sources, config = {}) {
   const peers = new Map();
   for (const name of ['Breakpoint', 'CommonConstants']) {
     const module = new vm.SourceTextModule(sources[name], {context});
-    await module.link(() => assert.fail('unexpected peer import')); await module.evaluate(); peers.set(name, module);
+    await linkFixture(module, () => assert.fail('unexpected peer import')); await module.evaluate(); peers.set(name, module);
   }
   const Breakpoint = peers.get('Breakpoint').namespace.BreakpointType;
   const breakpoints = [0, 1].map(version => tag(new Proxy(Breakpoint, {construct(target, args, newTarget) {
@@ -145,8 +146,8 @@ async function exercise(sources, config = {}) {
     this.setExport('BreakpointType', breakpoints[0]); this.setExport('CommonConstants', constants[0]);
   }, {context});
   const module = new vm.SourceTextModule(sources.Content, {context});
-  await module.link(name => {
-    assert.equal(name, '@normalized:N&&&commons/Index&1.0.0'); return commons;
+  await linkFixture(module, name => {
+    assert.equal(name, 'commons/Index'); return commons;
   });
   assert.deepEqual(Reflect.ownKeys(module.namespace), ['Content', Symbol.toStringTag]);
   assert.throws(() => module.namespace.Content, {name: 'ReferenceError'});

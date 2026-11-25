@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {stripTypeScriptTypes} from 'node:module';
@@ -8,7 +9,7 @@ const [iconPath, sectionPath, recommendPath, iconPairedPath, sectionPairedPath, 
 const sources = await Promise.all([iconPath, sectionPath, recommendPath].map(path => readFile(path, 'utf8')));
 const paired = await Promise.all([iconPairedPath, sectionPairedPath, recommendPairedPath].map(async path =>
   stripTypeScriptTypes(await readFile(path, 'utf8'))));
-const specifier = '@normalized:N&&&shopping/src/main/ets/constants/HomeConstants&1.0.0';
+const specifier = 'shopping/src/main/ets/constants/HomeConstants';
 const models = [
   {name: 'IconInfoModel', item: 'IconInfo', fields: ['info', 'icon'],
    getters: ['getInfo', 'getIcon'], groups: [
@@ -44,7 +45,7 @@ async function load(text, config, constants, mutable = false) {
   // substitute body. Native new must retain its callee across argument effects.
   const hook = mutable ? `\nexport function __replaceItem(next) { ${config.item} = next; }` : '';
   const module = new vm.SourceTextModule(text + hook, {context});
-  await module.link(name => { assert.equal(name, specifier); return dependency; });
+  await linkFixture(module, name => { assert.equal(name, specifier); return dependency; });
   assert.throws(() => module.namespace[config.name], {name: 'ReferenceError'});
   assert.throws(() => module.namespace[config.item], {name: 'ReferenceError'});
   await module.evaluate();

@@ -4529,3 +4529,18 @@ if(BUILD_TESTING)
   add_test(NAME template_construction_test COMMAND template_construction_test)
   add_test(NAME template_construction_scale_test COMMAND template_construction_test)
 endif()
+
+if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
+    EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME source_export_modes_test COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_export.py $<TARGET_FILE:abc_structure>
+    /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
+endif()
+
+# Evidence-oriented regression harnesses consume manifest and source maps.
+if(BUILD_TESTING)
+  get_property(abcd_regression_tests DIRECTORY PROPERTY TESTS)
+  if(abcd_regression_tests)
+    set_property(TEST ${abcd_regression_tests} APPEND PROPERTY ENVIRONMENT "ABCD_DEBUG_ARTIFACTS=1")
+  endif()
+endif()

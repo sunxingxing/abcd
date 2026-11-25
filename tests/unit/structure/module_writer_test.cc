@@ -3,10 +3,26 @@
 #include <cstdlib>
 #include <sstream>
 
+#include "abcd/abc/module_specifier.h"
 #include "abcd/corpus/abc_file.h"
 #include "record_text.h"
 
 namespace {
+using abcd::abc::SourceModuleSpecifier;
+static_assert(SourceModuleSpecifier(u"@normalized:N&&&@scope/pkg/Index&1") == u"@scope/pkg/Index");
+static_assert(SourceModuleSpecifier(u"@normalized:Y&&&libabc.so&") == u"libabc.so");
+constexpr std::u16string_view raw[] = {
+    u"@ohos:util.json", u"./Index", u"@normalized:N&module&&pkg/Index&1",
+    u"@normalized:N&&&pkg/Index", u"@normalized:N&&&pkg/Index&1&extra",
+    u"@normalized:N&&&../pkg&1", u"@normalized:N&&&/file&1",
+    u"@normalized:N&&&pkg//file&1", u"@normalized:Y&&&pkg/Index&1",
+};
+static_assert([] {
+  for (auto name : raw)
+    if (SourceModuleSpecifier(name) != name) return false;
+  return true;
+}());
+
 void Check(bool value) {
   if (!value) std::abort();
 }

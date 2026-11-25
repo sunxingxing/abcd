@@ -102,7 +102,11 @@ void EmbeddedPaths() {
   const auto paths = std::get<std::vector<RecordPath>>(ordinary.Plan());
   Check(paths[0].stem == "lib/src/Foo");
   Check(paths[1].stem == "app/src/Bar");
-  Check(paths[2].stem == "%40scope/lib/src/Baz");
+  Check(paths[2].stem == "@scope/lib/src/Baz");
+  SourceFile escaped{u"app|@scope/lib|1|src/Foo.ts", u"app|%40scope/lib|1|src/Foo.ts"};
+  const auto escaped_paths = std::get<std::vector<RecordPath>>(escaped.Plan());
+  Check(escaped_paths[0].stem == "@scope/lib/src/Foo");
+  Check(escaped_paths[1].stem == "%2540scope/lib/src/Foo");
   for (const auto& path : paths)
     Check(path.origin == SourcePathOrigin::kPackageIdentity);
   std::reverse(ordinary.index.records.begin(), ordinary.index.records.end());
@@ -118,11 +122,14 @@ void EmbeddedPaths() {
   Check(distinct[1].stem == "lib/2.0.0/src/Foo");
   SourceFile entries{u"phone|lib|1.0.0|src/Foo.ts",
                      u"tablet|lib|1.0.0|src/Foo.ts",
-                     u"phone|lib|2.0.0|src/Foo.ts"};
+                     u"phone|lib|2.0.0|src/Foo.ts",
+                     u"@scope/sdk|@scope/sdk|1|Index.ts"};
   distinct = std::get<std::vector<RecordPath>>(entries.Plan());
   Check(distinct[0].stem == "phone/lib/1.0.0/src/Foo");
   Check(distinct[1].stem == "tablet/lib/src/Foo");
   Check(distinct[2].stem == "phone/lib/2.0.0/src/Foo");
+
+  Check(distinct[3].stem == "@scope/sdk/Index");
 
   SourceFile unicode{u"app|\u5305|1.0.0|\u76ee\u5f55/\U0001f600.ts",
                      u"app|%e5%8c%85|1.0.0|src/Foo.ts"};

@@ -88,6 +88,20 @@ execute_process(COMMAND "${ABCD_STRUCTURE}" "${root}/input/dynamic.abc" "${root}
 if(status EQUAL 0 OR EXISTS "${root}/bad")
   message(FATAL_ERROR "empty entity list accepted")
 endif()
+# Production mode must remain source-only even in a test suite that requests
+# manifests for its other invocations. Use a checked-in source-bearing ABC.
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env --unset=ABCD_DEBUG_ARTIFACTS
+  "${ABCD_STRUCTURE}" "${CMAKE_CURRENT_LIST_DIR}/fixtures/native_arguments/entry.abc" "${root}/release"
+  RESULT_VARIABLE status ERROR_VARIABLE error)
+file(GLOB_RECURSE files LIST_DIRECTORIES FALSE "${root}/release/*")
+if(NOT status EQUAL 0 OR NOT files)
+  message(FATAL_ERROR "source-only export missing: ${error}")
+endif()
+foreach(file IN LISTS files)
+  if(NOT file MATCHES "\\.(mjs|cjs|js|ets|ts)$" OR file MATCHES "\\.d\\.ts$")
+    message(FATAL_ERROR "unexpected production artifact: ${file}")
+  endif()
+endforeach()
 file(GLOB partials "${root}/*.partial.*")
 if(partials)
   message(FATAL_ERROR "failed exports left staging trees")

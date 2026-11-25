@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {types} from 'node:util';
@@ -152,13 +153,13 @@ export async function exercisePush(sources, config = {}) {
   platform.observeReactions(vm.runInContext('Promise.prototype', context));
   for (const [name, source] of Object.entries(sources)) modules.set(name, new vm.SourceTextModule(source, {context, identifier: name}));
   const dependency = name => {
-    if (name.startsWith('@normalized:N&&&')) {
-      const path = name.slice('@normalized:N&&&'.length, -1); assert.ok(modules.has(path), name); return modules.get(path);
+    if (name.startsWith(prefix)) {
+      assert.ok(modules.has(name), name); return modules.get(name);
     }
     if (!imports.has(name)) imports.set(name, new vm.SyntheticModule(['default'], function() {this.setExport('default', platform.load(name));}, {context}));
     return imports.get(name);
   };
-  for (const module of modules.values()) if (module.status === 'unlinked') await module.link(dependency);
+  for (const module of modules.values()) if (module.status === 'unlinked') await linkFixture(module, dependency);
   for (const module of modules.values()) {
     try {await module.evaluate();} catch (error) {trace.trace.push(['module.throw', module.identifier, trace.outcome(error)]);}
   }

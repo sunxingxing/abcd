@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
@@ -50,8 +51,8 @@ async function trace(source, name, dark, value, fail, coercionProbe = false) {
   }
   const context = vm.createContext(globals);
   const module = new vm.SourceTextModule(source, {context});
-  await module.link(specifier => {
-    assert.ok(specifier.startsWith('@normalized:N&&&'));
+  await linkFixture(module, specifier => {
+    assert.ok(/^[\w-]+\/[\w/-]+$/.test(specifier));
     return new vm.SyntheticModule(['CommonConstants', 'BreakpointConstants'], function () {
       this.setExport('CommonConstants', {FULL_PERCENT: '100%', TEXT_AREA_MAX_LINES: 4, TEXT_AREA_MAX_LENGTH: 100});
       this.setExport('BreakpointConstants', {BREAKPOINT_LG: 'lg'});

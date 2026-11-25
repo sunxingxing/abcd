@@ -1,3 +1,4 @@
+import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -32,7 +33,7 @@ assert.match(report.source, /class BreakpointType \{/);
 assert.match(report.source, /^import \{ BreakpointConstants \}/);
 for (const field of ['sm', 'md', 'lg']) assert.match(report.source, new RegExp(`this\\.${field} = ${field}`));
 assert.match(report.source, /export \{ BreakpointType as "BreakpointType" \}/);
-const specifier = '@normalized:N&&&base/src/main/ets/constants/BreakpointConstants&1.0.0';
+const specifier = 'base/src/main/ets/constants/BreakpointConstants';
 const values = [Symbol('small'), {size: 'medium'}, Symbol('large')];
 const thrown = Symbol('arbitrary thrown value');
 const noncoercible = {[Symbol.toPrimitive]() { throw thrown; }};
@@ -45,7 +46,7 @@ async function load(source, initial) {
   const dependency = new vm.SyntheticModule(['BreakpointConstants'], function() {
     this.setExport('BreakpointConstants', initial);
   }, {context});
-  await root.link(name => { assert.equal(name, specifier); return dependency; });
+  await linkFixture(root, name => { assert.equal(name, specifier); return dependency; });
   assert.throws(() => root.namespace.BreakpointType, {name: 'ReferenceError'});
   await root.evaluate();
   assert.deepEqual(Object.keys(root.namespace), ['BreakpointType']);

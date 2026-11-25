@@ -1,3 +1,4 @@
+#include "../abc/module_request_spellings.h"
 #include "concurrent_print.h"
 #include "abcd/source/module_imports.h"
 
@@ -82,6 +83,8 @@ class ImportWriter {
       return std::tie(a.request, a.kind, a.index) < std::tie(b.request, b.kind, b.index);
     });
     const auto lazy_bindings = reexports_lazy_bindings ? IndexLazyBindings() : std::vector<LazyBinding>{};
+    shorten_ = abc::ShortenableRequests(file_, header_, module_.requests, strings_.bytes, strings_);
+    strings_.bytes -= shorten_.size();
     // ESM dependency traversal follows first source occurrence, not import
     // binding slot order. Keep ABC requests ordered while retaining every
     // original slot; requests with no import binding keep their bare import.
@@ -91,7 +94,7 @@ class ImportWriter {
         if (!module_.request_phases.empty() && module_.request_phases[request] == abc::ModuleRequestPhase::kLazy)
           throw ModuleImportFailure{ModuleImportError::kModuleKind, {}, {}};
         Text("import ");
-        Literal(module_.requests[request]);
+        Request(request);
         Text(";\n");
       }
       while (next < directives.size() && directives[next].request.value == request) {
@@ -271,9 +274,10 @@ class ImportWriter {
     used_ += size;
   }
 
-  void Literal(abc::EntityOffset offset) {
+  void Request(std::size_t index) {
+    const auto offset = module_.requests[index];
     const auto value = Read(offset);
-    Literal(value, offset);
+    Literal(!shorten_.empty() && shorten_[index] ? abc::SourceModuleSpecifier(value) : value, offset);
   }
 
   void Alias(std::size_t slot) {
@@ -294,7 +298,7 @@ class ImportWriter {
     if (request.value >= module_.requests.size())
       throw ModuleImportFailure{ModuleImportError::kRequestIndex, {}, {}};
     Text(" from ");
-    Literal(module_.requests[request.value]);
+    Request(request.value);
     Text(";\n");
   }
 
@@ -306,6 +310,7 @@ class ImportWriter {
   std::span<const std::string> names_;
   SourceContract contract_;
   std::size_t used_ = 0;
+  std::vector<bool> shorten_;
   std::ostringstream stream_;
 };
 }  // namespace

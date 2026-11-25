@@ -33,6 +33,7 @@
 #include <stdexcept>
 
 #include "abcd/source/scalar_expression.h"
+#include "abcd/abc/module_specifier.h"
 #include "abcd/source/string_literal.h"
 #include "tree_print_tokens.h"
 #include "grouping_plan.h"
@@ -105,6 +106,7 @@ struct ExpressionOperand {
   ExpressionObservation observation = ExpressionObservation::kValue;
   bool value_result = false;
   bool statement_start = false;
+  bool module_specifier = false;
 };
 // Composition of language Boolean results, not a bytecode recovery pattern.
 // Keep the original parent grammar until a remaining conversion is emitted.
@@ -1045,7 +1047,14 @@ class TreePrinter {
     }
   }
   void Literal(TextId id) { Quoted(Tree().texts[id.value]); }
-  void ContextLiteral(const TreeLiteral& node,const TreeOperatorContext& context) {
+  void ContextLiteral(const TreeLiteral& node,const ExpressionOperand& operand) {
+    if (operand.module_specifier) {
+      if (const auto* text = std::get_if<TextId>(&node)) {
+        Quoted(abc::SourceModuleSpecifier(Tree().texts[text->value]));
+        return;
+      }
+    }
+    const auto& context = operand.context;
     // The spelling `void 0` is a UnaryExpression, not a primary literal.
     // These complete grammar positions accept it directly. All operator,
     // postfix and unknown uses retain the existing envelope.
@@ -1066,7 +1075,9 @@ class TreePrinter {
   }
   void Expression(DynamicImportExpr node) {
     Append("import("); Push(std::string_view(")"));
-    Push(ExpressionOperand{node.specifier, {ExpressionGrammar::kAssignmentValue}});
+    ExpressionOperand request{node.specifier, {ExpressionGrammar::kAssignmentValue}};
+    request.module_specifier = true;
+    Push(request);
   }
   void Expression(TemplateObjectExpr) { throw Error::kUnsupportedContext; }
   // Printed only by the verified ArrayPatternSurface statement projection.
@@ -2149,7 +2160,7 @@ class TreePrinter {
     if(const auto transport=Initializers().transports[id.value]) {
       const auto& literal=Initializers().primitives[transport->replacement.value];
       if(TreeOperandGrouping(TreeExpression{literal},operand.context)){Append("(");Push(std::string_view(")"));}
-      ContextLiteral(literal,operand.context);return;
+      ContextLiteral(literal,operand);return;
     }
     if(const auto replacement=Initializers().replacements[id.value]) {
       // The planner owns elision. Transport the omitted operand's origin to
@@ -2160,7 +2171,7 @@ class TreePrinter {
     if (const auto* read = std::get_if<SymbolExpr>(&expression)) if (const auto value = Initializers().ReadLiteral(operand.id,read->symbol)) {
       const auto& literal = Initializers().primitives[value->value];
       if (TreeOperandGrouping(TreeExpression{literal},operand.context)) { Append("(");Push(std::string_view(")")); }
-      ContextLiteral(literal,operand.context);return;
+      ContextLiteral(literal,operand);return;
     }
     if(const auto* read=std::get_if<SymbolExpr>(&expression)) {
       const auto binding = Initializers().ReadBinding(operand.id,read->symbol);
@@ -2226,7 +2237,7 @@ class TreePrinter {
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, BinaryExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, AssignmentExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
-      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, TreeLiteral>) ContextLiteral(node,operand.context);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, TreeLiteral>) ContextLiteral(node,operand);
       else Expression(node);
     }, Tree().expressions[id.value].expression);
   }

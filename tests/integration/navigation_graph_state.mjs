@@ -512,8 +512,8 @@ export async function verifyNavigationBatch(sources, reference, request) {
     ['Content', 'getValue($local0.mainWindowInfo.widthBp)', 'getValue($local0.mainWindowInfo.heightBp)'],
     ['Header', 'Row.alignItems(VerticalAlign.Top);', 'Row.alignItems(VerticalAlign.Bottom);'],
     ['Footer', 'this.id__()', 'undefined'],
-    ['minigame/Index', 'export { Content as Content } from "@normalized:N&&&minigame/src/main/ets/view/Content&1.0.0";',
-      'export { Footer as Content } from "@normalized:N&&&minigame/src/main/ets/view/Footer&1.0.0";'],
+    ['minigame/Index', 'export { Content as Content } from "minigame/src/main/ets/view/Content";',
+      'export { Footer as Content } from "minigame/src/main/ets/view/Footer";'],
   );
   if (allViews) mutants.push(
     ['shopping/src/main/ets/view/Home', 'this.__activeTabIndex.set(newValue);', 'this.__windowUtil.set(newValue);'],

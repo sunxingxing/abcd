@@ -14,7 +14,7 @@ const dependency = new vm.SyntheticModule(['HomeConstants'], function() {
 const recovered = new vm.SourceTextModule(source);
 await recovered.link((specifier) => {
   assert.equal(specifier,
-    '@normalized:N&&&shopping/src/main/ets/constants/HomeConstants&1.0.0');
+    'shopping/src/main/ets/constants/HomeConstants');
   return dependency;
 });
 await recovered.evaluate();
