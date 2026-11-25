@@ -95,14 +95,13 @@ struct PhiKey {
   auto operator<=>(const PhiKey&) const = default;
 };
 
-NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
-                    std::vector<std::size_t>& predecessors) {
-  NormalFlow flow;
+// Validate the original SSA control and count each incoming edge for Phi arity.
+std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph, FlowQuota& quota) {
   Require(!graph.blocks.empty(), Error::kInvalidGraph);
   const bool phased = !graph.phases.empty();
   Require(!phased || graph.phases.front().phase == ExceptionPhase::kBefore,
           Error::kInvalidGraph);
-  quota.Reserve(flow.blocks, graph.blocks.size());
+  std::vector<std::size_t> predecessors;
   quota.Reserve(predecessors, graph.blocks.size());
   quota.Work(graph.blocks.size());
   predecessors.resize(graph.blocks.size());
@@ -116,7 +115,6 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
         block.first_edge.value == next_edge &&
         block.edge_count <= graph.edges.size() - next_edge &&
         block.edge_count <= kMaxNormalSuccessors, Error::kInvalidGraph);
-    FlowBlock adapted;
     std::optional<OpId> last;
     const ValuePhaseSite* phase = phased ? &graph.phases[b] : nullptr;
     if (phase) {
@@ -185,15 +183,10 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
       Require(edge.kind == FlowEdgeKind::kTaken || edge.kind == FlowEdgeKind::kFallthrough ||
               (phased && edge.kind == FlowEdgeKind::kException),
               Error::kInvalidGraph);
-      // Dominance consumes topology only. Keep exception labels in ValueProgram;
-      // this private adapter does not authorize any normal-flow transformation.
-      adapted.successors[adapted.successor_count++] = {{edge.target.value},
-          edge.kind == FlowEdgeKind::kException ? FlowEdgeKind::kTaken : edge.kind};
       ++predecessors[edge.target.value];
     }
     if (phase && phase->reachability == PhaseReachability::kUnreachable) {
       Require(block.edge_count == 0 && !last, Error::kUnreachableBlock);
-      flow.blocks.push_back(adapted);
       continue;
     }
     if (phase && phase->phase == ExceptionPhase::kBefore) {
@@ -206,7 +199,6 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
           Require(edge.kind == FlowEdgeKind::kException &&
               graph.phases[edge.target.value].phase == ExceptionPhase::kCatch, Error::kInvalidGraph);
         }
-        flow.blocks.push_back(adapted);
         continue;
       }
       Require(block.edge_count >= 1, Error::kInvalidTerminator);
@@ -226,7 +218,6 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
             graph.phases[caught.target.value].phase == ExceptionPhase::kCatch,
             Error::kInvalidGraph);
       }
-      flow.blocks.push_back(adapted);
       continue;
     }
     if (phase) {
@@ -251,18 +242,17 @@ NormalFlow ReadFlow(const ValueProgram& graph, FlowQuota& quota,
       Require(block.edge_count == 0, Error::kInvalidTerminator);
     } else if (branches) {
       Require(block.edge_count == kMaxNormalSuccessors &&
-          adapted.successors[0].kind == FlowEdgeKind::kTaken &&
-          adapted.successors[1].kind == FlowEdgeKind::kFallthrough,
+          graph.edges[block.first_edge.value].kind == FlowEdgeKind::kTaken &&
+          graph.edges[block.first_edge.value + 1].kind == FlowEdgeKind::kFallthrough,
           Error::kInvalidTerminator);
     } else {
-      Require(block.edge_count == 1 && adapted.successors[0].kind ==
+      Require(block.edge_count == 1 && graph.edges[block.first_edge.value].kind ==
           (jumps ? FlowEdgeKind::kTaken : FlowEdgeKind::kFallthrough),
           Error::kInvalidTerminator);
     }
-    flow.blocks.push_back(adapted);
   }
   Require(next_op == graph.ops.size() && next_edge == graph.edges.size(), Error::kInvalidGraph);
-  return flow;
+  return predecessors;
 }
 
 bool Available(const ValueProgram& graph, const DominatorTree& dominators,
@@ -302,10 +292,11 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
     const auto uses = VerifyValueUseTopology(graph, graph.uses.size());
     if (const auto* error = std::get_if<ValueGraphError>(&uses))
       throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
-    std::vector<std::size_t> predecessors;
-    auto flow = ReadFlow(graph, quota, predecessors);
+    const auto predecessors = ReadPredecessors(graph, quota);
     const auto allowance = quota.Remaining();
-    auto built = BuildNormalDominators(flow, {}, {allowance.bytes, allowance.work});
+    // Availability includes exception edges. Dominance borrows the same
+    // validated topology without recoding it as a second normal-flow graph.
+    auto built = BuildValueDominators(graph, {}, {allowance.bytes, allowance.work});
     auto* dominators = std::get_if<DominatorTree>(&built);
     if (!dominators) {
       const auto error = std::get<DominatorError>(built);

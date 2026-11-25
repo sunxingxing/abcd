@@ -4,9 +4,12 @@
 #include <new>
 #include <utility>
 
+#include "value_flow.h"
+
 namespace abcd::analysis {
 namespace {
 constexpr std::uint32_t kAbsent = UINT32_MAX;
+constexpr std::uint32_t kFirstTreeStamp = 1;
 struct DfsNode {
   std::uint32_t number = 0;
   std::uint32_t parent = kAbsent;
@@ -33,6 +36,19 @@ struct NormalAdjacency {
   std::size_t Count(std::size_t node) const {return graph.blocks[node].successor_count;}
   BlockId Target(std::size_t node,std::size_t edge) const {return graph.blocks[node].successors[edge].target;}
 };
+struct ValueAdjacency {
+  const ValueProgram& graph;
+  std::size_t Size() const { return graph.blocks.size(); }
+  bool Valid(std::size_t node) const {
+    const auto& block = graph.blocks[node];
+    return block.first_edge.value <= graph.edges.size() &&
+        block.edge_count <= graph.edges.size() - block.first_edge.value;
+  }
+  std::size_t Count(std::size_t node) const { return graph.blocks[node].edge_count; }
+  BlockId Target(std::size_t node, std::size_t edge) const {
+    return {graph.edges[graph.blocks[node].first_edge.value + edge].target.value};
+  }
+};
 struct CompletionAdjacency {
   DominatorAdjacency graph;
   std::size_t Size() const {return graph.offsets.empty()?0:graph.offsets.size()-1;}
@@ -57,6 +73,7 @@ class DominatorBuilder {
     if (entry_ >= count) return DominatorError::kInvalidEntry;
     if (count >= kAbsent) return DominatorError::kResourceLimit;
     std::size_t edges = 0;
+    bool entry_reaches_other = false;
     for (std::size_t from=0;from<graph_.Size();++from) {
       Step();
       if (!graph_.Valid(from))
@@ -64,15 +81,27 @@ class DominatorBuilder {
       for (std::size_t i = 0; i < graph_.Count(from); ++i) {
         Step();
         ++tree_.work.edge_visits;
-        if (graph_.Target(from,i).value >= count)
+        const auto target = graph_.Target(from, i).value;
+        if (target >= count)
           return DominatorError::kInvalidEdge;
+        entry_reaches_other |= from == entry_ && target != entry_;
       }
       if (edges >= kAbsent - graph_.Count(from))
         return DominatorError::kResourceLimit;
       edges += graph_.Count(from);
     }
-    if (edges >= kAbsent || !Allocate(tree_.nodes, count) ||
-        !Allocate(nodes_, count) || !Allocate(order_, count) ||
+    if (edges >= kAbsent || !Allocate(tree_.nodes, count))
+      return DominatorError::kResourceLimit;
+    // With no exit from the entry, self-edges and disconnected components
+    // cannot add a reachable node. All edges still passed validation above.
+    if (!entry_reaches_other) {
+      Step();
+      auto& root = tree_.nodes[entry_];
+      root.begin = kFirstTreeStamp;
+      root.end = kFirstTreeStamp + 1;
+      return std::move(tree_);
+    }
+    if (!Allocate(nodes_, count) || !Allocate(order_, count) ||
         !Allocate(stack_, count) || !Allocate(path_, count) ||
         !Allocate(predecessors_, edges))
       return DominatorError::kResourceLimit;
@@ -226,7 +255,7 @@ class DominatorBuilder {
       node.child_next = nodes_[node.idom].child_head;
       nodes_[node.idom].child_head = vertex;
     }
-    std::uint32_t stamp = 1;
+    std::uint32_t stamp = kFirstTreeStamp;
     tree_.nodes[entry_].begin = stamp++;
     std::size_t depth = 1;
     stack_[0] = {entry_, nodes_[entry_].child_head};
@@ -269,6 +298,16 @@ DominatorResult BuildNormalDominators(const NormalFlow& graph, BlockId entry,
                                       DominatorBudget budget) {
   try {
     return DominatorBuilder(NormalAdjacency{graph}, entry, budget).Build();
+  } catch (DominatorError error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return DominatorError::kResourceLimit;
+  }
+}
+DominatorResult BuildValueDominators(const ValueProgram& graph, BlockId entry,
+                                     DominatorBudget budget) {
+  try {
+    return DominatorBuilder(ValueAdjacency{graph}, entry, budget).Build();
   } catch (DominatorError error) {
     return error;
   } catch (const std::bad_alloc&) {

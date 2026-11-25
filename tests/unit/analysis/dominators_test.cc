@@ -170,6 +170,20 @@ int main() {
   NormalFlow graph;
   Check(std::get<DominatorError>(BuildNormalDominators(graph)) ==
         DominatorError::kEmptyGraph);
+  graph.blocks.resize(3);
+  Edge(graph, 0, 2);
+  Edge(graph, 1, 1);
+  Edge(graph, 2, 0);
+  const auto isolated = std::get<DominatorTree>(BuildNormalDominators(graph, {1}));
+  const auto result_bytes = isolated.nodes.capacity() * sizeof(DominatorNode);
+  Check(isolated.work.allocated_bytes == result_bytes);
+  Check(std::holds_alternative<DominatorTree>(BuildNormalDominators(graph, {1}, {result_bytes})));
+  Check(isolated.Dominates({1}, {1}) && !isolated.nodes[1].parent);
+  Check(!isolated.Dominates({1}, {0}) && !isolated.Dominates({2}, {2}));
+  graph.blocks[2].successors[0].target = {3};
+  Check(std::get<DominatorError>(BuildNormalDominators(graph, {1})) ==
+        DominatorError::kInvalidEdge);
+  graph.blocks.clear();
   graph.blocks.resize(1);
   Check(std::get<DominatorError>(BuildNormalDominators(graph, {1})) ==
         DominatorError::kInvalidEntry);
