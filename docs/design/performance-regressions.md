@@ -566,8 +566,10 @@ Release 回归通过，覆盖最大可用编号、缺失链接、选择边及作
 24 项定向测试中 23 项通过。`file_generator_return_source_test` 的长方法在
 旧版 `9a18892d` 单独重建及候选中均复现 `draft_error=3`。固定 324 条样本
 的两轮读取 CPU 为基线 0.460、0.465 秒，候选 0.478、0.464 秒，源码一致。
-`DIYMerger.startMerge` 定向源码一致，读取 CPU 约 144、145 毫秒。
-八并发整包 90.23 秒、533,217,280 字节，13,965 份源码逐字节一致。
+`DIYMerger.startMerge` 定向源码一致，读取阶段独占 CPU 约 96.7、95.7 毫秒，
+准备阶段独占 CPU 约 144.1、145.3 毫秒。
+单 worker 整包 403.69 秒、330,203,136 字节，八并发整包 90.23 秒、
+533,217,280 字节。两档各 13,965 份源码逐字节一致。
 目前确认的收益是省去复制和重复查找，样本未测得稳定提速。
 证据见 `build/review/shared-projection/` 内的 `borrowed-protocol-tests-final.log`、
-`borrowed-protocol-baseline/generator.log` 和 `read-eight-compare.log`。
+`borrowed-protocol-baseline/generator.log`、`read-diy-*.log` 和两档整包对照日志。
