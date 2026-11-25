@@ -121,8 +121,25 @@ class ProjectedChildren {
 std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget, const ClassKeyOperands* class_keys, bool projected = false,
     std::span<const SelectionRegion> regions = {}) {
-  EvaluationEvidence witness;
-  const auto Require = [&](bool ok) { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness}; };
+  struct UseCheck {
+    std::optional<OpId> operation;
+    EvaluationObligation obligation = EvaluationObligation::kUse;
+    std::optional<UseId> use;
+    std::optional<OpId> expected_owner;
+  } check;
+  const auto Require = [&](bool ok) {
+    if (ok) return;
+    // Render the same failure witness without building source locations for
+    // each successfully visited operand.
+    auto witness = check.operation ? EvaluationAt(graph, plan, *check.operation, check.obligation)
+                                   : EvaluationEvidence{};
+    witness.use = check.use;
+    if (check.expected_owner) {
+      witness.expected_consumer = check.use;
+      witness.expected_owner = OperationLocation(graph, *check.expected_owner);
+    }
+    throw EvaluationFailure{EvaluationError::kOwnership, witness};
+  };
   struct Frame { OpId operation; std::size_t next = 0; };
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Frame> stack; std::vector<Visit> visits; std::vector<UseId> ordered;
@@ -164,7 +181,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     // operand consumes VM state, not the source binding saved at a later use.
     if (plan.operations[i].kind == EvaluationKind::kModuleGuard) continue;
     if (graph.ops[i].life != ValueLife::kLive || owned(root) || children.Attached(root)) continue;
-    witness = EvaluationAt(graph, plan, root, EvaluationObligation::kDuplicateVisit);
+    check = {root, EvaluationObligation::kDuplicateVisit, {}, {}};
     std::size_t depth = 0; enter(root, depth);
     while (depth) {
       budget.Step(); auto& frame = stack[depth - 1]; const auto& op = graph.ops[frame.operation.value];
@@ -174,7 +191,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
         const auto ordinal = frame.next++ - operands.Size();
         if (ordinal < keys.size()) {
           const auto& key = keys[ordinal];
-          witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
+          check = {key.conversion, EvaluationObligation::kOperandOwnership, {}, {}};
           const auto placement = placement_at(key.conversion.value);
           Require(placement.kind == EvaluationKind::kInline && placement.consumer == key.key);
           enter(key.conversion, depth);
@@ -186,9 +203,9 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
         }
         continue;
       }
-      witness = EvaluationAt(graph, plan, frame.operation, EvaluationObligation::kUse);
       const UseId use = operands[static_cast<std::uint32_t>(frame.next)];
-      witness.use = use; Require(use.value < graph.uses.size());
+      check = {frame.operation, EvaluationObligation::kUse, use, {}};
+      Require(use.value < graph.uses.size());
       // Operand ownership can include a store whose result is the operand's
       // existing SSA value. Follow the same evaluation edge as the forest.
       auto source = EvaluationProducer(graph, plan, use);
@@ -196,8 +213,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
       if (source && (!class_keys || !class_keys->Conversion(*source))) {
         const auto placement = placement_at(source->value);
         if (placement.consumer == use && owned(*source) && visits[source->value] != Visit::kDone) {
-          witness = EvaluationAt(graph, plan, *source, EvaluationObligation::kDuplicateVisit);
-          witness.use = witness.expected_consumer = use; witness.expected_owner = OperationLocation(graph, frame.operation);
+          check = {*source, EvaluationObligation::kDuplicateVisit, use, frame.operation};
           enter(*source, depth);
           continue;
         }
@@ -211,7 +227,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
     const auto placement = plan.operations[i].kind;
     if (!children.Attached(id) && placement != EvaluationKind::kLogicalValue &&
         placement != EvaluationKind::kNestedLiteral) continue;
-    witness = EvaluationAt(graph, plan, id, EvaluationObligation::kLiveCoverage);
+    check = {id, EvaluationObligation::kLiveCoverage, {}, {}};
     Require(visits[i] == Visit::kDone);
   }
   ordered.resize(used); return ordered;
