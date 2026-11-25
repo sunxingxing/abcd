@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [structure, compiler, semantic] = process.argv.slice(2);
@@ -84,7 +84,92 @@ function observe(run, values, fault, deferred) {
   }
 }
 
+// The import has a VM-only TDZ guard before the first source observation.
+// The call's Reference must already be acquired when the import is read.
+async function observeImport(run, bind, value, fault) {
+  const events = [];
+  const marker = new Error('marker');
+  const step = event => { events.push(event); if (fault === event) throw marker; };
+  const payload = {[Symbol.toPrimitive]() { step('coerce'); return 7; }};
+  const logger = {
+    get method() { step('method'); return 'emit'; },
+    key() { step('key'); return 'state'; },
+    tail() { step('tail'); return 1; },
+  };
+  const argument = {
+    get state() {
+      step('state');
+      Object.defineProperty(logger, 'emit', {value() { step('replacement'); }});
+      bind({get other() { step('other from new binding'); return 'updated'; }});
+      return payload;
+    },
+  };
+  Object.defineProperty(logger, 'emit', {configurable: true, get() {
+    step('callee');
+    bind(value === 'object' ? argument : value);
+    if (fault === 'noncallable') return 5;
+    return function (...args) {
+      step('call');
+      return [this === logger, args.map(arg => arg === payload ? 'payload' : arg)];
+    };
+  }});
+  bind(null);
+  try {
+    const result = await run(logger);
+    return {events, result: result === marker ? 'caught marker' : result instanceof Error ? result.name : result};
+  } catch (error) {
+    return {events, error: error === marker ? 'marker' : error.name};
+  }
+}
+
+async function checkImportArguments() {
+  const dependency = 'export let settings; export function bind(value) { settings = value; }';
+  const importFile = 'guarded-settings.mjs';
+  const {bind: bindOriginal} = await import(pathToFileURL(writeDependency(root)));
+  function writeDependency(directory) {
+    const file = join(directory, importFile);
+    writeFileSync(file, dependency);
+    return file;
+  }
+  const bodies = [
+    'return log.emit(settings?.state);',
+    'return log.emit("state=" + settings?.state);',
+    'return log[log.method](settings?.[log.key()], log.tail());',
+    'return log.emit(settings?.state, settings?.other);',
+    'try { return log.emit(settings?.state); } catch (error) { return error; }',
+  ];
+  for (const [index, body] of bodies.entries()) {
+    const source = join(root, `import-argument-${index}.mjs`);
+    writeFileSync(source, `import {settings} from './${importFile}';\nexport function run(log) { ${body} }`);
+    const {run: original} = await import(pathToFileURL(source));
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `import-argument-${index}-${api}-O${level}`;
+      const output = join(root, label);
+      const abc = `${output}.abc`;
+      const options = ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`, `--opt-level=${level}`];
+      execFileSync(compiler, [...options, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = join(output, record.source);
+      const {bind} = await import(pathToFileURL(writeDependency(dirname(emitted))));
+      const {run} = await import(pathToFileURL(emitted));
+      // The SDK parser expects an identifier for this export alias. Node
+      // executes the raw generated ESM above, including its quoted alias.
+      const recompilable = join(dirname(emitted), 'recompile.mjs');
+      writeFileSync(recompilable, readFileSync(emitted, 'utf8').replace(/\bas "run"(?=\s*})/g, 'as run'));
+      execFileSync(compiler, [...options, `--output=${output}-again.abc`, recompilable]);
+      for (const value of [null, undefined, false, 'object'])
+        for (const fault of [undefined, 'method', 'callee', 'key', 'state', 'coerce', 'tail', 'noncallable', 'call'])
+          assert.deepEqual(await observeImport(run, bind, value, fault),
+            await observeImport(original, bindOriginal, value, fault), `${label} ${value} ${fault}`);
+    }
+  }
+}
+
 try {
+  await checkImportArguments();
   for (const {name, predicate, callee = 'widget.render', deferred} of cases) {
     const input = join(root, `${name}.js`);
     const expression = `${callee}(${predicate} ? input.yes : input.no, input.tail)`;

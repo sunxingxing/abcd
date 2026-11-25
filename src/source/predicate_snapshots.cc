@@ -160,6 +160,9 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId root{static_cast<std::uint32_t>(i)};
+    // A verified module guard is part of its paired read. Its raw SSA
+    // operand consumes VM state, not the source binding saved at a later use.
+    if (plan.operations[i].kind == EvaluationKind::kModuleGuard) continue;
     if (graph.ops[i].life != ValueLife::kLive || owned(root) || children.Attached(root)) continue;
     witness = EvaluationAt(graph, plan, root, EvaluationObligation::kDuplicateVisit);
     std::size_t depth = 0; enter(root, depth);
