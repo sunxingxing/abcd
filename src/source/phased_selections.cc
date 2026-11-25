@@ -978,7 +978,16 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     closed[i] = complete;
   }
   for (std::size_t i = regions.size(); i-- > 0;) {
-    budget.Step(); const auto parent = regions[i].parent ? regions[i].parent : regions[i].prefix_parent;
+    budget.Step(); auto& region = regions[i];
+    // Discovery can attach an already proved value as a candidate prefix of
+    // a larger selection. If that parent has no projected owner, ordinary
+    // control still owns its region. Keep the child's independently checked
+    // operand route. Shared-join arms still require their actual parent.
+    if (!region.parent && region.prefix_parent &&
+        (!indices[region.prefix_parent->value] || !closed[*indices[region.prefix_parent->value]]) &&
+        evaluation.operations[region.branch.value].kind == EvaluationKind::kLogicalValue)
+      region.prefix_parent.reset();
+    const auto parent = region.parent ? region.parent : region.prefix_parent;
     if (parent) closed[i] &= indices[parent->value] && closed[*indices[parent->value]];
   }
   kept = 0;
