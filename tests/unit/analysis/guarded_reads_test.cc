@@ -43,7 +43,7 @@ std::pair<std::uint64_t, std::size_t> Run(std::size_t count, bool copies, bool s
   test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, plan)) == GuardedReadError::kCorrespondence);
   return {plan.work, plan.allocated_bytes};
 }
-void MixedCatchInput(bool copy_before_guard) {
+void MixedCatchInput(bool copy_before_guard, bool sendable = false, bool intervening_effect = false) {
   using abc::Opcode;
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
@@ -57,7 +57,19 @@ void MixedCatchInput(bool copy_before_guard) {
   const abc::CodeOffset begin{static_cast<std::uint32_t>(bytes.size())};
   // This earlier exceptional edge always contributes the old value.
   emit(Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 0, 0});
-  emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+  std::optional<abc::CodeOffset> sendable_load;
+  if (sendable) {
+    sendable_load = abc::CodeOffset{static_cast<std::uint32_t>(bytes.size())};
+    emit(Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4, {0});
+  } else {
+    emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+  }
+  if (intervening_effect) {
+    emit(Opcode::kSTA_V8, {1});
+    emit(Opcode::kJMP_IMM8, {2});
+    emit(Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16, {0, 0, 0});
+    emit(Opcode::kLDA_V8, {1});
+  }
   if (copy_before_guard) emit(Opcode::kSTA_V8, {0});
   emit(Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
   if (!copy_before_guard) emit(Opcode::kSTA_V8, {0});
@@ -78,10 +90,29 @@ void MixedCatchInput(bool copy_before_guard) {
   handler.offset = catch_site;
   handler.length = static_cast<std::uint32_t>(bytes.size()) - catch_site.value;
   body.handlers.push_back(handler);
-  test::WithCapturedExceptionGraph(body, 1, [&](const auto& graph, const auto&, const auto&) {
+  test::WithCapturedExceptionGraph(body, intervening_effect ? 2 : 1, [&](const auto& graph, const auto&, const auto&) {
     const auto proof = std::get<GuardedReads>(ProveGuardedReads(graph));
-    test::Check(proof.reads.size() == (copy_before_guard ? 0 : 1));
-  });
+    test::Check(proof.reads.size() == (copy_before_guard || intervening_effect ? 0 : 1));
+    if (sendable && !proof.reads.empty()) {
+      const auto& pair = proof.reads.front();
+      test::Check(std::holds_alternative<SendableLoad>(graph.ops[pair.read.value].operation));
+      test::Check(pair.handler.has_value());
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, proof)));
+    }
+  }, sendable_load);
+}
+void SendableSlotGuard() {
+  auto graph = Graph(1, true, true);
+  const auto lexical = std::get<GuardedReads>(ProveGuardedReads(graph));
+  const auto& pair = lexical.reads.front();
+  graph.ops[pair.read.value].operation = SendableLoad{{{0}, {0}}};
+  const auto sendable = std::get<GuardedReads>(ProveGuardedReads(graph));
+  test::Check(sendable.reads == lexical.reads);
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, sendable)));
+  auto escapes = Graph(1, true, false, true);
+  for (auto& op : escapes.ops)
+    if (std::holds_alternative<ValueLexicalLoad>(op.operation)) op.operation = SendableLoad{{{0}, {0}}};
+  test::Check(std::get<GuardedReads>(ProveGuardedReads(escapes)).reads.empty());
 }
 }
 int main() {
@@ -100,4 +131,7 @@ int main() {
   test::Check(std::get<GuardedReads>(ProveGuardedReads(graph)).reads.empty());
   MixedCatchInput(false);
   MixedCatchInput(true);
+  MixedCatchInput(false, true);
+  MixedCatchInput(false, true, true);
+  SendableSlotGuard();
 }
