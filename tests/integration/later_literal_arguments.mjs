@@ -21,6 +21,10 @@ const cases = [
   {name: 'later-selection', args: 'model.first?.width, model.second?.height == 0'},
   {name: 'later-selection-caught', args: 'model.first?.width, model.second?.height == 0', caught: true},
   {name: 'later-selections-computed', args: 'model.first?.width, model.second?.[model.key] == 0, model.third?.width !== value, model.end'},
+  {name: 'later-member', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}), model.end'},
+  {name: 'later-member-siblings', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}), model.combine(model.measure ?? {}), model.end'},
+  {name: 'later-member-nested', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}, model.combine(model.measure ?? {})), model.end'},
+  {name: 'later-member-caught', args: 'model.route ?? model.late(), model.lookup.collect(model.input ?? {}), model.end', caught: true},
 ];
 
 async function observe(run, present, select, fault) {
@@ -81,6 +85,33 @@ async function observe(run, present, select, fault) {
       return {[Symbol.iterator]() { step('iterator'); return [3, 4][Symbol.iterator](); }};
     },
     get end() { step('end'); return 'last value'; },
+    get route() { step('route'); return select ? 0 : null; },
+    get lookup() { step('lookup'); return this; },
+    get input() {
+      step('input');
+      if (fault === 'replace') {
+        Object.defineProperty(api, 'nav', {value() { step('replacement nav'); }});
+        Object.defineProperty(model, 'collect', {value() { step('replacement collect'); }});
+      }
+      return present ? {width: 17} : null;
+    },
+    get measure() { step('measure'); return select ? {width: 29} : undefined; },
+    get collect() {
+      step('get collect');
+      return function (item, extra) {
+        assert.equal(this, model);
+        step('collect');
+        return [item.width, extra];
+      };
+    },
+    get combine() {
+      step('get combine');
+      return function (item) {
+        assert.equal(this, model);
+        step('combine');
+        return item.width;
+      };
+    },
     report(error) { step('catch'); return error === marker ? 'caught original' : error.name; },
   };
   try {
@@ -418,7 +449,8 @@ try {
       for (const present of [false, true]) for (const select of [false, true])
         for (const fault of [undefined, 'callee', 'item', 'read', 'select', 'left', 'right', 'get ctor',
           'construct', 'later', 'replace', 'spread source', 'iterator', 'end', 'call', 'reject',
-          'first base', 'second base', 'third base', 'key', 'width', 'height', 'coerce'])
+          'first base', 'second base', 'third base', 'key', 'width', 'height', 'coerce',
+          'route', 'lookup', 'input', 'measure', 'get collect', 'collect', 'get combine', 'combine'])
           assert.deepEqual(await observe(run, present, select, fault),
             await observe(original, present, select, fault), `${label} ${present} ${select} ${fault}`);
     }
