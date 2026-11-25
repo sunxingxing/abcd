@@ -63,15 +63,16 @@ async function observe(run, value, failure) {
   };
 }
 
-async function decompile(source, name, level) {
-  const abc = join(directory, `${name}-O${level}.abc`);
-  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+async function decompile(source, name, level, api = 12) {
+  const label = `${name}-${api}-O${level}`;
+  const abc = join(directory, `${label}.abc`);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
     `--record-name=${name}`, `--opt-level=${level}`, `--output=${abc}`, source]);
-  const output = join(directory, `${name}-O${level}`);
+  const output = join(directory, label);
   execFileSync(structure, [abc, output, '--value-source']);
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
   const [record] = records.filter(record => record.source_status !== 2);
-  assert.equal(record?.source_complete, true, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
+  assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
   return (await import(pathToFileURL(join(output, record.source)))).run;
 }
 
@@ -83,6 +84,14 @@ async function observeOrdinary(run, absent, fault) {
     if (fault === name) throw sentinel;
   };
   const items = {
+    get convert() {
+      event('get convert');
+      return function (selected) {
+        assert.equal(this, items);
+        event('convert');
+        return selected ?? [8];
+      };
+    },
     get map() {
       event('get map');
       return function (fn) {
@@ -164,19 +173,27 @@ try {
     lateOptionalMember: 'receiver.send(input.prefix, ...input.state?.first?.second)',
     lateComputedMappedMember: 'receiver[input.key](input.prefix, 0, ...(input.list ?? other).map(finish), ...items)',
   };
-  for (const [name, expression] of Object.entries(ordinary)) {
+  const lateConversions = {
+    lateConvert: 'receiver.send(...items.convert(input.state?.first?.second ?? other))',
+    lateConvertPrefix: 'receiver.send(input.prefix, ...items.convert(input.state?.first?.second ?? other))',
+    lateConvertArray: '[...items.convert(input.state?.first?.second ?? other)]',
+  };
+  for (const [name, expression] of Object.entries({...ordinary, ...lateConversions})) {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(receiver, input, value, items, other, finish) {
       return ${expression};
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
-      const emitted = await decompile(source, name, level);
+    const conversions = Object.hasOwn(lateConversions, name);
+    for (const api of conversions ? [12, 18] : [12]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      const faults = [null, 'callee', 'prefix', 'key', 'coerce key', 'state', 'first',
+        'second', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call'];
+      if (conversions) faults.push('get convert', 'convert');
       for (const absent of [null, 'state', 'first', 'second']) {
-        for (const fault of [null, 'callee', 'prefix', 'key', 'coerce key', 'state', 'first',
-          'second', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call']) {
+        for (const fault of faults) {
           assert.deepEqual(await observeOrdinary(emitted, absent, fault),
-            await observeOrdinary(original, absent, fault), `${name} O${level}: ${absent} / ${fault}`);
+            await observeOrdinary(original, absent, fault), `${name}-${api}-O${level}: ${absent} / ${fault}`);
         }
       }
     }

@@ -511,7 +511,8 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
   return cost.work;
 }
 
-std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, bool observed = false) {
+std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, bool observed = false,
+                             bool late_call = false) {
   Fixture f;
   f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
   f.graph.values.push_back({EntryDefinition{ParameterEntry{1}},ValueKinds::Language(),{}});
@@ -535,20 +536,38 @@ std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, boo
     invoke.normal = invoke.before_throw = LanguageEffect::kUserCode;
     invoke.exceptional = ExceptionalCompletion::kMayThrow;
   }
+  std::optional<ValueId> callee;
+  if (late_call) {
+    f.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{1}}});
+    auto& read = f.graph.ops.back();
+    read.normal = read.before_throw = LanguageEffect::kUserCode | LanguageEffect::kHeapRead;
+    read.exceptional = ExceptionalCompletion::kMayThrow;
+    callee = read.result;
+  }
   f.Add(ValueBranch{UnaryOperator::kToBoolean},false,{{OperandRole::kCondition,ValueId{0}}});
   const auto head=static_cast<std::uint32_t>(f.graph.ops.size());
   f.Add(ValueJump{},false,{});f.Add(ValueJump{},false,{});
   const ValueId phi{static_cast<std::uint32_t>(f.graph.values.size())};
   f.graph.values.push_back({PhiDefinition{{3}},ValueKinds::Language(),{}});
+  auto source = phi;
+  if (callee) {
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined, 1}, true,
+        {{OperandRole::kCallee, *callee}, {OperandRole::kArgument, phi}});
+    auto& invoke = f.graph.ops.back();
+    invoke.normal = invoke.before_throw = LanguageEffect::kUserCode;
+    invoke.exceptional = ExceptionalCompletion::kMayThrow;
+    source = *invoke.result;
+  }
   f.Add(ValueArraySpread{},true,{{OperandRole::kDestination,destination},
-    {OperandRole::kIndex,abcd::analysis::IntegerLiteral{static_cast<std::int32_t>(prefix)}},{OperandRole::kSource,phi}});
+    {OperandRole::kIndex,abcd::analysis::IntegerLiteral{static_cast<std::int32_t>(prefix)}},{OperandRole::kSource,source}});
   f.graph.ops.back().normal=f.graph.ops.back().before_throw=LanguageEffect::kUserCode|LanguageEffect::kHeapWrite;
   f.graph.ops.back().exceptional=ExceptionalCompletion::kMayThrow;
   if(loop)f.Add(ValueBranch{UnaryOperator::kToBoolean},false,{{OperandRole::kCondition,ValueId{0}}});
   f.Add(ValueReturn{},false,{{OperandRole::kReturnValue,array}});
+  const auto end = static_cast<std::uint32_t>(f.graph.ops.size() - 1);
   f.graph.blocks={{{0},head,{0},2},{{head},1,{2},1},{{head+1},1,{3},1},
-    {{head+2},static_cast<std::uint32_t>(loop?2:1),{4},static_cast<std::uint8_t>(loop?2:1)},
-    {{head+static_cast<std::uint32_t>(loop?4:3)},1,{static_cast<std::uint32_t>(loop?6:5)},0}};
+    {{head+2},end - (head+2),{4},static_cast<std::uint8_t>(loop?2:1)},
+    {{end},1,{static_cast<std::uint32_t>(loop?6:5)},0}};
   f.graph.edges={{{0},{1},FlowEdgeKind::kTaken,0},{{0},{2},FlowEdgeKind::kFallthrough,1},
     {{1},{3},FlowEdgeKind::kTaken,0},{{2},{3},FlowEdgeKind::kTaken,0},
     {{3},{4},FlowEdgeKind::kFallthrough,static_cast<std::uint8_t>(loop?1:0)}};
@@ -576,12 +595,20 @@ std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, boo
   const bool moves = !loop && !copy && !observed;
   Check(std::get<ArrayAllocationMotion>(built).moved == (moves ? 1 : 0));
   Check(f.graph.revision.value == original.revision.value + moves);
+  const auto& allocation = f.graph.ops[f.graph.input.sites.front()->value];
+  Check(allocation.block == WorkBlockId{moves ? 3U : 0U});
+  if (late_call) {
+    const auto& invoke = f.graph.ops[f.graph.input.sites[head + 2]->value];
+    const auto& read = f.graph.ops[f.graph.input.sites[head - 2]->value];
+    Check(invoke.block == WorkBlockId{3} && read.block == WorkBlockId{0});
+    if (moves) Check(invoke.order < allocation.order);
+  }
   for (std::uint32_t i = 0; i < prefix; ++i) {
     const auto old = first_write.value + i;
     const auto& write = f.graph.ops[f.graph.input.sites[old]->value];
     Check(write.operation == original.ops[old].operation && write.origin == original.ops[old].origin);
     Check(write.block == WorkBlockId{moves ? 3U : 0U});
-    if (moves) Check(write.order == i + 1);
+    if (moves) Check(write.order == allocation.order + i + 1);
   }
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
   return std::get<ArrayAllocationMotion>(built).work;
@@ -598,6 +625,11 @@ int main() {
   AllocationJoin(true, false, 2);
   AllocationJoin(false, true, 2);
   AllocationJoin(false, false, 2, true);
+  for (const auto prefix : {0U, 2U}) {
+    AllocationJoin(false, false, prefix, false, true);
+    AllocationJoin(false, false, prefix, true, true);
+    AllocationJoin(true, false, prefix, false, true);
+  }
   for(bool split:{false,true}) {
     std::uint64_t previous=0;
     for(auto count:{1U,200U,201U,400U,800U}) {
