@@ -2829,7 +2829,7 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
       if (producer && !KeepsFinalIndexedOperand(graph, plan, step, last, *producer)) {
         if (const auto temporary = RetainIndexedElement(graph, plan, step, *producer)) {
           const auto id = producer->value;
-          const auto reason = phased ? RootTemporaryReason(graph, *producer, visible[id]) : temporary;
+          const auto reason = phased ? RootTemporaryReason(graph, plan, *producer, visible[id]) : temporary;
           Require(reason.has_value());
           plan.operations[id] = {EvaluationKind::kRoot, {}, reason};
           if (!plan.closed_expressions.empty()) plan.closed_expressions[id].reset();

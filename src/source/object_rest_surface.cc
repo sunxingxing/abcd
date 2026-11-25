@@ -13,8 +13,8 @@ ObjectRestSurfaceField Field(const FunctionTree& tree,const OriginalFlow& origin
   const auto& d=original.definitions[s->expression.value];RequireTree(d&&d->binding==target->symbol&&d->input==a->value,kProof);const auto* r=std::get_if<OriginalResultDefinition>(&d->origin);RequireTree(r&&r->operation==operation&&r->value==*op.result,kProof);return {*op.statement,a->value,target->symbol,{},NameId{}};
 }
 }
-void RetainObjectRests(const analysis::ValueProgram& graph,const EvaluationPlan& plan,const FunctionTree& tree,const TreeFlow&,OriginalFlow& original,TreeCheckBudget& b){
-  auto certificate=BuildObjectRests(graph,plan,b);if(certificate.entries.empty())return;RequireTree(VerifyObjectRests(graph,plan,certificate,b),kProof);b.Array(original.object_rests,certificate.entries.size());
+void RetainObjectRests(const ObjectRestPlan& certificate,const FunctionTree& tree,OriginalFlow& original,TreeCheckBudget& b){
+  b.Array(original.object_rests,certificate.entries.size());
   for(std::size_t i=0;i<certificate.entries.size();++i){b.Step();const auto& proof=certificate.entries[i];const auto copy=Field(tree,original,proof.copy);auto& surface=original.object_rests[i];surface.statement=copy.statement;surface.expression=copy.expression;surface.target=copy.target;const auto* rest=std::get_if<ObjectRestExpr>(&tree.expressions[copy.expression.value].expression);RequireTree(rest,kProof);surface.source=rest->source;surface.keys=rest->keys;b.Array(surface.fields,proof.fields.size());for(std::size_t j=0;j<proof.fields.size();++j){b.Step();surface.fields[j]=Field(tree,original,proof.fields[j].read);const auto* member=std::get_if<MemberExpr>(&tree.expressions[surface.fields[j].expression.value].expression);RequireTree(member,kProof);surface.fields[j].base=member->base;surface.fields[j].key=member->key;}
   }
   VerifyObjectRestSurface(tree,original,b);

@@ -2,8 +2,7 @@
 #define ABCD_SOURCE_OBJECT_REST_SURFACE_H_
 #include "tree_checks.h"
 namespace abcd::source {
-struct TreeFlow;
-struct EvaluationPlan;
+struct ObjectRestPlan;
 struct OriginalFlow;
 struct ObjectRestSurfaceField {
   StmtId statement; ExprId expression; SymbolId target;
@@ -15,7 +14,7 @@ struct ObjectRestSurface {
   std::vector<ObjectRestSurfaceField> fields;
   ExprId source; ArgumentRange keys;
 };
-void RetainObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const FunctionTree&,const TreeFlow&,OriginalFlow&,TreeCheckBudget&);
+void RetainObjectRests(const ObjectRestPlan&,const FunctionTree&,OriginalFlow&,TreeCheckBudget&);
 // Recheck actual syntax against retained original result/operand commits. Every
 // recovery projection must preserve these occurrences until a pattern-aware
 // recovery owner replaces them; no arbitrary copy carrier is printable.

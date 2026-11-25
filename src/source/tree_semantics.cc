@@ -230,7 +230,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     if (!original->carried_slots.empty()) VerifyRenewalBindings(tree, *original, checked);
     CheckTreeCorrespondenceOrigins(graph, evaluation, tree, *flow, checked, *original, exceptions && exceptions->for_of ? &*exceptions->for_of : nullptr);
     RetainClassInitializationPorts(graph, tree, *original, checked);
-    if(evaluation.object_rest)RetainObjectRests(graph,evaluation,tree,*flow,*original,checked);
+    if(evaluation.object_rest)RetainObjectRests(*evaluation.object_rest,tree,*original,checked);
     IndexOriginalInputs(*original,checked);
     flow->original=std::move(original);
     flow->allocated_bytes=checked.Bytes();

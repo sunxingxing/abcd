@@ -95,7 +95,38 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p,Tr
       entry.fields[k-1]={cursor,key};owned[cursor.value]=1;
     }
   }
+  result.targets = std::move(owned);
+  result.allocated_bytes =
+      result.targets.capacity() + result.entries.capacity() * sizeof(ObjectRestEntry);
+  for (const auto& entry : result.entries) {
+    b.Step();
+    result.targets[entry.copy.value] = 1;
+    result.allocated_bytes += entry.fields.capacity() * sizeof(ObjectRestField);
+  }
   return result;
 }
-bool VerifyObjectRests(const ValueProgram& g,const EvaluationPlan& p,const ObjectRestPlan& plan,TreeCheckBudget& b){auto actual=BuildObjectRests(g,p,b);if(actual.entries.size()!=plan.entries.size())return false;for(std::size_t i=0;i<actual.entries.size();++i){b.Step();const auto& a=actual.entries[i];const auto& c=plan.entries[i];if(a.copy!=c.copy||a.source!=c.source||a.fields.size()!=c.fields.size())return false;for(std::size_t k=0;k<a.fields.size();++k){b.Step();if(a.fields[k].read!=c.fields[k].read||!Same(a.fields[k].key,c.fields[k].key))return false;}}return true;}
+bool VerifyObjectRests(const ValueProgram& graph, const EvaluationPlan& evaluation,
+                       const ObjectRestPlan& proposed, TreeCheckBudget& budget) {
+  const auto actual = BuildObjectRests(graph, evaluation, budget);
+  budget.Step(actual.targets.size());
+  if (actual.entries.size() != proposed.entries.size() ||
+      actual.targets != proposed.targets)
+    return false;
+  for (std::size_t i = 0; i < actual.entries.size(); ++i) {
+    budget.Step();
+    const auto& expected = actual.entries[i];
+    const auto& entry = proposed.entries[i];
+    if (expected.copy != entry.copy || expected.source != entry.source ||
+        expected.fields.size() != entry.fields.size())
+      return false;
+    for (std::size_t k = 0; k < expected.fields.size(); ++k) {
+      budget.Step();
+      const auto& field = expected.fields[k];
+      const auto& candidate = entry.fields[k];
+      if (field.read != candidate.read || !Same(field.key, candidate.key))
+        return false;
+    }
+  }
+  return true;
+}
 }

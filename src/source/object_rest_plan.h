@@ -17,6 +17,10 @@ struct ObjectRestEntry {
 };
 struct ObjectRestPlan {
   std::vector<ObjectRestEntry> entries;
+  // Assignment targets of the native pattern, including effectful results
+  // with no later bytecode use.
+  std::vector<std::uint8_t> targets;
+  std::size_t allocated_bytes = 0;
 };
 [[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,TreeCheckBudget&);
 [[nodiscard]] bool VerifyObjectRests(const analysis::ValueProgram&,const EvaluationPlan&,const ObjectRestPlan&,TreeCheckBudget&);

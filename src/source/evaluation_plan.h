@@ -29,6 +29,7 @@
 #include "abcd/source/call_reference.h"
 
 namespace abcd::source {
+struct ObjectRestPlan;
 enum class BranchPolarity : std::uint8_t { kTaken, kFallthrough };
 struct ConstructionArmInput {
   analysis::EdgeId entry;
@@ -239,7 +240,7 @@ struct EvaluationPlan {
   std::vector<std::optional<GuardedReadPeer>> guarded_peers;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
-  bool object_rest = false;
+  std::shared_ptr<const ObjectRestPlan> object_rest;
   // Invocation count/tail obligation, not a native JS arguments binding.
   std::optional<analysis::ArgumentFrameFact> arguments;
   std::vector<std::optional<analysis::OpId>> assignment_values;

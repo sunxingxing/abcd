@@ -310,14 +310,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::vector<std::uint8_t> literal_allocations(graph.ops.size());
     std::vector<EvaluationUses> visible;
     admit(literal_allocations.capacity() - graph.ops.size(), sizeof(std::uint8_t));
-    bool has_definitions = false, has_spread = false;
+    bool has_definitions = false, has_spread = false, has_object_rest = false;
     bool has_cells = !demands.empty() || !entry_demands.empty() || !binding_demands.empty();
     bool has_arguments = false;
     std::size_t next_function = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
       const auto shape = op.life == analysis::ValueLife::kLive ? DescribeEvaluation(op.operation) : std::nullopt;
-      plan.object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
+      has_object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
       has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
       if (projected_op(i) && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
@@ -595,7 +595,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     TreeCheckBudget use_budget({bytes,work});
     if (assignments) BuildAssignmentValues(graph, plan, use_budget);
     if (proposed) *proposed = !plan.assignment_values.empty();
-    if(plan.object_rest) { TreeCheckBudget rest_budget({bytes,work}); PinObjectRests(graph,plan,pinned,rest_budget); admit(rest_budget.Bytes(),1);step(rest_budget.Work()); }
+    if (has_object_rest) {
+      TreeCheckBudget rest_budget({bytes, work});
+      auto proof = BuildObjectRests(graph, plan, rest_budget);
+      Require(!proof.entries.empty(), Error::kOwnership);
+      const auto prior = rest_budget.ActiveBytes();
+      auto retained = std::allocate_shared<ObjectRestPlan>(
+          RecoveryAllocator<ObjectRestPlan>{rest_budget}, std::move(proof));
+      retained->allocated_bytes += rest_budget.ActiveBytes() - prior;
+      plan.object_rest = std::move(retained);
+      PinObjectRests(graph, plan, pinned, rest_budget);
+      admit(rest_budget.Bytes(), 1);
+      step(rest_budget.Work());
+    }
     if (postfix) {
       TreeCheckBudget numeric({bytes, work}); BuildNumericUpdates(graph, plan, numeric);
       admit(numeric.Bytes(), 1); step(numeric.Work());
@@ -859,7 +871,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         placement.kind = EvaluationKind::kRoot;
         const auto visible_uses = visible[index];
-        placement.temporary = RootTemporaryReason(graph, {index}, visible_uses);
+        placement.temporary = RootTemporaryReason(graph, plan, {index}, visible_uses);
         auto expected = serial;
         std::uint32_t effects = 0;
         // Class keys are source operands of the class, but their wire use is
@@ -1243,6 +1255,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
              ? ArrayInitializations(plan)->allocated_bytes
              : 0);
     plan.allocated_bytes += plan.numeric_updates.capacity() * sizeof(std::optional<analysis::OpId>);
+    if (plan.object_rest)
+      plan.allocated_bytes += plan.object_rest->allocated_bytes;
     plan.allocated_bytes += plan.numeric_successors.capacity() * sizeof(std::optional<analysis::OpId>);
     for (const auto& call : plan.phase_selections)
       plan.allocated_bytes += (call.prefix.capacity() + call.trailing.capacity()) * sizeof(analysis::OpId) +

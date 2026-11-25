@@ -5,6 +5,7 @@
 #include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
 #include "literal_plan.h"
+#include "object_rest_plan.h"
 #include "tree_checks.h"
 #include <bit>
 
@@ -13,8 +14,14 @@
 
 namespace abcd::source {
 std::optional<TemporaryReason> RootTemporaryReason(const analysis::ValueProgram& graph,
-    analysis::OpId producer, EvaluationUses uses) {
-  if (!uses.first) return {};
+    const EvaluationPlan& plan, analysis::OpId producer, EvaluationUses uses) {
+  if (!uses.first) {
+    // Object destructuring has a destination for every Get and rest copy,
+    // including operations whose result the bytecode never reads again.
+    if (plan.object_rest && plan.object_rest->targets[producer.value])
+      return TemporaryReason::kEffectSnapshot;
+    return {};
+  }
   if (uses.multiple) return TemporaryReason::kMultipleUses;
   const auto& use = graph.uses[uses.first->value];
   const auto* owner = std::get_if<analysis::OpId>(&use.owner);

@@ -440,8 +440,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     // transported through phi/copy aliases. Each original use is visited once.
     TreeCheckBudget use_budget({bytes,work});
     VerifyAssignmentValues(graph, plan, use_budget);
-    Require(plan.object_rest==has_object_rest,Error::kOwnership);
-    if(has_object_rest) { TreeCheckBudget rest_budget({bytes,work}); PinObjectRests(graph,plan,pinned,rest_budget); admit(rest_budget.Bytes(),1);step(rest_budget.Work()); }
+    Require(bool(plan.object_rest) == has_object_rest, Error::kOwnership);
+    if (has_object_rest) {
+      TreeCheckBudget rest_budget({bytes, work});
+      Require(VerifyObjectRests(graph, plan, *plan.object_rest, rest_budget), Error::kOwnership);
+      PinObjectRests(graph, plan, pinned, rest_budget);
+      admit(rest_budget.Bytes(), 1);
+      step(rest_budget.Work());
+    }
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
@@ -800,11 +806,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(placement.kind == EvaluationKind::kRoot && !placement.consumer, Error::kOwnership);
         witness.obligation = EvaluationObligation::kTemporaryPresence;
         const auto visible_uses = visible[i];
-        const bool used = visible_uses.first.has_value();
+        const auto reason = RootTemporaryReason(graph, plan, id, visible_uses);
         witness.expected_consumer = visible_uses.first;
-        Require(used == placement.temporary.has_value(), Error::kOwnership);
-        if (used) {
-          const auto reason = RootTemporaryReason(graph, id, visible_uses);
+        Require(reason.has_value() == placement.temporary.has_value(), Error::kOwnership);
+        if (reason) {
           witness.obligation = EvaluationObligation::kTemporaryReason;
           witness.expected_temporary = reason;
           Require(placement.temporary == reason, Error::kOwnership);
