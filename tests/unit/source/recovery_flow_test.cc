@@ -3677,8 +3677,9 @@ void ScratchAllocationLimit() {
   Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
 }
 
-static void BoundedFlowLinks() {
+static void BoundedFlowIds() {
   static_assert(sizeof(FlowLink) == sizeof(std::uint32_t));
+  static_assert(sizeof(FlowOptionalId<ExprId>) == sizeof(ExprId));
   constexpr auto limit = std::numeric_limits<std::uint32_t>::max();
   FlowLink link;
   Check(!link);
@@ -3692,6 +3693,20 @@ static void BoundedFlowLinks() {
   } catch (TreeStructureError error) {
     Check(error == TreeStructureError::kResourceLimit && !link);
   }
+  FlowEvent event;
+  Check(!event.expression);
+  const std::optional<ExprId> largest = ExprId{limit - 1};
+  event.expression = largest;
+  std::optional<ExprId> published = event.expression;
+  Check(event.expression == largest && published == largest);
+  try {
+    event.expression = ExprId{limit};
+    Check(false);
+  } catch (TreeStructureError error) {
+    Check(error == TreeStructureError::kOwnership && event.expression == largest);
+  }
+  event.expression.reset();
+  Check(!event.expression);
 }
 
 static void BindingWordRows() {
@@ -3718,7 +3733,7 @@ static void BindingWordRows() {
 
 int main(int argc,char** argv){
   ScratchAllocationLimit();
-  BoundedFlowLinks();
+  BoundedFlowIds();
   BindingWordRows();
   DefinitionQueries();
   if(argc==2&&std::string_view(argv[1])=="--definition-queries")return 0;

@@ -480,22 +480,53 @@ class FlowLink {
   static constexpr auto kEnd = std::numeric_limits<std::uint32_t>::max();
   std::uint32_t index_ = kEnd;
 };
+// Flow events refer to bounded arenas. Keep the ID type while reserving the
+// unreachable slot for absence. A malformed ID cannot become a missing fact.
+template <class Id> class FlowOptionalId {
+ public:
+  FlowOptionalId() = default;
+  FlowOptionalId(std::nullopt_t) {}
+  FlowOptionalId(Id id) : id_(id) {
+    if (id.value == kAbsent) throw TreeStructureError::kOwnership;
+  }
+  FlowOptionalId(std::optional<Id> id) {
+    if (id) *this = FlowOptionalId(*id);
+  }
+  [[nodiscard]] bool has_value() const { return id_.value != kAbsent; }
+  explicit operator bool() const { return has_value(); }
+  operator std::optional<Id>() const {
+    if (has_value()) return id_;
+    return {};
+  }
+  [[nodiscard]] const Id& operator*() const { return id_; }
+  [[nodiscard]] const Id* operator->() const { return &id_; }
+  void reset() { id_ = Id{kAbsent}; }
+  bool operator==(const FlowOptionalId&) const = default;
+  bool operator==(Id id) const { return has_value() && id_ == id; }
+  bool operator==(const std::optional<Id>& id) const {
+    return id ? *this == *id : !has_value();
+  }
+ private:
+  static_assert(std::is_same_v<decltype(Id::value), std::uint32_t>);
+  static constexpr auto kAbsent = std::numeric_limits<std::uint32_t>::max();
+  Id id_{kAbsent};
+};
 struct FlowEvent {
   // Construction uses the typed kind/read/definition/expression/scope prefix.
   FlowEventKind kind = FlowEventKind::kControl;
-  std::optional<SymbolId> read;
-  std::optional<FlowDefinitionId> definition;
-  std::optional<ExprId> expression;
-  std::optional<ScopeId> scope;
-  std::optional<DiscardedId> discarded;
-  std::optional<StmtId> owner;
+  FlowOptionalId<SymbolId> read;
+  FlowOptionalId<FlowDefinitionId> definition;
+  FlowOptionalId<ExprId> expression;
+  FlowOptionalId<ScopeId> scope;
+  FlowOptionalId<DiscardedId> discarded;
+  FlowOptionalId<StmtId> owner;
   std::optional<FlowPropertySite> property;
-  std::optional<FlowInputId> input;
+  FlowOptionalId<FlowInputId> input;
   FlowLink incoming, outgoing;
-  std::optional<StmtId> loop_environment;
+  FlowOptionalId<StmtId> loop_environment;
   // Explicit throw evaluates this value before publishing the exception.
   // Implicit exceptions/resume failures have no known language payload.
-  std::optional<ExprId> thrown_value;
+  FlowOptionalId<ExprId> thrown_value;
   // Exact current intrinsic phases from the sole language semantic table.
   // Missing facts retain the conservative Required fallback for graph clients.
   std::optional<SourceEffects> effects;

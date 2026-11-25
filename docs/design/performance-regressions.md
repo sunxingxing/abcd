@@ -494,3 +494,16 @@ Release 回归通过，覆盖最大可用编号、缺失链接、选择边及作
 13,965 份源码逐字节一致。该试验的峰值高于常规分配器版本，已撤回。
 证据见同目录的 `mapped-flow-tests.log`、`mapped-eight.time` 和
 `mapped-eight-compare.log`。
+
+### 控制流事件的可选编号
+
+控制流事件的可选编号保留原来的具体类型，用有界编号的终止值表示缺省。
+赋值和边界转换校验终止值，避免把无效输入解释为缺省。arm64 上每条
+`FlowEvent` 由 112 减至 76 字节，`FlowEdge` 为 20 字节。
+18 项 Release 回归通过。单 worker 的 324 条样本用时 16.03 秒，
+峰值 198,705,152 字节，源码逐字节一致。八并发整包用时 93.21 秒，峰值
+560,922,624 字节，13,965 份源码逐字节一致。八并发峰值比上轮减少
+6,651,904 字节，仍超过 30% 增幅门槛。完整单 worker 只沿用上一轮验收，
+本轮单 worker 仅测了固定样本。证据见 `build/review/shared-projection/`
+下的 `typed-flow-event-tests.log`、`typed-flow-sample.time`、
+`typed-eight.time` 和 `typed-eight-compare.log`。

@@ -100,7 +100,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       for(auto edge=flow.events[fact.point.value].incoming;edge;edge=flow.edges[*edge].incoming) {
         budget.Step();const auto predecessor=flow.edges[*edge].from;
         const auto& event=flow.events[predecessor.value];
-        const auto definition=batches?batches->Find(predecessor,fact.binding,budget):event.definition;
+        const auto definition=batches?FlowOptionalId<FlowDefinitionId>{batches->Find(predecessor,fact.binding,budget)}:event.definition;
         const auto transfer=flow.TransferBinding(fact.binding,flow.edges[*edge]);
         if(transfer!=FlowUnitTransfer::kPreserved&&roots==Roots::kAllReads)unavailable.Insert(fact);
         if(transfer==FlowUnitTransfer::kEnded) {
