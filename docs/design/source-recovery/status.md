@@ -21827,3 +21827,19 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-10891/` 的 `MyAppItemViewCollect.ets`、
   `comparison.json`、`unsupported-variants.json`、`verified-ctest.log` 和
   `additional-ctest.log`。
+
+### 第 10,916 条异常快照的等价结果读取（2026-11-25，Codex）
+
+- `d059901f` 复用源码流的绑定版本证明。多个独立核对的正常结果写入
+  同一快照时，只有两个实际 RHS 都是同一私有绑定的精确读取，并证明
+  期间没有新的定义或生命周期重置，才允许后一次写入满足原快照。
+  复合表达式入口的子读取不表示其结果，原 Commit 与执行计数校验仍适用。
+- `resolveMultiOperation`（12451260）原 PC 980 与 1155 的两条复制均
+  读取同一 SSA 值。源码把两份保存移动到同一个成员调用内，仍通过绑定
+  版本验证。定向导出越过该方法。新增独立单测在旧验证对象上复现，
+  覆盖绑定改写和复合入口读取的反例。9 项定向 CTest 通过。
+- 第 10,916 条随后在 `getMpgPointCodeListForAlwaysQuery`（12451550）
+  停下。源码恢复图在可继续迭代的短路分支中把已执行边副本与临时布尔
+  判定分开，留下了一条跨越前次快照更新的虚假路径。证据见
+  `build/review/ordered-10916/` 的 `read.log`、`stage-ctest.log`、
+  `unit-red.log` 和 `step-origins.log`。
