@@ -186,9 +186,14 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     }
     if (!target) { foreign[source.value] = 1; continue; }
     if (*target == source) continue;
-    // A callee is a Reference acquisition, not a movable value prefix. The
-    // existing Reference owner must authorize its receiver/invocation pairing.
-    if (use.role == OperandRole::kCallee) foreign[source.value] = 1;
+    if (use.role == OperandRole::kCallee) {
+      // Calls with a receiver require their own Reference proof. A value
+      // call can observe the same saved value as its guarding predicates;
+      // the enclosure census still checks every use of that value.
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      const auto* call = owner ? std::get_if<ValueInvoke>(&graph.ops[owner->value].operation) : nullptr;
+      if (!call || call->receiver == InvokeReceiver::kExplicit) foreign[source.value] = 1;
+    }
     edges[edge_count] = {source, heads[target->value]}; heads[target->value] = edge_count++;
     ++pending[source.value];
   }
