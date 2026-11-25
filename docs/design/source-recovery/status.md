@@ -22338,3 +22338,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `false`，当前把这个字面量错误归入外部捕获来源检查。独立 API 18 O0/O2
   样例用布尔、数字、字符串及 `null` 均复现相同拒绝，函数和新数组对照
   完整。清单、指令及探针证据在 `build/review/ordered-12301/`。
+
+### 第 12,447 条的捕获参数字面量默认值（2026-11-25，Codex）
+
+- `SocialBaseStoreManager.deleteDataWithPredicates`（13848341）的第二个
+  默认值在原始 PC 43 的缺参分支写入闭包共享的参数槽。旧证明把折叠为
+  即时值的右侧交给外层绑定识别，无法接到已证明的参数初始化路径。
+- `9b55ef9f` 沿同一份缺参与实参分支、原始槽身份和私有初始化证明，
+  接入布尔、整数、浮点、null、undefined 和常量池字符串。即时值保留
+  精确操作数位置，显式物化保留复制链根。等值常量不能替代原物化身份。
+  树重放检查语法值和正常提交边，字符串使用既有常量池解码，纯默认值
+  无额外异常边。单位测试覆盖直接操作数、复制、分块、伪造常量来源
+  及缺参支路中的额外可观察操作。
+- 目标记录（13845332）完整写出 43,031 字节 ArkTS，目标方法有 36 条
+  位置映射。两处默认值均保留原始锚点，完整原稿通过 Ark API 18 O0/O2
+  回编译。API 12 beta3 与 18 的 O0/O2 共 32 份字面量及对照样例完整
+  导出、回编译，并通过 2,304 次 Node 行为对照。四份源码写作
+  `-0.0` 的变体仍有带转换异常的求值操作，当前字面量路径保守拒绝。
+  它们需要统一接入参数表达式证明。尚未在真实应用依赖下运行该记录。
+- 定向 CTest 6/6 通过。另将固定 ABC 的分相默认值测试显式指向当前
+  `build/fast` 后通过。该测试默认指向的旧 `build/regression` 在
+  rest fixture 上仍报参数所有权错误。第 12,301 至 12,900 条从
+  595/600 增至 596/600，只有第 12,447 条清单项改变，2,985 份已有
+  产物逐字节一致，峰值 RSS 为 216,481,792 字节。证据位于
+  `build/review/ordered-12301/next-12447/` 的 `comparison.json`、
+  `source-verification.json`、`ctest-final.log`、`isa-phased-fast.log`
+  及 `matrix-v2/summary.json`。
+- 下一条为第 12,469 条，`updateRecommendationList`（13872375）在
+  迭代器求值计划返回 `ForOfIterationError::kCorrespondence`。
+  原始指令见 `build/review/ordered-12301/next-12469/instructions.jsonl`。
