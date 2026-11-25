@@ -49,7 +49,9 @@ struct Builder {
   ValueOperand Copy(ValueOperand v,bool copies){return copies?ValueOperand{Result(Op(ValueCopy{},{{OperandRole::kInput,v}},true))}:v;}
 };
 enum class Adverse { kNone, kDuplicateGuard, kDoubleRead, kProvidedRead, kPrefixObservation, kMissingGuard, kBypass, kInitializerObservation };
-ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Adverse adverse=Adverse::kNone,bool provided_split=false,bool function=false,bool mixed=false) {
+using TestLiteral = std::variant<ValueOperand, abc::PoolIndex>;
+ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Adverse adverse=Adverse::kNone,bool provided_split=false,bool function=false,bool mixed=false,
+    std::optional<TestLiteral> literal={}) {
   Builder b;for(std::uint32_t i=0;i<count;++i)b.g.values.push_back({EntryDefinition{ParameterEntry{i}},ValueKinds::Language()});
   b.Block();const auto environment=b.Op(ValueEnvironmentPush{static_cast<std::uint16_t>(count),{}},{},true,LanguageEffect::kEnvironmentWrite);
   b.g.values[b.Result(environment).value].domain=ValueKinds::Environment();
@@ -74,14 +76,23 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     b.Block();
     const bool function_source=function&&(!mixed||i%2==0);
     const auto creation_effects=LanguageEffect::kEnvironmentRead|LanguageEffect::kModuleRead|LanguageEffect::kHeapRead|LanguageEffect::kAllocation;
-    auto read=function_source ? b.Result(b.Op(ValueFunctionCreation{CreationKind::kFunction,{1},0,HomeObjectInput::kCurrentFunction,0},{},true,creation_effects,true))
-      : b.Result(b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead));
+    ValueOperand read;
+    if (literal) {
+      if (const auto* value=std::get_if<ValueOperand>(&*literal)) read=b.Copy(*value,copies);
+      else read=b.Result(b.Op(ValueString{std::get<abc::PoolIndex>(*literal)},{},true));
+    } else if (function_source) {
+      read=b.Result(b.Op(ValueFunctionCreation{CreationKind::kFunction,{1},0,HomeObjectInput::kCurrentFunction,0},{},true,creation_effects,true));
+    } else {
+      read=b.Result(b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead));
+    }
+    if(b.g.blocks.back().op_count==0)b.Op(ValueNop{});
     if(adverse==Adverse::kDoubleRead)b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead);
     const auto rhs=b.Copy(read,copies);
-    if(adverse==Adverse::kInitializerObservation)b.Op(ValueGuard{abc::PoolIndex{18}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
+    if(adverse==Adverse::kInitializerObservation)b.Op(ValueGuard{abc::PoolIndex{18}},
+        {{OperandRole::kGuardValue,b.Copy(rhs,!std::holds_alternative<ValueId>(rhs))}},false,LanguageEffect::kGuard,true);
     if(split){b.Edge({b.block.value+1},FlowEdgeKind::kFallthrough);b.Block();}
-    if(!function_source&&adverse!=Adverse::kMissingGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
-    if(function_source||adverse==Adverse::kMissingGuard)b.Op(ValueNop{});
+    if(!function_source&&!literal&&adverse!=Adverse::kMissingGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
+    if(function_source||literal||adverse==Adverse::kMissingGuard)b.Op(ValueNop{});
     if(split){b.Edge({b.block.value+1},FlowEdgeKind::kFallthrough);b.Block();}
     if(adverse==Adverse::kDuplicateGuard)b.Op(ValueGuard{abc::PoolIndex{17}},{{OperandRole::kGuardValue,rhs}},false,LanguageEffect::kGuard,true);
     b.Op(ValueLexicalStore{local},{{OperandRole::kStoredValue,rhs}},false,LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead);
@@ -93,8 +104,8 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
 }
 struct Input {
   ValueEnvironments environments;CellPlan cells;ParameterPlan parameters;
-  template<class T,class E> static T Take(std::variant<T,E> r) {
-    if(const auto* e=std::get_if<E>(&r)){std::cerr<<"input error "<<static_cast<unsigned>(*e)<<'\n';std::abort();}
+  template<class T,class E> static T Take(std::variant<T,E> r,std::source_location at=std::source_location::current()) {
+    if(const auto* e=std::get_if<E>(&r)){std::cerr<<"input error "<<static_cast<unsigned>(*e)<<" at "<<at.line()<<'\n';std::abort();}
     return std::get<T>(std::move(r));
   }
   Input(const ValueProgram& g,std::uint32_t n)
@@ -243,6 +254,40 @@ void AggregateDefaults() {
     std::get<CellParameterAllocation>(forged.front().source).kind = AggregateKind::kObject;
     Check(std::holds_alternative<CellParameterDefaultFailure>(
         VerifyCellParameterDefaults(graph, input.environments, input.cells, input.parameters, 0, forged)));
+  }
+}
+void LiteralDefaults() {
+  const TestLiteral literals[]{ValueOperand{SpecialValue::kFalse},ValueOperand{SpecialValue::kNull},
+      ValueOperand{analysis::IntegerLiteral{17}},ValueOperand{Float64Bits{std::bit_cast<std::uint64_t>(-0.0)}},
+      abc::PoolIndex{42}};
+  for (const auto& literal : literals) for (bool copies : {false,true}) for (bool split : {false,true}) {
+    auto g=Chain(2,copies,split,Adverse::kNone,split,false,false,literal);
+    Input input(g,2);
+    const auto proof=Build(g,input);
+    const auto body=Input::Take(DefaultBody::BuildCellParameter(g,input.environments,input.cells,input.parameters,0));
+    Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
+    Check(body.SignatureExceptions().empty()&&body.SignatureCreations().empty());
+    const auto* pool=std::get_if<abc::PoolIndex>(&literal);
+    Check(body.Strings().size()==(pool?2:0));
+    for (const auto& d : proof.Defaults()) {
+      const auto& observed=std::get<CellParameterLiteral>(d.source);
+      Check(observed.materialization.has_value()==(copies||pool));
+      Check(body.Graph().ops[d.Initializer().value].life==ValueLife::kRemoved);
+      Check(body.Graph().ops[d.initial_store.value].life==ValueLife::kLive);
+    }
+    auto forged=std::vector<CellParameterDefault>(proof.Defaults().begin(),proof.Defaults().end());
+    std::get<CellParameterLiteral>(forged.front().source).value=std::get<CellParameterLiteral>(forged.back().source).value;
+    if(pool)std::get<CellParameterLiteral>(forged.front().source).value=abc::PoolIndex{43};
+    Check(std::holds_alternative<CellParameterDefaultFailure>(
+        VerifyCellParameterDefaults(g,input.environments,input.cells,input.parameters,0,forged)));
+    const auto diagnostic=DiagnoseCellParameterDefaults(g,input.environments,input.cells,input.parameters,0,{1},{});
+    const auto json=CellParameterDefaultJson(diagnostic);
+    const auto parsed=ParseCellParameterDefault(json);
+    Check(parsed&&parsed->literal&&parsed->literal->operation==proof.Defaults().front().Initializer());
+    auto bad=Chain(2,copies,split,Adverse::kInitializerObservation,split,false,false,literal);
+    Input adverse(bad,2);
+    Check(std::holds_alternative<CellParameterDefaultFailure>(
+        CellParameterDefaultProof::Build(bad,adverse.environments,adverse.cells,adverse.parameters,0)));
   }
 }
 void CreationResidualMutations() {
@@ -633,4 +678,5 @@ int main(){
   FunctionSignature(2, true, DefaultCapture::kOuter, false);
   FunctionSignature(2, false, DefaultCapture::kBodyLocal);
   AggregateDefaults();
+  LiteralDefaults();
 static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}

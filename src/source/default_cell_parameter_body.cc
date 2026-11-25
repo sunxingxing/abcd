@@ -31,6 +31,25 @@ void CheckFailure(const CellParameterDefaultFailure& f){
   if(f.kind==CellParameterDefaultError::kWorkLimit)throw Error::kWorkLimit;
   throw Error::kProof;
 }
+DefaultInitializer SignatureInitializer(const ValueProgram& graph, const CellParameterDefault& d) {
+  const auto op=d.Initializer();
+  if(const auto* literal=std::get_if<CellParameterLiteral>(&d.source)) {
+    if(const auto* use=std::get_if<UseId>(&literal->value))
+      return {d.parameter,graph.uses[use->value].operand,op,{},{}};
+    return {d.parameter,SpecialValue::kUndefined,op,std::get<abc::PoolIndex>(literal->value),{}};
+  }
+  const auto* allocation=std::get_if<CellParameterAllocation>(&d.source);
+  return {d.parameter,*graph.ops[op.value].result,op,{},allocation?std::optional{allocation->kind}:std::nullopt};
+}
+bool SameOperand(const ValueOperand& a,const ValueOperand& b) {
+  if(a.index()!=b.index())return false;
+  return std::visit([&](const auto& x) {
+    using T=std::decay_t<decltype(x)>;
+    const auto& y=std::get<T>(b);
+    if constexpr(std::is_same_v<T,SpecialValue>)return x==y;
+    else return x.value==y.value;
+  },a);
+}
 // IDs of operations/values/origins remain stable. Unreachable pure arm blocks
 // become tombstones in the preceding block's arena; they acquire no execution.
 // A value escaping a deleted arm is a proof failure, never a discarded phi.
@@ -118,6 +137,14 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     q.Admit(ownership.Bytes(),1);std::vector<DefaultOpPlacement> operations;
     auto residual=Residual(g,proof,operations,q);
     std::vector<DefaultInitializer> initializers;std::vector<SignatureCapture> captures;std::vector<InitializedParameterCommit> commits;std::vector<std::uint32_t> sites;
+    std::vector<SignatureString> strings;
+    std::size_t string_count=0;
+    for(const auto& d:proof.Defaults()) {
+      q.Step();
+      const auto* literal=std::get_if<CellParameterLiteral>(&d.source);
+      if(literal&&std::holds_alternative<abc::PoolIndex>(literal->value))++string_count;
+    }
+    q.Reserve(strings,string_count);
     std::vector<SignatureCreation> creations;std::vector<std::uint32_t> creation_sites;
     q.Reserve(creations,proof.Defaults().size());q.Reserve(creation_sites,proof.Defaults().size());
     std::vector<ValueExceptionalExit> exceptions;std::vector<std::optional<std::uint32_t>> exits;
@@ -126,9 +153,8 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     for(const auto& d:proof.Defaults()){
       q.Step();const auto initializer=d.Initializer();const auto& op=g.ops[initializer.value];const auto& origin=g.origins[op.origin.value];
       commits.push_back({d.parameter,d.entry,d.initial_store,d.destination});
-      const auto* allocation = std::get_if<CellParameterAllocation>(&d.source);
-      const auto aggregate = allocation ? std::optional{allocation->kind} : std::nullopt;
-      initializers.push_back({d.parameter, *op.result, initializer, {}, aggregate});
+      initializers.push_back(SignatureInitializer(g,d));
+      if(const auto text=initializers.back().text)strings.push_back({initializer,*text});
       OpId exceptional=initializer;
       if(const auto* source=std::get_if<CellParameterCapture>(&d.source)) {
         const auto& load=std::get<ValueLexicalLoad>(op.operation);
@@ -144,7 +170,7 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     q.Step(creation_sites.size()*std::bit_width(creation_sites.size()+1));
     std::sort(creation_sites.begin(),creation_sites.end(),[&](auto a,auto b){return creations[a].site.value<creations[b].site.value;});
     q.Step(sites.size()*std::bit_width(sites.size()+1));std::sort(sites.begin(),sites.end(),[&](auto a,auto b){return captures[a].site.value<captures[b].site.value;});
-    DefaultBody body{std::move(residual),std::move(proof),std::move(initializers),{},budget.bytes-q.left.bytes,budget.work-q.left.work};
+    DefaultBody body{std::move(residual),std::move(proof),std::move(initializers),std::move(strings),budget.bytes-q.left.bytes,budget.work-q.left.work};
     body.creation_environments_=std::move(creation_environments);body.creation_allocations_=std::move(creation_allocations);
     body.original_=std::move(original);body.joint_operations_=std::move(operations);body.captures_=std::move(captures);body.creations_=std::move(creations);body.creation_sites_=std::move(creation_sites);body.commits_=std::move(commits);body.capture_sites_=std::move(sites);body.exceptions_=std::move(exceptions);body.formal_count_=parameters.formals.size();body.length_=length;return body;
   }catch(TreeStructureError e){return e==TreeStructureError::kWorkLimit?Error::kWorkLimit:Error::kResourceLimit;}catch(Error e){return e;}catch(const std::bad_alloc&){return Error::kResourceLimit;}catch(const std::length_error&){return Error::kResourceLimit;}
@@ -211,7 +237,7 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
     }
     const auto defaults=CellParameters()->Defaults();require(commits_.size()==defaults.size()&&initializers_.size()==defaults.size(),E::kCorrespondence);
     std::vector<std::uint8_t> exits;q.Size(exits,graph_.ops.size());for(const auto& x:graph_.exceptional_exits){q.Step();exits[x.op.value]=1;}
-    std::size_t capture_index=0,creation_index=0,exception_index=0;
+    std::size_t capture_index=0,creation_index=0,exception_index=0,string_index=0;
     std::vector<std::optional<std::uint32_t>> original_exits;q.Size(original_exits,original_->ops.size());
     for(std::uint32_t i=0;i<original_->exceptional_exits.size();++i){q.Step();original_exits[original_->exceptional_exits[i].op.value]=i;}
     const auto removed=[&](OpId op) {
@@ -232,11 +258,16 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
       require(value&&entry[value->value]==d.entry,E::kParameterIdentity);
       const auto initializer=d.Initializer();const auto& op=original_->ops[initializer.value];const auto& origin=original_->origins[op.origin.value];
       const auto& emitted=initializers_[i];
-      const auto* allocation = std::get_if<CellParameterAllocation>(&d.source);
-      const auto aggregate = allocation ? std::optional{allocation->kind} : std::nullopt;
-      require(emitted.parameter==d.parameter&&emitted.initializer==initializer&&!emitted.text&&
-          emitted.empty_aggregate == aggregate && std::get_if<ValueId>(&emitted.fallback) &&
-          std::get<ValueId>(emitted.fallback)==*op.result,E::kCorrespondence);
+      const auto expected=SignatureInitializer(*original_,d);
+      require(emitted.parameter==expected.parameter&&emitted.initializer==expected.initializer&&
+          emitted.text==expected.text&&emitted.empty_aggregate==expected.empty_aggregate&&
+          SameOperand(emitted.fallback,expected.fallback),E::kCorrespondence);
+      if(expected.text) {
+        require(string_index<strings_.size(),E::kCorrespondence);
+        const auto& text=strings_[string_index++];
+        require(text.operation==initializer&&text.string==*expected.text&&
+            text.kind==SignatureConstantKind::kString,E::kCorrespondence);
+      }
       OpId exceptional=initializer;
       if(const auto* source=std::get_if<CellParameterCapture>(&d.source)) {
         require(capture_index<captures_.size(),E::kCorrespondence);const auto& capture=captures_[capture_index++];
@@ -256,9 +287,11 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
         const auto& input=original_->exceptional_exits[*original_exits[exceptional.value]];
         require(x.op==input.op&&x.origin==input.origin&&x.before_throw==input.before_throw&&!x.handler&&!exits[exceptional.value],E::kCatchState);
       }
-      for(auto id:{d.test,d.comparison,d.branch,initializer,d.fallback_store})removed(id);
+      for(auto id:{d.test,d.comparison,d.branch,d.fallback_store})removed(id);
+      if(initializer!=d.fallback_store)removed(initializer);
     }
-    require(capture_index==captures_.size()&&creation_index==creations_.size()&&exception_index==exceptions_.size(),E::kCorrespondence);
+    require(capture_index==captures_.size()&&creation_index==creations_.size()&&
+        exception_index==exceptions_.size()&&string_index==strings_.size(),E::kCorrespondence);
     return CellParameterDefaultCost{budget.bytes-q.left.bytes,budget.work-q.left.work};
   }catch(const CellParameterDefaultFailure& f){return f;}catch(Error e){return CellParameterDefaultFailure{e==Error::kWorkLimit?E::kWorkLimit:e==Error::kResourceLimit?E::kResourceLimit:E::kCorrespondence};}
   catch(const std::bad_alloc&){return CellParameterDefaultFailure{E::kResourceLimit};}catch(const std::length_error&){return CellParameterDefaultFailure{E::kResourceLimit};}

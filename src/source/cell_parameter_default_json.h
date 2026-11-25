@@ -12,6 +12,7 @@ inline nlohmann::json CellParameterDefaultJson(const CellParameterDefaultDiagnos
   if(d.evidence.use)j["use"]=d.evidence.use->value;
   if(d.verified){j["initial_store"]=TreeLocationJson(d.initial_store);j["test"]=TreeLocationJson(d.test);
     if(d.creation)j["creation"]=TreeLocationJson(*d.creation);
+    else if(d.literal)j["literal"]=TreeLocationJson(*d.literal);
     else {j["read"]=TreeLocationJson(d.read);j["guard"]=TreeLocationJson(d.guard);}
     j["fallback_store"]=TreeLocationJson(d.fallback_store);
     if(d.body)j["body"]=d.body->value;}
@@ -32,9 +33,12 @@ inline std::optional<CellParameterDefaultDiagnostic> ParseCellParameterDefault(c
     for(auto [name,out]:{std::pair{"initial_store",&d.initial_store},{"test",&d.test},{"fallback_store",&d.fallback_store}}) {
       if(!j.contains(name))return {};auto v=ParseTreeLocation(j[name]);if(!v)return {};*out=*v;
     }
-    if(j.contains("creation")) {
-      if(d.evidence.outer||j.contains("read")||j.contains("guard"))return {};
-      auto v=ParseTreeLocation(j["creation"]);if(!v||!v->operation)return {};d.creation=*v;
+    if(j.contains("creation")||j.contains("literal")) {
+      if(d.evidence.outer||j.contains("read")||j.contains("guard")||
+          (j.contains("creation")&&j.contains("literal")))return {};
+      const bool creation=j.contains("creation");
+      auto v=ParseTreeLocation(j[creation?"creation":"literal"]);if(!v||!v->operation)return {};
+      (creation?d.creation:d.literal)=*v;
     } else {
       if(!d.evidence.outer)return {};
       for(auto [name,out]:{std::pair{"read",&d.read},{"guard",&d.guard}}) {

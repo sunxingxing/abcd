@@ -24,9 +24,12 @@ export function make(register) {
              replace(value) { array = value; } };
   };
 }
+export function scalar(callback = () => 2, flag = false, count = 2.75, label = "snow \\u2603", value = null) {
+  return () => [callback, flag, count, label, value];
+}
 `;
 
-function verify({ open, make }) {
+function verify({ open, make, scalar }) {
   assert.equal(open.length, 1);
   const head = {};
   const first = open(head);
@@ -65,6 +68,16 @@ function verify({ open, make }) {
   created.replace(given);
   assert.equal(created.array(), given);
   assert.equal(again.callback()(), 3);
+
+  assert.equal(scalar.length, 0);
+  const [callback, ...defaults] = scalar()();
+  assert.equal(callback(), 2);
+  assert.deepEqual(defaults, [false, 2.75, "snow ☃", null]);
+  const suppliedCallback = () => 9;
+  assert.deepEqual(scalar(suppliedCallback, null, 0, "", false)(),
+    [suppliedCallback, null, 0, "", false]);
+  assert.deepEqual(scalar(undefined, true, undefined, "provided", undefined)().slice(1),
+    [true, 2.75, "provided", null]);
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "abcd-captured-aggregate-defaults-"));

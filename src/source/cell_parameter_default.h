@@ -23,7 +23,15 @@ struct CellParameterAllocation {
   AggregateKind kind;
   bool operator==(const CellParameterAllocation&) const = default;
 };
-using CellParameterSource = std::variant<CellParameterCapture, CellParameterFunction, CellParameterAllocation>;
+struct CellParameterLiteral {
+  // An immediate identifies its actual input use. Equal constants from other
+  // operations are not aliases of this materialization.
+  std::optional<analysis::OpId> materialization;
+  std::variant<analysis::UseId, abc::PoolIndex> value;
+  bool operator==(const CellParameterLiteral&) const = default;
+};
+using CellParameterSource = std::variant<CellParameterCapture, CellParameterFunction,
+    CellParameterAllocation, CellParameterLiteral>;
 // Four identities: raw entry, initialized source formal (parameter ordinal),
 // allocated body cell, and initializer occurrence. No source symbol is allocated.
 struct CellParameterDefault {
@@ -33,9 +41,10 @@ struct CellParameterDefault {
   ParameterCellIdentity destination;
   CellParameterSource source;
   analysis::OpId Initializer() const {
-    return std::visit([](const auto& value) {
+    return std::visit([this](const auto& value) {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, CellParameterCapture>) return value.read;
+      else if constexpr (std::is_same_v<T, CellParameterLiteral>) return value.materialization.value_or(fallback_store);
       else { static_assert(std::is_same_v<T, CellParameterFunction> || std::is_same_v<T, CellParameterAllocation>); return value.creation; }
     }, source);
   }

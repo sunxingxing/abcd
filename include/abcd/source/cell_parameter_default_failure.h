@@ -35,6 +35,7 @@ struct CellParameterDefaultDiagnostic {
   TreeLocation initial_store, test, read, guard, fallback_store;
   std::optional<TreeLocation> creation;
   std::optional<analysis::WorkBlockId> body;
+  std::optional<TreeLocation> literal;
 };
 }
 #endif

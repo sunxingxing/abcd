@@ -270,11 +270,16 @@ struct OriginalParameterFunction {
   FunctionOwnerId child;
   std::vector<SymbolId> captures;
 };
+struct OriginalParameterLiteral {
+  // Pool strings have already been resolved by the signature adapter. Retain
+  // the text so subsequent tree projections cannot replace its contents.
+  std::optional<std::u16string> text;
+};
 struct OriginalParameterDefault {
   CellParameterDefault proof;
   ExprId initializer;
   SymbolId parameter;
-  std::variant<SymbolId, OriginalParameterFunction, AggregateKind> source;
+  std::variant<SymbolId, OriginalParameterFunction, AggregateKind, OriginalParameterLiteral> source;
 };
 struct OriginalParameterDefaults {
   std::shared_ptr<const analysis::ValueProgram> input;

@@ -1,4 +1,5 @@
 #include "cell_parameter_default.h"
+#include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "abcd/source/source_tree.h"
 #include <algorithm>
@@ -10,6 +11,18 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error = CellParameterDefaultError;
+struct CanonicalValue {
+  ValueOperand operand;
+  ValueId root;
+};
+bool IsSignatureImmediate(const ValueOperand& value) {
+  if (const auto* special = std::get_if<SpecialValue>(&value)) {
+    return *special == SpecialValue::kUndefined || *special == SpecialValue::kNull ||
+        *special == SpecialValue::kTrue || *special == SpecialValue::kFalse;
+  }
+  return std::holds_alternative<analysis::IntegerLiteral>(value) ||
+      std::holds_alternative<Float64Bits>(value);
+}
 std::optional<AggregateKind> EmptyAllocation(const ValueOp& op) {
   if (op.life != ValueLife::kLive || !op.result || op.use_count ||
       op.normal != LanguageEffect::kAllocation) return {};
@@ -58,16 +71,16 @@ class Analysis {
     Size(canonical_,g_.values.size());Size(colors_,g_.values.size());Reserve(path_,g_.values.size());
     // Copy identity is computed once even for reverse-numbered definitions.
     for(std::uint32_t i=0;i<g_.values.size();++i) {
-      Step();if(colors_[i]==2)continue;ValueId v{i};path_.clear();ValueOperand end=v;
+      Step();if(colors_[i]==2)continue;ValueId v{i};path_.clear();CanonicalValue end{v,v};
       for(;;) {
         Step();Require(v.value<g_.values.size(),Error::kCorrespondence);
         if(colors_[v.value]==2){end=canonical_[v.value];break;}
         Require(colors_[v.value]!=1,Error::kCorrespondence);colors_[v.value]=1;path_.push_back(v);
         const auto* def=std::get_if<OpResult>(&g_.values[v.value].origin);
-        if(!def||!std::holds_alternative<ValueCopy>(g_.ops[def->op.value].operation)||g_.ops[def->op.value].life!=ValueLife::kLive){end=v;break;}
+        if(!def||!std::holds_alternative<ValueCopy>(g_.ops[def->op.value].operation)||g_.ops[def->op.value].life!=ValueLife::kLive){end={v,v};break;}
         const auto& op=g_.ops[def->op.value];Require(op.use_count==1&&op.result==v&&Pure(op),Error::kCorrespondence);
-        end=g_.uses[op.first_use.value].operand;
-        if(const auto* next=std::get_if<ValueId>(&end))v=*next;else break;
+        end={g_.uses[op.first_use.value].operand,v};
+        if(const auto* next=std::get_if<ValueId>(&end.operand))v=*next;else break;
       }
       for(const auto x:path_){Step();canonical_[x.value]=end;colors_[x.value]=2;}
     }
@@ -148,12 +161,16 @@ class Analysis {
           Require(!fallback,Error::kBodyState);fallback=a.operation;
         }}
       Require(fallback.has_value(),Error::kBodyState);d.fallback_store=*fallback;
-      const auto producer=Producer(Operand(*fallback,OperandRole::kStoredValue));Require(producer.has_value(),Error::kOuterBinding);
-      if(std::holds_alternative<ValueFunctionCreation>(Op(*producer).operation)) {
+      const auto use=FindOperand(*fallback,OperandRole::kStoredValue);
+      const auto producer=Producer(Canon(g_.uses[use.value].operand));
+      if(const auto literal=Literal(use)) {
+        d.source=*literal;
+      } else if(producer&&std::holds_alternative<ValueFunctionCreation>(Op(*producer).operation)) {
         d.source=CellParameterFunction{*producer};
-      } else if (const auto kind = EmptyAllocation(Op(*producer))) {
+      } else if (const auto kind = producer ? EmptyAllocation(Op(*producer)) : std::nullopt) {
         d.source = CellParameterAllocation{*producer, *kind};
       } else {
+        Require(producer.has_value(),Error::kOuterBinding);
         CellParameterCapture capture;capture.read=*producer;
         Require(c_.operations[capture.read.value].has_value(),Error::kOuterBinding);capture.cell=*c_.operations[capture.read.value];
         const auto* incoming=std::get_if<IncomingCell>(&c_.cells[capture.cell.value].storage);Require(incoming,Error::kOuterBinding);capture.identity={incoming->depth,incoming->slot};failure_.outer=capture.identity;
@@ -177,6 +194,7 @@ class Analysis {
       const auto* local=std::get_if<AllocatedCell>(&c_.cells[d.local.value].storage);
       Require(local&&local->allocation==d.destination.allocation&&local->slot.value==d.destination.slot.value,Error::kLocalCell);
       const auto* capture=std::get_if<CellParameterCapture>(&d.source);
+      const auto* literal=std::get_if<CellParameterLiteral>(&d.source);
       if(capture) {
         Require(capture->cell.value<c_.cells.size(),Error::kCorrespondence);
         Require(d.local!=capture->cell,Error::kAlias);
@@ -197,7 +215,15 @@ class Analysis {
       Require(std::holds_alternative<ValueLexicalStore>(init.operation)&&c_.operations[d.initial_store.value]==d.local&&
           Same(Operand(d.initial_store,OperandRole::kStoredValue),d.entry)&&Before(d.destination.allocation,d.initial_store)&&Before(d.initial_store,d.test),Error::kLocalCell);
       Require(std::holds_alternative<ValueLexicalLoad>(test.operation)&&test.result&&c_.operations[d.test.value]==d.local,Error::kLocalCell);
-      Require(read.result.has_value()&&Before(d.Initializer(),d.fallback_store),Error::kBodyState);
+      if(d.Initializer()!=d.fallback_store)
+        Require(read.result.has_value()&&Before(d.Initializer(),d.fallback_store),Error::kBodyState);
+      const auto operand=FindOperand(d.fallback_store,OperandRole::kStoredValue);
+      Require(std::holds_alternative<ValueLexicalStore>(store.operation)&&c_.operations[d.fallback_store.value]==d.local,Error::kBodyState);
+      if(literal) {
+        Require(Literal(operand)==*literal&&!exit_[d.Initializer().value],Error::kCorrespondence);
+      } else {
+        Require(read.result&&Same(g_.uses[operand.value].operand,*read.result),Error::kBodyState);
+      }
       if(capture) {
         const auto& guard=Op(capture->guard);
         Require(std::holds_alternative<ValueLexicalLoad>(read.operation)&&read.result&&c_.operations[capture->read.value]==capture->cell&&
@@ -209,7 +235,7 @@ class Analysis {
         At(capture->guard);Require(exit_[capture->guard.value].has_value(),Error::kCatchState);
         const auto& exit=g_.exceptional_exits[*exit_[capture->guard.value]];
         Require(!exit.handler&&exit.origin==guard.origin&&exit.before_throw==guard.before_throw,Error::kCatchState);
-      } else {
+      } else if(!literal) {
         if (const auto* allocation = std::get_if<CellParameterAllocation>(&d.source)) {
           Require(EmptyAllocation(read) == allocation->kind, Error::kCorrespondence);
         } else {
@@ -230,8 +256,6 @@ class Analysis {
           Require(false,Error::kBodyState);break;
         }
       }
-      Require(std::holds_alternative<ValueLexicalStore>(store.operation)&&c_.operations[d.fallback_store.value]==d.local&&
-          Same(Operand(d.fallback_store,OperandRole::kStoredValue),*read.result),Error::kBodyState);
       const auto& binary=Op(d.comparison);const auto* comparison=std::get_if<ValueBinary>(&binary.operation);
       Require(comparison&&binary.result&&Pure(binary)&&(comparison->op==BinaryOperator::kStrictEqual||comparison->op==BinaryOperator::kStrictNotEqual),Error::kParameterIdentity);
       const auto a=Operand(d.comparison,OperandRole::kLeft),b=Operand(d.comparison,OperandRole::kRight);
@@ -256,8 +280,12 @@ class Analysis {
         Require(region_[Op(capture->guard).block.value]==2*i+1&&!role_[capture->guard.value],Error::kBodyState);
         role_[capture->guard.value]=static_cast<std::uint32_t>(i+1);
       }
-      for(const auto id:{d.initial_store,d.test,d.comparison,d.branch,d.Initializer(),d.fallback_store}) {
+      for(const auto id:{d.initial_store,d.test,d.comparison,d.branch,d.fallback_store}) {
         Require(!role_[id.value],Error::kCorrespondence);role_[id.value]=static_cast<std::uint32_t>(i+1);
+      }
+      if(d.Initializer()!=d.fallback_store) {
+        Require(!role_[d.Initializer().value],Error::kCorrespondence);
+        role_[d.Initializer().value]=static_cast<std::uint32_t>(i+1);
       }
     }
     // One walk of the entire initialization region. Every original event is
@@ -288,19 +316,21 @@ class Analysis {
     // phi users. Copies preserve identity but cannot hide an extra observation.
     std::vector<std::optional<std::uint32_t>> restricted;Size(restricted,g_.values.size());
     for(std::uint32_t i=0;i<defaults.size();++i){const auto& d=defaults[i];
-      for(const auto v:{d.entry,*Op(d.test).result,*Op(d.Initializer()).result,*Op(d.comparison).result}) {
-        Require(!restricted[v.value],Error::kAlias);restricted[v.value]=i;
+      for(const auto v:{std::optional{d.entry},Op(d.test).result,Op(d.Initializer()).result,Op(d.comparison).result}) {
+        if(!v)continue;
+        Require(!restricted[v->value],Error::kAlias);restricted[v->value]=i;
       }}
     for(std::uint32_t i=0;i<g_.uses.size();++i) {
       Step();const auto& u=g_.uses[i];if(u.life!=ValueLife::kLive)continue;
-      const auto value=Canon(u.operand);const auto* v=std::get_if<ValueId>(&value);if(!v||!restricted[v->value])continue;
-      const auto& d=defaults[*restricted[v->value]];Context(d);failure_.use=UseId{i};
+      const auto* input=std::get_if<ValueId>(&u.operand);if(!input)continue;
+      const auto v=canonical_[input->value].root;if(!restricted[v.value])continue;
+      const auto& d=defaults[*restricted[v.value]];Context(d);failure_.use=UseId{i};
       const auto* owner=std::get_if<OpId>(&u.owner);Require(owner,Error::kPrefixObservation);At(*owner);
       if(std::holds_alternative<ValueCopy>(Op(*owner).operation)&&Pure(Op(*owner)))continue;
       bool allowed=false;
-      if(*v==d.entry)allowed=*owner==d.initial_store&&u.role==OperandRole::kStoredValue;
-      else if(*v==*Op(d.test).result)allowed=*owner==d.comparison;
-      else if(*v==*Op(d.comparison).result)allowed=*owner==d.branch&&u.role==OperandRole::kCondition;
+      if(v==d.entry)allowed=*owner==d.initial_store&&u.role==OperandRole::kStoredValue;
+      else if(v==*Op(d.test).result)allowed=*owner==d.comparison;
+      else if(v==*Op(d.comparison).result)allowed=*owner==d.branch&&u.role==OperandRole::kCondition;
       else {
         const auto* capture=std::get_if<CellParameterCapture>(&d.source);
         allowed=(capture&&*owner==capture->guard&&u.role==OperandRole::kGuardValue)||(*owner==d.fallback_store&&u.role==OperandRole::kStoredValue);
@@ -320,7 +350,7 @@ class Analysis {
   const ValueOp& Op(OpId id){Require(id.value<g_.ops.size(),Error::kCorrespondence);return g_.ops[id.value];}
   static bool Pure(const ValueOp& op){return op.normal==LanguageEffect::kNone&&op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible;}
   bool Before(OpId a,OpId b){const auto& x=Op(a);const auto& y=Op(b);return x.block==y.block?x.order<y.order:dom_.Dominates({x.block.value},{y.block.value});}
-  ValueOperand Canon(const ValueOperand& v) const {const auto* id=std::get_if<ValueId>(&v);return id?canonical_[id->value]:v;}
+  ValueOperand Canon(const ValueOperand& v) const {const auto* id=std::get_if<ValueId>(&v);return id?canonical_[id->value].operand:v;}
   bool Same(const ValueOperand& a,const ValueOperand& b)const {
     const auto x=Canon(a),y=Canon(b);if(x.index()!=y.index())return false;
     if(const auto* v=std::get_if<ValueId>(&x))return *v==std::get<ValueId>(y);
@@ -328,10 +358,30 @@ class Analysis {
     if(const auto* v=std::get_if<analysis::IntegerLiteral>(&x))return v->value==std::get<analysis::IntegerLiteral>(y).value;
     return std::get<Float64Bits>(x).value==std::get<Float64Bits>(y).value;
   }
-  ValueOperand Operand(OpId id,OperandRole role) {
-    const auto& op=Op(id);std::optional<ValueOperand> result;
-    for(std::uint32_t j=0;j<op.use_count;++j){Step();const auto& u=g_.uses[op.first_use.value+j];if(u.role==role){Require(!result,Error::kCorrespondence);result=Canon(u.operand);}}
+  UseId FindOperand(OpId id,OperandRole role) {
+    const auto& op=Op(id);std::optional<UseId> result;
+    for(std::uint32_t j=0;j<op.use_count;++j){Step();const UseId use{op.first_use.value+j};if(g_.uses[use.value].role==role){Require(!result,Error::kCorrespondence);result=use;}}
     Require(result.has_value(),Error::kCorrespondence);return *result;
+  }
+  ValueOperand Operand(OpId id,OperandRole role) {return Canon(g_.uses[FindOperand(id,role).value].operand);}
+  std::optional<CellParameterLiteral> Literal(UseId use) {
+    const auto& input=g_.uses[use.value];
+    if(input.life!=ValueLife::kLive||input.purpose!=ReadPurpose::kOperand)return {};
+    const auto* value=std::get_if<ValueId>(&input.operand);
+    if(!value) {
+      if(IsSignatureImmediate(input.operand))return CellParameterLiteral{{},use};
+      return {};
+    }
+    const auto producer=Producer(canonical_[value->value].root);
+    if(!producer)return {};
+    if(const auto immediate=ImmediateCopyOperand(g_,*producer);immediate&&IsSignatureImmediate(*immediate))
+      return CellParameterLiteral{producer,Op(*producer).first_use};
+    const auto& op=Op(*producer);
+    const auto* text=std::get_if<ValueString>(&op.operation);
+    if(text&&text->kind==PoolTextKind::kString&&op.life==ValueLife::kLive&&Pure(op)&&!op.use_count&&
+        op.result&&g_.values[op.result->value].domain.IsLanguage())
+      return CellParameterLiteral{producer,text->string};
+    return {};
   }
   std::optional<OpId> Producer(const ValueOperand& v) const {const auto* id=std::get_if<ValueId>(&v);if(!id)return {};const auto* p=std::get_if<OpResult>(&g_.values[id->value].origin);return p?std::optional{p->op}:std::nullopt;}
   template<class Visit> void Walk(WorkBlockId start,WorkBlockId stop,Visit visit) {
@@ -352,7 +402,7 @@ class Analysis {
   const ValueProgram& g_;const ValueEnvironments& e_;const CellPlan& c_;const ParameterPlan& p_;
   SemanticBudget initial_,left_;CellParameterDefaultFailure failure_;
   DominatorTree dom_,post_;
-  std::vector<ValueOperand> canonical_;std::vector<std::uint8_t> colors_,prefix_;
+  std::vector<CanonicalValue> canonical_;std::vector<std::uint8_t> colors_,prefix_;
   std::vector<ValueId> path_;std::vector<std::optional<OpId>> guards_,compare_branch_,load_compare_;
   std::vector<std::optional<std::uint32_t>> exit_;
   std::vector<std::uint32_t> role_,region_,walk_color_,guard_counts_;
@@ -391,6 +441,8 @@ CellParameterDefaultDiagnostic DiagnoseCellParameterDefaults(const analysis::Val
       d.initial_store=OperationLocation(g,item.initial_store,method);d.test=OperationLocation(g,item.test,method);
       if(const auto* capture=std::get_if<CellParameterCapture>(&item.source)) {
         d.evidence.outer=capture->identity;d.read=OperationLocation(g,capture->read,method);d.guard=OperationLocation(g,capture->guard,method);
+      } else if(std::holds_alternative<CellParameterLiteral>(item.source)) {
+        d.literal=OperationLocation(g,item.Initializer(),method);
       } else d.creation=OperationLocation(g,item.Initializer(),method);
       d.fallback_store=OperationLocation(g,item.fallback_store,method);d.body=item.join;
     }
