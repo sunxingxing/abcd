@@ -17,9 +17,6 @@
 #include "phase_predicate_prefix.h"
 
 namespace abcd::source {
-// Defined with the selection proof: reruns its CheckAll on the composed plan.
-bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    bool discover_completed_arms = false);
 namespace {
 using namespace analysis;
 void Require(bool condition) { if (!condition) throw EvaluationError::kOrder; }

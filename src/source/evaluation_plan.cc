@@ -1091,6 +1091,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             });
         if (!plan.literal_fields.objects.empty() || checked_fields) {
           BuildPhasedObjectOperands(graph, plan, selection_budget);
+          if (!plan.literal_fields.objects.empty())
+            RefreshPhaseSelectionExecutions(graph, plan, selection_budget, true);
           ComposePhaseExpressions(graph, plan, selection_budget);
         }
         BuildComposedSelectionOperands(graph, plan, selection_budget);

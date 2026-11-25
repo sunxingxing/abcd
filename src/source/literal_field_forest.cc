@@ -239,7 +239,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     // arguments may execute after the callee and before allocation. The
     // composition verifier independently consumes every argument interval in
     // source order before it can restore the saved member Reference.
-    if (!order.Before(graph, candidate.allocation, call.block, call.order))
+    if (!order.Before(graph, candidate.last, call.block, call.order))
       continue;
     Require(object_indices[candidate.allocation.value].has_value());
     const auto start = result.prefixes.size();
@@ -300,9 +300,9 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       ++cursor.field;
       cursor.child_finished = false;
     }
+    // This interval ends at the last definition. Sibling arguments after it
+    // are checked by the consumer's operand schedule.
     if (complete && previous == candidate.last &&
-        order.after[previous.value] == candidate.call &&
-        order.before[candidate.call.value] == EffectPredecessor{previous} &&
         !phases.HasCatchCopies(candidate.allocation) &&
         (allocation.exceptional != ExceptionalCompletion::kMayThrow ||
          phases.SameCatch(candidate.allocation, candidate.call))) {
