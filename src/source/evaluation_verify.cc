@@ -455,11 +455,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require(has_phi == plan.phis.has_value(), Error::kLivePhi);
     Require(plan.exceptions.has_value() == (flow == EvaluationFlow::kPhased && has_phi), Error::kLivePhi);
     if (plan.exceptions) {
-      auto projection=ExceptionCopyProjection::kOriginal;
-      if(for_of)for(const auto& region:for_of->ownership.Summary().regions)
-        for(const auto& range:region.boundary->protected_ranges) {
-          step();projection=ExceptionCopyProjection::kForOfClose;
-        }
+      const auto projection = plan.for_of ? ExceptionCopyProjection::kForOfProtocol :
+          ExceptionCopyProjection::kOriginal;
       const auto checked = VerifyExceptionCopies(graph, *plan.phis, *plan.exceptions, {bytes, work},
           for_of_uses, projection, checked_phis);
       if (const auto* error = std::get_if<ExceptionCopyError>(&checked)) {
