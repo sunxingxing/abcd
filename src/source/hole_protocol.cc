@@ -1,6 +1,7 @@
 #include "hole_protocol.h"
 #include "for_of_evaluation_plan.h"
 #include "evaluation_input_scope.h"
+#include "environment_renewal_binding.h"
 
 #include <algorithm>
 #include <new>
@@ -84,7 +85,8 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
           Require(produced->op.value < graph.ops.size());
           const auto& operation = graph.ops[produced->op.value].operation;
           Require(std::holds_alternative<ValueHole>(operation) ||
-                      std::holds_alternative<ValueCopy>(operation),
+                      std::holds_alternative<ValueCopy>(operation) ||
+                      CarriedTransferRole(graph, produced->op) == EnvironmentRenewalRole::kTransferRead,
                   Error::kEscape);
         } else
           Require(std::holds_alternative<PhiDefinition>(value.origin),
@@ -272,6 +274,7 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       if (std::holds_alternative<ValueCopy>(op.operation) ||
           comparisons[id.value])
         continue;
+      if (IsCarriedRestoreOperand(graph, id, use)) continue;
       if (std::holds_alternative<ValueClassCreation>(op.operation)) {
         Require(kinds == ValueKinds::Hole() && use.role == OperandRole::kHeritage &&
             use.purpose == ReadPurpose::kProtocol && op.use_count == 1, Error::kEscape);

@@ -8,7 +8,9 @@ namespace abcd::source {
 struct NotCellRead {};
 struct IncomingInitialization {};
 struct StoredInitialization { analysis::OpId store; };
-using CellReadInitialization = std::variant<NotCellRead, IncomingInitialization, StoredInitialization>;
+struct CarriedSnapshotRead {};
+using CellReadInitialization = std::variant<NotCellRead, IncomingInitialization,
+    StoredInitialization, CarriedSnapshotRead>;
 struct CellInitializations {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;

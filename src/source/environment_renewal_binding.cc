@@ -4,6 +4,7 @@
 #include <tuple>
 
 #include "carried_declarations.h"
+#include "environment_carry_placement.h"
 #include "original_flow.h"
 namespace abcd::source {
 void VerifyRenewalInput(const analysis::ValueProgram& graph,
@@ -31,6 +32,53 @@ void VerifyRenewalTopologyInput(const analysis::ValueProgram& graph,
               TreeStructureError::kOwnership);
   // The working environment check independently rebinds the original
   // phases/operations. This admits that check under the topology-only premise.
+}
+analysis::EnvironmentRenewalRole CarriedTransferRole(const analysis::ValueProgram& graph,
+                                                     analysis::OpId id) {
+  using namespace analysis;
+  using Role = EnvironmentRenewalRole;
+  const auto& owner = graph.environment_renewal;
+  if (!owner || !owner->CarriedTopology() || !owner->flow || !owner->ssa || id.value >= graph.ops.size())
+    return Role::kOrdinary;
+  const auto& op = graph.ops[id.value];
+  if (op.origin.value >= graph.origins.size() || op.block.value >= graph.phases.size()) return Role::kOrdinary;
+  if (op.exceptional != ExceptionalCompletion::kImpossible || op.before_throw != LanguageEffect::kNone)
+    return Role::kOrdinary;
+  const auto site = graph.origins[op.origin.value].site;
+  if (site.value >= owner->proof.coverage.size()) return Role::kOrdinary;
+  const auto role = owner->proof.coverage[site.value];
+  if (role != Role::kTransferRead && role != Role::kTransferStore) return Role::kOrdinary;
+  const auto access = role == Role::kTransferRead ? LanguageEffect::kLexicalRead : LanguageEffect::kLexicalWrite;
+  if (op.normal != (LanguageEffect::kEnvironmentRead | access)) return Role::kOrdinary;
+  const auto& before = graph.phases[op.block.value];
+  if (before.input.value >= owner->flow->nodes.size()) return Role::kOrdinary;
+  const auto& raw = owner->flow->nodes[before.input.value];
+  if (raw.phase != ExceptionPhase::kBefore || raw.instruction.value != site.value ||
+      raw.successor_count != 1 || raw.successors[0].kind != ExceptionArcKind::kNormal)
+    return Role::kOrdinary;
+  const auto commit = raw.successors[0].target;
+  const auto working = CarriedWorkingOperation(graph, commit);
+  if (!working || working->first != id) return Role::kOrdinary;
+  if (role == Role::kTransferStore)
+    return std::holds_alternative<ValueLexicalStore>(op.operation) ? role : Role::kOrdinary;
+  const auto result = owner->ssa->Write(commit);
+  return std::holds_alternative<ValueLexicalLoad>(op.operation) && result &&
+      result->value < graph.input.values.size() && op.result == graph.input.values[result->value]
+      ? role : Role::kOrdinary;
+}
+bool IsCarriedRestoreOperand(const analysis::ValueProgram& graph, analysis::OpId id,
+                             const analysis::OperandUse& use) {
+  using namespace analysis;
+  if (CarriedTransferRole(graph, id) != EnvironmentRenewalRole::kTransferStore) return false;
+  const auto& op = graph.ops[id.value];
+  const auto& before = graph.phases[op.block.value];
+  const auto reads = graph.environment_renewal->ssa->Reads(before.input);
+  const auto* value = std::get_if<ValueId>(&use.operand);
+  return reads.size() == 1 && reads[0].value.value < graph.input.values.size() && value &&
+      *value == graph.input.values[reads[0].value.value] && use.input &&
+      use.input->site == before.instruction && use.input->ordinal == reads[0].ordinal &&
+      use.owner == decltype(use.owner){id} && use.role == OperandRole::kStoredValue &&
+      use.purpose == ReadPurpose::kOperand && use.life == ValueLife::kLive && !use.incoming;
 }
 }  // namespace abcd::source
 

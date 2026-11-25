@@ -1,4 +1,5 @@
 #include "cell_initialization.h"
+#include "environment_renewal_binding.h"
 
 #include <limits>
 #include <new>
@@ -38,6 +39,21 @@ bool Language(const analysis::ValueProgram& graph, const analysis::ValueOperand&
   return std::holds_alternative<analysis::IntegerLiteral>(operand) ||
       std::holds_alternative<analysis::Float64Bits>(operand);
 }
+bool SnapshotDomain(analysis::ValueKinds domain) {
+  return domain == analysis::ValueKinds::Hole() || (domain.Contains(analysis::VmValueKind::kHole) &&
+      domain.WithoutHole().IsLanguage());
+}
+bool CarriedSnapshot(const analysis::ValueProgram& graph, analysis::OpId id) {
+  const auto& op = graph.ops[id.value];
+  return op.result && SnapshotDomain(graph.values[op.result->value].domain) &&
+      CarriedTransferRole(graph, id) == analysis::EnvironmentRenewalRole::kTransferRead;
+}
+bool CarriedRestore(const analysis::ValueProgram& graph, analysis::OpId id) {
+  const auto& use = graph.uses[graph.ops[id.value].first_use.value];
+  const auto* value = std::get_if<analysis::ValueId>(&use.operand);
+  return value && SnapshotDomain(graph.values[value->value].domain) &&
+      IsCarriedRestoreOperand(graph, id, use);
+}
 struct InitializationFlow {
   analysis::DominatorTree dominance;
   std::vector<std::optional<analysis::WorkBlockId>> commits;
@@ -57,6 +73,7 @@ InitializationFlow Prepare(const analysis::ValueProgram& graph,
   Require(writes == analysis::ClosureWrites::kUnknown || writes == analysis::ClosureWrites::kLanguage, Error::kClosure);
   for (const auto& op : graph.ops) {
     quota.Step(); if (op.life != analysis::ValueLife::kLive) continue;
+    const analysis::OpId id{static_cast<std::uint32_t>(&op - graph.ops.data())};
     // Pinned RuntimeCreateObjectHavingMethod may clone methods capturing the
     // current environment. An unresolved buffer is not a pure-data literal.
     const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -65,9 +82,9 @@ InitializationFlow Prepare(const analysis::ValueProgram& graph,
         (object && object->literal))
       Require(writes == analysis::ClosureWrites::kLanguage, Error::kClosure);
     if (std::holds_alternative<analysis::ValueLexicalStore>(op.operation))
-      Require(Language(graph, graph.uses[op.first_use.value].operand), Error::kDomain);
+      Require(Language(graph, graph.uses[op.first_use.value].operand) || CarriedRestore(graph, id), Error::kDomain);
     if (std::holds_alternative<analysis::ValueLexicalLoad>(op.operation))
-      Require(graph.values[op.result->value].domain.IsLanguage(), Error::kDomain);
+      Require(graph.values[op.result->value].domain.IsLanguage() || CarriedSnapshot(graph, id), Error::kDomain);
   }
   InitializationFlow result;
   if (mode == InitializationMode::kPhased) quota.Size(result.commits, graph.ops.size());
@@ -128,6 +145,9 @@ std::variant<std::uint64_t, CellInitializationError> VerifyInitializations(
       if (op.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueLexicalLoad>(op.operation)) {
         Require(std::holds_alternative<NotCellRead>(plan.reads[i]), Error::kWitness); continue;
       }
+      if (CarriedSnapshot(graph, {static_cast<std::uint32_t>(i)})) {
+        Require(std::holds_alternative<CarriedSnapshotRead>(plan.reads[i]), Error::kWitness); continue;
+      }
       const auto cell = *cells.operations[i]; const auto& storage = cells.cells[cell.value].storage;
       if (std::holds_alternative<IncomingCell>(storage)) {
         Require(std::holds_alternative<IncomingInitialization>(plan.reads[i]), Error::kWitness); continue;
@@ -135,7 +155,8 @@ std::variant<std::uint64_t, CellInitializationError> VerifyInitializations(
       const auto* witness = std::get_if<StoredInitialization>(&plan.reads[i]);
       Require(witness && witness->store.value < graph.ops.size() && cells.operations[witness->store.value] == cell &&
           graph.ops[witness->store.value].life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueLexicalStore>(graph.ops[witness->store.value].operation), Error::kWitness);
+          std::holds_alternative<analysis::ValueLexicalStore>(graph.ops[witness->store.value].operation) &&
+          Language(graph, graph.uses[graph.ops[witness->store.value].first_use.value].operand), Error::kWitness);
       const auto allocation = std::get<AllocatedCell>(storage).allocation;
       Require(Before(graph, dom, allocation, witness->store) &&
           Before(graph, dom, witness->store, {static_cast<std::uint32_t>(i)}), Error::kUninitialized);
@@ -185,7 +206,9 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
       for (auto cell = heads[id.value]; cell; cell = next[cell->value]) set(*cell, {});
       if (!cells.operations[id.value]) return;
       const auto cell = *cells.operations[id.value]; const auto& op = graph.ops[id.value];
-      if (std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) set(cell, id);
+      if (std::holds_alternative<analysis::ValueLexicalStore>(op.operation))
+        set(cell, Language(graph, graph.uses[op.first_use.value].operand) ? std::optional{id} : std::nullopt);
+      else if (CarriedSnapshot(graph, id)) plan.reads[id.value] = CarriedSnapshotRead{};
       else if (std::holds_alternative<IncomingCell>(cells.cells[cell.value].storage)) plan.reads[id.value] = IncomingInitialization{};
       else { Require(state[cell.value].has_value(), Error::kUninitialized); plan.reads[id.value] = StoredInitialization{*state[cell.value]}; }
     };

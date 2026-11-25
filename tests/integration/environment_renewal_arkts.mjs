@@ -52,12 +52,67 @@ function trace(collect, reenter, count, rejected, name) {
   return events;
 }
 
-function compile(input, abc, level) {
-  execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
+function compile(input, abc, level, api = 18) {
+  execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', `--target-api-version=${api}`,
     `--opt-level=${level}`, `--output=${abc}`, input]);
 }
 
+function branchTrace(collect, pattern, fault) {
+  const events = [], callbacks = [];
+  const original = new Error('callback failure');
+  let current;
+  function step(name) {
+    events.push([name, current]);
+    if (fault === name && current === 1) throw original;
+  }
+  const renderer = {
+    skip(item) { current = item; step('skip'); return (pattern & (1 << item)) !== 0; },
+    load(item) { step('load'); return item % 2 ? undefined : item + 10; },
+    keep(read) { step('keep'); callbacks.push(read); read(); },
+  };
+  const observe = (...args) => events.push(['observe', args]);
+  try { collect([0, 1, 2, 3], renderer, observe); }
+  catch (error) { assert.equal(error, original); events.push(['throw']); }
+  for (const read of callbacks.reverse()) read();
+  return events;
+}
+
+async function checkConditionalSnapshot() {
+  // One arm reaches the replacement without writing the second slot. The
+  // other arm captures its value, which may be undefined, in that generation.
+  const source = `export function collect(items, renderer, observe) {
+    for (let i = 0; i < items.length; ++i) {
+      const item = items[i];
+      if (renderer.skip(item)) renderer.keep(() => observe(items[i]));
+      else {
+        let value = renderer.load(item);
+        renderer.keep(() => observe(value, i));
+      }
+    }
+  }`;
+  const {collect: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+  const input = join(scratch, 'conditional-snapshot.ts');
+  writeFileSync(input, source);
+  let comparisons = 0;
+  for (const api of [12, 18]) for (const level of [0, 2]) {
+    const output = join(scratch, `conditional-snapshot-${api}-O${level}`);
+    const abc = `${output}.abc`;
+    compile(input, abc, level, api);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+    const {collect} = await import(pathToFileURL(join(output, record.source)));
+    for (const pattern of [0, 1, 5, 10, 15]) for (const fault of [null, 'skip', 'load', 'keep']) {
+      assert.deepEqual(branchTrace(collect, pattern, fault), branchTrace(original, pattern, fault));
+      ++comparisons;
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const snapshots = await checkConditionalSnapshot();
   writeFileSync(join(scratch, 'dependency.mjs'), 'export const token = 21;');
   let cases = 0;
   for (const name of ['result', '$tdzRead']) {
@@ -101,7 +156,7 @@ try {
       globalThis.ReferenceError = nativeError;
     }
   }
-  console.log(`${cases} ArkTS carried binding comparisons`);
+  console.log(`${cases} ArkTS carried binding comparisons, ${snapshots} conditional snapshot comparisons`);
 } finally {
   globalThis.ReferenceError = nativeError;
   rmSync(scratch, {recursive: true, force: true});

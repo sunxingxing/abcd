@@ -29,12 +29,14 @@ void Check(bool ok,
   }
 }
 template <class T, class... U>
-T Take(std::variant<U...> v) {
+T Take(std::variant<U...> v, std::source_location site = std::source_location::current()) {
   if (auto* p = std::get_if<T>(&v)) return std::move(*p);
-  std::cerr << "unexpected alternative " << v.index() << '\n';
+  std::cerr << site.file_name() << ':' << site.line() << " unexpected alternative " << v.index() << '\n';
   std::abort();
 }
-enum class ResetVariant { kAlwaysInitialize, kConditional, kObserveMixedPhi };
+enum class ResetVariant {
+  kAlwaysInitialize, kConditional, kObserveMixedPhi, kCarriedConditional, kCarriedObserveMixedPhi
+};
 void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize) {
   // A returning outer iteration reaches the next inner seed with the last
   // inner generation retired. The replacement edge into the inner header
@@ -59,6 +61,7 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   constexpr auto kMixed = std::uint8_t{4};
   constexpr auto kSlot = std::uint8_t{0}; // depth 0, slot 0
   const bool conditional_store = variant != ResetVariant::kAlwaysInitialize;
+  const bool carried = variant == ResetVariant::kCarriedConditional || variant == ResetVariant::kCarriedObserveMixedPhi;
   const auto outer = emit(Op::kLDA_V8, {kOuterCondition});
   const auto done = emit(Op::kJEQZ_IMM8, {0});
   const auto seed = emit(Op::kNEWLEXENV_IMM8, {1});
@@ -70,6 +73,7 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   const auto leave = emit(Op::kJEQZ_IMM8, {0});
   std::optional<std::size_t> skip;
   if (conditional_store) {
+    if (carried) emit(Op::kDEFINEFUNC_IMM8_ID16_IMM8, {0, 0, 0, 0});
     emit(Op::kLDA_V8, {kInitialize});
     skip = emit(Op::kJEQZ_IMM8, {0});
     emit(Op::kLDUNDEFINED);
@@ -93,7 +97,7 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     const auto take_saved = emit(Op::kJMP_IMM8, {0});
     link(literal, emit(Op::kLDUNDEFINED));
     link(take_saved, emit(Op::kSTA_V8, {kMixed}));
-    if (variant == ResetVariant::kObserveMixedPhi)
+    if (variant == ResetVariant::kObserveMixedPhi || variant == ResetVariant::kCarriedObserveMixedPhi)
       observe_mixed = emit(Op::kJEQZ_IMM8, {0});
   }
   link(emit(Op::kJMP_IMM8, {0}), inner);
@@ -123,6 +127,8 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
       Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
   const auto& ssa = *ssa_owner;
   auto renewal = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
+  if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&renewal); failure && !observe_mixed)
+    std::cerr << "renewal at PC " << failure->pc.value << ", error " << static_cast<unsigned>(failure->kind) << '\n';
   if (observe_mixed) {
     const auto failure = Take<EnvironmentRenewalFailure>(std::move(renewal));
     Check(failure.kind == EnvironmentRenewalError::kCoverage && failure.pc.value == *observe_mixed);
@@ -138,7 +144,9 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     Check(pc(proof.tokens[input.phi.value].site) == inner);
     Check(proof.tokens[input.value.value].kind == EnvironmentTokenKind::kAllocation);
   }
-  Check(std::holds_alternative<EnvironmentFlow>(ProjectRenewedEnvironments(flow, ssa, proof)));
+  const auto reset_projection = ProjectRenewedEnvironments(flow, ssa, proof);
+  if (carried) Check(std::get<EnvironmentRenewalFailure>(reset_projection).kind == EnvironmentRenewalError::kSourceScope);
+  else Check(std::holds_alternative<EnvironmentFlow>(reset_projection));
   auto wrong = proof;
   wrong.inputs.pop_back();
   Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyEnvironmentRenewal(flow, ssa, wrong)));
@@ -146,6 +154,12 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   const auto& transfer = proof.transfers.front();
   const auto read_site = flow.nodes[transfer.read.value].instruction;
   const auto store_site = flow.nodes[transfer.store.value].instruction;
+  if (carried) {
+    Check(proof.carries.size() == 1 && proof.resets.empty());
+    Check(proof.coverage[read_site.value] == EnvironmentRenewalRole::kTransferRead);
+    Check(proof.coverage[store_site.value] == EnvironmentRenewalRole::kTransferStore);
+    return;
+  }
   Check(proof.coverage[read_site.value] == EnvironmentRenewalRole::kResetSnapshot);
   Check(proof.coverage[store_site.value] == EnvironmentRenewalRole::kResetRestore);
   wrong = proof;
@@ -961,6 +975,27 @@ int main(int argc, char** argv) {
       repeated.nodes[branch].successor_count = 2;
       repeated.nodes[branch].successors[1] = {initializer,
                                               ExceptionArcKind::kTaken};
+      // Jumping directly to the old store also supplies the accumulator
+      // from the frame snapshot on one path. That merged transport cannot
+      // write a source binding. Re-run the store with an independent value.
+      Check(std::get<EnvironmentRenewalFailure>(prove(repeated)).kind == EnvironmentRenewalError::kCoverage);
+      auto fresh = repeated.instructions.back();
+      ++fresh.pc.value;
+      fresh.operation = ScalarAssignment{Accumulator{}, ScalarValue{IntegerLiteral{0}}};
+      fresh.effects.normal_registers.write = Accumulator{};
+      const InstructionId fresh_instruction{static_cast<std::uint32_t>(repeated.instructions.size())};
+      repeated.instructions.push_back(fresh);
+      const ExceptionNodeId fresh_before{static_cast<std::uint32_t>(repeated.nodes.size())};
+      const ExceptionNodeId fresh_commit{fresh_before.value + 1};
+      auto before = repeated.nodes[appended.value];
+      auto commit = before;
+      before.instruction = commit.instruction = fresh_instruction;
+      commit.phase = ExceptionPhase::kCommit;
+      before.successors[0].target = fresh_commit;
+      commit.successors[0].target = initializer;
+      repeated.nodes.push_back(before);
+      repeated.nodes.push_back(commit);
+      repeated.nodes[branch].successors[1].target = fresh_before;
       auto repetition = Take<EnvironmentRenewal>(prove(repeated));
       Check(std::any_of(repetition.carries.begin(), repetition.carries.end(),
                        [&](const auto& carry) {
@@ -1040,6 +1075,8 @@ int main(int argc, char** argv) {
     CheckFreshSeedAfterOuterBackedge();
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kConditional);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kObserveMixedPhi);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kCarriedConditional);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kCarriedObserveMixedPhi);
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");
