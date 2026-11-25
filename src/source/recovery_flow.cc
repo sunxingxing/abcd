@@ -221,23 +221,24 @@ class FlowBuilder {
     }
     ClearAndResize(result_.statement_semantics,tree_.statements.size());
     result_.statement_order.clear();
-    ClearAndResize(result_.loops,projection_.loops?tree_.statements.size():0);
+    ClearAndResize(result_.loops,0);
     if(projection_.loops) {
       RequireTree(projection_.loops->conditions.size()==tree_.statements.size() &&
           projection_.loops->transitions.size()==tree_.statements.size() &&
           projection_.loops->tail_starts.size()==tree_.statements.size(),Error::kOwnership);
     }
-    budget_.Step(tree_.statements.size());loop_bodies_.resize(tree_.statements.size());
     budget_.Step(tree_.statements.size());repeats_.resize(tree_.statements.size());
     // Grammar owns the retained entry of each native environment. Index once;
     // no optimizer infers first allocation from AST/CFG adjacency or ScopeId.
-    loop_entries_.resize(tree_.statements.size());
-    native_bindings_.resize(tree_.symbols.size());
-    budget_.Step(tree_.statements.size());loop_members_.resize(tree_.statements.size());
-    budget_.Step(tree_.symbols.size());member_next_.resize(tree_.symbols.size());
     RequireTree(projection_.source_scopes.loop_allocations.empty() || projection_.source_scopes.loop_allocations.size()==tree_.symbols.size(),Error::kOwnership);
     for(std::size_t i=0;i<projection_.source_scopes.loop_allocations.size();++i) {
       budget_.Step();if(const auto& native=projection_.source_scopes.loop_allocations[i]) {
+        if (native_bindings_.empty()) {
+          loop_entries_.resize(tree_.statements.size());
+          native_bindings_.resize(tree_.symbols.size());
+          budget_.Step(tree_.statements.size()); loop_members_.resize(tree_.statements.size());
+          budget_.Step(tree_.symbols.size()); member_next_.resize(tree_.symbols.size());
+        }
         RequireTree(native->entry.value<loop_entries_.size() && native->loop.value<loop_entries_.size(),Error::kOwnership);
         RequireTree(!projection_.omitted[native->entry.value] && std::holds_alternative<LoopStmt>(tree_.statements[native->loop.value].statement),Error::kOwnership);
         auto& owner=loop_entries_[native->entry.value];RequireTree(!owner||owner==native->loop,Error::kOwnership);owner=native->loop;
@@ -249,7 +250,7 @@ class FlowBuilder {
         member=*native;
       }
     }
-    native_scopes_=projection_.loops&&std::any_of(native_bindings_.begin(),native_bindings_.end(),[](const auto& member){return member.has_value();});
+    native_scopes_=projection_.loops&&!native_bindings_.empty();
     if(native_scopes_){budget_.Step(tree_.statements.size());Resize(loop_scopes_,tree_.statements.size());}
     Resize(parameter_guards_,
            tree_.parameter_expressions ? tree_.expressions.size() : 0);
@@ -439,11 +440,12 @@ class FlowBuilder {
           }
         }
       }
-      if(const auto& native=native_bindings_[i]) {
+      if(!native_bindings_.empty() && native_bindings_[i]) {
+        const auto& native = native_bindings_[i];
         const auto point=statements_[native->entry.value];
         RequireTree(result.events[point.value].kind==FlowEventKind::kEnterLoopEnvironment && result.events[point.value].loop_environment==native->loop,Error::kOwnership);
         result.bindings[i].allocation=point;
-        if(native_scopes_&&result.loops[native->loop.value]&&result.loops[native->loop.value]->entry_allocation)
+        if(native_scopes_&&!result.loops.empty()&&result.loops[native->loop.value]&&result.loops[native->loop.value]->entry_allocation)
           result.bindings[i].lifetime=LoopBindingLifetime{native->loop};
         else result.bindings[i].lifetime=CompletionOnlyLifetime{};
       }
@@ -1366,7 +1368,7 @@ class FlowBuilder {
   }
   struct IterationProgram {Point start,allocation;};
   std::optional<IterationProgram> IterationCopies(StmtId loop,Point next) {
-    if(!loop_members_[loop.value])return {};
+    if(loop_members_.empty()||!loop_members_[loop.value])return {};
     // ECMA-262 2025 14.7.4.3/.4: first and normal/continue unit replacement.
     // Capture old scalar values before changing CURRENT units. The spec builds
     // an unexposed environment earlier; these plain lexical reads/initializes
@@ -2076,7 +2078,7 @@ class FlowBuilder {
     if(projected(projection_.initializers)||projected(projection_.forwarded_values)||projected(projection_.loop_declarations))
       events_[start.value].provenance=FlowProvenance::kChanged;
     if(projection_.omitted[at.id.value]){events_[start.value].provenance=FlowProvenance::kChanged;events_[start.value].owner.reset();Link(start,context.next);return;}
-    if(const auto loop=loop_entries_[at.id.value]) {
+    if(const auto loop=loop_entries_.empty()?std::nullopt:loop_entries_[at.id.value]) {
       events_[start.value].provenance=FlowProvenance::kChanged;
       events_[start.value].kind=FlowEventKind::kEnterLoopEnvironment;
       events_[start.value].loop_environment=*loop;
@@ -2160,7 +2162,7 @@ class FlowBuilder {
           }
           Link(entered,continuation);Link(start,entered);return;
         }
-        const auto body=loop_bodies_[at.id.value];
+        const auto body=loop_bodies_.empty()?std::nullopt:loop_bodies_[at.id.value];
         const auto first=body?body->first:0;
         const auto tail=projection_.loops?projection_.loops->tail_starts[at.id.value]:std::nullopt;
         if(body||tail)events_[start.value].provenance=FlowProvenance::kChanged;
@@ -2326,6 +2328,11 @@ class FlowBuilder {
           const auto entry_copy=IterationCopies(at.id,condition),repeat_copy=IterationCopies(at.id,increment);
           const auto repeat=repeat_copy?repeat_copy->start:increment;
           repeats_[at.id.value]=repeat;semantics.repeat_point=condition;
+          if (loop_bodies_.empty()) {
+            // Only a projected condition owns these body and phase rows.
+            budget_.Step(tree_.statements.size()); loop_bodies_.resize(tree_.statements.size());
+            Resize(result_.loops, tree_.statements.size());
+          }
           loop_bodies_[node.body.value]=LoopBodyProgram{program->header_count,program->body};
           auto update=context.Child(condition,at.id);
           update.header=HeaderProgram{at.id,LoopCompletionTransfer::kContinue,{},condition,enclosing};
