@@ -21726,3 +21726,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-9712/binding/` 的 `real-clone-pairs.log`、
   `nested-O0-pairs.log`、`nested-O2-pairs.log`、`comparison.json` 和
   `verified-ctest.log`。
+
+### 第 9,712 条完整恢复模块私有 Sendable 类（2026-11-25，Codex）
+
+- `24a2c1f7` 在原有写入核对中收集实际读取的 Sendable 槽。槽和源码
+  声明由入口分配、原始类创建及其存储绑定一次。普通函数和克隆模块的闭包
+  共用同一映射。读取核对原始守卫字符串，合成一次原生绑定读取，异常结果
+  仍归原守卫和实际的 `catch`。
+- 模块入口核对该类在模块自身的词法层执行。检查声明名字和实际类创建，
+  并将名字纳入自由引用防遮蔽校验。该路径覆盖模块私有类，ESM 导入导出、
+  类内名称和动态写入继续由各自的原有证明处理。名字碰撞和未经证明的
+  槽改写不会取得声明或读权限。
+- `LIVCacheWhiteListMatcher`（11393406）导出为 3,743 字节完整 ArkTS，
+  保留 255 条来源位置，包括两个读取 `CacheWhiteElement` 的闭包。
+  SDK API 18 O0/O2 回编译均保留两条读取、两条命名守卫和原始类字段掩码
+  与成员布局。独立 SDK 变体在类声明前得到
+  `ReferenceError: Table is not initialized`，声明后读取同一个类对象，
+  原始和回编译的 Ark VM 结果一致。回编译检查使用原记录的外部模块说明，
+  Ark VM 对比执行的是自包含的变体。同一闭包按分支读取两个私有类的变体，
+  O0/O2 分别保留两种命名 TDZ 错误、两个不同的类及各自的引用身份。
+- 第 9,301 至 9,900 条从 599/600 增至 600/600。其余 599 条清单项
+  及 2,997 份产物逐字节一致。扩展复扫至第 10,500 条，1,200/1,200
+  条完整，进程峰值 RSS 为 169,033,728 字节。定向 CTest 12/12 通过，覆盖 API 12/18
+  的 O0/O2 普通和克隆闭包，以及第 6,463 条凭证筛选回归。证据见
+  `build/review/ordered-9712/declaration/` 的 `LIVCacheWhiteListMatcher.ets`、
+  `verified-comparison.json`、`native-comparison.json`、
+  `two-slots-O{0,2}-recovered-runtime.log` 和 `verified-ctest.log`。
