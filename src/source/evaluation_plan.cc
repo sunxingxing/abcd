@@ -1129,23 +1129,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       bytes += phased_dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
       phased_dominators = {};
     }
-    if (plan.literals) {
-      // All construction proofs have reported their costs at this point.
-      // An unresolved native literal can retry with the actual work remaining.
-      TreeCheckBudget literal_storage({bytes, work});
-      for (const auto& object : plan.literals->objects) {
-        literal_storage.Step();
-        if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
-            !RequiresNativeObjectLiteral(graph, *plan.literals, object, literal_storage)) continue;
-        step(literal_storage.Work());
-        auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
-        evidence.plan_cause = LiteralError::kDefinition;
-        evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
-        measured = true;
-        return EvaluationFailure{Error::kUnsupportedOperation, evidence};
-      }
-      step(literal_storage.Work());
-    }
     if(flow==EvaluationFlow::kNormal){TreeCheckBudget members({bytes,work});BuildMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work());}
     const auto normalized = BuildIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
@@ -1189,6 +1172,23 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       TreeCheckBudget arrays_budget({bytes, work});
       BuildRetainedArrayCommits(graph, plan, arrays_budget, visible);
       admit(arrays_budget.Bytes(), 1); step(arrays_budget.Work());
+    }
+    if (plan.literals) {
+      // Both flow domains have finished projecting native definitions.
+      // An unresolved projection can retry with the actual work remaining.
+      TreeCheckBudget literal_storage({bytes, work});
+      for (const auto& object : plan.literals->objects) {
+        literal_storage.Step();
+        if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
+            !RequiresNativeObjectLiteral(graph, *plan.literals, object, literal_storage)) continue;
+        step(literal_storage.Work());
+        auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
+        evidence.plan_cause = LiteralError::kDefinition;
+        evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
+        measured = true;
+        return EvaluationFailure{Error::kUnsupportedOperation, evidence};
+      }
+      step(literal_storage.Work());
     }
     return {};
   };
