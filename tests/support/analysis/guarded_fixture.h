@@ -1,5 +1,6 @@
 #ifndef ABCD_TEST_GUARDED_FIXTURE_H_
 #define ABCD_TEST_GUARDED_FIXTURE_H_
+#include <algorithm>
 #include <utility>
 
 #include "../../../src/analysis/guarded_reads.h"
@@ -10,17 +11,31 @@ namespace abcd::test {
 using namespace analysis;
 enum class GuardedStoreCase { kPlain, kEffect, kReset, kOutsideCatch };
 enum class GuardedCallCase { kPlain, kForeign, kCatchState, kOutsideCatch, kPureWrapper, kTwoReads, kExtraUse, kSatisfied };
-template<class F> auto WithCapturedExceptionGraph(const abc::MethodBody& body, std::uint32_t registers, F&& inspect) {
+template<class F> auto WithCapturedExceptionGraph(const abc::MethodBody& body, std::uint32_t registers, F&& inspect,
+    std::optional<abc::CodeOffset> sendable_load = {}) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(registers, 0, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
   IdfQuota quota{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
   const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
-  const auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
+  auto captures = std::get<ExceptionCaptures>(PlanExceptionCaptures(flow, environments));
+  if (sendable_load) {
+    const auto commit = std::find_if(flow.nodes.begin(), flow.nodes.end(), [&](const auto& node) {
+      return node.phase == ExceptionPhase::kCommit && flow.instructions[node.instruction.value].pc == *sendable_load;
+    });
+    Check(commit != flow.nodes.end());
+    const auto node = static_cast<std::uint32_t>(commit - flow.nodes.begin());
+    captures.loads.push_back({{node}, ExceptionLoadProof::kSendableClassSlot});
+    std::sort(captures.loads.begin(), captures.loads.end(), [](const auto& a, const auto& b) {
+      return a.commit < b.commit;
+    });
+  }
   IdfQuota value_work{kDefaultSemanticWork};
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, {}, value_work, {},
       PendingExceptionValues::kLanguage, captures.loads, {}, CallResultValues::kLanguage));
-  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values,
+      kDefaultSemanticWork, nullptr,
+      sendable_load ? ExceptionInputDomain::kHoleTransport : ExceptionInputDomain::kLanguage));
   const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
   return inspect(graph, body, input);

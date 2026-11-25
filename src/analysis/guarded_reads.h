@@ -7,8 +7,8 @@ namespace abcd::analysis {
 enum class GuardedReadError : std::uint8_t {
   kInput, kIdentity, kOrder, kEscape, kCatchState, kCorrespondence, kResourceLimit, kWorkLimit
 };
-// Raw evidence, never an initialized-cell premise or source permission. The
-// caller must bind the lexical cell and prove the native TDZ declaration.
+// Evidence for a non-throwing binding read paired with its throwing TDZ
+// check. Source recovery must also prove the binding and its declaration.
 struct GuardedRead {
   OpId read, guard;
   ValueId value;

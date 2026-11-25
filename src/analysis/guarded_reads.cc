@@ -147,7 +147,9 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
             const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
             if (result && result->op.value < graph.ops.size()) {
               const auto read = result->op; const auto& load = graph.ops[read.value];
-              if (std::holds_alternative<ValueLexicalLoad>(load.operation) && load.result == root &&
+              const bool binding_load = std::holds_alternative<ValueLexicalLoad>(load.operation) ||
+                  std::holds_alternative<SendableLoad>(load.operation);
+              if (binding_load && load.result == root &&
                   load.exceptional == ExceptionalCompletion::kImpossible && prior == State{StateKind::kEvent, read} &&
                   dom.Dominates({load.block.value}, {op.block.value})) {
                 if (candidates[read.value]) invalid[read.value] = 1;
