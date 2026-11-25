@@ -22005,3 +22005,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `subtree-publication-first-verification.json`、
   `subtree-publication-12788175-verification.json`、两份 CTest 日志和
   `next-11196/12766528-instructions.jsonl`。
+
+### 第 11,196 条的接收者检查与嵌套实参（2026-11-25，Codex）
+
+- `SkinCenterMySkin`（12764019）的方法 12766528 在 PC 457 先读取
+  成员属性，在 PC 538 用原接收者调用。实参的外层短路、可选调用的
+  空值出口和实际调用结果共用同一 phi。子选择前 PC 487 的接收者检查
+  已由初始化证明解除，却还被选择发现当作待归属的效果，因而没能把
+  内层选择接入外层实参。
+- `3299b9d8` 在分相选择臂及共享条件路径上复用已有的接收者证明。
+  只有被明确解除、且没有待保存异常状态的检查才作为原始位置锚点穿过；
+  属性读取、实际调用、异常派发和各 phi 来边均沿原证明校验。
+- 独立捕获接收者样例的五种形式在 API 12 和 18 的 O2 均由拒绝变为
+  完整。1,080 个行为对照覆盖具名和计算成员、循环、catch、多个
+  短路出口、实参修改外层方法、接收者、getter 求值次数与异常顺序。
+  O0 的独立变体还会在内层选择后建立另一 phi，再通过单独来边转交给
+  外层 phi。分相选择仍缺少这条转交证明。这与守卫被当成效果是两个
+  独立约束。11 项定向 CTest 通过。
+- 真记录完整导出 238,414 字节 ArkTS，记录共 11,687 条位置映射，
+  目标方法 274 条。第 11,101 至 11,700 条由 591/600 提升到 592/600，
+  只改变目标清单项。2,970 份已有文件逐字节一致。`SkinCenterDetail`
+  有一处原条件赋值恢复成原顺序的 `||` 表达式，位置数保持 33,835。
+  两份实物 ArkTS 都通过 SDK API 18 O0/O2 回编译。该批进程峰值 RSS
+  为 260,440,064 字节。证据见 `build/review/ordered-11101/next-11196/`
+  的 `receiver-verification.json`、`receiver-comparison.json`、
+  `guard-red.log`、`receiver-ctest.log` 和 `SkinCenterDetail.diff`。
+- 按顺序剩余的首条为第 11,237 条 `FavCommonDataManager`（12846919）。
+  方法 12847479 的 PC 214 是异常处理路径上的异步状态寄存器复制，
+  当前拒绝为 `kPromiseUse`。原始解码位于
+  `build/review/ordered-11101/next-11237/12847479-instructions.jsonl`。
