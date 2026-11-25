@@ -40,6 +40,21 @@ int main() {
     Check(proof.yields[0].pc.value == 6 && proof.yields[0].mode_pc->value == 8);
     Check(proof.awaits[0].origin == original && proof.yields[0].origin == yielded);
     Check(std::holds_alternative<std::uint64_t>(VerifyRebasedProtocols(view(), proof)));
+    const ProtocolRebaseInput unchanged{before, before, origins, origins, {}, awaits, yields,
+                                       abc::ProfileId::kDynamic1301};
+    const auto kept_protocols = std::get<RebasedProtocols>(RebaseProtocols(unchanged));
+    Check(kept_protocols.awaits[0].pc == awaits[0].pc && kept_protocols.yields[0].pc == yields[0].pc);
+    Check(std::holds_alternative<std::uint64_t>(VerifyRebasedProtocols(unchanged, kept_protocols)));
+    {
+      auto implicit_awaits = awaits;
+      implicit_awaits[0].origin.await = implicit_awaits[0].pc;
+      implicit_awaits[0].origin.mode = implicit_awaits[0].mode_pc;
+      const ProtocolRebaseInput implicit{before, before, {}, {}, {}, implicit_awaits, {},
+                                        abc::ProfileId::kDynamic1301};
+      const auto unchanged_protocols = std::get<RebasedProtocols>(RebaseProtocols(implicit));
+      Check(unchanged_protocols.awaits[0].pc == implicit_awaits[0].pc);
+      Check(std::holds_alternative<std::uint64_t>(VerifyRebasedProtocols(implicit, unchanged_protocols)));
+    }
     auto bad = proof;
     bad.awaits[0].mode_pc = {3};
     Check(std::get<ProtocolRebaseError>(VerifyRebasedProtocols(view(), bad)) == ProtocolRebaseError::kAnchor);
@@ -74,5 +89,11 @@ int main() {
     Check(std::get<ProtocolRebaseError>(RebaseProtocols(view(), {proof.allocated_bytes - 1, proof.work})) == ProtocolRebaseError::kResourceLimit);
     Check(std::get<ProtocolRebaseError>(RebaseProtocols(view(), {proof.allocated_bytes, proof.work - 1})) == ProtocolRebaseError::kWorkLimit);
     Check(proof.work < 600 * n * (1 + std::bit_width(n)));
+    before.instructions[3].branch_target = abc::CodeOffset{12};
+    after.instructions[1].branch_target = abc::CodeOffset{10};
+    before.instructions[3].decoded.branch_delta = after.instructions[1].decoded.branch_delta = 9;
+    Check(std::holds_alternative<RebasedProtocols>(RebaseProtocols(view())));
+    after.instructions[1].branch_target = abc::CodeOffset{11};
+    Check(std::get<ProtocolRebaseError>(RebaseProtocols(view())) == ProtocolRebaseError::kInput);
   }
 }

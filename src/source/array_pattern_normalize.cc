@@ -595,7 +595,7 @@ bool Inside(abc::CodeOffset pc, abc::CodeOffset begin, abc::CodeOffset end) {
 }
 }  // namespace
 
-std::variant<ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
+std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
     const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes) {
   try {
@@ -666,12 +666,7 @@ std::variant<ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
         matches.push_back(std::move(match));
       } catch (const Mismatch&) {}
     }
-    if (matches.empty()) {
-      result.body = body;
-      if (pcs.empty()) for (const auto& site : body.instructions) result.source_pcs.push_back(site.offset);
-      else result.source_pcs.assign(pcs.begin(), pcs.end());
-      return result;
-    }
+    if (matches.empty()) return NoArrayPatternFold{};
     if (matches.size() > bytes / sizeof(FoldRange))
       return abc::MetadataError::kResourceLimit;
     result.folds.reserve(matches.size());

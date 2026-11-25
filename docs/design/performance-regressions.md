@@ -554,3 +554,20 @@ Release 回归通过，覆盖最大可用编号、缺失链接、选择边及作
 首轮正式输出的 130% 峰值门槛只有单 worker 通过，整包时间门槛两档均
 未达到。证据见 `build/review/shared-projection/shared-site-acceptance.log`
 及 `site-scan-*.json`。
+
+### 方法体折叠与协议重定位
+
+数组模式未折叠时，读取与重定位借用同一工作方法体和原始坐标。发生折叠
+时，原方法体移交给原始证据所有者。协议验证沿用第一遍得到的单调映射顺序
+检查分支，不为每条保留指令重新查找目标。实际分支目标、挂起锚点、保护区
+和输入不同的操作数继续校验。测试覆盖原始及重定位坐标、无折叠、错误分支
+和多个挂起点，并让数组模式的 CTest 使用当前构建的导出程序。
+
+24 项定向测试中 23 项通过。`file_generator_return_source_test` 的长方法在
+旧版 `9a18892d` 单独重建及候选中均复现 `draft_error=3`。固定 324 条样本
+的两轮读取 CPU 为基线 0.460、0.465 秒，候选 0.478、0.464 秒，源码一致。
+`DIYMerger.startMerge` 定向源码一致，读取 CPU 约 144、145 毫秒。
+八并发整包 90.23 秒、533,217,280 字节，13,965 份源码逐字节一致。
+目前确认的收益是省去复制和重复查找，样本未测得稳定提速。
+证据见 `build/review/shared-projection/` 内的 `borrowed-protocol-tests-final.log`、
+`borrowed-protocol-baseline/generator.log` 和 `read-eight-compare.log`。

@@ -11,11 +11,12 @@
 #include "protocol_rebase.h"
 
 namespace abcd::source {
+struct NoArrayPatternFold {};
 struct ArrayPatternBody {
   abc::MethodBody body;
   // Original PC of every kept instruction (parallel to body.instructions).
   std::vector<abc::CodeOffset> source_pcs;
-  // Lifter certificates, sorted by PC; empty when nothing was folded.
+  // Lifter certificates of the changed body, sorted by PC.
   std::vector<analysis::PatternSite> sites;
   // Ranges whose instruction meanings/removal are owned by pattern folding.
   // A surviving protocol certificate must not intersect these input ranges.
@@ -32,7 +33,7 @@ struct ArrayPatternBody {
 // exits. Unmatched acquisitions are left untouched (for-of, defaults, rest...).
 // `pcs` maps the input body to original PCs (empty: identity).
 // O(I + H + P·R·(I+H)) for P folded patterns and R ≤ 12 protocol registers.
-[[nodiscard]] std::variant<ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
+[[nodiscard]] std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
     const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes);
 }  // namespace abcd::source
