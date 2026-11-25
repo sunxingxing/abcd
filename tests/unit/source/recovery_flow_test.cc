@@ -12,6 +12,7 @@
 #include "../../../src/source/recovery_worklist.h"
 #include "../../../src/source/recovery_progress.h"
 #include "../../../src/source/recovery_scratch.h"
+#include "../../../src/source/live_bindings.h"
 #include "../../../src/source/source_names.h"
 #include "../../../src/source/source_name_retirement.h"
 #include <bit>
@@ -3676,8 +3677,31 @@ void ScratchAllocationLimit() {
   Check(budget.ActiveBytes() == 0 && budget.Bytes() == limit);
 }
 
+static void BindingWordRows() {
+  constexpr std::size_t points = 257;
+  constexpr std::array<std::optional<std::size_t>, 7> sizes{64, 65, 128, 129, 256, 257, std::nullopt};
+  for (const auto bindings : sizes) {
+    const auto last = static_cast<std::uint32_t>(bindings.value_or(257) - 1);
+    const std::vector<LiveBinding> expected{{{0}, {0}}, {{0}, {last}}, {{200}, {63}}, {{256}, {last}}};
+    for (const std::size_t bytes : {4096, 128 * 1024}) {
+      TreeCheckBudget budget({bytes, 100'000});
+      RecoveryScratch memory(budget);
+      LiveBindings facts(budget, memory, points, bindings);
+      for (auto fact = expected.rbegin(); fact != expected.rend(); ++fact) {
+        Check(facts.Insert(*fact));
+        Check(!facts.Insert(*fact));
+      }
+      std::vector<LiveBinding> published;
+      facts.Publish(published);
+      Check(published == expected && facts.Size() == 0);
+      Check(budget.ActiveBytes() == published.capacity() * sizeof(LiveBinding));
+    }
+  }
+}
+
 int main(int argc,char** argv){
   ScratchAllocationLimit();
+  BindingWordRows();
   DefinitionQueries();
   if(argc==2&&std::string_view(argv[1])=="--definition-queries")return 0;
   CatchBeforeCleanup();

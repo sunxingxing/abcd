@@ -10,16 +10,15 @@
 #include <optional>
 
 namespace abcd::source {
-// Store binding facts in point/word order. A one-word binding universe uses
-// indexed rows. Wider universes store only occupied words, so space never
-// grows as the product of the number of points and bindings. A graph that
-// carries value identities without a binding table also uses sparse words.
+// Store binding facts in point/word order. Compact binding universes use
+// indexed rows with bounded width. The sparse store covers wide or large
+// domains and graphs without a binding table.
 class LiveBindings {
  public:
   LiveBindings(TreeCheckBudget& budget, RecoveryScratch& memory,
                std::size_t points, std::optional<std::size_t> bindings)
       : budget_(budget), points_(points), bindings_(bindings), rows_(&memory),
-        words_(WordLess{&comparisons_}, &memory) {}
+        words_(WordLess{&comparisons_}, &memory), row_words_(IndexedWords(points, bindings)) {}
   LiveBindings(const LiveBindings&) = delete;
   LiveBindings& operator=(const LiveBindings&) = delete;
   bool Insert(LiveBinding fact) {
@@ -41,10 +40,11 @@ class LiveBindings {
         visit(LiveBinding{word.point, SymbolId{word.index * kWordBits + bit}});
       }
     };
-    if (bindings_ && *bindings_ <= kWordBits) {
-      for (std::size_t i = 0; i < rows_.size(); ++i) {
-        budget_.Step();
-        emit({FlowPoint{static_cast<std::uint32_t>(i)}, 0}, rows_[i]);
+    if (!rows_.empty()) {
+      for (std::size_t i = 0; i < points_; ++i) {
+        budget_.Step(row_words_);
+        for (std::uint32_t word = 0; word < row_words_; ++word)
+          emit({FlowPoint{static_cast<std::uint32_t>(i)}, word}, rows_[i * row_words_ + word]);
       }
     } else {
       for (const auto& [word, bits] : words_) emit(word, bits);
@@ -63,6 +63,16 @@ class LiveBindings {
   }
  private:
   static constexpr std::uint32_t kWordBits = std::numeric_limits<std::uint64_t>::digits;
+  static constexpr std::size_t kMaxIndexedRowWords = 4;
+  static constexpr std::size_t kMaxWideIndexBytes = 128 * 1024;
+  static std::size_t IndexedWords(std::size_t points, std::optional<std::size_t> bindings) {
+    if (!bindings) return 0;
+    if (*bindings <= kWordBits) return 1;
+    const auto width = *bindings / kWordBits + (*bindings % kWordBits != 0);
+    if (width > kMaxIndexedRowWords || points > kMaxWideIndexBytes / sizeof(std::uint64_t) / width)
+      return 0;
+    return width;
+  }
   struct Word { FlowPoint point; std::uint32_t index; };
   struct WordLess {
     std::uint64_t* comparisons;
@@ -72,13 +82,18 @@ class LiveBindings {
     }
   };
   std::uint64_t& Bits(Word word) {
-    if (bindings_ && *bindings_ <= kWordBits) {
-      if (rows_.empty()) {
-        budget_.Step(points_);
-        rows_.resize(points_);
+    if (row_words_ && rows_.empty()) {
+      const auto available = budget_.Remaining().bytes / sizeof(std::uint64_t) / row_words_;
+      if (points_ > available && row_words_ > 1) row_words_ = 0;
+      else {
+        const auto slots = points_ * row_words_;
+        budget_.Step(slots);
+        rows_.resize(slots);
       }
+    }
+    if (row_words_) {
       budget_.Step();
-      return rows_[word.point.value];
+      return rows_[word.point.value * row_words_ + word.index];
     }
     comparisons_ = 0;
     auto& bits = words_.try_emplace(word, 0).first->second;
@@ -92,6 +107,7 @@ class LiveBindings {
   std::pmr::vector<std::uint64_t> rows_;
   std::uint64_t comparisons_ = 0;
   std::pmr::map<Word, std::uint64_t, WordLess> words_;
+  std::size_t row_words_;
   std::size_t size_ = 0;
 };
 }  // namespace abcd::source
