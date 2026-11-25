@@ -91,15 +91,24 @@ struct InputRead {
   std::uint32_t ordinal;
 };
 struct OperandUse {
-  std::variant<OpId, ValueId> owner;  // ValueId owns a phi input.
-  OperandRole role;
-  ReadPurpose purpose;
+  // Dense graph rows keep the wide operand and the link fields together.
   ValueOperand operand;
+  std::variant<OpId, ValueId> owner;  // ValueId owns a phi input.
   std::optional<IncomingKey> incoming;
   std::optional<InputRead> input;
   std::optional<UseId> previous;
   std::optional<UseId> next;
+  OperandRole role;
+  ReadPurpose purpose;
   ValueLife life = ValueLife::kLive;
+
+  OperandUse() = default;
+  constexpr OperandUse(decltype(owner) owner, OperandRole role, ReadPurpose purpose, ValueOperand operand,
+      std::optional<IncomingKey> incoming = {}, std::optional<InputRead> input = {},
+      std::optional<UseId> previous = {}, std::optional<UseId> next = {},
+      ValueLife life = ValueLife::kLive)
+      : operand(operand), owner(owner), incoming(incoming), input(input),
+        previous(previous), next(next), role(role), purpose(purpose), life(life) {}
 };
 struct ValueCopy { bool operator==(const ValueCopy&) const = default; };
 // Only owner-normalized AwaitValue imports here; raw VM state/resume opcodes
@@ -393,9 +402,15 @@ enum class PhaseReachability : std::uint8_t { kReachable, kUnreachable };
 struct ValuePhaseSite {
   ExceptionNodeId input;
   InputSiteId instruction;
-  ExceptionPhase phase;
   std::optional<OpId> operation;
+  ExceptionPhase phase;
   PhaseReachability reachability = PhaseReachability::kReachable;
+
+  ValuePhaseSite() = default;
+  constexpr ValuePhaseSite(ExceptionNodeId input, InputSiteId instruction, ExceptionPhase phase,
+      std::optional<OpId> operation = {}, PhaseReachability reachability = PhaseReachability::kReachable)
+      : input(input), instruction(instruction), operation(operation), phase(phase),
+        reachability(reachability) {}
 };
 struct ValueProgram {
   IrRevision revision;

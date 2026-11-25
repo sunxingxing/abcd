@@ -59,20 +59,21 @@ class ValueIdentityIndex {
       items.resize(size);
     };
     const auto count = graph_.values.size();
-    sized(nodes_, count);
-    sized(equations_, count);
+    if (graph_.uses.size() > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
     sized(canonical_, count);
-    sized(head_, count);
-    sized(next_, graph_.uses.size());
-    quota_.Reserve(frames_, count);
-    quota_.Reserve(active_, count);
-    quota_.Reserve(members_, count);
+    const auto equation = [&](std::size_t value) {
+      if (equations_.empty()) sized(equations_, count);
+      equations_[value] = 1;
+    };
     for (std::size_t i = 0; i < count; ++i) {
       quota_.Work();
       canonical_[i] = ValueId{static_cast<std::uint32_t>(i)};
       const auto& value = graph_.values[i];
       if (value.life != ValueLife::kLive) continue;
-      equations_[i] = std::holds_alternative<PhiDefinition>(value.origin);
+      if (std::holds_alternative<PhiDefinition>(value.origin)) {
+        equation(i);
+        continue;
+      }
       if (domain_ == IdentityDomain::kPhis) continue;
       const auto* origin = std::get_if<OpResult>(&value.origin);
       if (!origin) continue;
@@ -92,8 +93,17 @@ class ValueIdentityIndex {
       // replace an independently refined result with a broader base domain.
       if (spread && graph_.values[source->value].domain.Join(value.domain) != value.domain)
         continue;
-      equations_[i] = 1;
+      equation(i);
     }
+    // Without any copy or phi equation, each value is already canonical.
+    // Allocate edge links and Tarjan scratch only for an actual identity solve.
+    if (equations_.empty()) return {std::move(canonical_), 0, quota_.UsedBytes(), 0};
+    sized(nodes_, count);
+    sized(head_, count);
+    sized(next_, graph_.uses.size());
+    quota_.Reserve(frames_, count);
+    quota_.Reserve(active_, count);
+    quota_.Reserve(members_, count);
     for (std::size_t i = 0; i < graph_.uses.size(); ++i) {
       quota_.Work();
       const auto& use = graph_.uses[i];
