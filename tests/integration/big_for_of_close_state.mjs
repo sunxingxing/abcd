@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const entities = [8068514, 8073008, 8108624, 8198150, 8303389];
+const entities = [8068514, 8073008, 8108624, 8198150, 8303389, 13871583];
 const sampleSha256 = 'd22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242';
 
 function recoverRecords(engine, sample) {
@@ -35,7 +35,8 @@ function extractMethod(source, indent, signature) {
   return source.slice(head, tail + end.length);
 }
 
-const [source, integrator, float, behavior, service] = recoverRecords(process.argv[2], process.argv[3]);
+const [source, integrator, float, behavior, service, recommendations] =
+  recoverRecords(process.argv[2], process.argv[3]);
 const method = extractMethod(source, '    ', 'static downgradeLottieToPic');
 const actual = new Function('_qf_a5244', 'StringUtil', 'AdConstant', 'AdLogUtil', 'ObjectPrinter',
   `return (class { ${method} }).downgradeLottieToPic;`);
@@ -504,3 +505,77 @@ async function dialogTrace(alternate, fault) {
 
 for (const alternate of [false, true]) for (const fault of [undefined, 'lookup', 'construct', 'call', 'resume'])
   await dialogTrace(alternate, fault);
+
+const updateMethod = extractMethod(recommendations, '  ', 'async updateRecommendationList');
+const updateFactory = new Function('_qf_44ece', 'SocialLogger', 'BundleConstant',
+  'SocialContactAccountStoreManager', 'SocialExposeConstants', 'DBOperationType',
+  `return (class { ${updateMethod} }).prototype.updateRecommendationList;`);
+
+// This method has two distinct iterator protocols and a shared private
+// exception phi. A failure in one pass closes only the iterator for that pass.
+for (const failure of [undefined, 'first', 'second']) for (const close of ['ok', 'lookup', 'call']) {
+  const seen = [];
+  const bodyError = Error('body');
+  let pass = 0;
+  const item = {userId: 'one', requestType: 0};
+  const items = {[Symbol.iterator]() {
+    const current = ++pass;
+    let next = 0;
+    return {
+      next() {
+        seen.push(`next ${current}`);
+        if (next++) return {done: true};
+        return {done: false, value: current === 1 && failure === 'first'
+          ? {get userId() { throw bodyError; }} : item};
+      },
+      get return() {
+        seen.push(`lookup return ${current}`);
+        if (close === 'lookup') throw Error('lookup');
+        return function() {
+          seen.push(`call return ${current}`);
+          if (close === 'call') throw Error('call');
+          return {};
+        };
+      },
+    };
+  }};
+  const logger = {info(_tag, text) { seen.push(text.split(' ').at(-1)); }};
+  class Accounts {
+    async queryExistingAccounts(ids) {
+      assert.deepEqual(ids, ['one']);
+      seen.push('accounts');
+      return new Map();
+    }
+  }
+  const receiver = {
+    async queryIdAsync(id) {
+      assert.equal(id, 'one');
+      seen.push('query');
+      if (failure === 'second') throw bodyError;
+    },
+    async insertOrUpdateSqlAsync(entry, flag) {
+      assert.equal(entry, item);
+      assert.equal(flag, false);
+      seen.push('insert');
+    },
+    async updateRecentForNewFriend(input) {
+      assert.equal(input, items);
+      seen.push('recent');
+    },
+  };
+  const notifications = {SOCIAL_NOTIFICATION_SERVICE: {sendEmitterEvent() { seen.push('notify'); }}};
+  const run = updateFactory(null, logger, {}, Accounts, notifications, {update: 'update'});
+  const promise = run.call(receiver, items);
+  const prefix = ['start', 'next 1'];
+  if (failure !== 'first') prefix.push('next 1', 'accounts', 'next 2', 'query');
+  if (failure) {
+    await assert.rejects(promise, error => error === bodyError);
+    const owner = failure === 'first' ? 1 : 2;
+    prefix.push(`lookup return ${owner}`);
+    if (close !== 'lookup') prefix.push(`call return ${owner}`);
+  } else {
+    await promise;
+    prefix.push('insert', 'next 2', 'recent', 'notify', 'end');
+  }
+  assert.deepEqual(seen, prefix, `${failure}/${close}`);
+}

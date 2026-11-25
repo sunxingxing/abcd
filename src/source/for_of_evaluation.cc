@@ -161,7 +161,15 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
   // source variable. Expand only erasure-safe pure definitions/phis; getters,
   // calls and all ordinary body events are never absorbed by this closure.
   std::pmr::deque<std::pair<ValueId,IteratorProtocolId>> queue(&q.memory);
-  const auto claim=[&](ValueId v,IteratorProtocolId protocol){q.Step();if(ordinary[v.value])return;
+  const auto private_transport=[&](ValueId v) {
+    if(ordinary[v.value] || p.identity.values[v.value]) return false;
+    const auto& origin=g.values[v.value].origin;
+    if(std::holds_alternative<PhiDefinition>(origin)) return true;
+    const auto* def=std::get_if<OpResult>(&origin);
+    return def && CanErasePureOp(g.ops[def->op.value]);
+  };
+  const auto claim=[&](ValueId v,IteratorProtocolId protocol,std::optional<ValueId> phi_neighbor={}) {
+    q.Step();if(ordinary[v.value])return;
     const auto& origin=g.values[v.value].origin;
     if(std::holds_alternative<EntryDefinition>(origin))return;
     if(const auto* def=std::get_if<OpResult>(&origin);def && !p.operations[def->op.value]) {
@@ -169,12 +177,14 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       if(!CanErasePureOp(op) || (!ports && !(absorb_copies && std::holds_alternative<ValueCopy>(op.operation)) &&
           body_nodes[g.phases[op.block.value].input.value]))return;
     }
-    // The label of a closed private value is a storage representative, not a
-    // claim that two iterators/SSA values are equal. Only the complete port
-    // graph permits shared dead transport; observable roots were kept above.
-    // Another protocol's own value read here is that protocol's to prove.
+    // A phi input joins private storage across an original edge. Sharing a
+    // representative does not merge protocol identities or move any effects.
+    // Without completion ports, only a proved pure/dead phi relation can share
+    // this storage; executable consumers still own their original accesses.
     if(p.values[v.value]){q.Require(p.values[v.value]->protocol==protocol ||
-        (ports && p.values[v.value]->role==ForOfRole::kClose) || p.identity.values[v.value].has_value());return;}
+        (p.values[v.value]->role==ForOfRole::kClose &&
+         (ports || (phi_neighbor && private_transport(v) && private_transport(*phi_neighbor)))) ||
+        p.identity.values[v.value].has_value());return;}
     p.values[v.value]=ForOfMember{protocol,ForOfRole::kClose};queue.push_back({v,protocol});};
   for(std::uint32_t v=0;v<g.values.size();++v){q.Step();if(p.identity.values[v]){q.Require(!ordinary[v]);p.values[v]=p.identity.values[v];}}
   const auto inputs=[&](OpId id,IteratorProtocolId protocol){const auto& o=g.ops[id.value];for(std::uint32_t n=0;n<o.use_count;++n){q.Step();if(const auto* v=std::get_if<ValueId>(&g.uses[o.first_use.value+n].operand))claim(*v,protocol);}};
@@ -196,7 +206,7 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     for(auto u=inline_closes?g.values[v.value].first_use:std::nullopt;u;u=g.uses[u->value].next) {
       q.Step();const auto& use=g.uses[u->value];
       if(use.life!=ValueLife::kLive)continue;
-      if(const auto* phi=std::get_if<ValueId>(&use.owner))claim(*phi,protocol);
+      if(const auto* phi=std::get_if<ValueId>(&use.owner))claim(*phi,protocol,v);
       else if(const auto* owner=std::get_if<OpId>(&use.owner);
           owner && !p.operations[owner->value] && CanErasePureOp(g.ops[owner->value]) &&
           (ports || (absorb_copies && std::holds_alternative<ValueCopy>(g.ops[owner->value].operation)))) {
@@ -211,13 +221,14 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     }
     if(const auto* def=std::get_if<OpResult>(&origin)){
       const auto& op=g.ops[def->op.value];if(!p.operations[def->op.value]){q.Require(CanErasePureOp(op));p.operations[def->op.value]=ForOfMember{protocol,ForOfRole::kTransport};inputs(def->op,protocol);}
-    }else if(std::holds_alternative<PhiDefinition>(origin)){for(auto u=first[v.value];u;u=next[u->value]){q.Step();if(const auto* value=std::get_if<ValueId>(&g.uses[u->value].operand))claim(*value,protocol);}}
+    }else if(std::holds_alternative<PhiDefinition>(origin)){for(auto u=first[v.value];u;u=next[u->value]){q.Step();if(const auto* value=std::get_if<ValueId>(&g.uses[u->value].operand))claim(*value,protocol,v);}}
   }
   for(std::uint32_t u=0;u<g.uses.size();++u){q.Step();const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);
     if(const auto* target=std::get_if<ValueId>(&use.owner);target && p.values[target->value]) {
       const auto member=*p.values[target->value];
       if(v && p.values[v->value])q.Require(p.values[v->value]->protocol==member.protocol ||
-          (ports && p.values[v->value]->role==ForOfRole::kClose && member.role==ForOfRole::kClose));
+          (p.values[v->value]->role==ForOfRole::kClose && member.role==ForOfRole::kClose &&
+           (ports || (private_transport(*v) && private_transport(*target)))));
       p.uses[u].protocol=member.protocol;continue;
     }
     if(ports)if(const auto* owner=std::get_if<OpId>(&use.owner);
