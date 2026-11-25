@@ -22441,3 +22441,26 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `range-comparison.json`、`verification.json`、`receiver-regression.log`
   和 `receiver-unit-red.log`。下一条为第 13,117 条
   `AuthenticatorApi`（14398372），方法 14398972 在表达式绑定阶段拒绝。
+
+### 第 13,117 条的独立选择表达式（2026-11-25，Codex）
+
+- `AuthenticatorApi.getAuthModelByAuthType`（14398972）的 PC 1054
+  选择结果已有独立的求值证书，实际消费点是 PC 1075 的 await。候选
+  发现同时把它记为外层分支的前缀。外层没有对应的表达式控制所有者，
+  旧构树因而丢弃已绑定的子选择，残留的正常边合流副本找不到符号。
+- `ced3c718` 在同一控制投影的所有权收尾中，保留有独立求值证明的
+  前缀，并撤下未成立的父子候选关系。真正共享合流的选择臂仍须有
+  已绑定的父所有者。每个已绑定区域增加常数检查，构树与独立语义
+  校验仍执行原有的入边、异常和时序检查。
+- 输出 17,560 字节，方法有 433 条位置映射。PC 1054、1071 的选择和
+  调用位于 PC 1075 的同一个原生 await 中。完整原稿通过 SDK API 18
+  O0/O2。另对含可选成员调用、await、空值回退、catch 和外层分支的
+  O0/O2 样例各对照 420 个场景。真实记录尚未在应用依赖下执行。
+- 定向 CTest 13/14 通过，新增真实记录测试在旧构建复现失败。
+  `logical_regions_test` 第 767 行的普通流规模断言在旧规则与新规则
+  均失败。第 12,901 至 13,974 条由 1,069/1,074 增至 1,070/1,074，
+  5,355 份已有产物逐字节一致，进程峰值 RSS 为 176,373,760 字节。
+  证据见 `build/review/ordered-12901/next-13117/` 的 `range-comparison.json`、
+  `verification.json`、`await-test-red.log`、`await-regression.log` 和
+  `logical-baseline.log`。下一条为第 13,458 条 `ImageUtils`（14667393），
+  方法 14667701 在 PC 588 的成员调用报 `kLaterEvent`。
