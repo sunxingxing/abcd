@@ -59,6 +59,15 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     RequireTree(initialization_count<=std::numeric_limits<std::uint32_t>::max()-value_count-events,Error::kResourceLimit);
     const auto event_offset=value_count+initialization_count,count=event_offset+events;
     const auto event_node=[&](FlowPoint point){return NodeId{static_cast<std::uint32_t>(event_offset+point.value)};};
+    // The projection's equations stay fixed while their values and the
+    // executable completions widen. Resolve aliases and overrides once for
+    // both dependency passes and every later worklist visit.
+    std::vector<FlowValueEquation> equations;
+    budget.Array(equations, expressions);
+    for (std::uint32_t i = 0; i < expressions; ++i) {
+      budget.Step();
+      equations[i] = ProjectedRecoveryEquation(input, ExprId{i});
+    }
     std::vector<K> values,entries,original_results;
     std::vector<TruthDomains> truths;
     std::vector<FlowLink> heads;
@@ -229,7 +238,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       }
       for(std::size_t i=0;i<expressions;++i) {
         budget.Step();const NodeId target{static_cast<std::uint32_t>(i)};
-        const auto equation=ProjectedRecoveryEquation(input,ExprId{target.value});
+        const auto& equation=equations[target.value];
         std::visit([&](const auto& value) {
           using T=std::decay_t<decltype(value)>;
           const auto expression=[&](ExprId id){RequireTree(id.value<expressions,Error::kOwnership);dependency(NodeId{id.value},target,DependencyKind::kValue,{});};
@@ -269,7 +278,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         if(reference.kind!=FlowReferenceKind::kRead||!expression)continue;
         RequireTree(expression->value<expressions,Error::kOwnership);
         if(!live.reachable[reference.point.value])continue;
-        const auto equation=ProjectedRecoveryEquation(input,*expression);
+        const auto& equation=equations[expression->value];
         const auto* read=std::get_if<FlowBindingValue>(&equation);
         if(!read)continue;
         RequireTree(read->binding==reference.binding,Error::kOwnership);
@@ -459,7 +468,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           RequireTree(flow.expressions[i].value<events,Error::kOwnership);
           if(flow.events[flow.expressions[i].value].provenance!=FlowProvenance::kPreserved)changed[i]=1;
         }
-        if(std::holds_alternative<FlowBindingValue>(ProjectedRecoveryEquation(input,ExprId{static_cast<std::uint32_t>(i)}))&&occurrences[i]==ValueOccurrence::kUnmodeled)changed[i]=1;
+        if(std::holds_alternative<FlowBindingValue>(equations[i])&&occurrences[i]==ValueOccurrence::kUnmodeled)changed[i]=1;
       }
       // Value-only graph clients can still solve current source domains. Missing
       // boundary provenance withdraws raw path precision without rejecting them.
@@ -560,7 +569,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     for(const auto& constant:constants){budget.Step();if(!constant.guard.edge)update(constant.target,constant.value);}
     const auto domain=[&](std::size_t id){return NormalValueDomain{values[id],truths[id]};};
     const auto expression=[&](NodeId target) {
-      const auto equation=ProjectedRecoveryEquation(input,ExprId{target.value});
+      const auto& equation=equations[target.value];
       auto incoming=std::visit([&](const auto& value)->NormalValueDomain {
         using T=std::decay_t<decltype(value)>;
         if constexpr(std::is_same_v<T,FlowExpressionValue>)return domain(value.expression.value);
@@ -649,7 +658,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         // and monotonicity while incoming contributions are still partial.
         if(!original.IsEmpty())incoming=incoming.Meet(original);
       }
-      const bool read=target.value<expressions&&std::holds_alternative<FlowBindingValue>(ProjectedRecoveryEquation(input,ExprId{target.value}));
+      const bool read=target.value<expressions&&std::holds_alternative<FlowBindingValue>(equations[target.value]);
       update(target,target.value>=expressions||read||dependency.kind==DependencyKind::kNumeric?incoming:expression(target));
     };
     if(completion){reached[flow.entry.value]=1;enqueue(event_node(flow.entry));}
