@@ -1,4 +1,5 @@
 #include "selection_consumer.h"
+#include "assignment_values.h"
 #include "reference_arguments.h"
 #include "tree_checks.h"
 #include <algorithm>
@@ -66,7 +67,10 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
   };
   for (auto use = graph.values[region.merged.value].first_use; use; use = graph.uses[use->value].next) {
     budget.Step(); const auto& occurrence = graph.uses[use->value];
+    // A projected assignment result is produced by the write. Only the
+    // write's stored operand observes the RHS selection in source.
     if (occurrence.life != ValueLife::kLive ||
+        (evaluation && AssignmentProducer(*evaluation, *use)) ||
         (evaluation && references && references->ReceiverTransport(graph, *evaluation, occurrence))) continue;
     if (logical_left && occurrence.owner == decltype(occurrence.owner){logical_left->merged}) {
       const auto* edge = occurrence.incoming ? std::get_if<EdgeId>(&*occurrence.incoming) : nullptr;
@@ -92,7 +96,9 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
       return refuse(SelectionExitReason::kProtocolRole, *use);
     const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
     if (!shape || occurrence.role == OperandRole::kReceiver) return refuse(SelectionExitReason::kProtocolRole, *use);
-    if (shape->NeedsSnapshot(occurrence.role) || PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand))
+    const bool snapshot = evaluation ? shape->NeedsSnapshot(*evaluation, *owner, occurrence.role) :
+        shape->NeedsSnapshot(occurrence.role);
+    if (snapshot || PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand))
       return refuse(SelectionExitReason::kSnapshot, *use);
     result.use = use;
   }

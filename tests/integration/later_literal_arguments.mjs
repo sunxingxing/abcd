@@ -193,8 +193,86 @@ export function run(state) { return ${expression}; }`;
   }
 }
 
+function observeAssignment(run, present, choose, fault) {
+  const events = [];
+  const error = new Error(fault);
+  function event(name, value) {
+    events.push(name);
+    if (fault === name) throw error;
+    return value;
+  }
+  const api = {};
+  Object.defineProperty(api, 'send', {configurable: true, get() {
+    return event('callee', function (...args) {
+      assert.equal(this, api);
+      return event('call', args);
+    });
+  }});
+  const state = {
+    get method() { return event('method', 'send'); },
+    get key() { return event('key', {[Symbol.toPrimitive]() { return event('convert key', 'value'); }}); },
+    get model() {
+      return event('model', present ? {
+        get a() { return event('a', 2); },
+        get b() { return event('b', 3); },
+      } : undefined);
+    },
+    get test() {
+      return event('test getter', function (...args) {
+        assert.equal(this, state);
+        events.push(args);
+        return event('test', choose);
+      });
+    },
+    get last() { return event('last', 7); },
+    set value(value) {
+      events.push(value);
+      event('set');
+      if (fault === 'replace') Object.defineProperty(api, 'send', {value(...args) {
+        return event('replacement', args);
+      }});
+    },
+  };
+  try { return [events, run(api, state)]; }
+  catch (thrown) { assert.equal(thrown, error); return [events, 'thrown']; }
+}
+
+async function checkAssignmentReferences() {
+  const selected = 'state.test(state.model?.a, state.model?.b) ? 0 : 31';
+  const fixtures = [
+    ['named', `return api.send(state.value = ${selected});`],
+    ['computed', `return api[state.method](state[state.key] = ${selected});`],
+    ['sibling', `return api.send(state.value = ${selected}, state.model?.a, state.last);`],
+    ['conditional', 'return api.send(state.value = state.model?.a ? 31 : state.last);'],
+    ['retained', `const value = ${selected}; state.value = value; return api.send(value, value);`],
+  ];
+  for (const [name, body] of fixtures) {
+    const input = join(root, `assignment-${name}.ts`);
+    const text = `export function run(api, state) { ${body} }`;
+    writeFileSync(input, text);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `assignment-${name}-${api}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const present of [false, true]) for (const choice of [false, true])
+        for (const fault of [undefined, 'callee', 'method', 'key', 'convert key', 'model', 'a', 'b',
+          'test getter', 'test', 'set', 'last', 'call', 'replace'])
+          assert.deepEqual(observeAssignment(run, present, choice, fault),
+            observeAssignment(original, present, choice, fault), `${label} ${present} ${choice} ${fault}`);
+    }
+  }
+}
+
 try {
   await checkNestedReferences();
+  await checkAssignmentReferences();
   for (const {name, args, caught, levels = [0, 2]} of cases) {
     const input = join(root, `${name}.js`);
     const body = `return await api.nav(${args});`;
