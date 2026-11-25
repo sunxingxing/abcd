@@ -193,6 +193,103 @@ export function run(state) { return ${expression}; }`;
   }
 }
 
+function observeOptionalConstruction(run, bind, selected, fault) {
+  const events = [];
+  const marker = new Error('original');
+  function step(name, value) {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  }
+  const pending = [];
+  const slot = {};
+  Object.defineProperty(slot, 'append', {configurable: true, get() {
+    return step('method', function (value) {
+      assert.equal(this, slot);
+      step('append');
+      pending.push(value);
+    });
+  }});
+  const lookup = {get get() {
+    return step('lookup getter', function () {
+      assert.equal(this, lookup);
+      step('lookup');
+      if (fault === 'replace') Object.defineProperty(slot, 'append', {value(value) {
+        step('replacement');
+        pending.push(value);
+      }});
+      return selected === 'callable' ? function (callback) {
+        assert.equal(this, undefined);
+        return step('selected call', callback);
+      } : {null: null, undefined, noncallable: 0}[selected];
+    });
+  }};
+  const Wrapper = class {
+    constructor(...values) { this.values = step('construct', values); }
+  };
+  bind(Wrapper, lookup, {get kind() { return step('kind', 'type'); }});
+  const item = (name) => ({get name() { return step(`name ${name}`, name); }});
+  const state = {
+    items: {array: [item('first'), item(''), item('last')]},
+    view: {get slot() { return step('base', slot); }},
+    get method() { return step('key', 'append'); },
+  };
+  try {
+    run(state);
+    const rows = pending.map(({values}) => {
+      const [name, kind, flag, capture, vacant, optional] = values;
+      return [name, kind, flag, capture().name, vacant, optional?.()];
+    });
+    return {events, rows};
+  } catch (error) {
+    if (selected === 'noncallable' && error instanceof TypeError) return {events, error: 'TypeError'};
+    assert.equal(error, marker);
+    return {events, error: 'original'};
+  }
+}
+
+async function checkOptionalConstruction() {
+  const dependency = `export let Wrapper, lookup, info;
+export function bind(w, l, i) { Wrapper = w; lookup = l; info = i; }`;
+  async function load(directory, text, name) {
+    const dep = join(directory, 'optional-construction-dependency.mjs');
+    const module = join(directory, `optional-construction-${name}.mjs`);
+    writeFileSync(dep, dependency);
+    writeFileSync(module, text);
+    const {bind} = await import(pathToFileURL(dep));
+    const {run} = await import(pathToFileURL(module));
+    return (selected, fault) => observeOptionalConstruction(run, bind, selected, fault);
+  }
+  for (const [name, reference] of [['named', '.append'], ['computed', '[state.method]']]) {
+    const text = `import {Wrapper, lookup, info} from './optional-construction-dependency.mjs';
+export function run(state) {
+  for (let i = 0; i < state.items.array.length; ++i) {
+    const item = state.items.array[i];
+    if (item.name) state.view.slot${reference}(new Wrapper(item.name, info.kind, true,
+        () => item, undefined, lookup.get()?.(() => item.name)));
+  }
+}`;
+    const source = join(root, `optional-construction-${name}.ts`);
+    writeFileSync(source, text);
+    const expected = await load(root, text, name);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `optional-construction-${name}-${api}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(output, readFileSync(join(output, record.source), 'utf8'), name);
+      for (const selected of ['null', 'undefined', 'callable', 'noncallable'])
+        for (const fault of [undefined, 'method', 'base', 'key', 'name first', 'kind', 'lookup getter',
+          'lookup', 'selected call', 'construct', 'append', 'replace'])
+          assert.deepEqual(actual(selected, fault), expected(selected, fault), `${label} ${selected} ${fault}`);
+    }
+  }
+}
+
 function observeAssignment(run, present, choose, fault, previous) {
   const events = [];
   const error = new Error(fault);
@@ -296,6 +393,7 @@ async function checkAssignmentReferences() {
 }
 
 try {
+  await checkOptionalConstruction();
   await checkNestedReferences();
   await checkAssignmentReferences();
   for (const {name, args, caught, levels = [0, 2]} of cases) {
