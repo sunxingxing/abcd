@@ -4,7 +4,9 @@
 #include "tree_structure.h"
 #include "source_variables.h"
 #include <span>
+#include <string_view>
 namespace abcd::source {
+inline constexpr std::string_view kSendableStorageNamespace = "$ArkStorage";
 struct ClassNames {
   struct Entry { const ClassTree* definition; bool named; };
   struct Use { bool named; std::uint64_t work; };
@@ -12,6 +14,9 @@ struct ClassNames {
   // Owned descendant plans used for this exact immutable printing projection.
   // Sorted by tree identity; supplied caller plans remain borrowed by caller.
   std::vector<SourceVariables> prepared;
+  // One erased type namespace in the record's module prologue. Descendant
+  // printers borrow this plan and share the same binding.
+  std::optional<std::size_t> sendable_storage_namespace;
   // Naming also depends on the caller's immutable external binding context.
   const GlobalScope* scope=nullptr;
   std::size_t allocated_bytes = 0;

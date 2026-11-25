@@ -6,7 +6,10 @@
 four increments are (I) metadata/evidence, (II) closed Sendable class projection,
 (III) Sendable module reads/member environments, (IV) shared-module publication.
 Generic field types require a binding-backed spelling that recompiles to the
-same mask; otherwise refuse. Each publication requires independent tree and
+same mask. Evidence for an imported constructor supplies that binding when
+available. A module may otherwise use an erased declaration that describes
+the storage mask and records that the original annotation is unavailable.
+Each publication requires independent tree and
 original/recovery correspondence plus actual output recompilation.
 
 ## Round 74 increment I
@@ -137,6 +140,15 @@ printing only renders witnesses already checked with the full ClassTree. Scratch
 and retained witnesses are charged before reserve; sorting is O(F log F), with
 string-comparison work charged by code units; expression indexing is O(E).
 Printer path work is linear in the emitted type paths. Budgets remain unchanged.
+
+The storage-only spelling is an ambient namespace containing an `unknown`
+type alias. The pinned frontend's `AddFieldTypeForTypeReference` maps a
+qualified type reference to GENERIC. It separately ORs all known primitive
+union members into the same mask. The class name planner chooses one fresh
+namespace for the whole module from its complete tree and module name
+inventory. The declaration creates no runtime binding or initializer and is
+included in the printer's byte and position accounting. Detached output
+requires a verified spelling within its destination.
 
 `SharedModuleProof` binds the real shared attribute/table to its record and file;
 CJS, TLA, JSON and unsupported lazy requests fail explicitly. Entry recovery still

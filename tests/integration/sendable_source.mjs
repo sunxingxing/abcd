@@ -272,12 +272,29 @@ export class Static {
     assert.equal(refusal.source_sendable.pc,undefined,'module metadata has no instruction PC');
   }
   const generic=join(dir,'generic.ts'),genericAbc=join(dir,'generic.abc'),genericOut=join(dir,'generic-out');
-  writeFileSync(generic,'export class G<T> { value:T; constructor(){ "use sendable"; } }');
-  run(compiler,['--module','--merge-abc','--extension=ts','--opt-level=0',`--output=${genericAbc}`,generic]);
-  run(structure,[genericAbc,genericOut,'--value-source','--language-source']);
-  const rejected=JSON.parse(readFileSync(join(genericOut,'manifest.json'))).records.find(r=>r.source_sendable);
-  assert.equal(rejected.source_complete,false);assert.equal(rejected.source_sendable.kind,7);assert.equal(rejected.source_sendable.mask,32);
-  assert(rejected.source_causes.some(c=>c.domain==='abcd::source::SendableError'&&c.value===7));
+  const genericFields=Array.from({length:256},(_,mask)=>mask).filter(mask=>(mask&40)===32)
+    .map(mask=>`f${mask}: ${['T',...types.filter(([bit])=>bit&mask).map(([,name])=>name)].join(' | ')};`);
+  writeFileSync(generic,`import {marker as $ArkStorage0} from "./dep";
+    export const marker = $ArkStorage0;
+    export class $ArkStorage1<T> {
+      ${genericFields.join('\n')}
+      constructor() { "use sendable"; }
+    }`);
+  for (const api of [12,18]) for (const level of [0,2]) {
+    const options=['--module','--merge-abc','--extension=ts',`--target-api-version=${api}`,`--opt-level=${level}`];
+    const output=`${genericOut}-${api}-${level}`;
+    run(compiler,[...options,`--output=${genericAbc}`,generic]);
+    run(structure,[genericAbc,output,'--value-source','--language-source']);
+    const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
+    assert.equal(record.source_complete,true,JSON.stringify(record));
+    const text=readFileSync(join(output,record.source),'utf8');
+    assert.match(text,/declare namespace \$ArkStorage2 \{/);
+    assert.match(text,/f160: \$ArkStorage2\.Generic \| undefined;/);
+    const outputTs=join(dir,'generic-emitted.ets'),outputAbc=join(dir,'generic-output.abc');
+    writeFileSync(outputTs,text);
+    run(compiler,[...options,`--output=${outputAbc}`,outputTs]);
+    assert.deepEqual(JSON.parse(run(probe,[outputAbc])),JSON.parse(run(probe,[genericAbc])));
+  }
   if(target) {
     const targetOut=join(dir,'target-out');run(structure,[target,targetOut,'--value-source','--language-source']);
     const r=JSON.parse(readFileSync(join(targetOut,'manifest.json'))).records.find(r=>r.entity===28934);

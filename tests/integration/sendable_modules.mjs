@@ -132,10 +132,12 @@ export function replace() {
     assert.equal(await bridge.safe(-1),'RangeError');
     assert.equal(await bridge.safe(3),15);
   }
-  // GENERIC is never arbitrary any/Object or a guessed import.
+  // With no nominal witness the output retains the actual generic storage mask.
   const unknown=join(dir,'unknown.ts');writeFileSync(unknown,'export class Unknown<T>{ value:T;constructor(){"use sendable";}}');
-  const unknownAbc=compile(unknown,'unknown'),out=join(dir,'unknown-out');run(structure,[unknownAbc,out,'--value-source','--language-source']);
-  const refusal=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_sendable);assert.equal(refusal.source_sendable.kind,7);assert.equal(refusal.source_sendable.mask,32);
+  const unknownAbc=compile(unknown,'unknown'),storage=exported(unknownAbc,'unknown-out');
+  assert.match(storage.text,/value: \$ArkStorage0\.Generic;/);
+  const unknownEts=join(dir,'unknown-emitted.ets');writeFileSync(unknownEts,storage.text);
+  assert.deepEqual(proof(compile(unknownEts,'unknown-again')),proof(unknownAbc));
   for(const n of [200,201,400,800]){
     const file=join(dir,'scale'+n+'.ts');writeFileSync(file,`import library from './dependency.mjs';export class Fields {${Array.from({length:n},(_,i)=>`f${i}: library.Lock;`).join('\n')}constructor(){"use sendable";${Array.from({length:n},(_,i)=>`this.f${i}=new library.Lock();`).join('\n')}}}`);
     const abc=compile(file,'scale'+n);assert.match(run(unit,[abc]),new RegExp('types='+n+' budget='));

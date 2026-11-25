@@ -1,5 +1,6 @@
 #include "sendable_types.h"
 #include "abcd/source/global_reference.h"
+#include "sendable_class.h"
 #include <algorithm>
 #include <bit>
 #include <new>
@@ -19,7 +20,7 @@ Result Derive(const ClassTree& tree,analysis::SemanticBudget budget) {
   Result result;
   if(!tree.sendable)return result;
   const auto& fields=tree.sendable->fields.fields;
-  std::size_t count=0;for(const auto& field:fields){step();count+=field.type.bits==static_cast<unsigned>(abc::SendableFieldType::kGeneric);}
+  std::size_t count=0;for(const auto& field:fields){step();count+=GenericSendableType(field.type);}
   if(!count){result.cost.work=initial.work-budget.work;return result;}
   if(!tree.constructor)fail(SendableError::kPreparationGate);
   const auto& family=tree.constructor->Family();if(family.root.value>=family.members.size())fail(SendableError::kCorrespondence);
@@ -33,13 +34,17 @@ Result Derive(const ClassTree& tree,analysis::SemanticBudget budget) {
   struct Field {std::u16string_view name;std::uint32_t ordinal;};
   std::vector<Field> ordered;reserve(ordered,count);reserve(result.types,count);
   for(std::size_t i=0;i<fields.size();++i){step(std::bit_width(tree.sendable->field_names.size())+1);
-    if(fields[i].type.bits!=static_cast<unsigned>(abc::SendableFieldType::kGeneric))continue;
+    if(!GenericSendableType(fields[i].type))continue;
     const auto* name=tree.sendable->FieldName(i);if(!name)fail(SendableError::kCorrespondence);
     ordered.push_back({*name,static_cast<std::uint32_t>(i)});
   }
   const auto less=[&](std::u16string_view a,std::u16string_view b){step(std::min(a.size(),b.size())+1);return a<b;};
   std::sort(ordered.begin(),ordered.end(),[&](auto a,auto b){return less(a.name,b.name);});
-  std::vector<std::optional<SendableTypeSpelling>> found;reserve(found,count);found.resize(count);
+  struct Candidate {
+    bool assigned = false;
+    std::optional<SendableTypeSpelling> witness;
+  };
+  std::vector<Candidate> found;reserve(found,count);found.resize(count);
   for(std::size_t i=0;i<body.expressions.size();++i){step();const auto& expr=body.expressions[i].expression;
     if(const auto* symbol=std::get_if<SymbolExpr>(&expr)) {
       if(symbol->symbol.value<imports.size()&&imports[symbol->symbol.value]&&symbol->domain==analysis::ModuleDomain::kSendable)
@@ -60,16 +65,15 @@ Result Derive(const ClassTree& tree,analysis::SemanticBudget budget) {
     const auto key=std::u16string_view(body.names[name->value]);
     const auto field=std::lower_bound(ordered.begin(),ordered.end(),key,[&](auto a,auto b){return less(a.name,b);});
     if(field==ordered.end()||less(key,field->name))continue;
-    at.field=field->ordinal;at.mask=fields[field->ordinal].type.bits;
+    auto& candidate=found[static_cast<std::size_t>(field-ordered.begin())];
+    if(candidate.assigned) {candidate.witness.reset();continue;}
+    candidate.assigned=true;
     const auto* value=std::get_if<ConstructExpr>(&body.expressions[assign->value.value].expression);
-    if(!value||value->constructor.value>=assign->value.value)fail(SendableError::kTypeSpelling);
-    const auto path=paths[value->constructor.value];if(!path.root)fail(SendableError::kTypeSpelling);
-    const auto slot=static_cast<std::size_t>(field-ordered.begin());
-    if(found[slot])fail(SendableError::kTypeSpelling); // Ambiguous field type spelling is an implementation gap.
-    found[slot]=SendableTypeSpelling{field->ordinal,{static_cast<std::uint32_t>(i)},value->constructor,*path.root,*imports[path.root->value],path.depth};
+    if(!value||value->constructor.value>=assign->value.value)continue;
+    const auto path=paths[value->constructor.value];if(!path.root)continue;
+    candidate.witness=SendableTypeSpelling{field->ordinal,{static_cast<std::uint32_t>(i)},value->constructor,*path.root,*imports[path.root->value],path.depth};
   }
-  for(std::size_t i=0;i<count;++i){step();at.field=ordered[i].ordinal;at.mask=static_cast<unsigned>(abc::SendableFieldType::kGeneric);
-    if(!found[i])fail(SendableError::kTypeSpelling);result.types.push_back(*found[i]);}
+  for(const auto& candidate:found){step();if(candidate.witness)result.types.push_back(*candidate.witness);}
   std::sort(result.types.begin(),result.types.end(),[&](const auto& a,const auto& b){step();return a.field<b.field;});
   step(result.types.size()); // Final correspondence comparison is linear in fields.
   result.cost={initial.bytes-budget.bytes,initial.work-budget.work};return result;

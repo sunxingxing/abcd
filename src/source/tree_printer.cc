@@ -74,6 +74,14 @@ void WriteSendablePrimitiveTypes(abc::SendableTypeMask mask, bool first, Append&
     append(name);
   }
 }
+template<class Append>
+void WriteSendableStorageNamespace(std::size_t suffix, Append&& append) {
+  std::array<char, std::numeric_limits<std::size_t>::digits10 + 1> digits;
+  const auto result = std::to_chars(digits.data(), digits.data() + digits.size(), suffix);
+  if (result.ec != std::errc{}) throw Error::kUnsupportedContext;
+  append(kSendableStorageNamespace);
+  append(std::string_view(digits.data(), result.ptr - digits.data()));
+}
 enum class ClassPrintForm { kExpression, kInferredExpression, kNamedExpression, kBareNamedExpression, kDeclaration, kDerivedBody };
 class TreePrinter;
 std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassPart(
@@ -321,6 +329,7 @@ class TreePrinter {
     Array(Result().statement_extents, Tree().statements.size());
     Array(Result().anchors, Tree().anchors.size()); PrepareAnchors();
     PrepareClassNames();
+    WriteSendableTypePrelude(module);
     if (fields) PushStaticBody(indent);
     else if (module) Push(Statement{Tree().body, indent});
     else Push(BeginFunction{});
@@ -493,6 +502,7 @@ class TreePrinter {
     PrepareNativeNames();
     PrepareClassNames();
     current_ = family_->root.value; depth_ = indent;
+    WriteSendableTypePrelude(module);
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
@@ -566,6 +576,19 @@ class TreePrinter {
     Admit(class_names_.allocated_bytes, 1); Step(class_names_.work);
   }
   const ClassNames& Names() const {return enclosing_names_?*enclosing_names_:class_names_;}
+  void WriteSendableTypePrelude(bool module) {
+    if (enclosing_names_ || !class_names_.sendable_storage_namespace) return;
+    if (!module || !scope_ || !scope_->module_enclosure) throw Error::kUnsupportedContext;
+    // The locked frontend assigns GENERIC to a qualified TSTypeReference
+    // (classDefinition.cpp, AddFieldTypeForTypeReference). The ambient
+    // namespace is erased and creates no module slot or runtime effect.
+    Append("/* Sendable storage type whose original annotation is unavailable. */\n");
+    Append("declare namespace ");
+    WriteSendableStorageNamespace(*class_names_.sendable_storage_namespace,
+        [&](std::string_view text) { Append(text); });
+    Append(" { export type Generic = unknown; }\n");
+    Result().arkts = true;
+  }
   bool NativeName() const { return family_ && native_names_[current_]; }
   void PrepareNativeNames() {
     const auto set = [&](ExprId id, NameContext context, ObjectPropertyKind kind) {
@@ -3393,26 +3416,31 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           }
         }
         append(": ");bool first=true;
-        if(field.type.bits==static_cast<unsigned>(abc::SendableFieldType::kGeneric)) {
+        if(GenericSendableType(field.type)) {
           if(std::bit_width(tree.sendable_types.size())+1>budget.work)throw Failure::kWorkLimit;
           budget.work-=std::bit_width(tree.sendable_types.size())+1;
           const auto found=std::lower_bound(tree.sendable_types.begin(),tree.sendable_types.end(),i,[](const auto& item,auto ordinal){return item.field<ordinal;});
-          if(found==tree.sendable_types.end()||found->field!=i)throw Failure::kInvalidLiteral;
-          const auto& family=tree.constructor->Family();const auto& body=family.members[family.root.value].tree;
-          if(found->depth>budget.bytes/sizeof(NameId))throw Failure::kResourceLimit;
-          budget.bytes-=found->depth*sizeof(NameId);
-          std::vector<NameId> path;path.reserve(found->depth);
-          if(path.capacity()-found->depth>budget.bytes/sizeof(NameId))throw Failure::kResourceLimit;
-          budget.bytes-=(path.capacity()-found->depth)*sizeof(NameId);
-          auto at=found->constructor;
-          for(std::uint32_t n=0;n<found->depth;++n) {
-            if(!budget.work)throw Failure::kWorkLimit;--budget.work;
-            const auto& member=std::get<MemberExpr>(body.expressions[at.value].expression);
-            path.push_back(std::get<NameId>(member.key));at=member.base;
+          if(found==tree.sendable_types.end()||found->field!=i) {
+            if (!prepared || !prepared->sendable_storage_namespace) throw Failure::kUnsupportedContext;
+            WriteSendableStorageNamespace(*prepared->sendable_storage_namespace, append);
+            append(".Generic");
+          } else {
+            const auto& family=tree.constructor->Family();const auto& body=family.members[family.root.value].tree;
+            if(found->depth>budget.bytes/sizeof(NameId))throw Failure::kResourceLimit;
+            budget.bytes-=found->depth*sizeof(NameId);
+            std::vector<NameId> path;path.reserve(found->depth);
+            if(path.capacity()-found->depth>budget.bytes/sizeof(NameId))throw Failure::kResourceLimit;
+            budget.bytes-=(path.capacity()-found->depth)*sizeof(NameId);
+            auto at=found->constructor;
+            for(std::uint32_t n=0;n<found->depth;++n) {
+              if(!budget.work)throw Failure::kWorkLimit;--budget.work;
+              const auto& member=std::get<MemberExpr>(body.expressions[at.value].expression);
+              path.push_back(std::get<NameId>(member.key));at=member.base;
+            }
+            const auto emit_name=[&](NameId name){const auto& text=body.names[name.value];if(text.size()>budget.work)throw Failure::kWorkLimit;budget.work-=text.size();for(const auto unit:text){const char c=static_cast<char>(unit);append({&c,1});}};
+            emit_name(body.symbols[found->imported.value].name);
+            for(auto part=path.rbegin();part!=path.rend();++part){append(".");emit_name(*part);}
           }
-          const auto emit_name=[&](NameId name){const auto& text=body.names[name.value];if(text.size()>budget.work)throw Failure::kWorkLimit;budget.work-=text.size();for(const auto unit:text){const char c=static_cast<char>(unit);append({&c,1});}};
-          emit_name(body.symbols[found->imported.value].name);
-          for(auto part=path.rbegin();part!=path.rend();++part){append(".");emit_name(*part);}
           first=false;
         }
         WriteSendablePrimitiveTypes(field.type, first, append);
@@ -3607,6 +3635,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     return TreePrintError::kUnsupportedContext;
   }
   const auto& names = std::get<ClassNames>(planned);
+  if (names.sendable_storage_namespace) return TreePrintError::kUnsupportedContext;
   const auto name = names.Lookup(tree);
   if (names.allocated_bytes > budget.bytes) {PrintByteCharge(names.allocated_bytes,1,budget.bytes,budget.bytes);return trace.Capture(TreePrintError::kResourceLimit);}
   if (names.work > budget.work || name.work > budget.work - names.work) return trace.Capture(TreePrintError::kWorkLimit);
