@@ -20,6 +20,16 @@ const variants = {
   family: `${bindings}\nexport class Config { ${fields} static read = () => [Switch.OFF, Switch.ON]; }`,
   self: `${bindings}\nexport class Config { ${fields} static self() { return Config; } }`,
   hoistedUndefined: `export class Config { ${fields} }\n${bindings}`,
+  iterator: `${bindings}
+    export function run(base, values, initialize, record) {
+      class Holder extends base {
+        static initial = initialize(() => Holder);
+        self() { return Holder; }
+      }
+      for (const value of values) { record(value); }
+      try { record("after"); } catch (error) { record("caught", error); }
+      return [Holder.initial, new Holder().self() === Holder];
+    }`,
 };
 
 function load(source) {
@@ -49,6 +59,51 @@ function observe(module, failure) {
   }
 }
 
+function observeIterator({run}, fault) {
+  const events = [];
+  const error = new Error('original');
+  const closeError = new Error('close');
+  let next = 0;
+  const values = {
+    [Symbol.iterator]() {
+      events.push('iterator');
+      if (fault === 'iterator') throw error;
+      return {
+        next() {
+          events.push('next');
+          if (fault === 'next') throw error;
+          return {done: fault === 'empty' || next === 2, value: ++next};
+        },
+        get return() {
+          events.push('return getter');
+          if (fault === 'close getter') throw closeError;
+          return function() {
+            events.push('return call');
+            if (fault === 'close call') throw closeError;
+            return {done: true};
+          };
+        },
+      };
+    },
+  };
+  const initialize = readClass => {
+    events.push('initialize');
+    if (fault === 'initialize') throw error;
+    return typeof readClass();
+  };
+  const record = (value, caught) => {
+    events.push(caught ? [value, caught === error] : value);
+    if ((value === 1 && ['body', 'close getter', 'close call'].includes(fault)) ||
+        (value === 'after' && fault === 'after')) throw error;
+  };
+  try {
+    const base = fault === 'heritage' ? {} : class {};
+    return {events, value: run(base, values, initialize, record)};
+  } catch (thrown) {
+    return {events, thrown: thrown === error ? 'original' : thrown === closeError ? 'close' : thrown.name};
+  }
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-class-module-reads-'));
 let cases = 0;
 try {
@@ -73,6 +128,16 @@ try {
         await assert.rejects(load(reference), TypeError);
         await assert.rejects(load(emitted), TypeError);
         cases++;
+        continue;
+      }
+      if (name === 'iterator') {
+        const actual = await load(emitted);
+        const expected = await load(reference);
+        for (const fault of ['none', 'empty', 'heritage', 'initialize', 'iterator', 'next',
+          'body', 'close getter', 'close call', 'after']) {
+          assert.deepEqual(observeIterator(actual, fault), observeIterator(expected, fault), `O${level}/${fault}`);
+          cases++;
+        }
         continue;
       }
       for (const failure of [undefined, 'OFF', 'ON']) {

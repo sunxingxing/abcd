@@ -239,6 +239,9 @@ struct OriginalOperation {
   // save has a definition correspondence but is not the conversion's write.
   std::optional<OriginalWriteSite> write;
   bool forwarding_throw = false;
+  // A verified class installation may have an exception edge before native
+  // class evaluation completes. It has no independent source result or phase.
+  std::optional<analysis::OpId> class_member_owner;
   // Lexical scope exit (poplexenv). Inside a forwarded cleanup handler it is
   // not a source effect; anywhere else its environment write stays ordinary.
   bool scope_pop = false;

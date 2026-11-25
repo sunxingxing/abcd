@@ -751,6 +751,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
           const auto& native=*f.original_regions[id.value];
           action=FlowOriginalAction{native.before,native.normal,native.exceptions};
         }
+        if (!action) action=FindClassMemberExceptionAction(f,exit.op);
         Need(action && action->exceptions.thrown==close.entry && !action->exceptions.finalizer);
         f.original_exceptions[e]=FlowIterationException{*owner,e,action->before,close.entry};
         f.original_exception_evaluations[e]=action->before;

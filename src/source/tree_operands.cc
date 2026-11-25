@@ -132,6 +132,20 @@ class OperandCheck {
           site->pc == graph_.origins[graph_.ops[call.method.value].origin.value].pc &&
           site->creation.method == method->method, Error::kConstant);
     }
+    if (!evaluation_.class_projection.owners.empty()) {
+      for (const auto& exit : graph_.exceptional_exits) {
+        budget_.Step();
+        const auto member = exit.op.value;
+        const auto owner = evaluation_.class_projection.owners[member];
+        if (!owner) continue;
+        RequireMeaning(evaluation_.operations[member].kind == EvaluationKind::kMemberProjection &&
+            owner->value < flow_.expressions.size() && flow_.expressions[owner->value], Error::kOperand);
+        const auto expression = *flow_.expressions[owner->value];
+        const auto* klass = std::get_if<ClassExpr>(&tree_.expressions[expression.value].expression);
+        RequireMeaning(klass && klass->definition && klass->definition->operation == *owner, Error::kOperand);
+        original_.operations[member].class_member_owner = owner;
+      }
+    }
     for (const auto& definition_site : evaluation_.class_definitions) {
       budget_.Step();
       RequireMeaning(definition_site.creation.value < constants_.operations.size(), Error::kConstant);
