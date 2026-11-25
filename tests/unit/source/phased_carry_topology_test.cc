@@ -122,7 +122,7 @@ void Run(const std::filesystem::path& path, std::optional<abc::EntityOffset> sel
     test::Check(refusal && refusal->renewal && refusal->renewal->kind == EnvironmentRenewalError::kSourceScope);
     auto prepared = PhasedBody::Build(context, body, {}, nullptr,
         CapturedValues::kLanguage, ClosureWrites::kLanguage, {}, {}, {}, {}, nullptr, {},
-        nullptr, 0, 0, EnvironmentCarryMode::kTopologyOnly);
+        EnvironmentCarryMode::kTopologyOnly);
     if (!std::holds_alternative<PhasedBody>(prepared))
       std::cerr << path << " method " << method.offset.value << " phase preparation alternative " << prepared.index() << '\n';
     auto phases = std::get<PhasedBody>(std::move(prepared));

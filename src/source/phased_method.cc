@@ -499,8 +499,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const abc::CodeOffset> source_pcs, std::span<const analysis::YieldSite> yields,
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
-    const ExceptionControlRegionFailure* completion_retry, std::size_t retained_bytes,
-    std::uint64_t retained_work, analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
+    analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
@@ -855,504 +854,514 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           kSourcePendingExceptions, loads, {}, kSourceCallResults, receiver, kSourceArithmetic,
           refinement, globals, owner ? flow_owner : nullptr, owner ? ssa_owner : nullptr);
     };
-    IdfQuota value_work{quota.Remaining().work};
-    auto values = PhaseResult<ExceptionValueFlow>(build_values(environments.renewal || completion_retry
-        ? ExceptionThrowRefinement::kGuardedCatchPayload : ExceptionThrowRefinement::kNone, value_work),
-        Error::kValues);
-    quota.Admit(values.AllocatedBytes()); quota.Step(value_work.Consumed());
-    const auto arguments = frame.extra_arguments ? std::optional{ArgumentFrameFact{frame}} : std::nullopt;
-    const auto verify_inputs = [&] {
-      return VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
-          arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized,
-          quota.Remaining().bytes);
-    };
-    auto verified = verify_inputs();
-    std::optional<PhasedInputFailure> input_gap;
-    // Transport verification allows Hole. Source evaluation requires a used
-    // catch binding to be a language value, including when carried by a phi.
-    const auto needs_refinement = [&] {
-      if (values.GuardedPayloads()) return false;
-      if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified))
-        return failure->kind == ExceptionInputError::kInternalValue;
-      if (body.tries.empty()) return false;
-      const auto hole_catch = [&](const auto& use) {
-        quota.Step();
-        const auto id = use.value.value;
-        if (!values.Facts()[id].Contains(VmValueKind::kHole)) return false;
-        const auto* written = std::get_if<InstructionValue>(&ssa.Values()[id].origin);
-        return written && flow.nodes[written->instruction.value].phase == ExceptionPhase::kCatch;
+    const auto fixed_inputs = quota;
+    std::optional<ExceptionControlRegionFailure> retry;
+    std::size_t previous_peak = 0;
+    const auto peak_bytes = [&] { return std::max(previous_peak, quota.Bytes()); };
+    for (;;) {
+      if (retry) {
+        // The first attempt's downstream owners went out of scope. Keep its
+        // peak and charged work while admitting a fresh set of value facts.
+        previous_peak = quota.Bytes();
+        const auto spent_work = quota.Work() - fixed_inputs.Work();
+        quota = fixed_inputs;
+        quota.Step(spent_work);
+      }
+      IdfQuota value_work{quota.Remaining().work};
+      auto values = PhaseResult<ExceptionValueFlow>(build_values(environments.renewal || retry
+          ? ExceptionThrowRefinement::kGuardedCatchPayload : ExceptionThrowRefinement::kNone, value_work),
+          Error::kValues);
+      quota.Admit(values.AllocatedBytes()); quota.Step(value_work.Consumed());
+      const auto arguments = frame.extra_arguments ? std::optional{ArgumentFrameFact{frame}} : std::nullopt;
+      const auto verify_inputs = [&] {
+        return VerifyExceptionInputs(flow, ssa, environments, values, quota.Remaining().work,
+            arguments ? &*arguments : nullptr, ExceptionInputDomain::kHoleTransport, initialized,
+            quota.Remaining().bytes);
       };
-      return std::ranges::any_of(ssa.AllReads(), hole_catch) || std::ranges::any_of(ssa.AllInputs(), hole_catch);
-    };
-    if (needs_refinement()) {
-      // Preserve every successful plan. A caught explicit throw may carry a
-      // branch-proven subset of its unrefined SSA domain; never upgrade loads,
-      // pending external exceptions, or the value's other uses globally.
-      if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
-        input_gap = PhasedInputFailure{*failure, quota.Bytes(), quota.Work() + failure->work_units, failure->pc};
-      }
-      quota.Step(std::visit([](const auto& result) { return result.work_units; }, verified));
-      IdfQuota refined_work{quota.Remaining().work};
-      auto refined = PhaseResult<ExceptionValueFlow>(
-          build_values(ExceptionThrowRefinement::kGuardedNonHole, refined_work), Error::kValues);
-      quota.Admit(refined.AllocatedBytes()); quota.Step(refined_work.Consumed());
-      values = std::move(refined);
-      verified = verify_inputs();
-    }
-    if (needs_refinement()) {
-      // The small throw proof can miss a guarded exception on a loop lap or
-      // after a phi. Hand off the activation-safe proof with the imported IR.
-      quota.Step(std::visit([](const auto& result) { return result.work_units; }, verified));
-      IdfQuota current_work{quota.Remaining().work};
-      auto current = build_values(ExceptionThrowRefinement::kGuardedCatchPayload, current_work);
-      if (const auto* error = std::get_if<ValueFlowFailure>(&current)) {
-        if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified); error->throw_domain && failure) {
-          auto cause = *failure; cause.throw_domain = error->throw_domain;
-          const auto working = cause.pc;
-          if (cause.node && cause.node->value < flow.nodes.size()) {
-            const auto instruction = flow.nodes[cause.node->value].instruction;
-            if (instruction.value < flow.instructions.size())
-              cause.pc = flow.instructions[instruction.value].origin.value_or(working);
-          }
-          return PhasedInputFailure{cause, quota.Bytes(), quota.Work() + current_work.Consumed(), working};
-        }
-        return PhaseError(*error, Error::kValues);
-      }
-      quota.Step(current_work.Consumed());
-      values = std::get<ExceptionValueFlow>(std::move(current));
-      quota.Admit(values.AllocatedBytes());
-      verified = verify_inputs();
-    }
-    if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
-      auto original = *failure;
-      if (original.node && original.node->value < flow.nodes.size()) {
-        const auto site = flow.nodes[original.node->value].instruction;
-        if (site.value < flow.instructions.size())
-          original.pc = flow.instructions[site.value].origin.value_or(original.pc);
-      }
-      return PhasedInputFailure{original, quota.Bytes(), quota.Work() + failure->work_units, failure->pc};
-    }
-    auto proof = std::get<ExceptionInputProof>(std::move(verified));
-    quota.Step(proof.work_units);
-    const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
-    auto built_import = BuildPhasedValues(input, quota.Remaining());
-    if (const auto* failure = std::get_if<ValueImportFailure>(&built_import)) {
-      auto original = *failure;
-      // Import PCs belong to the working body. A creation PC is never a
-      // substitute for a failed child site, including site-less quota errors.
-      if (failure->pc) {
-        for (const auto& instruction : flow.instructions) {
+      auto verified = verify_inputs();
+      std::optional<PhasedInputFailure> input_gap;
+      // Transport verification allows Hole. Source evaluation requires a used
+      // catch binding to be a language value, including when carried by a phi.
+      const auto needs_refinement = [&] {
+        if (values.GuardedPayloads()) return false;
+        if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified))
+          return failure->kind == ExceptionInputError::kInternalValue;
+        if (body.tries.empty()) return false;
+        const auto hole_catch = [&](const auto& use) {
           quota.Step();
-          if (instruction.pc == *failure->pc) {
-            original.pc = instruction.origin.value_or(instruction.pc);
-            break;
-          }
+          const auto id = use.value.value;
+          if (!values.Facts()[id].Contains(VmValueKind::kHole)) return false;
+          const auto* written = std::get_if<InstructionValue>(&ssa.Values()[id].origin);
+          return written && flow.nodes[written->instruction.value].phase == ExceptionPhase::kCatch;
+        };
+        return std::ranges::any_of(ssa.AllReads(), hole_catch) || std::ranges::any_of(ssa.AllInputs(), hole_catch);
+      };
+      if (needs_refinement()) {
+        // Preserve every successful plan. A caught explicit throw may carry a
+        // branch-proven subset of its unrefined SSA domain; never upgrade loads,
+        // pending external exceptions, or the value's other uses globally.
+        if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
+          input_gap = PhasedInputFailure{*failure, peak_bytes(), quota.Work() + failure->work_units, failure->pc};
         }
+        quota.Step(std::visit([](const auto& result) { return result.work_units; }, verified));
+        IdfQuota refined_work{quota.Remaining().work};
+        auto refined = PhaseResult<ExceptionValueFlow>(
+            build_values(ExceptionThrowRefinement::kGuardedNonHole, refined_work), Error::kValues);
+        quota.Admit(refined.AllocatedBytes()); quota.Step(refined_work.Consumed());
+        values = std::move(refined);
+        verified = verify_inputs();
       }
-      return PhasedImportFailure{PhaseError(*failure, Error::kImport), original,
-          context.Target(), failure->pc};
-    }
-    auto imported = std::get<ImportedPhases>(std::move(built_import));
-    quota.Admit(imported.allocated_bytes); quota.Step(imported.work);
-    auto classes = PhaseResult<PhasedClassSites>(
-        BuildPhasedClassSites(imported.graph, quota.Remaining()),
-        Error::kValues);
-    quota.Admit(classes.allocated_bytes);
-    quota.Step(classes.work);
-    bool needs_cells = false;
-    bool needs_sendable_environment = false;
-    for (const auto& op : imported.graph.ops) {
-      quota.Step();
-      needs_cells |= std::holds_alternative<ValueEnvironmentPush>(op.operation) ||
-          std::holds_alternative<ValueEnvironmentPop>(op.operation) ||
-          std::holds_alternative<ValueLexicalLoad>(op.operation) ||
-          std::holds_alternative<ValueLexicalStore>(op.operation) ||
-          CapturesEnvironment(op.operation);
-      if (op.life == ValueLife::kLive && !needs_sendable_environment) {
-        const auto* creation = std::get_if<ValueClassCreation>(&op.operation);
-        needs_sendable_environment = (creation && creation->kind == abc::ClassKind::kSendable) ||
-            std::holds_alternative<PushSendableEnvironment>(op.operation) ||
-            std::holds_alternative<SendableLoad>(op.operation) ||
-            std::holds_alternative<SendableStore>(op.operation);
-      }
-    }
-    std::shared_ptr<const ValueEnvironments> sendable_environments;
-    if (needs_sendable_environment) {
-      auto topology = PhaseResult<ValueEnvironments>(BuildPhasedSendableEnvironments(
-          imported.graph, quota.Remaining()), Error::kEnvironment);
-      quota.Admit(topology.allocated_bytes - sizeof(ValueEnvironments));
-      quota.Step(topology.work);
-      sendable_environments = quota.Shared<const ValueEnvironments>(std::move(topology));
-    }
-    std::optional<ValueEnvironments> cell_environments;
-    std::optional<CellPlan> cells;
-    if (needs_cells) {
-      // Keep working IDs with their owner. Original phase EnvironmentIds are
-      // a separate namespace; capture rebasing must use allocation provenance.
-      cell_environments = PhaseResult<ValueEnvironments>(BuildPhasedValueEnvironments(
-          imported.graph, quota.Remaining()), Error::kEnvironment);
-      quota.Admit(cell_environments->allocated_bytes); quota.Step(cell_environments->work);
-      cells = PhaseResult<CellPlan>(BuildPhasedCellPlan(imported.graph, *cell_environments,
-          quota.Remaining()), Error::kCells);
-      quota.Admit(cells->allocated_bytes); quota.Step(cells->work);
-    }
-    std::optional<ModuleGuards> guards;
-    std::optional<ModuleAliases> aliases;
-    if (!modules.reads.empty() || std::any_of(imported.graph.ops.begin(), imported.graph.ops.end(),
-        [&](const auto& op) { quota.Step(1); return op.life == ValueLife::kLive &&
-            std::holds_alternative<ValueModuleWrite>(op.operation); })) {
-      auto guarded = BuildPhasedModuleGuards(input, imported.graph, quota.Remaining());
-      if (const auto* failure = std::get_if<ModuleGuardError>(&guarded))
-        return PhasedModuleFailure{PhaseError(*failure, Error::kImport), *failure};
-      guards = std::get<ModuleGuards>(std::move(guarded));
-      quota.Admit(guards->allocated_bytes); quota.Step(guards->work);
-      if (binding) {
-        const auto position = context.Position().value;
-        if (position >= binding->index.methods.size()) return Error::kModules;
-        const auto& method = binding->index.methods[position];
-        if (method.offset != context.Target() || method.owner_offset != binding->record.record())
-          return Error::kModules;
-        const PhasedModuleInput selected{context.Identity(), method.offset, method.owner_offset,
-            input, imported.graph, *guards, entry_modules, context.IsModuleEntry()};
-        auto bound = BindPhasedModuleAliases(binding->file, binding->header,
-            binding->index, selected, binding->record, binding->owner, {}, quota.Remaining());
-        if (const auto* failure = std::get_if<ModuleAliasFailure>(&bound))
-          return PhasedModuleFailure{PhaseError(*failure, Error::kModules), *failure};
-        aliases = std::get<ModuleAliases>(std::move(bound));
-        quota.Admit(aliases->allocated_bytes); quota.Step(aliases->work);
-      }
-    }
-    auto planned_regions = BuildExceptionPlan(body, imported.graph, input, quota.Remaining());
-    if (const auto* failure=std::get_if<ExceptionPlanFailure>(&planned_regions)) {
-      std::optional<abc::CodeOffset> original, working;
-      if(failure->exception_region){original=failure->exception_region->body_pc;working=failure->exception_region->working_body_pc;}
-      return PhasedControlFailure{Error::kRegion,*failure,context.Target(),original,working};
-    }
-    if(const auto* error=std::get_if<ExceptionPlanError>(&planned_regions))return PhaseError(*error,Error::kRegion);
-    auto regions=std::get<ExceptionPlan>(std::move(planned_regions));
-    quota.Admit(regions.allocated_bytes); quota.Step(regions.work);
-    std::optional<VerifiedProtocolRegionOwnership> protocols;
-    struct MixedAdvanceContext {
-      MixedIteratorAdvance advance;
-      std::vector<IteratorRegionCandidate> regions;
-    };
-    std::optional<MixedAdvanceContext> mixed_advance;
-    bool try_ark_iteration=false;
-    bool acquisition=false;
-    if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
-      for(const auto& op:imported.graph.ops) {
-        quota.Step();acquisition|=op.life==ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
-      }
-    }
-    if(acquisition) {
-      auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph,quota.Remaining());
-      auto* keys=std::get_if<IteratorKeys>(&resolved);
-      if(!keys)return std::visit([](const auto& failure) {
-        if constexpr(std::is_same_v<std::decay_t<decltype(failure)>,IteratorKeys>)return Error::kImport;
-        else return PhaseError(failure,Error::kImport);
-      },resolved);
-      quota.Admit(keys->retained_bytes);quota.Step(keys->work);
-      auto scanned=ScanIteratorProtocols(imported.graph,input,regions,*keys,quota.Remaining());
-      if(auto* scan=std::get_if<IteratorProtocolScan>(&scanned)) {
-        quota.Admit(scan->retained_bytes);quota.Step(scan->work);
-        auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,*keys,*scan,
-            quota.Remaining(),context.Identity().contract);
-        if(auto* summary=std::get_if<CloseCompletionSummary>(&analyzed)) {
-          quota.Step(summary->work);
-          if(!summary->mixed_advances.empty()) {
-            try_ark_iteration=iterator_surface==IteratorSurface::kNative &&
-                std::ranges::all_of(summary->mixed_advances,[&](const auto& advance) {
-                  quota.Step();return SupportsArkAdvance(advance,context.Identity().contract);
-                });
-            if(try_ark_iteration) {
-              quota.Admit(scan->regions.size(),sizeof(IteratorRegionCandidate));quota.Step(scan->regions.size());
-              mixed_advance.emplace(summary->mixed_advances.front(),scan->regions);
-            } else mixed_advance.emplace(summary->mixed_advances.front(),std::move(scan->regions));
-          }
-          if(!mixed_advance || try_ark_iteration) {
-            RetainCloseSummary(quota,*summary);
-            auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
-                std::move(*keys),std::move(*scan),std::move(*summary),quota.Remaining(),context.Identity().contract);
-            if (auto* owner = std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {
-              quota.Step(owner->VerificationWork());
-              owner->prepared_ = true;
-              protocols.emplace(std::move(*owner));
+      if (needs_refinement()) {
+        // The small throw proof can miss a guarded exception on a loop lap or
+        // after a phi. Hand off the activation-safe proof with the imported IR.
+        quota.Step(std::visit([](const auto& result) { return result.work_units; }, verified));
+        IdfQuota current_work{quota.Remaining().work};
+        auto current = build_values(ExceptionThrowRefinement::kGuardedCatchPayload, current_work);
+        if (const auto* error = std::get_if<ValueFlowFailure>(&current)) {
+          if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified); error->throw_domain && failure) {
+            auto cause = *failure; cause.throw_domain = error->throw_domain;
+            const auto working = cause.pc;
+            if (cause.node && cause.node->value < flow.nodes.size()) {
+              const auto instruction = flow.nodes[cause.node->value].instruction;
+              if (instruction.value < flow.instructions.size())
+                cause.pc = flow.instructions[instruction.value].origin.value_or(working);
             }
-            else if(const auto& failure=std::get<CloseCompletionFailure>(sealed);
-                failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
-              return PhaseError(failure,Error::kControl);
+            return PhasedInputFailure{cause, peak_bytes(), quota.Work() + current_work.Consumed(), working};
           }
-        } else if(const auto& failure=std::get<CloseCompletionFailure>(analyzed);
-            failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
-          return PhaseError(failure,Error::kControl);
-      } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
-    }
-    std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
-    // Embeddings with exact raw-operation bindings can choose explicit
-    // iteration. Ordinary publication proves the pinned Ark lowering.
-    const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;
-    const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
-    auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),
-        protocols ? &*protocols : nullptr, {}, {}, exit_mode);
-    if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
-        refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding && !explicit_iteration) {
-      const auto original=*refused;
-      if(completion_retry && (completion_retry->region!=original.region || completion_retry->exits!=original.exits)) {
-        auto failed=PhasedControlFailure{Error::kControl,*completion_retry,context.Target(),{},{},input_gap};
-        failed.completion_ports_failure=CompletionPortFailure{CompletionPortError::kCorrespondence};return failed;
-      }
-      auto failed=PhasedControlFailure{Error::kControl,original,context.Target(),
-          original.exception_region?original.exception_region->body_pc:std::nullopt,
-          original.exception_region?std::optional{original.exception_region->working_body_pc}:std::nullopt,input_gap};
-      const auto stop=[&](CompletionPortFailure failure) {
-        auto result=failed;
-        if(const auto limit=CompletionPortLimit(failure))result.kind=*limit==CompletionPortError::kResourceLimit?Error::kResourceLimit:Error::kWorkLimit;
-        if (const auto* advance = UnstableAdvance(failure)) {
-          result.pc = advance->pc.value_or(advance->working_pc);
-          result.working_pc = advance->working_pc;
-          failure.location = TreeLocation{.method = context.Target(), .operation = advance->operation,
-              .pc = result.pc, .working_pc = result.working_pc};
-          result.allocated_bytes = retained_bytes + quota.Bytes();
-          result.work = retained_work + quota.Work();
+          return PhaseError(*error, Error::kValues);
         }
-        result.completion_ports_failure=std::move(failure);return result;
+        quota.Step(current_work.Consumed());
+        values = std::get<ExceptionValueFlow>(std::move(current));
+        quota.Admit(values.AllocatedBytes());
+        verified = verify_inputs();
+      }
+      if (const auto* failure = std::get_if<ExceptionInputFailure>(&verified)) {
+        auto original = *failure;
+        if (original.node && original.node->value < flow.nodes.size()) {
+          const auto site = flow.nodes[original.node->value].instruction;
+          if (site.value < flow.instructions.size())
+            original.pc = flow.instructions[site.value].origin.value_or(original.pc);
+        }
+        return PhasedInputFailure{original, peak_bytes(), quota.Work() + failure->work_units, failure->pc};
+      }
+      auto proof = std::get<ExceptionInputProof>(std::move(verified));
+      quota.Step(proof.work_units);
+      const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+      auto built_import = BuildPhasedValues(input, quota.Remaining());
+      if (const auto* failure = std::get_if<ValueImportFailure>(&built_import)) {
+        auto original = *failure;
+        // Import PCs belong to the working body. A creation PC is never a
+        // substitute for a failed child site, including site-less quota errors.
+        if (failure->pc) {
+          for (const auto& instruction : flow.instructions) {
+            quota.Step();
+            if (instruction.pc == *failure->pc) {
+              original.pc = instruction.origin.value_or(instruction.pc);
+              break;
+            }
+          }
+        }
+        return PhasedImportFailure{PhaseError(*failure, Error::kImport), original,
+            context.Target(), failure->pc};
+      }
+      auto imported = std::get<ImportedPhases>(std::move(built_import));
+      quota.Admit(imported.allocated_bytes); quota.Step(imported.work);
+      auto classes = PhaseResult<PhasedClassSites>(
+          BuildPhasedClassSites(imported.graph, quota.Remaining()),
+          Error::kValues);
+      quota.Admit(classes.allocated_bytes);
+      quota.Step(classes.work);
+      bool needs_cells = false;
+      bool needs_sendable_environment = false;
+      for (const auto& op : imported.graph.ops) {
+        quota.Step();
+        needs_cells |= std::holds_alternative<ValueEnvironmentPush>(op.operation) ||
+            std::holds_alternative<ValueEnvironmentPop>(op.operation) ||
+            std::holds_alternative<ValueLexicalLoad>(op.operation) ||
+            std::holds_alternative<ValueLexicalStore>(op.operation) ||
+            CapturesEnvironment(op.operation);
+        if (op.life == ValueLife::kLive && !needs_sendable_environment) {
+          const auto* creation = std::get_if<ValueClassCreation>(&op.operation);
+          needs_sendable_environment = (creation && creation->kind == abc::ClassKind::kSendable) ||
+              std::holds_alternative<PushSendableEnvironment>(op.operation) ||
+              std::holds_alternative<SendableLoad>(op.operation) ||
+              std::holds_alternative<SendableStore>(op.operation);
+        }
+      }
+      std::shared_ptr<const ValueEnvironments> sendable_environments;
+      if (needs_sendable_environment) {
+        auto topology = PhaseResult<ValueEnvironments>(BuildPhasedSendableEnvironments(
+            imported.graph, quota.Remaining()), Error::kEnvironment);
+        quota.Admit(topology.allocated_bytes - sizeof(ValueEnvironments));
+        quota.Step(topology.work);
+        sendable_environments = quota.Shared<const ValueEnvironments>(std::move(topology));
+      }
+      std::optional<ValueEnvironments> cell_environments;
+      std::optional<CellPlan> cells;
+      if (needs_cells) {
+        // Keep working IDs with their owner. Original phase EnvironmentIds are
+        // a separate namespace; capture rebasing must use allocation provenance.
+        cell_environments = PhaseResult<ValueEnvironments>(BuildPhasedValueEnvironments(
+            imported.graph, quota.Remaining()), Error::kEnvironment);
+        quota.Admit(cell_environments->allocated_bytes); quota.Step(cell_environments->work);
+        cells = PhaseResult<CellPlan>(BuildPhasedCellPlan(imported.graph, *cell_environments,
+            quota.Remaining()), Error::kCells);
+        quota.Admit(cells->allocated_bytes); quota.Step(cells->work);
+      }
+      std::optional<ModuleGuards> guards;
+      std::optional<ModuleAliases> aliases;
+      if (!modules.reads.empty() || std::any_of(imported.graph.ops.begin(), imported.graph.ops.end(),
+          [&](const auto& op) { quota.Step(1); return op.life == ValueLife::kLive &&
+              std::holds_alternative<ValueModuleWrite>(op.operation); })) {
+        auto guarded = BuildPhasedModuleGuards(input, imported.graph, quota.Remaining());
+        if (const auto* failure = std::get_if<ModuleGuardError>(&guarded))
+          return PhasedModuleFailure{PhaseError(*failure, Error::kImport), *failure};
+        guards = std::get<ModuleGuards>(std::move(guarded));
+        quota.Admit(guards->allocated_bytes); quota.Step(guards->work);
+        if (binding) {
+          const auto position = context.Position().value;
+          if (position >= binding->index.methods.size()) return Error::kModules;
+          const auto& method = binding->index.methods[position];
+          if (method.offset != context.Target() || method.owner_offset != binding->record.record())
+            return Error::kModules;
+          const PhasedModuleInput selected{context.Identity(), method.offset, method.owner_offset,
+              input, imported.graph, *guards, entry_modules, context.IsModuleEntry()};
+          auto bound = BindPhasedModuleAliases(binding->file, binding->header,
+              binding->index, selected, binding->record, binding->owner, {}, quota.Remaining());
+          if (const auto* failure = std::get_if<ModuleAliasFailure>(&bound))
+            return PhasedModuleFailure{PhaseError(*failure, Error::kModules), *failure};
+          aliases = std::get<ModuleAliases>(std::move(bound));
+          quota.Admit(aliases->allocated_bytes); quota.Step(aliases->work);
+        }
+      }
+      auto planned_regions = BuildExceptionPlan(body, imported.graph, input, quota.Remaining());
+      if (const auto* failure=std::get_if<ExceptionPlanFailure>(&planned_regions)) {
+        std::optional<abc::CodeOffset> original, working;
+        if(failure->exception_region){original=failure->exception_region->body_pc;working=failure->exception_region->working_body_pc;}
+        return PhasedControlFailure{Error::kRegion,*failure,context.Target(),original,working};
+      }
+      if(const auto* error=std::get_if<ExceptionPlanError>(&planned_regions))return PhaseError(*error,Error::kRegion);
+      auto regions=std::get<ExceptionPlan>(std::move(planned_regions));
+      quota.Admit(regions.allocated_bytes); quota.Step(regions.work);
+      std::optional<VerifiedProtocolRegionOwnership> protocols;
+      struct MixedAdvanceContext {
+        MixedIteratorAdvance advance;
+        std::vector<IteratorRegionCandidate> regions;
       };
-      if(mixed_advance && !try_ark_iteration &&
-          std::ranges::any_of(mixed_advance->regions,[&](const auto& region) {
-        quota.Step();return region.protocol==mixed_advance->advance.protocol &&
-            region.region==original.region && region.role==IteratorRegionRole::kReturnProtection;
-      })) {
-        // A foreign cached callee cannot be re-lowered as an Ark iterator.
-        // For proved sources, still compose the original multi-exit routes
-        // even when guarded payloads were already available to the first seal.
-        return stop({CompletionPortError::kPriority,{},{},NativeCloseAdvanceFailure(mixed_advance->advance)});
+      std::optional<MixedAdvanceContext> mixed_advance;
+      bool try_ark_iteration=false;
+      bool acquisition=false;
+      if(binding && ExternalExceptionNoHole(context.Identity().contract)==ExternalExceptionPolicy::kNoHoleV1) {
+        for(const auto& op:imported.graph.ops) {
+          quota.Step();acquisition|=op.life==ValueLife::kLive && std::holds_alternative<ValueIteratorAcquire>(op.operation);
+        }
       }
-      if(!completion_retry && !values.GuardedPayloads()) {
-        // The old input proof permits internal Hole transport. A user catch
-        // outside an inlined close needs the existing guarded payload proof
-        // before values are imported. Restart under the remaining grant;
-        // every legacy owner stays live and charged until the retry returns.
-        return Build(context,body,quota.Remaining(),binding,capture_mode,writes,awaits,
-            source_pcs,yields,initialized_modules,entry_modules,patterns,&original,
-            retained_bytes+quota.Bytes(),retained_work+quota.Work(),carry,iterator_surface,
-            lexical_bindings,sendable_class_slots);
-      }
-      // Legacy sealing consumes its candidate buffers. Retry discovery is
-      // charged separately while the immutable legacy input owners stay live.
-      auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph,quota.Remaining());
-      if(!std::holds_alternative<IteratorKeys>(resolved)) {
-        const auto limit=std::visit([](const auto& value){
-          if constexpr(std::is_same_v<std::decay_t<decltype(value)>,IteratorKeys>)return Error::kControl;
-          else return PhaseError(value,Error::kControl);
+      if(acquisition) {
+        auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph,quota.Remaining());
+        auto* keys=std::get_if<IteratorKeys>(&resolved);
+        if(!keys)return std::visit([](const auto& failure) {
+          if constexpr(std::is_same_v<std::decay_t<decltype(failure)>,IteratorKeys>)return Error::kImport;
+          else return PhaseError(failure,Error::kImport);
         },resolved);
-        return stop(CompletionPortFailure{limit==Error::kResourceLimit?CompletionPortError::kResourceLimit:
-            limit==Error::kWorkLimit?CompletionPortError::kWorkLimit:CompletionPortError::kInput});
+        quota.Admit(keys->retained_bytes);quota.Step(keys->work);
+        auto scanned=ScanIteratorProtocols(imported.graph,input,regions,*keys,quota.Remaining());
+        if(auto* scan=std::get_if<IteratorProtocolScan>(&scanned)) {
+          quota.Admit(scan->retained_bytes);quota.Step(scan->work);
+          auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,*keys,*scan,
+              quota.Remaining(),context.Identity().contract);
+          if(auto* summary=std::get_if<CloseCompletionSummary>(&analyzed)) {
+            quota.Step(summary->work);
+            if(!summary->mixed_advances.empty()) {
+              try_ark_iteration=iterator_surface==IteratorSurface::kNative &&
+                  std::ranges::all_of(summary->mixed_advances,[&](const auto& advance) {
+                    quota.Step();return SupportsArkAdvance(advance,context.Identity().contract);
+                  });
+              if(try_ark_iteration) {
+                quota.Admit(scan->regions.size(),sizeof(IteratorRegionCandidate));quota.Step(scan->regions.size());
+                mixed_advance.emplace(summary->mixed_advances.front(),scan->regions);
+              } else mixed_advance.emplace(summary->mixed_advances.front(),std::move(scan->regions));
+            }
+            if(!mixed_advance || try_ark_iteration) {
+              RetainCloseSummary(quota,*summary);
+              auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
+                  std::move(*keys),std::move(*scan),std::move(*summary),quota.Remaining(),context.Identity().contract);
+              if (auto* owner = std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {
+                quota.Step(owner->VerificationWork());
+                owner->prepared_ = true;
+                protocols.emplace(std::move(*owner));
+              }
+              else if(const auto& failure=std::get<CloseCompletionFailure>(sealed);
+                  failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
+                return PhaseError(failure,Error::kControl);
+            }
+          } else if(const auto& failure=std::get<CloseCompletionFailure>(analyzed);
+              failure.kind==CloseCompletionError::kResourceLimit || failure.kind==CloseCompletionError::kWorkLimit)
+            return PhaseError(failure,Error::kControl);
+        } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
       }
-      auto retry_keys=std::get<IteratorKeys>(std::move(resolved));
-      quota.Admit(retry_keys.retained_bytes);quota.Step(retry_keys.work);
-      auto scanned=ScanIteratorProtocols(imported.graph,input,regions,retry_keys,quota.Remaining());
-      if(!std::holds_alternative<IteratorProtocolScan>(scanned)) {
-        const auto limit=PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
-        return stop(CompletionPortFailure{limit==Error::kResourceLimit?CompletionPortError::kResourceLimit:
-            limit==Error::kWorkLimit?CompletionPortError::kWorkLimit:CompletionPortError::kInput});
-      }
-      auto retry_scan=std::get<IteratorProtocolScan>(std::move(scanned));
-      quota.Admit(retry_scan.retained_bytes);quota.Step(retry_scan.work);
-      auto derived=VerifiedCompletionPorts::Build(body,binding->header.profile,imported.graph,input,regions,
-          retry_keys,retry_scan,original,quota.Remaining(),context.Identity().contract);
-      if(const auto* error=std::get_if<CompletionPortFailure>(&derived)) {
-        return stop(*error);
-      }
-      const auto& ports = std::get<VerifiedCompletionPorts>(derived);
-      quota.Admit(ports.AllocatedBytes()); quota.Step(ports.Work());
-      auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,
-          retry_keys,retry_scan,quota.Remaining(),context.Identity().contract,ports.Ports(),
-          CompletionReplay::kAllProtocols,&ports);
-      if(const auto* error=std::get_if<CloseCompletionFailure>(&analyzed)) {
-        return stop(CompletionPortFailure{CompletionPortError::kCorrespondence,{},{},*error});
-      }
-      auto summary=std::get<CloseCompletionSummary>(std::move(analyzed));
-      RetainCloseSummary(quota,summary);quota.Step(summary.work);
-      auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
-          std::move(retry_keys),std::move(retry_scan),std::move(summary),quota.Remaining(),context.Identity().contract,&ports);
-      if(const auto* error=std::get_if<CloseCompletionFailure>(&sealed)) {
-        return stop(CompletionPortFailure{CompletionPortError::kCoverage,{},{},*error});
-      }
-      auto owner=std::get<VerifiedProtocolRegionOwnership>(std::move(sealed));
-      quota.Step(owner.VerificationWork());
-      owner.prepared_ = true;
-      protocols.emplace(std::move(owner));
-      controlled=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols);
-      if(!std::holds_alternative<ExceptionControl>(controlled)) {
-        std::visit([&](const auto& error){
-          if constexpr(!std::is_same_v<std::decay_t<decltype(error)>,ExceptionControl>)
-            failed.completion_ports_failure=CompletionPortFailure{CompletionPortError::kTarget,{},{},error};
-        },controlled);
-        return stop(*failed.completion_ports_failure);
-      }
-      // Facts alone do not admit source. Ask the existing control-placement
-      // consumer before replacing the legacy typed refusal/partial omission.
-      // An acyclic iterator needs its own source representation; it cannot
-      // borrow an enclosing loop's native wrapper.
-      const auto& placement=std::get<ExceptionControl>(controlled);
-      const ForOfEvaluationInput source{body,input,regions,placement,*protocols,context.Identity().contract};
-      constexpr std::uint64_t kPlacementWorkPerInput=65536;
-      const auto size=std::uint64_t(imported.graph.ops.size())+imported.graph.uses.size()+imported.graph.edges.size()+1;
-      if(size>UINT32_MAX)return stop(CompletionPortFailure{CompletionPortError::kResourceLimit});
-      auto allowance=quota.Remaining();allowance.work=std::min(allowance.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));
-      quota.Step(allowance.work);
-      auto evaluation=BuildForOfEvaluationPlan(imported.graph,source,allowance);
-      const auto placement_failure=[&](const ForOfIterationFailure& error) {
-        CompletionPortFailure failure{CompletionPortError::kTarget,{},{},error.kind};
-        failure.placement=error.scope;
-        if(error.operation)failure.location=OperationLocation(imported.graph,*error.operation,context.Target());
-        return stop(std::move(failure));
-      };
-      std::optional<ForOfIterationFailure> missing;
-      if(const auto* error=std::get_if<ForOfIterationFailure>(&evaluation))missing=*error;
-      else {
-        const auto& plan=std::get<ForOfEvaluationPlan>(evaluation);quota.Admit(plan.allocated_bytes);
-        auto view_budget=quota.Remaining();view_budget.work=std::min(view_budget.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(view_budget.work);
-        auto view=BuildForOfEmissionView(imported.graph,source,plan,view_budget);
-        if(const auto* error=std::get_if<ForOfIterationFailure>(&view))missing=*error;
-        else quota.Admit(std::get<ForOfEmissionView>(view).allocated_bytes);
-      }
-      if(missing) {
-        if(!missing->scope)return placement_failure(*missing);
-        if(input_gap) {
-          // Preserve the exact independently omittable legacy member outcome.
-          // A later body proof must not erase already verified partial output.
-          omission_refusal=quota.Shared<PhasedOmissionRefusal>(placement_failure(*missing));
+      std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
+      // Embeddings with exact raw-operation bindings can choose explicit
+      // iteration. Ordinary publication proves the pinned Ark lowering.
+      const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;
+      const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
+      auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),
+          protocols ? &*protocols : nullptr, {}, {}, exit_mode);
+      if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
+          refused && refused->kind==ExceptionControlError::kMultipleExits && acquisition && binding && !explicit_iteration) {
+        const auto original=*refused;
+        if(retry && (retry->region!=original.region || retry->exits!=original.exits)) {
+          auto failed=PhasedControlFailure{Error::kControl,*retry,context.Target(),{},{},input_gap};
+          failed.completion_ports_failure=CompletionPortFailure{CompletionPortError::kCorrespondence};return failed;
         }
-        quota.Admit(placement.allocated_bytes);quota.Step(placement.work);
-        auto proved=ProveSinglePassScopes(body,imported.graph,input,regions,placement,*protocols,*missing->scope,quota.Remaining());
-        if(const auto* error=std::get_if<SinglePassFailure>(&proved)) {
-          auto failure=placement_failure(*missing);failure.kind=PhaseError(*error,Error::kControl);failure.completion_ports_failure->single_pass=*error;return failure;
+        auto failed=PhasedControlFailure{Error::kControl,original,context.Target(),
+            original.exception_region?original.exception_region->body_pc:std::nullopt,
+            original.exception_region?std::optional{original.exception_region->working_body_pc}:std::nullopt,input_gap};
+        const auto stop=[&](CompletionPortFailure failure) {
+          auto result=failed;
+          if(const auto limit=CompletionPortLimit(failure))result.kind=*limit==CompletionPortError::kResourceLimit?Error::kResourceLimit:Error::kWorkLimit;
+          if (const auto* advance = UnstableAdvance(failure)) {
+            result.pc = advance->pc.value_or(advance->working_pc);
+            result.working_pc = advance->working_pc;
+            failure.location = TreeLocation{.method = context.Target(), .operation = advance->operation,
+                .pc = result.pc, .working_pc = result.working_pc};
+            result.allocated_bytes = peak_bytes();
+            result.work = quota.Work();
+          }
+          result.completion_ports_failure=std::move(failure);return result;
+        };
+        if(mixed_advance && !try_ark_iteration &&
+            std::ranges::any_of(mixed_advance->regions,[&](const auto& region) {
+          quota.Step();return region.protocol==mixed_advance->advance.protocol &&
+              region.region==original.region && region.role==IteratorRegionRole::kReturnProtection;
+        })) {
+          // A foreign cached callee cannot be re-lowered as an Ark iterator.
+          // For proved sources, still compose the original multi-exit routes
+          // even when guarded payloads were already available to the first seal.
+          return stop({CompletionPortError::kPriority,{},{},NativeCloseAdvanceFailure(mixed_advance->advance)});
         }
-        auto proof=std::get<SinglePassScopes>(std::move(proved));quota.Admit(proof.allocated_bytes);quota.Step(proof.work);
-        auto shared=quota.Shared<SinglePassScopes>(std::move(proof));
-        auto planned=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols,placement.continuations,shared);
-        if(!std::holds_alternative<ExceptionControl>(planned)) {
-          auto failure=placement_failure(*missing);
-          const auto kind=std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,ExceptionControl>)return Error::kControl;else return PhaseError(value,Error::kControl);},planned);
-          if(kind==Error::kResourceLimit||kind==Error::kWorkLimit)failure.kind=kind;
-          failure.completion_ports_failure->single_pass=SinglePassFailure{kind==Error::kResourceLimit?SinglePassError::kResourceLimit:kind==Error::kWorkLimit?SinglePassError::kWorkLimit:SinglePassError::kCorrespondence};return failure;
+        if(!retry && !values.GuardedPayloads()) {
+          // A new catch domain changes value, import and control facts. The
+          // original SSA, frame and load premises remain identical.
+          retry = original;
+          continue;
         }
-        controlled=std::move(planned);
-        const ForOfEvaluationInput fresh{body,input,regions,std::get<ExceptionControl>(controlled),*protocols,context.Identity().contract};
-        auto next=BuildForOfEvaluationPlan(imported.graph,fresh,quota.Remaining());
-        if(const auto* error=std::get_if<ForOfIterationFailure>(&next))return placement_failure(*error);
-        auto& plan=std::get<ForOfEvaluationPlan>(next);quota.Admit(plan.allocated_bytes);quota.Step(plan.work);
-        auto view=BuildForOfEmissionView(imported.graph,fresh,plan,quota.Remaining());
-        if(const auto* error=std::get_if<ForOfIterationFailure>(&view))return placement_failure(*error);
-        const auto& checked=std::get<ForOfEmissionView>(view);quota.Admit(checked.allocated_bytes);quota.Step(checked.work);
-
-      }
-    }
-    if (const auto* failure=std::get_if<ExceptionControlRegionFailure>(&controlled)) {
-      if (input_gap) { input_gap->allocated_bytes = quota.Bytes(); input_gap->work = quota.Work(); }
-      return PhasedControlFailure{Error::kControl,*failure,context.Target(),
-          failure->exception_region ? failure->exception_region->body_pc : std::nullopt,
-          failure->exception_region ? std::optional{failure->exception_region->working_body_pc} : std::nullopt,
-          input_gap};
-    }
-    if (const auto* failure = std::get_if<ExceptionControlFailure>(&controlled))
-      return PhasedControlFailure{PhaseError(*failure, Error::kControl), *failure, context.Target(),
-          failure->cause.control.node.pc, failure->cause.control.node.working_pc};
-    if (const auto* error = std::get_if<ExceptionControlError>(&controlled)) {
-      const auto kind = PhaseError(*error, Error::kControl);
-      // Resource refusal keeps its established API alternative and class;
-      // ownership/location evidence describes semantic control refusals only.
-      if (kind == Error::kResourceLimit || kind == Error::kWorkLimit) return kind;
-      return PhasedControlFailure{kind, *error, context.Target()};
-    }
-    auto control = std::get<ExceptionControl>(std::move(controlled));
-    quota.Admit(control.allocated_bytes); quota.Step(control.work);
-    if(protocols && !control.single_pass && !protocols->Summary().completion_ports) {
-      bool absent=false;for(const auto& region:protocols->Summary().regions){quota.Step();absent|=!region.iteration.loop_header;}
-      if(absent) {
-        // Headerless facts select a query, never admission. Replay the actual
-        // old placement first; only its typed missing/borrowed witness retries.
-        const ForOfEvaluationInput source{body,input,regions,control,*protocols,context.Identity().contract};
+        // Legacy sealing consumes its candidate buffers. Retry discovery is
+        // charged separately while the immutable legacy input owners stay live.
+        auto resolved=ResolveIteratorKeys({binding->file,binding->header,binding->index},context.Target(),imported.graph,quota.Remaining());
+        if(!std::holds_alternative<IteratorKeys>(resolved)) {
+          const auto limit=std::visit([](const auto& value){
+            if constexpr(std::is_same_v<std::decay_t<decltype(value)>,IteratorKeys>)return Error::kControl;
+            else return PhaseError(value,Error::kControl);
+          },resolved);
+          return stop(CompletionPortFailure{limit==Error::kResourceLimit?CompletionPortError::kResourceLimit:
+              limit==Error::kWorkLimit?CompletionPortError::kWorkLimit:CompletionPortError::kInput});
+        }
+        auto retry_keys=std::get<IteratorKeys>(std::move(resolved));
+        quota.Admit(retry_keys.retained_bytes);quota.Step(retry_keys.work);
+        auto scanned=ScanIteratorProtocols(imported.graph,input,regions,retry_keys,quota.Remaining());
+        if(!std::holds_alternative<IteratorProtocolScan>(scanned)) {
+          const auto limit=PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
+          return stop(CompletionPortFailure{limit==Error::kResourceLimit?CompletionPortError::kResourceLimit:
+              limit==Error::kWorkLimit?CompletionPortError::kWorkLimit:CompletionPortError::kInput});
+        }
+        auto retry_scan=std::get<IteratorProtocolScan>(std::move(scanned));
+        quota.Admit(retry_scan.retained_bytes);quota.Step(retry_scan.work);
+        auto derived=VerifiedCompletionPorts::Build(body,binding->header.profile,imported.graph,input,regions,
+            retry_keys,retry_scan,original,quota.Remaining(),context.Identity().contract);
+        if(const auto* error=std::get_if<CompletionPortFailure>(&derived)) {
+          return stop(*error);
+        }
+        const auto& ports = std::get<VerifiedCompletionPorts>(derived);
+        quota.Admit(ports.AllocatedBytes()); quota.Step(ports.Work());
+        auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,
+            retry_keys,retry_scan,quota.Remaining(),context.Identity().contract,ports.Ports(),
+            CompletionReplay::kAllProtocols,&ports);
+        if(const auto* error=std::get_if<CloseCompletionFailure>(&analyzed)) {
+          return stop(CompletionPortFailure{CompletionPortError::kCorrespondence,{},{},*error});
+        }
+        auto summary=std::get<CloseCompletionSummary>(std::move(analyzed));
+        RetainCloseSummary(quota,summary);quota.Step(summary.work);
+        auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
+            std::move(retry_keys),std::move(retry_scan),std::move(summary),quota.Remaining(),context.Identity().contract,&ports);
+        if(const auto* error=std::get_if<CloseCompletionFailure>(&sealed)) {
+          return stop(CompletionPortFailure{CompletionPortError::kCoverage,{},{},*error});
+        }
+        auto owner=std::get<VerifiedProtocolRegionOwnership>(std::move(sealed));
+        quota.Step(owner.VerificationWork());
+        owner.prepared_ = true;
+        protocols.emplace(std::move(owner));
+        controlled=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols);
+        if(!std::holds_alternative<ExceptionControl>(controlled)) {
+          std::visit([&](const auto& error){
+            if constexpr(!std::is_same_v<std::decay_t<decltype(error)>,ExceptionControl>)
+              failed.completion_ports_failure=CompletionPortFailure{CompletionPortError::kTarget,{},{},error};
+          },controlled);
+          return stop(*failed.completion_ports_failure);
+        }
+        // Facts alone do not admit source. Ask the existing control-placement
+        // consumer before replacing the legacy typed refusal/partial omission.
+        // An acyclic iterator needs its own source representation; it cannot
+        // borrow an enclosing loop's native wrapper.
+        const auto& placement=std::get<ExceptionControl>(controlled);
+        const ForOfEvaluationInput source{body,input,regions,placement,*protocols,context.Identity().contract};
         constexpr std::uint64_t kPlacementWorkPerInput=65536;
         const auto size=std::uint64_t(imported.graph.ops.size())+imported.graph.uses.size()+imported.graph.edges.size()+1;
-        if(size>UINT32_MAX)return Error::kResourceLimit;
-        auto grant=quota.Remaining();grant.work=std::min(grant.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(grant.work);
-        auto evaluation=BuildForOfEvaluationPlan(imported.graph,source,grant);
+        if(size>UINT32_MAX)return stop(CompletionPortFailure{CompletionPortError::kResourceLimit});
+        auto allowance=quota.Remaining();allowance.work=std::min(allowance.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));
+        quota.Step(allowance.work);
+        auto evaluation=BuildForOfEvaluationPlan(imported.graph,source,allowance);
+        const auto placement_failure=[&](const ForOfIterationFailure& error) {
+          CompletionPortFailure failure{CompletionPortError::kTarget,{},{},error.kind};
+          failure.placement=error.scope;
+          if(error.operation)failure.location=OperationLocation(imported.graph,*error.operation,context.Target());
+          return stop(std::move(failure));
+        };
         std::optional<ForOfIterationFailure> missing;
         if(const auto* error=std::get_if<ForOfIterationFailure>(&evaluation))missing=*error;
         else {
           const auto& plan=std::get<ForOfEvaluationPlan>(evaluation);quota.Admit(plan.allocated_bytes);
-          grant=quota.Remaining();grant.work=std::min(grant.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(grant.work);
-          auto view=BuildForOfEmissionView(imported.graph,source,plan,grant);
+          auto view_budget=quota.Remaining();view_budget.work=std::min(view_budget.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(view_budget.work);
+          auto view=BuildForOfEmissionView(imported.graph,source,plan,view_budget);
           if(const auto* error=std::get_if<ForOfIterationFailure>(&view))missing=*error;
+          else quota.Admit(std::get<ForOfEmissionView>(view).allocated_bytes);
         }
-        if(missing && missing->kind==ForOfIterationError::kResourceLimit)return Error::kResourceLimit;
-        if(missing && missing->kind==ForOfIterationError::kWorkLimit)return Error::kWorkLimit;
-        if(missing && missing->scope) {
-          const auto stop=[&](SinglePassFailure error) {
-            auto failure=PhasedControlFailure{Error::kControl,ForOfEvaluationFailure(imported.graph,*missing),context.Target()};
-            failure.completion_ports_failure=CompletionPortFailure{CompletionPortError::kTarget,{},{},missing->kind};
-            failure.completion_ports_failure->placement=missing->scope;failure.completion_ports_failure->single_pass=error;
-            if(missing->operation)failure.completion_ports_failure->location=OperationLocation(imported.graph,*missing->operation,context.Target());
-            if(error.kind==SinglePassError::kResourceLimit)failure.kind=Error::kResourceLimit;
-            if(error.kind==SinglePassError::kWorkLimit)failure.kind=Error::kWorkLimit;
-            return failure;
-          };
-          auto proved=ProveSinglePassScopes(body,imported.graph,input,regions,control,*protocols,*missing->scope,quota.Remaining());
-          if(const auto* error=std::get_if<SinglePassFailure>(&proved))return stop(*error);
+        if(missing) {
+          if(!missing->scope)return placement_failure(*missing);
+          if(input_gap) {
+            // Preserve the exact independently omittable legacy member outcome.
+            // A later body proof must not erase already verified partial output.
+            omission_refusal=quota.Shared<PhasedOmissionRefusal>(placement_failure(*missing));
+          }
+          quota.Admit(placement.allocated_bytes);quota.Step(placement.work);
+          auto proved=ProveSinglePassScopes(body,imported.graph,input,regions,placement,*protocols,*missing->scope,quota.Remaining());
+          if(const auto* error=std::get_if<SinglePassFailure>(&proved)) {
+            auto failure=placement_failure(*missing);failure.kind=PhaseError(*error,Error::kControl);failure.completion_ports_failure->single_pass=*error;return failure;
+          }
           auto proof=std::get<SinglePassScopes>(std::move(proved));quota.Admit(proof.allocated_bytes);quota.Step(proof.work);
           auto shared=quota.Shared<SinglePassScopes>(std::move(proof));
-          auto rebuilt=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols,control.continuations,shared);
-          if(const auto* next=std::get_if<ExceptionControl>(&rebuilt)){quota.Admit(next->allocated_bytes);quota.Step(next->work);control=std::get<ExceptionControl>(std::move(rebuilt));}
+          auto planned=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols,placement.continuations,shared);
+          if(!std::holds_alternative<ExceptionControl>(planned)) {
+            auto failure=placement_failure(*missing);
+            const auto kind=std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,ExceptionControl>)return Error::kControl;else return PhaseError(value,Error::kControl);},planned);
+            if(kind==Error::kResourceLimit||kind==Error::kWorkLimit)failure.kind=kind;
+            failure.completion_ports_failure->single_pass=SinglePassFailure{kind==Error::kResourceLimit?SinglePassError::kResourceLimit:kind==Error::kWorkLimit?SinglePassError::kWorkLimit:SinglePassError::kCorrespondence};return failure;
+          }
+          controlled=std::move(planned);
+          const ForOfEvaluationInput fresh{body,input,regions,std::get<ExceptionControl>(controlled),*protocols,context.Identity().contract};
+          auto next=BuildForOfEvaluationPlan(imported.graph,fresh,quota.Remaining());
+          if(const auto* error=std::get_if<ForOfIterationFailure>(&next))return placement_failure(*error);
+          auto& plan=std::get<ForOfEvaluationPlan>(next);quota.Admit(plan.allocated_bytes);quota.Step(plan.work);
+          auto view=BuildForOfEmissionView(imported.graph,fresh,plan,quota.Remaining());
+          if(const auto* error=std::get_if<ForOfIterationFailure>(&view))return placement_failure(*error);
+          const auto& checked=std::get<ForOfEmissionView>(view);quota.Admit(checked.allocated_bytes);quota.Step(checked.work);
+
+        }
+      }
+      if (const auto* failure=std::get_if<ExceptionControlRegionFailure>(&controlled)) {
+        if (input_gap) { input_gap->allocated_bytes = peak_bytes(); input_gap->work = quota.Work(); }
+        return PhasedControlFailure{Error::kControl,*failure,context.Target(),
+            failure->exception_region ? failure->exception_region->body_pc : std::nullopt,
+            failure->exception_region ? std::optional{failure->exception_region->working_body_pc} : std::nullopt,
+            input_gap};
+      }
+      if (const auto* failure = std::get_if<ExceptionControlFailure>(&controlled))
+        return PhasedControlFailure{PhaseError(*failure, Error::kControl), *failure, context.Target(),
+            failure->cause.control.node.pc, failure->cause.control.node.working_pc};
+      if (const auto* error = std::get_if<ExceptionControlError>(&controlled)) {
+        const auto kind = PhaseError(*error, Error::kControl);
+        // Resource refusal keeps its established API alternative and class;
+        // ownership/location evidence describes semantic control refusals only.
+        if (kind == Error::kResourceLimit || kind == Error::kWorkLimit) return kind;
+        return PhasedControlFailure{kind, *error, context.Target()};
+      }
+      auto control = std::get<ExceptionControl>(std::move(controlled));
+      quota.Admit(control.allocated_bytes); quota.Step(control.work);
+      if(protocols && !control.single_pass && !protocols->Summary().completion_ports) {
+        bool absent=false;for(const auto& region:protocols->Summary().regions){quota.Step();absent|=!region.iteration.loop_header;}
+        if(absent) {
+          // Headerless facts select a query, never admission. Replay the actual
+          // old placement first; only its typed missing/borrowed witness retries.
+          const ForOfEvaluationInput source{body,input,regions,control,*protocols,context.Identity().contract};
+          constexpr std::uint64_t kPlacementWorkPerInput=65536;
+          const auto size=std::uint64_t(imported.graph.ops.size())+imported.graph.uses.size()+imported.graph.edges.size()+1;
+          if(size>UINT32_MAX)return Error::kResourceLimit;
+          auto grant=quota.Remaining();grant.work=std::min(grant.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(grant.work);
+          auto evaluation=BuildForOfEvaluationPlan(imported.graph,source,grant);
+          std::optional<ForOfIterationFailure> missing;
+          if(const auto* error=std::get_if<ForOfIterationFailure>(&evaluation))missing=*error;
           else {
-            const auto kind=std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,ExceptionControl>)return Error::kControl;else return PhaseError(value,Error::kControl);},rebuilt);
-            return stop(SinglePassFailure{kind==Error::kResourceLimit?SinglePassError::kResourceLimit:kind==Error::kWorkLimit?SinglePassError::kWorkLimit:SinglePassError::kCorrespondence});
+            const auto& plan=std::get<ForOfEvaluationPlan>(evaluation);quota.Admit(plan.allocated_bytes);
+            grant=quota.Remaining();grant.work=std::min(grant.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(grant.work);
+            auto view=BuildForOfEmissionView(imported.graph,source,plan,grant);
+            if(const auto* error=std::get_if<ForOfIterationFailure>(&view))missing=*error;
+          }
+          if(missing && missing->kind==ForOfIterationError::kResourceLimit)return Error::kResourceLimit;
+          if(missing && missing->kind==ForOfIterationError::kWorkLimit)return Error::kWorkLimit;
+          if(missing && missing->scope) {
+            const auto stop=[&](SinglePassFailure error) {
+              auto failure=PhasedControlFailure{Error::kControl,ForOfEvaluationFailure(imported.graph,*missing),context.Target()};
+              failure.completion_ports_failure=CompletionPortFailure{CompletionPortError::kTarget,{},{},missing->kind};
+              failure.completion_ports_failure->placement=missing->scope;failure.completion_ports_failure->single_pass=error;
+              if(missing->operation)failure.completion_ports_failure->location=OperationLocation(imported.graph,*missing->operation,context.Target());
+              if(error.kind==SinglePassError::kResourceLimit)failure.kind=Error::kResourceLimit;
+              if(error.kind==SinglePassError::kWorkLimit)failure.kind=Error::kWorkLimit;
+              return failure;
+            };
+            auto proved=ProveSinglePassScopes(body,imported.graph,input,regions,control,*protocols,*missing->scope,quota.Remaining());
+            if(const auto* error=std::get_if<SinglePassFailure>(&proved))return stop(*error);
+            auto proof=std::get<SinglePassScopes>(std::move(proved));quota.Admit(proof.allocated_bytes);quota.Step(proof.work);
+            auto shared=quota.Shared<SinglePassScopes>(std::move(proof));
+            auto rebuilt=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols,control.continuations,shared);
+            if(const auto* next=std::get_if<ExceptionControl>(&rebuilt)){quota.Admit(next->allocated_bytes);quota.Step(next->work);control=std::get<ExceptionControl>(std::move(rebuilt));}
+            else {
+              const auto kind=std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,ExceptionControl>)return Error::kControl;else return PhaseError(value,Error::kControl);},rebuilt);
+              return stop(SinglePassFailure{kind==Error::kResourceLimit?SinglePassError::kResourceLimit:kind==Error::kWorkLimit?SinglePassError::kWorkLimit:SinglePassError::kCorrespondence});
+            }
           }
         }
       }
+      if(protocols) {
+        const auto verified=VerifyExceptionControl(body,imported.graph,input,regions,control,quota.Remaining(),&*protocols);
+        if(const auto* failure=std::get_if<ExceptionControlError>(&verified))return PhaseError(*failure,Error::kControl);
+        quota.Step(std::get<std::uint64_t>(verified));
+      }
+      std::optional<abc::MethodBody> protocol_body;
+      if(protocols) {
+        const auto copy=[&](const auto& from,auto& to){using T=typename std::decay_t<decltype(to)>::value_type;quota.Admit(from.size(),sizeof(T));quota.Step(from.size());to.reserve(from.size());quota.Admit(to.capacity()-from.size(),sizeof(T));to.assign(from.begin(),from.end());};
+        protocol_body.emplace();copy(body.instructions,protocol_body->instructions);copy(body.tries,protocol_body->tries);copy(body.handlers,protocol_body->handlers);
+        // The incoming body is borrowed only during preparation. Once this
+        // capsule is published, accept only the copy owned by its const Storage.
+        protocols->body_ = VerifiedProtocolRegionOwnership::BodyIdentity(*protocol_body);
+      }
+      if(!omission_refusal && input_gap)
+        omission_refusal=quota.Shared<PhasedOmissionRefusal>(*input_gap);
+      return PhasedBody(
+          std::make_unique<Storage>(Storage{context.Identity(),
+                                            context.Target(),
+                                            frame,
+                                            std::move(flow_owner),
+                                            std::move(ssa_owner),
+                                            std::move(environments),
+                                            std::move(values),
+                                            std::move(proof),
+                                            std::move(initialized),
+                                            std::move(imported.graph),
+                                            std::move(classes),
+                                            std::move(cell_environments),
+                                            std::move(sendable_environments),
+                                            std::move(cells),
+                                            std::move(guards),
+                                            std::move(aliases),
+                                            std::move(regions),
+                                            std::move(control),
+                                            explicit_iteration ? ReceiverUses::kExplicit : ReceiverUses::kMemberReference,
+                                            std::move(protocols),
+                                            std::move(protocol_body),
+                                            conditional_binding_join,
+                                            std::move(omission_refusal),
+                                            peak_bytes(),
+                                            quota.Work()}));
     }
-    if(protocols) {
-      const auto verified=VerifyExceptionControl(body,imported.graph,input,regions,control,quota.Remaining(),&*protocols);
-      if(const auto* failure=std::get_if<ExceptionControlError>(&verified))return PhaseError(*failure,Error::kControl);
-      quota.Step(std::get<std::uint64_t>(verified));
-    }
-    std::optional<abc::MethodBody> protocol_body;
-    if(protocols) {
-      const auto copy=[&](const auto& from,auto& to){using T=typename std::decay_t<decltype(to)>::value_type;quota.Admit(from.size(),sizeof(T));quota.Step(from.size());to.reserve(from.size());quota.Admit(to.capacity()-from.size(),sizeof(T));to.assign(from.begin(),from.end());};
-      protocol_body.emplace();copy(body.instructions,protocol_body->instructions);copy(body.tries,protocol_body->tries);copy(body.handlers,protocol_body->handlers);
-      // The incoming body is borrowed only during preparation. Once this
-      // capsule is published, accept only the copy owned by its const Storage.
-      protocols->body_ = VerifiedProtocolRegionOwnership::BodyIdentity(*protocol_body);
-    }
-    if(!omission_refusal && input_gap)
-      omission_refusal=quota.Shared<PhasedOmissionRefusal>(*input_gap);
-    return PhasedBody(
-        std::make_unique<Storage>(Storage{context.Identity(),
-                                          context.Target(),
-                                          frame,
-                                          std::move(flow_owner),
-                                          std::move(ssa_owner),
-                                          std::move(environments),
-                                          std::move(values),
-                                          std::move(proof),
-                                          std::move(initialized),
-                                          std::move(imported.graph),
-                                          std::move(classes),
-                                          std::move(cell_environments),
-                                          std::move(sendable_environments),
-                                          std::move(cells),
-                                          std::move(guards),
-                                          std::move(aliases),
-                                          std::move(regions),
-                                          std::move(control),
-                                          explicit_iteration ? ReceiverUses::kExplicit : ReceiverUses::kMemberReference,
-                                          std::move(protocols),
-                                          std::move(protocol_body),
-                                          conditional_binding_join,
-                                          std::move(omission_refusal),
-                                          retained_bytes+quota.Bytes(),
-                                          retained_work+quota.Work()}));
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
