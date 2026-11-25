@@ -859,10 +859,10 @@ class OperandSelections {
       // inert intervals keep evaluation count and order; observable operands
       // outside the selection retain their original snapshots. Reference/key
       // and repeated-input obligations were checked by the shared shape.
-      if (corridors_.NeedsLocalStage(consumer) ||
-          (previous && !Inert(*previous, region.header, true))) return {};
+      if (corridors_.NeedsLocalStage(consumer)) return {};
       const auto count = PredicatePrefix(region, execution);
-      if (!count) return {};
+      if (!count || (previous && !Inert(*previous, region.header, true) &&
+          !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)))) return {};
       prefix_count = *count;
     }
     if (!ArmScope(region, execution)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
@@ -1049,11 +1049,30 @@ class OperandSelections {
     // consume the saved value; unowned prefixes and early outer reads may not.
     // Euler intervals express descendant membership without ancestor walks.
     using Owned = SelectionScopeOwner;
+    const auto arm_reference = [&](const PhaseSelectionOperand& entry,
+                                   const SelectionRegion& region) -> std::optional<Owned> {
+      const auto* reference = std::get_if<PhaseCallReference>(&entry.owner);
+      if (!reference || !region.prefix_parent || !scope.indices[region.prefix_parent->value]) return {};
+      const auto parent_index = scope.indices[region.prefix_parent->value] - 1;
+      const auto& parent = regions_[parent_index];
+      // The inner call's checked Reference executes before its arguments.
+      // Attribute that read to the enclosing arm that consumes the call,
+      // never to the later predicate whose operand uses the Reference.
+      for (const auto* arm : {&parent.right, &*parent.consequent}) {
+        budget_.Step();
+        const auto* value = std::get_if<ValueId>(arm);
+        const auto* leaf = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+        if (leaf && leaf->op == roots_[reference->call.value])
+          return Owned{reference->callee, scope.intervals[parent_index].first};
+      }
+      return {};
+    };
     std::vector<Owned> owned;
     std::size_t capacity = 0;
     for (const auto& entry : selected) {
       budget_.Step(); const auto& region = regions_[scope.indices[entry.branch.value] - 1];
       capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.trailing.size() + entry.condition_prefixes.size();
+      capacity += arm_reference(entry, region).has_value();
       for (const auto* arm : {&region.right, &*region.consequent}) {
         budget_.Step(); if (std::holds_alternative<ValueId>(*arm)) ++capacity;
       }
@@ -1064,6 +1083,7 @@ class OperandSelections {
       const auto& region = regions_[index]; const auto ordinal = scope.intervals[index].first;
       const auto add = [&](OpId operation) { budget_.Step(); owned[count++] = {operation, ordinal}; };
       add(entry.branch);
+      if (const auto reference = arm_reference(entry, region)) owned[count++] = *reference;
       for (const auto& condition : region.conditions) add(condition.branch);
       for (const auto op : entry.prefix) add(op);
       for (const auto op : entry.trailing) add(op);
@@ -1978,6 +1998,37 @@ class OperandSelections {
       at = graph_.edges[normal->value].target;
     }
     return Refuse(consumer, CallRouteGate::kLaterUnfinished);
+  }
+  bool SiblingPrefix(WorkBlockId at, WorkBlockId end, std::span<const OpId> prefix) {
+    const auto& begin = reference_positions_[at.value];
+    if (prefix.empty() || !begin.head) return false;
+    const auto& exit = reference_exits_[begin.head->value];
+    const auto& finish = exit.target == end ? exit.position : reference_positions_[end.value];
+    if (begin.head != finish.head || begin.order >= finish.order) return false;
+    // Consecutive operands may have an effectful predicate between their
+    // joins. Replay only the next operand's proved roots and their actual
+    // inline inputs on the indexed, copy-free corridor. Each corridor ends
+    // at its branch, so sibling gaps do not revisit one another.
+    std::size_t next = 0;
+    for (auto order = begin.order; order < finish.order; ++order) {
+      budget_.Step();
+      const auto& block = graph_.blocks[at.value];
+      for (std::uint32_t i = 0; i < block.op_count; ++i) {
+        budget_.Step(); const OpId id{block.first_op.value + i};
+        const auto& op = graph_.ops[id.value];
+        if (op.life != ValueLife::kLive) continue;
+        if (corridors_.NeedsLocalStage(id)) return false;
+        if (next < prefix.size() && id == prefix[next]) ++next;
+        else if (!Pure(op) && (next == prefix.size() || roots_[id.value] != prefix[next])) return false;
+      }
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        budget_.Step(); const auto& edge = graph_.edges[block.first_edge.value + i];
+        if (edge.kind == FlowEdgeKind::kException) continue;
+        at = edge.target;
+        break;
+      }
+    }
+    return at == end && next == prefix.size();
   }
   bool Inert(WorkBlockId at, WorkBlockId end, bool join_entry = false) {
     budget_.Step(); if (at == end) return true;
