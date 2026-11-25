@@ -1,6 +1,7 @@
 #include "function_values.h"
 #include "function_captures.h"
 #include "array_allocation_motion.h"
+#include "method_performance.h"
 
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -9,6 +10,7 @@ namespace abcd::source {
 std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     const FunctionInput& owner, const abc::MethodBody& body,
     const abc::FrameLayout& frame, analysis::SemanticBudget budget) {
+  const MethodPerformanceScope performance(MethodPhase::kPrepare);
   const auto& input = owner.Input();
   const auto& proof = owner.Proof();
   auto stage = SourceStage::kInputVerified;

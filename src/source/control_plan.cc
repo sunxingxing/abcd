@@ -10,6 +10,7 @@
 
 #include "control_skeleton.h"
 #include "control_forwarding.h"
+#include "method_performance.h"
 #include "switch_region.h"
 
 namespace abcd::source {
@@ -833,6 +834,7 @@ ControlPlan BuildControlSkeleton(ControlGraphView graph,
 
 ControlResult BuildControlPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
+  const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     ControlQuota quota{budget};
     const ControlId entry{0};
