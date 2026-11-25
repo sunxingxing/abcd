@@ -1218,7 +1218,7 @@ class Domain {
         for (auto ordinal = op.use_count; HasInputs(id, field) && ordinal != 0; --ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal - 1}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
-          const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
+          const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
           const bool logical = index_.branches[producer->value] == use;
           const bool base = field && selections_.fields[id.value] == *producer;
@@ -1278,7 +1278,7 @@ class Domain {
         for (std::uint32_t ordinal = 0; HasInputs(id, field) && ordinal < op.use_count; ++ordinal) {
           budget_.Step(); const UseId use{op.first_use.value + ordinal}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
-          const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
+          const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
           if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer != use) continue;
           const bool base = field && selections_.fields[id.value] == *producer;
@@ -1400,7 +1400,7 @@ class Domain {
       return {true, {}};
     }
     const auto input = selections_.array_inputs[id.value];
-    const auto producer = input ? Producer(graph_.uses[input->value]) : std::nullopt;
+    const auto producer = input ? Producer(*input) : std::nullopt;
     const bool logical = producer && index_.branches[producer->value] == input;
     const bool retained = producer && !logical && Inside(*producer);
     const auto proposed = retained && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
@@ -1459,7 +1459,7 @@ class Domain {
         if (op.life != ValueLife::kLive) continue;
         if (ArrayOwner(id)) if (const auto input = selections_.array_inputs[id.value]) {
           const auto& use = graph_.uses[input->value];
-          const auto producer = Producer(use);
+          const auto producer = Producer(*input);
           if (producer && Inside(*producer) && (Candidate(id, use, *producer, false) ||
               plan_.operations[producer->value].consumer == input)) Needed(*producer);
         }
@@ -1467,7 +1467,7 @@ class Domain {
         for (std::uint32_t k = 0; HasInputs(id, field) && k < op.use_count; ++k) {
           budget_.Step(); const UseId use{op.first_use.value + k}; const auto& occurrence = graph_.uses[use.value];
           if (IsMemberReceiver(graph_, plan_, occurrence)) continue;
-          const auto producer = Producer(occurrence); if (!producer || !Inside(*producer)) continue;
+          const auto producer = Producer(use); if (!producer || !Inside(*producer)) continue;
           const auto& placement = plan_.operations[producer->value];
           const bool owned = (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft ||
               placement.kind == EvaluationKind::kLogicalValue || placement.kind == EvaluationKind::kPredicateSnapshot) && placement.consumer == use;
@@ -1515,8 +1515,11 @@ class Domain {
         (kind == EvaluationKind::kInitializer && !IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id))) return 0;
     return Events(graph_.ops[id.value], plan_.operations[id.value]);
   }
-  std::optional<OpId> Producer(const OperandUse& use) const {
-    const auto operand = ResolveEvaluationOperand(plan_, use.operand);
+  std::optional<OpId> Producer(UseId use) const {
+    // The argument consumes the write's result. Its RHS selection is consumed
+    // at the write, so replay the setter before the invoking call.
+    if (const auto store = AssignmentProducer(plan_, use)) return store;
+    const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[use.value].operand);
     const auto* value = std::get_if<ValueId>(&operand); if (!value) return {};
     if (index_.values[value->value]) return index_.values[value->value];
     const auto* result = std::get_if<OpResult>(&graph_.values[value->value].origin);
