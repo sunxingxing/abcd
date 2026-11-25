@@ -495,7 +495,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     budget.Array(initialization_states,initialization_count);budget.Array(initialization_resolved,initialization_count);
     budget.Array(initialization_heads,initialization_count);budget.Array(observers,initialization_count);
     budget.Array(initialization_links,initialization?initialization->clauses.size():0);
-    budget.Array(initialization_edges,initialization?flow.edges.size():0);
+    budget.Array(initialization_edges, initialization && !initialization->clauses.empty() ? flow.edges.size() : 0);
     budget.Array(observer_next,initialization?flow.references.size():0);
     budget.Array(initialized_reads,initialization?expressions:0);budget.Array(normal_stores,initialization?expressions:0);
     budget.Array(assignments,initialization?expressions:0);budget.Array(store_retention,initialization?expressions:0);
@@ -707,7 +707,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                 effects[point].intrinsic->exceptional==analysis::ExceptionalCompletion::kImpossible)continue;
             if(!executable[*edge]) {
               executable[*edge]=1;
-              if(initialization)for(auto item=initialization_edges[*edge];item;item=initialization_links[*item].completion_next) {
+              if(!initialization_edges.empty())for(auto item=initialization_edges[*edge];item;item=initialization_links[*item].completion_next) {
                 budget.Step();const auto& clause=initialization->clauses[*item];update_initialization(clause.target,initialization_input(clause.input));
               }
               if(!reached[route.to.value]){reached[route.to.value]=1;enqueue(event_node(route.to));}

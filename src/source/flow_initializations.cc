@@ -156,9 +156,24 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       if(roots.Insert(fact))local(fact,[](bool){},add);
     };
     for(const auto& reference:flow.references){budget.Step();root({reference.point,reference.binding});}
-    for(std::size_t i=0;i<size;++i){budget.Step();if(flow.events[i].read)root({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
-    for(const auto& definition:flow.definitions){budget.Step();root({definition.point,definition.binding});if(definition.input)root({definition.input->point,definition.input->binding});}
-    for(const auto fact:queries){budget.Step();root(fact);}
+    // The joint solver observes this program through the reference table.
+    // Standalone placement proofs also query definition and transport points.
+    if (output == InitializationOutput::kProofs) {
+      for (std::size_t i = 0; i < size; ++i) {
+        budget.Step();
+        if (flow.events[i].read)
+          root({FlowPoint{static_cast<std::uint32_t>(i)}, *flow.events[i].read});
+      }
+      for (const auto& definition : flow.definitions) {
+        budget.Step();
+        root({definition.point, definition.binding});
+        if (definition.input) root({definition.input->point, definition.input->binding});
+      }
+      for (const auto fact : queries) {
+        budget.Step();
+        root(fact);
+      }
+    }
     // Block-entry states form an intersection lattice. Starting at true,
     // entry/reset/unknown transfer counterexamples propagate once. A reachable
     // ungrounded cycle always has such an incoming source; gen cuts are explicit.
@@ -255,6 +270,12 @@ std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
 std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
     const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
   FlowInitializationProgram result;
+  if (flow.references.empty() && flow.entry.value < flow.events.size()) {
+    result.owner = &flow;
+    result.events = flow.events.size();
+    result.completions = flow.edges.size();
+    return result;
+  }
   auto prepared=PrepareInitializations(flow,{},allowance,InitializationOutput::kEquations,&result);
   if(const auto* error=std::get_if<TreeStructureError>(&prepared))return *error;
   return result;

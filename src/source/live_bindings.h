@@ -7,21 +7,23 @@
 #include <bit>
 #include <limits>
 #include <map>
+#include <optional>
 
 namespace abcd::source {
 // Store binding facts in point/word order. A one-word binding universe uses
 // indexed rows. Wider universes store only occupied words, so space never
-// grows as the product of the number of points and bindings.
+// grows as the product of the number of points and bindings. A graph that
+// carries value identities without a binding table also uses sparse words.
 class LiveBindings {
  public:
   LiveBindings(TreeCheckBudget& budget, RecoveryScratch& memory,
-               std::size_t points, std::size_t bindings)
+               std::size_t points, std::optional<std::size_t> bindings)
       : budget_(budget), points_(points), bindings_(bindings), rows_(&memory),
         words_(WordLess{&comparisons_}, &memory) {}
   LiveBindings(const LiveBindings&) = delete;
   LiveBindings& operator=(const LiveBindings&) = delete;
   bool Insert(LiveBinding fact) {
-    RequireTree(fact.point.value < points_ && fact.binding.value < bindings_,
+    RequireTree(fact.point.value < points_ && (!bindings_ || fact.binding.value < *bindings_),
                 TreeStructureError::kOwnership);
     const auto index = fact.binding.value / kWordBits;
     auto& bits = Bits({fact.point, index});
@@ -39,7 +41,7 @@ class LiveBindings {
         visit(LiveBinding{word.point, SymbolId{word.index * kWordBits + bit}});
       }
     };
-    if (bindings_ <= kWordBits) {
+    if (bindings_ && *bindings_ <= kWordBits) {
       for (std::size_t i = 0; i < rows_.size(); ++i) {
         budget_.Step();
         emit({FlowPoint{static_cast<std::uint32_t>(i)}, 0}, rows_[i]);
@@ -70,7 +72,7 @@ class LiveBindings {
     }
   };
   std::uint64_t& Bits(Word word) {
-    if (bindings_ <= kWordBits) {
+    if (bindings_ && *bindings_ <= kWordBits) {
       if (rows_.empty()) {
         budget_.Step(points_);
         rows_.resize(points_);
@@ -85,7 +87,8 @@ class LiveBindings {
     return bits;
   }
   TreeCheckBudget& budget_;
-  std::size_t points_, bindings_;
+  std::size_t points_;
+  std::optional<std::size_t> bindings_;
   std::pmr::vector<std::uint64_t> rows_;
   std::uint64_t comparisons_ = 0;
   std::pmr::map<Word, std::uint64_t, WordLess> words_;

@@ -27,6 +27,28 @@
 #include "switch_syntax.h"
 #include "template_tree.h"
 namespace abcd::source {
+RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
+    const OriginalFlow* original, TreeCheckBudget& budget) {
+  if (tree.class_inner) VerifyClassInnerScope(tree, budget);
+  VerifyAllSwitchSyntax(tree, budget);
+  if (original) {
+    CheckOriginalFlow(tree, *original);
+    VerifyRenewalBindings(tree, *original, budget);
+    VerifyGuardedCatchInput(original->guarded_catches, budget);
+    VerifyInactiveOriginalRegions(*original, budget);
+    VerifyOriginalConcurrent(tree, *original, budget);
+    VerifyOriginalTemplates(tree, *original, budget);
+    if (original->parameter_defaults)
+      VerifyParameterDefaultInput(tree, *original->parameter_defaults, budget);
+  }
+  if (tree.parameter_expressions) VerifyParameterExpressionTree(tree, budget);
+  return RecoveryFlowInputs(tree, original);
+}
+bool RecoveryFlowInputs::Matches(const FunctionTree& tree, const OriginalFlow* original) const {
+  return tree_ == &tree && original_ == original &&
+      value_ == tree.value_revision && cfg_ == tree.cfg_revision &&
+      (!original || (original->value_revision == value_ && original->cfg_revision == cfg_));
+}
 namespace {
 using Error=TreeStructureError;
 using Point=FlowPoint;
@@ -111,8 +133,10 @@ class FlowBuilder {
     decltype(result_.carried_opaque_values){}.swap(result_.carried_opaque_values);
   }
   RecoveryFlow Run() {
-    if (tree_.class_inner) VerifyClassInnerScope(tree_, budget_);
-    VerifyAllSwitchSyntax(tree_, budget_);
+    if (projection_.checked_inputs)
+      RequireTree(projection_.checked_inputs->Matches(tree_, projection_.original), Error::kOwnership);
+    else
+      (void)RecoveryFlowInputs::Verify(tree_, projection_.original, budget_);
     const auto normalized=NormalizeBindingProjection(tree_.symbols.size(),projection_.aliases,projection_.storage,budget_);
     if(normalized){projection_.aliases=normalized->aliases;projection_.storage=normalized->storage;}
     result_.scopes.reset();
@@ -125,14 +149,8 @@ class FlowBuilder {
     RequireTree(projection_.cells->owner==&tree_&&projection_.cells->access.size()==tree_.symbols.size(),Error::kOwnership);
     result_.unit_captures_complete=projection_.cells->captures_complete;
     if (result_.original) {
-      VerifyRenewalBindings(tree_, *result_.original, budget_);
-      VerifyGuardedCatchInput(result_.original->guarded_catches, budget_);
-      CheckOriginalFlow(tree_, *result_.original);
       carried_ = IndexCarriedRecovery(tree_, *result_.original, budget_);
       CheckCarriedProjection();
-      VerifyInactiveOriginalRegions(*result_.original, budget_);
-      VerifyOriginalConcurrent(tree_, *result_.original, budget_);
-      VerifyOriginalTemplates(tree_, *result_.original, budget_);
     }
     RequireTree(projection_.normal_kinds.empty()||projection_.normal_kinds.size()==tree_.expressions.size(),Error::kOwnership);
     Resize(result_.normal_kinds,projection_.normal_kinds.size());
@@ -224,10 +242,6 @@ class FlowBuilder {
     }
     native_scopes_=projection_.loops&&std::any_of(native_bindings_.begin(),native_bindings_.end(),[](const auto& member){return member.has_value();});
     if(native_scopes_){budget_.Step(tree_.statements.size());Resize(loop_scopes_,tree_.statements.size());}
-    if (tree_.parameter_expressions)
-      VerifyParameterExpressionTree(tree_, budget_);
-    if(result_.original && result_.original->parameter_defaults)
-      VerifyParameterDefaultInput(tree_,*result_.original->parameter_defaults,budget_);
     Resize(parameter_guards_,
            tree_.parameter_expressions ? tree_.expressions.size() : 0);
     if (tree_.parameter_expressions)
@@ -2327,7 +2341,7 @@ class FlowBuilder {
         semantics.completion=FlowStatementCompletion::kAbrupt;
         // Async notification belongs to its verified settlement boundary and
         // receives the Promise. Never attach it here to the resolution value;
-        // VerifyOriginalConcurrent replays that raw protocol for every recovery.
+        // RecoveryFlowInputs checks the raw protocol for this immutable input.
         if(tree_.concurrent && !tree_.concurrent->Async()) {
           // A pending return first runs enclosing finally clauses. Only the
           // surviving completion notifies; overriding/throwing cleanup bypasses
