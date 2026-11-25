@@ -22645,3 +22645,19 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-1/next-7267/recovery.QDlFxV/` 中的
   `doAction.source-fragment.txt`、`doAction.fragment.json`、
   `native-comparison.json` 和 `array-iterator-close-result.json`。
+
+### 第 7,267 条的响应处理片段（2026-11-25，Codex）
+
+- 使用上一轮的同一草稿和模块替身，对原始 ABC、API 18 O0 和 O2
+  回编译稿各执行 128 个非空响应场景。覆盖缺失和重复的特征名、默认值
+  补齐、设备分数转换、序列号合并、同步和异步回调。原始与两份回编译
+  的 Promise 结果、保存参数、接收者及事件顺序逐项相同。测试使用普通
+  JSON 数据和正常关闭的迭代器。
+- PC 9625、9638、9688 的三个词法观察均映射到同一个外层 `catch`。
+  用此处理器作为明示缺口，保留 `doAction`、`onSuccess` 其余源码、
+  五个嵌套回调和 `onError`。更新后的不可执行片段有 9,364 字节和
+  3,797 条位置映射，其中 `onSuccess` 有 3,485 条，跨越缺口的映射
+  显式标注。`source_complete=false`。
+- 证据见 `build/review/ordered-1/next-7267/response.ExuUw5/` 内的
+  `doAction.source-fragment.txt`、`doAction.fragment.json` 和
+  `response-comparison.json`。完整源码仍受输入字节码的词法槽范围约束。
