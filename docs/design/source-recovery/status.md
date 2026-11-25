@@ -22499,3 +22499,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/fix-6463/requested-final.rA59lxiL/` 的 `repeats.json`、
   `verification.json`、`ctest.log`、`range-comparison.json` 和
   `range-vs-pre-image.json`。
+
+### 第 13,553 条的类初始化和异常转发（2026-11-25，Codex）
+
+- `H5Application`（14730837）的模块入口 14731337 报错锚在迭代获取
+  PC 191。实际问题是 PC 53、59、64 的已证明类成员投影没有异常归属，
+  且转发检查要求两个未被转发链命中的普通 catch 一并给出入口。
+- `069705dc` 保留原始操作的已验证类所有者。普通异常、转发异常和迭代器
+  关闭复用该类的异常上下文，要求与各自实际目的地相等，正常完成和 SSA
+  值仍由独立操作证明。普通 catch 的入口只向实际抵达它的转发链提供。
+- 正式输出 42,414 字节，模块入口有 161 条位置映射。O0/O2 重新编译成功，
+  同一模块替身下各与原始 ABC 核对 15 个模块入口场景，异常内容和事件顺序
+  一致。场景覆盖类继承、回调注册、迭代器步骤、关闭事件及末尾用户 catch。
+- 定向 CTest 13/13 通过。独立类、条件臂和同方法中的类与循环组合已核对。
+  加入到迭代体、用户 try、立即调用闭包的部分样例还有更早求值或类自引用
+  约束，见形状限制审计。第 12,901 至 13,974 条由 1,071/1,074 增至
+  1,072/1,074，5,361 份已有产物逐字节一致，峰值 RSS 为 173,555,712 字节。
+  证据见 `build/review/ordered-12901/next-13553/` 的 `source-verification.json`、
+  `range-comparison.json`、`native-behavior.json` 和 `regression-ctest.log`。
+  下一条为 `H5AppUtils`（14735111），方法 14735368 的树语义校验拒绝。
