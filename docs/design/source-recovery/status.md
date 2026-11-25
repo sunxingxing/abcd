@@ -21771,3 +21771,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `snapshot_optional_test` 在基线复现失败，后者的源码封装依赖未运行。
   证据见 `build/review/ordered-10501/` 的 `SecCamService.mjs`、
   `batch-comparison.json`、`verified-ctest.log` 及 `baseline-check/`。
+
+### 第 10,732 条嵌套调用共享实参选择归属（2026-11-25，Codex）
+
+- `a6d88ffa` 修复普通调用树和包含字面量的调用树竞争同一选择分支。按
+  已索引的实际实参关系，让能包含内层调用的候选先用现有求值区间验证完整
+  表达式。只有完整证明才登记分支归属。两条构建路径都检查既有所有者，
+  独立验证仍要求每个选择只有一个所有者，并重放接收者、实参和效果顺序。
+- `MBoxCubeProviderView.onSpmEventProvider`（12128143）在原图的两个
+  选择点曾由两个调用同时认领。第 10,732 条（12122883）已完整导出，
+  ArkTS 通过 SDK API 18 O0/O2 回编译。新增夹具覆盖普通和惰性导入、
+  对象和数组实参、计算属性、三级调用，以及 getter 抛出、转值和替换方法。
+  API 12 beta3、18 各跑 O0/O2。Node 对比前保留绑定与读取顺序，仅将
+  `import lazy` 转为普通导入；SDK 独立回编译保留惰性导入。
+- 第 10,501 至 11,100 条从 594/600 增至 595/600。仅第 10,732 条变化，
+  已有 2,982 份文件逐字节一致。进程峰值 RSS 为 210,599,936 字节。
+  12 项 CTest 中 11 项通过，`logical_reference_routes_test` 在基线复链
+  后仍于第 93 行复现。证据见 `build/review/ordered-10732/` 的
+  `MBoxCubeProviderView.ets`、`comparison.json`、`owners.log`、
+  `verified-ctest.log` 和 `baseline-check/`。
