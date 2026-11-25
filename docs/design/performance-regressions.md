@@ -697,3 +697,20 @@ P 为控制点数。动作点为空时不分配点索引。
 `801c97f8` 精确基线复现相同失败。相关证据为
 `class-control-comparison.log`、`class-control-reuse-tests.log` 和
 `class-control-exact-baseline.log`。
+
+普通 Release 的 8 worker 整包用时 89.40 秒，峰值 558,071,808
+字节，13,965 份源码逐字节一致。见同目录的
+`class-control-full-eight.time` 和 `class-control-full-eight.compare`。
+
+### ThinLTO 构建对照
+
+同一源码提交、AppleClang 和 OpenSSL 3.6.4，普通 Release 的 CLI
+为 29,296,960 字节，ThinLTO 为 21,119,024 字节。四次交错对照的
+324 份源码一致。计时汇总中的墙钟中位数从 12.926 降至 12.760
+秒。ThinLTO 的首次进程启动在汇总计时之外另用约 0.93 秒。
+
+ThinLTO 整包单 worker 为 393.62 秒、322,142,208 字节，8 worker 为
+88.11 秒、579,813,376 字节。两档各有 13,965 份源码与基准逐字节
+一致。和同源码的普通 Release 对照，8 worker 快 1.29 秒，峰值高
+21.74 MB。正式交付仍按普通 Release 验收。对照见同目录的
+`thinlto-comparison.log` 和 `thinlto-acceptance.log`。
