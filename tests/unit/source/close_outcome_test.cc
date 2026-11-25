@@ -82,6 +82,8 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto keys=std::get<IteratorKeys>(ResolveIteratorKeys(file,method.offset,graph));
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
   const auto derived=std::get<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan));
+  const CompletionRelationInputs inputs(body, file.header.profile, frame.registers,
+      flow, ssa, CompletionReplay::kAwaits, CloseOutcomeQuery{}.exceptions, {});
   for(const auto& c:derived.closes) {
     const auto read=graph.phases[graph.ops[c.read.value].block.value].input;
     std::optional<ExceptionNodeId> call;
@@ -99,8 +101,6 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     Check(std::holds_alternative<CloseOutcomeRelation>(analyzed));
     const auto& relation=std::get<CloseOutcomeRelation>(analyzed);
     const CloseOutcomeQuery query{read, *call};
-    const CompletionRelationInputs inputs(body, file.header.profile, frame.registers,
-        flow, ssa, CompletionReplay::kAwaits, query.exceptions, {});
     const auto shared = std::get<CloseOutcomeRelation>(AnalyzeCloseOutcomeRelation(
         body, file.header.profile, frame.registers, flow, ssa, query, incoming, c.exits,
         {}, &inputs));
