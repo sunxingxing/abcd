@@ -21655,3 +21655,32 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   170,491,904 字节。定向 CTest 14/14 通过，包含第 6,463 条的按方法导出。
   证据位于 `build/review/ordered-9712/` 的 `comparison.json`、
   `range-final/manifest.json`、`final-ctest.log` 和 `native/`。
+
+### Sendable 实例字段存储约束与第 9,713 条完整导出（2026-11-25，Codex）
+
+- 实例字段的 GENERIC 位由已证明的导入路径或模块级的纯类型限定名称
+  表达。名称规划选择一个与实际导入、声明和作用域无冲突的命名空间。
+  锁定编译器将限定类型引用编码为 GENERIC，并保留联合类型中的已知位。
+  纯类型声明会擦除，原始名义类型保持未知，字段位置、初值和构造器写入
+  仍由既有类布局和树证明核对。
+- API 12/18 O0/O2 回编译覆盖全部 64 种 GENERIC 位组合及多个名称冲突。
+  桌面 Ark VM 对独立字段样例分别在 O0/O2 比较 36 个写入场景，结果和
+  异常一致。定向 CTest 15/15 通过。
+- 第 9,713 条 `PerformanceLog`（11394001）完整导出，按记录查询与批量
+  源码逐字节一致，有 115 条方法位置映射。SDK API 18 O0/O2 回编译后，
+  直接读取 ABC 核对字段 `extra` 的掩码 32、实例/静态分界、构造器长度和
+  字段写入、三个成员属性、两项导入和两项导出，均与原始记录一致。
+  第 9,301 至 9,900 条复扫从 598/600 增至 599/600，2,994 份已有产物
+  逐字节一致，峰值 RSS 为 170,983,424 字节。
+- 第 9,712 条的字段拼写已通过，后续拒绝位于 `LIVCacheWhiteListMatcher`
+  构造器（11393972）PC 104 创建的闭包 11393682。其 PC 0 从模块
+  Sendable 环境读取，PC 3 使用读值。从运行时实现核对克隆模块保留
+  同一环境引用。API 12/18 O0/O2 的独立 Ark VM 变体均观察到类存储
+  前的 ReferenceError、初始化后取得类值、以及同槽改写后的新类值。
+  后续需要沿真实类创建传递 module Sendable 槽前提，源码仍需证明声明
+  绑定。SDK 还验证了同一闭包捕获下，类声明使用 Sendable 槽，
+  类表达式赋给普通闭包变量时使用普通 lexical 槽。
+- 证据位于 `build/review/ordered-9712/field-types/` 的
+  `PerformanceLog.ets`、`performance-wire-comparison.json`、
+  `runtime-comparison.json`、`clone-liveness.json`、`comparison.json`
+  和 `final-ctest.log`。
