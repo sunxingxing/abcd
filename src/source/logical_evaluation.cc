@@ -558,7 +558,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       // The save happens where the join first looks at the value; every other
       // occurrence is dominated by it and reads the saved symbol.
       const auto owner=std::get<OpId>(graph.uses[proof.keep.value].owner);
-      if(graph.ops[owner.value].block==region.join)
+      if(corridors.Follows(region.join, graph.ops[owner.value].block))
         index.consumers[region.branch.value]={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,proof.keep,{},proof.keep,{}};
       continue;
     }
@@ -1521,7 +1521,8 @@ class Domain {
     if (const auto store = AssignmentProducer(plan_, use)) return store;
     const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[use.value].operand);
     const auto* value = std::get_if<ValueId>(&operand); if (!value) return {};
-    if (index_.values[value->value]) return index_.values[value->value];
+    if (const auto branch = index_.values[value->value]; branch && index_.branches[branch->value] == use)
+      return branch;
     const auto* result = std::get_if<OpResult>(&graph_.values[value->value].origin);
     return result ? std::optional{result->op} : std::nullopt;
   }
@@ -1989,7 +1990,12 @@ std::vector<OpId> ReferenceSchedule(const ValueProgram& graph, std::span<const S
 std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
     std::span<const JointSelectionUse> proofs, TreeCheckBudget& budget) {
   std::vector<std::uint8_t> eligible; budget.Array(eligible, proofs.size());
-  if (proofs.empty()) return eligible;
+  bool needs_phi_dominance = false;
+  for (std::size_t i = 0; i < proofs.size(); ++i) {
+    budget.Step(); eligible[i] = proofs[i].snapshot;
+    needs_phi_dominance |= !proofs[i].snapshot;
+  }
+  if (!needs_phi_dominance) return eligible;
   const auto retained = budget.ActiveBytes();
   {
     auto checked = VerifyValueFlow(graph, budget.Remaining());

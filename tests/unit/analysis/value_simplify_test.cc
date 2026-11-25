@@ -192,6 +192,29 @@ void PhiLiteralOccurrences() {
         limited.revision == before.revision);
 }
 
+void EquivalentPhiEquations() {
+  for (const auto count : {3U, 200U, 201U, 400U, 800U}) {
+    auto graph = SharedPhiLiterals(count, IntegerLiteral{7});
+    const ValueId first{count + 1}, last{2 * count};
+    for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+      const auto& use = graph.uses[i];
+      const auto* phi = std::get_if<ValueId>(&use.owner);
+      if (!phi) continue;
+      const auto edge = std::get<EdgeId>(*use.incoming);
+      // The final phi retains the same multiset of inputs in different
+      // arrival slots. Only the other equations are equivalent.
+      const auto parameter_edge = *phi == last ? EdgeId{1} : EdgeId{4};
+      Check(!ReplaceUse(graph, UseId{i}, ValueId{edge == parameter_edge ? 0U : 1U}));
+    }
+    const auto result = SimplifyValues(graph, graph.revision);
+    const auto* stats = std::get_if<ValueSimplifyStats>(&result);
+    Check(stats && stats->removed_phis == count - 2);
+    Check(graph.values[first.value].life == ValueLife::kLive);
+    Check(graph.values[last.value].life == ValueLife::kLive);
+    Check(!VerifyValueUses(graph, graph.uses.size()));
+  }
+}
+
 void PhiLiteralBudgets() {
   std::uint64_t previous = 0;
   for (const auto count : {200U, 201U, 400U, 800U}) {
@@ -385,6 +408,7 @@ void RewriteCertificate() {
 }  // namespace
 
 int main() {
+  EquivalentPhiEquations();
   PhiLiteralOccurrences();
   PhiLiteralBudgets();
   JumpCycles();

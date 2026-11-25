@@ -1,0 +1,31 @@
+#ifndef ABCD_ANALYSIS_VALUE_PHI_EQUATIONS_H_
+#define ABCD_ANALYSIS_VALUE_PHI_EQUATIONS_H_
+
+#include "abcd/analysis/value_simplify.h"
+#include <span>
+
+namespace abcd::analysis {
+// One incoming occurrence of a live phi. Entry is a separate key from every
+// CFG edge (including edge zero).
+struct PhiEquationInput {
+  ValueId phi;
+  std::optional<EdgeId> edge;
+  UseId use;
+};
+struct PhiEquationRange {
+  std::size_t first = 0, count = 0;
+};
+struct PhiEquationInputs {
+  std::vector<PhiEquationInput> inputs;
+  std::vector<PhiEquationRange> ranges;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+[[nodiscard]] std::variant<PhiEquationInputs, ValueSimplifyError> IndexPhiEquationInputs(
+    const ValueProgram&, SemanticBudget);
+// A key preserves the actual operand kind and its exact bits. It is only
+// ordered for hashing-free equation indexing, never for source arithmetic.
+[[nodiscard]] std::pair<std::size_t, std::uint64_t> PhiOperandKey(
+    const ValueOperand&, std::span<const ValueId> representatives);
+}  // namespace abcd::analysis
+#endif

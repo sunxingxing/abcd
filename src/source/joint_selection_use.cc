@@ -82,13 +82,31 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     const EvaluationPlan& plan, TreeCheckBudget& budget,
     std::optional<std::span<const JointSelectionUse>> published = {}) {
   using namespace analysis;
-  struct Uses {std::optional<UseId> only,keep,base,receiver_use;std::size_t predicates=0;bool other=false,invalid=false,receiver=false,repeated_receiver=false;};
+  struct Uses {
+    std::optional<UseId> only, keep, base, receiver_use, argument;
+    std::size_t predicates = 0;
+    bool other = false, invalid = false, receiver = false, repeated_receiver = false, early_read = false;
+  };
   std::vector<Uses> uses;
   std::vector<std::uint8_t> indexed;budget.Array(indexed,graph.ops.size());
   if(plan.literals) for(const auto& object:plan.literals->objects) {
     budget.Step();if(object.indexed_first)indexed[object.allocation.value]=1;
   }
   budget.Array(uses,graph.values.size());
+  std::optional<ValueFlowProof> checked_flow;
+  const auto dominators = [&]() -> const DominatorTree& {
+    if (!checked_flow) {
+      auto checked = VerifyValueFlow(graph, budget.Remaining());
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
+        if (*error == ValueAvailabilityError::kWorkLimit) throw TreeStructureError::kWorkLimit;
+        if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
+        throw TreeStructureError::kOwnership;
+      }
+      checked_flow = std::get<ValueFlowProof>(std::move(checked));
+      budget.Admit(checked_flow->allocated_bytes, 1); budget.Step(checked_flow->work);
+    }
+    return checked_flow->dominators;
+  };
   for(std::size_t i=0;i<graph.uses.size();++i) {
     budget.Step();const auto& use=graph.uses[i];if(use.life!=ValueLife::kLive || IsIdentityPhiInput(plan,use))continue;
     if(const auto* owner=std::get_if<OpId>(&use.owner)) {
@@ -100,6 +118,27 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     if(const auto* owner=std::get_if<OpId>(&use.owner); owner && i==graph.ops[owner->value].first_use.value &&
         LiteralBase(graph,plan,*owner,indexed)==*value)continue;
     auto& set=uses[value->value];if(set.only)set.other=true;else set.only=UseId{static_cast<std::uint32_t>(i)};
+    if (std::holds_alternative<PhiDefinition>(graph.values[value->value].origin) &&
+        use.role == OperandRole::kArgument && use.purpose == ReadPurpose::kOperand) {
+      if (const auto* call = std::get_if<OpId>(&use.owner)) {
+        const auto property = MemberProperty(graph, plan, *call);
+        if (property) {
+          const auto placement = BeforeLogicalFusion(graph, plan, property->value);
+          const UseId argument{static_cast<std::uint32_t>(i)};
+          if (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue) {
+            if (!set.argument) set.argument = argument;
+            else {
+              const auto& current = graph.ops[call->value];
+              const auto& previous = graph.ops[std::get<OpId>(graph.uses[set.argument->value].owner).value];
+              const bool earlier = current.block == previous.block ?
+                  std::pair{current.order, argument} < std::pair{previous.order, *set.argument} :
+                  dominators().Dominates({current.block.value}, {previous.block.value});
+              if (earlier) set.argument = argument;
+            }
+          }
+        }
+      }
+    }
     if(std::holds_alternative<ValueId>(use.owner) && use.role==OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming)) {
       if(set.keep)set.invalid=true;else set.keep=UseId{static_cast<std::uint32_t>(i)};
     } else if(PredicateInput(graph,plan,use)) {++set.predicates;}
@@ -111,6 +150,40 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     }
     else set.invalid=true;
   }
+  // A retained selection can save its value at the call's first eager use.
+  // Every later SSA occurrence must be after that successful evaluation,
+  // including phi reads on departures and cycles. The Reference domain still
+  // has to prove the order of callee, arguments and the selected expression.
+  const auto has_arguments = std::ranges::any_of(uses, [&](const auto& set) { budget.Step(); return set.argument && set.other; });
+  if (has_arguments) {
+    const auto& dominance = dominators();
+    for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+      budget.Step();
+      const auto& use = graph.uses[i];
+      if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
+      const auto input = ResolveEvaluationOperand(plan, use.operand);
+      const auto* value = std::get_if<ValueId>(&input);
+      if (!value) continue;
+      auto& set = uses[value->value];
+      if (!set.argument || !set.other || set.early_read || set.argument == UseId{i}) continue;
+      const auto& call = graph.ops[std::get<OpId>(graph.uses[set.argument->value].owner).value];
+      if (const auto* reader = std::get_if<OpId>(&use.owner)) {
+        const auto kind = plan.operations[reader->value].kind;
+        if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
+        const auto& op = graph.ops[reader->value];
+        set.early_read = op.block == call.block ? std::pair{op.order, UseId{i}} < std::pair{call.order, *set.argument} :
+            !dominance.Dominates({call.block.value}, {op.block.value});
+      } else {
+        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+        set.early_read = !edge || !dominance.Dominates({call.block.value}, {graph.edges[edge->value].source.value});
+      }
+    }
+  }
+  if (checked_flow) {
+    const auto bytes = checked_flow->allocated_bytes;
+    checked_flow.reset(); budget.Release(bytes);
+  }
+  const auto argument_save = [](const Uses& set) { return set.argument && set.other && !set.early_read; };
   // A native member Reference evaluates its base once. Its explicit VM
   // receiver is that same observation only when the actual callee read and
   // receiver identity agree. Additional reads remain outside this proof.
@@ -124,9 +197,9 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
   };
   const auto observed = [&](std::size_t i) {
     const auto& set = uses[i];
-    return std::holds_alternative<PhiDefinition>(graph.values[i].origin) && (set.keep || set.base) &&
+    return argument_save(set) || (std::holds_alternative<PhiDefinition>(graph.values[i].origin) && (set.keep || set.base) &&
         !(set.keep && (set.base || set.receiver)) && !set.invalid &&
-        (set.predicates || member_reference(set));
+        (set.predicates || member_reference(set)));
   };
   const auto listed = [&](std::size_t i) {
     budget.Step(1 + std::bit_width(published->size()));
@@ -155,7 +228,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       const bool phi=std::holds_alternative<PhiDefinition>(graph.values[i].origin);
       const bool joint=(phi || kept_root) && set.keep && !set.base && !set.receiver && set.predicates && !set.invalid;
       const bool guarded=phi && ((!set.keep && set.base && set.predicates && !set.invalid) || member_reference(set));
-      const auto use=joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
+      const auto use=argument_save(set)?set.argument:joint?set.keep:guarded?set.base:!set.other?set.only:std::nullopt;if(!use)continue;
       const auto& occurrence=graph.uses[use->value];
       if(const auto* phi=std::get_if<ValueId>(&occurrence.owner)) parents[i]=*phi;
       else {
@@ -247,6 +320,10 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       owner = JointLocalOwner{};
     } else owner = roots[i];
     if (!owner) continue;
+    if (argument_save(set)) {
+      result.push_back({ValueId{static_cast<std::uint32_t>(i)}, *set.argument, *owner, {}, true});
+      continue;
+    }
     indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},(set.keep ? *set.keep : *set.base),*owner,{},!set.keep});
     auto& predicates=result.back().predicates;budget.Admit(set.predicates,sizeof(UseId));predicates.reserve(set.predicates);
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));

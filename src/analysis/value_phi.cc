@@ -5,9 +5,11 @@
 #include <new>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 #include "idf_scratch.h"
 #include "value_edits.h"
+#include "value_phi_equations.h"
 
 namespace abcd::analysis {
 namespace {
@@ -321,7 +323,132 @@ class ValueIdentityIndex {
   std::vector<IdentityFrame> frames_;
   std::vector<ValueId> active_, members_;
 };
+// Phis in one block observe the same incoming edge and activation. Sort by
+// the complete equation after trivial aliases, including the edge identities.
+// Equal-count rows cost O(inputs log(phis + 1)); no per-block pairwise search.
+std::size_t CoalescePhiEquations(const ValueProgram& graph, std::vector<ValueId>& representatives,
+    PhiQuota& quota) {
+  bool shared_block = false;
+  {
+    PhiQuota screening({quota.RemainingBytes(), quota.RemainingWork()});
+    std::vector<std::uint8_t> seen;
+    for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+      screening.Work();
+      const auto& value = graph.values[i];
+      const auto* phi = std::get_if<PhiDefinition>(&value.origin);
+      if (!phi || value.life != ValueLife::kLive || representatives[i] != ValueId{i}) continue;
+      if (seen.empty()) {
+        screening.Reserve(seen, graph.blocks.size());
+        screening.Work(graph.blocks.size()); seen.resize(graph.blocks.size());
+      }
+      if (seen[phi->block.value]) { shared_block = true; break; }
+      seen[phi->block.value] = 1;
+    }
+    quota.Work(quota.RemainingWork() - screening.RemainingWork());
+  }
+  if (!shared_block) return 0;
+  auto indexed = IndexPhiEquationInputs(graph, {quota.RemainingBytes(), quota.RemainingWork()});
+  if (const auto* error = std::get_if<Error>(&indexed)) throw *error;
+  const auto& equations = std::get<PhiEquationInputs>(indexed);
+  quota.Work(equations.work);
+  if (equations.inputs.empty()) return 0;
+  std::vector<ValueId> phis;
+  // Admission includes the live index while the sorted row table is owned.
+  if (equations.allocated_bytes > quota.RemainingBytes()) throw Error::kResourceLimit;
+  PhiQuota sorting({quota.RemainingBytes() - equations.allocated_bytes, quota.RemainingWork()});
+  sorting.Reserve(phis, equations.ranges.size());
+  for (std::uint32_t i = 0; i < equations.ranges.size(); ++i) {
+    sorting.Work();
+    if (equations.ranges[i].count && representatives[i] == ValueId{i}) phis.push_back({i});
+  }
+  const auto compare = [&](ValueId a, ValueId b) {
+    sorting.Work();
+    const auto left = equations.ranges[a.value], right = equations.ranges[b.value];
+    const auto a_group = std::pair{std::get<PhiDefinition>(graph.values[a.value].origin).block, left.count};
+    const auto b_group = std::pair{std::get<PhiDefinition>(graph.values[b.value].origin).block, right.count};
+    if (a_group != b_group) return a_group <=> b_group;
+    for (std::size_t i = 0; i < left.count; ++i) {
+      sorting.Work();
+      const auto& x = equations.inputs[left.first + i];
+      const auto& y = equations.inputs[right.first + i];
+      if (x.edge != y.edge) return x.edge <=> y.edge;
+      const auto x_value = PhiOperandKey(graph.uses[x.use.value].operand, representatives);
+      const auto y_value = PhiOperandKey(graph.uses[y.use.value].operand, representatives);
+      if (x_value != y_value) return x_value <=> y_value;
+    }
+    return std::strong_ordering::equal;
+  };
+  std::sort(phis.begin(), phis.end(), [&](ValueId a, ValueId b) {
+    const auto order = compare(a, b);
+    return order == 0 ? a < b : order < 0;
+  });
+  std::vector<std::pair<ValueId, ValueId>> substitutions;
+  sorting.Reserve(substitutions, phis.size());
+  for (std::size_t i = 0; i < phis.size();) {
+    const auto leader = phis[i++];
+    const auto domain = graph.values[leader.value].domain;
+    while (i < phis.size() && compare(leader, phis[i]) == 0) {
+      const auto phi = phis[i++];
+      const auto target = graph.values[phi.value].domain;
+      if (!domain.IsEmpty() && domain.Join(target) == target) substitutions.push_back({phi, leader});
+    }
+  }
+  // Do not change the representative operands while comparing signatures.
+  for (const auto& [phi, leader] : substitutions) { sorting.Work(); representatives[phi.value] = leader; }
+  for (auto& value : representatives) { sorting.Work(); value = representatives[value.value]; }
+  quota.Work(quota.RemainingWork() - sorting.RemainingWork());
+  return substitutions.size();
+}
 }  // namespace
+
+std::pair<std::size_t, std::uint64_t> PhiOperandKey(const ValueOperand& operand,
+    std::span<const ValueId> representatives) {
+  const auto bits = std::visit([&](const auto& value) -> std::uint64_t {
+    using T = std::decay_t<decltype(value)>;
+    if constexpr (std::is_same_v<T, ValueId>) return representatives[value.value].value;
+    else if constexpr (std::is_same_v<T, SpecialValue>) return static_cast<std::uint64_t>(value);
+    else return static_cast<std::uint64_t>(value.value);
+  }, operand);
+  return {operand.index(), bits};
+}
+
+std::variant<PhiEquationInputs, ValueSimplifyError> IndexPhiEquationInputs(
+    const ValueProgram& graph, SemanticBudget budget) {
+  try {
+    PhiQuota quota(budget);
+    PhiEquationInputs result;
+    std::size_t count = 0;
+    const auto is_input = [](const auto& use) {
+      return use.life == ValueLife::kLive && std::holds_alternative<ValueId>(use.owner);
+    };
+    for (const auto& use : graph.uses) { quota.Work(); count += is_input(use); }
+    if (count) {
+      quota.Reserve(result.inputs, count);
+      quota.Reserve(result.ranges, graph.values.size());
+      quota.Work(graph.values.size()); result.ranges.resize(graph.values.size());
+      for (std::uint32_t i = 0; i < graph.uses.size(); ++i) {
+        quota.Work(); const auto& use = graph.uses[i];
+        if (!is_input(use)) continue;
+        if (!use.incoming) throw Error::kInvalidGraph;
+        const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+        result.inputs.push_back({std::get<ValueId>(use.owner), edge ? std::optional{*edge} : std::nullopt, {i}});
+      }
+      std::sort(result.inputs.begin(), result.inputs.end(), [&](const auto& a, const auto& b) {
+        quota.Work(); return std::pair{a.phi, a.edge} < std::pair{b.phi, b.edge};
+      });
+      for (std::size_t i = 0; i < result.inputs.size(); ++i) {
+        quota.Work(); auto& range = result.ranges[result.inputs[i].phi.value];
+        if (!range.count) range.first = i;
+        ++range.count;
+      }
+    }
+    result.work = budget.work - quota.RemainingWork();
+    result.allocated_bytes = quota.UsedBytes();
+    return result;
+  } catch (Error error) { return error; }
+  catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 
 std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
     const ValueProgram& graph, SemanticBudget budget, ValueIdentityMode mode) {
@@ -342,8 +469,9 @@ std::variant<PhiSimplifyStats, ValueSimplifyError> SimplifyPhis(
     PhiQuota quota{budget};
     if (!representatives.empty() && representatives.size() != candidate.values.size())
       throw Error::kInvalidGraph;
-    const auto identities = ValueIdentityIndex(candidate, quota, IdentityDomain::kPhis).Run();
+    auto identities = ValueIdentityIndex(candidate, quota, IdentityDomain::kPhis).Run();
     PhiSimplifyStats result; result.collapsed_values = identities.collapsed_values;
+    result.collapsed_values += CoalescePhiEquations(candidate, identities.canonical, quota);
     for (std::size_t i = 0; i < candidate.uses.size(); ++i) {
       quota.Work(); const auto& use = candidate.uses[i];
       const auto* value = std::get_if<ValueId>(&use.operand);

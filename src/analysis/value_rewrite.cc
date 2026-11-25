@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "value_edits.h"
+#include "value_phi_equations.h"
 
 namespace abcd::analysis {
 namespace {
@@ -41,6 +42,7 @@ class RewriteQuota {
       throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kShape;
   }
   std::uint64_t RemainingWork() const { return remaining_.work; }
+  SemanticBudget Remaining() const { return remaining_; }
  private:
   SemanticBudget remaining_;
 };
@@ -166,6 +168,41 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
                 representatives[input->value] == root, Error::kAlias);
       } else Require(std::holds_alternative<PhiDefinition>(a.origin), Error::kAlias);
     }
+    std::optional<PhiEquationInputs> equations;
+    for (std::uint32_t i = 0; i < before.values.size(); ++i) {
+      quota.Work();
+      const auto root = representatives[i];
+      if (root == ValueId{i}) continue;
+      const auto* phi = std::get_if<PhiDefinition>(&before.values[i].origin);
+      const auto* peer = std::get_if<PhiDefinition>(&before.values[root.value].origin);
+      if (!phi || !peer || phi->block != peer->block) continue;
+      if (!equations) {
+        auto indexed = IndexPhiEquationInputs(before, quota.Remaining());
+        if (const auto* error = std::get_if<ValueSimplifyError>(&indexed))
+          throw *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
+              *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kOperand;
+        equations = std::get<PhiEquationInputs>(std::move(indexed));
+        quota.Admit(equations->allocated_bytes, 1); quota.Work(equations->work);
+      }
+      if (equations->ranges.empty()) continue;
+      const auto a = equations->ranges[i], b = equations->ranges[root.value];
+      if (!a.count || a.count != b.count) continue;
+      // A nontrivial phi alias must have the same actual contribution on
+      // every incoming edge. The prior definition checks verify both joins;
+      // in a loop the identical equations advance on the same activation.
+      bool equal = true;
+      for (std::size_t u = 0; u < a.count; ++u) {
+        quota.Work();
+        const auto& x = equations->inputs[a.first + u];
+        const auto& y = equations->inputs[b.first + u];
+        if (x.edge != y.edge || PhiOperandKey(before.uses[x.use.value].operand, representatives) !=
+            PhiOperandKey(before.uses[y.use.value].operand, representatives)) {
+          equal = false;
+          break;
+        }
+      }
+      if (equal) { anchored[i] = 1; pending[count++] = ValueId{i}; }
+    }
     for (std::size_t i = 0; i < before.ops.size(); ++i) {
       quota.Work();
       const auto& a = before.ops[i]; const auto& b = after.ops[i];
@@ -214,7 +251,7 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
               !std::holds_alternative<ValueId>(literal.operand) && SameLiteral(literal.operand, b.operand), Error::kOperand);
         }
         if (const auto* phi = std::get_if<ValueId>(&a.owner);
-            phi && representatives[phi->value] != *phi)
+            phi && representatives[phi->value] != *phi && !anchored[phi->value])
           Require(representatives[value->value] == representatives[phi->value], Error::kAlias);
       } else Require(SameLiteral(a.operand, b.operand), Error::kOperand);
     }

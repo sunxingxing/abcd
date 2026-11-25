@@ -193,7 +193,7 @@ export function run(state) { return ${expression}; }`;
   }
 }
 
-function observeAssignment(run, present, choose, fault) {
+function observeAssignment(run, present, choose, fault, previous) {
   const events = [];
   const error = new Error(fault);
   function event(name, value) {
@@ -208,6 +208,7 @@ function observeAssignment(run, present, choose, fault) {
       return event('call', args);
     });
   }});
+  let created;
   const state = {
     get method() { return event('method', 'send'); },
     get key() { return event('key', {[Symbol.toPrimitive]() { return event('convert key', 'value'); }}); },
@@ -224,7 +225,19 @@ function observeAssignment(run, present, choose, fault) {
         return event('test', choose);
       });
     },
+    get head() { return event('head', 13); },
     get last() { return event('last', 7); },
+    get factory() {
+      return event('factory', function (...args) {
+        assert.ok(new.target);
+        created = {args};
+        return event('construct', created);
+      });
+    },
+    keep(value) {
+      assert.equal(this, state);
+      return event('keep', [value === previous ? 'initial' : value === created ? 'constructed' : 'chosen', value]);
+    },
     set value(value) {
       events.push(value);
       event('set');
@@ -233,22 +246,31 @@ function observeAssignment(run, present, choose, fault) {
       }});
     },
   };
-  try { return [events, run(api, state)]; }
+  try { return [events, run(api, state, previous)]; }
   catch (thrown) { assert.equal(thrown, error); return [events, 'thrown']; }
 }
 
 async function checkAssignmentReferences() {
   const selected = 'state.test(state.model?.a, state.model?.b) ? 0 : 31';
+  const coalesced = 'previous ??= new state.factory(state.last)';
   const fixtures = [
     ['named', `return api.send(state.value = ${selected});`],
     ['computed', `return api[state.method](state[state.key] = ${selected});`],
     ['sibling', `return api.send(state.value = ${selected}, state.model?.a, state.last);`],
     ['conditional', 'return api.send(state.value = state.model?.a ? 31 : state.last);'],
     ['retained', `const value = ${selected}; state.value = value; return api.send(value, value);`],
+    ['saved-constructor', `if (api.send(${coalesced})) return state.keep(previous);`, true],
+    ['saved-computed', `if (api[state.method](state.last, ${coalesced}, previous)) return state.keep(previous);`, true],
+    ['saved-nested', 'if (api.send(previous ??= state.model?.a)) return state.keep(previous);', true],
+    ['saved-conditional', 'if (api.send(previous ??= state.test() ? state.last : state.head)) return state.keep(previous);', true],
+    ['distinct-phis', `let other;
+      if (state.test()) { previous = state.last; other = state.head; }
+      else { previous = state.head; other = state.last; }
+      return api.send(previous, other);`],
   ];
-  for (const [name, body] of fixtures) {
+  for (const [name, body, nullable] of fixtures) {
     const input = join(root, `assignment-${name}.ts`);
-    const text = `export function run(api, state) { ${body} }`;
+    const text = `export function run(api, state, previous) { ${body} }`;
     writeFileSync(input, text);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     for (const api of [12, 18]) for (const level of [0, 2]) {
@@ -261,11 +283,14 @@ async function checkAssignmentReferences() {
         .find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const {run} = await import(pathToFileURL(join(output, record.source)));
+      const initial = nullable ? [undefined, null, false, 0, '', {}] : [undefined];
+      const faults = nullable ? [undefined, 'callee', 'method', 'factory', 'construct', 'keep', 'last',
+        'head', 'model', 'a', 'test getter', 'test', 'call'] : [undefined, 'callee', 'method', 'key',
+        'convert key', 'model', 'a', 'b', 'test getter', 'test', 'set', 'head', 'last', 'call', 'replace'];
       for (const present of [false, true]) for (const choice of [false, true])
-        for (const fault of [undefined, 'callee', 'method', 'key', 'convert key', 'model', 'a', 'b',
-          'test getter', 'test', 'set', 'last', 'call', 'replace'])
-          assert.deepEqual(observeAssignment(run, present, choice, fault),
-            observeAssignment(original, present, choice, fault), `${label} ${present} ${choice} ${fault}`);
+        for (const previous of initial) for (const fault of faults)
+          assert.deepEqual(observeAssignment(run, present, choice, fault, previous),
+            observeAssignment(original, present, choice, fault, previous), `${label} ${present} ${choice} ${fault}`);
     }
   }
 }

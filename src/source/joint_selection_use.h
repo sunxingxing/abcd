@@ -17,9 +17,9 @@ struct JointSelectionUse {
   analysis::UseId keep;
   std::variant<JointReferenceOwner, JointLiteralOwner, JointLocalOwner> owner;
   std::vector<analysis::UseId> predicates;
-  // No keep edge: the first test or native member base saves the selection.
-  // `keep` names that occurrence; later tests/receiver reads use the save.
-  // Empty predicates require a separately proved base/receiver Reference.
+  // No keep edge: the first eager source use saves the selection. `keep`
+  // names that occurrence; subsequent reads use the saved value. Empty
+  // predicates require an independently checked member Reference.
   bool snapshot = false;
   bool operator==(const JointSelectionUse&) const = default;
 };
