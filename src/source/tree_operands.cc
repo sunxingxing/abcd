@@ -80,7 +80,7 @@ class OperandCheck {
           original_.operations[step.operation.value].private_array_cursor = true;
       }
     }
-    const auto super_rhs = SuperStoreRhsSafety(tree_, budget_);
+    const auto super_rhs = SuperStoreRhsCandidates(tree_, budget_);
     const auto indexed = IndexCallArgumentUses(graph_, evaluation_, budget_.Remaining());
     if (const auto* error = std::get_if<CallPlanError>(&indexed)) {
       if (*error == CallPlanError::kResourceLimit) throw Error::kResourceLimit;

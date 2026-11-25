@@ -515,6 +515,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/oracle_import_test.py)
     add_test(NAME isa_super_stores_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/super_stores_test.py)
+    set_tests_properties(isa_super_stores_source_test PROPERTIES
+      ENVIRONMENT "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME isa_wide_calls_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/wide_calls_test.py)
     add_test(NAME isa_templates_source_test COMMAND ${Python3_EXECUTABLE}

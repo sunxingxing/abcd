@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Private template arrays and native tag event correspondence, test-only."""
-import json,subprocess,sys,tempfile,unittest
+import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path[:0]=[str(ROOT/'tests/isa'),str(ROOT/'tests/support/abc'),str(ROOT/'tests/support/isa')]
 from builder import Module,FunctionCode,Profile,build
 from native_frame_test import catalog,encode
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/templates'
+BUILD=Path(os.environ.get('ABCD_ISA_BUILD',ROOT/'build/regression'));FIX=ROOT/'tests/fixtures/isa/templates'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
 EXCLUSIONS=('V7: raw/cooked indexed descriptor enumerability','V7: template identity caching across repeated evaluations')

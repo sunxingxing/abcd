@@ -103,7 +103,13 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       return shape;
     }
     else if constexpr (std::is_same_v<T, analysis::ValueNamedWrite>) {
-      EvaluationShape shape{kNamedWrite, false}; shape.assignment_result = Role::kStoredValue; return shape;
+      EvaluationShape shape{kNamedWrite, false};
+      // Ark acquires the super Reference during the store, after the RHS.
+      // Keep the value's original evaluation before source Reference lookup.
+      if (op.lookup == analysis::PropertyLookup::kSuper)
+        shape.stored_value = StoredValuePlacement::kMaterialize;
+      shape.assignment_result = Role::kStoredValue;
+      return shape;
     }
     else if constexpr (std::is_same_v<T, analysis::ValueComputedOwnWrite>) {
       if (op.name_setting != analysis::PropertyNameSetting::kPropertyKey &&

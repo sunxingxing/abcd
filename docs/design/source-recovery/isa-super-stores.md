@@ -27,22 +27,25 @@ rechecked in TreeFlow. The target prints `super.name`/`super[key]`, never
 requires a method/constructor owner and strict context. RecoveryFlow carries
 the super lookup through its receiver/key/access phases on every projection.
 
-There is a real runtime timing difference. Ark resolves GetSuperBase and
-ToPropertyKey during the store, after RHS evaluation; ECMA-262 AssignmentExpression
-resolves the reference before evaluating RHS. `super.x = mutateHomePrototype()`
-can therefore observe different prototypes. Computed object keys can also
-expose different conversion/exception ordering. No premise for this is assumed.
+Ark resolves the super base during the store, after RHS evaluation. Native
+source acquires the base before evaluating the RHS. `super.x = mutateHomePrototype()`
+can therefore observe different prototypes. ECMAScript 2025 converts an unresolved
+computed key during PutValue. See [SuperProperty evaluation](https://tc39.es/ecma262/2025/multipage/ecmascript-language-expressions.html#sec-super-keyword-runtime-semantics-evaluation)
+and [PutValue](https://tc39.es/ecma262/2025/multipage/ecmascript-data-types-and-values.html#sec-putvalue).
 
-`SuperStoreRhsSafety` derives one transitive expression-effects index per tree,
-using a prepaid reverse-child CSR and Kahn worklist, O(N+E) time/space. It proves
-that RHS evaluation has no observable effect or language exception; initialized
-formal reads are inert, other unproven binding reads retain their guard. A
-separate primitive-key-domain proof makes ToPropertyKey timing unobservable.
-The immutable graph's lookup, original receiver, key and stored value are
-matched independently. A failed RHS proof returns `kSuperStoreOrder`; unknown
-computed domains return `kSuperKeyDomain`; absent home/receiver evidence retains
-their existing typed refusals. Original exception correspondence remains common
-flow's obligation. Scope and effect-summary mutations cannot authorize printing.
+Named and computed super stores use the same materialized RHS placement. A
+prepaid linear syntax check rules out an intrinsically effectful RHS. The actual
+read still needs the shared source initialization proof. Source flow places
+super base lookup before the RHS and key conversion at PutValue. This exposes
+the ordering boundary to ordinary snapshot motion, including speculative binding
+moves. The committed projection must prove that the effective RHS is inert,
+using the same initialization and effects facts as other binding reads.
+
+The immutable graph's lookup, receiver, key and stored value are matched
+independently. The separate primitive-key-domain, home-object, receiver and
+exception proofs remain required. Node and Ark VM checks include a right-hand
+call that changes the super base, failure before the setter and propagation of
+a setter exception with its original receiver.
 
 Object-literal methods remain a typed home-object/creation-context refusal;
 the current class home-object proof is not extended by assuming object identity.

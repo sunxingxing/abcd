@@ -17,7 +17,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/effectful-default.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/effectful.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         41,
         53,
@@ -47,7 +47,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/effectful-o0.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/effectful.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         0,
         41,

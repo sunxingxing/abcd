@@ -3,7 +3,7 @@
 #include "expression_observation.h"
 #include <limits>
 namespace abcd::source {
-std::vector<std::uint8_t> SuperStoreRhsSafety(
+std::vector<std::uint8_t> SuperStoreRhsCandidates(
     const FunctionTree& tree, TreeCheckBudget& budget) {
   bool present = false;
   for (const auto& node : tree.expressions) {
@@ -52,11 +52,11 @@ std::vector<std::uint8_t> SuperStoreRhsSafety(
                  .Ordering() == ExpressionEvaluation::kInert);
       }
     }
-    // Function body formals are initialized before body execution. Other
-    // binding reads keep their guard unless common flow proves them separately.
+    // Only projected flow can close the initialization obligation: the
+    // declaration, reaching value and read may change in a binding proposal.
     if(const auto* read=std::get_if<SymbolExpr>(&node))
-      inert[i]=read->loading==analysis::ModuleLoading::kOrdinary && read->symbol.value<tree.symbols.size() &&
-          tree.symbols[read->symbol.value].kind==BindingKind::kParameter;
+      inert[i]=read->loading==analysis::ModuleLoading::kOrdinary &&
+          read->domain==analysis::ModuleDomain::kOrdinary;
     VisitExpressionChildren(tree,node,[&](ExprId child){budget.Step();parents[cursor[child.value]++]=i;});
     if(!pending[i])queue[tail++]=i;
   }

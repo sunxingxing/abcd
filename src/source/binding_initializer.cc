@@ -127,7 +127,7 @@ class Initializers {
     }
     if (tree_.home_object != HomeObjectBinding::kNone) {
       // Super printing substitutes native receiver syntax at this occurrence.
-      // Keep its stored value in place so forwarding cannot move effects into
+      // Keep the base's saved receiver so forwarding cannot move effects into
       // an operand that has no independent source evaluation.
       for (const auto& node : tree_.expressions) {
         budget.Step();
@@ -2037,6 +2037,16 @@ class Initializers {
     }
   }
   BindingInitializers Finish() {
+    // Scope and TDZ facts belong to the committed projection. Speculative
+    // snapshot moves can cross a reference during analysis; output can only
+    // use a super RHS whose effective evaluation is inert at that occurrence.
+    if (tree_.home_object != HomeObjectBinding::kNone) for (const auto& node : tree_.expressions) {
+      budget_.Step();
+      if (const auto* assignment = std::get_if<AssignmentExpr>(&node.expression);
+          assignment && assignment->lookup == analysis::PropertyLookup::kSuper)
+        RequireTree(plan_.evaluations[assignment->value.value] == ExpressionEvaluation::kInert,
+            TreeStructureError::kOwnership);
+    }
     for (std::size_t i = 0; i < tree_.children.size(); ++i) {
       budget_.Step(); plan_.child_counts[i + 1] = plan_.child_counts[i] + !plan_.omitted[tree_.children[i].value];
     }

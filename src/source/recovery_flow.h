@@ -361,8 +361,8 @@ enum class FlowPropertyPhase : std::uint8_t {kAcquisition,kReceiver,kKey,kAccess
 struct FlowPropertySite {FlowPropertyId reference;FlowPropertyPhase phase;auto operator<=>(const FlowPropertySite&)const=default;};
 // ECMA-262 2025 13.3.3/6.2.5: acquisition retains base/unconverted key.
 // GetValue/PutValue check the receiver, convert the key, then Get/Set.
-// Assignment evaluates RHS between acquisition and PutValue. Never move the
-// 2024 early conversion here; see reference/source-property-references.md.
+// Ordinary assignment evaluates RHS between acquisition and PutValue. For
+// super, prototype lookup precedes the RHS while PutValue still converts the key.
 struct FlowPropertyReference {
   FlowPoint acquisition,receiver,key_conversion,access,normal;
   FlowReferenceKind kind;
