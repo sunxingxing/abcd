@@ -22,6 +22,8 @@ struct RecordPrintDiagnostics {
 // A binding draft infers declaration placement pending native-frame proof.
 // Only the verified route may return a complete record.
 enum class RecordSourceMode : std::uint8_t { kVerified, kBindingDraft };
+// Select whether to assemble the record-level diagnostic source maps.
+enum class RecordPositionOutput : std::uint8_t { kInclude, kOmit };
 // Result of the value-tree record route: printed source, a typed record-level
 // failure, or a typed route refusal from a recovery stage.
 using RecordSourceResult = std::variant<PrintedSource, RecordProgramFailure, RouteRefusal>;
@@ -48,6 +50,7 @@ using RecordSourceResult = std::variant<PrintedSource, RecordProgramFailure, Rou
     RecordPrintDiagnostics* diagnostics = nullptr,
     SlowMethodObserver slow_method = nullptr,
     const HostOperationBindings* host = nullptr,
-    RecordSourceMode mode = RecordSourceMode::kVerified);
+    RecordSourceMode mode = RecordSourceMode::kVerified,
+    RecordPositionOutput positions = RecordPositionOutput::kInclude);
 }  // namespace abcd::source
 #endif

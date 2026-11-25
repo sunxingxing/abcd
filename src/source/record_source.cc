@@ -20,7 +20,7 @@ RecordSourceResult BuildRecordSource(
     const RouteInputIdentity& identity,
     const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes,
     RecordPrintDiagnostics* diagnostics, SlowMethodObserver slow_method,
-    const HostOperationBindings* host, RecordSourceMode mode) {
+    const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput positions) {
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
   const auto fail_with = [&](Error kind, auto cause) {
@@ -86,7 +86,7 @@ RecordSourceResult BuildRecordSource(
                                identity, budget, lookup, roles, functions, classes, host);
     if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,budget,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
-                           budget, lookup, roles, functions, classes, diagnostics, host, mode);
+                           budget, lookup, roles, functions, classes, diagnostics, host, mode, positions);
     // Enrich a real failed occurrence only. Complete records take no extra
     // planning path, and metadata diagnostics cannot replace the first cause.
     std::visit([&](auto& failed) {

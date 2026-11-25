@@ -4,7 +4,8 @@
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
-    const RecoveryFlow& flow,const FlowCycles& cycles,analysis::SemanticBudget allowance) {
+    const RecoveryFlow& flow, const FlowCycles& cycles, analysis::SemanticBudget allowance,
+    const FlowDemand* demand) {
   try {
     TreeCheckBudget budget(allowance);FlowStatements result;
     const auto size=flow.statement_semantics.size();
@@ -40,11 +41,21 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     }
     for(std::size_t i=0;i<size;++i) {budget.Step();RequireTree(bool(flow.statement_semantics[i])==bool(seen[i]),TreeStructureError::kOwnership);}
     budget.Step(size);result.residuals=result.observations;
-    auto analyzed=AnalyzeFlowDemand(flow,budget.Remaining());
-    if(const auto* error=std::get_if<TreeStructureError>(&analyzed))return *error;
-    const auto& demand=std::get<FlowDemand>(analyzed);
-    budget.Admit(demand.allocated_bytes,1);budget.Step(demand.work);
-    budget.Release(demand.allocated_bytes-demand.RetainedBytes());
+    // Statement retention consumes the same observable roots as cleanup.
+    // A caller can lend the demand product for this immutable flow. Standalone
+    // callers compute it only when an expression region can consume it.
+    std::optional<FlowDemand> owned_demand;
+    if (!demand && !flow.discarded.empty()) {
+      auto analyzed = AnalyzeFlowDemand(flow, budget.Remaining());
+      if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) return *error;
+      owned_demand.emplace(std::get<FlowDemand>(std::move(analyzed)));
+      demand = &*owned_demand;
+      budget.Admit(demand->allocated_bytes, 1);
+      budget.Step(demand->work);
+      budget.Release(demand->allocated_bytes - demand->RetainedBytes());
+    }
+    if (demand) RequireTree(demand->owner == &flow && demand->retained.size() == flow.discarded.size(),
+                            TreeStructureError::kOwnership);
     const auto merge=[](StatementObservations& to,const StatementObservations& from) {
       if(from.evaluation==ExpressionEvaluation::kRequired)to.evaluation=ExpressionEvaluation::kRequired;
       to.definitions|=from.definitions;to.abrupt|=from.abrupt;to.cleanup|=from.cleanup;
@@ -60,7 +71,9 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       // is consumed by a branch instead of a discarded-expression region.
       if (event.expression) RequireTree(event.expression->value < flow.expressions.size(),
           TreeStructureError::kOwnership);
-      const bool demanded = (event.discarded && demand.retained[event.discarded->value]) ||
+      if (event.discarded)
+        RequireTree(demand && event.discarded->value < demand->retained.size(), TreeStructureError::kOwnership);
+      const bool demanded = (event.discarded && demand->retained[event.discarded->value]) ||
           (!original_demand.empty() && event.expression && original_demand[event.expression->value]);
       observation.demanded|=demanded;
       observation.definitions|=event.definition.has_value();

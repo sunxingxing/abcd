@@ -1,8 +1,10 @@
 #include "../../../src/source/flow_units.h"
+#include "../../../src/source/binding_normalization.h"
 #include "../../../src/source/expression_observation.h"
 #include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/snapshot_projection.h"
 #include "../../../src/source/flow_kinds.h"
+#include "../../../src/source/flow_statements.h"
 #include "../../../src/source/cell_access.h"
 #include "../../../src/source/carried_slot.h"
 #include "../../../src/source/class_tree.h"
@@ -188,9 +190,33 @@ void FixedRecoveryInputs() {
   const auto& b = std::get<RecoveryProjection>(direct);
   Check(a.initialized_reads == b.initialized_reads && a.expressions.kinds == b.expressions.kinds);
 
+  auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(a.flow));
+  const RecoveryFlow other_flow = a.flow;
+  Check(std::get<TreeStructureError>(BuildFlowValueStates(other_flow, {}, &initialization.reachability)) ==
+      TreeStructureError::kOwnership);
+  const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(a.flow, {}, &initialization.reachability));
+  const auto searched = std::get<FlowValueStates>(BuildFlowValueStates(a.flow));
+  Check(shared.reachable == searched.reachable && shared.states == searched.states &&
+      shared.canonical == searched.canonical);
+
+  const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(a.flow));
+  const auto cycles = std::get<FlowCycles>(AnalyzeFlowCycles(a.flow));
+  const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles, {}, &demand));
+  const auto standalone = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles));
+  Check(statements.observations.size() == standalone.observations.size());
+  for (std::size_t i = 0; i < statements.observations.size(); ++i)
+    Check(statements.observations[i].demanded == standalone.observations[i].demanded);
+  Check(std::get<TreeStructureError>(AnalyzeFlowStatements(other_flow, cycles, {}, &demand)) ==
+      TreeStructureError::kOwnership);
+
+  const CanonicalBindingProjection bindings(fixture.tree.symbols.size(),
+      projection.aliases, projection.storage, budget);
   Fixture other(4, false);
   auto foreign = other.Projection();
   foreign.checked_inputs = &checked;
+  Check(std::get<TreeStructureError>(BuildRecoveryFlow(other.tree, foreign)) == TreeStructureError::kOwnership);
+  foreign.checked_inputs = nullptr;
+  foreign.canonical_bindings = &bindings;
   Check(std::get<TreeStructureError>(BuildRecoveryFlow(other.tree, foreign)) == TreeStructureError::kOwnership);
   ++fixture.original.cfg_revision.value;
   Check(std::get<TreeStructureError>(BuildRecoveryFlow(fixture.tree, projection)) == TreeStructureError::kOwnership);

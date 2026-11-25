@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_FLOW_STATEMENTS_H_
 #include "flow_cycles.h"
 namespace abcd::source {
+struct FlowDemand;
 struct StatementObservations {
   ExpressionEvaluation evaluation=ExpressionEvaluation::kInert;
   bool definitions=false,abrupt=false,cleanup=false,repetition=false,suspension=false;
@@ -27,6 +28,6 @@ struct FlowStatements {
 [[nodiscard]] std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     const RecoveryFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
-    const RecoveryFlow&,const FlowCycles&,analysis::SemanticBudget = {});
+    const RecoveryFlow&, const FlowCycles&, analysis::SemanticBudget = {}, const FlowDemand* = nullptr);
 }
 #endif

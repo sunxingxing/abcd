@@ -10,7 +10,8 @@ namespace abcd::source {
 // counting pass. Bounded mode can transfer a shorter prefix of its allocation.
 class RecordPrintSink final:public std::streambuf {
  public:
-  RecordPrintSink(PrintMemory& memory,std::size_t bytes):lease_(memory.Reserve(bytes)),size_(bytes),bytes_(std::make_unique<char[]>(bytes)) {
+  // Only the written prefix can be viewed or published.
+  RecordPrintSink(PrintMemory& memory,std::size_t bytes):lease_(memory.Reserve(bytes)),size_(bytes),bytes_(std::make_unique_for_overwrite<char[]>(bytes)) {
     lease_.Allocated(bytes);setp(bytes_.get(),bytes_.get()+bytes);
   }
   ~RecordPrintSink(){if(bytes_){bytes_.reset();lease_.Freed(size_);}}

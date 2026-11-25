@@ -221,6 +221,8 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     program.retained_bytes=program.clauses.capacity()*sizeof(FlowInitializationClause)+program.queries.capacity()*sizeof(FlowInitializationQuery);
     if(output==InitializationOutput::kEquations) {
       RequireTree(equations!=nullptr,TreeStructureError::kOwnership);
+      program.reachability = FlowReachability::FromDominance(flow, result.order, budget);
+      program.retained_bytes += program.reachability.Bytes();
       program.allocated_bytes=budget.Bytes();program.work=budget.Work();*equations=std::move(program);
       return result;
     }

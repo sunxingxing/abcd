@@ -300,8 +300,10 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     const MethodPerformanceScope performance(MethodPhase::kRecoveryProjection, true);
     RequireTree(supplied.normal_kinds.empty(),TreeStructureError::kOwnership);
     TreeCheckBudget budget(allowance);RecoveryProjection result;auto input=supplied;
-    const auto normalized=NormalizeBindingProjection(tree.symbols.size(),input.bindings.aliases,input.bindings.storage,budget);
-    if(normalized){input.bindings.aliases=normalized->aliases;input.bindings.storage=normalized->storage;}
+    const CanonicalBindingProjection normalized(tree.symbols.size(), input.bindings.aliases,
+        input.bindings.storage, budget);
+    input.bindings.aliases = normalized.Aliases();
+    input.bindings.storage = normalized.Storage();
     std::size_t projection_bytes=budget.ActiveBytes();
     std::size_t peak=budget.Bytes();
     const auto remaining=[&](std::size_t live) {
@@ -335,6 +337,7 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
       auto conservative=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},expression_budget,{});
       charge(0,expression_budget.Bytes(),expression_budget.Work());
       Apply(projection,input,conservative);
+      projection.canonical_bindings = &normalized;
       const auto live=ExpressionBytes(conservative);
       auto built=BuildRecoveryFlow(tree,projection,remaining(live));
       if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;
@@ -360,11 +363,16 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     // same executable completions. Original evidence refines proven raw
     // identities when present; its absence does not select another solver.
     {
+      const auto reachability_bytes = initialization_program.reachability.Bytes();
+      RequireTree(reachability_bytes <= initialization_program.retained_bytes,
+                  TreeStructureError::kOwnership);
+      initialization_program.retained_bytes -= reachability_bytes;
       const auto live = flow_bytes + initialization_program.retained_bytes;
       // Joint clauses keep the conservative graph's edge identity until the
       // solve finishes. Early compaction would invalidate their guards.
       {
-        auto analyzed=BuildFlowValueStates(result.flow,remaining(live));
+        auto analyzed = BuildFlowValueStates(result.flow, remaining(live),
+            reachability_bytes ? &initialization_program.reachability : nullptr);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         charge(live,value_states.allocated_bytes,value_states.work);

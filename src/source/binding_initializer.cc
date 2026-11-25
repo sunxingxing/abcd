@@ -379,7 +379,7 @@ class Initializers {
   // The first write enters a one-way commit phase. Analysis cannot observe a
   // partly applied batch, and scheduling derives changes from the revision,
   // never a hand-maintained boolean returned by an individual pass.
-  void RetainFacts(RecoveryFactSet required) {
+  void RetainFacts(RecoveryFactSet required) const {
     RequireAnalysis();if(!facts_)return;
     schedule_.RequireCurrent(facts_->revision);
     const auto retain=[&](RecoveryFact kind,auto& product,std::optional<std::size_t> retained={}) {
@@ -388,10 +388,9 @@ class Initializers {
       RequireTree(bytes<=facts_->admitted_bytes,TreeStructureError::kOwnership);
       product.reset();facts_->admitted_bytes-=bytes;budget_.Release(bytes);
     };
-    // A pass boundary has no outstanding consumer borrows. Before a trial or
-    // large proposal, release products outside its dependency closure. Other
-    // consumers share same-revision caches across no-ops. This retention policy
-    // changes ownership only; allowed queries still follow RequiredFacts.
+    // Callers have ended their borrows of the optional products at this
+    // boundary. The immutable projection and its revision remain owned.
+    // Allowed queries still follow RequiredFacts.
     retain(RecoveryFact::kInitializations,facts_->initializations);
     retain(RecoveryFact::kLiveness,facts_->liveness,
         facts_->liveness ? facts_->liveness->RetainedBytes() : 0);
@@ -432,10 +431,14 @@ class Initializers {
     const bool grammar=schedule_.CurrentStage()==RecoveryStage::kGrammar;
     budget_.Step();changes_.Clear();schedule_.Start(pass);const auto before=schedule_.Revision();
     if(schedule_.AlreadyStable())return schedule_.Finish();
-    // A current no-op certificate consumes no analysis and allocates nothing.
-    // Do not evict valid facts for a pass which will not run: the next actual
-    // consumer still enforces its live-storage contract at this boundary.
-    RetainFacts(RetainedFacts(pass));
+    // Demand and liveness share one immutable revision across pass boundaries.
+    // A pass that finds no candidate should leave both available. Actual
+    // declaration and snapshot trials release scratch consumers before
+    // building a second projection. Semantic commits invalidate all facts.
+    auto retained = RetainedFacts(pass);
+    retained.Add(RecoveryFact::kDemand);
+    retained.Add(RecoveryFact::kLiveness);
+    RetainFacts(retained);
     // Only these owners can change capacity during a pass. Census vectors are
     // fixed before scheduling. Charge temporary proposals at peak while live,
     // then release them after the pass returns; revision caches and journal
@@ -662,6 +665,7 @@ class Initializers {
   }
   std::optional<RecoveryProjection> CheckDeclarationProposal(std::span<const DeclarationEdit> edits) const {
     const auto& current=CurrentFlow();
+    RetainFacts({});
     const auto before=budget_.ActiveBytes();
     std::optional<RecoveryProjection> accepted;
     [&] {
@@ -1018,6 +1022,7 @@ class Initializers {
     // Selection starts from this exact immutable projection. Reuse it for
     // name verification when no move was restored; changed selections need
     // their own graph. Keep the syntax and scope checks in both routes.
+    RetainFacts({});
     const auto scratch = budget_.ActiveBytes();
     std::optional<SnapshotProjection> accepted;
     std::size_t forwards = 0;
@@ -1212,7 +1217,8 @@ class Initializers {
       const auto& flow=CurrentFlow();bool needed=false;
       for(const auto& statement:flow.statement_semantics){budget_.Step();needed|=statement&&statement->repeat_point.has_value();}
       const FlowCycles absent;const auto& cycles=needed?CurrentCycles():absent;
-      auto analyzed=AnalyzeFlowStatements(flow,cycles,budget_.Remaining());
+      const auto* demand = flow.discarded.empty() ? nullptr : &CurrentDemand();
+      auto analyzed = AnalyzeFlowStatements(flow, cycles, budget_.Remaining(), demand);
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.statements=std::get<FlowStatements>(std::move(analyzed));
       budget_.Admit(facts.statements->allocated_bytes,1);budget_.Step(facts.statements->work);

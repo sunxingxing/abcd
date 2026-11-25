@@ -137,8 +137,15 @@ class FlowBuilder {
       RequireTree(projection_.checked_inputs->Matches(tree_, projection_.original), Error::kOwnership);
     else
       (void)RecoveryFlowInputs::Verify(tree_, projection_.original, budget_);
-    const auto normalized=NormalizeBindingProjection(tree_.symbols.size(),projection_.aliases,projection_.storage,budget_);
-    if(normalized){projection_.aliases=normalized->aliases;projection_.storage=normalized->storage;}
+    std::optional<CanonicalBindingProjection> owned_bindings;
+    if (projection_.canonical_bindings) {
+      RequireTree(projection_.canonical_bindings->Matches(
+          tree_.symbols.size(), projection_.aliases, projection_.storage), Error::kOwnership);
+    } else {
+      owned_bindings.emplace(tree_.symbols.size(), projection_.aliases, projection_.storage, budget_);
+      projection_.aliases = owned_bindings->Aliases();
+      projection_.storage = owned_bindings->Storage();
+    }
     result_.scopes.reset();
     result_.original=projection_.original;
     // Final truth facts belong to the old proposal. Only the common joint
