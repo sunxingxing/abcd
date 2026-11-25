@@ -383,8 +383,9 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_semantic tools/abc_semantic.cc
     tools/value_source_inspect.cc tools/record_failure_json.cc tools/family_value_inspect.cc tools/tree_position_json.cc)
   target_link_libraries(abc_semantic PRIVATE abcd_source abcd_json abcd_process)
-  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc)
-  target_link_libraries(abc_structure PRIVATE abcd_structure abcd_corpus abcd_json abcd_process)
+  find_package(Threads REQUIRED)
+  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc)
+  target_link_libraries(abc_structure PRIVATE abcd_structure abcd_corpus abcd_json abcd_process Threads::Threads)
   add_executable(abc_capability tools/abc_capability.cc)
   target_link_libraries(abc_capability PRIVATE abcd_source abcd_json abcd_process)
   add_executable(abc_scan tools/abc_scan.cc)
@@ -4456,6 +4457,12 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
     endif()
+    add_executable(record_pipeline_test tests/unit/tools/record_pipeline_test.cc tools/record_pipeline.cc)
+    target_include_directories(record_pipeline_test PRIVATE tools)
+    target_compile_features(record_pipeline_test PRIVATE cxx_std_20)
+    target_link_libraries(record_pipeline_test PRIVATE Threads::Threads)
+    add_test(NAME record_pipeline_test COMMAND record_pipeline_test)
+    set_tests_properties(record_pipeline_test PROPERTIES TIMEOUT 20)
     add_executable(process_limit_test tests/unit/tools/process_limit_test.cc)
     target_include_directories(process_limit_test PRIVATE tools)
     target_link_libraries(process_limit_test PRIVATE abcd_process)
@@ -4532,6 +4539,9 @@ endif()
 
 if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
     EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME record_pipeline_export_test COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_pipeline.py $<TARGET_FILE:abc_structure>
+    /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
   add_test(NAME source_export_modes_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_export.py $<TARGET_FILE:abc_structure>
     /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)

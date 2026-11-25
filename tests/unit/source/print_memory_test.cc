@@ -47,6 +47,18 @@ FunctionTree Tree(std::size_t n) {
 }
 }
 int main(){
+ // A short record keeps its full reservation while a different thread owns
+ // the text. Both length and capacity leave the moved-from object.
+ {PrintMemory memory(512);
+  RecordPrintSink sink(memory,512); std::ostream out(&sink);
+  out << "short";
+  auto prefix=sink.Finish(false);
+  Check(prefix.View()=="short" && prefix.AllocatedBytes()==512);
+  SourceText transferred=std::move(prefix);
+  Check(transferred.size()==5 && transferred.AllocatedBytes()==512);
+  Check(prefix.size()==0 && prefix.AllocatedBytes()==0);
+ }
+
  // A mutation that returns credit before destruction is observable immediately.
  {PrintMemory memory(32);auto lease=memory.Reserve(16);audit::Begin(&memory);
   auto data=std::make_unique<char[]>(16);lease.Allocated(16);Check(!lease.Release());
