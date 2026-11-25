@@ -15,8 +15,10 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   try {
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);LivenessResult result;
     budget.Array(result.liveness.live_definitions,flow.definitions.size());
-    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
-    LiveBindings unavailable(budget, memory, flow.events.size(), flow.bindings.size());
+    // Value-only completion graphs can name bindings without a lexical table.
+    const auto bindings = flow.bindings.empty() ? std::nullopt : std::optional{flow.bindings.size()};
+    LiveBindings facts(budget, memory, flow.events.size(), bindings);
+    LiveBindings unavailable(budget, memory, flow.events.size(), bindings);
     std::pmr::vector<LiveBinding> pending(&memory);
     std::pmr::vector<std::optional<FlowPoint>> heads(&memory),next(&memory);
     if(roots==Roots::kObservable) {

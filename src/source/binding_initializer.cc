@@ -306,6 +306,14 @@ class Initializers {
     for(std::size_t i=0;i<uses_.size();++i){budget_.Step();const auto kind=tree_.symbols[i].kind;
       stable_entries_[i]=!uses_[i].escaped&&!uses_[i].outside_body&&
           ((kind==BindingKind::kParameter&&!mapped_arguments_)||kind==BindingKind::kFunctionSelf);}
+    PrepareBindingScopes();
+    TreeCheckBudget fixed_inputs(budget_.Remaining());
+    checked_inputs_.emplace(RecoveryFlowInputs::Verify(tree_, original_, fixed_inputs));
+    canonical_order_ = CanonicalRecoveryOrder::Verify(tree_,
+        std::span<const ExprId>(completions_).first(completion_count_), fixed_inputs);
+    budget_.Admit(fixed_inputs.Bytes(), 1);
+    budget_.Step(fixed_inputs.Work());
+    budget_.Release(fixed_inputs.Bytes());
     if(original_&&!original_->object_rests.empty()) {
       VerifyObjectRestSurface(tree_,*original_,budget_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
@@ -1058,48 +1066,64 @@ class Initializers {
     auto result=std::get<SourceNameResults>(std::move(analyzed));
     budget_.Admit(result.allocated_bytes,1);budget_.Step(result.work);return std::move(result.resolutions);
   }
+  void PrepareBindingScopes() {
+    budget_.Array(original_binding_scopes_, uses_.size());
+    budget_.Array(private_bindings_, uses_.size());
+    for (std::size_t i = 0; i < uses_.size(); ++i) {
+      budget_.Step();
+      private_bindings_[i] = PrivateDefinitionStorage(i);
+      has_private_bindings_ |= private_bindings_[i];
+      const auto scope = tree_.symbols[i].scope;
+      const auto region = source_scope_regions_[scope.value];
+      auto& binding = original_binding_scopes_[i];
+      if (region) {
+        binding = OriginalBindingScope{region};
+        continue;
+      }
+      switch (tree_.scopes[scope.value].kind) {
+        case ScopeKind::kClassInner:
+          RequireTree(bool(tree_.class_scope), TreeStructureError::kScope);
+          [[fallthrough]];
+        case ScopeKind::kParameters:
+        case ScopeKind::kFunctionSelf:
+        case ScopeKind::kCaptures:
+        case ScopeKind::kModule:
+          binding = EnclosingBindingScope{};
+          break;
+        case ScopeKind::kFunctionBody:
+        case ScopeKind::kBlock:
+        case ScopeKind::kCatch:
+          binding = UnmodeledBindingScope{};
+          break;
+        default:
+          throw TreeStructureError::kScope;
+      }
+    }
+  }
   RecoveryProjection BuildProjectedFlow(BindingPlanView candidate,
       std::span<const std::optional<DeclarationSite>> sites,
       std::span<const std::optional<SymbolId>> transported_reads={}) const {
     RequireAnalysis();
-    RequireTree(sites.size()==uses_.size(),TreeStructureError::kOwnership);
-    std::vector<std::uint8_t> private_bindings;
-    std::vector<SourceBindingScope> source_bindings;
-    std::vector<SourceBindingScope> original_bindings;
-    budget_.Array(private_bindings,uses_.size());
-    budget_.Array(source_bindings,uses_.size());
-    budget_.Array(original_bindings,uses_.size());
-    for (std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();private_bindings[i]=PrivateDefinitionStorage(i);
-      const auto scope=tree_.symbols[i].scope;const auto region=source_scope_regions_[scope.value];
-      if(region)source_bindings[i]=OriginalBindingScope{region};
-      else switch(tree_.scopes[scope.value].kind) {
-          case ScopeKind::kClassInner:
-            RequireTree(bool(tree_.class_scope), TreeStructureError::kScope);
-            [[fallthrough]];
-          case ScopeKind::kParameters:
-          case ScopeKind::kFunctionSelf:
-          case ScopeKind::kCaptures:
-          case ScopeKind::kModule:
-            source_bindings[i] = EnclosingBindingScope{};
-            break;
-          case ScopeKind::kFunctionBody:
-          case ScopeKind::kBlock:
-          case ScopeKind::kCatch:
-            source_bindings[i] = UnmodeledBindingScope{};
-            break;
-          default:
-            throw TreeStructureError::kScope;
+    RequireTree(sites.size() == uses_.size() && checked_inputs_.has_value(), TreeStructureError::kOwnership);
+    std::vector<SourceBindingScope> overlay;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      budget_.Step();
+      const auto& site = sites[i];
+      if (!site || !candidate.statements[site->statement.value]) continue;
+      if (overlay.empty()) {
+        budget_.Array(overlay, original_binding_scopes_.size());
+        std::copy(original_binding_scopes_.begin(), original_binding_scopes_.end(), overlay.begin());
       }
-      original_bindings[i]=source_bindings[i];
-      const auto& site=sites[i];
-      if(site&&candidate.statements[site->statement.value])source_bindings[i]=ProjectedBindingScope{SourceRegionId{site->container.value}};
+      overlay[i] = ProjectedBindingScope{SourceRegionId{site->container.value}};
     }
+    const auto source_bindings = std::span<const SourceBindingScope>(
+        overlay.empty() ? original_binding_scopes_ : overlay);
     LegacyFlowProjection projection{candidate.aliases,candidate.literals,candidate.replacements,
-        candidate.omitted,{},{},candidate.statements,private_bindings,
+        candidate.omitted,{},{},candidate.statements,private_bindings_,
         candidate.storage,candidate.undefined_stores,candidate.declaration_values,candidate.declaration_completions,
         {source_regions_,source_occurrences_,source_bindings,source_shadows_,unique_spellings_,spellings_,name_spellings_,source_allocations_},candidate.read_literals,candidate.transports,transported_reads,candidate.read_bindings,stable_entries_,{},candidate.read_sources,candidate.statement_values,{},original_};
     projection.loops=&loops_;projection.cells=&cells_;
+    projection.checked_inputs = &*checked_inputs_;
     std::optional<LoopDeclarations> loop_declarations;
     std::optional<LoopEntryProjection> loop_entries;
     std::size_t loop_bytes=0;
@@ -1113,7 +1137,7 @@ class Initializers {
       } else loop_declarations=LoopDeclarationsFor(candidate);
       if(!loop_declarations->entries.empty()) {
         auto adapted=ProjectLoopEntryFlow(*loop_declarations,candidate.statements,candidate.declaration_completions,
-            original_bindings,projection.source_scopes,loop_entry_occurrences_,budget_.Remaining());
+            original_binding_scopes_,projection.source_scopes,loop_entry_occurrences_,budget_.Remaining());
         if(const auto* error=std::get_if<TreeStructureError>(&adapted))throw *error;
         loop_entries=std::get<LoopEntryProjection>(std::move(adapted));
         budget_.Admit(loop_entries->allocated_bytes,1);budget_.Step(loop_entries->work);
@@ -1127,7 +1151,8 @@ class Initializers {
       loop_bytes=budget_.ActiveBytes()-before;
     }
     const RecoveryExpressionInput input{candidate,value_equations_,
-        std::span<const ExprId>(completions_).first(completion_count_),original_};
+        std::span<const ExprId>(completions_).first(completion_count_), original_, {},
+        canonical_order_ ? &*canonical_order_ : nullptr};
     auto prepared=PrepareRecoveryProjection(tree_,projection,input,budget_.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
     auto result=std::get<RecoveryProjection>(std::move(prepared));
@@ -1140,11 +1165,9 @@ class Initializers {
     // cache's charge must not include the joint solver's former peak or these
     // adapter arrays. The peak check above still includes every live owner.
     loop_entries.reset();loop_declarations.reset();budget_.Release(loop_bytes);
-    const auto release=[&]<class T>(std::vector<T>& values) {
-      const auto bytes=values.capacity()*sizeof(T);
-      std::vector<T>{}.swap(values);budget_.Release(bytes);
-    };
-    release(private_bindings);release(source_bindings);release(original_bindings);
+    const auto overlay_bytes = overlay.capacity() * sizeof(SourceBindingScope);
+    std::vector<SourceBindingScope>{}.swap(overlay);
+    budget_.Release(overlay_bytes);
     return result;
   }
   const RecoveryProjection& CurrentProjection() const {
@@ -1252,13 +1275,7 @@ class Initializers {
         (original_ && kind == BindingKind::kLocal && use.field_receiver_write &&
          use.declaration && !use.outside_body && !use.RetainsStorage()));
   }
-  bool HasPrivateBindings() const {
-    bool candidate=false;
-    for(std::size_t i=0;i<uses_.size();++i) {
-      budget_.Step();candidate |= PrivateDefinitionStorage(i);
-    }
-    return candidate;
-  }
+  bool HasPrivateBindings() const { return has_private_bindings_; }
   void ElideDeadDefinitions() {
     // Source naming recovery preserves NamedEvaluation after an assignment is
     // projected to its RHS, but can require a naming envelope. Source resource
@@ -2232,6 +2249,11 @@ class Initializers {
   PrimitiveId undefined_value_;
   std::vector<FlowValueEquation> value_equations_;
   SourceCells cells_;
+  std::optional<RecoveryFlowInputs> checked_inputs_;
+  std::optional<CanonicalRecoveryOrder> canonical_order_;
+  std::vector<SourceBindingScope> original_binding_scopes_;
+  std::vector<std::uint8_t> private_bindings_;
+  bool has_private_bindings_ = false;
   std::vector<std::uint8_t> stable_entries_;
   bool mapped_arguments_=false;
   std::vector<std::optional<StmtId>> expression_owners_;

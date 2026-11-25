@@ -521,6 +521,21 @@ struct FlowEdge {
   FlowCompletion completion;
   std::optional<std::size_t> incoming, outgoing;
 };
+// Only fixed tree/original inputs are certified here. Each proposal still
+// establishes its own event ownership, executable edges and binding lifetimes.
+class RecoveryFlowInputs {
+ public:
+  [[nodiscard]] static RecoveryFlowInputs Verify(const FunctionTree&,
+      const OriginalFlow*, TreeCheckBudget&);
+  [[nodiscard]] bool Matches(const FunctionTree&, const OriginalFlow*) const;
+ private:
+  RecoveryFlowInputs(const FunctionTree& tree, const OriginalFlow* original)
+      : tree_(&tree), original_(original), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
+  const FunctionTree* tree_;
+  const OriginalFlow* original_;
+  analysis::IrRevision value_;
+  analysis::CfgRevision cfg_;
+};
 // Temporary migration adapter, explicitly not the canonical semantic input.
 // Effect summaries bootstrap conservatively and refine from shared flow
 // initialization and original normal-value facts. The full operation/completion
@@ -566,6 +581,8 @@ struct LegacyFlowProjection {
   // Their old statement boundary must still revoke its raw completion proof.
   std::span<const std::optional<ExprId>> forwarded_values;
   std::span<const std::optional<std::uint32_t>> loop_declarations;
+  // Synchronous borrow for an immutable tree and its original flow.
+  const RecoveryFlowInputs* checked_inputs = nullptr;
   [[nodiscard]] std::optional<PrimitiveId> ReadLiteral(ExprId expression,SymbolId binding) const {
     if(!read_literals.empty()&&read_literals[expression.value])return read_literals[expression.value];
     return literals[binding.value];

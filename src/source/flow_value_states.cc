@@ -24,6 +24,22 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         if(!result.reachable[target.value]){result.reachable[target.value]=1;pending.push_back(target);}
       }
     }
+    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
+    std::pmr::vector<LiveBinding> queries(&memory);
+    const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
+    for(const auto& reference:flow.references){budget.Step();if(reference.kind==FlowReferenceKind::kRead)add({reference.point,reference.binding});}
+    for(std::size_t i=0;i<count;++i){budget.Step();if(flow.events[i].read)add({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
+    for(const auto& definition:flow.definitions){budget.Step();if(definition.input)add({definition.input->point,definition.input->binding});}
+    for(const auto& input:flow.captured_inputs) {
+      budget.Step();RequireTree(input.value.point.value<count&&input.value.binding.value<flow.bindings.size(),Error::kOwnership);
+      add({input.value.point,input.value.binding});
+    }
+    if (queries.empty()) {
+      result.retained_bytes = result.reachable.capacity();
+      result.allocated_bytes = budget.Bytes();
+      result.work = budget.Work();
+      return result;
+    }
     // Single-predecessor regions form a forest even when a node branches.
     // This is sparse evaluation graph construction, never a recovery admission:
     // every other edge is retained at an explicit join/unit boundary.
@@ -111,16 +127,6 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
           states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
       return LiveBinding{point,fact.binding};
     };
-    LiveBindings facts(budget, memory, flow.events.size(), flow.bindings.size());
-    std::pmr::vector<LiveBinding> queries(&memory);
-    const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
-    for(const auto& reference:flow.references){budget.Step();if(reference.kind==FlowReferenceKind::kRead)add({reference.point,reference.binding});}
-    for(std::size_t i=0;i<count;++i){budget.Step();if(flow.events[i].read)add({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
-    for(const auto& definition:flow.definitions){budget.Step();if(definition.input)add({definition.input->point,definition.input->binding});}
-    for(const auto& input:flow.captured_inputs) {
-      budget.Step();RequireTree(input.value.point.value<count&&input.value.binding.value<flow.bindings.size(),Error::kOwnership);
-      add({input.value.point,input.value.binding});
-    }
     while(!queries.empty()) {
       budget.Step();const auto fact=queries.back();queries.pop_back();
       if(!result.reachable[fact.point.value])continue;

@@ -166,6 +166,35 @@ struct Fixture {
     result.read_bindings=plan.read_bindings;result.read_sources=plan.read_sources;result.original=&original;return result;
   }
 };
+void FixedRecoveryInputs() {
+  Fixture fixture(4, false);
+  TreeCheckBudget budget({});
+  const auto checked = RecoveryFlowInputs::Verify(fixture.tree, &fixture.original, budget);
+  auto projection = fixture.Projection();
+  projection.checked_inputs = &checked;
+  auto input = fixture.Input();
+  const auto canonical = CanonicalRecoveryOrder::Verify(fixture.tree, input.postorder, budget);
+  Check(canonical.has_value());
+  input.canonical_order = &*canonical;
+  Check(canonical->For(fixture.tree, input, budget).has_value());
+  const auto reused = PrepareRecoveryProjection(fixture.tree, projection, input);
+  fixture.plan.replacements[fixture.reads.front().value] = fixture.values.front();
+  Check(!canonical->For(fixture.tree, input, budget).has_value());
+  fixture.plan.replacements[fixture.reads.front().value].reset();
+  const auto direct = PrepareRecoveryProjection(fixture.tree, fixture.Projection(), fixture.Input());
+  Check(std::holds_alternative<RecoveryProjection>(reused));
+  Check(std::holds_alternative<RecoveryProjection>(direct));
+  const auto& a = std::get<RecoveryProjection>(reused);
+  const auto& b = std::get<RecoveryProjection>(direct);
+  Check(a.initialized_reads == b.initialized_reads && a.expressions.kinds == b.expressions.kinds);
+
+  Fixture other(4, false);
+  auto foreign = other.Projection();
+  foreign.checked_inputs = &checked;
+  Check(std::get<TreeStructureError>(BuildRecoveryFlow(other.tree, foreign)) == TreeStructureError::kOwnership);
+  ++fixture.original.cfg_revision.value;
+  Check(std::get<TreeStructureError>(BuildRecoveryFlow(fixture.tree, projection)) == TreeStructureError::kOwnership);
+}
 // Independent source programs exercise control/value feedback. Their domains
 // are checked against literal language outcomes, then emitted source is run
 // against separately written JS, never against this graph or its facts.
@@ -2779,6 +2808,7 @@ int main(int argc,char** argv) {
     if(control_cost.first){const double ratio=copies==201?1.1:2.5;Check(cost.first<control_cost.first*ratio);Check(cost.second<control_cost.second*ratio);}
     control_cost=cost;std::cout<<"control copies="<<copies<<" work="<<cost.first<<" bytes="<<cost.second<<'\n';
   }
+  FixedRecoveryInputs();
   PackedLiveness();
   SparseStateBudgets();
   for(bool reverse:{false,true})for(unsigned hops:{1U,4U})SparseCompletionGuard(reverse,hops);

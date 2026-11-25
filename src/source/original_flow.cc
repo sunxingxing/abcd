@@ -136,8 +136,8 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   }
   return result;
 }
-// Recompute the projection from retained original edges and operations on every
-// recovery proposal. Dead flags alone cannot authorize omission of a handler.
+// Check retained original edges and operations for this immutable input.
+// Dead flags alone cannot authorize omission of a handler.
 void VerifyInactiveOriginalRegions(const OriginalFlow& original, TreeCheckBudget& budget) {
   using namespace analysis;
   if (original.inactive_regions.empty() && original.exception_regions.empty()) return;

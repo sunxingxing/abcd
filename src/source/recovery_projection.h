@@ -13,6 +13,23 @@ struct RecoveryExpressions {
   std::vector<LexicalDependency> lexical;
   std::vector<analysis::ValueKinds> kinds;
 };
+struct RecoveryExpressionInput;
+// Borrow the planner's immutable canonical postorder after checking every
+// child. Proposals reusing it must preserve all expression dependency edges.
+class CanonicalRecoveryOrder {
+ public:
+  [[nodiscard]] static std::optional<CanonicalRecoveryOrder> Verify(
+      const FunctionTree&, std::span<const ExprId>, TreeCheckBudget&);
+  [[nodiscard]] std::optional<std::span<const ExprId>> For(
+      const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
+ private:
+  CanonicalRecoveryOrder(const FunctionTree& tree, std::span<const ExprId> order)
+      : tree_(&tree), order_(order), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
+  const FunctionTree* tree_;
+  std::span<const ExprId> order_;
+  analysis::IrRevision value_;
+  analysis::CfgRevision cfg_;
+};
 // Borrow one complete, unchanged proposal during synchronous analysis. The
 // binding/declaration/value plan is read-only; owned candidate overlays replace
 // its spans before any query. Canonical equations belong to preparation.
@@ -26,6 +43,7 @@ struct RecoveryExpressionInput {
   // Internal expression-analysis input only. PrepareRecoveryProjection rejects
   // a supplied span, computes its own facts, and never borrows a prior plan.
   std::span<const analysis::ValueKinds> normal_kinds;
+  const CanonicalRecoveryOrder* canonical_order = nullptr;
 };
 [[nodiscard]] FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput&,ExprId);
 [[nodiscard]] bool WritableRecoveryBinding(const FunctionTree&,SymbolId);
