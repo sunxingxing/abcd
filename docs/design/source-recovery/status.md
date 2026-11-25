@@ -21684,3 +21684,27 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `PerformanceLog.ets`、`performance-wire-comparison.json`、
   `runtime-comparison.json`、`clone-liveness.json`、`comparison.json`
   和 `final-ctest.log`。
+
+### 第 9,712 条构造器闭包继承模块槽证明（2026-11-25，Codex）
+
+- 普通模块入口的 Sendable 环境分配和完整写入证明在模块家族内只建立一次。
+  预备类成员时核对同文件、同 record 和原始创建者身份，再把前提沿实际
+  类创建边传给构造器、成员和后代闭包。锁定运行时的
+  `RuntimeCreateSharedClass`、`DefineMethodInLiteral` 保留该头部引用。
+  模块在普通子函数中没有槽读取时也可为需要它的类家族提供证明。
+  写入核对归入入口方法计时，使用既有告警和超时。
+- 原始构造器 11393972 的 PC 104 创建闭包 11393682。该闭包通过
+  PC 0 的第 1 槽读取和值域校验，当前在 PC 5 的命名 TDZ 守卫处拒绝。
+  独立字节码读取确认守卫字符串为 `CacheWhiteElement`，入口 11393769
+  在 PC 17 创建其类、PC 28 写入该槽。下一步需要由该模块类声明
+  持有源码绑定，并在实际读取点保留命名守卫和异常归属。
+- API 12/18 O0/O2 的构造器闭包及 API 18 O0/O2 双层闭包、用户
+  `catch` 变体均通过值域步骤，继续在源码求值阶段拒绝。增加同模块
+  改写槽的负例后，两种优化级别均保持值域拒绝。定向 CTest 14/14
+  通过。另尝试构建 `class_omissions_test`，其第 207 行的
+  `OmittedClassMember` 静态断言失败，此失败已用基线源码独立重现。
+- 第 9,301 至 9,900 条复扫仍有 599/600 条完整，2,997 份已有产物
+  逐字节一致。仅第 9,712 条的失败诊断变化，峰值 RSS 为
+  169,689,088 字节。证据在 `build/review/ordered-9712/clone/` 的
+  `range/manifest.json`、`comparison.json`、`slot-guards.json`、
+  `final-ctest.log` 和 `baseline-omissions.log`。
