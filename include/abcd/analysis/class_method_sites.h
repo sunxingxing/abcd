@@ -8,6 +8,7 @@
 #include "abcd/analysis/semantic_ir.h"
 
 namespace abcd::analysis {
+class CreationSiteInstructions;
 struct ClassSiteId { std::uint32_t value = 0; auto operator<=>(const ClassSiteId&) const = default; };
 struct ClassSiteRange { ClassSiteId first; std::uint32_t count = 0; };
 struct ClassMethodSite {
@@ -58,7 +59,7 @@ class ClassMethodSites {
   [[nodiscard]] static std::variant<ClassMethodSites, ClassSiteFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      SemanticBudget budget = {});
+      SemanticBudget budget = {}, const CreationSiteInstructions* instructions = nullptr);
   [[nodiscard]] ClassSiteRange Find(abc::EntityOffset method) const;
   [[nodiscard]] std::optional<ClassSiteId> FindOccurrence(abc::EntityOffset target,
       abc::EntityOffset creator, abc::CodeOffset pc, std::uint32_t property) const;
