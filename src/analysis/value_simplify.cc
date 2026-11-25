@@ -36,18 +36,8 @@ class BatchBudget {
     items.reserve(count);
     if (items.capacity() > count) Admit(items.capacity() - count, sizeof(T));
   }
-  void CheckUses(const ValueProgram& graph) {
-    Work(graph.values.size());
-    Work(graph.ops.size());
-    // Linked traversal, owner ranges and occurrence census are separate passes.
-    Work(graph.uses.size());
-    Work(graph.uses.size());
-    Work(graph.uses.size());
-    if (const auto error = VerifyValueUses(graph, graph.uses.size()))
-      throw *error == ValueGraphError::kResourceLimit
-          ? Error::kResourceLimit : Error::kInvalidGraph;
-  }
   void CheckFlow(const ValueProgram& graph) {
+    // Includes the use-list proof at every checkpoint after a mutation.
     const auto checked = VerifyValueFlow(graph, {bytes_, work_});
     if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) {
       Work(proof->work);
@@ -419,7 +409,7 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     if (use.next) graph.uses[use.next->value].previous = UseId{static_cast<std::uint32_t>(i)};
     value.first_use = UseId{static_cast<std::uint32_t>(i)};
   }
-  quota.CheckUses(graph); quota.CheckFlow(graph);
+  quota.CheckFlow(graph);
   stats.specialized_edges = copies;
 }
 
@@ -698,7 +688,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
               graph.edges.size() == edges + splits &&
               graph.uses.size() == uses + count,
           Error::kInvalidGraph);
-  quota.CheckUses(graph);
   quota.CheckFlow(graph);
   stats.specialized_edges += splits;
 }
@@ -717,11 +706,10 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
       using T = typename std::decay_t<decltype(items)>::value_type;
       quota.Admit(items.capacity(), sizeof(T));
     });
-    // Admit the complete original and verifier before allocating a candidate.
+    // Admit the complete original before allocating a candidate. The verifier
+    // admits its own scratch with both owners still charged.
     // Original capacities, not sizes, remain charged while both owners coexist.
-    quota.Admit(graph.uses.size(), sizeof(std::uint8_t));
     auto candidate = Clone(graph, quota);
-    quota.CheckUses(candidate);
     quota.CheckFlow(candidate);
     BatchScratch scratch{candidate, quota};
     ValueSimplifyStats stats{expected};
@@ -754,7 +742,6 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
     quota.Work(candidate.uses.size());
     Require(!EraseUnmarkedValues(candidate, scratch.live_ops, scratch.live_values),
             Error::kInvalidGraph);
-    quota.CheckUses(candidate);
     quota.CheckFlow(candidate);
     const auto rewritten = VerifyValueRewrite(graph, candidate, scratch.canonical, quota.Remaining());
     if (const auto* error = std::get_if<ValueRewriteError>(&rewritten)) {
@@ -798,7 +785,7 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
       quota.Admit(items.capacity(), sizeof(T));
     });
     auto candidate = Clone(graph, quota);
-    quota.CheckUses(candidate); quota.CheckFlow(candidate);
+    quota.CheckFlow(candidate);
     ValueSimplifyStats stats{expected};
     RematerializePhiLiterals(candidate, quota, stats);
     if (!stats.specialized_edges) return stats;
