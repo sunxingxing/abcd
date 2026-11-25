@@ -22539,3 +22539,22 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `build/review/ordered-12901/next-13558/` 的 `native-comparison.json`、
   `range-comparison.json`、`discard-regression-red.log`、`object-rest-isa.log`
   和 `final-ctest.log`。尾段余第 13,797 条 `NebulaUtil`（14925575）。
+
+### 第 13,797 条的词法代际存储（2026-11-25，Codex）
+
+- `NebulaUtil.checkPureInImage`（14926604）在原始 PC 703 读取词法单元，
+  PC 707 执行 TDZ 守卫，PC 713 调用异步接口。声明提升、私有存储合并
+  和读取替换可以改写跨迭代待安装槽，导致代际证明撤销并使异常快照丢失
+  读取依据。`88f5e4cf` 从已有代际证明登记对应的词法单元与待安装槽，
+  约束声明、存储和复制的投影，保留原有读取、守卫和异常验证。
+- 完整产物为 24,964 字节，目标方法有 338 条位置映射。API 18 O0/O2
+  各与原始 ABC 在 480 个场景中核对返回、异常及事件顺序，覆盖同步和
+  延迟回调、嵌套异常及迭代重入。三份测试副本绑定相同模块替身。
+- 真实记录回归在旧版失败、新版通过。另 20 份 O0/O2 变体都保持完整。
+  定向 CTest 9 项通过。`initialized_guard_test` 在此次构建和重链接的
+  旧版均报第 25 行失败，其源级依赖测试因此跳过。
+- 第 12,901 至 13,974 条由 1,073/1,074 增至 1,074/1,074，只有
+  第 13,797 条清单变化，5,367 份已有产物逐字节一致，进程峰值 RSS
+  为 169,246,720 字节。证据见 `build/review/ordered-12901/next-13797/`
+  下的 `tail-comparison.json`、`native-comparison.json`、
+  `final-ctest.log` 和 `initialized-guard-baseline.log`。
