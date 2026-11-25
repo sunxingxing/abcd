@@ -6,6 +6,8 @@
 #include "abcd/analysis/raw_event_graph.h"
 #include <algorithm>
 #include <bit>
+#include <limits>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -408,9 +410,20 @@ class Boundary {
     Reserve(out_.private_slots,private_.size());out_.private_slots.assign(private_.begin(),private_.end());
     enum class Origin : std::uint8_t { kOther, kReturnMethod };
     using State=std::tuple<std::uint32_t,ClosePrivateSlot,Origin>;
-    std::pmr::set<State,WorkLess> seen(WorkLess{&arena_},arena_.Resource());
+    constexpr auto kNodesPerWord = std::numeric_limits<std::uint64_t>::digits;
+    // Neighbouring raw nodes share a visited word for the same slot and
+    // origin. Allocate only reached words, even for sparse register IDs.
+    std::pmr::map<State,std::uint64_t,WorkLess> seen(WorkLess{&arena_},arena_.Resource());
     std::pmr::vector<State> todo(arena_.Resource());
-    const auto add=[&](State s){arena_.Step();if(seen.insert(s).second)todo.push_back(s);};
+    const auto add = [&](State state) {
+      arena_.Step();
+      const auto& [node, slot, origin] = state;
+      auto& word = seen.try_emplace(State{node / kNodesPerWord, slot, origin}, 0).first->second;
+      const auto bit = std::uint64_t{1} << (node % kNodesPerWord);
+      if (word & bit) return;
+      word |= bit;
+      todo.push_back(state);
+    };
     // Protocol state originates at a close write that is not a register move.
     // A move carries its source's state, so a spill of a user value and the
     // register a later move overwrites stay clean on the paths leaving close.
@@ -429,16 +442,6 @@ class Boundary {
       arena_.Step();const auto [id,slot,origin]=todo[i];const auto& node=raw_[id];
       if(node.unknown) {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kRawFlow);continue;}
       const auto witness=raw_flow_[id];
-      bool protocol_read=false;
-      if(witness && entry_dominators_) {
-        const auto& members=entry_dominators_->members;
-        protocol_read=std::binary_search(members.begin(),members.end(),CloseBodyMember{c_.protocol,*witness},
-            [&](const auto& a,const auto& b){arena_.Step();return a<b;}) ||
-            // The enclosing close reads its own state, restored here. Its
-            // reference proof independently checks the value it reads.
-            std::binary_search(entry_dominators_->member_nodes.begin(),entry_dominators_->member_nodes.end(),*witness,
-            [&](const auto& a,const auto& b){arena_.Step();return a<b;});
-      }
       if(Reads(node.registers,slot)) {
         // A pure copy is transport, not observation. Propagate taint only after
         // its normal Commit to the exact destination, while retaining the
@@ -457,9 +460,19 @@ class Boundary {
             }
           }
         }
-        if(!transport && !protocol_read && !(witness && member_[witness->value])) {
-          if(witness && origin==Origin::kReturnMethod && AdvanceCallee(*witness,slot))out_.advance_callee=*witness;
-          else {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kLiveOut,witness);continue;}
+        if(!transport && !(witness && member_[witness->value])) {
+          const auto less = [&](const auto& a, const auto& b) { arena_.Step(); return a < b; };
+          // Only a surviving observation needs the close membership proof.
+          // An enclosing close can read its own restored, verified state.
+          const bool protocol_read = witness && entry_dominators_ &&
+              (std::binary_search(entry_dominators_->members.begin(), entry_dominators_->members.end(),
+                                  CloseBodyMember{c_.protocol, *witness}, less) ||
+               std::binary_search(entry_dominators_->member_nodes.begin(), entry_dominators_->member_nodes.end(),
+                                  *witness, less));
+          if(!protocol_read) {
+            if(witness && origin==Origin::kReturnMethod && AdvanceCallee(*witness,slot))out_.advance_callee=*witness;
+            else {private_ok=false;Missing(CloseCompletionError::kOwnership,CloseOwnershipGap::kLiveOut,witness);continue;}
+          }
         }
       }
       if(node.registers.write) {
