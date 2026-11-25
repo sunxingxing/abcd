@@ -573,3 +573,19 @@ Release 回归通过，覆盖最大可用编号、缺失链接、选择边及作
 目前确认的收益是省去复制和重复查找，样本未测得稳定提速。
 证据见 `build/review/shared-projection/` 内的 `borrowed-protocol-tests-final.log`、
 `borrowed-protocol-baseline/generator.log`、`read-diy-*.log` 和两档整包对照日志。
+
+### 效果顺序缓冲和关闭入口分项
+
+试验合并效果顺序遍历的临时缓冲，并按现有前驱索引精确预留支配图边。
+324 条样本的两组对照未显示稳定提速。八并发整包为 89.80 秒及
+555,778,048 字节，13,965 份源码逐字节一致，但 RSS 高于对照 22,560,768
+字节。扩大时钟轮询合并范围的样本也未见稳定提速。主线继续沿用上轮实现。
+缓冲试验的 25 项回归中 23 项通过。`closed_class_fields_test` 的段错误及
+`phased_literal_test` 的 work 边界失败均在 `b3d91ec1` 重建后复现。证据见
+`build/review/shared-projection/` 的 `order-close-final-tests.log`、
+`effect-exact-baseline-tests.log` 及 `order-close-eight.time`。
+
+`DIYMerger.startMerge` 的三次关闭入口推导合计发起 66 次完成关系查询，
+查询独占 CPU 约 109.86 毫秒。三次输入准备约 3.70 毫秒，支配分析约
+2.15 毫秒。每个查询仍在重新建立原始事件与相位图之间的对应表及 SSA 基础
+值索引。分项证据位于同目录 `close-entry-phases/rank.log`。
