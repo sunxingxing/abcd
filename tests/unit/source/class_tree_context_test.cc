@@ -16,6 +16,7 @@
 #include "abcd/source/class_method.h"
 #include "abcd/source/global_reference.h"
 #include "abcd/analysis/coroutine.h"
+#include "abcd/analysis/creation_site_instructions.h"
 #include "../../support/instruction_positions.h"
 #include "../../support/phased_file_checks.h"
 #include "../../support/phased_family_emission.h"
@@ -667,12 +668,36 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     index.methods[2].access_flags = static_cast<std::uint32_t>(abc::FunctionKind::kGenerator) << kFunctionKindShift;
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(file, header, index, lookup));
-  const auto sites = std::get<analysis::ClassMethodSites>(analysis::ClassMethodSites::Build(file, header, index, lookup));
-  const auto functions = std::get<analysis::FunctionCreationSites>(
+  const auto direct_classes = std::get<analysis::ClassMethodSites>(analysis::ClassMethodSites::Build(file, header, index, lookup));
+  const auto direct_functions = std::get<analysis::FunctionCreationSites>(
       analysis::FunctionCreationSites::Build(file, header, index, lookup));
+  auto collected = analysis::CreationSiteInstructions::Collect(file, header, index);
+  Check(collected && collected->Matches(file, header, index));
+  const auto instructions = std::move(*collected);
+  Check(!collected->Matches(file, header, index));
+  const auto sites = std::get<analysis::ClassMethodSites>(
+      analysis::ClassMethodSites::Build(file, header, index, lookup, {}, &instructions));
+  const auto functions = std::get<analysis::FunctionCreationSites>(
+      analysis::FunctionCreationSites::Build(file, header, index, lookup, {}, &instructions));
+  Check(sites.Work() < direct_classes.Work() && functions.Work() < direct_functions.Work());
+  Check(functions.Size() == direct_functions.Size());
+  for (std::uint32_t i = 0; i < functions.Size(); ++i) {
+    const auto& a = *functions.At({i});
+    const auto& b = *direct_functions.At({i});
+    Check(a.target == b.target && a.creator == b.creator && a.pc == b.pc &&
+          a.creation == b.creation && a.property == b.property &&
+          a.tag == b.tag && a.object_literal == b.object_literal);
+  }
+  const auto other_header = header;
+  Check(!instructions.Matches(file, other_header, index));
+  const auto replayed = std::get<analysis::FunctionCreationSites>(
+      analysis::FunctionCreationSites::Build(file, other_header, index, lookup, {}, &instructions));
+  Check(replayed.Work() == direct_functions.Work());
   const auto range = sites.Find({kMember});
   Check(range.count == 1 && sites.Find({kConstructor}).count == 0);
   const auto* site = sites.At(range.first);
+  const auto* direct_site = direct_classes.At(direct_classes.Find({kMember}).first);
+  Check(direct_site && site && site->creation == direct_site->creation && site->literal == direct_site->literal);
   Check(site && site->creator == abc::EntityOffset{kCaller} && site->pc.value == 0 && site->length == encoded_length);
   Check(sites.FindOccurrence({kMember}, {kCaller}, {0}, site->property) == range.first);
   Check(!sites.FindOccurrence({kMember}, {kCaller}, {1}, site->property));

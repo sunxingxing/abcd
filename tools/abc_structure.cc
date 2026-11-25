@@ -18,6 +18,7 @@
 
 #include "abcd/source/source_contract.h"
 
+#include "abcd/analysis/creation_site_instructions.h"
 #include "abcd/corpus/detect.h"
 #include "abcd/source/record_module_context.h"
 #include "abcd/source/record_program.h"
@@ -361,19 +362,24 @@ int Export(const std::filesystem::path& input,
     }
   }
   if (emit_source && !file_failure) {
-    auto indexed_functions = analysis::FunctionCreationSites::Build(file, *header, *index, *lookup);
+    // Discovery is shared only during setup. Each owner still expands its
+    // literals, resolves targets and publishes independently. An unavailable
+    // census leaves the owners' existing typed diagnostics in charge.
+    const auto scanned = analysis::CreationSiteInstructions::Collect(file, *header, *index);
+    const auto* instructions = scanned ? &*scanned : nullptr;
+    auto indexed_functions = analysis::FunctionCreationSites::Build(file, *header, *index, *lookup, {}, instructions);
     if (auto* ready = std::get_if<analysis::FunctionCreationSites>(&indexed_functions)) {
       functions = std::move(*ready);
     } else if (const auto code = index_failure(std::get<analysis::FunctionSiteFailure>(indexed_functions).error)) {
       return *code;
     }
-  }
-  if (emit_source && !file_failure) {
-    auto indexed_classes = analysis::ClassMethodSites::Build(file, *header, *index, *lookup);
-    if (auto* ready = std::get_if<analysis::ClassMethodSites>(&indexed_classes)) {
-      classes = std::move(*ready);
-    } else if (const auto code = index_failure(std::get<analysis::ClassSiteFailure>(indexed_classes).error)) {
-      return *code;
+    if (!file_failure) {
+      auto indexed_classes = analysis::ClassMethodSites::Build(file, *header, *index, *lookup, {}, instructions);
+      if (auto* ready = std::get_if<analysis::ClassMethodSites>(&indexed_classes)) {
+        classes = std::move(*ready);
+      } else if (const auto code = index_failure(std::get<analysis::ClassSiteFailure>(indexed_classes).error)) {
+        return *code;
+      }
     }
   }
   // Source paths are planned per record: a record with unusable identity

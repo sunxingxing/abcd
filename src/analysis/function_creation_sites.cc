@@ -8,7 +8,7 @@
 #include <tuple>
 #include <type_traits>
 
-#include "abcd/analysis/object_creation.h"
+#include "abcd/analysis/creation_site_instructions.h"
 #include "abcd/corpus/abc_file.h"
 
 namespace abcd::analysis {
@@ -39,30 +39,37 @@ class SiteScan {
   // creations carry no literal target. Unreadable or non-object-shaped literals
   // are skipped: ReadObjectBuffer independently refuses them at their creation.
   template <class Visit, class OpenLiteral> void Scan(const corpus::AbcFile& file, const abc::Header& header,
-      const abc::MetadataIndex& index, Visit visit, OpenLiteral open_literal) {
-    for (const auto& method : index.methods) {
-      creator_ = method.offset; pc_.reset(); Step();
-      if (!method.code) continue;
-      Step(method.code->instruction_bytes);
-      const auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(
-          file, header.profile, *method.code, {remaining_.bytes}));
-      for (const auto& instruction : body.instructions) {
-        pc_ = instruction.offset; Step();
-        const auto object = LiftObjectCreation(instruction.decoded);
-        if (const auto* buffered = std::get_if<BufferedObjectCreation>(&object)) {
-          if (!Literal(file, header, index, method.offset, instruction.offset, buffered->literal, visit))
-            open_literal(method.offset);
-          continue;
-        }
-        const auto lifted = LiftFunctionCreation(instruction.decoded);
-        const auto* creation = std::get_if<FunctionCreation>(&lifted);
-        if (!creation) {
-          if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode)
-            Fail(Error::kMalformedCreation);
-          continue;
-        }
-        visit(method.offset, instruction.offset, *creation, std::optional<abc::EntityOffset>{},
+      const abc::MetadataIndex& index, const CreationSiteInstructions* instructions,
+      Visit visit, OpenLiteral open_literal) {
+    const auto publish = [&](abc::EntityOffset creator, abc::CodeOffset pc, const FunctionSiteAction& action) {
+      if (const auto* buffered = std::get_if<BufferedObjectCreation>(&action)) {
+        if (!Literal(file, header, index, creator, pc, buffered->literal, visit)) open_literal(creator);
+      } else {
+        visit(creator, pc, std::get<FunctionCreation>(action), std::optional<abc::EntityOffset>{},
               kNoLiteralProperty, abc::LiteralTag::kNull, std::optional<abc::PoolIndex>{});
+      }
+    };
+    if (instructions) {
+      for (const auto& site : instructions->Functions()) {
+        creator_ = site.creator; pc_ = site.pc; Step();
+        publish(site.creator, site.pc, site.action);
+      }
+    } else {
+      for (const auto& method : index.methods) {
+        creator_ = method.offset; pc_.reset(); Step();
+        if (!method.code) continue;
+        Step(method.code->instruction_bytes);
+        const auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(
+            file, header.profile, *method.code, {remaining_.bytes}));
+        for (const auto& instruction : body.instructions) {
+          pc_ = instruction.offset; Step();
+          const auto lifted = LiftFunctionSiteAction(instruction.decoded);
+          if (const auto* action = std::get_if<FunctionSiteAction>(&lifted)) {
+            publish(method.offset, instruction.offset, *action);
+          } else if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode) {
+            Fail(Error::kMalformedCreation);
+          }
+        }
       }
     }
     creator_.reset(); pc_.reset();
@@ -179,22 +186,23 @@ bool FunctionCreationSites::HasOpenLiteralTargets(abc::EntityOffset creator) con
 std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    SemanticBudget allowance) {
+    SemanticBudget allowance, const CreationSiteInstructions* instructions) {
   try {
     if (header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout))
       return FunctionSiteFailure{abc::MetadataError::kUnsupportedProfile, {}, {}};
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return FunctionSiteFailure{abc::MetadataError::kFileChanged, {}, {}};
+    if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
     SiteScan scan(allowance);
     scan.Admit(1, sizeof(FunctionCreationSites) + sizeof(SiteScan));
     std::size_t count = 0;
-    scan.Scan(file, header, index, [&](auto, auto, const auto&, auto, auto, auto, auto) {
+    scan.Scan(file, header, index, instructions, [&](auto, auto, const auto&, auto, auto, auto, auto) {
       if (count >= std::numeric_limits<std::uint32_t>::max() ||
           count >= scan.Bytes() / sizeof(FunctionCreationSite)) scan.Fail(Error::kResourceLimit);
       ++count;
     }, [](auto) {});
     // Count then reserve once: retained occurrence storage is admitted before
-    // the second bounded decode. No growing vector overlaps uncharged bodies.
+    // the second bounded scan. No growing vector overlaps uncharged bodies.
     FunctionCreationSites result;
     scan.Admit(count, sizeof(FunctionCreationSite));
     result.sites_.reserve(count);
@@ -204,7 +212,7 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
     constexpr std::size_t kMethodLookups = 2;
     const auto lookup_work = std::bit_width(index.regions.size()) +
         kMethodLookups * std::bit_width(index.methods.size()) + 1;
-    scan.Scan(file, header, index, [&](auto caller, auto pc, const auto& creation,
+    scan.Scan(file, header, index, instructions, [&](auto caller, auto pc, const auto& creation,
                                        std::optional<abc::EntityOffset> literal,
                                        std::uint32_t property, abc::LiteralTag tag,
                                        std::optional<abc::PoolIndex> buffer) {

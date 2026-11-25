@@ -9,6 +9,7 @@
 #include "abcd/analysis/semantic_ir.h"
 
 namespace abcd::analysis {
+class CreationSiteInstructions;
 struct FunctionSiteId {
   std::uint32_t value = 0;
   auto operator<=>(const FunctionSiteId&) const = default;
@@ -51,7 +52,7 @@ class FunctionCreationSites {
   [[nodiscard]] static std::variant<FunctionCreationSites, FunctionSiteFailure> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-      SemanticBudget budget = {});
+      SemanticBudget budget = {}, const CreationSiteInstructions* instructions = nullptr);
   [[nodiscard]] FunctionSiteRange Find(abc::EntityOffset method) const;
   // Exact occurrence lookup in the same target/caller/PC index. Family readers
   // must not scan all uses of a shared target for every creation.

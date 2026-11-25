@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "abcd/analysis/class_creation.h"
+#include "abcd/analysis/creation_site_instructions.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/abc/string_entity.h"
 
@@ -59,7 +60,21 @@ template<class T> struct IndexAllocator {
 };
 template <class Visit>
 void ScanClasses(const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, SiteBudget& budget, Visit visit) {
+    const abc::MetadataIndex& index, SiteBudget& budget,
+    const CreationSiteInstructions* instructions, Visit visit) {
+  const auto publish = [&](abc::EntityOffset creator, abc::CodeOffset pc,
+                           const ClassCreation& creation, std::uint64_t frame_size) {
+    if (creation.parent.value >= frame_size)
+      throw ClassSiteFailure{ClassSiteError::kMalformedCreation};
+    visit(creator, pc, creation);
+  };
+  if (instructions) {
+    for (const auto& site : instructions->Classes()) {
+      budget.Step();
+      publish(site.creator, site.pc, site.action, site.frame_size);
+    }
+    return;
+  }
   for (const auto& method : index.methods) {
     budget.Step();
     if (!method.code) continue;
@@ -75,9 +90,7 @@ void ScanClasses(const corpus::AbcFile& file, const abc::Header& header,
         continue;
       }
       const auto registers = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
-      if (creation->parent.value >= registers)
-        throw ClassSiteFailure{ClassSiteError::kMalformedCreation};
-      visit(method.offset, instruction.offset, *creation);
+      publish(method.offset, instruction.offset, *creation, registers);
     }
   }
 }
@@ -139,17 +152,18 @@ std::shared_ptr<const IndexedSendableLiteral> ClassMethodSites::SendableLiteral(
 std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    SemanticBudget allowance) {
+    SemanticBudget allowance, const CreationSiteInstructions* instructions) {
   try {
     if (header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout))
       return ClassSiteFailure{abc::MetadataError::kUnsupportedProfile};
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return ClassSiteFailure{abc::MetadataError::kFileChanged};
+    if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
     SiteBudget budget(allowance);
     budget.Admit(1, sizeof(ClassMethodSites) + sizeof(std::vector<ClassReference>));
     std::size_t references_count = 0, sendable_creators_count = 0;
     std::optional<abc::EntityOffset> previous_sendable_creator;
-    ScanClasses(file, header, index, budget, [&](auto method, auto, auto creation) {
+    ScanClasses(file, header, index, budget, instructions, [&](auto method, auto, auto creation) {
       if (references_count >= budget.Bytes() / sizeof(ClassReference))
         throw ClassSiteFailure{ClassSiteError::kResourceLimit};
       ++references_count;
@@ -187,7 +201,7 @@ std::variant<ClassMethodSites, ClassSiteFailure> ClassMethodSites::Build(
     budget.Admit(sendable_creators_count, sizeof(abc::EntityOffset));
     result.sendable_creators_.reserve(sendable_creators_count);
     budget.Admit(result.sendable_creators_.capacity() - sendable_creators_count, sizeof(abc::EntityOffset));
-    ScanClasses(file, header, index, budget, [&](auto method, auto pc, auto creation) {
+    ScanClasses(file, header, index, budget, instructions, [&](auto method, auto pc, auto creation) {
       if (references.size() == references_count) throw ClassSiteFailure{abc::MetadataError::kFileChanged};
       const auto target = Take<abc::PoolReference>(abc::ResolvePoolReference(
           file, header, index, method, creation.literal, abc::PoolEntityKind::kLiteralArray));
