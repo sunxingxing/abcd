@@ -1,3 +1,4 @@
+#include "method_performance.h"
 #include "effect_order.h"
 #include "cell_evaluation.h"
 #include <algorithm>
@@ -26,6 +27,7 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     std::span<const analysis::OpId> receiver_guards = {}) {
   using namespace analysis;
   using Error = ValueAvailabilityError;
+  const MethodPerformanceScope performance(MethodPhase::kEffectOrder, true);
   const auto initial = budget;
   try {
     const auto require = [](bool ok) { if (!ok) throw Error::kInvalidGraph; };

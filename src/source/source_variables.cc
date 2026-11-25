@@ -1,3 +1,4 @@
+#include "method_performance.h"
 #include "source_variables.h"
 #include "binding_storage.h"
 #include "original_flow.h"
@@ -8,6 +9,7 @@
 namespace abcd::source {
 std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     const FunctionTree& tree,analysis::SemanticBudget allowance,const OriginalFlow* original) {
+  const MethodPerformanceScope performance(MethodPhase::kSourceVariables, true);
   TreePrintTrace trace(true);
   TreePrintSiteScope site(TreePrintSite::kVariableProjection);
   TreePrintLocationScope location(tree);

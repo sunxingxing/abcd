@@ -12,6 +12,7 @@
 #include "cell_names.h"
 #include "deferred_failure.h"
 #include "record_tree.h"
+#include "method_performance.h"
 #include "family_route_failure.h"
 #include "runtime_name.h"
 #include "sendable_module_binding.h"
@@ -1140,6 +1141,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // ledgers enforce that allowance. The lease ends only after every returned
     // position table and checker has been destroyed; output lives outside it.
     auto scratch=memory.Reserve(memory.Remaining());
+      const MethodPerformanceScope performance(MethodPhase::kPrint, true);
       ConcurrentPrint output_syntax;
       const auto prelude = enclosure->WriteImports(file, header, output, budget.output,
           {std::min(budget.strings.bytes, scratch.Bytes())});
@@ -1323,24 +1325,57 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       catch(const RouteRefusal& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure.failure.printing;throw;}
       catch(const TreePrintFailure& failure){census_result(counter);if(diagnostics)diagnostics->count_failure=failure;throw;}
     };
-    auto measure = measure_pass();
-    if (class_scope.close_frames && measure.incomplete) {
-      // A source projection can elide a value or return. Publish the original
-      // marked partial tree if the printer did not emit every certified site.
-      class_scope.close_frames = nullptr;
-      census = {};
-      measure = measure_pass();
+    std::optional<RecordPrintSink> sink;
+    std::optional<PrintPass> direct;
+    if (!diagnostics && mode == RecordSourceMode::kVerified) {
+      // Most records fit in one small buffer. Leave scratch for the verified
+      // printer. The exact-size route remains available at any output size
+      // or when the speculative reservation interferes with admission.
+      constexpr std::size_t kDirectPrintBytes = 64 * 1024;
+      const auto capacity =
+          std::min({kDirectPrintBytes, budget.output.bytes, memory.Remaining()});
+      const auto saved_work = remaining_work;
+      if (capacity) {
+        try {
+          sink.emplace(memory, capacity);
+          std::ostream output(&*sink);
+          auto pass = write(output, &*sink);
+          if (pass.bytes == sink->Written() && (!class_scope.close_frames || !pass.incomplete))
+            direct = std::move(pass);
+        } catch (const RecordProgramFailure&) {
+          // Reproduce the failure, if any, with the original admission order.
+        } catch (const RouteRefusal&) {
+        } catch (const TreePrintFailure&) {
+        }
+        if (!direct) {
+          sink.reset();
+          provenance = {};
+          remaining_work = saved_work;
+        }
+      }
     }
+    const auto printed = [&] {
+      if (direct) return *direct;
+      auto measure = measure_pass();
+      if (class_scope.close_frames && measure.incomplete) {
+        // The printer may elide an otherwise certified lexical access.
+        class_scope.close_frames = nullptr;
+        census = {};
+        measure = measure_pass();
+      }
+      if (diagnostics) {
+        diagnostics->count_complete=true;diagnostics->reservation=measure.bytes;
+        diagnostics->printer_scratch=memory.Remaining()-std::min(memory.Remaining(),measure.bytes);
+        diagnostics->counted_peak=measure.peak;
+      }
+      sink.emplace(memory, measure.bytes);
+      std::ostream output(&*sink);
+      auto pass = write(output, &*sink);
+      if (pass.bytes!=measure.bytes||pass.incomplete!=measure.incomplete||pass.arkts!=measure.arkts||
+          pass.host_operations!=measure.host_operations)throw fail(Error::kValue);
+      return pass;
+    }();
     if (class_scope.close_frames) source.conditional_bindings.clear();
-    if(diagnostics) {
-      diagnostics->count_complete=true;diagnostics->reservation=measure.bytes;
-      diagnostics->printer_scratch=memory.Remaining()-std::min(memory.Remaining(),measure.bytes);
-      diagnostics->counted_peak=measure.peak;
-    }
-    RecordPrintSink sink(memory,measure.bytes);std::ostream output(&sink);
-    const auto printed=write(output, &sink);
-    if(printed.bytes!=measure.bytes||printed.incomplete!=measure.incomplete||printed.arkts!=measure.arkts||
-        printed.host_operations!=measure.host_operations)throw fail(Error::kValue);
     if (file.CheckUnchanged()) return fail(Error::kFileChanged);
     // The selected contract owns the entire recovered family, including partial
     // output. Do not relabel language-mode code with PrintedSource's legacy
@@ -1354,7 +1389,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       provenance = {};
       source.host_operations = RecordHostRequirements(printed.host_operations, class_scope, memory.Remaining());
     }
-    source.text = sink.Finish();
+    source.text = sink->Finish(!direct);
     source.spans = std::move(provenance.entry);
     source.method_spans = std::move(provenance.methods);
     source.incomplete = printed.incomplete || mode == RecordSourceMode::kBindingDraft;

@@ -15,10 +15,15 @@ namespace abcd::source {
 class LiveBindings {
  public:
   LiveBindings(TreeCheckBudget& budget, RecoveryScratch& memory)
-      : budget_(budget), words_(WordLess{&budget}, &memory) {}
+      : budget_(budget), words_(WordLess{&comparisons_}, &memory) {}
+  LiveBindings(const LiveBindings&) = delete;
+  LiveBindings& operator=(const LiveBindings&) = delete;
   bool Insert(LiveBinding fact) {
     const Word word{fact.point, fact.binding.value / kWordBits};
+    comparisons_ = 0;
     auto& bits = words_.try_emplace(word, 0).first->second;
+    // Charge actual comparisons and poll once per logarithmic lookup.
+    budget_.Step(comparisons_);
     const auto mask = std::uint64_t{1} << (fact.binding.value % kWordBits);
     if (bits & mask) return false;
     bits |= mask;
@@ -41,13 +46,14 @@ class LiveBindings {
   static constexpr std::uint32_t kWordBits = std::numeric_limits<std::uint64_t>::digits;
   struct Word { FlowPoint point; std::uint32_t index; };
   struct WordLess {
-    TreeCheckBudget* budget;
+    std::uint64_t* comparisons;
     bool operator()(Word left, Word right) const {
-      budget->Step();
+      ++*comparisons;
       return left.point < right.point || (left.point == right.point && left.index < right.index);
     }
   };
   TreeCheckBudget& budget_;
+  std::uint64_t comparisons_ = 0;
   std::pmr::map<Word, std::uint64_t, WordLess> words_;
   std::size_t size_ = 0;
 };

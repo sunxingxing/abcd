@@ -1,3 +1,4 @@
+#include "method_performance.h"
 #include "flow_value_states.h"
 #include "live_bindings.h"
 #include <algorithm>
@@ -8,6 +9,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
   using Error=TreeStructureError;
   try {
+    const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
     FlowValueStates result;result.owner=&flow;
     const auto count=flow.events.size();
