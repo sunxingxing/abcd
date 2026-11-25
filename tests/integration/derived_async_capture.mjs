@@ -27,12 +27,12 @@ export class Derived extends Base {
 }
 `;
 
-function compile(name, level, code) {
+function compile(name, level, code, api = 12) {
   const input = join(directory, `${name}.js`);
   const output = join(directory, `${name}-O${level}`);
   const abc = `${output}.abc`;
   writeFileSync(input, code);
-  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',
+  execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
     `--opt-level=${level}`, `--output=${abc}`, input]);
   execFileSync(engine, [abc, output, '--value-source']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
@@ -66,6 +66,46 @@ async function observe(Derived, value, reject) {
     result = 'original error';
   }
   return {log: log.slice(1), result};
+}
+
+async function observeSpread(Derived, fault) {
+  const events = [];
+  const marker = new Error(fault);
+  function event(name, value) {
+    events.push(name);
+    if (fault === name) throw marker;
+    return value;
+  }
+  const receiver = {
+    get head() { return event('head', 1); },
+    get tail() { return event('tail', 4); },
+    async ready() {
+      assert.equal(this, receiver);
+      event('ready');
+    },
+    get values() {
+      return event('get', {
+        [Symbol.iterator]() {
+          let index = 0;
+          return event('iterator', {
+            next() { return event('next', index++ ? {done: true} : {value: 2}); },
+            return() { return event('close', {done: true}); },
+          });
+        },
+      });
+    },
+    set values(value) { event('set', events.push(value)); },
+  };
+  let callback;
+  assert.equal(new Derived(receiver, value => { callback = value; }), receiver);
+  try {
+    let result = await callback();
+    if (typeof result === 'function') result = result();
+    return [events, result === marker ? 'caught' : result];
+  } catch (error) {
+    assert.equal(error, marker);
+    return [events, 'thrown'];
+  }
 }
 
 const referenceSource = (argumentsSource, caught, suspend) => `
@@ -187,6 +227,32 @@ try {
     }
   }
   console.log(`Derived member references: ${referenceComparisons} behavior comparisons passed`);
+  let spreadComparisons = 0;
+  for (const [name, callback] of [
+    ['direct', '() => { this.values = [...this.values]; }'],
+    ['nested', '() => () => { this.values = [...this.values]; }'],
+    ['mixed', '() => { this.values = [this.head, ...[...this.values], ...this.values, this.tail]; }'],
+    ['caught', '() => { try { this.values = [...this.values]; } catch (error) { return error; } }'],
+    ['async', 'async () => { await this.ready(); this.values = [...this.values]; }'],
+  ]) {
+    const code = `export class Base { constructor(receiver) { return receiver; } }
+      export class Derived extends Base {
+        constructor(receiver, publish) { super(receiver); publish(${callback}); }
+      }`;
+    const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const variant = `spread-${name}-api${api}`;
+      const {row, output} = compile(variant, level, code, api);
+      assert.ok(row.source_complete, `${variant}-O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const fault of ['', 'head', 'tail', 'ready', 'get', 'iterator', 'next', 'set']) {
+        assert.deepEqual(await observeSpread(recovered, fault), await observeSpread(original, fault),
+          `${variant}-O${level} fault=${fault}`);
+        spreadComparisons++;
+      }
+    }
+  }
+  console.log(`Derived receiver array spreads: ${spreadComparisons} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
