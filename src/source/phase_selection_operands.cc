@@ -1562,6 +1562,40 @@ class OperandSelections {
     }
     return LiteralPrefix{allocation, argument, &*literal, *literal->ordered_events};
   }
+  struct FieldArgument { UseId input; WorkBlockId commit; };
+  const FieldArgument* CompletedFieldArgument(OpId first, OpId call) {
+    if (plan_.literal_fields.objects.empty() || plan_.logical_objects.empty()) return nullptr;
+    if (field_arguments_.empty()) {
+      Require(plan_.logical_objects.size() == graph_.ops.size());
+      budget_.Array(field_arguments_, graph_.ops.size());
+      // The forest checks every internal field, selection and catch state.
+      // Index just its normal exit; the caller's corridor still proves entry,
+      // argument order and continuation to the invocation.
+      for (const auto& field : plan_.literal_fields.objects) {
+        budget_.Step();
+        Require(field.allocation.value < graph_.ops.size() && field.last.value < graph_.ops.size() &&
+            field.argument.value < graph_.uses.size());
+        if (plan_.logical_objects[field.allocation.value] != field.last) continue;
+        const auto& tail = graph_.ops[field.last.value];
+        const auto& block = graph_.blocks[tail.block.value];
+        const auto& phase = graph_.phases[tail.block.value];
+        if (phase.phase != ExceptionPhase::kBefore || phase.operation != field.last) continue;
+        for (std::uint32_t n = 0; n < block.edge_count; ++n) {
+          budget_.Step();
+          const EdgeId edge{block.first_edge.value + n};
+          const auto& successor = graph_.edges[edge.value];
+          if (successor.kind == FlowEdgeKind::kException || copied_[edge.value]) continue;
+          const auto& commit = graph_.phases[successor.target.value];
+          if (commit.phase != ExceptionPhase::kCommit || commit.operation != field.last) continue;
+          Require(!field_arguments_[field.allocation.value]);
+          field_arguments_[field.allocation.value] = FieldArgument{field.argument, successor.target};
+        }
+      }
+    }
+    const auto& argument = field_arguments_[first.value];
+    return argument && graph_.uses[argument->input.value].owner == decltype(OperandUse::owner){call} ?
+        &*argument : nullptr;
+  }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
       EvaluationKind placement) {
     if (prefix_calls_.empty() || !prefix_calls_[callee.value]) return {};
@@ -1608,11 +1642,19 @@ class OperandSelections {
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
       const auto& block = graph_.blocks[at.value];
-      std::optional<WorkBlockId> chained, completed_call;
+      std::optional<WorkBlockId> chained, completed_argument;
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
+        if (!literal && limit && !earlier_result && !prefix_guard) {
+          if (const auto* field = CompletedFieldArgument(id, call); field && field->input < *limit) {
+            if (operand_count_ >= operands_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            record(id, field->input, true);
+            completed_argument = field->commit;
+            break;
+          }
+        }
         if (!literal && limit && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline) &&
             PhaseCorridors::Aggregate(op.operation)) {
           literal = LiteralArgument(id, call, *limit, kind);
@@ -1706,7 +1748,7 @@ class OperandSelections {
             if (count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
             prefix_[count++] = inner->call;
           }
-          completed_call = inner->commit;
+          completed_argument = inner->commit;
           break;
         }
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
@@ -1729,7 +1771,7 @@ class OperandSelections {
         }
         prefix_[count++] = id;
       }
-      if (completed_call) { at = *completed_call; continue; }
+      if (completed_argument) { at = *completed_argument; continue; }
       if (chained) { at = *chained; chain_entry = true; continue; }
       std::optional<EdgeId> normal;
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
@@ -1818,7 +1860,7 @@ class OperandSelections {
       if ((visited && !selected_join && incoming_[at.value] != 1) ||
           graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(consumer, CallRouteGate::kLaterEntry);
       selected_join = false;
-      std::optional<WorkBlockId> join, completed_call;
+      std::optional<WorkBlockId> join, completed_argument;
       const auto& block = graph_.blocks[at.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
@@ -1828,6 +1870,12 @@ class OperandSelections {
         if (plan_.operations[id.value].kind == EvaluationKind::kReceiverGuard &&
             InitializedReceiverCheckInput(graph_, id)) continue;
         if (corridors_.NeedsLocalStage(id)) return Refuse(consumer, CallRouteGate::kLaterLocalStage, id);
+        if (const auto* field = CompletedFieldArgument(id, consumer); field && field->input > last) {
+          if (pending_argument || !follows(field->input)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+          SaveLaterArgument(saved, id, field->input);
+          completed_argument = field->commit;
+          break;
+        }
         const auto root = roots_[id.value];
         if (!eager_suffixes_.empty()) {
           const auto& suffix = eager_suffixes_[root.value];
@@ -1865,7 +1913,7 @@ class OperandSelections {
             Require(!step->dependent || *step->dependent == group);
             step->dependent = group;
             if (saved_call) SaveLaterArgument(saved, inner->call, step->argument);
-            completed_call = inner->commit;
+            completed_argument = inner->commit;
             break;
           }
         }
@@ -1916,7 +1964,7 @@ class OperandSelections {
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
         if (!OwnsLaterInput(id, consumer, last)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
       }
-      if (completed_call) { at = *completed_call; continue; }
+      if (completed_argument) { at = *completed_argument; continue; }
       if (join) { at = *join; selected_join = true; continue; }
       if (at == end) return Refuse(consumer, CallRouteGate::kLaterUnfinished);
       std::optional<EdgeId> normal;
@@ -1986,6 +2034,7 @@ class OperandSelections {
   std::vector<std::optional<OpId>> literal_throwers_;
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
   std::vector<std::optional<OpId>> literal_members_;
+  std::vector<std::optional<FieldArgument>> field_arguments_;
   std::optional<SelectionScopeTree> scope_tree_;
   std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;
