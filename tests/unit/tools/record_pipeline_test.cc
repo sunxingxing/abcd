@@ -38,6 +38,22 @@ int main() {
   Check(written == records);
   for (auto& visit : visits) Check(visit == 1);
 
+  // A slow first record must not prevent independent source files from reaching
+  // disk, including files beyond the entire read-ahead window.
+  std::promise<void> last_written;
+  auto last = last_written.get_future();
+  std::array<bool, records> published{};
+  Check(ExportRecords(records, 2, [&](std::size_t i) {
+    if (i == 0) Check(last.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    return i;
+  }, bytes, [&](std::size_t i, std::size_t result) {
+    Check(i == result && !published[i]);
+    published[i] = true;
+    if (i + 1 == records) last_written.set_value();
+    return 0;
+  }, nullptr, RecordWriteOrder::kCompletion) == 0);
+  for (const bool file : published) Check(file);
+
   // One CPU worker can prepare the second record while the first is on disk.
   std::promise<void> next;
   auto second = next.get_future();

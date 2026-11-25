@@ -25,6 +25,8 @@ namespace abcd::tools {
 inline constexpr unsigned kMaxRecordWorkers = 8;
 inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
 
+enum class RecordWriteOrder { kInput, kCompletion };
+
 struct RecordPipelineMetrics {
   std::uint64_t worker_window_wait_ns = 0;
   std::uint64_t worker_output_wait_ns = 0;
@@ -52,22 +54,24 @@ class RecordThreads {
 // budget. Only this one record may bypass it, so reorder cannot deadlock.
 template<class Prepare, class Charge, class Write>
 int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge charge, Write write,
-                  RecordPipelineMetrics* metrics = nullptr) {
+                  RecordPipelineMetrics* metrics = nullptr,
+                  RecordWriteOrder order = RecordWriteOrder::kInput) {
   if (!count) return 0;
   if (!requested || requested > kMaxRecordWorkers) throw std::invalid_argument("record workers");
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(count, requested));
   using Result = std::invoke_result_t<Prepare&, std::size_t>;
   struct Slot {
     std::optional<Result> result;
+    std::size_t ordinal = 0;
     std::size_t bytes = 0;
   };
-  // Four positions per worker absorb short records behind a longer predecessor.
+  // Four positions per worker absorb bursts of prepared records.
   // Capacity is fixed before launching threads. Payload admission is separate.
   constexpr std::size_t kReadAheadPerWorker = 4;
   std::vector<Slot> slots(std::min(count, kReadAheadPerWorker * workers));
   std::mutex mutex;
   std::condition_variable changed;
-  std::size_t claimed = 0, written = 0, queued_bytes = 0;
+  std::size_t claimed = 0, completed = 0, written = 0, queued_bytes = 0;
   bool stopping = false;
   std::exception_ptr failure;
   auto stop = [&] {
@@ -92,22 +96,25 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     try {
       std::unique_lock lock(mutex);
       for (;;) {
-        wait(lock, [&] {
-          return stopping || claimed == count || claimed - written < slots.size();
-        }, &RecordPipelineMetrics::worker_window_wait_ns);
         if (stopping || claimed == count) return;
         const auto ordinal = claimed++;
         lock.unlock();
         auto result = prepare(ordinal);
         const auto bytes = charge(result);
         lock.lock();
+        // All jobs are claimed in input order. Unique source files can reach
+        // disk in completion order. A streamed manifest requires input order.
+        const auto ticket = order == RecordWriteOrder::kInput ? ordinal : completed++;
+        wait(lock, [&] { return stopping || ticket - written < slots.size(); },
+             &RecordPipelineMetrics::worker_window_wait_ns);
         wait(lock, [&] {
-          return stopping || ordinal == written ||
+          return stopping || ticket == written ||
               (bytes <= kQueuedSourceBytes && queued_bytes <= kQueuedSourceBytes - bytes);
         }, &RecordPipelineMetrics::worker_output_wait_ns);
         if (stopping) return;
-        auto& slot = slots[ordinal % slots.size()];
+        auto& slot = slots[ticket % slots.size()];
         slot.result.emplace(std::move(result));
+        slot.ordinal = ordinal;
         slot.bytes = bytes;
         queued_bytes += bytes;
         if (metrics) metrics->peak_output_bytes = std::max(metrics->peak_output_bytes, queued_bytes);
@@ -124,12 +131,13 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   });
   try {
     pool.Start(workers);
-    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+    for (std::size_t ticket = 0; ticket < count; ++ticket) {
       std::unique_lock lock(mutex);
-      auto& slot = slots[ordinal % slots.size()];
+      auto& slot = slots[ticket % slots.size()];
       wait(lock, [&] { return stopping || slot.result.has_value(); },
            &RecordPipelineMetrics::writer_input_wait_ns);
       if (failure) std::rethrow_exception(failure);
+      const auto ordinal = slot.ordinal;
       const auto bytes = slot.bytes;
       {
         auto result = std::move(*slot.result);
