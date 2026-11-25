@@ -21579,3 +21579,29 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   167,723,008 字节。证据见 `build/review/ordered-9704/native-source/`
   下的 `call/runtime-matrix.json`、`call/work-trace.log`、
   `literal/ctest.log`、`literal/comparison.json` 和 `literal/module-computed/`。
+
+### 第 9,704 条计算属性的原始求值归属（2026-11-25，Codex）
+
+- 提交 `d9846e2a` 恢复 `CLCardDataBase.updateData` 的异步闭包
+  11389938。原 PC 37 分配的对象在后续成员读取之前已经构造完成。根据
+  实参依赖推断的调用归属遮蔽了字段值的空值选择。现在用已有的完成边及
+  支配关系确认实际字段所有者先于成员引用完成。选择的作用域、原始 phi
+  来边、效果顺序和异常快照仍由共同证明核对。
+- 已有有序操作数组合也接受独立字面量的字段根。计算键的导入读取及 TDZ
+  检查和字段值按原顺序归属，分配到最后一次属性定义的完整区间单独校验。
+  针对保存后再作实参的样例，API 12/18 O0/O2 的 Node 回归比较键和值的
+  getter、随后取得的引用、调用接收者和 catch 可见的异常。Ark VM 每种
+  配置另比较 18 个场景，涵盖动态键转换和转换失败，原始与回编译结果一致。
+  真实记录 `source_complete=true`，四种配置均可回编译。实际应用依赖下的
+  运行时尚未验证。
+- 第 9,301 至 9,900 条复扫，完整记录由 596 增至 597，峰值 RSS
+  168,476,672 字节。只有第 9,704 条的清单项变化。2,985 份已有文件逐字节
+  一致。`ToygerFaceService.handleCaptureCompleted` 仍完整，同一提前完成
+  的选择所有权使其合并一条日志字符串的拼接，源码和两份位置映射有变化。
+- 定向 CTest 25/27。`phase_reference_test:191` 与 `literal_plan_test:1139`
+  在复链 `5d88a353` 的评估、选择和组合对象文件后仍在同一断言失败。
+  证据位于 `build/review/ordered-9704/selected-key/` 的 `CLCardDataBase.ets`、
+  `before-reference-red.log`、`final-ctest.log`、`extra-ctest.log`、
+  `native-order/comparison.json` 和 `comparison.json`。下一条失败为
+  第 9,707 条 `LIVVideoConfig.setLIVExtra`（11391691），树语义校验
+  `kSuperStoreOrder`。
