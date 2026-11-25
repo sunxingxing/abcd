@@ -37,9 +37,11 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       const auto& owner = *values.GuardedPayloads();
       if ((owner.flow && owner.flow.get()!=&flow) || (owner.ssa && owner.ssa.get()!=&ssa))
         throw ExceptionThrowDomainFailure{ExceptionThrowDomainError::kInput};
-      RawEventArena arena{{bytes, work}};
-      VerifyGuardedCatchPayloads(flow, ssa, values.GuardedPayloads()->proof, arena);
-      proof.work_units += arena.Work();
+      if (!owner.HasOwnedInputs()) {
+        RawEventArena arena{{bytes, work}};
+        VerifyGuardedCatchPayloads(flow, ssa, owner.Payloads(), arena);
+        proof.work_units += arena.Work();
+      }
       proof.guarded = values.GuardedPayloads();
     } catch (const ExceptionThrowDomainFailure& error) {
       auto failure = fail(error.kind==ExceptionThrowDomainError::kResourceLimit ||

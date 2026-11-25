@@ -34,7 +34,7 @@ RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
   if (original) {
     CheckOriginalFlow(tree, *original);
     VerifyRenewalBindings(tree, *original, budget);
-    VerifyGuardedCatchInput(original->guarded_catches, budget);
+    VerifyGuardedCatchInput(original->guarded_catches);
     VerifyInactiveOriginalRegions(*original, budget);
     VerifyOriginalConcurrent(tree, *original, budget);
     VerifyOriginalTemplates(tree, *original, budget);

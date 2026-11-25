@@ -6,6 +6,7 @@
 #include "completion_ports.h"
 
 #include "../analysis/idf_scratch.h"
+#include "../analysis/completion_relation_inputs.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>
 #include <bit>
@@ -116,16 +117,22 @@ class Proof {
     // have complete guard/reference/priority/event evidence before it can be
     // treated as a protocol boundary by another copy's body-wrapper proof.
     std::pmr::vector<CloseObligationResult> references(&q_.memory);
+    std::optional<CompletionRelationInputs> outcome_inputs;
     for (std::size_t i = 0; i < entries_->closes.size(); ++i) {
       const auto& c = entries_->closes[i];
       auto region=Members(c);
       auto reference=Reference(c,region);
       if (reference.state == CloseProofState::kVerified) {
-        if (original_outcomes_.empty()) Outcomes(c, region);
+        if (original_outcomes_.empty()) Outcomes(c, region, outcome_inputs);
         else CopyOutcomes(original_outcomes_[i], region);
         RefineMembers(region);
       }
       references.push_back(reference);out.regions.push_back(std::move(region));
+    }
+    if (outcome_inputs) {
+      const auto bytes = outcome_inputs->Bytes();
+      outcome_inputs.reset();
+      q_.memory.Release(bytes);
     }
     for(std::size_t r=0;r<entries_->closes.size();++r) {
       q_.Step();const auto& c=entries_->closes[r];const auto& region=out.regions[r];
@@ -368,14 +375,31 @@ class Proof {
     }
     return {CloseProofState::kVerified,{}};
   }
-  void Outcomes(const DerivedClose& c,CloseCompletionRegion& r) {
+  void Outcomes(const DerivedClose& c, CloseCompletionRegion& r,
+                std::optional<CompletionRelationInputs>& inputs) {
     q_.Require(r.call.has_value());
     std::pmr::vector<CompletionEntry> incoming(&q_.memory);
     for(const auto& e:c.entries){q_.Step();incoming.push_back(e.entry);}
     const CloseOutcomeQuery query{g_.phases[g_.ops[c.read.value].block.value].input,
         g_.phases[g_.ops[r.call->value].block.value].input,ExternalExceptionNoHole(contract_),c.guard_bypass,c.await};
+    if (!inputs) {
+      try {
+        inputs.emplace(body_, profile_, in_.frame.registers, in_.flow, in_.ssa,
+                       replay_, query.exceptions, q_.Remaining());
+      } catch (const RawEventFailure& failure) {
+        throw CloseCompletionFailure{
+            failure.kind == RawEventError::kResourceLimit ? CloseCompletionError::kResourceLimit :
+            failure.kind == RawEventError::kWorkLimit ? CloseCompletionError::kWorkLimit :
+                                                      CloseCompletionError::kCorrespondence,
+            c.protocol, c.read};
+      }
+      q_.memory.Observe(inputs->Peak());
+      q_.memory.Retain(inputs->Bytes());
+      q_.Step(inputs->Work());
+    }
     auto result=AnalyzeCloseOutcomeRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
-        query,incoming,c.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_});
+        query,incoming,c.exits,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
+        &*inputs);
     if(const auto* f=std::get_if<CompletionRelationFailure>(&result))
       throw CloseCompletionFailure{f->kind==CompletionRelationError::kResourceLimit?CloseCompletionError::kResourceLimit:
           f->kind==CompletionRelationError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence,
@@ -386,7 +410,8 @@ class Proof {
         r.outcomes->comparisons.capacity()*sizeof(NonThrowingComparison)+r.outcomes->catch_payloads.capacity()*sizeof(CatchPayloadFact)+r.outcomes->events.capacity()*sizeof(CloseEventFact));
     if(verify_) {
       const auto verified=VerifyCloseOutcomeRelation(body_,profile_,in_.frame.registers,in_.flow,in_.ssa,
-          query,incoming,c.exits,*r.outcomes,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_});
+          query,incoming,c.exits,*r.outcomes,{q_.Remaining(),std::numeric_limits<std::size_t>::max(),replay_},
+          &*inputs);
       if(const auto* f=std::get_if<CompletionRelationFailure>(&verified))
         throw CloseCompletionFailure{f->kind==CompletionRelationError::kResourceLimit?CloseCompletionError::kResourceLimit:
             f->kind==CompletionRelationError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence,

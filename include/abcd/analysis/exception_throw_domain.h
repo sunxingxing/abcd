@@ -97,19 +97,35 @@ GuardedCatchPayloads DeriveGuardedCatchPayloads(
 void VerifyGuardedCatchPayloads(const ExceptionFlow&, const ExceptionSsa&,
     const GuardedCatchPayloads&, RawEventArena&);
 
-// Shared immutable owner survives imported/edited graphs and recovery trees.
-// No pointers into a moving PhasedBody or a query-local arena are retained.
-struct GuardedCatchEvidence {
-  GuardedCatchEvidence(std::shared_ptr<const ExceptionFlow> flow,
-      std::shared_ptr<const ExceptionSsa> ssa, detail::IdfScratch& memory, std::uint64_t work)
-      : flow(std::move(flow)), ssa(std::move(ssa)), arena({memory.Available(),work}), proof(arena.Resource()) {}
-  std::shared_ptr<const ExceptionFlow> flow;
-  std::shared_ptr<const ExceptionSsa> ssa;
+// ExceptionValueFlow publishes the proof after independent verification. A
+// complete owner pair binds it to the immutable original flow and SSA across
+// imported graphs and tree projections. Borrowed inputs still need replay.
+class GuardedCatchEvidence {
+  friend class ExceptionValueFlow;
+  class Key {
+    friend class ExceptionValueFlow;
+    Key() = default;
+  };
+
+ public:
+  GuardedCatchEvidence(Key, std::shared_ptr<const ExceptionFlow> flow,
+      std::shared_ptr<const ExceptionSsa> ssa, detail::IdfScratch& memory,
+      std::uint64_t work)
+      : flow(std::move(flow)), ssa(std::move(ssa)),
+        arena({memory.Available(), work}), proof(arena.Resource()) {}
+  GuardedCatchEvidence(const GuardedCatchEvidence&) = delete;
+  GuardedCatchEvidence& operator=(const GuardedCatchEvidence&) = delete;
+
+  const std::shared_ptr<const ExceptionFlow> flow;
+  const std::shared_ptr<const ExceptionSsa> ssa;
+  const GuardedCatchPayloads& Payloads() const { return proof; }
+  bool HasOwnedInputs() const { return flow && ssa; }
+  std::size_t AllocatedBytes() const { return owner_bytes + arena.Peak(); }
+
+ private:
   std::size_t owner_bytes = 0;
   RawEventArena arena;
   GuardedCatchPayloads proof;
 };
-std::uint64_t VerifyGuardedCatchEvidence(
-    const GuardedCatchEvidence&, SemanticBudget);
 }  // namespace abcd::analysis
 #endif

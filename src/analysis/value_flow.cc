@@ -1,4 +1,5 @@
 #include "value_flow.h"
+#include "phased_availability_scope.h"
 
 #include <algorithm>
 #include <limits>
@@ -395,9 +396,42 @@ std::variant<ValueFlowProof, ValueAvailabilityError> VerifyValueFlow(
 std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow(
     const ValueProgram& graph, SemanticBudget budget) {
   if (graph.phases.empty()) return Error::kInvalidGraph;
+  const auto* scope = PhasedAvailabilityScope::active_;
+  if (scope && &scope->graph_ == &graph && scope->proof_) {
+    const auto& proof = *scope->proof_;
+    if (proof.revision != graph.revision || proof.cfg_revision != graph.cfg_revision)
+      return Error::kInvalidGraph;
+    const auto count = proof.dominators.nodes.size();
+    if (count > budget.work) return Error::kWorkLimit;
+    if (count > budget.bytes / sizeof(DominatorNode)) return Error::kResourceLimit;
+    try {
+      auto dominators = proof.dominators;
+      const auto bytes = dominators.nodes.capacity() * sizeof(DominatorNode);
+      if (bytes > budget.bytes) return Error::kResourceLimit;
+      return PhasedValueFlowProof{proof.revision, proof.cfg_revision, count, bytes,
+                                  std::move(dominators)};
+    } catch (const std::bad_alloc&) {
+      return Error::kResourceLimit;
+    }
+  }
   auto checked = VerifyAvailability(graph, budget);
   if (auto* proof = std::get_if<ValueFlowProof>(&checked))
     return PhasedValueFlowProof{proof->revision, proof->cfg_revision, proof->work, proof->allocated_bytes, std::move(proof->dominators)};
   return std::get<ValueAvailabilityError>(checked);
+}
+
+PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph,
+    SemanticBudget budget)
+    : previous_(active_), graph_(graph) {
+  if (!graph.phases.empty()) {
+    auto checked = VerifyAvailability(graph, budget);
+    if (auto* proof = std::get_if<ValueFlowProof>(&checked))
+      proof_.emplace(std::move(*proof));
+  }
+  active_ = this;
+}
+PhasedAvailabilityScope::~PhasedAvailabilityScope() { active_ = previous_; }
+std::size_t PhasedAvailabilityScope::Bytes() const {
+  return proof_ ? proof_->dominators.nodes.capacity() * sizeof(DominatorNode) : 0;
 }
 }  // namespace abcd::analysis
