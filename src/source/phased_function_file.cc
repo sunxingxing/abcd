@@ -333,7 +333,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto analyzed = PhasedBody::Build(context, body, left, modules,
         mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
         analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-        nullptr, 0, 0, carry, iterator_surface, lexical_bindings, slot_count);
+        carry, iterator_surface, lexical_bindings, slot_count);
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
@@ -371,7 +371,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       phases = Take<PhasedBody>(PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          nullptr, 0, 0, carry, iterator_surface, lexical_bindings, slot_count));
+          carry, iterator_surface, lexical_bindings, slot_count));
       admit(phases.AllocatedBytes()); step(phases.Work());
     }
     const auto input = phases.TreeInput(body).input;

@@ -106,8 +106,6 @@ class PhasedBody {
       std::span<const analysis::LanguageLoadFact> initialized_modules = {},
       const ModuleSlotSet* entry_modules = nullptr,
       std::span<const analysis::PatternSite> patterns = {},
-      const ExceptionControlRegionFailure* completion_retry = nullptr,
-      std::size_t retained_bytes = 0, std::uint64_t retained_work = 0,
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
       IteratorSurface iterator_surface = IteratorSurface::kNative,
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
