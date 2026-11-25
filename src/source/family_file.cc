@@ -38,7 +38,10 @@ template<class T> struct ActiveAllocator {
     if(n>*bytes/sizeof(T))throw FamilyFileFailure{FamilyFileError::kResourceLimit};
     *bytes-=n*sizeof(T);return std::allocator<T>{}.allocate(n);
   }
-  void deallocate(T* p,std::size_t n){std::allocator<T>{}.deallocate(p,n);}
+  void deallocate(T* p,std::size_t n) noexcept {
+    std::allocator<T>{}.deallocate(p,n);
+    *bytes += n * sizeof(T);
+  }
   template<class U>bool operator==(const ActiveAllocator<U>& a)const{return bytes==a.bytes;}
 };
 // literal: next object-literal method of the current object site (Children()[next]).
@@ -413,6 +416,10 @@ class FamilyReader {
       (void)ProveModuleClassSlots(root);
     BindEvaluations(owner, root_creator, root_storage, root_binding);
     if (file_.CheckUnchanged()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
+    const auto stack_bytes = stack_.capacity() * sizeof(FamilyCursor);
+    std::vector<FamilyCursor>{}.swap(stack_);
+    bytes_ += stack_bytes + sizeof(FamilyReader) - sizeof(FileFamily);
+    CompactMembers();
     result_.allocated_bytes = budget_.bytes - bytes_;
     RecordPrivateArenas();
     result_.work = budget_.work - work_;
@@ -420,6 +427,22 @@ class FamilyReader {
   }
 
  private:
+  void CompactMembers() {
+    auto& members = result_.members;
+    const auto old_capacity = members.capacity();
+    const auto count = members.size();
+    if (count == old_capacity || count > bytes_ / sizeof(FileFamilyMember) || count > work_) return;
+    // Discovery's spare slots are no longer needed. Move once in occurrence
+    // order so every FamilyId and all creation edges remain unchanged.
+    Step(count);
+    {
+      std::vector<FileFamilyMember> compact;
+      Grow(compact, count);
+      for (auto& member : members) compact.push_back(std::move(member));
+      members.swap(compact);
+    }
+    bytes_ += old_capacity * sizeof(FileFamilyMember);
+  }
   void RecordPrivateArenas() {
     auto remaining = result_.allocated_bytes;
     const auto released = [&](std::size_t count, std::size_t width) {
@@ -482,7 +505,7 @@ class FamilyReader {
     // Each occurrence is bound once here; no repeated subtree discovery.
     auto planned = PlanFamilyCells(result_, Remaining());
     if (const auto* error = std::get_if<CaptureCellFailure>(&planned)) Fail(*error);
-    const auto cost = std::get<FamilyCellCost>(planned); Admit(cost.allocated_bytes, 1); Step(cost.work);
+    const auto cost = std::get<FamilyCellCost>(planned); Admit(cost.RetainedBytes(), 1); Step(cost.work);
     // Descendant forwarding must settle before binding the external root. An
     // absent creator keeps the original closed-root refusal, even for count0.
     if (const auto* cells = result_.members.front().function.Cells()) {
@@ -512,7 +535,11 @@ class FamilyReader {
           Remaining(), parent.function.Cells()) :
           BindCaptureCells(index_, parent.function.NormalCapture(), work, edge.site, edge.creation, Remaining());
       if (const auto* error = std::get_if<CaptureCellFailure>(&rebound)) Fail(*error);
+      const auto replaced_bytes = edge.cells.allocated_bytes;
       edge.cells = std::get<CaptureCells>(std::move(rebound));
+      // Rebinding ran with the old proof still admitted. Its storage dies
+      // on replacement, leaving only the checked new proof charged.
+      bytes_ += replaced_bytes;
       Admit(edge.cells.allocated_bytes, 1); Step(edge.cells.work);
       auto evaluated = phase ? BindPhasedCaptureEvaluation(index_, lookup_, phase->Phases(), phase->Body(),
           phase->Locals(), {*edge.phase_operation, edge.site, edge.creation}, work, *child.context,
@@ -584,7 +611,10 @@ class FamilyReader {
   }
   template <class T> void Grow(std::vector<T>& values, std::size_t count) {
     if (count <= values.capacity()) return;
+    const auto old_capacity = values.capacity();
     Admit(count, sizeof(T)); values.reserve(count); Admit(values.capacity() - count, sizeof(T));
+    // Both buffers must fit during relocation. Only the replacement stays live.
+    bytes_ += old_capacity * sizeof(T);
   }
   template <class T> void AppendRoom(std::vector<T>& values) {
     if (values.size() < values.capacity()) return;

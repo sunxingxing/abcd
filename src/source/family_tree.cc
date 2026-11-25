@@ -1754,7 +1754,8 @@ class FamilyTrees {
     // Every residual revision is fixed before any creation edge is rebound.
     // This prevents a parent's cached binding from retaining a child's old
     // revision when that child's own defaults are projected later.
-    Account(Take<FamilyCellCost, CaptureCellFailure>(PlanFamilyCells(family, left_, demands)));
+    const auto planned = Take<FamilyCellCost, CaptureCellFailure>(PlanFamilyCells(family, left_, demands));
+    Admit(planned.RetainedBytes(), 1); Step(planned.work);
     for (auto& member : family.members) { Step(1); member.children.clear(); }
     for (std::size_t i = 1; i < family.members.size(); ++i) {
       Step(1); member_ = {static_cast<std::uint32_t>(i)};
