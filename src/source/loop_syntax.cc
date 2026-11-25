@@ -48,6 +48,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
         TreeStructureError::kResourceLimit);
     budget.Array(pending, tree.statements.size() * kVisitsPerStatement);
     std::size_t count = 0;
+    bool has_condition = false;
     if (!tree.statements.empty()) pending[count++] = {tree.body, false};
     while (count) {
       budget.Step(); const auto visit = pending[--count]; const auto id = visit.statement;
@@ -121,6 +122,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
             }
             break;
           }
+          has_condition |= result.conditions[id.value].has_value();
         } else if constexpr (std::is_same_v<T, ForOfStmt>) {
           result.syntax_only_iteration = true;
         } else {
@@ -130,8 +132,12 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
         }
       }, node);
     }
-    PlanLoopTransitions(tree, result, budget, bound);
-    PlanLoopInitializers(tree, result, budget, bound);
+    // Transition and initializer programs are consumed only by recovered
+    // loop conditions. Without one, there are no entry or update owners.
+    if (has_condition) {
+      PlanLoopTransitions(tree, result, budget, bound);
+      PlanLoopInitializers(tree, result, budget, bound);
+    }
     result.allocated_bytes = budget.Bytes(); result.work = budget.Work(); return result;
   } catch (TreeStructureError error) { return error;
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return TreeStructureError::kResourceLimit;
