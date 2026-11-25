@@ -249,6 +249,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifyTreeSemantics(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget, TreeSemanticFailure* failure) {
+  const MethodPerformanceScope performance(MethodPhase::kTreeValidation);
   auto result = VerifySemantics(graph, control, evaluation, tree, constants, budget, nullptr, TreeControlCheck::kFresh, failure);
   if (failure) if (const auto* error = std::get_if<TreeSemanticError>(&result)) failure->kind = *error;
   return result;

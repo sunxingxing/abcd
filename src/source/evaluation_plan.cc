@@ -1522,6 +1522,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     std::span<const MemberDefinitionSite> object_definitions,
     std::span<const CellStorage> binding_demands,
     EvaluationPlan::CellCoverage cell_coverage) {
+  const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   return BuildEvaluation(
       graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,

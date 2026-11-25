@@ -2993,6 +2993,7 @@ std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
     const EvaluationPlan& evaluation, FunctionSyntax syntax,
     ExpressionConstants constants, analysis::SemanticBudget budget,
     const IncomingCaptureTree* incoming, RecoveryMode recovery) {
+  const MethodPerformanceScope performance(MethodPhase::kTree);
   try {
     auto draft = TreeBuilder(graph, control, evaluation, std::move(syntax), constants, budget, incoming,
                        nullptr, recovery).Build();
