@@ -362,10 +362,10 @@ void DraftMutations(const ClassSelfInitializationInput& input,
   };
   auto& tree = draft.initializer.tree;
   const auto original_binding = tree.class_inner->binding;
-  ++tree.class_inner->binding.slot.value;
+  ++std::get<ClassInnerBinding>(tree.class_inner->binding).slot.value;
   reject();
   tree.class_inner->binding = original_binding;
-  ++tree.class_inner->binding.allocation.value;
+  ++std::get<ClassInnerBinding>(tree.class_inner->binding).allocation.value;
   reject();
   tree.class_inner->binding = original_binding;
   const auto inner_scope = tree.class_inner->scope;

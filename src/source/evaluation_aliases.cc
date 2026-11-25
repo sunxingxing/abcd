@@ -137,12 +137,13 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
     const ValueIdentities& identities, AliasQuota& quota) {
   std::vector<std::optional<ValueId>> snapshots;
   if (!cells) return snapshots;
-  // Native super references and direct field definitions need their original
-  // receiver. Find reads through the common copy/phi identity equations.
+  // Native super references and field definitions need their original
+  // receiver. The local initialization proof already distinguishes a store's
+  // successful Commit from its exceptional edge in phased flow.
   for (const auto& consumer : graph.ops) {
     quota.Step();
     const auto* field = std::get_if<ValueOwnWrite>(&consumer.operation);
-    const bool field_receiver = graph.phases.empty() && field && field->kind == OwnWriteKind::kDefineField &&
+    const bool field_receiver = field && field->kind == OwnWriteKind::kDefineField &&
         consumer.use_count == 2;
     if (consumer.life != ValueLife::kLive || (!field_receiver && !IsSuperMemberRead(consumer)) ||
         consumer.use_count == 0 || consumer.first_use.value >= graph.uses.size()) continue;
