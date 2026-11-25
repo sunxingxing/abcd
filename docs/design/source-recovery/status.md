@@ -21866,3 +21866,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   证据见 `build/review/ordered-10916/` 的 `comparison.json`、
   `MyAppOperationManager.ets`、`verified-decision-ctest.log`、
   `verified-statements.log`、`record-before-decision/` 和 `recompile-neighbors/`。
+
+### 第 10,920 条空值选择的共享汇合值（2026-11-25，Codex）
+
+- `ca41f53b` 在普通 SSA 简化阶段合并同一汇合点、每条对应入边均取相同
+  操作数且值域兼容的 phi。重写验证重新核对原入边，按无序操作数集合相同
+  不能通过。共享汇合点存在后才建立方程索引，避免逐对比较。选择恢复把
+  值保存到首次调用实参，要求成功调用路径支配后续读取及其原始 phi 入边；
+  求值验证仍重放成员读取、构造参数和实际调用的顺序。
+- `MyAppRecentUsePage`（12478369）完整导出，真实 ArkTS 原样通过 SDK
+  API 18 O0/O2 回编译。独立夹具的 `??=` 在旧 O0/O2 中均复现成员调用
+  拒绝。API 12/18 的 O0/O2 行为对照覆盖了后续读取、同次调用的多个实参、
+  计算属性、构造器、嵌套选择、空值和 falsy 值、调用接收者及抛出。
+  SSA 单测包含 200/201、400/800 和输入相同但来边不同的方程，旧对象
+  复链后复现测试拒绝。定向 CTest 14/15 通过，`nullish_selection_test`
+  第 227 行失败在基线复现。
+- 第 10,501 至 11,100 条从 598/600 增至 599/600。仅目标清单项变化，
+  2,991 份已有文件逐字节一致。第 10,919 条 `MyAppPage` 的一处等价选择
+  和位置映射改变，真实 ArkTS 同样通过 SDK API 18 O0/O2 回编译。
+  进程峰值 RSS 为 210,206,720 字节。证据见 `build/review/ordered-10920/`
+  的 `comparison.json`、`phi.log`、`verified-ctest.log`、
+  `MyAppRecentUsePage.ets` 和 `MyAppPage.diff`。
