@@ -21887,3 +21887,24 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   进程峰值 RSS 为 210,206,720 字节。证据见 `build/review/ordered-10920/`
   的 `comparison.json`、`phi.log`、`verified-ctest.log`、
   `MyAppRecentUsePage.ets` 和 `MyAppPage.diff`。
+
+### 第 11,056 条的可选值调用与外层成员实参（2026-11-25，Codex）
+
+- `ProtocolTextView`（12592757）的方法 12593742 在 PC 429 调用前已读取
+  外层 `push`。构造实参中的 `AntUIEnv.getTracker()` 结果同时供空值测试
+  和非空分支的值调用使用。旧索引将后者与显式接收者调用归为同一类，
+  无法把该已保存值接入内层选择的原始求值区间。
+- `c8e80f8e` 按 `ValueInvoke` 的接收者语义识别该读取。只有无显式接收者的
+  值调用可以与它的谓词共同观察一次保存，所有读者仍须满足同一归属。
+  带接收者的调用沿用独立的 Reference 证明。构建与重放仍使用同一索引，
+  每个 callee 读取额外检查一次类型，前缀、提交、异常和可达性检查保留。
+- 独立样例在旧 O0/O2 中复现失败。新增 SDK API 12/18、O0/O2 行为对照，
+  覆盖具名与计算属性、空值、不可调用值、跨循环迭代的延后闭包读取、
+  接收者、异常及在实参求值时替换外层方法。真实 JS 通过 Node 语法检查。
+  SDK API 18 O0/O2 回编译替换了五个与本地标识符同名的带引号导出名。
+  定向 CTest 13/15 通过，两项失败用旧对象重链接后在同一位置复现。
+- 第 10,501 至 11,100 条由 599/600 增至 600/600，仅第 11,056 条的清单项
+  变化。2,997 份已有文件逐字节一致，目标方法有 439 条位置映射，进程峰值
+  RSS 223,608,832 字节。证据见 `build/review/ordered-11056/` 的
+  `comparison.json`、`ProtocolTextView.mjs`、`optional-red.log`、
+  `optional-green.log` 和 `verified-ctest.log`。
