@@ -4,6 +4,7 @@
 #include "abcd/analysis/module_initialization.h"
 #include "concurrent_async.h"
 
+#include <algorithm>
 #include <bit>
 #include <new>
 #include <stdexcept>
@@ -383,13 +384,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto guarded = std::get<analysis::GuardedReads>(std::move(guarded_result));
     admit(guarded.allocated_bytes); step(guarded.work);
     std::vector<std::optional<GuardedStore>> checked_stores;
-    bool covered_capture_store = false;
-    if (!body.tries.empty()) for (const auto& binding : input.environments.bindings) {
-      step(1);
-      const auto site = input.flow.nodes[binding.instruction].instruction;
-      covered_capture_store |= std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment) &&
-          std::holds_alternative<analysis::LexicalStore>(input.flow.instructions[site.value].operation);
-    }
+    // Every guarded write needs a proved read/guard pair from this graph.
+    const bool covered_capture_store = !guarded.reads.empty() && !body.tries.empty() &&
+        std::ranges::any_of(input.environments.bindings, [&](const auto& binding) {
+          step(1);
+          const auto site = input.flow.nodes[binding.instruction].instruction;
+          return std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment) &&
+              std::holds_alternative<analysis::LexicalStore>(input.flow.instructions[site.value].operation);
+        });
     if (covered_capture_store && phases.CellEnvironments()) {
       // Only raw, identity-bound guarded writes may add a TDZ exception under
       // a user handler. All other captured stores retain Language admission.
