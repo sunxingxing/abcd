@@ -2077,7 +2077,7 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
         plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
   }
   const auto ready = [&](const SelectionRegion& region) {
-    for (const auto& arm : region.constructions) { budget.Step(); if (!dependencies->Ready(arm)) return false; }
+    if (dependencies && !dependencies->Ready(region)) return false;
     for (const auto call : region.pending_references) {
       budget.Step(); const auto property = MemberProperty(graph, plan, call);
       if (!property || !MemberReferenceInline(graph, plan, call, *property)) return false;
@@ -2357,8 +2357,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     budget.Admit(plan.construction_selections.capacity() - construction_count, sizeof(ConstructionSelection));
   }
   const auto construction_ready = [&](const SelectionRegion& region) {
-    for (const auto& arm : region.constructions) { budget.Step(); if (!construction_dependencies->Ready(arm)) return false; }
-    return true;
+    return !construction_dependencies || construction_dependencies->Ready(region);
   };
   const auto publish_construction = [&](const SelectionRegion& region) {
     if (!region.constructions.empty() && !construction_published[region.branch.value]) {

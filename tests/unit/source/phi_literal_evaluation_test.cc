@@ -130,12 +130,12 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
   {
     const auto retained=dependency_budget.ActiveBytes();
     ConstructionDependencies dependencies(graph,pending,candidates,dependency_budget);
-    for(const auto& region:candidates)for(const auto& arm:region.constructions)test::Check(!dependencies.Ready(arm));
+    for(const auto& region:candidates)if(!region.constructions.empty())test::Check(!dependencies.Ready(region));
     pending=plan;
     for(std::size_t i=0;i<graph.ops.size();++i)dependencies.Refresh(OpId{static_cast<std::uint32_t>(i)});
     for(std::size_t i=0;i<graph.values.size();++i)dependencies.Refresh(ValueId{static_cast<std::uint32_t>(i)});
     unsigned ready=0;
-    for(const auto& region:candidates)for(const auto& arm:region.constructions)ready+=dependencies.Ready(arm);
+    for(const auto& region:candidates)if(!region.constructions.empty())ready+=dependencies.Ready(region);
     if(ready!=expected)std::cerr<<"ready "<<ready<<" expected "<<expected<<'\n';
     test::Check(ready==expected);
     if(expected) {
@@ -143,10 +143,10 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
       test::Check(field<pending.operations.size());
       const auto saved=pending.operations[field];pending.operations[field]={EvaluationKind::kRoot,{},{}};
       dependencies.Refresh(OpId{static_cast<std::uint32_t>(field)});
-      unsigned after=0;for(const auto& region:candidates)for(const auto& arm:region.constructions)after+=dependencies.Ready(arm);
+      unsigned after=0;for(const auto& region:candidates)if(!region.constructions.empty())after+=dependencies.Ready(region);
       test::Check(after+1==ready);
       pending.operations[field]=saved;dependencies.Refresh(OpId{static_cast<std::uint32_t>(field)});
-      after=0;for(const auto& region:candidates)for(const auto& arm:region.constructions)after+=dependencies.Ready(arm);
+      after=0;for(const auto& region:candidates)if(!region.constructions.empty())after+=dependencies.Ready(region);
       test::Check(after==ready);
     }
     test::Check(dependency_budget.ActiveBytes()>retained);
