@@ -12,7 +12,9 @@ namespace abcd::source {
 enum class MethodPhase : std::uint8_t {
   kMethod, kRead, kPrepare, kEvaluation, kTree, kTreeValidation, kControl, kControlValidation,
   kCloseSolve, kPortSolve, kCloseReuse, kCloseEntries, kPrint,
-  kSourceVariables, kRecoveryProjection, kFlowValueStates, kLiveness, kEffectOrder, kCount,
+  kSourceVariables, kRecoveryProjection, kFlowValueStates, kLiveness, kEffectOrder,
+  kProjectionExpressions, kProjectionGraph, kFlowInitialization, kFlowNormalKinds,
+  kFlowRefinement, kCount,
 };
 struct MethodAnalysisInput {
   // Arena identity is scoped to a single export; diagnostics renumber it.
@@ -64,17 +66,21 @@ class MethodPerformanceSession {
 class MethodPerformanceScope {
  public:
   explicit MethodPerformanceScope(MethodPhase phase, bool outside_method = false)
-      : session_(MethodPerformanceSession::active_), sample_{phase} {
+      : session_(MethodPerformanceSession::active_) {
     if (!session_ || (!session_->selected_ && (!outside_method || session_->target_))) { session_ = nullptr; return; }
+    // A production export has no active session. Keep its hot-path scopes
+    // from building diagnostic samples that no observer can consume.
+    auto& sample = sample_.emplace();
+    sample.phase = phase;
     const auto now = Now();
     parent_ = session_->top_;
     if (parent_) {
-      sample_.caller = parent_->sample_.phase;
+      sample.caller = parent_->sample_->phase;
       parent_->Pause(now);
     }
     if (now.cpu) {
-      sample_.cpu_ns = 0;
-      sample_.exclusive_cpu_ns = 0;
+      sample.cpu_ns = 0;
+      sample.exclusive_cpu_ns = 0;
     }
     Resume(now);
     session_->top_ = this;
@@ -82,24 +88,28 @@ class MethodPerformanceScope {
   ~MethodPerformanceScope() {
     if (!session_) return;
     Pause(Now());
-    sample_.wall_ns += sample_.exclusive_wall_ns;
-    if (sample_.cpu_ns && sample_.exclusive_cpu_ns) *sample_.cpu_ns += *sample_.exclusive_cpu_ns;
-    else sample_.cpu_ns.reset();
+    auto& sample = *sample_;
+    sample.wall_ns += sample.exclusive_wall_ns;
+    if (sample.cpu_ns && sample.exclusive_cpu_ns) *sample.cpu_ns += *sample.exclusive_cpu_ns;
+    else sample.cpu_ns.reset();
     session_->top_ = parent_;
-    session_->observer_(session_->state_, sample_);
+    session_->observer_(session_->state_, sample);
     if (parent_) {
-      parent_->sample_.wall_ns += sample_.wall_ns;
-      if (parent_->sample_.cpu_ns && sample_.cpu_ns) *parent_->sample_.cpu_ns += *sample_.cpu_ns;
-      else parent_->sample_.cpu_ns.reset();
+      auto& parent = *parent_->sample_;
+      parent.wall_ns += sample.wall_ns;
+      if (parent.cpu_ns && sample.cpu_ns) *parent.cpu_ns += *sample.cpu_ns;
+      else parent.cpu_ns.reset();
       parent_->Resume(Now());
     }
   }
   MethodPerformanceScope(const MethodPerformanceScope&) = delete;
   MethodPerformanceScope& operator=(const MethodPerformanceScope&) = delete;
   explicit operator bool() const { return session_ != nullptr; }
-  void Analysis(MethodAnalysisInput input, bool verification) { sample_.input = input; sample_.verification = verification; }
+  void Analysis(MethodAnalysisInput input, bool verification) {
+    if (sample_) { sample_->input = input; sample_->verification = verification; }
+  }
   void Measure(std::optional<std::size_t> peak, std::optional<std::size_t> retained, std::uint64_t work) {
-    if (session_) { sample_.scratch_peak = peak; sample_.retained_bytes = retained; sample_.work = work; }
+    if (sample_) { sample_->scratch_peak = peak; sample_->retained_bytes = retained; sample_->work = work; }
   }
 
  private:
@@ -118,15 +128,16 @@ class MethodPerformanceScope {
     return now;
   }
   void Pause(const Time& now) noexcept {
-    sample_.exclusive_wall_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(now.wall - started_.wall).count();
-    if (sample_.exclusive_cpu_ns && started_.cpu && now.cpu)
-      *sample_.exclusive_cpu_ns += *now.cpu - *started_.cpu;
-    else sample_.exclusive_cpu_ns.reset();
+    auto& sample = *sample_;
+    sample.exclusive_wall_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(now.wall - started_.wall).count();
+    if (sample.exclusive_cpu_ns && started_.cpu && now.cpu)
+      *sample.exclusive_cpu_ns += *now.cpu - *started_.cpu;
+    else sample.exclusive_cpu_ns.reset();
   }
   void Resume(Time now) noexcept { started_ = now; }
   MethodPerformanceSession* session_;
   MethodPerformanceScope* parent_ = nullptr;
-  MethodPerformanceSample sample_;
+  std::optional<MethodPerformanceSample> sample_;
   Time started_{};
 };
 

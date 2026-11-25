@@ -1,4 +1,5 @@
 #include "point_binding_index.h"
+#include "method_performance.h"
 #include "flow_kinds.h"
 #include "recovery_projection.h"
 #include "expression_children.h"
@@ -17,6 +18,7 @@ struct ValueStateView {
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live,
     const RecoveryExpressionInput& input,analysis::SemanticBudget allowance,const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
+  const MethodPerformanceScope performance(MethodPhase::kFlowNormalKinds, true);
   using K=analysis::ValueKinds;using Error=TreeStructureError;
   try {
     TreeCheckBudget budget(allowance);
