@@ -171,19 +171,17 @@ class FlowBuilder {
     RequireTree(projection_.normal_kinds.empty()||projection_.normal_kinds.size()==tree_.expressions.size(),Error::kOwnership);
     Resize(result_.normal_kinds,projection_.normal_kinds.size());
     std::copy(projection_.normal_kinds.begin(),projection_.normal_kinds.end(),result_.normal_kinds.begin());
-    Resize(result_.normal_exits,projection_.original?tree_.expressions.size():0);
-    for(auto& exit:result_.normal_exits){budget_.Step();exit.reset();}
+    ClearAndResize(result_.normal_exits,projection_.original?tree_.expressions.size():0);
     // Native events/properties already own source-only completion semantics.
     // Normal SSA and phased SSA share action/result withdrawal. Source-only
     // trees need no extra raw correspondence index.
     const bool has_enumerations = projection_.original ? !projection_.original->enumerations.empty() :
         std::any_of(tree_.statements.begin(),tree_.statements.end(),[](const auto& s){return std::holds_alternative<ForInStmt>(s.statement);});
     if(!projection_.original)budget_.Step(tree_.statements.size());
-    Resize(result_.enumerations,has_enumerations?tree_.statements.size():0);
-    for(auto& e:result_.enumerations)e.reset();
-    Resize(result_.iterations,projection_.original&&projection_.original->iterations?tree_.statements.size():0);
+    ClearAndResize(result_.enumerations,has_enumerations?tree_.statements.size():0);
+    ClearAndResize(result_.iterations,projection_.original&&projection_.original->iterations?tree_.statements.size():0);
     iteration_scopes_.resize(result_.iterations.size());
-    for(auto& e:result_.iterations)e.reset();result_.iteration_closes.clear();
+    result_.iteration_closes.clear();
     const bool phased=projection_.original&&!projection_.original->phases.empty();
     if(!projection_.original) {
       decltype(result_.actions){}.swap(result_.actions);
@@ -196,14 +194,11 @@ class FlowBuilder {
     }
     result_.member_updates.clear();
     result_.numeric_updates.clear();
-    Resize(result_.actions,projection_.original?tree_.expressions.size():0);
-    Resize(result_.original_actions,projection_.original?projection_.original->operations.size():0);
-    for(auto& action:result_.original_actions){budget_.Step();action.reset();}
-    for(auto& action:result_.actions){budget_.Step();action.reset();}
+    ClearAndResize(result_.actions,projection_.original?tree_.expressions.size():0);
+    ClearAndResize(result_.original_actions,projection_.original?projection_.original->operations.size():0);
     if(projection_.original)budget_.Array(statement_actions_,tree_.statements.size());
     if(tree_.concurrent)budget_.Array(statement_notifications_,tree_.statements.size());
-    Resize(result_.property_initializers,tree_.properties.size());
-    for(auto& property:result_.property_initializers){budget_.Step();property.reset();}
+    ClearAndResize(result_.property_initializers,tree_.properties.size());
     RequireTree(projection_.statement_values.empty()||projection_.statement_values.size()==tree_.statements.size(),Error::kOwnership);
     RequireTree(projection_.forwarded_values.empty()||projection_.forwarded_values.size()==tree_.statements.size(),Error::kOwnership);
     RequireTree(projection_.loop_declarations.empty()||projection_.loop_declarations.size()==tree_.statements.size(),Error::kOwnership);
@@ -224,11 +219,9 @@ class FlowBuilder {
       if (const auto& initializer=projection_.initializers[i])
         initializers_[initializer->assignment.value]=StmtId{static_cast<std::uint32_t>(i)};
     }
-    Resize(result_.statement_semantics,tree_.statements.size());
-    for(auto& statement:result_.statement_semantics){budget_.Step();statement.reset();}
+    ClearAndResize(result_.statement_semantics,tree_.statements.size());
     result_.statement_order.clear();
-    Resize(result_.loops,projection_.loops?tree_.statements.size():0);
-    for(auto& loop:result_.loops){budget_.Step();loop.reset();}
+    ClearAndResize(result_.loops,projection_.loops?tree_.statements.size():0);
     if(projection_.loops) {
       RequireTree(projection_.loops->conditions.size()==tree_.statements.size() &&
           projection_.loops->transitions.size()==tree_.statements.size() &&
@@ -281,12 +274,10 @@ class FlowBuilder {
     if(native_scopes_)loop_scope_events_[dispatch_.value]={UnmodeledScope{},UnmodeledScope{}};
     statements_.resize(tree_.statements.size()); exits_.resize(tree_.statements.size());
     expressions_.resize(tree_.expressions.size()); seen_.resize(tree_.expressions.size());
-    Resize(result_.value_uses,tree_.expressions.size());
-    Resize(result_.expression_owners,tree_.expressions.size());
-    for(auto& owner:result_.expression_owners){budget_.Step();owner.reset();}
-    Resize(result_.expression_transports,projection_.transported_reads.empty()?0:tree_.expressions.size());
-    for(auto& root:result_.expression_transports){budget_.Step();root.reset();}
-    for(auto& use:result_.value_uses){budget_.Step();use=FlowValueUse::kUnmodeled;}
+    static_assert(FlowValueUse{} == FlowValueUse::kUnmodeled);
+    ClearAndResize(result_.value_uses,tree_.expressions.size());
+    ClearAndResize(result_.expression_owners,tree_.expressions.size());
+    ClearAndResize(result_.expression_transports,projection_.transported_reads.empty()?0:tree_.expressions.size());
     for(std::size_t i=0;i<statements_.size();++i){budget_.Step();statements_[i]=New();repeats_[i]=statements_[i];}
     for(auto& point:expressions_){budget_.Step();point=New();}
     Link(dispatch_,terminal_,FlowCompletion::kConservativeCleanup);
@@ -685,8 +676,7 @@ class FlowBuilder {
       const auto& binding=result.bindings[queries[i].current.value];
       result.original_cell_units[selected[i]]=FlowOriginalUnit{queries[i].original,binding.lifetime,binding.allocation,cells.bindings[selected[i]].activation};
     }
-    Resize(result.original_cell_references,cells.references.size());
-    for(auto& reference:result.original_cell_references){budget_.Step();reference.reset();}
+    ClearAndResize(result.original_cell_references,cells.references.size());
     struct ReferenceSlot {std::optional<SymbolId> binding;std::optional<FlowReferenceId> current;};
     std::pmr::vector<ReferenceSlot> reads(&memory_),writes(&memory_);
     reads.resize(tree_.expressions.size());writes.resize(tree_.expressions.size());
@@ -1261,8 +1251,7 @@ class FlowBuilder {
           original->commit_owner):result.normal_exits[expression.value];
       if(normal)occurrence=FlowOriginalResult{expression,expressions_[expression.value],*normal};
     }
-    Resize(result.original_effects,result.original?tree_.expressions.size():0);
-    for(auto& effects:result.original_effects){budget_.Step();effects.reset();}
+    ClearAndResize(result.original_effects,result.original?tree_.expressions.size():0);
     if(result.original)for(std::size_t i=0;i<result.original->operations.size();++i) {
       const auto& operation=result.original->operations[i];
       budget_.Step();if(operation.life!=analysis::ValueLife::kLive||!operation.intrinsic_expression)continue;
@@ -1293,6 +1282,15 @@ class FlowBuilder {
   template<class T> void Resize(std::vector<T>& values,std::size_t count) {
     if(count>values.capacity()) Reserve(values,count);
     budget_.Step(count);values.resize(count);
+  }
+  template<class T> void ClearAndResize(std::vector<T>& values, std::size_t count) {
+    // Drop contents from a previous projection before any reserve. Fresh
+    // slots are initialized by resize.
+    if (!values.empty()) {
+      budget_.Step(values.size());
+      values.clear();
+    }
+    Resize(values, count);
   }
   void WriteAction(const FlowDefinition& definition,FlowAction native) {
     // Action correspondence belongs only to checked physical writes. Do not
