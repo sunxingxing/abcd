@@ -69,7 +69,7 @@ static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
       const auto binding=flow.definitions[fact.definition.value].binding;
       const auto& event=flow.events[fact.point.value];
       if(event.read==binding || std::binary_search(observed.begin(), observed.end(), LiveBinding{fact.point,binding}, query_less))reads.insert(fact);
-      const auto definition=batches?batches->Find(fact.point,binding,budget):event.definition;
+      const auto definition=batches?FlowOptionalId<FlowDefinitionId>{batches->Find(fact.point,binding,budget)}:event.definition;
       if(definition&&flow.definitions[definition->value].binding==binding)continue;
       for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
         budget.Step();if(flow.TransferBinding(binding,flow.edges[*edge])!=FlowUnitTransfer::kEnded)
