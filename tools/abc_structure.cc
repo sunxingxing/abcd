@@ -699,7 +699,9 @@ int Export(const std::filesystem::path& input,
     }
     return EXIT_SUCCESS;
   };
-  if (const auto status = tools::ExportRecords(selected.size(), workers, prepare, charge, write)) return status;
+  tools::RecordPipelineMetrics pipeline;
+  if (const auto status = tools::ExportRecords(selected.size(), workers, prepare, charge, write,
+                                               performance_summary ? &pipeline : nullptr)) return status;
   if (const auto code = process_failed(0)) return *code;
   nlohmann::json counts{
       {"records", index->records.size()}, {"methods", totals.methods},
@@ -721,7 +723,11 @@ int Export(const std::filesystem::path& input,
   if (performance_summary) {
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
-        {"source_bytes", source_bytes}, {"phases", phases.Report()}};
+        {"source_bytes", source_bytes}, {"phases", phases.Report()},
+        {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
+        {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
+        {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},
+        {"peak_output_bytes", pipeline.peak_output_bytes}};
   }
   const auto peak = tools::PeakResidentBytes();
   if (!peak || *peak > tools::kProcessMemoryBytes) {

@@ -28,10 +28,13 @@ int main() {
   const auto bytes = [](std::size_t i) {
     return i % 3 ? kQueuedSourceBytes / 2 : kQueuedSourceBytes + 1;
   };
+  RecordPipelineMetrics metrics;
   Check(ExportRecords(records, workers, prepare, bytes, [&](std::size_t i, std::size_t result) {
     Check(i == written++ && result == i);
     return 0;
-  }) == 0);
+  }, &metrics) == 0);
+  Check(metrics.peak_output_bytes <= 2 * kQueuedSourceBytes + 1);
+  Check(metrics.writer_work_ns);
   Check(written == records);
   for (auto& visit : visits) Check(visit == 1);
 
@@ -55,6 +58,11 @@ int main() {
       if (i == 4) throw std::runtime_error("record");
       return i;
     }, bytes, [](std::size_t, std::size_t) { return 0; });
+    std::abort();
+  } catch (const std::runtime_error&) {}
+  try {
+    ExportRecords(records, workers, [](std::size_t i) { return i; }, bytes,
+                  [](std::size_t, std::size_t) -> int { throw std::runtime_error("output"); });
     std::abort();
   } catch (const std::runtime_error&) {}
   Check(ExportRecords(0, 0, [](std::size_t) { std::abort(); return 0; },
