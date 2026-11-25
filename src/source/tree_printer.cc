@@ -1473,7 +1473,11 @@ class TreePrinter {
         name.named ? (known && !grouped ? ClassPrintForm::kBareNamedExpression : ClassPrintForm::kNamedExpression) : ClassPrintForm::kExpression);
   }
   void ClassCreation(const ClassExpr& node, ExprId expression, ClassPrintForm form) {
+    if (node.definition && node.definition->sendable_module_declaration &&
+        (!ProgramBody() || form != ClassPrintForm::kDeclaration))
+      throw Error::kUnsupportedContext;
     if (node.definition && (node.definition->sendable_needs_name ||
+        node.definition->sendable_module_declaration ||
         (node.definition->class_self && node.definition->class_self->certificate))) {
       const auto name = Names().Lookup(*node.definition);
       Step(name.work);
@@ -2404,6 +2408,12 @@ class TreePrinter {
       Push(std::string_view(snapshot?")]":"]"));Push(ExpressionOperand{excluded_key,{ExpressionGrammar::kAssignmentValue}});Push(std::string_view(snapshot?"[(0, ":"["));}
   }
   void StatementNode(ExpressionStmt node, Statement at) {
+    if (const auto* created = std::get_if<ClassExpr>(&Tree().expressions[node.expression.value].expression);
+        created && created->definition && created->definition->sendable_module_declaration) {
+      BeginExpression(node.expression);
+      ClassCreation(*created, node.expression, ClassPrintForm::kDeclaration);
+      return;
+    }
     if(!Variables().array_patterns.statements.empty()&&Variables().array_patterns.statements[at.id.value]) {
       const auto& patterns=Variables().array_patterns;
       const auto& pattern=patterns.patterns[*patterns.statements[at.id.value]];

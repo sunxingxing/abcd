@@ -104,6 +104,7 @@ enum class ModuleAliasTreeError : std::uint8_t {
 // Does not certify the record owner assignment or module initialization order.
 [[nodiscard]] std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     const ModuleAliases& bindings, const EvaluationPlan& evaluation,
-    const FunctionTree& tree, analysis::SemanticBudget budget = {});
+    const FunctionTree& tree, analysis::SemanticBudget budget = {},
+    std::span<const ModuleSyntax> additional = {});
 }  // namespace abcd::source
 #endif

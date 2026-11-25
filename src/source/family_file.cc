@@ -599,7 +599,8 @@ class FamilyReader {
     auto* body = std::get_if<abc::MethodBody>(&decoded);
     return body && analysis::EraseTransparentRethrowRegions(*body) && body->tries.empty();
   }
-  bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access) {
+  bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
+      std::span<std::uint8_t> readers = {}) {
     const bool writes = access == SendableStorageAccess::kWrite;
     Step(method.code->instruction_bytes);
     auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_});
@@ -611,6 +612,11 @@ class FamilyReader {
       MethodTiming::Poll();
       Step();
       const auto operation = analysis::LiftLexicalInstruction(instruction.decoded, frame_size);
+      if (!readers.empty()) {
+        const auto* load = std::get_if<analysis::SendableLoad>(&operation);
+        if (load && !load->address.depth.value && load->address.slot.value < readers.size())
+          readers[load->address.slot.value] = 1;
+      }
       if (writes ? std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
                        std::holds_alternative<analysis::SendableStore>(operation)
                  : std::holds_alternative<analysis::SendableLoad>(operation)) return true;
@@ -678,6 +684,8 @@ class FamilyReader {
         record->method_count > index_.methods.size() - record->first_method ||
         position.value - record->first_method >= record->method_count) return nullptr;
     const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
+    std::vector<std::uint8_t> readers;
+    Grow(readers, count); readers.resize(count);
     for (const auto& candidate : methods) {
       MethodTiming::Poll();
       Step(2 * std::bit_width(sites_.Size()) + std::bit_width(class_sites_->OpenCreatorCount()) +
@@ -686,7 +694,7 @@ class FamilyReader {
           class_sites_->HasOpenClassTargets(candidate.offset) ||
           sites_.HasOpenLiteralTargets(candidate.offset) ||
           (candidate.code && candidate.offset != root.function.Method() &&
-           VisitsSendableStorage(candidate, SendableStorageAccess::kWrite)))
+           VisitsSendableStorage(candidate, SendableStorageAccess::kWrite, readers)))
         return nullptr;
       for (const auto id : sites_.FromCreator(candidate.offset)) {
         MethodTiming::Poll();
@@ -696,7 +704,9 @@ class FamilyReader {
       }
     }
     timing.Finish();
-    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count});
+    auto shared = std::allocate_shared<const std::vector<std::uint8_t>>(
+        ActiveAllocator<std::vector<std::uint8_t>>{bytes_}, std::move(readers));
+    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
     return &*result_.sendable_slots;
   } catch (const MethodTimeout& timeout) {
     throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};

@@ -50,6 +50,11 @@ struct ModuleStoreConstant {
   ModuleSymbol target;
   bool initialize = false;
 };
+struct SendableModuleReadConstant {
+  analysis::LexicalSlot slot;
+  ModuleSymbol target;
+  analysis::ModuleDomain domain;
+};
 struct NamedTdzConstant {
   abc::PoolIndex original;
   TextId name;
@@ -65,7 +70,7 @@ struct CarriedExpressionCells {
   NameId value_key;
   std::span<const CarriedCapture> captures{};
 };
-using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant,
+using ExpressionConstant = std::variant<std::monostate, NameId, TextId, AggregateConstant, IterResultConstant, ModuleStoreConstant, SendableModuleReadConstant,
     std::shared_ptr<const ClassTree>, std::shared_ptr<const NamedTdzConstant>>;
 class PhasedDerivedProjection;
 struct ExpressionConstants {

@@ -119,7 +119,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }step(std::get<std::uint64_t>(checked));
     }
     if (!plan.guarded_reads.empty()) {
-      Require(flow == EvaluationFlow::kPhased && plan.cells, Error::kOwnership);
+      Require(flow == EvaluationFlow::kPhased, Error::kOwnership);
       auto proof = analysis::ProveGuardedReads(graph, {bytes, work});
       if (const auto* error = std::get_if<analysis::GuardedReadError>(&proof)) {
         if (*error == analysis::GuardedReadError::kResourceLimit) return Error::kResourceLimit;
@@ -137,8 +137,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         Require(found < evidence.reads.size() && evidence.reads[found] == pair &&
             GuardedPeer(plan, pair.read) == pair.guard && GuardedPeer(plan, pair.guard) == pair.read &&
             GuardedInput(plan, pair.read) && plan.guarded_peers[pair.guard.value]->role == GuardedReadRole::kGuard, Error::kOwnership);
-        const auto cell = plan.cells->cells.operations[pair.read.value];
-        Require(cell && std::holds_alternative<IncomingCell>(plan.cells->cells.cells[cell->value].storage), Error::kOwnership);
+        if (const auto* read = std::get_if<analysis::SendableLoad>(&graph.ops[pair.read.value].operation)) {
+          Require(read->address.depth.value == 0, Error::kOwnership);
+        } else {
+          Require(plan.cells.has_value(), Error::kOwnership);
+          const auto cell = plan.cells->cells.operations[pair.read.value];
+          Require(cell && std::holds_alternative<IncomingCell>(plan.cells->cells.cells[cell->value].storage), Error::kOwnership);
+        }
         const auto& guard = plan.operations[pair.guard.value];
         Require(CheckedReadPlacement(plan, pair.read).has_value() &&
             guard.kind == EvaluationKind::kGuardedCellRead && !guard.consumer && !guard.temporary, Error::kOwnership);

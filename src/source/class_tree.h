@@ -202,6 +202,9 @@ struct ClassTree {
   CallableKind callable = CallableKind::kMethod;
   std::shared_ptr<const analysis::IndexedSendableLiteral> sendable;
   bool sendable_needs_name = false;
+  // The original module storage is represented by this class's outer name.
+  // Set only after checking the entry tree's declaration owner.
+  bool sendable_module_declaration = false;
   std::vector<analysis::ClassSiteId> member_sites;
   std::vector<SendableTypeSpelling> sendable_types;
   std::optional<ClassInitializerCall> initializer_site;

@@ -13,6 +13,8 @@
 #include "deferred_failure.h"
 #include "record_tree.h"
 #include "family_route_failure.h"
+#include "runtime_name.h"
+#include "sendable_module_binding.h"
 #include "sendable_metadata.h"
 #include "abcd/source/module_exports.h"
 
@@ -245,6 +247,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
+    std::vector<std::u16string> class_local_names;
+    std::vector<NameEvidence> class_local_evidence;
+    std::vector<SendableModuleBinding> class_slots;
     const auto aliases = slots->Aliases();
     // Reserve vector arenas and their possible growth allocation together;
     // payloads are charged separately. Name uniqueness uses sorted indices.
@@ -771,6 +776,75 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       class_scope.module_enclosure = enclosure;
       class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
       class_scope.module_local_evidence = local_names->evidence;
+      if (family->sendable_slots && family->sendable_slots->readers &&
+          std::ranges::any_of(*family->sendable_slots->readers, [](auto read) { return read != 0; })) {
+        const auto& module_slots = *family->sendable_slots;
+        const auto& member = family->members.front();
+        if (!member.class_projection || !member.class_projection->sendable_allocation ||
+            module_slots.record != record.offset || module_slots.identity != identity ||
+            module_slots.readers->size() != module_slots.count) return fail(Error::kInitializer);
+        const auto& stores = member.class_projection->sendable_stores;
+        const auto& graph = member.function.Graph();
+        const auto count = module_slots.count;
+        const auto base = class_scope.module_local_names.size();
+        if (names.size() > UINT32_MAX - count) return fail(Error::kRecordBudget);
+        retain(count * (sizeof(SendableModuleBinding) + sizeof(std::u16string_view)) +
+            (base + count) * (sizeof(std::u16string) + sizeof(NameEvidence)));
+        class_slots.resize(count);
+        class_local_names.reserve(base + count);
+        class_local_evidence.reserve(base + count);
+        for (const auto& name : class_scope.module_local_names) {
+          retain((name.size() + 1) * sizeof(char16_t));
+          class_local_names.push_back(name);
+        }
+        class_local_evidence.assign(local_names->evidence.begin(), local_names->evidence.end());
+        std::vector<std::u16string_view> used;
+        used.reserve(count);
+        for (const auto& store : stores) {
+          if (store.slot.value >= count) return fail(Error::kInitializer);
+          if (!(*module_slots.readers)[store.slot.value]) continue;
+          const auto& creation = std::get<analysis::ValueClassCreation>(graph.ops[store.creation.value].operation);
+          const auto resolved = abc::ResolvePoolReference(file, header, index, member.function.Method(),
+              creation.constructor, abc::PoolEntityKind::kMethod);
+          const auto* reference = std::get_if<abc::PoolReference>(&resolved);
+          const auto position = reference ? lookup.Find(reference->offset) : std::nullopt;
+          const auto runtime = position ? RuntimeName(index.methods[position->value]) : std::nullopt;
+          if (!runtime || index.methods[position->value].owner_offset != record.offset) return fail(Error::kInitializer);
+          retain((runtime->size() + 1) * sizeof(char16_t));
+          std::u16string name(runtime->begin(), runtime->end());
+          if (!IsSourceIdentifier(name)) return fail(Error::kInitializer);
+          const auto found = std::lower_bound(order.begin(), order.end(), name,
+              [&](auto i, const auto& key) { return names[i] < key; });
+          // An ESM export with the same spelling has independent storage and
+          // may have its own writes. Only private slots can use this inventory.
+          if (found != order.end() && names[*found] == name) return fail(Error::kInitializer);
+          const auto slot = external + class_local_names.size();
+          class_local_names.push_back(std::move(name));
+          class_local_evidence.push_back(NameEvidence::kMetadata);
+          const auto& spelling = class_local_names.back();
+          auto& binding = class_slots[store.slot.value];
+          if (binding.target) return fail(Error::kInitializer);
+          binding = {store.creation, store.store, ModuleSymbol{owner, {static_cast<std::uint32_t>(slot)}}, spelling};
+          used.push_back(spelling);
+        }
+        std::sort(used.begin(), used.end());
+        if (std::adjacent_find(used.begin(), used.end()) != used.end()) return fail(Error::kInitializer);
+        class_scope.module_local_names = class_local_names;
+        class_scope.module_local_evidence = class_local_evidence;
+        class_scope.sendable_module_bindings = class_slots;
+      }
+      if (!class_slots.empty()) {
+        retain(class_slots.size() * (sizeof(std::string) + sizeof(std::string_view)));
+        lexical_names.reserve(class_slots.size());
+        lexical_views.reserve(class_slots.size());
+        for (const auto& slot : class_slots) if (slot.target) {
+          retain(slot.name.size() + 1);
+          lexical_names.emplace_back(slot.name.begin(), slot.name.end());
+        }
+        for (const auto& name : lexical_names) lexical_views.push_back(name);
+        std::sort(lexical_views.begin(), lexical_views.end());
+        class_scope.record_bindings = lexical_views;
+      }
       auto built = BuildFileFamilyTrees(file, header, index, std::move(*family), *entry_context,
           {budget.bytes}, &context, owner, &lookup, RecoveryMode::kAllowPartial, nullptr, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
@@ -820,7 +894,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         // Record lexical names for the same destination checks as the record route.
         const auto& root = module_family->members[module_family->root.value].tree;
         retain(root.symbols.size() * (sizeof(std::string) + sizeof(std::string_view)));
-        lexical_names.reserve(root.symbols.size()); lexical_views.reserve(root.symbols.size());
+        lexical_views.clear();
+        lexical_names.reserve(lexical_names.size() + root.symbols.size());
+        lexical_views.reserve(lexical_names.size() + root.symbols.size());
         for (const auto& symbol : root.symbols) {
           if (symbol.kind == BindingKind::kModule) continue;
           const auto& name = root.names[symbol.name.value];

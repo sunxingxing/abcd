@@ -94,6 +94,64 @@ try {
     run(compiler, [...options, `--output=${recompiled}`, module]);
     assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [binary])));
   }
+  // Call the same captured read on both sides of the class declaration. The
+  // cloned Sendable module and the ordinary closure both see live storage.
+  const declarations = {
+    ordinary: `export function factory() { return () => Table; }
+globalThis.publish(factory);`,
+    cloned: `export class Lookup {
+  constructor(publish) {
+    "use sendable";
+    publish(() => () => { try { return Table; } catch (error) { return error; } });
+  }
+}
+new Lookup(globalThis.publish);`,
+  };
+  async function observeModuleSlot(file) {
+    let before, read;
+    globalThis.publish = factory => {
+      read = factory();
+      try { before = read(); } catch (error) { before = error; }
+    };
+    try {
+      await import(pathToFileURL(file));
+      const after = read();
+      assert.equal(before.name, 'ReferenceError');
+      assert.equal(after.name, 'Table');
+      assert.equal(after, read());
+      return [before.name, before.message, after.name];
+    } finally {
+      delete globalThis.publish;
+    }
+  }
+  for (const [family, declaration] of Object.entries(declarations)) {
+    const source = `${declaration}\nclass Table { constructor() { "use sendable"; } }`;
+    const input = join(dir, `${family}-slot.mjs`);
+    writeFileSync(input, source);
+    const expected = await observeModuleSlot(input);
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const label = `${family}-slot-${api}-O${opt}`;
+      const options = ['--module', '--merge-abc', '--extension=ts', '--dump-assembly',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--record-name=${label}`];
+      const binary = join(dir, `${label}.abc`);
+      const expectSlot = assembly => {
+        assert.match(assembly, /callruntime\.ldsendablevar\b/);
+        assert.match(assembly, /throw\.undefinedifholewithname (?:"Table"|Table)\s*$/m);
+      };
+      expectSlot(run(compiler, [...options, `--output=${binary}`, input]));
+      const output = join(dir, `${label}-out`);
+      run(structure, [binary, output, '--value-source']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json')))
+        .records.find(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      assert.match(recovered, /^class Table\s*\{/m);
+      const emitted = join(dir, `${label}-recovered.mjs`);
+      writeFileSync(emitted, recovered);
+      assert.deepEqual(await observeModuleSlot(emitted), expected);
+      expectSlot(run(compiler, [...options, `--output=${join(dir, `${label}-again.abc`)}`, emitted]));
+    }
+  }
   function roundtripMutation(label,changed) {
     assert.notEqual(changed,text,label+' mutation located');
     const file=join(dir,label+'.ets'),abc=join(dir,label+'.abc');writeFileSync(file,changed);

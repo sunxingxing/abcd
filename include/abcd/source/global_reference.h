@@ -16,6 +16,7 @@ namespace abcd::source {
 class ModuleEnclosure;
 class RecordCloseFrames;
 class ScriptScopeProof;
+struct SendableModuleBinding;
 enum class NameEvidence : std::uint8_t;
 // Embedding-host trust boundary, not evidence inferred from a name or ABC.
 // Host supplies an initialized immutable lexical binding to this ABC realm's
@@ -83,6 +84,9 @@ struct GlobalScope {
   const HostConstructApplyBinding* construct_apply_binding = nullptr;
   // Borrowed exclusively by this record's synchronous source passes.
   const RecordCloseFrames* close_frames = nullptr;
+  // Physical Sendable module slots, indexed separately from ESM slots. A
+  // populated slot names a candidate in the record's native lexical layer.
+  std::span<const SendableModuleBinding> sendable_module_bindings{};
 };
 
 struct RealmBindingView {
