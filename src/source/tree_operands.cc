@@ -768,6 +768,28 @@ class OperandCheck {
             RequireMeaning(access->kind == CarriedAccessKind::kGuard && access->load &&
                 GuardedPeer(evaluation_, current_) == access->load &&
                 flow_.expressions[access->load->value] == expression, Error::kOperand);
+        } else if constexpr (std::is_same_v<T, analysis::SendableLoad>) {
+          const auto* binding = std::get_if<SendableModuleReadConstant>(&constants_.operations[i]);
+          RequireMeaning(binding && !operation.address.depth.value && binding->slot.value == operation.address.slot.value &&
+              binding->domain == tree_.module_domain && GuardedInput(evaluation_, current_), Error::kOperand);
+          const auto& reference = Node<SymbolExpr>(expression);
+          const auto symbol = reference.symbol;
+          RequireMeaning(reference.loading == analysis::ModuleLoading::kOrdinary && reference.domain == binding->domain &&
+              symbol.value < module_aliases.size() && module_aliases[symbol.value], Error::kOperand);
+          const auto& alias = tree_.modules[*module_aliases[symbol.value]];
+          const auto exit = *GuardedPeer(evaluation_, current_);
+          const auto* name = std::get_if<std::shared_ptr<const NamedTdzConstant>>(&constants_.operations[exit.value]);
+          RequireMeaning(alias.target == binding->target && !alias.local && name && *name && (*name)->spelling &&
+              tree_.symbols[symbol.value].name.value < tree_.names.size() &&
+              next_capture < original_.action_regions.size() && flow_.expressions[exit.value] == expression, Error::kOperand);
+          const auto& spelling = tree_.names[tree_.symbols[symbol.value].name.value];
+          budget_.Step(spelling.size());
+          RequireMeaning(spelling == *(*name)->spelling, Error::kOperand);
+          // Read and guard own one native GetValue. Its abrupt completion
+          // belongs to the original guard, including a user catch if present.
+          const OriginalActionRegionId region{static_cast<std::uint32_t>(next_capture++)};
+          original_.action_regions[region.value] = {expression,current_,exit,current_,symbol,{},OriginalReadKind::kModule};
+          original_.action_region_members[i] = original_.action_region_members[exit.value] = region;
         } else if constexpr (std::is_same_v<T, analysis::ValueLexicalLoad>) {
           if (CarriedOperand(expression, next_capture)) return;
           if (ReceiverCellLoad(graph_, evaluation_, tree_.callable, analysis::OpId{static_cast<std::uint32_t>(i)})) {
@@ -1297,7 +1319,7 @@ class OperandCheck {
               std::is_same_v<T, analysis::ValueEnvironmentPush> ||
               std::is_same_v<T, analysis::ValueEnvironmentPop> ||
               std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
-              std::is_same_v<T, analysis::PushSendableEnvironment> || std::is_same_v<T, analysis::SendableLoad> ||
+              std::is_same_v<T, analysis::PushSendableEnvironment> ||
               std::is_same_v<T, analysis::SendableStore> ||
               std::is_same_v<T, analysis::ValueNop> ||
               std::is_same_v<T, analysis::ValueConcurrentNotification> ||

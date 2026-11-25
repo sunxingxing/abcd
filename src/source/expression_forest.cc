@@ -840,20 +840,22 @@ class ForestBuilder {
     Require(found_module != evaluation_.modules.end() && found_module->pair.read.value == i, Error::kBinding);
     ++next_module_;
     const auto& module = *found_module;
-    const auto found = std::lower_bound(module_order_.begin(), module_order_.end(), module.target,
-                      [&](auto index, auto target) {
-                        Step();
-                        return modules_[index] < target;
-                      });
-    Require(found != module_order_.end() && modules_[*found] == module.target, Error::kBinding);
-    // FunctionTree appends module aliases in this supplied order after the
-    // shared IR bindings. This is a source SymbolId, never an ABC slot.
-    const SymbolId symbol{static_cast<std::uint32_t>(forest_.bindings.symbols.size() + *found)};
-    const auto read = Add(SymbolExpr{symbol, module.read.loading, module.read.domain}, origin);
+    const auto read = Add(SymbolExpr{ModuleReference(module.target), module.read.loading, module.read.domain}, origin);
     const auto expression = module.pair.guard
         ? Combine(read, {graph_.ops[module.pair.guard->value].origin.value}) : read;
     forest_.operations[i] = expression;
     if (module.pair.guard) forest_.operations[module.pair.guard->value] = expression;
+  }
+  SymbolId ModuleReference(ModuleSymbol target) {
+    const auto found = std::lower_bound(module_order_.begin(), module_order_.end(), target,
+                      [&](auto index, auto target) {
+                        Step();
+                        return modules_[index] < target;
+                      });
+    Require(found != module_order_.end() && modules_[*found] == target, Error::kBinding);
+    // FunctionTree appends module aliases in this supplied order after the
+    // shared IR bindings. This is a source SymbolId, never an ABC slot.
+    return {static_cast<std::uint32_t>(forest_.bindings.symbols.size() + *found)};
   }
   bool CanRetainPrefix() {
     // Initial partial construction handles one normal straight-line region.
@@ -1024,7 +1026,9 @@ class ForestBuilder {
     const auto guard = *GuardedPeer(evaluation_, read);
     const TreeOriginId guard_origin{graph_.ops[guard.value].origin.value};
     const auto carried = CarriedBinding(read);
+    const auto* module = std::get_if<SendableModuleReadConstant>(&constants_.operations[read.value]);
     const auto expression = Combine(carried ? CarriedGuard(*carried, guard, origin, guard_origin) :
+        module ? Add(SymbolExpr{ModuleReference(module->target), analysis::ModuleLoading::kOrdinary, module->domain}, origin) :
         Add(SymbolExpr{CellSymbol(read)}, origin), guard_origin);
     forest_.operations[read.value] = forest_.operations[guard.value] = expression;
   }

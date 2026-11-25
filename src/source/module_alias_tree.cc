@@ -12,7 +12,7 @@ void Require(bool condition, Error error) { if (!condition) throw error; }
 
 std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     const ModuleAliases& bindings, const EvaluationPlan& evaluation,
-    const FunctionTree& tree, analysis::SemanticBudget budget) {
+    const FunctionTree& tree, analysis::SemanticBudget budget, std::span<const ModuleSyntax> additional) {
   try {
     auto work = budget.work;
     const auto step = [&](std::uint64_t count = 1) {
@@ -23,7 +23,7 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     Require(tree.value_revision == bindings.revision && tree.cfg_revision == bindings.cfg_revision &&
         evaluation.revision == bindings.revision && evaluation.cfg_revision == bindings.cfg_revision, Error::kRevision);
     Require(evaluation.modules.size() == bindings.evaluations.size() &&
-        tree.modules.size() == bindings.aliases.size() &&
+        tree.modules.size() == bindings.aliases.size() + additional.size() &&
         bindings.names.size() == bindings.aliases.size(), Error::kCoverage);
     for (std::size_t i = 0; i < evaluation.modules.size(); ++i) {
       step();
@@ -32,7 +32,7 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
       Require(actual.pair == expected.pair && actual.read == expected.read &&
           actual.target == expected.target, Error::kTarget);
     }
-    Require(tree.module_scope.has_value() == !bindings.aliases.empty(), Error::kCoverage);
+    Require(tree.module_scope.has_value() == !tree.modules.empty(), Error::kCoverage);
     if (tree.module_scope)
       Require(tree.module_scope->value < tree.scopes.size() &&
           tree.scopes[tree.module_scope->value].kind == ScopeKind::kModule, Error::kTarget);
@@ -63,11 +63,23 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     });
     for (std::size_t i = 0; i < order.size(); ++i) {
       step();
-      const auto& expected = bindings.aliases[i];
       const auto& actual = tree.modules[order[i]];
-      Require((i == 0 || bindings.aliases[i - 1].target < expected.target) &&
-          expected.target.owner == bindings.owner && actual.target == expected.target &&
+      Require((i == 0 || tree.modules[order[i - 1]].target < actual.target) &&
           actual.symbol.value < tree.symbols.size(), Error::kTarget);
+      // Private module class symbols are appended after the complete ESM
+      // inventory. They cannot grant writes to those metadata slots.
+      if (i >= bindings.aliases.size()) {
+        const auto& expected = additional[i - bindings.aliases.size()];
+        const auto& symbol = tree.symbols[actual.symbol.value];
+        Require(expected.target.owner == bindings.owner && actual.target == expected.target && !expected.local && !actual.local &&
+            expected.access == ModuleAccess::kReadOnly && actual.access == expected.access &&
+            symbol.kind == BindingKind::kModule && symbol.scope == *tree.module_scope &&
+            symbol.declaration == DeclarationKind::kConst && symbol.name == expected.name &&
+            symbol.evidence == expected.evidence, Error::kTarget);
+        continue;
+      }
+      const auto& expected = bindings.aliases[i];
+      Require(expected.target.owner == bindings.owner && actual.target == expected.target, Error::kTarget);
       const auto& symbol = tree.symbols[actual.symbol.value];
       Require(next_write == writes.size() || writes[next_write] >= expected.target, Error::kTarget);
       const bool written = next_write < writes.size() && writes[next_write] == expected.target;

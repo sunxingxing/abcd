@@ -26,6 +26,9 @@ struct SendableClassSlots {
   RouteInputIdentity identity;
   abc::EntityOffset record;
   std::uint16_t count;
+  // Mapped module slots that can be read by a non-entry body. Shared by
+  // class families from the same creation inventory.
+  std::shared_ptr<const std::vector<std::uint8_t>> readers;
   bool operator==(const SendableClassSlots&) const = default;
 };
 // File-backed conditional method input, NOT a prepared source family. The
