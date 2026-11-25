@@ -22661,3 +22661,23 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
 - 证据见 `build/review/ordered-1/next-7267/response.ExuUw5/` 内的
   `doAction.source-fragment.txt`、`doAction.fragment.json` 和
   `response-comparison.json`。完整源码仍受输入字节码的词法槽范围约束。
+
+### 第 7,267 条的两种异常来路（2026-11-25，Codex）
+
+- 保留原词法链时，外层 `onSuccess` 处理器读取模块日志标签、Promise
+  执行器保存的请求名及 resolve。原始 ABC 与同一草稿的 API 18 O0/O2
+  回编译稿各核对 48 个场景。40 个早期响应、解析、转换和保存失败
+  均记录相同日志并完成为 false，8 个正常场景完成为 true。含同步与
+  延迟回调；测试的输入样例绑定相同模块替身。
+- 关闭失败来路缩短词法链之后，PC 9625 的 `ldlexvar 3,0` 已到达
+  `GlobalEnv`，越过锁定解释器中 `LexicalEnv::Cast` 的类型前提。
+  C++ 与生成的解释器路径均沿实际父链读取。同一帧的异常派发保留该链。
+  PC 9629 的守卫只读取是否为 Hole，无法校验或恢复词法帧。如果执行
+  推进至 PC 9638，随后仍有索引 3 对容量 3 的槽范围问题。
+- 更新部分源码片段，保留捕获链正常来路上的处理器，单独标注两个
+  关闭失败来路。9,648 字节，3,833 条位置映射，处理器内的映射标明
+  适用条件。片段不可执行，正式清单仍标记部分源码。定向
+  `big_close_frame_slot_test` 通过。见
+  `build/review/ordered-1/next-7267/handler.L59r2J/` 下的
+  `doAction.source-fragment.txt`、`doAction.fragment.json`、
+  `ordinary-handler-comparison.json`、`frame-audit.json` 和 `ctest.log`。
