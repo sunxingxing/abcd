@@ -22464,3 +22464,38 @@ S0–S4 已实施，Codex 第十轮复审已 APPROVE。下列各项按审计共�
   `verification.json`、`await-test-red.log`、`await-regression.log` 和
   `logical-baseline.log`。下一条为第 13,458 条 `ImageUtils`（14667393），
   方法 14667701 在 PC 588 的成员调用报 `kLaterEvent`。
+
+### 第 13,458 条的可选读取与急切操作数（2026-11-25，Codex）
+
+- `ImageUtils.frameToImage`（14667701）在较早操作数的合流之后，仍须执行
+  右侧可选读取的 getter，再调用 `slice`。`fb6065d9` 重放已核对的谓词
+  前缀，沿规范化使用找到实际接收结果的原始 phi 来边，并让已证明的成员
+  引用保留在它原来所属的外层臂。保留成员读取、实参、调用和抛出次序。
+- 真实记录完整输出 2,494 字节，目标方法有 215 条输入位置映射。API 18
+  O0/O2 回编译与原始 ABC 在各 168 个场景中返回、异常及事件顺序一致。
+  三者的测试副本绑定同样的模块替身。11 项定向 CTest 通过。
+- 第 12,901 至 13,974 条由 1,070/1,074 增至 1,071/1,074，峰值 RSS 为
+  167,067,648 字节。5,355 份已有产物逐字节一致。`SGCertModule` 的赋值
+  源码和两份位置映射有变化。两份源码均通过 SDK API 18 O0/O2，旧稿与新稿
+  在 336 个 Node 场景中的返回、异常和事件顺序一致。两版在较大参数量的
+  独立合流探针中仍在委托给最终成员引用时拒绝，见形状限制审计。
+- 证据在 `build/review/ordered-12901/next-13458/` 的 `range-comparison.json`、
+  `source-verification.json`、`native-comparison.json`、`sgcert-behavior.json`
+  和 `final-ctest.log`。下一条为 `H5Application`（14730837），入口方法
+  14731337 在 PC 191 的 `kForOfRecovery` 控制所有权核对失败。
+
+### 第 6,463 条当前分支复验（2026-11-25，Codex）
+
+- 当前构建经正常记录入口连续五次完整导出 `filterVerifiableCredentials`
+  （9099169），方法墙钟时间为 767.1 至 772.6 毫秒。`--function-source`
+  同样返回完整记录语境，34,139 字节源码及该方法的 6,018 条原始位置映射
+  与记录入口逐字节相同，`big_filter_credentials_test` 通过。
+- 对原始 ABC 与按记录生成源码的 API 18 O0/O2 回编译稿各运行 23 个场景。
+  绑定同样模块替身后，返回值、异常和事件顺序全部一致。
+- 第 6,201 至 6,500 条为 300/300 完整，峰值 RSS 为 190,300,160 字节。
+  对比紧接 `fb6065d9` 前的构建，清单和 1,500 份产物均逐字节相同。对比
+  `93480410` 后的旧快照有四条记录的源码和位置映射变化，凭证筛选方法
+  所在记录的产物逐字节相同。证据在
+  `build/review/fix-6463/requested-final.rA59lxiL/` 的 `repeats.json`、
+  `verification.json`、`ctest.log`、`range-comparison.json` 和
+  `range-vs-pre-image.json`。
