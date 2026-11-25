@@ -837,7 +837,10 @@ class OperandSelections {
         Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
       }
       const bool local_stage = corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer);
-      if (local_stage || !corridors_.SameCatch(callee, consumer)) {
+      // An initialized binding read still precedes every argument, but has
+      // no exceptional exit to compare with the invocation's dispatch.
+      const bool split_catch = EvaluationMayThrow(graph_, plan_, callee) && !corridors_.SameCatch(callee, consumer);
+      if (local_stage || split_catch) {
         separate_stages = execution == consumer &&
             StagedReference(region, consumer, input, callee, *result->commit);
         if (!separate_stages) {
