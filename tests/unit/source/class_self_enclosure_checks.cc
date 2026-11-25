@@ -376,7 +376,8 @@ void CheckClassSelfEnclosure(const corpus::AbcFile& file,
       const auto method = tree.method;
       ++tree.method.value; reject(); tree.method = method;
       const auto binding = tree.class_inner->binding;
-      ++tree.class_inner->binding.slot.value; reject(); tree.class_inner->binding = binding;
+      ++std::get<ClassInnerBinding>(tree.class_inner->binding).slot.value;
+      reject(); tree.class_inner->binding = binding;
       const auto inner = tree.class_inner->name;
       for (auto& symbol : tree.symbols) {
         if (symbol.kind == BindingKind::kClassInner) {

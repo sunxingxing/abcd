@@ -1,3 +1,4 @@
+#include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/cell_plan.h"
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/cell_initialization.h"
@@ -5,6 +6,7 @@
 #include "../../../src/source/evaluation_aliases.h"
 #include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/expression_forest.h"
+#include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/value_simplify.h"
 #include "abcd/analysis/value_import.h"
 #include "analysis/ssa_fixture.h"
@@ -309,7 +311,9 @@ void ReadSnapshot() {
   const auto syntax = *expressions.operations[kCellReadOperation];
   test::Check(std::get<SymbolExpr>(expressions.expressions[syntax.value].expression).symbol == cell);
 }
-std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overwrite, bool expose) {
+enum class FieldFlow { kNormal, kPhased };
+std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overwrite, bool expose,
+    FieldFlow flow_kind) {
   const auto wire = [](abc::Opcode op) { return static_cast<std::uint8_t>(op); };
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 3,
       {.this_slot = true, .new_target_slot = true, .function_slot = true}));
@@ -328,13 +332,38 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
   }
   bytes.push_back(wire(abc::Opcode::kRETURNUNDEFINED));
   const auto body = test::Body(bytes);
-  const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
-  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
-      frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
-  const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  const auto graph = [&]() {
+    if (flow_kind == FieldFlow::kNormal) {
+      const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, frame.registers));
+      const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers,
+          frame.locals, {}, CapturedValues::kReject, {}, ClosureWrites::kLanguage));
+      return std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
+    }
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
+    IdfQuota ssa_work{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+    const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+    const auto locals = std::get<ExceptionLocals>(
+        ProveExceptionLocals(flow, env, {}, {}, ClosureWrites::kLanguage));
+    std::vector<EntryValueFact> entries;
+    for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+      const auto& value = ssa.Values()[i];
+      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+      if (std::holds_alternative<MethodEntry>(value.origin) && reg && *reg == *frame.this_value)
+        entries.push_back({{i}, ValueKinds::Language()});
+    }
+    IdfQuota value_work{kDefaultSemanticWork};
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+        flow, ssa, entries, value_work, {}, PendingExceptionValues::kLanguage, locals.loads));
+    const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+    return std::get<ValueProgram>(ImportPhasedValues({flow, ssa, env, values, proof, frame}));
+  }();
   EvaluationPlan plan{graph.revision, graph.cfg_revision};
   plan.operations.resize(graph.ops.size());
-  plan.cells = std::get<CellEvaluation>(BuildCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage));
+  plan.cells = std::get<CellEvaluation>(flow_kind == FieldFlow::kPhased
+      ? BuildPhasedCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage)
+      : BuildCellEvaluation(graph, {}, IncomingCells::kReject, ClosureWrites::kLanguage));
   const auto build = [&](SemanticBudget budget) {
     auto candidate = plan;
     return BuildEvaluationAliases(graph, candidate, budget);
@@ -489,14 +518,16 @@ int main() {
   for (const auto count : {0U, 1U, 2U, 200U, 201U, 400U, 800U}) {
     const auto work = Run(count); if (count >= 400) test::Check(work < 3 * previous); previous = work;
   }
-  previous = 0;
-  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
-    const auto work = FieldReceiverSnapshots(count, true, false, false);
-    if (count >= 400) test::Check(work < 3 * previous);
-    previous = work;
+  for (const auto flow : {FieldFlow::kNormal, FieldFlow::kPhased}) {
+    previous = 0;
+    for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+      const auto work = FieldReceiverSnapshots(count, true, false, false, flow);
+      if (count >= 400) test::Check(work < 3 * previous);
+      previous = work;
+    }
+    FieldReceiverSnapshots(2, false, true, false, flow);
+    FieldReceiverSnapshots(2, true, false, true, flow);
   }
-  FieldReceiverSnapshots(2, false, true, false);
-  FieldReceiverSnapshots(2, true, false, true);
   DeferredScope(false); DeferredScope(true); Incoming(); Iteration(); ClosurePremise(); ReadSnapshot(); ForwardedStorage();
   UnobservedCallableStore();
 }
