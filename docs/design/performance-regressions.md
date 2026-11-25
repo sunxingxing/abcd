@@ -503,7 +503,34 @@ Release 回归通过，覆盖最大可用编号、缺失链接、选择边及作
 18 项 Release 回归通过。单 worker 的 324 条样本用时 16.03 秒，
 峰值 198,705,152 字节，源码逐字节一致。八并发整包用时 93.21 秒，峰值
 560,922,624 字节，13,965 份源码逐字节一致。八并发峰值比上轮减少
-6,651,904 字节，仍超过 30% 增幅门槛。完整单 worker 只沿用上一轮验收，
-本轮单 worker 仅测了固定样本。证据见 `build/review/shared-projection/`
+6,651,904 字节，仍超过 30% 增幅门槛。单 worker 整包为 408.13 秒、
+340,852,736 字节，13,965 份源码逐字节一致，首次正式导出的 RSS 增幅
+约 17.2%。证据见 `build/review/shared-projection/`
 下的 `typed-flow-event-tests.log`、`typed-flow-sample.time`、
-`typed-eight.time` 和 `typed-eight-compare.log`。
+`typed-eight.time`、`typed-one.time` 及两档逐字节对照日志。
+
+### 并发分配器对照
+
+用原紧凑邻接 Release 构建对照 macOS 分配器设置。仅启用 `MallocSpaceEfficient`
+的八并发为 104.29 秒、482,066,432 字节。再限制为两个 magazine 后，为
+104.26 秒、444,071,936 字节。两次 `DIYMerger.startMerge` 都在 2 秒截止时
+退出，部分源码增加一条。默认设置的对照为 93.94 秒、567,574,528 字节。
+
+对事件编号压缩后的构建临时链接 mimalloc v3.6.1，版本为
+`56dc5eb80145f9a3ba7ca23d47c6a248b9d8586c`。八并发为 86.81 秒、
+587,939,840 字节，13,965 份源码逐字节一致。立即清理空闲页的对照为
+95.36 秒、624,852,992 字节，`startMerge` 再次超时。正式构建使用系统默认
+分配器。对照见 `build/review/shared-projection/` 下的 `scalable-two.time`、
+`space-efficient.time`、`mimalloc-eight.time` 和 `mimalloc-purge.time`。
+
+### 投影重建按提交来源归因
+
+记录 324 条固定输入，每次按实际调用位置和已失效图的最后一次语义提交分类。
+13,947 次投影中，6,420 次为初次获取当前图，1,377 次是在死定义清理后取得
+新修订，1,869 次用于声明试验。其中死定义清理后的重建占样本投影 CPU 约
+0.360 秒。后续分析必须使用编辑后真实保留的引用、声明和完成关系。
+归因见 `build/review/shared-projection/projection-revision-probe/ranked.log`。
+
+对绑定激活转换尝试合并基于类型的分派。18 项回归通过，四次各 324 份
+样本逐字节一致。两次基线 15.83、15.73 秒，候选 16.57、15.77 秒，
+保留原实现。数据在同目录 `transfer-*.time`。
