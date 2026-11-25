@@ -47,10 +47,15 @@ class MethodTiming {
   MethodTiming(const MethodTiming&) = delete;
   MethodTiming& operator=(const MethodTiming&) = delete;
 
-  // Called by shared traversal/analysis probes. Slow warnings and expiry use
-  // real monotonic time; the sampling counter has no admission semantics.
+  // Clock polling is sampled independently of work and memory admission.
+  // A caller with a tight local traversal can debit a group of visits at once.
+  template <unsigned Visits = 1>
   static void Poll() {
-    if (active_ && !--active_->checks_) Checkpoint();
+    static_assert(Visits > 0 && Visits <= kClockPollInterval);
+    if (auto* method = active_) {
+      if (method->checks_ > Visits) method->checks_ -= Visits;
+      else method->Check(method->Now());
+    }
   }
   static void Checkpoint() {
     if (active_) active_->Check(active_->Now());

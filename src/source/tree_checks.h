@@ -14,7 +14,12 @@ class TreeCheckBudget {
  public:
   explicit TreeCheckBudget(analysis::SemanticBudget budget) : initial_(budget), remaining_(budget) {}
   void Step(std::uint64_t count = 1) {
-    MethodTiming::Poll();
+    // Check at the first visit of every traversal and amortize thread-local
+    // lookup on its hot path. Work still decrements at every visit.
+    if (!--visits_until_poll_) {
+      visits_until_poll_ = kTimingPollVisits;
+      MethodTiming::Poll<kTimingPollVisits>();
+    }
     if(count>remaining_.work) {
       PrintCharge(TreePrintBudgetKind::kWork,count,remaining_.work,initial_.work);
       throw TreeStructureError::kWorkLimit;
@@ -46,9 +51,11 @@ class TreeCheckBudget {
   [[nodiscard]] std::uint64_t Work() const { return initial_.work - remaining_.work; }
   [[nodiscard]] analysis::SemanticBudget Remaining() const { return remaining_; }
  private:
+  static constexpr unsigned kTimingPollVisits = 32;
   analysis::SemanticBudget initial_;
   analysis::SemanticBudget remaining_;
   std::size_t peak_bytes_=0;
+  unsigned visits_until_poll_ = 1;
 };
 
 // Scope activation uses one slot per distinct spelling. SymbolId references
