@@ -164,7 +164,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const auto& method = index.methods[position];
     Require(!sendable_slots || (sendable_slots->identity == identity &&
         sendable_slots->record == method.owner_offset && sendable_slots->count &&
-        context.ModuleDomain() == analysis::ModuleDomain::kOrdinary && !context.IsModuleEntry()),
+        modules && !context.IsModuleEntry()),
         Error::kIdentity);
     const auto slot_count = sendable_slots ? std::optional{sendable_slots->count} : std::nullopt;
     if (modules) {

@@ -66,7 +66,8 @@ class FamilyReader {
                   const CaptureStorage* root_storage,
                   ClassRootBinding root_binding,
                   FamilySourceDestination destination, IteratorSurface iterator_surface,
-                  LexicalBindingMode lexical_bindings) {
+                  LexicalBindingMode lexical_bindings,
+                  const SendableClassSlots* sendable_slots) {
     class_sites_ = class_sites;
     class_mode_ = classes;
     iterator_surface_ = iterator_surface;
@@ -83,8 +84,31 @@ class FamilyReader {
     root_ = method_;
     Admit(1, sizeof(FamilyReader));
     Step(); // Preserve the family-stage work gate before reading any child input.
-    const auto root_site = root_creator.Phase() && owner ? root_creator.Site(*owner) : std::nullopt;
-    const auto inherited = root_site ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
+    if (sendable_slots && root_creator) Step(std::bit_width(root_creator.Instructions().size()) + 1);
+    const auto root_site = (root_creator.Phase() || (sendable_slots && root_creator)) && owner
+        ? root_creator.Site(*owner) : std::nullopt;
+    if (sendable_slots) {
+      // The class context is resolved from this original creator, not from the
+      // target's declared record alone. Ark RuntimeCreateSharedClass and
+      // DefineMethodInLiteral copy this module's head into the cloned module;
+      // ordinary descendants keep their creator's module. The slot census
+      // excludes later head replacement in either lineage.
+      Require(root_site && IsModuleFamilyDestination(result_.destination) &&
+          owner->HasClassCaptureRoot() && owner->Identity() == sendable_slots->identity &&
+          root_creator.Identity() == sendable_slots->identity && sendable_slots->identity == identity_ &&
+          root_creator.Record() == sendable_slots->record && entry.owner_offset == sendable_slots->record,
+          Error::kOccurrence);
+      const auto creator_method = root_creator.Method();
+      if (const auto* site = owner->ConstructorSite()) Require(site->creator == creator_method, Error::kOccurrence);
+      else if (const auto* site = owner->ClassSite()) Require(site->creator == creator_method, Error::kOccurrence);
+      else {
+        const auto* creation = owner->CreationSite();
+        Require(creation && creation->creator == creator_method, Error::kOccurrence);
+      }
+      result_.sendable_slots = *sendable_slots;
+    }
+    const auto inherited = root_site && root_creator.Phase()
+        ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
     auto function = ReadMethod(root, owner, InputCaptureMode::kConditional,
                                root_modules, inherited ? &*inherited : nullptr);
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
@@ -382,6 +406,11 @@ class FamilyReader {
       Add(std::move(child), std::move(context), std::move(incoming), target);
       stack_.back().carried_environment = carried_environment;
     }
+    // A module may only read its slots inside class bodies, prepared after the
+    // DFS. Complete the same census before releasing this entry's input.
+    if (result_.members.front().class_projection &&
+        result_.members.front().class_projection->sendable_allocation)
+      (void)ProveModuleClassSlots(root);
     BindEvaluations(owner, root_creator, root_storage, root_binding);
     if (file_.CheckUnchanged()) Fail(FunctionFileFailure{FunctionFileError::kChanged});
     result_.allocated_bytes = budget_.bytes - bytes_;
@@ -579,6 +608,7 @@ class FamilyReader {
     if (!body) return writes;
     const auto frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
     for (const auto& instruction : body->instructions) {
+      MethodTiming::Poll();
       Step();
       const auto operation = analysis::LiftLexicalInstruction(instruction.decoded, frame_size);
       if (writes ? std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
@@ -605,38 +635,51 @@ class FamilyReader {
   }
   const SendableClassSlots* ModuleClassSlots(const FunctionContext& owner) {
     const auto& method = index_.methods[owner.Position().value];
-    if (!modules_ || !class_sites_ || class_mode_ != FamilyClassMode::kRetainRoot || result_.members.empty() ||
-        !IsModuleFamilyDestination(result_.destination) ||
+    if (owner.IsModuleEntry()) return nullptr;
+    if (result_.sendable_slots)
+      return result_.sendable_slots->record == method.owner_offset &&
+          VisitsSendableStorage(method, SendableStorageAccess::kRead) ? &*result_.sendable_slots : nullptr;
+    if (result_.members.empty() || sendable_slots_checked_ ||
         owner.ModuleDomain() != analysis::ModuleDomain::kOrdinary) return nullptr;
+    const auto* entry = result_.members.front().function.Phase();
+    if (!entry || !entry->IsModuleEntry() || entry->Record() != method.owner_offset ||
+        !entry->Phases().SendableEnvironments() ||
+        entry->Phases().SendableEnvironments()->flow.allocations.empty() ||
+        !VisitsSendableStorage(method, SendableStorageAccess::kRead)) return nullptr;
+    return ProveModuleClassSlots(owner.Position());
+  }
+  const SendableClassSlots* ProveModuleClassSlots(abc::MethodPosition position) try {
+    if (result_.sendable_slots) return &*result_.sendable_slots;
+    if (sendable_slots_checked_ || !modules_ || !class_sites_ ||
+        class_mode_ != FamilyClassMode::kRetainRoot ||
+        !IsModuleFamilyDestination(result_.destination)) return nullptr;
     auto& root = result_.members.front();
     const auto* entry = root.function.Phase();
-    if (!entry || !entry->IsModuleEntry() || entry->Record() != method.owner_offset) return nullptr;
-    const auto& topology = entry->Phases().SendableEnvironments();
-    if (!topology || topology->flow.allocations.empty() ||
-        (sendable_slots_checked_ && !sendable_slots_) ||
-        !VisitsSendableStorage(method, SendableStorageAccess::kRead)) return nullptr;
-    if (sendable_slots_) return &*sendable_slots_;
+    const auto record_offset = index_.methods[position.value].owner_offset;
+    if (!entry || !entry->IsModuleEntry() || entry->Record() != record_offset) return nullptr;
     sendable_slots_checked_ = true;
-    if (!modules_->OrdinarySynchronous(file_, method.owner_offset)) return nullptr;
+    MethodTiming timing(root.function.Method(), root.function.Elapsed());
+    if (!modules_->OrdinarySynchronous(file_, record_offset)) return nullptr;
     // A hoisted function can be discovered before the first class barrier.
     // Both discovery orders borrow the same creator projection.
     if (!root.class_projection) PrepareClassProjection(root, FileFamily::kRoot);
     if (!root.class_projection->sendable_allocation) return nullptr;
     const auto count = std::get<analysis::PushSendableEnvironment>(
         root.function.Graph().ops[root.class_projection->sendable_allocation->value].operation).slots;
-    // Hold the original module topology fixed for the ordinary-family route.
+    // Hold the original head fixed for both ordinary and cloned module users.
     // Any write or publication of a new head by another body invalidates the
     // class-only premise, even when that body is outside this family.
     // Metadata records are sorted by entity offset and own contiguous methods.
     Step(std::bit_width(index_.records.size()) + 1);
-    const auto record = std::lower_bound(index_.records.begin(), index_.records.end(), method.owner_offset,
+    const auto record = std::lower_bound(index_.records.begin(), index_.records.end(), record_offset,
         [](const auto& item, auto offset) { return item.offset < offset; });
-    if (record == index_.records.end() || record->offset != method.owner_offset ||
-        record->first_method > owner.Position().value ||
+    if (record == index_.records.end() || record->offset != record_offset ||
+        record->first_method > position.value ||
         record->method_count > index_.methods.size() - record->first_method ||
-        owner.Position().value - record->first_method >= record->method_count) return nullptr;
+        position.value - record->first_method >= record->method_count) return nullptr;
     const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
     for (const auto& candidate : methods) {
+      MethodTiming::Poll();
       Step(2 * std::bit_width(sites_.Size()) + std::bit_width(class_sites_->OpenCreatorCount()) +
           std::bit_width(sites_.OpenLiteralCreatorCount()) + 4);
       if (candidate.owner_offset != record->offset ||
@@ -646,13 +689,17 @@ class FamilyReader {
            VisitsSendableStorage(candidate, SendableStorageAccess::kWrite)))
         return nullptr;
       for (const auto id : sites_.FromCreator(candidate.offset)) {
+        MethodTiming::Poll();
         Step(); const auto* site = sites_.At(id);
         if (!site || site->resolved.position.value >= index_.methods.size() ||
             index_.methods[site->resolved.position.value].owner_offset != record->offset) return nullptr;
       }
     }
-    sendable_slots_.emplace(SendableClassSlots{identity_, record->offset, count});
-    return &*sendable_slots_;
+    timing.Finish();
+    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count});
+    return &*result_.sendable_slots;
+  } catch (const MethodTimeout& timeout) {
+    throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
   }
   std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
       std::span<const CloseCaptureDemand> demands, CaptureCreation occurrence) {
@@ -967,7 +1014,6 @@ class FamilyReader {
   ModuleOwnerId module_owner_;
   const analysis::ClassMethodSites* class_sites_ = nullptr;
   FileFamily result_;
-  std::optional<SendableClassSlots> sendable_slots_;
   bool sendable_slots_checked_ = false;
   FamilyClassMode class_mode_ = FamilyClassMode::kReject;
   IteratorSurface iterator_surface_ = IteratorSurface::kNative;
@@ -990,9 +1036,11 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     const ParentModuleInput* root_modules, FunctionOwnerId first_owner,
     ClassCreator root_creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
-    FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings) {
+    FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
+    const SendableClassSlots* sendable_slots) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(
-      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding, destination, iterator_surface, lexical_bindings);
+      root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding,
+      destination, iterator_surface, lexical_bindings, sendable_slots);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

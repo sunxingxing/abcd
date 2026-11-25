@@ -18,13 +18,15 @@ enum class PhasedFileError : std::uint8_t {
 };
 using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
     abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError>;
-// Family-owned premise for ordinary functions in one native module. A single
-// entry allocation and the entire write census bound its cells to Hole or
-// a language class value. This input fact grants no source binding or elision.
+// Family-owned premise for one native module's Sendable environment. Ordinary
+// functions and verified Sendable creations share the original head reference.
+// A single entry allocation and the write census bound cells to Hole or a
+// language class value. This input fact grants no source binding or elision.
 struct SendableClassSlots {
   RouteInputIdentity identity;
   abc::EntityOffset record;
   std::uint16_t count;
+  bool operator==(const SendableClassSlots&) const = default;
 };
 // File-backed conditional method input, NOT a prepared source family. The
 // immutable heap owner keeps working body, phase analyses and capture scopes
