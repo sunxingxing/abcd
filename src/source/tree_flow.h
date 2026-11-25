@@ -157,7 +157,7 @@ struct TreeFlow {
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     analysis::SemanticBudget budget = {}, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
-    const CarriedExpressionCells* incoming = nullptr);
+    const CarriedExpressionCells* incoming = nullptr, TreeControlCheck control_check = TreeControlCheck::kFresh);
 // Checks the actual tree against freshly verified original exceptional control
 // and staged copies. Same expression/ABI limitations as normal flow above.
 // Exceptional indexing/traversal adds O(B + E + O + V + R + C) work/storage

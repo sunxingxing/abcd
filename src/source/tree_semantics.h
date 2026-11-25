@@ -37,7 +37,7 @@ struct TreeSemantics {
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget = {},
-    TreeSemanticFailure* failure = nullptr);
+    TreeSemanticFailure* failure = nullptr, TreeControlCheck control_check = TreeControlCheck::kFresh);
 // Same conditional correspondence contract, with original phase/region evidence.
 // Does not authorize finally recognition, suspension lowering or publication.
 [[nodiscard]] std::variant<TreeSemantics, TreeSemanticError> VerifyExceptionTreeSemantics(

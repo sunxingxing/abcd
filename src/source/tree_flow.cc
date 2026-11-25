@@ -3136,7 +3136,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
         return Error::kControl;
       }
       checked.Step(std::get<std::uint64_t>(regions));
-    } else if (!exceptions) {
+    } else if (!exceptions && control_check == TreeControlCheck::kFresh) {
       const auto regions = VerifyControlPlan(graph, control, checked.Remaining());
       if (const auto* error = std::get_if<ControlError>(&regions)) {
         if (*error == ControlError::kResourceLimit) return Error::kResourceLimit;
@@ -3202,8 +3202,8 @@ std::variant<TreeFlow, TreeFlowError> VerifyTreeFlow(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     analysis::SemanticBudget budget, TreeLocation* failure_location, TreeCensusFailure* census,
-    const CarriedExpressionCells* incoming) {
-  return VerifyFlow(graph, control, evaluation, tree, budget, nullptr, TreeControlCheck::kFresh, failure_location, census, incoming);
+    const CarriedExpressionCells* incoming, TreeControlCheck control_check) {
+  return VerifyFlow(graph, control, evaluation, tree, budget, nullptr, control_check, failure_location, census, incoming);
 }
 std::variant<TreeFlow, TreeFlowError> VerifyExceptionTreeFlow(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
