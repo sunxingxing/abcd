@@ -26,7 +26,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
       budget.Step();const auto query=queries[i];
       RequireTree(query.current.value<flow.bindings.size(),Error::kBinding);
       const auto& binding=flow.bindings[query.current.value];result.queries[i]=FlowUnitRelation::kUnmodeled;
-      if(!flow.scopes||query.original.value>=flow.scopes->regions.size()||
+      if(!flow.scopes||query.original.value>=flow.scopes->Regions().size()||
           flow.BindingUnit(query.current)!=FlowUnitCapability::kCurrent)continue;
       if(const auto* scope=std::get_if<ScopeBindingLifetime>(&binding.lifetime);scope&&scope->scope==query.original&&!query.reset) {
         // Equal reset functions prove identity for all traces, including

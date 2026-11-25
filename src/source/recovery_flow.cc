@@ -27,7 +27,8 @@
 #include "switch_syntax.h"
 #include "template_tree.h"
 namespace abcd::source {
-RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
+namespace {
+void VerifyRecoveryFlowInputs(const FunctionTree& tree,
     const OriginalFlow* original, TreeCheckBudget& budget) {
   if (tree.class_inner) VerifyClassInnerScope(tree, budget);
   VerifyAllSwitchSyntax(tree, budget);
@@ -42,7 +43,14 @@ RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
       VerifyParameterDefaultInput(tree, *original->parameter_defaults, budget);
   }
   if (tree.parameter_expressions) VerifyParameterExpressionTree(tree, budget);
-  return RecoveryFlowInputs(tree, original);
+}
+}
+RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
+    const OriginalFlow* original, TreeCheckBudget& budget) {
+  VerifyRecoveryFlowInputs(tree, original, budget);
+  const auto before=budget.ActiveBytes();
+  auto lexical=BuildLexicalFlowIndex(tree,budget);
+  return RecoveryFlowInputs(tree,original,std::move(lexical),budget.ActiveBytes()-before);
 }
 bool RecoveryFlowInputs::Matches(const FunctionTree& tree, const OriginalFlow* original) const {
   return tree_ == &tree && original_ == original &&
@@ -136,7 +144,7 @@ class FlowBuilder {
     if (projection_.checked_inputs)
       RequireTree(projection_.checked_inputs->Matches(tree_, projection_.original), Error::kOwnership);
     else
-      (void)RecoveryFlowInputs::Verify(tree_, projection_.original, budget_);
+      VerifyRecoveryFlowInputs(tree_, projection_.original, budget_);
     std::optional<CanonicalBindingProjection> owned_bindings;
     if (projection_.canonical_bindings) {
       RequireTree(projection_.canonical_bindings->Matches(
@@ -354,7 +362,11 @@ class FlowBuilder {
     result.identity=tree_.identity;result.value_revision=tree_.value_revision;result.cfg_revision=tree_.cfg_revision;
     result.entry=entry_;result.terminal=terminal_;
     const auto before_scopes=budget_.ActiveBytes();
-    auto flow_scopes=MakeFlowScopes(tree_,budget_);flow_scopes->events=std::move(scope_events_);
+    // The original scope parent forest is unchanged by a source proposal.
+    // Each graph still owns its activation points and native loop scopes.
+    auto flow_scopes=projection_.checked_inputs ?
+        MakeFlowScopes(projection_.checked_inputs->LexicalIndex(),budget_) : MakeFlowScopes(tree_,budget_);
+    flow_scopes->events=std::move(scope_events_);
     if(native_scopes_){IndexFlowLoopScopes(*flow_scopes,loop_scopes_,budget_);flow_scopes->loop_events=std::move(loop_scope_events_);}
     const auto scope_bytes=budget_.ActiveBytes()-before_scopes;
     result.scopes=std::move(flow_scopes);

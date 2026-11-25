@@ -577,13 +577,19 @@ class RecoveryFlowInputs {
   [[nodiscard]] static RecoveryFlowInputs Verify(const FunctionTree&,
       const OriginalFlow*, TreeCheckBudget&);
   [[nodiscard]] bool Matches(const FunctionTree&, const OriginalFlow*) const;
+  [[nodiscard]] const std::shared_ptr<const LexicalFlowIndex>& LexicalIndex() const { return lexical_; }
+  [[nodiscard]] std::size_t LexicalIndexBytes() const { return lexical_bytes_; }
  private:
-  RecoveryFlowInputs(const FunctionTree& tree, const OriginalFlow* original)
-      : tree_(&tree), original_(original), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
+  RecoveryFlowInputs(const FunctionTree& tree, const OriginalFlow* original,
+      std::shared_ptr<const LexicalFlowIndex> lexical, std::size_t lexical_bytes)
+      : tree_(&tree), original_(original), value_(tree.value_revision), cfg_(tree.cfg_revision),
+        lexical_(std::move(lexical)), lexical_bytes_(lexical_bytes) {}
   const FunctionTree* tree_;
   const OriginalFlow* original_;
   analysis::IrRevision value_;
   analysis::CfgRevision cfg_;
+  std::shared_ptr<const LexicalFlowIndex> lexical_;
+  std::size_t lexical_bytes_;
 };
 // Temporary migration adapter, explicitly not the canonical semantic input.
 // Effect summaries bootstrap conservatively and refine from shared flow
@@ -670,8 +676,9 @@ struct RecoveryFlow {
       else if constexpr(std::is_same_v<T,CompletionOnlyLifetime>)return FlowUnitCapability::kCompletionOnly;
       else if constexpr(std::is_same_v<T,UnmodeledBindingLifetime>)return FlowUnitCapability::kUnmodeled;
       else if constexpr(std::is_same_v<T,ScopeBindingLifetime>) {
-        return scopes&&scopes->events.size()==events.size()&&unit.scope.value<scopes->regions.size()&&
-            scopes->regions[unit.scope.value].first<scopes->regions[unit.scope.value].last?
+        const auto regions=scopes?scopes->Regions():std::span<const FlowScopeRegion>{};
+        return scopes&&scopes->events.size()==events.size()&&unit.scope.value<regions.size()&&
+            regions[unit.scope.value].first<regions[unit.scope.value].last?
             FlowUnitCapability::kCurrent:FlowUnitCapability::kUnmodeled;
       } else {
         static_assert(std::is_same_v<T,LoopBindingLifetime>);

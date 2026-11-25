@@ -29,6 +29,10 @@ struct FlowScopeRegion {ScopePosition first,last;};
 // Heavy paths partition the same forest. Positions are explicit index
 // mappings, not ScopeId/StmtId casts; ancestor path differences take O(log S).
 struct FlowScopePath {std::optional<ScopePosition> parent;ScopePosition head;std::uint32_t depth=0;};
+struct LexicalFlowIndex {
+  std::vector<FlowScopeRegion> regions;
+  std::vector<FlowScopePath> paths;
+};
 enum class FlowScopePhase : std::uint8_t {kBefore,kAfter};
 enum class FlowUnitPresence : std::uint8_t {kActive,kInactive,kUnmodeled,kCompletionOnly};
 enum class FlowUnitTransfer : std::uint8_t {kPreserved,kEnded,kUnmodeled};
@@ -39,17 +43,24 @@ enum class FlowUnitCapability : std::uint8_t {kCurrent,kCompletionOnly,kUnmodele
 // containment, never runtime cell equality. Unknown cleanup must retain value
 // demand while invalidating substitutions, rather than pretend a definite exit.
 struct FlowScopes {
-  std::vector<FlowScopeRegion> regions;
-  std::vector<FlowScopePath> paths;
+  std::shared_ptr<const LexicalFlowIndex> lexical;
   std::vector<FlowScopeEvent> events;
   std::vector<FlowScopeRegion> loop_regions;
   std::vector<FlowScopePath> loop_paths;
   std::vector<FlowLoopScopeEvent> loop_events;
+  [[nodiscard]] std::span<const FlowScopeRegion> Regions() const {
+    return lexical ? std::span<const FlowScopeRegion>{lexical->regions} : std::span<const FlowScopeRegion>{};
+  }
+  [[nodiscard]] std::span<const FlowScopePath> Paths() const {
+    return lexical ? std::span<const FlowScopePath>{lexical->paths} : std::span<const FlowScopePath>{};
+  }
   [[nodiscard]] FlowUnitPresence Presence(ScopeId,FlowPoint,FlowScopePhase) const;
   [[nodiscard]] FlowUnitTransfer Transfer(ScopeId,FlowPoint,FlowPoint) const;
   [[nodiscard]] FlowUnitPresence LoopPresence(StmtId,FlowPoint,FlowScopePhase) const;
   [[nodiscard]] FlowUnitTransfer LoopTransfer(StmtId,FlowPoint,FlowPoint) const;
 };
+[[nodiscard]] std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree&,TreeCheckBudget&);
+[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex>,TreeCheckBudget&);
 [[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree&,TreeCheckBudget&);
 void IndexFlowLoopScopes(FlowScopes&,std::span<const std::optional<FlowLoopScope>>,TreeCheckBudget&);
 }
