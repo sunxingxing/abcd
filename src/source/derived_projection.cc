@@ -74,8 +74,9 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       explicit_calls += std::holds_alternative<SuperSpread>(instruction.operation) ||
           std::holds_alternative<SuperRange>(instruction.operation);
     }
-    // Select from the actual protocol, never retry a failed range proof under
-    // a more permissive form. Both share normal-flow initialization analysis.
+    // Choose from the actual protocol. A unique spread can use the compact
+    // dominance proof while it establishes every return. Other return routes
+    // require the existing explicit receiver and edge-specific value proof.
     std::optional<RangeDerivedConstructor> range_proof;
     const auto proof = [&]() -> std::variant<abc::CodeOffset, DerivedConstructorError> {
       if (implicit || explicit_forward) {
@@ -84,10 +85,13 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         return graph.origins[graph.ops[call.value].origin.value].pc;
       }
       if (spread && explicit_calls == 1) {
-        const auto checked = ProveSpreadDerivedConstructor(function.body, function.frame,
-            {budget.bytes, budget.work}, function.input.Identity().profile, preserved.sites);
-        if (const auto* error = std::get_if<DerivedConstructorError>(&checked)) return *error;
-        return std::get<SpreadDerivedConstructor>(checked).super_pc;
+        const auto checked = ProveSpreadDerivedConstructor(
+            function.body, function.frame, {budget.bytes, budget.work},
+            function.input.Identity().profile, preserved.sites);
+        if (const auto* initialized = std::get_if<SpreadDerivedConstructor>(&checked))
+          return initialized->super_pc;
+        const auto error = std::get<DerivedConstructorError>(checked);
+        if (error != DerivedConstructorError::kReturn) return error;
       }
       auto checked = spread ? ProveExplicitConstructorProtocol(function.body, function.frame,
           function.input.Input(), {budget.bytes, budget.work}) : ProveRangeDerivedConstructor(
