@@ -481,6 +481,9 @@ class CompiledSources(unittest.TestCase):
  def test_cyclic_derived_receivers(self):
   self.check_sources({'cyclic_derived_receivers': 'cyclic_derived_receivers.mjs'})
 
+ def test_explicit_super_branches(self):
+  self.check_sources({'explicit_super_branches': 'explicit_super_branches.mjs'})
+
  def test_sources(self):
   self.check_sources(SUITES)
 
@@ -495,7 +498,7 @@ class CompiledSources(unittest.TestCase):
       self.assertEqual(sha(abc), fixture['sha256'])
       self.assertEqual(sha(source), fixture['source_sha256'])
       out = Path(temporary) / f'{suite}-{i}'
-      subprocess.run([BUILD / 'abc_structure', abc, out, '--value-source'], check=True, capture_output=True)
+      subprocess.run([BUILD / 'abc_structure', abc, out, '--debug-artifacts'], check=True, capture_output=True)
       records = [r for r in json.loads((out / 'manifest.json').read_text())['records'] if r.get('source_status') != 2]
       self.assertEqual(len(records), 1)
       self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))

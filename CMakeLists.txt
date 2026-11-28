@@ -644,7 +644,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py)
     add_test(NAME isa_cyclic_derived_receivers_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_cyclic_derived_receivers)
-    set_tests_properties(isa_compiled_sources_test isa_cyclic_derived_receivers_source_test
+    add_test(NAME isa_explicit_super_branches_source_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/compiled_sources_test.py CompiledSources.test_explicit_super_branches)
+    set_tests_properties(isa_compiled_sources_test isa_cyclic_derived_receivers_source_test isa_explicit_super_branches_source_test
       PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME big_decision_prefix_test COMMAND ${CMAKE_COMMAND} -E env
       ABCD_SOURCE_TOOL=$<TARGET_FILE:abc_structure> ${Python3_EXECUTABLE}

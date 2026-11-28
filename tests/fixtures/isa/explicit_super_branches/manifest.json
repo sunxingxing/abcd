@@ -1,0 +1,41 @@
+{
+  "compiler_sha256": "c6b1c2ee6bc422d6b4af843a1e43e94c2c2272942b0664e25a0a2a178988f1d4",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/explicit_super_branches/branches-O0.abc",
+      "sha256": "4133a29a33e209d51aa6358ce722c9d51cf60f0a914588e1e8bea2e372dc6b46",
+      "source": "tests/fixtures/isa/explicit_super_branches/branches.js",
+      "source_sha256": "42a3ece09ed06142e67488413cf8a7c527a65bad0d541189515002afcfd22645",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/js/build-tools/ace-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=explicitSuperBranches",
+        "--source-file=branches.js",
+        "--target-api-version=14",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/explicit_super_branches/branches-O0.abc",
+        "tests/fixtures/isa/explicit_super_branches/branches.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/explicit_super_branches/branches-O2.abc",
+      "sha256": "8642146ac863aa4d04ac5bf5dd3d915406c23d7d5c97477fd2ad2e8ef31b4bb7",
+      "source": "tests/fixtures/isa/explicit_super_branches/branches.js",
+      "source_sha256": "42a3ece09ed06142e67488413cf8a7c527a65bad0d541189515002afcfd22645",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/js/build-tools/ace-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=explicitSuperBranches",
+        "--source-file=branches.js",
+        "--target-api-version=14",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/explicit_super_branches/branches-O2.abc",
+        "tests/fixtures/isa/explicit_super_branches/branches.js"
+      ]
+    }
+  ]
+}
