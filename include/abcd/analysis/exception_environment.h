@@ -14,11 +14,12 @@ enum class ExceptionEnvironmentUse : std::uint8_t { kSource, kExact };
 // normal/rejected resumption. Other suspension effects are still refused.
 // O(N+E+(P+L)log D) time and bounded storage including the site/graph adapter.
 // The source view can omit unobservable identity at a join after proving
-// that any remaining pops only consume method-local frames. Consumers that
-// identify concrete allocations at a pop need the exact view.
+// that any remaining pops consume local frames or frames certified at the
+// actual creation edge. Consumers that identify allocations need the exact view.
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeExceptionEnvironments(const ExceptionFlow& flow,
                              EnvironmentBudget budget = {},
-                             ExceptionEnvironmentUse use = ExceptionEnvironmentUse::kSource);
+                             ExceptionEnvironmentUse use = ExceptionEnvironmentUse::kSource,
+                             EntryFrameCount entry_frames = {});
 }  // namespace abcd::analysis
 #endif

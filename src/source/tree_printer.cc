@@ -112,7 +112,7 @@ struct ExpressionOperand {
 // Keep the original parent grammar until a remaining conversion is emitted.
 struct BooleanOperand { ExpressionOperand expression; bool inverted; };
 struct NullishValue { StmtId root; ExpressionObservation observation; };
-struct NullishEffects { NullishEffectId id; };
+struct NullishEffects { NullishEffectId id; bool trailing_separator = true; };
 struct QuotedKey { NameId name; };
 struct PostfixSpine { ExprId expression; ExprId access; ExprId base; std::optional<NullishEffectId> effects; };
 enum class BlockForm : std::uint8_t { kBraced, kList, kElseIf };
@@ -2116,13 +2116,14 @@ class TreePrinter {
   void Run(NullishEffects effects) {
     const auto& effect=Nullish().effects[effects.id.value];
     if(const auto* expression=std::get_if<ExprId>(&effect)) {
-      Push(std::string_view(", "));
+      if (effects.trailing_separator) Push(std::string_view(", "));
       Push(ExpressionOperand{*expression,{ExpressionGrammar::kAssignmentValue},{},ExpressionObservation::kDiscarded});
     } else if(const auto* statement=std::get_if<StmtId>(&effect)) {
-      Push(std::string_view(", "));Push(LoopHeader{*statement,{},true,false});
+      if (effects.trailing_separator) Push(std::string_view(", "));
+      Push(LoopHeader{*statement,{},true,false});
     } else {
       const auto pair=std::get<NullishEffectSequence>(effect);
-      Push(NullishEffects{pair.second});Push(NullishEffects{pair.first});
+      Push(NullishEffects{pair.second,effects.trailing_separator});Push(NullishEffects{pair.first});
     }
   }
   void Run(NullishValue value) {
@@ -2484,6 +2485,15 @@ class TreePrinter {
       Push(ExpressionOperand{*value,{ExpressionGrammar::kAssignmentValue},{},observation});
       Push(std::string_view(", "));
       observation=ExpressionObservation::kDiscarded;
+    }
+    if (!Nullish().statement_tail_effects.empty()) {
+      if (const auto tail = Nullish().statement_tail_effects[id.value]) {
+        Append("(");
+        Push(std::string_view(")"));
+        Push(NullishEffects{*tail,false});
+        Push(std::string_view(", "));
+        observation = ExpressionObservation::kDiscarded;
+      }
     }
     PrintNullish(*Nullish().statement_projections[id.value],observation);
   }

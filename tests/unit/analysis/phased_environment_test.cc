@@ -1513,7 +1513,8 @@ void CheckFrameExceptionRoutes() {
   test::Check(std::get<EnvironmentFrameError>(derive(FrameCleanup::kMissing)) == EnvironmentFrameError::kCorrespondence);
 }
 
-void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
+void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
+                             EntryFrameCount entry_frames = {}, bool pop_at_entry = false) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
@@ -1528,6 +1529,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
       byte(Op::kNEWLEXENV_IMM8), 1,
       byte(Op::kLDA_V8), kCondition, kThrowPrefix, kThrowInstruction,
       byte(Op::kLDA_V8), kCondition, kThrowPrefix, kThrowInstruction};
+  if (pop_at_entry) bytes.insert(bytes.begin(), byte(Op::kPOPLEXENV));
   const abc::CodeOffset catch_pc{static_cast<std::uint32_t>(bytes.size())};
   for (std::size_t i = 0; i < copies; ++i) {
     bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 0});
@@ -1554,7 +1556,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   bytes.insert(bytes.end(), {kThrowPrefix, kThrowInstruction});
   auto body = test::Body(bytes);
   abc::TryRegion region;
-  region.offset = {8};
+  region.offset = {8U + pop_at_entry};
   region.length = catch_pc.value - region.offset.value;
   region.handler_count = 1;
   abc::CatchHandler caught;
@@ -1568,8 +1570,9 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
       BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, frame.registers));
   if (handler == HandlerEnvironment::kRead || handler == HandlerEnvironment::kPopCycle)
     CheckFrameAlternatives(flow, catch_pc, handler == HandlerEnvironment::kPopCycle);
-  const auto result = AnalyzeExceptionEnvironments(flow);
-  if (handler != HandlerEnvironment::kCleanup && handler != HandlerEnvironment::kNeutralCycle) {
+  const auto result = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kSource, entry_frames);
+  const bool covered_pop = handler == HandlerEnvironment::kTooManyPops && entry_frames.value > pop_at_entry;
+  if (handler != HandlerEnvironment::kCleanup && handler != HandlerEnvironment::kNeutralCycle && !covered_pop) {
     const auto* failure = std::get_if<EnvironmentFlowFailure>(&result);
     test::Check(failure && failure->kind == EnvironmentFlowError::kAmbiguousJoin &&
                 failure->offset == catch_pc);
@@ -1585,7 +1588,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
     const auto& node = flow.nodes[n];
     if (node.phase == ExceptionPhase::kCatch) {
       test::Check(env.Reachable(n) && !env.before[n]);
-      test::Check(env.demand->local_pops[n] == 1);
+      test::Check(env.demand->local_pops[n] == (covered_pop ? 2U : 1U));
       ++catches;
     }
     for (std::size_t i = 0; i < node.successor_count; ++i) {
@@ -1615,6 +1618,18 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies) {
   auto topology = std::get<ValueEnvironments>(BuildPhasedValueEnvironments(graph));
   test::Check(graph.environment_demand == env.demand && topology.flow.demand == env.demand);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedValueEnvironments(graph, topology)));
+  if (covered_pop) {
+    auto weaker = graph;
+    auto demand = std::make_shared<EnvironmentDemand>(*env.demand);
+    demand->entry_frames = {};
+    weaker.environment_demand = demand;
+    topology.flow.demand = demand;
+    test::Check(std::get<ValueEnvironmentError>(BuildPhasedValueEnvironments(weaker)) ==
+        ValueEnvironmentError::kState);
+    test::Check(std::get<ValueEnvironmentError>(VerifyPhasedValueEnvironments(weaker, topology)) ==
+        ValueEnvironmentError::kState);
+    topology.flow.demand = env.demand;
+  }
   for (const auto& phase : graph.phases) {
     if (phase.phase == ExceptionPhase::kCatch) {
       test::Check(phase.reachability == PhaseReachability::kReachable &&
@@ -1684,5 +1699,10 @@ int main() {
     CheckHandlerEnvironment(HandlerEnvironment::kDebugger, copies);
     CheckHandlerEnvironment(HandlerEnvironment::kTooManyPops, copies);
     CheckHandlerEnvironment(HandlerEnvironment::kPopCycle, copies);
+    CheckHandlerEnvironment(HandlerEnvironment::kTooManyPops, copies, {1});
+    CheckHandlerEnvironment(HandlerEnvironment::kTooManyPops, copies, {1}, true);
+    CheckHandlerEnvironment(HandlerEnvironment::kTooManyPops, copies, {2}, true);
+    CheckHandlerEnvironment(HandlerEnvironment::kRead, copies, {1});
+    CheckHandlerEnvironment(HandlerEnvironment::kPopCycle, copies, {2});
   }
 }

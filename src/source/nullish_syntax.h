@@ -45,6 +45,9 @@ struct NullishSyntax {
   // A common value is evaluated after the optional operation completes. It
   // is outside the nullish activation, but never outside an enclosing guard.
   std::vector<std::optional<ExprId>> statement_continuations;
+  // Ordered effects shared by all normal exits of a discarded statement.
+  // Allocated only for projections that keep a multi-effect continuation.
+  std::vector<std::optional<NullishEffectId>> statement_tail_effects;
   std::vector<std::optional<StmtId>> statement_transfers;
   std::vector<NullishStatementForm> statement_forms;
   std::vector<std::optional<StmtId>> statement_omitted_by;

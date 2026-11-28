@@ -780,6 +780,24 @@ class FamilyReader {
     }
     return {};
   }
+  analysis::EntryFrameCount EntryFramesFor(CaptureCreation occurrence) {
+    Step();
+    const auto& parent = result_.members[occurrence.parent.value].function;
+    const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
+    const auto* environments = creator.Environments();
+    if (!environments || environments->flow.renewal ||
+        (environments->flow.demand && !environments->flow.demand->alternative_arrivals.empty()))
+      return {};
+    const auto& sites = creator.Graph().input.sites;
+    if (occurrence.site.value >= sites.size() || !sites[occurrence.site.value]) return {};
+    const auto creation = *sites[occurrence.site.value];
+    const auto& flow = environments->flow;
+    if (creation.value >= flow.before.size() || !flow.before[creation.value]) return {};
+    // This ordinary creation has already been resolved against its actual
+    // creator. Only the physical local prefix establishes entry frames.
+    const auto chain = flow.environments.Chain(*flow.before[creation.value]);
+    return chain ? analysis::EntryFrameCount{chain->locals} : analysis::EntryFrameCount{};
+  }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
       const InheritedModuleInput* inherited = nullptr, bool carried_environment = false,
@@ -816,9 +834,11 @@ class FamilyReader {
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
+      const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) : analysis::EntryFrameCount{};
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
-            modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_, result_.lexical_bindings, slots);
+            modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
+            result_.lexical_bindings, slots, entry_frames);
       };
       auto read = read_body(sendable);
       if (!sendable) {

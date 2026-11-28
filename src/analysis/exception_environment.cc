@@ -112,7 +112,8 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
 static std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
                 ExceptionEnvironmentUse use,
-                std::span<const EnvironmentFrameEdge> alternative_arrivals) {
+                std::span<const EnvironmentFrameEdge> alternative_arrivals,
+                EntryFrameCount entry_frames = {}) {
   const auto count = flow.nodes.size();
   constexpr auto kSiteBytes = sizeof(EnvironmentSite) + sizeof(FlowBlock);
   if (count > UINT32_MAX || count > budget.bytes / kSiteBytes)
@@ -184,6 +185,7 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
     const auto init_demand = [&] {
       if (budget.bytes - retained < sizeof(EnvironmentDemand)) throw std::bad_alloc{};
       demand = std::make_shared<EnvironmentDemand>();
+      demand->entry_frames = entry_frames;
       retained += sizeof(EnvironmentDemand);
     };
     if (!alternative_arrivals.empty()) {
@@ -236,8 +238,8 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
 
 std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget,
-                             ExceptionEnvironmentUse use) {
-  return AnalyzeBindings(flow, budget, use, {});
+                             ExceptionEnvironmentUse use, EntryFrameCount entry_frames) {
+  return AnalyzeBindings(flow, budget, use, {}, entry_frames);
 }
 
 namespace {
