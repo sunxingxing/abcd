@@ -59,7 +59,7 @@ let count=0;
 for(const fn of [run,trailing])for(const mode of [
   'normal','null-input','missing','empty','changed','callee-throw','noncallable','replace-callee',
   'before-throw','first-get-throw','second-get-throw','third-get-throw','length-throw','name-throw',
-  'setter','after-throw','final-throw','invoke-throw',
+  'length-object','length-coercion-throw','setter','after-throw','final-throw','invoke-throw',
 ]){
   trace.push(['scenario',count++]);
   let reads=0;
@@ -81,7 +81,16 @@ for(const fn of [run,trailing])for(const mode of [
     if(mode==='missing')return undefined;
     if(mode==='changed'&&read===2)return undefined;
     return {
-      get length(){trace.push('length');if(mode==='length-throw')throw new RangeError();return mode==='empty'?0:1;},
+      get length(){
+        trace.push('length');
+        if(mode==='length-throw')throw new RangeError();
+        if(mode==='length-object'||mode==='length-coercion-throw')return {valueOf(){
+          trace.push('length-value-of');
+          if(mode==='length-coercion-throw')throw new RangeError();
+          return 1;
+        }};
+        return mode==='empty'?0:1;
+      },
       get 0(){trace.push('index');return {get name(){
         trace.push('name');
         if(mode==='name-throw')throw new TypeError();
@@ -114,20 +123,24 @@ for(const fn of [run,trailing])for(const mode of [
 console.log(JSON.stringify({count,trace}));`);
  const selectionExpected=run(process.execPath,[selectionRunner,selectionOracle]);
  const selectionCases=JSON.parse(selectionExpected).count;
- assert.equal(selectionCases,36);
- for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
-  const out=join(dir,'selection-'+name);
-  const abc=join(fixtures,'shared_selection.abc');
-  run(engine,[abc,out,'--value-source',...flags]);
-  const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
-  assert.equal(records.length,1);
-  const [row]=records;
-  assert.equal(row.source_status,0,JSON.stringify(row));
-  const file=resolve(out,row.source);
-  run(process.execPath,['--check',file]);
-  assert.equal(run(process.execPath,[selectionRunner,file]),selectionExpected);
-  recordNodeEvidence({abc,output:out,original:selectionOracle,producer:import.meta.url,cases:selectionCases,engine});
-  ++comparisons;
+ assert.equal(selectionCases,40);
+ let selectionScenarios=0;
+ for(const fixture of ['shared_selection','shared_selection_o2']){
+  const abc=join(fixtures,fixture+'.abc');
+  for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
+   const out=join(dir,fixture+'-'+name);
+   run(engine,[abc,out,'--value-source',...flags]);
+   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
+   assert.equal(records.length,1);
+   const [row]=records;
+   assert.equal(row.source_status,0,JSON.stringify(row));
+   const file=resolve(out,row.source);
+   run(process.execPath,['--check',file]);
+   assert.equal(run(process.execPath,[selectionRunner,file]),selectionExpected);
+   recordNodeEvidence({abc,output:out,original:selectionOracle,producer:import.meta.url,cases:selectionCases,engine});
+   selectionScenarios+=selectionCases;
+   ++comparisons;
+  }
  }
  const negative=join(dir,'tdz-refusal');run(engine,[join(fixtures,'tdz.abc'),negative,'--value-source','--language-source']);
  const refused=JSON.parse(readFileSync(join(negative,'manifest.json'))).records.find(r=>r.source_status!==2);
@@ -140,5 +153,5 @@ console.log(JSON.stringify({count,trace}));`);
   {domain:'abcd::source::TreeFlowError',value:1},
   {domain:'abcd::source::TreeObligation',value:10},
  ]);
- console.log(JSON.stringify({comparisons,scenarios:440+2*selectionCases,mutations,typed_refusals:1}));
+ console.log(JSON.stringify({comparisons,scenarios:440+selectionScenarios,mutations,typed_refusals:1}));
 }finally{rmSync(dir,{recursive:true,force:true});}

@@ -1,5 +1,6 @@
 #include <algorithm>
 
+#include "../analysis/value_edits.h"
 #include "derived_native_protocol.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
@@ -98,7 +99,7 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
 }  // namespace
 static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    std::optional<ReferenceArguments>* arguments) {
+    std::optional<ReferenceArguments>* arguments, std::vector<std::uint8_t>* repeated_immediates) {
   using namespace analysis;
   std::vector<SelectionRegion> result;
   if (!evaluation.phis || evaluation.phis->flow != PhiFlow::kPhased) return result;
@@ -470,7 +471,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return condition_owners[root.value] == branch;
   };
   std::vector<std::size_t> pending_prefixes;
+  std::vector<OpId> pending_immediates;
+  std::size_t immediate_count = 0;
   const auto next_condition = [&](EdgeId entry, bool composed = false) -> std::optional<ConditionLink> {
+    immediate_count = 0;
     if (copies[entry.value]) return {};
     auto at = graph.edges[entry.value].target; std::size_t count = 0, checked = 0;
     pending_prefixes.clear();
@@ -484,7 +488,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           budget.Step(); const OpId id{path.first_op.value + i}; const auto& op = graph.ops[id.value];
           if (op.life != ValueLife::kLive) continue;
           if (staged[id.value]) return false;
-          const auto kind = BeforeLogicalFusion(graph, evaluation, id.value).kind;
+          const auto placement = BeforeLogicalFusion(graph, evaluation, id.value);
+          const auto kind = placement.kind;
           if (discharged_receiver(id, kind)) continue;
           if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
               IsForOfTransport(graph, evaluation, id) || IsForInTransport(graph, evaluation, id) ||
@@ -496,8 +501,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               root = roots[read.op.value];
             }
           }
-          if (root != branch && !(composed && predicate_roots[id.value] == branch) && !owns_condition(root, branch) &&
-              (!composed || prefix_owner.empty() || prefix_owner[root.value] != branch)) return false;
+          if (root == branch || (composed && predicate_roots[id.value] == branch) ||
+              owns_condition(root, branch) ||
+              (composed && !prefix_owner.empty() && prefix_owner[root.value] == branch)) continue;
+          if (!composed || !repeated_immediates || kind != EvaluationKind::kRoot ||
+              placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph, id)) return false;
+          // A shared immediate can appear in this predicate and an arm. Its
+          // value can be spelled at each use without moving either consumer.
+          // Keep the proposal only if this link closes a complete selection.
+          if (pending_immediates.empty()) budget.Array(pending_immediates, graph.ops.size());
+          pending_immediates[immediate_count++] = id;
         }
       }
       return true;
@@ -575,7 +588,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   budget.Admit(candidate_bound, sizeof(SelectionRegion)); result.reserve(candidate_bound);
   budget.Admit(result.capacity() - candidate_bound, sizeof(SelectionRegion));
   std::vector<std::size_t> arm_prefixes;
-  const auto consider = [&](std::size_t b, bool nest) {
+  const auto consider = [&](std::size_t b, bool nest, bool with_immediates = false) {
     budget.Step(); const WorkBlockId header_id{static_cast<std::uint32_t>(b)};
     const auto& phase = graph.phases[b];
     if (parent[b] || phase.phase != ExceptionPhase::kCommit || !phase.operation) return;
@@ -635,6 +648,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     const auto leaves = yes_leaves + no->leaves;
     if (uses[yes->merged.value] < leaves) return;
+    if (with_immediates && (uses[yes->merged.value] != leaves || !blocked_argument(yes->merged))) return;
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       const auto& ancestry = references();
@@ -748,13 +762,22 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (taken == other || parent[link->next.value]) continue;
           link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
           links[b] = std::move(link);
-          consider(b, false);
+          const bool with_immediates = immediate_count != 0;
+          consider(b, false, with_immediates);
           // A composed predicate can select an arm that is itself a region
           // over the same phi. Reuse the nested arm proof before discarding
           // the link. It must still account for each original incoming edge.
-          if (!header_regions[b]) consider(b, true);
-          if (header_regions[b]) parent[links[b]->next.value] = 1;
-          else links[b].reset();
+          if (!header_regions[b]) consider(b, true, with_immediates);
+          if (header_regions[b]) {
+            parent[links[b]->next.value] = 1;
+            if (immediate_count) {
+              if (repeated_immediates->empty()) budget.Array(*repeated_immediates, graph.ops.size());
+              for (const auto id : std::span(pending_immediates).first(immediate_count)) {
+                budget.Step();
+                (*repeated_immediates)[id.value] = 1;
+              }
+            }
+          } else links[b].reset();
           break;
         }
       }
@@ -843,12 +866,13 @@ std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, T
 }
 std::vector<SelectionRegion> FindPhasedPhiSelections(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget,
-    std::optional<ReferenceArguments>* arguments) {
+    std::optional<ReferenceArguments>* arguments, std::vector<std::uint8_t>* repeated_immediates) {
   const auto before = budget.ActiveBytes();
   std::optional<ReferenceArguments> discovered_arguments;
   auto regions = DiscoverPhasedPhiSelections(graph, evaluation, budget,
-      arguments ? &discovered_arguments : nullptr);
-  auto retained = SelectionRegionsBytes(regions, budget);
+      arguments ? &discovered_arguments : nullptr, repeated_immediates);
+  auto retained = SelectionRegionsBytes(regions, budget) +
+      (repeated_immediates ? VectorBytes(*repeated_immediates) : 0);
   if (discovered_arguments) {
     retained += VectorBytes(discovered_arguments->calls) + VectorBytes(discovered_arguments->arguments) +
         VectorBytes(discovered_arguments->value_roots);

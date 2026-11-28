@@ -2205,12 +2205,39 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
   std::vector<PhaseSelectionOperand> operands;
   {
     std::optional<ReferenceArguments> arguments;
-    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    std::vector<std::uint8_t> repeated;
+    const bool staged_fields = plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+        plan.literals && !plan.literals->staged.empty();
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments,
+        staged_fields ? &repeated : nullptr);
+    if (!repeated.empty()) {
+      // Discovery found an otherwise blocked predicate corridor. Publish
+      // only those immediate operands through the existing literal plan.
+      auto& literals = *plan.literals;
+      if (literals.nested.empty()) {
+        budget.Array(literals.nested, graph.ops.size());
+        const auto bytes = literals.nested.capacity() * sizeof(literals.nested[0]);
+        retained += bytes;
+        literals.allocated_bytes += bytes;
+      }
+      for (std::size_t i = 0; i < repeated.size(); ++i) {
+        budget.Step();
+        if (!repeated[i]) continue;
+        literals.nested[i].reset();
+        plan.operations[i] = {EvaluationKind::kElidedPure, {}, {}};
+        if (!literals.repeated_immediates.empty()) literals.repeated_immediates[i] = 1;
+      }
+      if (literals.repeated_immediates.empty()) {
+        retained += repeated.capacity();
+        literals.allocated_bytes += repeated.capacity();
+        literals.repeated_immediates = std::move(repeated);
+      }
+    }
     if (!regions.empty()) {
       OperandSelections proof(graph, plan, budget, regions);
       const auto prior = budget.ActiveBytes();
       budget.Array(plan.call_route_refusals, graph.ops.size());
-      retained = budget.ActiveBytes() - prior;
+      retained += budget.ActiveBytes() - prior;
       proof.Record(plan.call_route_refusals);
       operands = proof.CheckAll(regions, arguments);
       proof.Account();

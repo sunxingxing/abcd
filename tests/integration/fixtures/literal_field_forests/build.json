@@ -47,6 +47,18 @@
       "--source-file=shared_selection.js",
       "--output=tests/integration/fixtures/literal_field_forests/shared_selection.abc",
       "tests/integration/fixtures/literal_field_forests/shared_selection.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--extension=js",
+      "--target-api-version=14",
+      "--opt-level=2",
+      "--record-name=shared_selection",
+      "--source-file=shared_selection.js",
+      "--output=tests/integration/fixtures/literal_field_forests/shared_selection_o2.abc",
+      "tests/integration/fixtures/literal_field_forests/shared_selection.js"
     ]
   ],
   "hashes": {
@@ -57,6 +69,7 @@
     "tdz.abc": "8679a41ec0c7b229a501af3a7b5d0d17c28ca2d51bc19f79f152baa126a27fd0",
     "tdz.js": "7891c0e4534c3db5fa348e737e5f6d19fece0810b324748cb78838c69e697e8b",
     "shared_selection.abc": "1006f43eb3b2c650dd32e6fc0a63b67bd6f740890327ff9080867f6fb45652a3",
-    "shared_selection.js": "45d43be5d22ca66738ef08bb48df7457825cca641b151f906bb5157122b3e765"
+    "shared_selection.js": "45d43be5d22ca66738ef08bb48df7457825cca641b151f906bb5157122b3e765",
+    "shared_selection_o2.abc": "ff58028d0c18da80f431aa30ea5a6b505083f1f565d3fe964a6bb9f3df157173"
   }
 }
