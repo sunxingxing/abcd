@@ -1,11 +1,8 @@
 #include "value_use_topology.h"
 
 namespace abcd::analysis {
-std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
-    const ValueProgram& program, std::size_t scratch_bytes) {
-  // Keep the existing caller admission even though the audit uses counters.
-  if (program.uses.size() > scratch_bytes)
-    return ValueGraphError::kResourceLimit;
+namespace {
+std::variant<ValueUseTopology, ValueGraphError> CheckValueUseTopology(const ValueProgram& program) {
   if (!program.phases.empty() && program.phases.size() != program.blocks.size())
     return ValueGraphError::kDefinition;
   ValueUseTopology topology;
@@ -129,6 +126,20 @@ std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
   // including the absence of detached cycles with valid local backlinks.
   if (linked_uses != live_value_uses) return ValueGraphError::kUseLink;
   return topology;
+}
+}  // namespace
+
+std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
+    const ValueProgram& program, std::size_t scratch_bytes) {
+  // Keep the existing caller admission even when a method owns the proof.
+  if (program.uses.size() > scratch_bytes) return ValueGraphError::kResourceLimit;
+  auto* scope = ScopedValueUseTopology::active_;
+  if (!scope || &scope->program_ != &program || scope->revision_ != program.revision ||
+      scope->cfg_ != program.cfg_revision) return CheckValueUseTopology(program);
+  if (scope->checked_) return *scope->checked_;
+  auto proof = CheckValueUseTopology(program);
+  if (const auto* checked = std::get_if<ValueUseTopology>(&proof)) scope->checked_ = *checked;
+  return proof;
 }
 
 std::optional<ValueGraphError> VerifyValueUses(
