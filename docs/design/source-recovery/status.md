@@ -351,6 +351,14 @@ CFG/SSA 上共享候选求值和构树的可用性证明，保留异常计划和
 通过。所有时延对照使用同一份本地共享输入快照，八并发 60 秒目标仍开放。
 [整包复现与修复验收](../performance-regressions.md#整包复现-startmerge-超时与效果顺序复用)。
 
+`3f5b7777` 的 8 worker 整包诊断收集到三条一秒告警，分别是
+`startMerge` 1.754 秒、`queryDeCIdentity` 1.182 秒及
+`batchQueryBadgeInfos` 内层匿名方法 1.001 秒。之前跨线的
+`filterVerifiableCredentials` 本轮为 0.963 秒。完整导出仍与 13,965
+份基准源码逐字节一致。默认参数控制验证使用原始协议体的定向探针，将
+`queryDeCIdentity` 的关闭入口从 58 次降到 6 次。该探针仍待生产
+接入和整包验证。[一秒告警与耗时拆解](../big-abc-time-audit.md#整包-8-worker-的一秒告警盘点)。
+
 ## 单方法资源限制（2026-11-21）
 
 - 进程内方案采用单方法 64 MiB 私有工作内存、1 秒告警和 2 秒协作超时。
