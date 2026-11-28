@@ -1229,6 +1229,15 @@ void Case(bool reverse) {
   f.plan.replacements[f.reads[0].value].reset();f.plan.transports[f.stores[0].value].reset();
   f.plan.omitted[f.declarations[0].value]=1;
   const auto uninitialized=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
+  Check(uninitialized.flow.statements == current.flow.statements);
+  Check(uninitialized.flow.expressions == current.flow.expressions);
+  const auto declaration = f.declarations[0];
+  const auto entry = uninitialized.flow.statements[declaration.value];
+  const auto& omitted = uninitialized.flow.events[entry.value];
+  Check(!omitted.owner && omitted.provenance == FlowProvenance::kChanged && omitted.outgoing.has_value());
+  const auto& bypass = uninitialized.flow.edges[*omitted.outgoing];
+  Check(bypass.completion == FlowCompletion::kNormal && !bypass.outgoing &&
+        bypass.to == current.flow.statement_semantics[declaration.value]->normal_exit);
   Check(!uninitialized.initialized_reads[f.reads[0].value]);
   Check(uninitialized.expressions.evaluations[f.reads[0].value]==ExpressionEvaluation::kRequired);
   // Supplying another projection's bootstrap proof is not a trial API option.
