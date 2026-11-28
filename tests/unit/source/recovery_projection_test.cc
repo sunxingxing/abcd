@@ -2004,9 +2004,23 @@ std::pair<std::uint64_t,std::size_t> ProjectionClosure(unsigned depth,bool known
   Check(!late_read||seen_late);
   if(depth==1) {
     const auto equations=std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(model.flow));
-    const auto other_projection=model.flow;
+    auto other_projection=model.flow;
     const FlowEffectInput effects{model.expressions.evaluations,model.expressions.normal_stores,model.expressions.evaluations,{}};
     Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(t,other_projection,live,projected_input,{},&effects,&equations))==TreeStructureError::kOwnership);
+    Check(!other_projection.references.empty());
+    std::reverse(other_projection.references.begin(), other_projection.references.end());
+    const auto duplicate = other_projection.references.front();
+    other_projection.references.push_back(duplicate);
+    const auto reordered = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(other_projection));
+    Check(reordered.observations.size() == other_projection.references.size());
+    Check(reordered.observations.front() == reordered.observations.back());
+    const auto baseline = std::get<FlowNormalKinds>(
+        CheckedFlowNormalKinds(t,model.flow,live,projected_input,{},&effects,&equations));
+    const auto checked = std::get<FlowNormalKinds>(
+        CheckedFlowNormalKinds(t,other_projection,live,projected_input,{},&effects,&reordered));
+    Check(checked.expressions == baseline.expressions && checked.executable == baseline.executable &&
+          checked.initialized_reads == baseline.initialized_reads &&
+          checked.read_completions == baseline.read_completions);
   }
   if(emit) {
     std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(t,output,{}, {},nullptr,original?&f.original:nullptr)));

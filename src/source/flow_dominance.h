@@ -70,15 +70,14 @@ struct FlowInitializationClause {
   FlowInitializationInput input;
   std::optional<std::size_t> completion;
 };
-struct FlowInitializationQuery {LiveBinding fact;FlowInitializationInput input;};
 // Shared reset-aware equations. Completion indices refer to this unchanged
 // conservative graph; consumers may activate them, never infer lexical facts
-// again from statement shapes. Queries are sorted by LiveBinding.
+// again from statement shapes. Observations follow the owner's reference order.
 struct FlowInitializationProgram {
   const RecoveryFlow* owner=nullptr;
   std::size_t events=0,completions=0,states=0;
   std::vector<FlowInitializationClause> clauses;
-  std::vector<FlowInitializationQuery> queries;
+  std::vector<FlowInitializationInput> observations;
   FlowReachability reachability;
   std::size_t retained_bytes=0,allocated_bytes=0;
   std::uint64_t work=0;
