@@ -49,8 +49,96 @@ console.log(JSON.stringify({count,trace}));`);
  assert.equal(loopRecord.source_status,0,JSON.stringify(loopRecord));const loopFile=resolve(loopOut,loopRecord.source);run(process.execPath,['--check',loopFile]);
  assert.equal(run(process.execPath,[runner,loopFile,'loop']),run(process.execPath,[runner,loopOracle,'loop']));++comparisons;
  recordNodeEvidence({abc:join(fixtures,'loop.abc'),output:loopOut,original:loopOracle,producer:import.meta.url,cases:88,engine});
+ const selectionOracle=join(dir,'selection-original.mjs');
+ writeFileSync(selectionOracle,readFileSync(join(fixtures,'shared_selection.js')));
+ const selectionRunner=join(dir,'selection-runner.mjs');
+ writeFileSync(selectionRunner,`
+const {run,trailing}=await import(process.argv[2]);
+const trace=[];
+let count=0;
+for(const fn of [run,trailing])for(const mode of [
+  'normal','null-input','missing','empty','changed','callee-throw','noncallable','replace-callee',
+  'before-throw','first-get-throw','second-get-throw','third-get-throw','length-throw','name-throw',
+  'setter','after-throw','final-throw','invoke-throw',
+]){
+  trace.push(['scenario',count++]);
+  let reads=0;
+  const receiver={};
+  Object.defineProperty(receiver,'method',{configurable:true,get(){
+    trace.push('callee');
+    if(mode==='callee-throw')throw new SyntaxError();
+    if(mode==='noncallable')return 1;
+    return function(argument,...rest){
+      trace.push(['invoke',this===receiver,argument,rest,Object.getOwnPropertyDescriptor(argument.attrs,'chosen')]);
+      if(mode==='invoke-throw')throw new URIError();
+      return argument.attrs.chosen;
+    };
+  }});
+  const input={get items(){
+    const read=++reads;
+    trace.push(['items',read]);
+    if(['first-get-throw','second-get-throw','third-get-throw'][read-1]===mode)throw new EvalError();
+    if(mode==='missing')return undefined;
+    if(mode==='changed'&&read===2)return undefined;
+    return {
+      get length(){trace.push('length');if(mode==='length-throw')throw new RangeError();return mode==='empty'?0:1;},
+      get 0(){trace.push('index');return {get name(){
+        trace.push('name');
+        if(mode==='name-throw')throw new TypeError();
+        return 'selected-'+read;
+      }};},
+    };
+  }};
+  const after=()=>{
+    trace.push('after');
+    if(mode==='after-throw')throw new RangeError();
+    return 'finished';
+  };
+  const effects={
+    before(){
+      trace.push('before');
+      if(mode==='before-throw')throw new TypeError();
+      if(mode==='replace-callee')Object.defineProperty(receiver,'method',{value(){trace.push('wrong-callee');}});
+      return 'first';
+    },
+    get head(){trace.push('head');return 'head';},
+    get last(){trace.push('last');return 'last';},
+    async after(){return after();},
+    afterSync:after,
+    final(){trace.push('final');if(mode==='final-throw')throw new RangeError();return 'extra';},
+  };
+  if(mode==='setter')Object.defineProperty(Object.prototype,'chosen',{configurable:true,set(){trace.push('inherited-setter');}});
+  try{trace.push(['result',await fn(receiver,mode==='null-input'?null:input,effects)]);}
+  finally{if(mode==='setter')delete Object.prototype.chosen;}
+}
+console.log(JSON.stringify({count,trace}));`);
+ const selectionExpected=run(process.execPath,[selectionRunner,selectionOracle]);
+ const selectionCases=JSON.parse(selectionExpected).count;
+ assert.equal(selectionCases,36);
+ for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
+  const out=join(dir,'selection-'+name);
+  const abc=join(fixtures,'shared_selection.abc');
+  run(engine,[abc,out,'--value-source',...flags]);
+  const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
+  assert.equal(records.length,1);
+  const [row]=records;
+  assert.equal(row.source_status,0,JSON.stringify(row));
+  const file=resolve(out,row.source);
+  run(process.execPath,['--check',file]);
+  assert.equal(run(process.execPath,[selectionRunner,file]),selectionExpected);
+  recordNodeEvidence({abc,output:out,original:selectionOracle,producer:import.meta.url,cases:selectionCases,engine});
+  ++comparisons;
+ }
  const negative=join(dir,'tdz-refusal');run(engine,[join(fixtures,'tdz.abc'),negative,'--value-source','--language-source']);
  const refused=JSON.parse(readFileSync(join(negative,'manifest.json'))).records.find(r=>r.source_status!==2);
- assert.equal(refused.source_status,3);assert.deepEqual(refused.source_failure.causes,[{domain:'abcd::source::FunctionTreeError',value:2},{domain:'abcd::source::TreeObligation',value:6}]);
- console.log(JSON.stringify({comparisons,scenarios:440,mutations,typed_refusals:1}));
+ assert.equal(refused.source_status,3);
+ assert.equal(refused.source,undefined);
+ assert.equal(refused.incomplete_source,undefined);
+ assert.deepEqual(refused.source_failure.causes,[
+  {domain:'abcd::source::FunctionTreeError',value:9},
+  {domain:'abcd::source::TreeSemanticError',value:0},
+  {domain:'abcd::source::TreeFlowError',value:1},
+  {domain:'abcd::source::TreeObligation',value:10},
+ ]);
+ console.log(JSON.stringify({comparisons,scenarios:440+2*selectionCases,mutations,typed_refusals:1}));
 }finally{rmSync(dir,{recursive:true,force:true});}

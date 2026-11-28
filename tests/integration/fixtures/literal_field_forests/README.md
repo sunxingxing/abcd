@@ -9,10 +9,14 @@ Only ABC reaches the decompiler. `fields.js` is the independent Node oracle.
 - `conditional`: guarded member calls in both arms of a field selection, with
   getter-traced siblings before/after that field. Existing checked Reference
   proofs must close each arm before the outer literal is composed.
-- `tdz`: separate negative fixture. Calling a closure before its captured `let`
-  initializes remains refused at `FunctionTreeError::kOwnership >
-  TreeObligation::kExpressionOwnership`. This is not counted as a published
-  Node differential and is not admitted by the new field proof.
+- `shared_selection`: an optional read supplies the second predicate of a
+  shared-arm test. The other arm includes an optional indexed access. Tests
+  cover nested fields, a trailing argument and an awaited field, with 72
+  Node comparisons across both contracts. The oracle checks repeated getter
+  observations, branch-local throws, own definitions and the saved receiver.
+- `tdz`: calling a closure before its captured `let` initializes remains
+  refused at `FunctionTreeError::kSemantics > TreeSemanticError::kFlow >
+  TreeFlowError::kStructure > TreeObligation::kSemantics`.
 
 `literal_field_forests.mjs` compares engine output against the independent
 source under both contracts (352 scenarios): callee/getter/constructor/branch

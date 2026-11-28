@@ -197,7 +197,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // Identify the unique use of a completed selection in a later predicate.
   // Inline consumers and independently indexed retained prefix roots are
   // both candidates; the caller still proves the original execution path.
-  const auto predicate_consumer = [&](ValueId value, bool retained) -> std::optional<OpId> {
+  const auto predicate_consumer = [&](ValueId value) -> std::optional<OpId> {
     std::optional<OpId> consumer;
     for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
       budget.Step(); const auto& use = graph.uses[at->value];
@@ -208,11 +208,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     if (!consumer) return {};
     if (!predicate_roots.empty() && predicate_roots[consumer->value]) return predicate_roots[consumer->value];
-    if (retained) {
-      const auto root = roots[consumer->value];
-      if (std::holds_alternative<ValueBranch>(graph.ops[root.value].operation)) return root;
-      if (!prefix_owner.empty()) return prefix_owner[root.value];
-    }
+    const auto root = roots[consumer->value];
+    if (std::holds_alternative<ValueBranch>(graph.ops[root.value].operation)) return root;
+    if (!prefix_owner.empty()) return prefix_owner[root.value];
     return {};
   };
   std::vector<OpId> eager_roots;
@@ -284,7 +282,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // producer. Propose the dependency through its sole canonical use.
         // The operand and Reference proofs still own the original effects.
         const auto consumer = inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
-            ? predicate_consumer(inner.merged, true) : std::nullopt;
+            ? predicate_consumer(inner.merged) : std::nullopt;
         const auto eager = !consumer && inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
             ? phi_producer(inner.merged) : std::nullopt;
         const auto callee = eager ? MemberProperty(graph, evaluation, *eager) : std::nullopt;
@@ -520,7 +518,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           prefix_visits[index] = prefix_epoch;
           const auto& inner = result[index];
           if (!inner.complete_phi || inner.parent || inner.prefix_parent || !owned(inner.branch)) return {};
-          const auto target = predicate_consumer(inner.merged, false);
+          // An operand of the next test can still be a retained snapshot.
+          // The same ownership check below proves its original interval.
+          const auto target = predicate_consumer(inner.merged);
           if (!target || target == inner.branch || (expected && expected != inner.branch)) return {};
           expected = target; pending_prefixes.push_back(index);
           at = inner.join; joined = true; continue;
@@ -747,7 +747,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           const bool other = graph.edges[next.first_edge.value + 1].target == shared;
           if (taken == other || parent[link->next.value]) continue;
           link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
-          links[b] = std::move(link); consider(b, false);
+          links[b] = std::move(link);
+          consider(b, false);
+          // A composed predicate can select an arm that is itself a region
+          // over the same phi. Reuse the nested arm proof before discarding
+          // the link. It must still account for each original incoming edge.
+          if (!header_regions[b]) consider(b, true);
           if (header_regions[b]) parent[links[b]->next.value] = 1;
           else links[b].reset();
           break;
