@@ -17,6 +17,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_failure.h"
 #include "evaluation_flow.h"
+#include "normal_plan_checks.h"
 #include "evaluation_sequence.h"
 #include "evaluation_plan.h"
 #include "class_key_operands.h"
@@ -54,7 +55,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
     const analysis::ExceptionRegions* exception_regions) {
   if (flow == EvaluationFlow::kNormal && !exception_regions && !for_of &&
-      ScopedNormalEvaluation::Matches(graph, plan)) {
+      ScopedNormalPlans::Matches(graph, plan)) {
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }

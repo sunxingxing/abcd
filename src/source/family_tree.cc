@@ -15,8 +15,9 @@
 #include "derived_projection.h"
 #include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
-#include "evaluation_flow.h"
+#include "normal_plan_checks.h"
 #include "abcd/analysis/dominators.h"
+#include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_flow.h"
 
 #include <limits>
@@ -567,15 +568,15 @@ class FamilyTrees {
           derived ? &*derived : nullptr, phased_receivers);
       const auto guards = phased_derived ? phased_derived->Guards() :
           std::span<const analysis::OpId>(derived ? derived->guards : receiver_guards);
-      std::optional<ControlPlan> normal_control;
-      if (!phase) { auto built = BuildControlPlan(graph, left_);
+      std::optional<CheckedNormalControl> normal_control;
+      if (!phase) { auto built = CheckedNormalControl::Build(graph, left_);
         if (const auto* failure = std::get_if<ControlFailure>(&built)) throw FamilyTreeFailure{member_, *failure};
         if (const auto* error = std::get_if<ControlError>(&built)) throw FamilyTreeFailure{member_, *error};
-        normal_control.emplace(std::get<ControlPlan>(std::move(built)));
-        Account(*normal_control);
-        inputs_charge.bytes += normal_control->allocated_bytes;
+        normal_control.emplace(std::get<CheckedNormalControl>(std::move(built)));
+        Account(normal_control->Plan());
+        inputs_charge.bytes += normal_control->Plan().allocated_bytes;
       }
-      const auto& control = phase ? phase->Phases().Control() : *normal_control;
+      const auto& control = phase ? phase->Phases().Control() : normal_control->Plan();
       const auto module_evaluations = aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{};
       const auto bindings = member.function.Cells() ? std::span<const CellStorage>(member.function.Cells()->binding_demands) : std::span<const CellStorage>{};
       const auto entries = member.function.Cells() ? std::span<const IncomingCell>(member.function.Cells()->entry_demands) : std::span<const IncomingCell>{};
@@ -800,8 +801,8 @@ class FamilyTrees {
       if (const auto* error = std::get_if<EvaluationFailure>(&evaluated)) Fail(*error);
       const auto* normal = std::get_if<CheckedNormalEvaluation>(&evaluated);
       const auto& evaluation = normal ? normal->Plan() : std::get<EvaluationPlan>(evaluated);
-      std::optional<ScopedNormalEvaluation> normal_evaluation;
-      if (normal) normal_evaluation.emplace(*normal);
+      std::optional<ScopedNormalPlans> normal_plans;
+      if (normal) normal_plans.emplace(normal, &*normal_control);
       Account(evaluation);
       evaluation_charge.bytes = evaluation.allocated_bytes;
       const auto verify_deferred = [&] {
