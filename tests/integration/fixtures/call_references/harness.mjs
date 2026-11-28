@@ -42,22 +42,35 @@ if (m?.nullishReceiver) {
         events.push('get source');
         if (mode === 'source-error') throw sentinel;
         if (mode === 'rewrite') Object.defineProperty(outer, 'f', {value() { events.push('replacement'); }});
-        if (mode === 'null') return null;
+        if (mode === 'null' || mode === 'fallback-error') return null;
         if (mode === 'undefined') return undefined;
         return mode === 'false' ? false : saved.source;
       },
+      get other() { events.push('get other fallback'); return saved.other; },
+      async fetch() { events.push('fetch'); return 'fetched'; },
     };
     const key = () => { events.push('key'); return 'inner'; };
+    const effect = () => {
+      events.push('fallback effect');
+      if (mode === 'fallback-error') throw sentinel;
+      return saved.other;
+    };
+    const input = call === m.loopReceiver ? (function* () {
+      try { events.push('next'); yield source; }
+      finally { events.push('close'); }
+    })() : source;
+    const extra = call === m.computedReceiver ? key : call === m.caughtFallback ? effect : saved.other;
     try {
-      const result = await call(outer, source, saved.fallback, call === m.computedReceiver ? key : saved.other);
+      const result = await call(outer, input, saved.fallback, extra);
       const value = result === sentinel ? 'caught sentinel' : result instanceof Error ? result.name : result;
       return {events, value};
     } catch (e) {
       return {events, error: e === sentinel ? 'sentinel' : e.name};
     }
   };
-  for (const call of [m.nullishReceiver, m.caughtReceiver, m.computedReceiver, m.distinctFallbacks, m.threeOutcomes]) {
-    for (const mode of ['normal', 'null', 'undefined', 'false', 'rewrite', 'noncallable', 'outer-error', 'source-error', 'inner-error']) {
+  for (const call of [m.nullishReceiver, m.caughtReceiver, m.computedReceiver, m.distinctFallbacks, m.threeOutcomes,
+    m.propertyFallback, m.caughtFallback, m.loopReceiver]) {
+    for (const mode of ['normal', 'null', 'undefined', 'false', 'rewrite', 'noncallable', 'outer-error', 'source-error', 'inner-error', 'fallback-error']) {
       receiverCases.push(await runCase(call, mode));
     }
   }

@@ -1,4 +1,5 @@
 #include "phase_corridor.h"
+#include "../analysis/value_edits.h"
 #include "phase_snapshot_reads.h"
 #include "exception_snapshot_index.h"
 #include "exception_result_stages.h"
@@ -212,7 +213,8 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     else occurrence.first = UseId{static_cast<std::uint32_t>(i)};
   }
 }
-bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, const OperandUse& use) {
+bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, const OperandUse& use,
+                      std::uint64_t* copy_steps) {
   // A native member call consumes its base once; the explicit VM receiver
   // supplies that same reference, not a second source evaluation. Mismatches
   // and other uses remain visible; CallPlan and TreeOperands check the syntax.
@@ -227,10 +229,16 @@ bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, con
   const auto* result = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
   if (!result) return false;
   const auto& property = graph.ops[result->op.value];
-  return (std::holds_alternative<ValueNamedRead>(property.operation) ||
-          std::holds_alternative<ValuePropertyRead>(property.operation)) &&
-      SameOperand(ResolveEvaluationOperand(plan, graph.uses[property.first_use.value].operand),
-                  ResolveEvaluationOperand(plan, use.operand));
+  if (!std::holds_alternative<ValueNamedRead>(property.operation) &&
+      !std::holds_alternative<ValuePropertyRead>(property.operation)) return false;
+  const auto base = ResolveEvaluationOperand(plan, graph.uses[property.first_use.value].operand);
+  const auto receiver = ResolveEvaluationOperand(plan, use.operand);
+  if (SameOperand(base, receiver)) return true;
+  const auto* base_value = std::get_if<ValueId>(&base);
+  const auto* receiver_value = std::get_if<ValueId>(&receiver);
+  if (!copy_steps || !base_value || !receiver_value) return false;
+  const auto root = CopyRoot(graph, *base_value, *copy_steps);
+  return root == CopyRoot(graph, *receiver_value, *copy_steps);
 }
 std::size_t PhaseCorridors::EffectsBefore(OpId op) const {
   return positions_[graph_.ops[op.value].block.value].effects;
