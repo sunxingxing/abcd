@@ -105,7 +105,6 @@ class Initializers {
     budget.Array(projection_observations_, ProjectionCapacity());
     budget.Array(expressions_, tree.expressions.size()); budget.Array(statements_, tree.statements.size());
     budget.Array(statement_owners_,tree.statements.size());
-    budget.Array(source_regions_,tree.statements.size());budget.Array(source_occurrences_,tree.statements.size());
     budget.Array(source_scope_regions_,tree.scopes.size());
     budget.Array(source_allocations_,tree.statements.size());
     budget.Array(loop_entry_occurrences_,tree.statements.size());
@@ -268,9 +267,13 @@ class Initializers {
     // Syntax recovery owns source region construction once. Publish current
     // occurrence ownership to the shared flow; consumers never infer lifetime
     // from a declaration's old arena position or perform another scope census.
+    budget_.Admit(1, sizeof(SourceScopeLayout) + 2 * sizeof(void*));
+    auto source_layout = std::make_shared<SourceScopeLayout>();
+    budget_.Array(source_layout->regions, tree_.statements.size());
+    budget_.Array(source_layout->occurrences, tree_.statements.size());
     for(std::size_t i=0;i<tree_.statements.size();++i) {
-      budget_.Step();source_regions_[i]={{containers_[i].begin},{containers_[i].end}};
-      if(statement_owners_[i])source_occurrences_[i]=SourcePosition{containers_[statement_owners_[i]->value].begin};
+      budget_.Step();source_layout->regions[i]={{containers_[i].begin},{containers_[i].end}};
+      if(statement_owners_[i])source_layout->occurrences[i]=SourcePosition{containers_[statement_owners_[i]->value].begin};
       if(loop_entry_occurrences_[i].root)if(const auto region=source_scope_regions_[canonical_scopes_[i].value])
         loop_entry_occurrences_[i].enclosing=SourcePosition{containers_[region->value].begin};
     }
@@ -291,7 +294,9 @@ class Initializers {
     // and initialization remain separate current-revision facts.
     auto spelling=AnalyzeTreeSpellings(tree_,budget_);
     unique_spellings_=std::move(spelling.unique);
-    spellings_=std::move(spelling.bindings);name_spellings_=std::move(spelling.names);
+    source_layout->spellings=std::move(spelling.bindings);
+    source_layout->names=std::move(spelling.names);
+    source_layout_=std::move(source_layout);
     const auto& shadowed=spelling.shadowed;
     budget_.Array(source_shadows_,shadowed.size());std::size_t shadow_count=0;
     for(std::size_t i=0;i<shadowed.size();++i) {
@@ -1167,10 +1172,12 @@ class Initializers {
     }
     const auto source_bindings = std::span<const SourceBindingScope>(
         overlay.empty() ? original_binding_scopes_ : overlay);
+    const auto& layout = *source_layout_;
     LegacyFlowProjection projection{candidate.aliases,candidate.literals,candidate.replacements,
         candidate.omitted,{},{},candidate.statements,private_bindings_,
         candidate.storage,candidate.undefined_stores,candidate.declaration_values,candidate.declaration_completions,
-        {source_regions_,source_occurrences_,source_bindings,source_shadows_,unique_spellings_,spellings_,name_spellings_,source_allocations_},candidate.read_literals,candidate.transports,transported_reads,candidate.read_bindings,stable_entries_,{},candidate.read_sources,candidate.statement_values,{},original_};
+        {layout.regions,layout.occurrences,source_bindings,source_shadows_,unique_spellings_,layout.spellings,layout.names,source_allocations_},candidate.read_literals,candidate.transports,transported_reads,candidate.read_bindings,stable_entries_,{},candidate.read_sources,candidate.statement_values,{},original_};
+    projection.source_scopes.fixed_layout = &source_layout_;
     projection.loops=&loops_;projection.cells=&cells_;
     projection.checked_inputs = &*checked_inputs_;
     std::optional<LoopDeclarations> loop_declarations;
@@ -1444,7 +1451,7 @@ class Initializers {
       bindings[i].unique_spelling=flow.bindings[i].unique_spelling;
       bindings[i].native_declaration=site&&plan_.statements[site->statement.value].has_value();
       if(const auto region=flow.BindingRegion(symbol))
-        bindings[i].binding_region=flow.source_regions[region->value];
+        bindings[i].binding_region=flow.SourceRegions()[region->value];
       if(const auto point=initialization_order.declarations[i]) {
         const auto node=initialization_order.order.tree.nodes[point->value];
         if(node.begin) {
@@ -1461,7 +1468,7 @@ class Initializers {
     std::vector<StorageShadow> shadows;budget_.Array(shadows,flow.source_shadows.size());
     for(std::size_t i=0;i<shadows.size();++i) {
       budget_.Step();const auto& shadow=flow.source_shadows[i];
-      shadows[i]={shadow.binding,shadow.region?std::optional{flow.source_regions[shadow.region->value]}:std::nullopt};
+      shadows[i]={shadow.binding,shadow.region?std::optional{flow.SourceRegions()[shadow.region->value]}:std::nullopt};
     }
     for(const auto& reference:flow.references) {
       budget_.Step();auto& binding=bindings[reference.binding.value];
@@ -1472,7 +1479,7 @@ class Initializers {
             std::min(binding.reachable_references->first,observed.first),std::max(binding.reachable_references->last,observed.last)};
         else binding.reachable_references=observed;
       }
-      const auto position=reference.owner?flow.source_occurrences[reference.owner->value]:std::nullopt;
+      const auto position=reference.owner?flow.SourceOccurrences()[reference.owner->value]:std::nullopt;
       if(!position){binding.unlocated_reference=true;continue;}
       if(!flow.source_shadows.empty())name_references[located++]={reference.binding,*position};
       RequireTree(position->value<std::numeric_limits<std::size_t>::max(),TreeStructureError::kResourceLimit);
@@ -2309,16 +2316,13 @@ class Initializers {
   std::vector<ExprId> completions_;
   std::size_t completion_count_ = 0;
   std::vector<std::optional<StmtId>> statement_owners_;
-  std::vector<SourceSpellingId> spellings_;
-  std::vector<std::optional<SourceSpellingId>> name_spellings_;
-  std::vector<SourceRegion> source_regions_;
+  std::shared_ptr<const SourceScopeLayout> source_layout_;
   std::vector<SourceBindingShadow> source_shadows_;
   std::vector<std::uint8_t> unique_spellings_;
   std::vector<std::optional<SourceRegionId>> source_scope_regions_;
   std::vector<SourceAllocation> source_allocations_;
   std::vector<LoopEntryOccurrence> loop_entry_occurrences_;
   std::vector<ScopeId> canonical_scopes_;
-  std::vector<std::optional<SourcePosition>> source_occurrences_;
   std::vector<TextId> literal_texts_;
   std::vector<std::optional<PrimitiveId>> expression_primitives_;
   PrimitiveId undefined_value_;

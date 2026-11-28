@@ -168,6 +168,49 @@ struct Fixture {
     result.read_bindings=plan.read_bindings;result.read_sources=plan.read_sources;result.original=&original;return result;
   }
 };
+void SharedSourceScopeLayout() {
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
+    Fixture fixture(count, false);
+    const auto statements = fixture.tree.statements.size();
+    auto layout = std::make_shared<SourceScopeLayout>();
+    layout->regions.resize(statements, {{0}, {statements}});
+    for (std::size_t i = 0; i < statements; ++i)
+      layout->occurrences.emplace_back(SourcePosition{i});
+    layout->spellings.resize(fixture.tree.symbols.size(), SourceSpellingId{0});
+    layout->names.resize(fixture.tree.names.size(), SourceSpellingId{0});
+    std::shared_ptr<const SourceScopeLayout> fixed = std::move(layout);
+    auto projection = fixture.Projection();
+    auto& scopes = projection.source_scopes;
+    scopes.regions = fixed->regions;
+    scopes.occurrences = fixed->occurrences;
+    scopes.spellings = fixed->spellings;
+    scopes.names = fixed->names;
+    const auto direct = std::get<RecoveryProjection>(PrepareRecoveryProjection(fixture.tree, projection, fixture.Input()));
+    scopes.fixed_layout = &fixed;
+    const auto shared = std::get<RecoveryProjection>(PrepareRecoveryProjection(fixture.tree, projection, fixture.Input()));
+    Check(shared.flow.SourceRegions().data() == fixed->regions.data());
+    Check(shared.flow.SourceOccurrences().data() == fixed->occurrences.data());
+    Check(shared.flow.SourceSpellings().data() == fixed->spellings.data());
+    Check(shared.flow.SourceNameSpellings().data() == fixed->names.data());
+    Check(shared.flow.binding_presence == direct.flow.binding_presence && shared.initialized_reads == direct.initialized_reads);
+    Check(shared.flow.retained_bytes < direct.flow.retained_bytes);
+
+    scopes.names = direct.flow.SourceNameSpellings();
+    Check(std::get<TreeStructureError>(PrepareRecoveryProjection(fixture.tree, projection, fixture.Input())) ==
+          TreeStructureError::kOwnership);
+    scopes.names = fixed->names;
+    auto moved = fixed->occurrences;
+    moved.front() = moved.back();
+    scopes.occurrences = moved;
+    const auto trial = std::get<RecoveryProjection>(PrepareRecoveryProjection(fixture.tree, projection, fixture.Input()));
+    Check(trial.flow.SourceRegions().data() == fixed->regions.data());
+    Check(trial.flow.SourceOccurrences().data() != moved.data());
+    Check(trial.flow.SourceOccurrences()[0] == moved.back());
+    fixed.reset();
+    Check(shared.flow.SourceOccurrences()[0] == SourcePosition{0});
+    Check(trial.flow.SourceNameSpellings()[0] == SourceSpellingId{0});
+  }
+}
 void FixedRecoveryInputs() {
   Fixture fixture(4, false);
   TreeCheckBudget budget({});
@@ -2972,6 +3015,7 @@ int main(int argc,char** argv) {
     control_cost=cost;std::cout<<"control copies="<<copies<<" work="<<cost.first<<" bytes="<<cost.second<<'\n';
   }
   FixedRecoveryInputs();
+  SharedSourceScopeLayout();
   PackedLiveness();
   SparseStateBudgets();
   for(bool reverse:{false,true})for(unsigned hops:{1U,4U})SparseCompletionGuard(reverse,hops);

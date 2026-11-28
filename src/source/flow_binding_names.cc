@@ -43,9 +43,9 @@ std::variant<FlowBindingNames,TreeStructureError> AnalyzeFlowBindingNames(
     for(const auto& shadow:canonical) {
       budget.Step();RequireTree(shadow.binding.value<flow.bindings.size(),TreeStructureError::kOwnership);
       if(shadow.region) {
-        RequireTree(shadow.region->value<flow.source_regions.size(),TreeStructureError::kOwnership);
-        const auto region=flow.source_regions[shadow.region->value];
-        RequireTree(!flow.source_occurrences.empty()&&region.first<region.last,TreeStructureError::kOwnership);
+        RequireTree(shadow.region->value<flow.SourceRegions().size(),TreeStructureError::kOwnership);
+        const auto region=flow.SourceRegions()[shadow.region->value];
+        RequireTree(!flow.SourceOccurrences().empty()&&region.first<region.last,TreeStructureError::kOwnership);
       }
       if(shadow.shadowing) {
         RequireTree(shadow.shadowing->value<flow.bindings.size()&&shadow.shadowing!=shadow.binding,
@@ -53,7 +53,7 @@ std::variant<FlowBindingNames,TreeStructureError> AnalyzeFlowBindingNames(
         identified=true;
       }
     }
-    if(!flow.source_spellings.empty()||!flow.source_name_spellings.empty()) {
+    if(!flow.SourceSpellings().empty()||!flow.SourceNameSpellings().empty()) {
       auto analyzed=AnalyzeSourceNames(flow,result.presence,canonical,budget.Remaining());
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       auto names=std::get<SourceNameFacts>(std::move(analyzed));
