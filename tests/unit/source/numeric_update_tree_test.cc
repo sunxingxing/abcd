@@ -360,6 +360,7 @@ struct Fixture {
     test::Check(current.flow.events[ports->set.before.value].definition.has_value());
     bool converted = false, calculated = false, failed = false;
     for (const auto& edge : current.flow.edges) {
+      if (!edge.active) continue;
       if (edge.from == ports->conversion.before) {
         if (edge.completion == FlowCompletion::kNormal) {
           test::Check(edge.to == ports->conversion.normal); converted = true;

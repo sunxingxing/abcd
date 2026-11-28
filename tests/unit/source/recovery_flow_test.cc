@@ -683,6 +683,7 @@ void RefinedInitializations() {
     Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal,{},executable)));
     Check(flow.edges.size()==read+bypasses+1 && flow.ActiveEdgeCount()==read+(inert?0:bypasses));
     Check(!flow.edges[0].active && flow.edges[1].active==!inert && flow.edges.back().active==!inert);
+    Check(flow.edges[0].present && flow.edges[1].present && flow.edges.back().present);
     for(unsigned i=0;i<read;++i) {
       const auto& retained=flow.edges[i+bypasses];
       Check(retained.active && retained.from==FlowPoint{i} && retained.to==FlowPoint{i+1});
@@ -710,9 +711,14 @@ void RefinedInitializations() {
     if(inert) {
       auto before_insert=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
       TreeCheckBudget edits({});
-      const std::array restore{FlowEdgeActivity{0,true}};
-      ApplyFlowEdgeActivity(flow,restore,edits);
-      Check(flow.ActiveEdgeCount()==read+1 && flow.edges.size()==read+bypasses+1);
+      const auto proved = flow.TopologyStamp();
+      const std::array remove{FlowEdgeActivity{0,false}};
+      ApplyFlowEdgeActivity(flow,remove,edits);
+      Check(flow.ActiveEdgeCount()==read && flow.TopologyStamp()!=proved && !flow.edges[0].present);
+      const std::array widened{ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
+      Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,widened,normal,{},executable)));
+      Check(flow.ActiveEdgeCount()==read+bypasses && flow.edges.size()==read+bypasses+1);
+      Check(!flow.edges.front().active && flow.edges.back().active);
       Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
           std::move(before_insert),{}))==TreeStructureError::kOwnership);
       Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow)).Completed({0},{read}));
@@ -778,6 +784,31 @@ void CompletionActivityOracle() {
       for(unsigned point=0;point<size;++point) {
         Check(flow.events[point].incoming==incoming[point]&&flow.events[point].outgoing==outgoing[point]);
       }
+    }
+    const auto before = flow;
+    constexpr std::array completions{FlowCompletion::kNormal, FlowCompletion::kTaken,
+        FlowCompletion::kThrow, FlowCompletion::kResumeThrow, FlowCompletion::kResumeReturn};
+    for (std::size_t i = 0; i < flow.edges.size(); ++i)
+      flow.edges[i].completion = completions[i % completions.size()];
+    for (unsigned round = 0; round < 3; ++round) {
+      std::vector<std::uint8_t> selected(flow.edges.size());
+      for (std::size_t i = 0; i < selected.size(); ++i) selected[i] = (i + round) % 3 != 0;
+      const auto previous = flow;
+      const auto refined = std::get<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,{},{},{},selected));
+      auto rejected = previous;
+      Check(std::get<TreeStructureError>(RefineRecoveryFlowEffects(rejected,tree,{},{},{refined.allocated_bytes,0},selected))==
+          TreeStructureError::kWorkLimit);
+      Check(rejected.TopologyStamp() == previous.TopologyStamp());
+      std::vector<FlowLink> incoming(size), outgoing(size);
+      for (std::size_t i = 0; i < flow.edges.size(); ++i) {
+        const auto& edge = flow.edges[i];
+        Check(edge.present == before.edges[i].present && edge.active == (edge.present && selected[i]));
+        if (!edge.active) continue;
+        Check(edge.incoming == incoming[edge.to.value] && edge.outgoing == outgoing[edge.from.value]);
+        incoming[edge.to.value] = outgoing[edge.from.value] = FlowLink(i);
+      }
+      for (unsigned point = 0; point < size; ++point)
+        Check(flow.events[point].incoming == incoming[point] && flow.events[point].outgoing == outgoing[point]);
     }
   }
 }
