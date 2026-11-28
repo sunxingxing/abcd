@@ -133,3 +133,18 @@ whole-record checks use ordinary constructor iterators; they do not expand
 paired implicit-constructor equivalence to contaminated iterators, recover type
 or const metadata, or certify HarmonyOS/platform execution. Production selectors
 and rules are unchanged; current regression evidence is recorded in status.md.
+
+## 分支中的显式 `super`（2026-11-29）
+
+外部动态样本 `f0927` 的 record `21712` 在派生构造器 `22647` 上报
+`DerivedProjectionError::kProtocol`。原始 PC 35 和 PC 52 位于互斥分支，
+分别执行 `SUPERCALLSPREAD` 和零参数 `SUPERCALLTHISRANGE`，汇合后返回
+同一调用的已初始化接收者。另一个成员调用失败在独立 record 内。
+
+固定 SDK 的 12.0.6.0 profile 上，O0/O2 均能恢复两个 range 分支和单次
+spread。混合分支、对调 spread 的分支，以及两个 spread 分支均触发相同拒绝。
+普通投影当前按方法选择一种调用形式，spread 路径只保留单个调用点。
+后续应对每个 `super` 调用点保留实际操作数证明，由已有接收者状态求解在
+汇合处检查每条可达路径的调用次数和成功初始化。异常边和重复初始化反例
+仍需独立验证。编译输入和清单在 `artifacts/build/ordinary-phi-trial/derived-followup/`
+与 `artifacts/decompile/dynamic-call-reference/`。

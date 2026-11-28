@@ -9,6 +9,7 @@ namespace abcd::source {
 struct LiteralPlan;
 struct EvaluationPlan;
 struct ForInPlan;
+enum class CatchPhiBindings : std::uint8_t { kPreserve, kReuse };
 class TreeCheckBudget;
 enum class PhiFlow : std::uint8_t { kNormal, kPhased };
 enum class PhiDomain : std::uint8_t { kLanguage, kHoleTransport };
@@ -40,7 +41,8 @@ struct PhiCopies {
   // The identity proof replaces original input occurrences with a read of
   // this existing value. Liveness and scheduling consume the same root.
   std::vector<std::optional<analysis::ValueId>> identity_roots;
-  bool has_native_identity_roots = false;
+  bool has_phi_binding_roots = false;
+  CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve;
   std::optional<analysis::ValueId> IdentityRoot(analysis::ValueId value) const {
     return value.value < identity_roots.size() ? identity_roots[value.value] : std::nullopt;
   }
@@ -88,7 +90,8 @@ enum class PhiCopyError : std::uint8_t {
 // Exceptional edges require separate staging and catch-entry commit placement.
 [[nodiscard]] std::variant<PhiCopies, PhiCopyError> BuildPhasedPhiCopies(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
-    PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr, std::span<const ForOfUseDisposition> for_of = {});
+    PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr,
+    std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve);
 [[nodiscard]] std::variant<std::uint64_t, PhiCopyError> VerifyPhasedPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan,
     analysis::SemanticBudget budget = {}, std::span<const ForOfUseDisposition> for_of = {});

@@ -10,16 +10,20 @@ namespace abcd::source {
 namespace {
 std::variant<PhiCopies, PhiCopyError> BuildCopies(
     const analysis::ValueProgram& graph, analysis::SemanticBudget allowance, PhiFlow flow,
-    PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr, std::span<const ForOfUseDisposition> for_of = {}) {
+    PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr,
+    std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
   try {
     CopyBudget budget(allowance);
-    const auto dominators = CheckPhiFlow(graph, budget, flow, !for_of.empty());
+    RequirePhiCopy(ValidPhiDomain(flow, domain), PhiCopyError::kDomain);
+    RequirePhiCopy(ValidCatchPhiBindings(flow, catch_bindings), PhiCopyError::kFlow);
+    const auto dominators = CheckPhiFlow(graph, budget, flow, !for_of.empty() || catch_bindings == CatchPhiBindings::kReuse);
     RequirePhiCopy(graph.uses.size() <= std::numeric_limits<std::uint32_t>::max(), PhiCopyError::kResourceLimit);
     std::size_t count = 0;
     for (const auto& use : graph.uses) { budget.Step(); count += PhiInput(use); }
     PhiCopies result{graph.revision, graph.cfg_revision, {}, {}, {}};
     result.flow = flow;
     result.domain = domain;
+    result.catch_bindings = catch_bindings;
     budget.Admit(1, sizeof(result));
     budget.Reserve(result.inputs, count);
     budget.Reserve(result.copies, count);
@@ -57,10 +61,9 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     budget.Reserve(result.bundles, bundles);
     std::size_t schedule_bytes = 0;
     const auto identities = PhiIdentities(graph,budget,for_of);
-    // Native iteration can absorb ordinary close phases and transparent
-    // catches. A proved ordinary binding needs no additional hidden write.
-    result.identity_roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of,
-        result.has_native_identity_roots);
+    // A proved live binding needs no additional copy in the source schedule.
+    result.identity_roots = PhiIdentityRoots(graph, identities, dominators.Get(), budget, for_of,
+        result.has_phi_binding_roots, catch_bindings);
     budget.Array(result.projection,count);
     std::vector<ParallelCopy> effective; budget.Reserve(effective,count);
     for (std::size_t first = 0; first < count;) {
@@ -90,9 +93,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
       result.bundles.push_back({key, static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(end - first), std::move(*schedule),expression_input});
       first = end;
     }
-    const auto checked = VerifyPhiCopiesForFlow(graph, result, budget.Remaining(), flow,for_of);
-    if (const auto* error = std::get_if<PhiCopyError>(&checked)) return *error;
-    budget.Step(std::get<std::uint64_t>(checked));
+    CheckPhiCopyLayout(graph, result, budget, for_of);
     result.allocated_bytes = sizeof(result) + schedule_bytes +
         (result.inputs.capacity() + result.for_in_inputs.capacity()+result.for_of_inputs.capacity()) * sizeof(analysis::UseId) + result.copies.capacity() * sizeof(ParallelCopy) +
         result.projection.capacity() * sizeof(PhiCopyUse) +
@@ -111,8 +112,9 @@ std::variant<PhiCopies, PhiCopyError> BuildPhiCopies(
   return BuildCopies(graph, allowance, PhiFlow::kNormal);
 }
 std::variant<PhiCopies, PhiCopyError> BuildPhasedPhiCopies(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget allowance, PhiDomain domain, const ForInPlan* for_in, std::span<const ForOfUseDisposition> for_of) {
-  return BuildCopies(graph, allowance, PhiFlow::kPhased, domain, for_in,for_of);
+    const analysis::ValueProgram& graph, analysis::SemanticBudget allowance, PhiDomain domain, const ForInPlan* for_in,
+    std::span<const ForOfUseDisposition> for_of, CatchPhiBindings catch_bindings) {
+  return BuildCopies(graph, allowance, PhiFlow::kPhased, domain, for_in, for_of, catch_bindings);
 }
 std::vector<std::optional<analysis::OpId>> IndexPhiLiteralEnds(
     const analysis::ValueProgram& graph, const LiteralPlan& literals, TreeCheckBudget& budget) {

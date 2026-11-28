@@ -188,6 +188,8 @@ class DominatorBuilder {
       auto& root = tree_.nodes[entry_];
       root.begin = kFirstTreeStamp;
       root.end = kFirstTreeStamp + 1;
+      if constexpr (kLinkedSuccessors) tree_.entry_reaches_cycle = graph_.FirstOutgoing(entry_) != kAbsent;
+      else tree_.entry_reaches_cycle = graph_.Count(entry_) != 0;
       return std::move(tree_);
     }
     if (!Allocate(nodes_, count) || !Allocate(order_, count) ||
@@ -225,6 +227,7 @@ class DominatorBuilder {
   }
 
   void Discover() {
+    tree_.entry_reaches_cycle = false;
     const auto discover = [&](std::uint32_t node) {
       order_[reachable_++] = node;
       nodes_[node].number = reachable_;
@@ -246,6 +249,9 @@ class DominatorBuilder {
         else return frame.next == graph_.Count(frame.node);
       };
       if (end()) {
+        // `end` has no tree-interval meaning until IndexTree. Reuse it to
+        // distinguish a completed DFS vertex from one still on the stack.
+        tree_.nodes[frame.node].end = kFirstTreeStamp;
         --depth;
         continue;
       }
@@ -258,7 +264,10 @@ class DominatorBuilder {
       };
       const auto target = next();
       ++tree_.work.edge_visits;
-      if (nodes_[target].number != 0) continue;
+      if (nodes_[target].number != 0) {
+        tree_.entry_reaches_cycle |= tree_.nodes[target].end == 0;
+        continue;
+      }
       nodes_[target].parent = frame.node;
       discover(target);
       stack_[depth++] = {target, first(target)};

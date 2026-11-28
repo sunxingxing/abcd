@@ -63,6 +63,21 @@ std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, b
   return budget.Work();
 }
 
+DominatorTree IndexFixtureEdges(ValueProgram& graph) {
+  std::vector<std::uint32_t> offsets(graph.blocks.size() + 1);
+  std::vector<BlockId> successors;
+  for (std::uint32_t i = 0; i < graph.blocks.size(); ++i) {
+    auto& block = graph.blocks[i];
+    block.first_edge = EdgeId{offsets[i]};
+    while (successors.size() < graph.edges.size() && graph.edges[successors.size()].source.value == i)
+      successors.push_back(BlockId{graph.edges[successors.size()].target.value});
+    offsets[i + 1] = static_cast<std::uint32_t>(successors.size());
+    block.edge_count = offsets[i + 1] - offsets[i];
+  }
+  test::Check(successors.size() == graph.edges.size());
+  return std::get<DominatorTree>(BuildDominators({offsets, successors}));
+}
+
 void NativePhiAliasActivation() {
   enum class Flow { kSingle, kBackedge, kExceptionalReentry, kBypass };
   constexpr WorkBlockId entry{0}, anchor{1}, operation{2}, caught{3};
@@ -75,47 +90,59 @@ void NativePhiAliasActivation() {
     graph.phases[caught.value].phase = ExceptionPhase::kCatch;
     graph.values = {{PhiDefinition{anchor}, ValueKinds::Language(), {}},
         {PhiDefinition{caught}, ValueKinds::Language(), {}}};
-    graph.edges = {{entry, anchor, FlowEdgeKind::kFallthrough, 0},
-        {anchor, operation, FlowEdgeKind::kFallthrough, 0},
-        {operation, caught, FlowEdgeKind::kException, 0}};
+    graph.edges = {{entry, anchor, FlowEdgeKind::kFallthrough, 0}};
+    if (flow == Flow::kBypass) graph.edges.push_back({entry, caught, FlowEdgeKind::kException, 1});
+    graph.edges.push_back({anchor, operation, FlowEdgeKind::kFallthrough, 0});
+    const auto catch_edge = graph.edges.size();
+    graph.edges.push_back({operation, caught, FlowEdgeKind::kException, 0});
     if (flow == Flow::kBackedge) graph.edges.push_back({operation, anchor, FlowEdgeKind::kTaken, 1});
     if (flow == Flow::kExceptionalReentry) graph.edges.push_back({caught, anchor, FlowEdgeKind::kFallthrough, 0});
-    if (flow == Flow::kBypass) graph.edges.push_back({entry, caught, FlowEdgeKind::kException, 1});
-    std::array<std::uint32_t, 5> offsets{};
-    std::vector<BlockId> successors;
-    for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
-      for (const auto& edge : graph.edges) if (edge.source.value == block) successors.push_back({edge.target.value});
-      offsets[block + 1] = static_cast<std::uint32_t>(successors.size());
-    }
-    const auto order = std::get<DominatorTree>(BuildDominators({offsets, successors}));
+    const auto order = IndexFixtureEdges(graph);
     // Give each graph the same identity premise. It grants no source alias if
     // the root can reexecute or an exceptional path bypasses its assignment.
     constexpr std::array identities{root, root};
+    graph.uses = {{root, OperandRole::kPhiInput, ReadPurpose::kOperand, root},
+        {alias, OperandRole::kPhiInput, ReadPurpose::kOperand, root}};
+    std::array<ForOfUseDisposition, 2> uses{};
+    bool has_binding_roots = false;
     TreeCheckBudget budget({});
-    const auto aliases = IndexNativePhiAliases(graph, identities, order, budget);
+    const auto aliases = IndexPhasedPhiAliases(graph, identities, order, budget, has_binding_roots, uses);
     if (flow == Flow::kSingle) test::Check(aliases.size() == graph.values.size() && aliases[alias.value] == root);
     else test::Check(aliases.empty());
 
     graph.phases[caught.value].phase = ExceptionPhase::kBefore;
-    graph.edges[2].kind = FlowEdgeKind::kFallthrough;
-    graph.uses = {{root, OperandRole::kPhiInput, ReadPurpose::kOperand},
-        {alias, OperandRole::kPhiInput, ReadPurpose::kOperand}};
-    std::array<ForOfUseDisposition, 2> uses{};
+    graph.edges[catch_edge].kind = FlowEdgeKind::kFallthrough;
     TreeCheckBudget ordinary_budget({});
-    test::Check(IndexNativePhiAliases(graph, identities, order, ordinary_budget, uses).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, ordinary_budget, has_binding_roots, uses).empty());
     uses[1].implicit_close = true;
     TreeCheckBudget close_budget({});
-    const auto close = IndexNativePhiAliases(graph, identities, order, close_budget, uses);
+    const auto close = IndexPhasedPhiAliases(graph, identities, order, close_budget, has_binding_roots, uses);
     if (flow == Flow::kSingle) test::Check(close.size() == graph.values.size() && close[alias.value] == root);
     else test::Check(close.empty());
 
     uses[0].implicit_close = true;
     TreeCheckBudget hidden_anchor_budget({});
-    test::Check(IndexNativePhiAliases(graph, identities, order, hidden_anchor_budget, uses).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, hidden_anchor_budget, has_binding_roots, uses).empty());
     uses[0].implicit_close = false;
     uses[0].protocol = IteratorProtocolId{0};
     TreeCheckBudget native_anchor_budget({});
-    test::Check(IndexNativePhiAliases(graph, identities, order, native_anchor_budget, uses).empty());
+    test::Check(IndexPhasedPhiAliases(graph, identities, order, native_anchor_budget, has_binding_roots, uses).empty());
+
+    // The same catch identity can enter an ordinary join or a nested catch.
+    // A bypass fails availability, and a re-entry needs activation evidence.
+    graph.phases[anchor.value].phase = ExceptionPhase::kCatch;
+    graph.edges[0].kind = FlowEdgeKind::kException;
+    for (const auto phase : {ExceptionPhase::kBefore, ExceptionPhase::kCatch}) {
+      graph.phases[caught.value].phase = phase;
+      graph.edges[catch_edge].kind = phase == ExceptionPhase::kCatch ?
+          FlowEdgeKind::kException : FlowEdgeKind::kFallthrough;
+      TreeCheckBudget catch_budget({});
+      const auto from_catch = IndexPhasedPhiAliases(graph, identities, order, catch_budget, has_binding_roots, {},
+          CatchPhiBindings::kReuse);
+      test::Check(has_binding_roots == (flow == Flow::kSingle));
+      if (has_binding_roots) test::Check(from_catch.size() == graph.values.size() && from_catch[alias.value] == root);
+      else test::Check(from_catch.empty());
+    }
   }
 }
 void Append(ValueProgram& graph, OperandUse use) {
@@ -126,7 +153,8 @@ void Append(ValueProgram& graph, OperandUse use) {
   value.first_use = id;
   graph.uses.push_back(use);
 }
-std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry) {
+std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry,
+    bool catch_source = false) {
   constexpr WorkBlockId entry{0}, anchor{1};
   constexpr ValueId initial{0}, next{1}, root{2};
   const WorkBlockId last{length+1};
@@ -136,38 +164,35 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
       {EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}},
       {PhiDefinition{anchor}, ValueKinds::Language(), {}}};
-  graph.edges.push_back({entry, anchor, FlowEdgeKind::kFallthrough, 0});
+  if (catch_source) graph.phases[anchor.value].phase = ExceptionPhase::kCatch;
+  graph.edges.push_back({entry, anchor, catch_source ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough, 0});
   Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, initial, IncomingKey{EdgeId{0}}});
+  if (bypass) graph.edges.push_back({entry, {2}, FlowEdgeKind::kTaken, 1});
   for (std::uint32_t i = anchor.value; i < last.value; ++i) {
     const auto target = WorkBlockId{i+1};
     const auto kind = catch_entry && target == last ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough;
     graph.edges.push_back({{i}, target, kind, 0});
     graph.values.push_back({PhiDefinition{target}, ValueKinds::Language(), {}});
     Append(graph, {ValueId{i+2}, OperandRole::kPhiInput, ReadPurpose::kOperand,
-        ValueId{i+1}, IncomingKey{EdgeId{i}}});
+        ValueId{i+1}, IncomingKey{EdgeId{static_cast<std::uint32_t>(graph.edges.size() - 1)}}});
   }
   if (catch_entry) graph.phases[last.value].phase = ExceptionPhase::kCatch;
-  graph.edges.push_back({last, anchor, FlowEdgeKind::kTaken, 0});
+  graph.edges.push_back({last, anchor, catch_source ? FlowEdgeKind::kException : FlowEdgeKind::kTaken, 0});
   Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, next,
-      IncomingKey{EdgeId{length+1}}});
-  if (bypass) graph.edges.push_back({entry, {2}, FlowEdgeKind::kTaken, 1});
-  std::vector<std::uint32_t> offsets(graph.blocks.size()+1);
-  std::vector<BlockId> successors;
-  for (std::uint32_t i = 0; i < graph.blocks.size(); ++i) {
-    if (i == entry.value && bypass) successors.push_back({2});
-    successors.push_back({i == last.value ? anchor.value : i+1});
-    offsets[i+1] = static_cast<std::uint32_t>(successors.size());
-  }
-  const auto order = std::get<DominatorTree>(BuildDominators({offsets, successors}));
+      IncomingKey{EdgeId{static_cast<std::uint32_t>(graph.edges.size() - 1)}}});
+  const auto order = IndexFixtureEdges(graph);
   // Independent of storage projection, all the original value equations in
   // the chain have one root. With a bypass, dominance must still refuse reuse.
   const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph)).canonical;
   test::Check(identities[root.value] == root && identities.back() == root);
-  std::vector<ForOfUseDisposition> uses(graph.uses.size());
-  for (std::size_t i = 0; i < graph.uses.size(); ++i)
+  std::vector<ForOfUseDisposition> uses(catch_source ? 0 : graph.uses.size());
+  for (std::size_t i = 0; i < uses.size(); ++i)
     uses[i].implicit_close = std::get<ValueId>(graph.uses[i].owner) != root;
   TreeCheckBudget budget({});
-  const auto aliases = IndexNativePhiAliases(graph, identities, order, budget, uses);
+  bool has_binding_roots = false;
+  const auto aliases = IndexPhasedPhiAliases(graph, identities, order, budget, has_binding_roots, uses,
+      catch_source ? CatchPhiBindings::kReuse : CatchPhiBindings::kPreserve);
+  test::Check(has_binding_roots == !bypass);
   if (bypass) test::Check(aliases.empty());
   else {
     test::Check(aliases.size() == graph.values.size());
@@ -984,6 +1009,8 @@ int main(int argc, char** argv) {
     previous_version = work;
   }
   NativePhiAliasChain(3, true, true);
+  NativePhiAliasChain(3, true, true, true);
+  NativePhiAliasChain(3, false, true, true);
   std::uint64_t previous_activation = 0;
   for (const auto length : {200U, 201U, 400U, 800U}) {
     const auto work = NativePhiAliasChain(length, false, true);

@@ -25,6 +25,9 @@ struct DominatorWork {
 struct DominatorTree {
   std::vector<DominatorNode> nodes;
   DominatorWork work;
+  // Computed by the same DFS from the tree's entry, over the supplied edges.
+  // A default tree carries no proof that the reachable subgraph is acyclic.
+  bool entry_reaches_cycle = true;
   [[nodiscard]] bool Dominates(BlockId ancestor, BlockId descendant) const;
 };
 enum class DominatorError {
