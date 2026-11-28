@@ -66,7 +66,8 @@ struct DerivedClose {
   analysis::ExceptionNodeId predicate;
   // Absent when the optimizer deleted the dead `closed = true` store.
   std::optional<analysis::ExceptionNodeId> state_write;
-  abc::RegisterId state_slot;
+  // A constant gate has no tested register, even when it updates live state.
+  std::optional<abc::RegisterId> state_slot;
   // A normal outcome resumes another certified close before its terminal.
   // This is an original Before boundary, never a replacement completion.
   std::optional<analysis::ExceptionNodeId> continuation;

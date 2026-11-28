@@ -332,7 +332,9 @@ int main(int argc, char** argv) {
       broken.activation->region.value++;
       Check(std::get<CompletionPortFailure>(verify(broken)).kind==CompletionPortError::kInput);
     }
-    broken=ports;broken.gates[0].slot.value^=1;
+    broken=ports;
+    Check(broken.gates[0].slot.has_value());
+    broken.gates[0].slot->value^=1;
     Check(std::get<CompletionPortFailure>(verify(broken)).kind==CompletionPortError::kActivation);
     broken=ports;broken.gates[0].predicate.value++;
     Check(std::get<CompletionPortFailure>(verify(broken)).kind==CompletionPortError::kActivation);
