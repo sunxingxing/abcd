@@ -3,6 +3,7 @@
 #include "method_performance.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -118,7 +119,7 @@ class FlowBuilder {
  public:
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,analysis::SemanticBudget budget,RecoveryFlow storage)
       : tree_(tree), projection_(projection), budget_(budget), memory_(budget_),
-        statements_(&memory_), expressions_(&memory_), exits_(&memory_), tasks_(&memory_), seen_(&memory_), reads_(&memory_), read_states_(&memory_), initializers_(&memory_), catch_parameters_(&memory_), scope_lifetimes_(&memory_), statement_scopes_(&memory_), loop_entries_(&memory_), native_bindings_(&memory_), loop_members_(&memory_), member_next_(&memory_), loop_bodies_(&memory_), repeats_(&memory_), iteration_scopes_(&memory_), close_routes_(NativeCloseRouteLess{&budget_},&memory_), result_(std::move(storage)) {
+        exits_(&memory_), tasks_(&memory_), seen_(&memory_), reads_(&memory_), read_states_(&memory_), initializers_(&memory_), catch_parameters_(&memory_), scope_lifetimes_(&memory_), statement_scopes_(&memory_), loop_entries_(&memory_), native_bindings_(&memory_), loop_members_(&memory_), member_next_(&memory_), loop_bodies_(&memory_), repeats_(&memory_), iteration_scopes_(&memory_), close_routes_(NativeCloseRouteLess{&budget_},&memory_), result_(std::move(storage)) {
     precharged_storage_ = RetainedBytes(result_, 0) != 0;
     events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
@@ -266,21 +267,13 @@ class FlowBuilder {
           parameter_guards_[id->value] = e.operation;
         }
       }
-    terminal_=New(); dispatch_=New();
-    if(native_scopes_)loop_scope_events_[terminal_.value]={IncomingScope{},IncomingScope{}};
     current_loop_=IncomingScope{};
-    // Conservative cleanup can lose nested-unit facts, never the invocation's
-    // body activation. Completion uncertainty does not allocate a new body cell.
-    scope_events_[dispatch_.value]={EnclosingScope{tree_.body_scope},EnclosingScope{tree_.body_scope}};
-    if(native_scopes_)loop_scope_events_[dispatch_.value]={UnmodeledScope{},UnmodeledScope{}};
-    statements_.resize(tree_.statements.size()); exits_.resize(tree_.statements.size());
-    expressions_.resize(tree_.expressions.size()); seen_.resize(tree_.expressions.size());
+    exits_.resize(tree_.statements.size());seen_.resize(tree_.expressions.size());
     static_assert(FlowValueUse{} == FlowValueUse::kUnmodeled);
     ClearAndResize(result_.value_uses,tree_.expressions.size());
     ClearAndResize(result_.expression_owners,tree_.expressions.size());
     ClearAndResize(result_.expression_transports,projection_.transported_reads.empty()?0:tree_.expressions.size());
-    for(std::size_t i=0;i<statements_.size();++i){budget_.Step();statements_[i]=New();repeats_[i]=statements_[i];}
-    for(auto& point:expressions_){budget_.Step();point=New();}
+    InitializeSourceEntries();
     Link(dispatch_,terminal_,FlowCompletion::kConservativeCleanup);
     entry_=New();auto previous=entry_;
     for(std::size_t i=0;i<tree_.symbols.size();++i) {
@@ -347,7 +340,7 @@ class FlowBuilder {
         Link(previous, initialized);
       previous=initialized;
     }
-    Link(previous,statements_[tree_.body.value]);
+    Link(previous,result_.statements[tree_.body.value]);
     Context body{terminal_,terminal_,{}};body.retention=FlowStatementRetention::kRequired;
     tasks_.push_back(Statement{tree_.body,body});
     while(!tasks_.empty()) {budget_.Step();const auto task=tasks_.back();tasks_.pop_back();std::visit([&](auto at){Build(at);},task);}
@@ -374,7 +367,6 @@ class FlowBuilder {
         if(range.count)reference.original=range;
       }
     }
-    copy(result.statements,statements_);copy(result.expressions,expressions_);
     const auto& scopes=projection_.source_scopes;
     RequireTree(scopes.occurrences.empty() || scopes.occurrences.size()==tree_.statements.size(),Error::kOwnership);
     RequireTree(scopes.bindings.empty() || scopes.bindings.size()==tree_.symbols.size(),Error::kOwnership);
@@ -443,7 +435,7 @@ class FlowBuilder {
       }
       if(!native_bindings_.empty() && native_bindings_[i]) {
         const auto& native = native_bindings_[i];
-        const auto point=statements_[native->entry.value];
+        const auto point=result.statements[native->entry.value];
         RequireTree(result.events[point.value].kind==FlowEventKind::kEnterLoopEnvironment && result.events[point.value].loop_environment==native->loop,Error::kOwnership);
         result.bindings[i].allocation=point;
         if(native_scopes_&&!result.loops.empty()&&result.loops[native->loop.value]&&result.loops[native->loop.value]->entry_allocation)
@@ -794,7 +786,7 @@ class FlowBuilder {
       const auto& input=*operation.control;
       RequireTree(input.expression.value<result.normal_exits.size(),Error::kOwnership);
       if(const auto normal=result.normal_exits[input.expression.value])
-        occurrence=FlowOriginalControl{input.expression,expressions_[input.expression.value],*normal,input.kind,input.test};
+        occurrence=FlowOriginalControl{input.expression,result_.expressions[input.expression.value],*normal,input.kind,input.test};
     }
     Resize(result.original_regions,result.original?result.original->action_regions.size():0);
     for(std::size_t i=0;i<result.original_regions.size();++i) {
@@ -1252,7 +1244,7 @@ class FlowBuilder {
       RequireTree(expression.value<result.normal_exits.size(),Error::kOwnership);
       const auto normal=original->commit&&operation.completion!=OriginalCompletionBoundary::kInvocationBinding?FindOriginalPhase(result,*original->commit,analysis::ExceptionPhase::kCommit,
           original->commit_owner):result.normal_exits[expression.value];
-      if(normal)occurrence=FlowOriginalResult{expression,expressions_[expression.value],*normal};
+      if(normal)occurrence=FlowOriginalResult{expression,result_.expressions[expression.value],*normal};
     }
     ClearAndResize(result.original_effects,result.original?tree_.expressions.size():0);
     if(result.original)for(std::size_t i=0;i<result.original->operations.size();++i) {
@@ -1335,6 +1327,49 @@ class FlowBuilder {
     event.provenance=FlowProvenance::kPreserved;
     budget_.Step();event.owner=current_owner_;event.entry_evaluation=current_entry_evaluation_;Point result{static_cast<std::uint32_t>(events_.size())};Append(events_,event);Append(scope_events_,{current_scope_,current_scope_});
     if(native_scopes_)Append(loop_scope_events_,{current_loop_,current_loop_});return result;
+  }
+  void InitializeSourceEntries() {
+    RequireTree(events_.empty() && scope_events_.empty() && loop_scope_events_.empty(), Error::kOwnership);
+    terminal_ = {0};
+    dispatch_ = {1};
+    const auto first = static_cast<std::size_t>(dispatch_.value) + 1;
+    const auto statements = tree_.statements.size();
+    const auto expressions = tree_.expressions.size();
+    constexpr auto point_limit = std::numeric_limits<std::uint32_t>::max();
+    RequireTree(statements <= point_limit - first &&
+        expressions <= point_limit - first - statements, Error::kResourceLimit);
+    const auto size = first + statements + expressions;
+    // Every source occurrence gets its entry before any generated action.
+    // Publish the entries directly in the owning flow and allocate their
+    // stable prefix using the same growth rule as the remaining event arena.
+    const auto sized = [&](auto& rows, auto entry) {
+      RequireTree(size <= rows.max_size(), Error::kResourceLimit);
+      if (rows.capacity() < size) {
+        const auto capacity = size <= std::bit_floor(rows.max_size()) ? std::bit_ceil(size) : size;
+        Reserve(rows, capacity);
+      }
+      budget_.Step(size);
+      rows.resize(size, entry);
+    };
+    sized(events_, FlowEvent{.provenance = FlowProvenance::kPreserved});
+    sized(scope_events_, FlowScopeEvent{current_scope_, current_scope_});
+    if (native_scopes_) sized(loop_scope_events_, FlowLoopScopeEvent{current_loop_, current_loop_});
+    // Cleanup can lose nested-unit facts while the invocation's body
+    // activation stays live. Its loop unit is intentionally unmodeled.
+    const auto enclosing = EnclosingScope{tree_.body_scope};
+    scope_events_[dispatch_.value] = {enclosing, enclosing};
+    if (native_scopes_) loop_scope_events_[dispatch_.value] = {};
+    Resize(result_.statements, statements);
+    Resize(result_.expressions, expressions);
+    auto point = static_cast<std::uint32_t>(first);
+    for (std::size_t i = 0; i < statements; ++i) {
+      budget_.Step();
+      result_.statements[i] = repeats_[i] = Point{point++};
+    }
+    for (auto& expression : result_.expressions) {
+      budget_.Step();
+      expression = Point{point++};
+    }
   }
   Point Define(SymbolId binding,FlowDefinitionKind kind,std::optional<SymbolId> copy={},
       std::optional<ExprId> value={},std::optional<StmtId> declaration={},
@@ -1432,7 +1467,7 @@ class FlowBuilder {
     if(result)RequireTree(result->value<tree_.symbols.size(),Error::kBinding);
     return result;
   }
-  Point Expr(ExprId id,Context context){tasks_.push_back(Expression{id,context});return expressions_[id.value];}
+  Point Expr(ExprId id,Context context){tasks_.push_back(Expression{id,context});return result_.expressions[id.value];}
   Point Property(ExprId site,ExprId base,MemberKey key,FlowReferenceKind kind,Point access,const Context& context,
       analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject,
       std::optional<ExprId> after_reference = {}) {
@@ -1478,7 +1513,7 @@ class FlowBuilder {
       RequireTree(id.value < iteration_scopes_.size() && !iteration_scopes_[id.value], Error::kOwnership);
       iteration_scopes_[id.value] = IterationEnclosure{context.iteration};
     }
-    tasks_.push_back(Statement{id,context});return statements_[id.value];
+    tasks_.push_back(Statement{id,context});return result_.statements[id.value];
   }
   Point Sequence(StmtId block_id,std::uint32_t first,std::uint32_t end,const Context& context,StmtId parent) {
     const auto& block=std::get<BlockStmt>(tree_.statements[block_id.value].statement);
@@ -1611,7 +1646,7 @@ class FlowBuilder {
   }
   void Build(Expression at) {
     RequireTree(!seen_[at.id.value],Error::kOwnership);seen_[at.id.value]=1;
-    const auto start=expressions_[at.id.value];const auto& context=at.context;
+    const auto start=result_.expressions[at.id.value];const auto& context=at.context;
     current_owner_=context.owner;current_entry_evaluation_=context.entry_evaluation;
     current_scope_=context.owner?statement_scopes_[context.owner->value]:FlowScopeContext{UnmodeledScope{}};
     current_loop_=context.loop_scope;
@@ -1655,7 +1690,7 @@ class FlowBuilder {
       Link(start,context.next);return;
     }
     if(auto replacement=projection_.replacements[at.id.value]) {
-      events_[expressions_[replacement->value].value].provenance=FlowProvenance::kChanged;
+      events_[result_.expressions[replacement->value].value].provenance=FlowProvenance::kChanged;
       auto destination=context;
       if(!destination.transport&&!projection_.transported_reads.empty())
         destination.transport=projection_.transported_reads[at.id.value];
@@ -2061,7 +2096,7 @@ class FlowBuilder {
     Link(start,next);
   }
   void Build(Statement at) {
-    const auto start=statements_[at.id.value];auto context=at.context;context.owner=at.id;
+    const auto start=result_.statements[at.id.value];auto context=at.context;context.owner=at.id;
     current_loop_=context.loop_scope;
     if(native_scopes_&&!projection_.source_scopes.loop_owners.empty())
       if(const auto loop=projection_.source_scopes.loop_owners[at.id.value])current_loop_=*loop;
@@ -2450,7 +2485,7 @@ class FlowBuilder {
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
   std::vector<std::optional<FlowStatementAction>> statement_actions_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
-  std::pmr::vector<Point> statements_,expressions_,exits_;std::pmr::vector<Task> tasks_;
+  std::pmr::vector<Point> exits_;std::pmr::vector<Task> tasks_;
   std::pmr::vector<std::uint8_t> seen_;std::vector<FlowDefinition> definitions_;
   std::pmr::vector<std::optional<SymbolId>> reads_;std::pmr::vector<ReadState> read_states_;
   std::pmr::vector<std::optional<StmtId>> initializers_;
