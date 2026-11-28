@@ -1205,7 +1205,7 @@ class Initializers {
     auto prepared=PrepareRecoveryProjection(tree_,projection,input,budget_.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
     auto result=std::get<RecoveryProjection>(std::move(prepared));
-    ++cost_.projections;cost_.nodes+=result.flow.events.size();cost_.edges+=result.flow.edges.size();
+    ++cost_.projections;cost_.nodes+=result.flow.events.size();cost_.edges+=result.flow.ActiveEdgeCount();
     budget_.Admit(result.allocated_bytes,1);budget_.Step(result.work);
     RequireTree(result.retained_bytes<=result.allocated_bytes,TreeStructureError::kOwnership);
     budget_.Release(result.allocated_bytes-result.retained_bytes);

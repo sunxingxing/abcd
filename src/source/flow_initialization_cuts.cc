@@ -106,6 +106,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
       }
       for(const auto& edge:flow.edges) {
         budget.Step();
+        if(!edge.active)continue;
         if(edge.to.value<scopes->events.size())physical_entry(edge.from.value<scopes->events.size()?scopes->events[edge.from.value].after:FlowScopeContext{UnmodeledScope{}},scopes->events[edge.to.value].before,edge.to);
         if(edge.to.value<scopes->loop_events.size())iteration_entry(edge.from.value<scopes->loop_events.size()?scopes->loop_events[edge.from.value].after:FlowLoopContext{UnmodeledScope{}},scopes->loop_events[edge.to.value].before,edge.to);
       }

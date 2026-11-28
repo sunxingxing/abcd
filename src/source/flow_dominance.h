@@ -11,6 +11,10 @@ struct FlowDominance {
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
   const RecoveryFlow* owner = nullptr;
+  FlowTopologyStamp topology{};
+  [[nodiscard]] bool Matches(const RecoveryFlow& flow) const {
+    return owner == &flow && topology == flow.TopologyStamp();
+  }
   [[nodiscard]] bool Dominates(FlowPoint before,FlowPoint after) const {
     return tree.Dominates({before.value},{after.value});
   }
@@ -58,7 +62,7 @@ class FlowReachability {
   [[nodiscard]] Adjacency Take(const RecoveryFlow&);
  private:
   const RecoveryFlow* owner_ = nullptr;
-  std::size_t edges_ = 0;
+  FlowTopologyStamp topology_{};
   FlowPoint entry_;
   Adjacency adjacency_;
 };
@@ -75,6 +79,7 @@ struct FlowInitializationClause {
 // again from statement shapes. Observations follow the owner's reference order.
 struct FlowInitializationProgram {
   const RecoveryFlow* owner=nullptr;
+  FlowTopologyStamp topology{};
   std::size_t events=0,completions=0,states=0;
   std::vector<FlowInitializationClause> clauses;
   std::vector<FlowInitializationInput> observations;

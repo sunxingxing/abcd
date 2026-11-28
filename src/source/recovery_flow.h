@@ -571,8 +571,18 @@ struct FlowEvent {
 };
 struct FlowEdge {
   FlowPoint from, to;
-  FlowCompletion completion;
+  FlowCompletion completion = FlowCompletion::kNormal;
+  bool active = true;
   FlowLink incoming, outgoing;
+
+  FlowEdge() = default;
+  FlowEdge(FlowPoint from, FlowPoint to, FlowCompletion completion = FlowCompletion::kNormal,
+      FlowLink incoming = {}, FlowLink outgoing = {})
+      : from(from), to(to), completion(completion), incoming(incoming), outgoing(outgoing) {}
+};
+struct FlowTopologyStamp {
+  std::size_t events, edges, retired;
+  bool operator==(const FlowTopologyStamp&) const = default;
 };
 // Only fixed tree/original inputs are certified here. Each proposal still
 // establishes its own event ownership, executable edges and binding lifetimes.
@@ -801,7 +811,15 @@ struct RecoveryFlow {
   std::vector<FlowStageBoundary> stage_boundaries;
   std::vector<FlowResultStageBoundary> result_stage_boundaries;
   std::vector<FlowEvent> events;
+  // Array indices are physical edge identities. Retiring a completion
+  // removes it from both adjacency lists without renumbering other edges.
   std::vector<FlowEdge> edges;
+  std::size_t retired_edges = 0;
+  bool linked_edges = false;
+  [[nodiscard]] std::size_t ActiveEdgeCount() const { return edges.size() - retired_edges; }
+  [[nodiscard]] FlowTopologyStamp TopologyStamp() const {
+    return {events.size(), edges.size(), retired_edges};
+  }
   std::vector<FlowDefinition> definitions;
   std::vector<FlowCapturedInput> captured_inputs;
   std::vector<FlowReference> references;
