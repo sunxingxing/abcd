@@ -109,20 +109,11 @@ class Analysis {
         if(producer&&!compare_branch_[producer->value])compare_branch_[producer->value]=OpId{i};
       }
     }
-    // Real normal postdominators, including a distinct virtual normal exit.
-    const auto n=g_.blocks.size();Require(n<UINT32_MAX,Error::kResourceLimit);
-    std::vector<std::uint32_t> offsets,cursor;std::vector<BlockId> successors;
-    Size(offsets,n+2);Size(cursor,n+1);
-    std::size_t exits=0;
-    for(const auto& b:g_.blocks){Step();exits+=b.edge_count==0;}
-    Size(successors,g_.edges.size()+exits);
-    for(const auto& edge:g_.edges){Step();Require(edge.kind!=FlowEdgeKind::kException,Error::kCatchState);++offsets[edge.target.value+1];}
-    offsets[n+1]=static_cast<std::uint32_t>(exits);
-    for(std::size_t i=1;i<offsets.size();++i){Step();offsets[i]+=offsets[i-1];}
-    std::copy(offsets.begin(),offsets.end()-1,cursor.begin());
-    for(const auto& edge:g_.edges){Step();successors[cursor[edge.target.value]++]={edge.source.value};}
-    for(std::uint32_t i=0;i<n;++i)if(g_.blocks[i].edge_count==0){Step();successors[cursor[n]++]={i};}
-    auto post=BuildDominators({offsets,successors},{static_cast<std::uint32_t>(n)},{left_.bytes,left_.work});
+    for (const auto& edge : g_.edges) {
+      Step();
+      Require(edge.kind != FlowEdgeKind::kException, Error::kCatchState);
+    }
+    auto post = BuildValuePostdominators(g_, {left_.bytes, left_.work});
     if(const auto* error=std::get_if<DominatorError>(&post))Require(false,*error==DominatorError::kResourceLimit?Error::kResourceLimit:*error==DominatorError::kWorkLimit?Error::kWorkLimit:Error::kCorrespondence);
     post_=std::get<DominatorTree>(std::move(post));Charge(post_.work.allocated_bytes,1);Step(post_.work.steps);
     failure_={};

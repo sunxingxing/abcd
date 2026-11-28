@@ -3,6 +3,7 @@
 #include "loop_forest.h"
 #include "protocol_performance.h"
 #include "../analysis/idf_scratch.h"
+#include "../analysis/exception_dominance.h"
 #include "../analysis/completion_relation_inputs.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
@@ -229,20 +230,15 @@ class Derivation {
     }
   }
   void Dominance() {
-    std::pmr::vector<std::uint32_t> offsets(&q_.memory);std::pmr::vector<BlockId> edges(&q_.memory);
-    offsets.push_back(0);
-    for(const auto& n:in_.flow.nodes) {
-      q_.Step();for(std::uint8_t e=0;e<n.successor_count;++e){q_.Step();edges.push_back({n.successors[e].target.value});}
-      offsets.push_back(static_cast<std::uint32_t>(edges.size()));
-    }
-    auto result=BuildDominators({offsets,edges},{0},{q_.Remaining().bytes,q_.left});
+    auto result = detail::BuildExceptionDominatorsWithIncoming(in_.flow, pred_offsets_, preds_,
+        {q_.Remaining().bytes, q_.left});
     if(const auto* e=std::get_if<DominatorError>(&result))
       q_.Require(false,*e==DominatorError::kResourceLimit?CloseEntryError::kResourceLimit:
           *e==DominatorError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);
     dom_=std::get<DominatorTree>(std::move(result));
     q_.memory.Observe(dom_.work.allocated_bytes);q_.memory.Retain(dom_.work.allocated_bytes);
     q_.Step(dom_.work.steps+dom_.work.edge_visits+dom_.work.eval_steps);
-    auto indexed=BuildEdgeDominance({offsets,edges},dom_,{0},{q_.Remaining().bytes,q_.left});
+    auto indexed=BuildExceptionEdgeDominance(in_.flow,dom_,{},{q_.Remaining().bytes,q_.left});
     if(const auto* e=std::get_if<DominatorError>(&indexed))
       q_.Require(false,*e==DominatorError::kResourceLimit?CloseEntryError::kResourceLimit:
           *e==DominatorError::kWorkLimit?CloseEntryError::kWorkLimit:CloseEntryError::kInput);

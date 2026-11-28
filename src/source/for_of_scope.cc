@@ -129,19 +129,7 @@ SinglePassScopes Derive(const abc::MethodBody& body, const ValueProgram& g,
     if (p.phase == ExceptionPhase::kCommit && p.operation)
       commits[p.operation->value] = WorkBlockId{b};
   }
-  std::pmr::vector<std::uint32_t> offsets(&q.memory);
-  std::pmr::vector<BlockId> successors(&q.memory);
-  offsets.push_back(0);
-  for (const auto& node : in.flow.nodes) {
-    q.Step();
-    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      q.Step();
-      successors.push_back({node.successors[e].target.value});
-    }
-    offsets.push_back(static_cast<std::uint32_t>(successors.size()));
-  }
-  auto dominated = BuildDominators({offsets, successors}, {0},
-                                   {q.memory.Available(), q.left});
+  auto dominated = BuildExceptionDominators(in.flow, {}, {q.memory.Available(), q.left});
   if (const auto* e = std::get_if<DominatorError>(&dominated))
     q.Fail(*e == DominatorError::kResourceLimit ? Error::kResourceLimit
            : *e == DominatorError::kWorkLimit   ? Error::kWorkLimit

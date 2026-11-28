@@ -111,13 +111,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     Require(incoming == IncomingCells::kReject || incoming == IncomingCells::kConditional, Error::kUnsupportedOperation);
     if (for_of && iterator_proof && *iterator_proof)
       if (const auto error = iterator_setup()) return *error;
-    analysis::DominatorTree phased_dominators;
+    EvaluationFlowOrder phased_dominators;
     const bool retain_arrays = flow == EvaluationFlow::kPhased && phased_prefixes == PhasePrefixDomain::kSelection;
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work},
         retain_arrays || for_of ? &phased_dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
-    admit(phased_dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
+    admit(phased_dominators.Bytes(), 1);
     Require(graph.ops.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     bool has_phi = false;
     for (const auto& value : graph.values) {
@@ -449,7 +449,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // imports retain transport anchors; simplification is an optimization,
     // never a prerequisite for assigning one computation its original site.
     const auto aliases = BuildEvaluationAliases(graph, plan, {bytes, work}, nullptr, catch_snapshots,
-        phased_dominators.nodes.empty() ? nullptr : &phased_dominators);
+        phased_dominators.Get());
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     const auto alias_cost = std::get<EvaluationAliasCost>(aliases);
     admit(alias_cost.bytes, 1); step(alias_cost.work);
@@ -1110,7 +1110,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         ComposeNativeLiteralFields(graph, plan, selection_budget);
         // Try the established native interval in both proof domains before
         // moving a private array's materialization to its final own write.
-        if (retain_arrays) BuildRetainedArrayCommits(graph, plan, selection_budget, visible, &phased_dominators);
+        if (retain_arrays) BuildRetainedArrayCommits(graph, plan, selection_budget, visible, phased_dominators.Get());
         try {
           plan.exception_emission = BuildExceptionCopyEmission(graph, plan, selection_budget);
         } catch (Error error) {
@@ -1123,7 +1123,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         admit(selection_budget.Bytes(), 1); step(selection_budget.Work()); throw;
       }
       admit(selection_budget.Bytes(), 1); step(selection_budget.Work());
-      bytes += phased_dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
+      bytes += phased_dominators.Bytes();
       phased_dominators = {};
     }
     if(flow==EvaluationFlow::kNormal){TreeCheckBudget members({bytes,work});BuildMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work());}

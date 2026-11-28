@@ -39,6 +39,47 @@ std::vector<bool> Reach(const NormalFlow& graph, std::uint32_t entry,
   }
   return seen;
 }
+void ComparePostdominators(std::uint32_t count) {
+  NormalFlow graph;
+  graph.blocks.resize(count);
+  Edge(graph, 0, 1);
+  Edge(graph, 0, 1);  // Parallel physical arcs.
+  Edge(graph, 1, 2);
+  Edge(graph, 1, 3);
+  Edge(graph, 3, 3);  // No normal exit from this component.
+  Edge(graph, 4, 5);
+  for (std::uint32_t from = 6; from + 1 < count; ++from) Edge(graph, from, from + 1);
+  std::vector<std::vector<BlockId>> reverse(count + 1);
+  for (std::uint32_t from = 0; from < count; ++from) {
+    const auto& block = graph.blocks[from];
+    if (!block.successor_count) reverse[count].push_back({from});
+    for (unsigned edge = 0; edge < block.successor_count; ++edge)
+      reverse[block.successors[edge].target.value].push_back({from});
+  }
+  std::vector<std::uint32_t> offsets{0};
+  std::vector<BlockId> incoming;
+  for (const auto& row : reverse) {
+    incoming.insert(incoming.end(), row.begin(), row.end());
+    offsets.push_back(static_cast<std::uint32_t>(incoming.size()));
+  }
+  const auto expected = std::get<DominatorTree>(BuildDominators({offsets, incoming}, {count}));
+  const auto actual = std::get<DominatorTree>(BuildNormalPostdominators(graph));
+  Check(actual.nodes.size() == expected.nodes.size());
+  for (std::size_t i = 0; i < actual.nodes.size(); ++i) {
+    Check(actual.nodes[i].parent == expected.nodes[i].parent);
+    Check(actual.nodes[i].begin == expected.nodes[i].begin);
+    Check(actual.nodes[i].end == expected.nodes[i].end);
+  }
+  Check(actual.Dominates({2}, {0}) && !actual.Dominates({3}, {3}));
+  Check(std::holds_alternative<DominatorTree>(
+      BuildNormalPostdominators(graph, {actual.work.allocated_bytes, actual.work.steps})));
+  Check(std::get<DominatorError>(BuildNormalPostdominators(
+      graph, {actual.work.allocated_bytes, actual.work.steps - 1})) == DominatorError::kWorkLimit);
+  Check(std::get<DominatorError>(BuildNormalPostdominators(
+      graph, {actual.work.allocated_bytes - 1})) == DominatorError::kResourceLimit);
+  graph.blocks[4].successors[0].target = {count};
+  Check(std::get<DominatorError>(BuildNormalPostdominators(graph)) == DominatorError::kInvalidEdge);
+}
 void CompareOracle(const NormalFlow& graph, std::uint32_t entry) {
   const auto tree =
       std::get<DominatorTree>(BuildNormalDominators(graph, {entry}));
@@ -86,6 +127,7 @@ void CompareOracle(const NormalFlow& graph, std::uint32_t entry) {
 }  // namespace
 
 int main() {
+  for (const auto size : {200U, 201U, 400U, 800U}) ComparePostdominators(size);
   using namespace abcd::analysis;
   std::vector<std::uint32_t> offsets{0,2,1};std::vector<BlockId> successors{{0}};
   Check(std::get<DominatorError>(BuildDominators({offsets,successors}))==DominatorError::kInvalidEdge);

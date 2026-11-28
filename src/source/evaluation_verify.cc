@@ -160,14 +160,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       for (const auto& peer : plan.guarded_peers) { step(); peers += peer.has_value(); }
       Require(peers == 2 * plan.guarded_reads.size(), Error::kOwnership);
     }
-    analysis::DominatorTree dominators;
+    EvaluationFlowOrder dominators;
     const bool needs_order = plan.for_of || plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
         !plan.retained_array_definitions.empty() || (plan.phis && plan.phis->has_native_identity_roots);
-    auto* retained_order = needs_order ? &dominators : nullptr;
-    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, retained_order);
+    const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, needs_order ? &dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
-    admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
+    admit(dominators.Bytes(), 1);
     Require(plan.holes.has_value() == has_holes, Error::kOwnership);
     if (plan.holes) {
       EvaluationInputSite failure;
@@ -340,11 +339,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       step(verified_phis->Work());
     }
     const auto* checked_phis = verified_phis ? &*verified_phis : nullptr;
-    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, retained_order, checked_phis);
+    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, dominators.Get(), checked_phis);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     step(std::get<std::uint64_t>(aliases));
     const auto release_order = [&] {
-      bytes += dominators.nodes.capacity() * sizeof(analysis::DominatorNode);
+      bytes += dominators.Bytes();
       dominators = {};
     };
     if (plan.retained_array_definitions.empty()) release_order();
@@ -487,7 +486,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto logical_inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
     admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     TreeCheckBudget fusion_budget({bytes, work});
-    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, retained_order);
+    VerifyLogicalValues(graph, plan, fusion_budget, &class_keys, dominators.Get());
     release_order();
     // Indexed and computed definitions and object mutations cannot publish as Set
     // statements. The complete native aggregate projection must own every

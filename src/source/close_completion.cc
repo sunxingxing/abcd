@@ -233,13 +233,7 @@ class Proof {
     // Verification rebuilds it from immutable arcs, never from certificate flags.
     bool needed=false;for(const auto& r:scan_.regions){q_.Step();needed|=r.role==IteratorRegionRole::kEnclosingHandler;}
     if(!needed)return;
-    std::pmr::vector<std::uint32_t> offsets(&q_.memory);std::pmr::vector<BlockId> edges(&q_.memory);
-    offsets.push_back(0);
-    for(const auto& node:in_.flow.nodes) {
-      q_.Step();for(std::uint8_t e=0;e<node.successor_count;++e){q_.Step();edges.push_back({node.successors[e].target.value});}
-      offsets.push_back(static_cast<std::uint32_t>(edges.size()));
-    }
-    auto built=BuildDominators({offsets,edges},{0},{q_.Remaining().bytes,q_.left});
+    auto built=BuildExceptionDominators(in_.flow, {}, {q_.Remaining().bytes,q_.left});
     if(const auto* f=std::get_if<DominatorError>(&built))throw CloseCompletionFailure{*f==DominatorError::kResourceLimit?CloseCompletionError::kResourceLimit:
         *f==DominatorError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence};
     body_dom_=std::get<DominatorTree>(std::move(built));q_.memory.Observe(body_dom_.work.allocated_bytes);q_.memory.Retain(body_dom_.work.allocated_bytes);

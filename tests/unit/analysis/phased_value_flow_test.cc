@@ -115,12 +115,16 @@ int main() {
     const PhasedAvailabilityScope shared(graph, {});
     Check(shared.Work() == proof.work);
     Check(PhasedAvailabilityScope::Verified(graph));
+    const auto* order = PhasedAvailabilityScope::Dominators(graph);
+    Check(order != nullptr);
     {
       const PhasedAvailabilityScope borrowed(graph, {0, 0});
       Check(borrowed.Bytes() == 0 && borrowed.Work() == 0);
       Check(PhasedAvailabilityScope::Verified(graph));
+      Check(PhasedAvailabilityScope::Dominators(graph) == order);
       ++graph.revision.value;
       Check(!PhasedAvailabilityScope::Verified(graph));
+      Check(PhasedAvailabilityScope::Dominators(graph) == nullptr);
       Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)) ==
             ValueAvailabilityError::kInvalidGraph);
       --graph.revision.value;
@@ -133,10 +137,14 @@ int main() {
       const auto& expected = proof.dominators.nodes[block];
       Check(actual.begin == expected.begin && actual.end == expected.end &&
             actual.parent == expected.parent);
+      const auto& shared_node = order->nodes[block];
+      Check(shared_node.begin == expected.begin && shared_node.end == expected.end &&
+            shared_node.parent == expected.parent);
     }
     auto edited = graph;
     Check(!ReplaceUse(edited, {2}, ValueId{1}));
     Check(!PhasedAvailabilityScope::Verified(edited));
+    Check(PhasedAvailabilityScope::Dominators(edited) == nullptr);
     Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(edited)) ==
           ValueAvailabilityError::kUnavailableValue);
   }

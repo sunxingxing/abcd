@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <limits>
 
-#include "abcd/analysis/dominators.h"
+#include "../analysis/dominator_builder.h"
 
 namespace abcd::source {
 struct ForwardValueRegions {
@@ -24,20 +24,74 @@ template <typename T> std::size_t Bytes(const std::vector<T>& vector) {
   return vector.capacity() * sizeof(T);
 }
 
-analysis::DominatorTree Dominators(std::span<const std::uint32_t> offsets,
-    std::span<const BlockId> successors, BlockId root, ControlQuota& quota) {
+template<class Adjacency>
+analysis::DominatorTree Dominators(Adjacency graph, BlockId root, ControlQuota& quota) try {
   const auto left = quota.Remaining();
-  auto built = analysis::BuildDominators({offsets, successors}, root, {left.bytes, left.work});
+  auto built = analysis::detail::DominatorBuilder(graph, root, {left.bytes, left.work}).Build();
   if (auto* tree = std::get_if<analysis::DominatorTree>(&built)) {
     quota.Admit(tree->work.allocated_bytes, 1);
     quota.Work(tree->work.steps);
     return std::move(*tree);
   }
-  const auto error = std::get<analysis::DominatorError>(built);
+  throw std::get<analysis::DominatorError>(built);
+} catch (analysis::DominatorError error) {
   if (error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
   if (error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
   throw Error::kInvalidGraph;
+} catch (const std::bad_alloc&) {
+  throw Error::kResourceLimit;
 }
+
+struct BoundaryAdjacency {
+  ControlGraphView graph;
+  std::span<const std::uint32_t> added_offsets;
+  std::span<const BlockId> added_targets;
+
+  std::size_t Size() const { return graph.NodeCount(); }
+  bool Valid(std::uint32_t node) const {
+    const auto row = graph.Node({node});
+    return row.first_arc.value <= graph.ArcCount() &&
+        row.arc_count <= graph.ArcCount() - row.first_arc.value;
+  }
+  std::size_t Count(std::uint32_t node) const {
+    return graph.Node({node}).arc_count + added_offsets[node + 1] - added_offsets[node];
+  }
+  bool ValidEdge(std::uint32_t node, std::size_t ordinal) const {
+    const auto row = graph.Node({node});
+    return ordinal >= row.arc_count ||
+        graph.Arc({row.first_arc.value + static_cast<std::uint32_t>(ordinal)}).source.value == node;
+  }
+  BlockId Target(std::uint32_t node, std::size_t ordinal) const {
+    const auto row = graph.Node({node});
+    if (ordinal >= row.arc_count) return added_targets[added_offsets[node] + ordinal - row.arc_count];
+    return {graph.Arc({row.first_arc.value + static_cast<std::uint32_t>(ordinal)}).target.value};
+  }
+};
+
+struct EntryAdjacency {
+  BoundaryAdjacency original;
+  std::span<const ControlNodeId> entries;
+  analysis::DominatorAdjacency incoming;
+  std::span<const std::uint32_t> entry_counts;
+
+  std::size_t Size() const { return original.Size() + 1; }
+  bool Valid(std::uint32_t) const { return true; }
+  std::size_t Count(std::uint32_t node) const {
+    return node == original.Size() ? entries.size() : original.Count(node);
+  }
+  BlockId Target(std::uint32_t node, std::size_t ordinal) const {
+    return node == original.Size() ? BlockId{entries[ordinal].value} : original.Target(node, ordinal);
+  }
+  std::size_t PredecessorCount(std::uint32_t node) const {
+    if (node == original.Size()) return 0;
+    return incoming.offsets[node + 1] - incoming.offsets[node] + entry_counts[node];
+  }
+  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
+    const auto position = incoming.offsets[node] + ordinal;
+    return position < incoming.offsets[node + 1] ? incoming.successors[position].value :
+                                                   static_cast<std::uint32_t>(original.Size());
+  }
+};
 
 struct Boundaries {
   analysis::DominatorTree entry;
@@ -49,56 +103,49 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
   const auto size = graph.NodeCount();
   Require(size && !entries.empty() &&
       size + graph.ArcCount() + entries.size() + transfers.size() < std::numeric_limits<std::uint32_t>::max());
-  const auto boundary = static_cast<std::uint32_t>(size);
-  std::vector<std::uint32_t> offsets, reverse, cursor;
-  std::vector<BlockId> targets, predecessors;
-  quota.Size(offsets, size + 2);
-  quota.Size(reverse, size + 2);
-  quota.Size(cursor, size + 2);
-  for (std::uint32_t id = 0; id < size; ++id) {
-    quota.Work();
-    offsets[id + 1] = graph.Node({id}).arc_count;
-  }
+  const BlockId boundary{static_cast<std::uint32_t>(size)};
+  std::vector<std::uint32_t> offsets, cursor, incoming_offsets, entry_counts;
+  std::vector<BlockId> added, incoming;
+  quota.Size(offsets, size + 1);
+  quota.Size(added, transfers.size());
+  quota.Size(entry_counts, size);
   for (const auto& transfer : transfers) {
     quota.Work();
     Require(transfer.source.value < size && transfer.exit.anchor.value < size && transfer.exit.target.value < size);
     ++offsets[transfer.exit.anchor.value + 1];
   }
-  offsets.back() = static_cast<std::uint32_t>(entries.size());
-  for (std::size_t i = 1; i < offsets.size(); ++i) {
-    quota.Work(); offsets[i] += offsets[i - 1]; cursor[i] = offsets[i];
-  }
-  quota.Size(targets, offsets.back());
-  const auto add = [&](std::uint32_t from, ControlNodeId to) {
-    quota.Work();
-    Require(from <= size && to.value < size);
-    targets[cursor[from]++] = {to.value};
-    if (from != size) ++reverse[to.value + 1];
-  };
-  for (std::uint32_t i = 0; i < graph.ArcCount(); ++i) {
-    const auto edge = graph.Arc({i}); add(edge.source.value, edge.target);
-  }
-  for (const auto& transfer : transfers) add(transfer.exit.anchor.value, transfer.exit.target);
-  for (const auto entry : entries) add(boundary, entry);
-  for (std::uint32_t id = 0; id < size; ++id) {
-    quota.Work(); if (offsets[id] == offsets[id + 1]) ++reverse.back();
-  }
-  for (std::size_t id = 1; id < reverse.size(); ++id) {
-    quota.Work(); reverse[id] += reverse[id - 1]; cursor[id] = reverse[id];
-  }
-  cursor[0] = 0;
-  quota.Size(predecessors, reverse.back());
-  for (std::uint32_t id = 0; id < size; ++id) {
-    quota.Work();
-    for (auto i = offsets[id]; i < offsets[id + 1]; ++i) {
-      quota.Work(); predecessors[cursor[targets[i].value]++] = {id};
+  if (!transfers.empty()) {
+    std::vector<std::uint32_t> transfer_cursor;
+    quota.Size(transfer_cursor, size);
+    for (std::size_t node = 0; node < size; ++node) {
+      quota.Work();
+      transfer_cursor[node] = offsets[node];
+      offsets[node + 1] += offsets[node];
     }
-    if (offsets[id] == offsets[id + 1]) predecessors[cursor[size]++] = {id};
+    for (const auto& transfer : transfers) {
+      quota.Work();
+      added[transfer_cursor[transfer.exit.anchor.value]++] = {transfer.exit.target.value};
+    }
   }
-  // The reverse graph has its own synthetic boundary. Artificial entry arcs
-  // affect dominance but are unnecessary for postdominance of reachable nodes.
-  return {Dominators(offsets, targets, {boundary}, quota),
-      Dominators(reverse, std::span(predecessors).first(reverse.back()), {boundary}, quota)};
+  for (const auto entry : entries) {
+    quota.Work();
+    Require(entry.value < size);
+    ++entry_counts[entry.value];
+  }
+  const BoundaryAdjacency original{graph, offsets, added};
+  try {
+    analysis::detail::IndexDominatorPredecessors(original, true,
+        [&](auto& vector, std::size_t count) { quota.Size(vector, count); },
+        [&] { quota.Work(); }, incoming_offsets, incoming, cursor);
+  } catch (analysis::DominatorError error) {
+    if (error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
+    throw Error::kInvalidGraph;
+  }
+  const analysis::DominatorAdjacency inverse{incoming_offsets, incoming};
+  // Entry arcs originate at the forward root only. Reverse analysis borrows
+  // the same physical inverse rows without admitting those synthetic arcs.
+  return {Dominators(EntryAdjacency{original, entries, inverse, entry_counts}, boundary, quota),
+          Dominators(analysis::detail::TransposedDominatorAdjacency{original, inverse}, boundary, quota)};
 }
 
 struct RegionMember { std::size_t region; ControlNodeId local; };

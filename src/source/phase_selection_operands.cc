@@ -4,6 +4,7 @@
 #include <bit>
 #include <tuple>
 
+#include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "call_plan.h"
@@ -2052,6 +2053,7 @@ class OperandSelections {
     if (!predicates_.order.dominators.nodes.empty()) return predicates_.order.dominators;
     // Pure predicates have no effect-prefix index. Build their common
     // availability proof once, lazily; an absent index is not a negative fact.
+    if (const auto* shared = PhasedAvailabilityScope::Dominators(graph_)) return *shared;
     if (!availability_) {
       auto checked = VerifyPhasedValueFlow(graph_, budget_.Remaining());
       const auto* proof = std::get_if<PhasedValueFlowProof>(&checked);

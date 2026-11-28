@@ -1,6 +1,7 @@
 #include "close_frame_receivers.h"
 #include "abcd/analysis/dominators.h"
 #include "../analysis/value_edits.h"
+#include "../analysis/dominator_builder.h"
 #include "recovery_scratch.h"
 
 namespace abcd::source {
@@ -72,6 +73,50 @@ bool FreshOperands(const ValueProgram& graph, const DominatorTree& dom, std::spa
   return true;
 }
 
+// The depth proof cuts Commit targets. Keep those cuts and the synthetic
+// transition root as a view of the exact same exception edges.
+struct CloseReceiverAdjacency {
+  const ExceptionFlow& flow;
+  std::span<const CloseFramePhase> routes;
+  std::span<const EnvironmentFrameEdge> transitions;
+  std::size_t Size() const { return flow.nodes.size() + 1; }
+  bool Valid(std::uint32_t from) const {
+    if (from == flow.nodes.size()) {
+      for (const auto& edge : transitions)
+        if (edge.source.value >= flow.nodes.size() ||
+            edge.ordinal >= flow.nodes[edge.source.value].successor_count ||
+            edge.ordinal >= flow.nodes[edge.source.value].successors.size())
+          return false;
+      return true;
+    }
+    const auto& node = flow.nodes[from];
+    if (node.successor_count > node.successors.size()) return false;
+    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
+      if (node.successors[edge].target.value >= routes.size()) return false;
+    return true;
+  }
+  std::size_t Count(std::uint32_t from) const {
+    if (from == flow.nodes.size()) return transitions.size();
+    const auto& node = flow.nodes[from];
+    std::size_t count = 0;
+    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
+      count += !routes[node.successors[edge].target.value].blocked_commit;
+    return count;
+  }
+  BlockId Target(std::uint32_t from, std::size_t ordinal) const {
+    if (from == flow.nodes.size()) {
+      const auto& edge = transitions[ordinal];
+      return {flow.nodes[edge.source.value].successors[edge.ordinal].target.value};
+    }
+    const auto& node = flow.nodes[from];
+    for (std::uint8_t edge = 0; edge < node.successor_count; ++edge) {
+      const auto dest = node.successors[edge].target.value;
+      if (!routes[dest].blocked_commit && ordinal-- == 0) return {dest};
+    }
+    return {UINT32_MAX};  // The builder uses only ordinals smaller than Count.
+  }
+};
+
 }  // namespace
 
 // A receiver saved before close could still have the nominal value. Dominance
@@ -80,29 +125,18 @@ bool FreshOperands(const ValueProgram& graph, const DominatorTree& dom, std::spa
 bool VerifyCloseReceivers(const ExceptionFlow& flow, const ValueProgram& graph, std::span<const CloseFramePhase> routes,
                           std::span<const EnvironmentFrameEdge> transitions,
                           std::span<const CloseReceiverUse> cuts, TreeCheckBudget& budget) {
-  if (flow.nodes.size() >= UINT32_MAX - 1) return false;
-  const auto size = static_cast<std::uint32_t>(flow.nodes.size());
-  RecoveryScratch scratch(budget);
-  std::pmr::vector<std::uint32_t> offsets(size + 2, 0, &scratch);
-  std::pmr::vector<BlockId> successors(&scratch);
-  successors.reserve(flow.nodes.size() * kMaxNormalSuccessors + transitions.size());
-  for (std::uint32_t i = 0; i < size; ++i) {
-    budget.Step();
-    offsets[i] = static_cast<std::uint32_t>(successors.size());
-    const auto& node = flow.nodes[i];
-    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      const auto dest = node.successors[e].target;
-      if (!routes[dest.value].blocked_commit) successors.push_back({dest.value});
-    }
-  }
-  offsets[size] = static_cast<std::uint32_t>(successors.size());
-  for (const auto& edge : transitions) {
-    budget.Step();
-    successors.push_back({flow.nodes[edge.source.value].successors[edge.ordinal].target.value});
-  }
-  offsets[size + 1] = static_cast<std::uint32_t>(successors.size());
+  if (flow.nodes.size() >= UINT32_MAX - 1 || routes.size() != flow.nodes.size()) return false;
   const auto left = budget.Remaining();
-  auto built = BuildDominators({offsets, successors}, {size}, {left.bytes, left.work});
+  const auto built = [&]() -> DominatorResult {
+    try {
+      return detail::DominatorBuilder(CloseReceiverAdjacency{flow, routes, transitions},
+          {static_cast<std::uint32_t>(flow.nodes.size())}, {left.bytes, left.work}).Build();
+    } catch (DominatorError error) {
+      return error;
+    } catch (const std::bad_alloc&) {
+      return DominatorError::kResourceLimit;
+    }
+  }();
   const auto* dom = std::get_if<DominatorTree>(&built);
   if (!dom) return false;
   budget.Admit(dom->work.allocated_bytes, 1);

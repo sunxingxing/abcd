@@ -136,6 +136,7 @@ analysis::DominatorTree Flow(const analysis::ValueProgram& graph, LiteralBudget&
 struct LiteralPosition { std::optional<analysis::WorkBlockId> head; std::size_t order = 0; };
 class LiteralPath {
  public:
+  const analysis::DominatorTree& Dominators() const { return dominators_; }
   bool ReceiverField(const analysis::ValueOp& op) const {
     return IsReceiverField(graph_, op, (evaluation_ ? *evaluation_ : normal_aliases_).aliases);
   }
@@ -840,19 +841,11 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
 void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     std::span<const std::optional<analysis::OpId>> owners, LiteralBudget& budget, const LiteralPath& path, EvaluationInputSite* failure) {
   if (plan.staged.empty()) return;
-  analysis::NormalFlow flow; budget.Size(flow.blocks, graph.blocks.size());
   std::vector<std::size_t> incoming, order, rank;
   budget.Size(incoming, graph.blocks.size()); budget.Size(order, graph.blocks.size()); budget.Size(rank, graph.blocks.size());
-  for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-    budget.Step(); auto& output = flow.blocks[b]; const auto& block = graph.blocks[b];
-    // Phased Before/Commit/Catch edges all participate in dominance. Never
-    // drop an exception edge to make a private initialization appear complete.
-    Require(block.edge_count <= output.successors.size(), Error::kFlow);
-    output.successor_count = block.edge_count;
-    for (std::uint32_t e = 0; e < block.edge_count; ++e) {
-      budget.Step(); const auto& edge = graph.edges[block.first_edge.value + e];
-      output.successors[e] = {{edge.target.value}, edge.kind}; ++incoming[edge.target.value];
-    }
+  for (const auto& edge : graph.edges) {
+    budget.Step();
+    ++incoming[edge.target.value];
   }
   std::size_t count = 0;
   for (std::size_t b = 0; b < incoming.size(); ++b) { budget.Step(); if (!incoming[b]) order[count++] = b; }
@@ -864,15 +857,8 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     }
   }
   const bool cyclic = count != graph.blocks.size();
-  const auto allowance = budget.Remaining();
-  auto built = analysis::BuildNormalDominators(flow, {}, {allowance.bytes, allowance.work});
-  if (const auto* error = std::get_if<analysis::DominatorError>(&built)) {
-    if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
-    if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
-    throw Error::kFlow;
-  }
-  const auto& dom = std::get<analysis::DominatorTree>(built);
-  budget.Step(dom.work.steps); budget.Admit(dom.work.allocated_bytes, 1);
+  // Flow() proved the same complete Before/Commit/Catch topology.
+  const auto& dom = path.Dominators();
   std::vector<analysis::WorkBlockId> commits;
   if (cyclic) {
     budget.Size(commits, graph.ops.size());

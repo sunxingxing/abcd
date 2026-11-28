@@ -26,41 +26,8 @@ struct View {
 };
 DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q,
                          EdgeDominance* edge_dom = nullptr) {
-  const auto n = static_cast<std::uint32_t>(g.blocks.size());
-  std::vector<std::uint32_t> first, cursor;
-  std::vector<BlockId> links;
-  q.Size(first, n + 2);
-  q.Size(cursor, n + 1);
-  std::size_t sinks = 0;
-  for (std::uint32_t b = 0; b < n; ++b) {
-    q.Work();
-    if (!g.blocks[b].edge_count) ++sinks;
-  }
-  q.Size(links, g.edges.size() + (reverse ? sinks : 0));
-  for (const auto& e : g.edges) {
-    q.Work();
-    ++first[(reverse ? e.target.value : e.source.value) + 1];
-  }
-  if (reverse) first[n + 1] = static_cast<std::uint32_t>(sinks);
-  for (std::uint32_t b = 0; b <= n; ++b) {
-    q.Work();
-    first[b + 1] += first[b];
-    cursor[b] = first[b];
-  }
-  for (const auto& e : g.edges) {
-    q.Work();
-    const auto from = reverse ? e.target : e.source,
-               to = reverse ? e.source : e.target;
-    links[cursor[from.value]++] = {to.value};
-  }
-  if (reverse)
-    for (std::uint32_t b = 0; b < n; ++b) {
-      q.Work();
-      if (!g.blocks[b].edge_count) links[cursor[n]++] = {b};
-    }
-  const BlockId entry{reverse ? n : 0};
-  auto r = BuildDominators({first, links}, entry,
-                           {q.Remaining().bytes, q.RemainingWork()});
+  const DominatorBudget budget{q.Remaining().bytes, q.RemainingWork()};
+  auto r = reverse ? BuildValuePostdominators(g, budget) : BuildValueDominators(g, {}, budget);
   if (const auto* e = std::get_if<DominatorError>(&r)) {
     if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
     if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
@@ -70,7 +37,8 @@ DominatorTree Dominators(const ValueProgram& g, bool reverse, ControlQuota& q,
   q.Work(tree.work.steps);
   q.Admit(tree.work.allocated_bytes, 1);
   if (edge_dom) {
-    auto edges = BuildEdgeDominance({first, links}, tree, entry,
+    Require(!reverse);
+    auto edges = BuildValueEdgeDominance(g, tree, {},
                                     {q.Remaining().bytes, q.RemainingWork()});
     if (const auto* e = std::get_if<DominatorError>(&edges)) {
       if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;

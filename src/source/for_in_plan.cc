@@ -84,13 +84,7 @@ class Proof {
           *error == LoopError::kWorkLimit ? Error::kWorkLimit : Error::kAdvance);
     loops = std::get<LoopForest>(std::move(discovered)); q.memory.Retain(loops.allocated_bytes); q.Step(loops.work);
     // Full exceptional execution dominance, distinct from natural normal loops.
-    std::pmr::vector<std::uint32_t> offsets(g.blocks.size() + 1, 0, &q.memory);
-    std::pmr::vector<BlockId> targets(g.edges.size(), {}, &q.memory);
-    for (const auto& edge : g.edges) { q.Step(); ++offsets[edge.source.value + 1]; }
-    for (std::size_t b = 1; b < offsets.size(); ++b) { q.Step(); offsets[b] += offsets[b - 1]; }
-    auto cursor = std::pmr::vector<std::uint32_t>{offsets, &q.memory};
-    for (const auto& edge : g.edges) { q.Step(); targets[cursor[edge.source.value]++] = {edge.target.value}; }
-    auto dominated = BuildDominators({offsets, targets}, {}, {q.memory.Available(), q.remaining});
+    auto dominated = BuildValueDominators(g, {}, {q.memory.Available(), q.remaining});
     if (const auto* error = std::get_if<DominatorError>(&dominated))
       q.Fail(*error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);

@@ -4,10 +4,37 @@
 #include <tuple>
 #include <map>
 #include <bit>
+#include "dominator_builder.h"
 #include "register_value_rule.h"
 
 namespace abcd::analysis {
 namespace {
+// Edge evaluation sites subdivide arcs without changing the original
+// successors. Only the inverse index for original targets is materialized.
+struct SplitExceptionAdjacency {
+  const ExceptionFlow& flow;
+  std::span<const std::uint32_t> edge_offsets, owners, incoming_offsets, incoming;
+  std::size_t Size() const { return flow.nodes.size() + owners.size(); }
+  bool Valid(std::size_t) const { return true; }  // Checked while indexing.
+  std::size_t Count(std::uint32_t node) const {
+    return node < flow.nodes.size() ? flow.nodes[node].successor_count : 1;
+  }
+  BlockId Target(std::uint32_t node, std::size_t ordinal) const {
+    const auto original = static_cast<std::uint32_t>(flow.nodes.size());
+    if (node < original) return {original + edge_offsets[node] + static_cast<std::uint32_t>(ordinal)};
+    const auto edge = node - original;
+    const auto source = owners[edge];
+    return {flow.nodes[source].successors[edge - edge_offsets[source]].target.value};
+  }
+  std::size_t PredecessorCount(std::uint32_t node) const {
+    return node < flow.nodes.size() ? incoming_offsets[node + 1] - incoming_offsets[node] : 1;
+  }
+  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
+    const auto original = static_cast<std::uint32_t>(flow.nodes.size());
+    return node < original ? original + incoming[incoming_offsets[node] + ordinal] :
+                             owners[node - original];
+  }
+};
 struct Guard {
   SsaValueId value;
   ExceptionNodeId comparison, branch;
@@ -36,48 +63,58 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
   }
   const auto ne = offsets.back();
   const auto total = nn + ne;
-  // Split every original edge for genuine edge dominance (a successor with
-  // another predecessor is NOT sufficient). All exception/Catch arcs remain.
-  std::pmr::vector<std::uint32_t> start(total + 1, 0, memory);
-  std::pmr::vector<BlockId> edges(memory);
-  edges.reserve(2 * ne);
-  for (std::size_t n = 0; n < nn; ++n) {
-    arena.Step(); start[n] = static_cast<std::uint32_t>(edges.size());
-    for (std::uint8_t e = 0; e < flow.nodes[n].successor_count; ++e) {
-      arena.Step(); const auto target = flow.nodes[n].successors[e].target;
-      if (target.value >= nn) fail();
-      edges.push_back({static_cast<std::uint32_t>(nn + offsets[n] + e)});
+  std::pmr::vector<std::uint32_t> owners(ne, 0, memory);
+  std::pmr::vector<std::uint32_t> reverse_start(nn + 1, 0, memory), reverse(ne, 0, memory);
+  for (std::uint32_t n = 0; n < nn; ++n) {
+    const auto& node = flow.nodes[n];
+    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      arena.Step();
+      const auto target = node.successors[e].target.value;
+      if (target >= nn) fail();
+      ++reverse_start[target + 1];
+      owners[offsets[n] + e] = n;
     }
   }
-  for (const auto& node : flow.nodes) for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-    arena.Step(); start[nn + (edges.size() - ne)] = static_cast<std::uint32_t>(edges.size());
-    edges.push_back({node.successors[e].target.value});
+  for (std::size_t i = 1; i < reverse_start.size(); ++i) {
+    arena.Step();
+    reverse_start[i] += reverse_start[i - 1];
   }
-  start.back() = static_cast<std::uint32_t>(edges.size());
-  const auto result = BuildDominators({start, edges}, {}, {arena.Available(), arena.RemainingWork()});
+  {
+    std::pmr::vector<std::uint32_t> cursor(reverse_start, memory);
+    for (std::uint32_t n = 0; n < nn; ++n) {
+      const auto& node = flow.nodes[n];
+      for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+        arena.Step();
+        reverse[cursor[node.successors[e].target.value]++] = offsets[n] + e;
+      }
+    }
+  }
+  const auto result = [&]() -> DominatorResult {
+    try {
+      return detail::DominatorBuilder(SplitExceptionAdjacency{flow, offsets, owners, reverse_start, reverse},
+          {}, {arena.Available(), arena.RemainingWork()}).Build();
+    } catch (DominatorError error) {
+      return error;
+    } catch (const std::bad_alloc&) {
+      return DominatorError::kResourceLimit;
+    }
+  }();
   const auto* dom = std::get_if<DominatorTree>(&result);
   if (!dom) throw RawEventFailure{RawEventError::kResourceLimit};
   arena.Observe(dom->work.allocated_bytes); arena.Step(dom->work.steps);
   arena.Retain(dom->nodes.capacity() * sizeof(DominatorNode));
-  // Iterative Kosaraju, shared by every candidate. Re-entering the compared
-  // definition can invalidate a path fact even though a historical edge still
-  // dominates the throw. SCC equality conservatively refuses that activation.
-  std::pmr::vector<std::uint32_t> reverse_start(total + 1, 0, memory), reverse(edges.size(), 0, memory);
-  for (const auto e : edges) { arena.Step(); ++reverse_start[e.value + 1]; }
-  for (std::size_t i = 1; i < reverse_start.size(); ++i) { arena.Step(); reverse_start[i] += reverse_start[i - 1]; }
-  std::pmr::vector<std::uint32_t> cursor(reverse_start, memory);
-  for (std::uint32_t n = 0; n < total; ++n) for (auto e = start[n]; e < start[n + 1]; ++e) {
-    arena.Step(); reverse[cursor[edges[e].value]++] = n;
-  }
-  std::pmr::vector<std::uint8_t> seen(total, 0, memory);
-  std::pmr::vector<std::uint32_t> order(memory), stack(memory), component(total, UINT32_MAX, memory);
-  cursor.assign(start.begin(), start.end());
-  for (std::uint32_t root = 0; root < total; ++root) {
+  // Subdivision preserves mutual reachability of every pair of original
+  // nodes. Only those nodes are queried for re-entry, so SCC borrows the
+  // original successors and the same target index as dominance.
+  std::pmr::vector<std::uint8_t> seen(nn, 0, memory), cursor(nn, 0, memory);
+  std::pmr::vector<std::uint32_t> order(memory), stack(memory), component(nn, UINT32_MAX, memory);
+  for (std::uint32_t root = 0; root < nn; ++root) {
     arena.Step(); if (seen[root]) continue; seen[root] = 1; stack.push_back(root);
     while (!stack.empty()) {
       arena.Step(); const auto n = stack.back();
-      if (cursor[n] == start[n + 1]) { order.push_back(n); stack.pop_back(); continue; }
-      const auto to = edges[cursor[n]++].value;
+      const auto& node = flow.nodes[n];
+      if (cursor[n] == node.successor_count) { order.push_back(n); stack.pop_back(); continue; }
+      const auto to = node.successors[cursor[n]++].target.value;
       if (!seen[to]) { seen[to] = 1; stack.push_back(to); }
     }
   }
@@ -88,7 +125,7 @@ std::pmr::vector<ExceptionThrowDomain> DeriveThrowDomains(
     while (!stack.empty()) {
       arena.Step(); const auto n = stack.back(); stack.pop_back();
       for (auto e = reverse_start[n]; e < reverse_start[n + 1]; ++e) {
-        arena.Step(); const auto to = reverse[e];
+        arena.Step(); const auto to = owners[reverse[e]];
         if (component[to] == UINT32_MAX) { component[to] = number; stack.push_back(to); }
       }
     }

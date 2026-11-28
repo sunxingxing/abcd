@@ -44,8 +44,5 @@ struct PhasedValueFlowProof {
 // Tombstone orders stay stable. Unknown entries remain VM values, not JS locals.
 [[nodiscard]] std::variant<ValueFlowProof, ValueAvailabilityError> VerifyValueFlow(
     const ValueProgram& graph, SemanticBudget budget = {});
-// Topology only. The value verifier owns block, terminator and phase semantics.
-[[nodiscard]] DominatorResult BuildValueDominators(
-    const ValueProgram&, BlockId entry, DominatorBudget budget);
 }  // namespace abcd::analysis
 #endif

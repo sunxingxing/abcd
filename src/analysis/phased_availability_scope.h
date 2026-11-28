@@ -18,6 +18,11 @@ class PhasedAvailabilityScope {
   std::size_t Bytes() const;
   std::uint64_t Work() const { return owned_ ? owned_->work : 0; }
   static bool Verified(const ValueProgram& graph) { return Find(graph) != nullptr; }
+  // Valid only while the enclosing scope owns this exact immutable revision.
+  [[nodiscard]] static const DominatorTree* Dominators(const ValueProgram& graph) {
+    const auto* proof = Find(graph);
+    return proof ? &proof->dominators : nullptr;
+  }
 
  private:
   friend std::variant<PhasedValueFlowProof, ValueAvailabilityError>

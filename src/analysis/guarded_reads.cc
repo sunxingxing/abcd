@@ -60,17 +60,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     }
     auto identity = std::get<ValueIdentities>(std::move(identities));
     memory.Retain(identity.allocated_bytes); step(identity.work);
-    std::pmr::vector<std::uint32_t> offsets(graph.blocks.size() + 1, 0, &memory);
-    std::pmr::vector<BlockId> targets(graph.edges.size(), {}, &memory);
-    for (const auto& edge : graph.edges) {
-      step();
-      if (edge.source.value >= graph.blocks.size() || edge.target.value >= graph.blocks.size()) return Error::kInput;
-      ++offsets[edge.source.value + 1];
-    }
-    for (std::size_t i = 1; i < offsets.size(); ++i) { step(); offsets[i] += offsets[i - 1]; }
-    std::pmr::vector<std::uint32_t> next(offsets, &memory);
-    for (const auto& edge : graph.edges) { step(); targets[next[edge.source.value]++] = BlockId{edge.target.value}; }
-    auto dominance = BuildDominators({offsets, targets}, {}, {memory.Available(), remaining.work});
+    auto dominance = BuildValueDominators(graph, {}, {memory.Available(), remaining.work});
     if (const auto* error = std::get_if<DominatorError>(&dominance)) {
       if (*error == DominatorError::kResourceLimit) return Error::kResourceLimit;
       if (*error == DominatorError::kWorkLimit) return Error::kWorkLimit;

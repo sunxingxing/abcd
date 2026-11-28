@@ -10,6 +10,7 @@
 #include <tuple>
 #include <new>
 #include <stdexcept>
+#include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
@@ -95,6 +96,7 @@ std::vector<std::optional<ValueId>> IteratorStepTransports(const ValueProgram& g
         (at + 1 != index.end() && (at + 1)->first == header)) continue;
     const auto& result = std::get<OpResult>(graph.values[op.result->value].origin);
     if (!result.commit || *result.commit == phi->block) continue;
+    if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
     if (!dominators) {
       auto checked = VerifyPhasedValueFlow(graph, quota.Remaining());
       const auto* proof = std::get_if<PhasedValueFlowProof>(&checked);
@@ -294,6 +296,7 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
   }
   if (copies.size() < 2) return {};
   DominatorTree local;
+  if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
   if (!dominators) {
     auto checked = VerifyPhasedValueFlow(graph, quota.Remaining());
     auto* flow = std::get_if<PhasedValueFlowProof>(&checked);

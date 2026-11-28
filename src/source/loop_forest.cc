@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "abcd/analysis/dominators.h"
+#include "../analysis/dominator_builder.h"
 
 namespace abcd::source {
 namespace {
@@ -31,6 +31,36 @@ class LoopBudget {
   analysis::SemanticBudget remaining_;
 };
 
+// Natural-loop discovery already owns the incoming arc index. Dominance
+// sees the same arcs and the virtual-entry chain without copying either.
+struct LoopAdjacency {
+  ControlGraphView graph;
+  std::span<const ControlNodeId> entries;
+  std::span<const std::uint32_t> offsets, root_of;
+  std::span<const ControlArcId> incoming;
+
+  std::size_t Size() const { return graph.NodeCount() + (root_of.empty() ? 0 : entries.size()); }
+  bool Valid(std::uint32_t) const { return true; }  // Checked while indexing.
+  std::size_t Count(std::uint32_t node) const {
+    return node < graph.NodeCount() ? graph.Node({node}).arc_count : 1 + (node + 1 < Size());
+  }
+  analysis::BlockId Target(std::uint32_t node, std::size_t ordinal) const {
+    if (node >= graph.NodeCount())
+      return {ordinal == 0 ? entries[node - graph.NodeCount()].value : node + 1};
+    return {graph.Arc({graph.Node({node}).first_arc.value + static_cast<std::uint32_t>(ordinal)}).target.value};
+  }
+  std::size_t PredecessorCount(std::uint32_t node) const {
+    if (node >= graph.NodeCount()) return node > graph.NodeCount();
+    return offsets[node + 1] - offsets[node] +
+        (!root_of.empty() && root_of[node] != analysis::detail::kAbsent);
+  }
+  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
+    if (node >= graph.NodeCount()) return node - 1;
+    const auto position = offsets[node] + ordinal;
+    return position < offsets[node + 1] ? graph.Arc(incoming[position]).source.value : root_of[node];
+  }
+};
+
 class LoopBuilder {
  public:
   LoopBuilder(ControlGraphView graph, std::span<const ControlNodeId> entries, LoopBudget& budget)
@@ -40,7 +70,15 @@ class LoopBuilder {
         graph_.ArcCount() < std::numeric_limits<std::uint32_t>::max(), Error::kInvalidGraph);
     Index();
     const auto allowance = budget_.Remaining();
-    auto dominated = analysis::BuildNormalDominators(normal_, dominance_entry_, {allowance.bytes, allowance.work});
+    auto dominated = [&]() -> analysis::DominatorResult {
+      try {
+        return analysis::detail::DominatorBuilder(
+            LoopAdjacency{graph_, entries_, offsets_, root_of_, predecessors_}, dominance_entry_,
+            {allowance.bytes, allowance.work}).Build();
+      } catch (analysis::DominatorError error) {
+        return error;
+      }
+    }();
     if (const auto* error = std::get_if<analysis::DominatorError>(&dominated)) {
       if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
@@ -50,7 +88,7 @@ class LoopBuilder {
     budget_.Step(dominators_.work.steps);
     budget_.Admit(dominators_.work.allocated_bytes, 1);
     const auto count = graph_.NodeCount();
-    budget_.Array(order_, normal_.blocks.size());
+    budget_.Array(order_, dominators_.nodes.size());
     budget_.Array(sets_, count);
     budget_.Array(ranks_, count);
     budget_.Array(labels_, count);
@@ -62,11 +100,11 @@ class LoopBuilder {
     // A header expands only when its already-discovered loop is contracted.
     Require(graph_.ArcCount() <= std::numeric_limits<std::size_t>::max() / 2, Error::kResourceLimit);
     budget_.Array(pending_, graph_.ArcCount() * 2);
-    for (std::size_t i = 0; i < normal_.blocks.size(); ++i) {
+    for (std::size_t i = 0; i < dominators_.nodes.size(); ++i) {
       budget_.Step();
       const auto stamp = dominators_.nodes[i].begin;
       Require(stamp != 0, Error::kUnreachable);
-      Require(stamp <= normal_.blocks.size(), Error::kInvalidGraph);
+      Require(stamp <= dominators_.nodes.size(), Error::kInvalidGraph);
       order_[stamp - 1] = {static_cast<std::uint32_t>(i)};
     }
     Discover();
@@ -90,7 +128,6 @@ class LoopBuilder {
     Require(!entries_.empty() && entries_.size() <= count, Error::kInvalidGraph);
     const auto extra = entries_.size() == 1 ? 0 : entries_.size();
     Require(extra <= std::numeric_limits<std::uint32_t>::max() - count, Error::kResourceLimit);
-    budget_.Array(normal_.blocks, count + extra);
     budget_.Array(offsets_, count + 1);
     budget_.Array(predecessors_, graph_.ArcCount());
     budget_.Array(indegree_, count);
@@ -100,34 +137,31 @@ class LoopBuilder {
       const auto block = graph_.Node({static_cast<std::uint32_t>(b)});
       Require(block.first_arc.value == next && block.arc_count <= analysis::kMaxNormalSuccessors &&
           block.arc_count <= graph_.ArcCount() - next, Error::kInvalidGraph);
-      auto& adapted = normal_.blocks[b];
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         budget_.Step();
         const auto edge = graph_.Arc({static_cast<std::uint32_t>(next++)});
         Require(edge.source.value == b && edge.successor == e && edge.target.value < count &&
             (edge.kind == analysis::FlowEdgeKind::kTaken || edge.kind == analysis::FlowEdgeKind::kFallthrough),
             Error::kInvalidGraph);
-        adapted.successors[adapted.successor_count++] = {{edge.target.value}, edge.kind};
         ++indegree_[edge.target.value];
       }
     }
     Require(next == graph_.ArcCount(), Error::kInvalidGraph);
-    // Dominance-only virtual entry chain keeps the existing two-successor
-    // adjacency contract. No virtual node/arc enters loop membership or IR.
-    std::vector<bool> roots;
-    budget_.Array(roots, count);
-    for (std::size_t i = 0; i < entries_.size(); ++i) {
-      budget_.Step();
-      const auto entry = entries_[i];
-      Require(entry.value < count && !roots[entry.value], Error::kInvalidGraph);
-      roots[entry.value] = true;
-      if (extra == 0) { dominance_entry_ = {entry.value}; continue; }
-      auto& root = normal_.blocks[count + i];
-      root.successors[root.successor_count++] = {{entry.value}, analysis::FlowEdgeKind::kTaken};
-      if (i + 1 != entries_.size())
-        root.successors[root.successor_count++] = {{static_cast<std::uint32_t>(count + i + 1)}, analysis::FlowEdgeKind::kFallthrough};
+    if (extra == 0) {
+      Require(entries_[0].value < count, Error::kInvalidGraph);
+      dominance_entry_ = {entries_[0].value};
+    } else {
+      budget_.Array(root_of_, count);
+      budget_.Step(count);
+      std::fill(root_of_.begin(), root_of_.end(), analysis::detail::kAbsent);
+      dominance_entry_ = {static_cast<std::uint32_t>(count)};
+      for (std::size_t i = 0; i < entries_.size(); ++i) {
+        budget_.Step();
+        const auto entry = entries_[i].value;
+        Require(entry < count && root_of_[entry] == analysis::detail::kAbsent, Error::kInvalidGraph);
+        root_of_[entry] = static_cast<std::uint32_t>(count + i);
+      }
     }
-    if (extra != 0) dominance_entry_ = {static_cast<std::uint32_t>(count)};
     for (std::size_t b = 0; b < count; ++b) {
       budget_.Step(); offsets_[b + 1] = offsets_[b] + indegree_[b]; indegree_[b] = 0;
     }
@@ -239,10 +273,9 @@ class LoopBuilder {
   std::span<const ControlNodeId> entries_;
   LoopBudget& budget_;
   LoopForest result_;
-  analysis::NormalFlow normal_;
   analysis::BlockId dominance_entry_;
   analysis::DominatorTree dominators_;
-  std::vector<std::uint32_t> offsets_, indegree_, ranks_;
+  std::vector<std::uint32_t> offsets_, indegree_, ranks_, root_of_;
   std::vector<ControlArcId> predecessors_;
   std::vector<ControlNodeId> order_, pending_;
   std::vector<LoopId> sets_, labels_;

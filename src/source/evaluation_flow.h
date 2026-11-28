@@ -5,11 +5,21 @@
 #include "../analysis/phased_availability_scope.h"
 
 namespace abcd::source {
+struct EvaluationFlowOrder {
+  analysis::DominatorTree owned;
+  const analysis::DominatorTree* borrowed = nullptr;
+  [[nodiscard]] const analysis::DominatorTree* Get() const {
+    return borrowed ? borrowed : owned.nodes.empty() ? nullptr : &owned;
+  }
+  [[nodiscard]] std::size_t Bytes() const {
+    return owned.nodes.capacity() * sizeof(analysis::DominatorNode);
+  }
+};
 // The phased availability proof includes the use lists. A normal evaluation
 // stops at the use lists here and proves ordering for each proposal separately.
 inline std::variant<std::uint64_t, EvaluationFailure> CheckEvaluationFlow(
     const analysis::ValueProgram& graph, EvaluationFlow flow, analysis::SemanticBudget budget,
-    analysis::DominatorTree* dominators = nullptr) {
+    EvaluationFlowOrder* order = nullptr) {
   switch (flow) {
     case EvaluationFlow::kNormal: {
       if (!graph.phases.empty()) return EvaluationError::kUnsupportedOperation;
@@ -27,13 +37,14 @@ inline std::variant<std::uint64_t, EvaluationFailure> CheckEvaluationFlow(
     }
     case EvaluationFlow::kPhased: {
       if (graph.phases.empty()) return EvaluationError::kUnsupportedOperation;
-      if (!dominators && analysis::PhasedAvailabilityScope::Verified(graph)) {
+      if (const auto* dominators = analysis::PhasedAvailabilityScope::Dominators(graph)) {
         if (!budget.work) return EvaluationError::kWorkLimit;
+        if (order) order->borrowed = dominators;
         return std::uint64_t{1};
       }
       auto checked = analysis::VerifyPhasedValueFlow(graph, budget);
       if (auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&checked)) {
-        if (dominators) *dominators = std::move(proof->dominators);
+        if (order) order->owned = std::move(proof->dominators);
         return proof->work;
       }
       const auto error = std::get<analysis::ValueAvailabilityError>(checked);
