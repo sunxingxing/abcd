@@ -420,13 +420,18 @@ class Initializers {
     return BindingStorage(plan_)+changes_.AllocatedBytes()+
         (facts_?facts_->admitted_bytes:0)+
         (original_preferences_?original_preferences_->allocated_bytes:0)+
-        (committed_projection_?committed_projection_->retained_bytes:0);
+        (committed_projection_?committed_projection_->retained_bytes:0)+
+        (retirement_?retirement_->capacity()*sizeof(BindingElision):0);
   }
   bool RunPassOnce(Pass pass) {
     ++cost_.attempts;
     const bool grammar=schedule_.CurrentStage()==RecoveryStage::kGrammar;
     budget_.Step();changes_.Clear();schedule_.Start(pass);const auto before=schedule_.Revision();
-    if(schedule_.AlreadyStable())return schedule_.Finish();
+    RequireTree(!retirement_ || pass == Pass::kBindings, TreeStructureError::kOwnership);
+    if (schedule_.AlreadyStable()) {
+      RequireTree(!retirement_, TreeStructureError::kOwnership);
+      return schedule_.Finish();
+    }
     // Demand and liveness share one immutable revision across pass boundaries.
     // A pass that finds no candidate should leave both available. Actual
     // declaration and snapshot trials release scratch consumers before
@@ -453,7 +458,6 @@ class Initializers {
       case Pass::kLoopDeclarations:ProjectLoopDeclarations();break;
       case Pass::kStoredResults:ElideStoredResults();break;
       case Pass::kDeadDefinitions:ElideDeadDefinitions();break;
-      case Pass::kInitialValues:ElideInitialValues();break;
       case Pass::kBindings:ElideUnusedBindings();break;
       case Pass::kStatementValues:ProjectStatementValues();break;
       case Pass::kInertStatements:OmitInertStatements();break;
@@ -1273,10 +1277,23 @@ class Initializers {
     if(const auto* error=std::get_if<TreeStructureError>(&proposed))throw *error;
     const auto& delta=std::get<DefinitionElisions>(proposed);
     budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);
-    // Removing a dead value store retains its RHS and lexical completion.
-    // Binding removal runs separately on a fresh projection after this commit.
-    if(delta.statements.empty() && delta.writes.empty())return;
-
+    if (delta.Empty()) return;
+    // Compute retirement for the syntax that survives this edit. Keep only
+    // owned actions for the next ordered pass. The flow, its demands and every
+    // completion proof are invalidated normally on the first write.
+    std::optional<std::vector<BindingElision>> retirement;
+    auto planned = FindUnusedBindings(flow, demand, delta, budget_.Remaining());
+    if (auto* product = std::get_if<BindingElisions>(&planned)) {
+      budget_.Admit(product->allocated_bytes, 1);
+      budget_.Step(product->work);
+      budget_.Release(product->allocated_bytes - product->declarations.capacity()*sizeof(BindingElision));
+      retirement.emplace(std::move(product->declarations));
+    } else {
+      // A large edit can leave too little scratch beside the old graph.
+      // The next pass can run independently after that graph is released.
+      const auto error = std::get<TreeStructureError>(planned);
+      if (error != TreeStructureError::kResourceLimit) throw error;
+    }
     for (const auto statement:delta.statements) {budget_.Step();Edit<RecoveryField::kOmissions>(statement,1);}
     for(const auto& write:delta.writes) {
       budget_.Step();std::visit([&](auto site) {
@@ -1292,6 +1309,12 @@ class Initializers {
         }
       },write.site);
     }
+    for(const auto& value:delta.initial_values) {
+      budget_.Step();const auto& native=plan_.statements[value.statement.value];
+      const auto declaration=native?native->declaration:tree_.symbols[value.binding.value].declaration;
+      Edit<RecoveryField::kDeclarationCompletions>(value.statement,DeclarationCompletion{value.binding,value.evaluation,declaration});
+    }
+    if (!changes_.Empty()) retirement_ = std::move(retirement);
   }
   void DiscardDeclaration(StmtId statement) {
     auto omitted=plan_.omitted[statement.value];auto value=plan_.declaration_values[statement.value];
@@ -1301,34 +1324,24 @@ class Initializers {
     Edit<RecoveryField::kDeclarationValues>(statement,value);
     Edit<RecoveryField::kDeclarationCompletions>(statement,completion);
   }
-  void ElideInitialValues() {
-    if(!HasPrivateBindings())return;
-    auto proposed=FindDeadInitialValues(CurrentFlow(),CurrentDemand(),budget_.Remaining());
-    if(const auto* error=std::get_if<TreeStructureError>(&proposed))throw *error;
-    const auto& delta=std::get<InitialValueElisions>(proposed);
-    budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);
-    if(delta.values.empty())return;
-
-    for(const auto& value:delta.values) {
-      budget_.Step();const auto& native=plan_.statements[value.statement.value];
-      const auto declaration=native?native->declaration:tree_.symbols[value.binding.value].declaration;
-      Edit<RecoveryField::kDeclarationCompletions>(value.statement,DeclarationCompletion{value.binding,value.evaluation,declaration});
-    }
-  }
   void ElideUnusedBindings() {
     // The same naming/resource contract as dead-value projection applies.
     if(!HasPrivateBindings())return;
-    const auto& flow=CurrentFlow();
-    auto proposed=FindUnusedBindings(flow,CurrentDemand(),budget_.Remaining());
-    if(const auto* error=std::get_if<TreeStructureError>(&proposed))throw *error;
-    const auto& delta=std::get<BindingElisions>(proposed);
-    budget_.Admit(delta.allocated_bytes,1);budget_.Step(delta.work);
-    if(delta.declarations.empty())return;
+    auto retirement = std::exchange(retirement_, std::nullopt);
+    if (!retirement) {
+      const auto& flow = CurrentFlow();
+      auto proposed = FindUnusedBindings(flow, CurrentDemand(), budget_.Remaining());
+      if (const auto* error = std::get_if<TreeStructureError>(&proposed)) throw *error;
+      auto delta = std::get<BindingElisions>(std::move(proposed));
+      budget_.Admit(delta.allocated_bytes, 1);
+      budget_.Step(delta.work);
+      retirement.emplace(std::move(delta.declarations));
+    }
     // The proposal owns its IDs. No facts are consulted after BeginCommit.
     // Required RHS GetValue stays at the original occurrence and handler;
     // no remaining syntax refers to a removed binding, including TDZ reads.
 
-    for(const auto& action:delta.declarations) {
+    for(const auto& action:*retirement) {
       budget_.Step();
       if(!action.value)Edit<RecoveryField::kOmissions>(action.statement,1);
       else if(action.write)Edit<RecoveryField::kReplacements>(*action.write,*action.value);
@@ -2259,6 +2272,7 @@ class Initializers {
   std::optional<RecoveryProgress> progress_;
   mutable RecoveryCost cost_;
   std::optional<RecoveryProjection> committed_projection_;
+  std::optional<std::vector<BindingElision>> retirement_;
   RecoverySchedule schedule_;
   RecoveryChanges changes_;
   mutable std::optional<ProjectionFacts> facts_;

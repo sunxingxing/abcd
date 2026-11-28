@@ -10,27 +10,22 @@ struct DefinitionWrite {
   std::optional<ExprId> value;
   auto operator<=>(const DefinitionWrite&) const = default;
 };
+struct InitialValueElision { StmtId statement; SymbolId binding; std::optional<ExprId> evaluation; };
 struct DefinitionElisions {
+  const RecoveryFlow* owner = nullptr;
   std::vector<DefinitionWrite> writes;
   std::vector<StmtId> statements;
+  std::vector<InitialValueElision> initial_values;
+  [[nodiscard]] bool Empty() const { return writes.empty() && statements.empty() && initial_values.empty(); }
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
 // Consumes demand facts from this exact unchanged flow. The shared sparse
 // liveness solver closes dead-copy cascades before any delta is applied.
 // Effectful RHSs stay; discarded inert evaluation may disappear as a whole.
-// Initialization and binding lifetime are never removed here.
+// Dead initializer values retain their lexical completion and required RHS.
+// All value edits use this revision; binding retirement consumes the next.
 [[nodiscard]] std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
-    const RecoveryFlow&,const FlowDemand&,analysis::SemanticBudget = {});
-struct InitialValueElision { StmtId statement; SymbolId binding; std::optional<ExprId> evaluation; };
-struct InitialValueElisions {
-  std::vector<InitialValueElision> values;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
-};
-// Delete an unused private initializer VALUE, keeping RHS effects and normal
-// lexical completion at the same site. Source declaration spelling is separate.
-[[nodiscard]] std::variant<InitialValueElisions,TreeStructureError> FindDeadInitialValues(
     const RecoveryFlow&,const FlowDemand&,analysis::SemanticBudget = {});
 struct BindingElision {
   StmtId statement;
@@ -38,6 +33,7 @@ struct BindingElision {
   // means its entire evaluation region was proved unneeded and inert.
   std::optional<ExprId> value;
   std::optional<ExprId> write;
+  auto operator<=>(const BindingElision&) const = default;
 };
 struct BindingElisions {
   std::vector<BindingElision> declarations;
@@ -50,6 +46,10 @@ struct BindingElisions {
 // Required RHS evaluation stays. This does not move/share a retained lifetime.
 [[nodiscard]] std::variant<BindingElisions,TreeStructureError> FindUnusedBindings(
     const RecoveryFlow&,const FlowDemand&,analysis::SemanticBudget = {});
+// Retire names using the lexical occurrences that survive this flow's own
+// dead-value proposal. No graph identities or dataflow results escape.
+[[nodiscard]] std::variant<BindingElisions,TreeStructureError> FindUnusedBindings(
+    const RecoveryFlow&,const FlowDemand&,const DefinitionElisions&,analysis::SemanticBudget);
 struct StorageInitializations {
   std::vector<std::optional<SymbolId>> stores;
   std::vector<std::uint8_t> blocked;

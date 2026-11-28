@@ -8,7 +8,7 @@
 
 namespace abcd::source {
 enum class RecoveryPass {
-  kDeclarations,kConstants,kBindingValues,kAliases,kStoredResults,kDeadDefinitions,kInitialValues,
+  kDeclarations,kConstants,kBindingValues,kAliases,kStoredResults,kDeadDefinitions,
   kBindings,kSnapshots,kStorage,kStatementValues,kInertStatements,kInertOperands,kLoopInitializers,kLoopDeclarations,kDeclarationKinds
 };
 enum class RecoveryFact : std::uint8_t {kExpressions,kFlow,kLiveness,kDemand,kInitializations,kConstants,kCopies,kStatements,kCycles,kLoopEntries};
@@ -48,7 +48,7 @@ struct RecoveryPassContract {
     case RecoveryPass::kStoredResults:return {{Fact::kExpressions},Scope::kNormalization};
     // Removed definitions/initial values/bindings leave no retained reference
     // to the removed completion; other occurrence initialization is unchanged.
-    case RecoveryPass::kDeadDefinitions:case RecoveryPass::kInitialValues:case RecoveryPass::kBindings:
+    case RecoveryPass::kDeadDefinitions:case RecoveryPass::kBindings:
       return {{Fact::kDemand},Scope::kNormalization};
     // A snapshot removes its own single definition/read while preserving the
     // RHS at the destination. It cannot make another producer newly dead.
@@ -97,13 +97,13 @@ struct RecoveryPassContract {
   // its executable edges, initialization, names and value/effect proofs.
   RecoveryDomains result{D::kValues,D::kExecution,D::kDefinitions,D::kStorage,D::kNames};
   switch(pass) {
-    case RecoveryPass::kDeclarations:case RecoveryPass::kInitialValues:
+    case RecoveryPass::kDeclarations:case RecoveryPass::kDeadDefinitions:
     case RecoveryPass::kStorage:case RecoveryPass::kLoopInitializers:case RecoveryPass::kLoopDeclarations:
     case RecoveryPass::kDeclarationKinds:result.Add({D::kGrammar});break;
     case RecoveryPass::kConstants:case RecoveryPass::kBindingValues:
     case RecoveryPass::kAliases:case RecoveryPass::kStoredResults:
-    case RecoveryPass::kDeadDefinitions:case RecoveryPass::kBindings:
-    case RecoveryPass::kSnapshots:case RecoveryPass::kStatementValues:
+    case RecoveryPass::kBindings:case RecoveryPass::kSnapshots:
+    case RecoveryPass::kStatementValues:
     case RecoveryPass::kInertStatements:case RecoveryPass::kInertOperands:break;
   }
   return result;
@@ -120,7 +120,7 @@ struct RecoveryPassContract {
       return RequiredFacts(pass);
     case RecoveryPass::kConstants:case RecoveryPass::kBindingValues:
     case RecoveryPass::kStoredResults:case RecoveryPass::kDeadDefinitions:
-    case RecoveryPass::kInitialValues:case RecoveryPass::kBindings:
+    case RecoveryPass::kBindings:
     case RecoveryPass::kStatementValues:case RecoveryPass::kInertStatements:
     case RecoveryPass::kInertOperands:
       using Fact=RecoveryFact;
@@ -136,7 +136,6 @@ struct RecoveryPassContract {
   switch(pass) {
     case RecoveryPass::kConstants:return {D::kValues};
     case RecoveryPass::kBindingValues:return {D::kValues,D::kNames};
-    case RecoveryPass::kInitialValues:return {D::kDefinitions,D::kNames};
     case RecoveryPass::kDeclarationKinds:return {D::kGrammar};
     case RecoveryPass::kStorage:case RecoveryPass::kAliases:
       return {D::kValues,D::kExecution,D::kDefinitions,D::kStorage,D::kNames,D::kGrammar};
@@ -178,8 +177,8 @@ class RecoverySchedule {
   }
   // Return one dependency owner, never execute or mutate a plan here. The
   // runner completes it against current facts before asking again. Cleanup
-  // advances through its three independent owners; read values precede cleanup.
-  // This finite prerequisite graph is not a whole-function fixed-point loop.
+  // advances through value elision and binding retirement. The read-value
+  // stage resolves its value substitutions before cleanup.
   [[nodiscard]] std::optional<RecoveryPass> Prerequisite(RecoveryPass pass) const {
     RequireIdle();RequireScope(pass);
     if(const auto pending=PendingCleanup();pending&&*pending!=pass)return pending;
@@ -210,9 +209,7 @@ class RecoverySchedule {
   void Start(RecoveryPass pass) {
     RequireIdle();RequireScope(pass);
     RequireTree(cleanup_==Cleanup::kIdle||
-        (cleanup_==Cleanup::kInitialValues&&pass==RecoveryPass::kInitialValues)||
         (cleanup_==Cleanup::kBindings&&pass==RecoveryPass::kBindings),TreeStructureError::kOwnership);
-    if(pass==RecoveryPass::kInitialValues)RequireTree(cleanup_==Cleanup::kInitialValues,TreeStructureError::kOwnership);
     if(pass==RecoveryPass::kBindings)RequireTree(cleanup_==Cleanup::kBindings,TreeStructureError::kOwnership);
     const auto requirement=PassContract(pass).prerequisite;
     if(requirement==RecoveryPrerequisite::kValueCleanup&&stage_==Stage::kValues)
@@ -249,8 +246,7 @@ class RecoverySchedule {
     RequireTree(active_.has_value(),TreeStructureError::kOwnership);
     // Only the complete ordered group can publish a demand checkpoint. A
     // caller cannot mark a dirty projection clean by hand or skip one owner.
-    if(*active_==RecoveryPass::kDeadDefinitions)cleanup_=Cleanup::kInitialValues;
-    else if(*active_==RecoveryPass::kInitialValues)cleanup_=Cleanup::kBindings;
+    if(*active_==RecoveryPass::kDeadDefinitions)cleanup_=Cleanup::kBindings;
     else if(*active_==RecoveryPass::kBindings){cleanup_=Cleanup::kIdle;demand_checkpoint_=revision_;}
     // A consumer checkpoint records its completed attempt, never a reusable
     // analysis result. Its own edits do not create a scheduling self-loop;
@@ -297,11 +293,10 @@ class RecoverySchedule {
  private:
   enum class Phase {kIdle,kAnalysis,kCommit};
   using Stage=RecoveryStage;
-  enum class Cleanup {kIdle,kInitialValues,kBindings};
+  enum class Cleanup {kIdle,kBindings};
   [[nodiscard]] std::optional<RecoveryPass> PendingCleanup() const {
     switch(cleanup_) {
       case Cleanup::kIdle:return {};
-      case Cleanup::kInitialValues:return RecoveryPass::kInitialValues;
       case Cleanup::kBindings:return RecoveryPass::kBindings;
     }
     throw TreeStructureError::kOwnership;
