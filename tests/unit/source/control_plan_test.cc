@@ -1,4 +1,5 @@
 #include "../../../src/source/control_plan.h"
+#include "../../../src/source/normal_plan_checks.h"
 #include "abcd/source/source_tree.h"
 
 #include <array>
@@ -34,6 +35,29 @@ analysis::ValueProgram Graph(std::span<const Targets> targets) {
     graph.blocks.push_back(block);
   }
   return graph;
+}
+void ReuseCheckedControl() {
+  const std::array<Targets, 4> targets{{{1, 2}, {3, {}}, {{}, 3}, {}}};
+  auto graph = Graph(targets);
+  const auto checked = std::get<CheckedNormalControl>(CheckedNormalControl::Build(graph));
+  const auto& plan = checked.Plan();
+  const auto work = std::get<std::uint64_t>(VerifyControlPlan(graph, plan));
+  Check(work > 1);
+  const auto other_graph = graph;
+  auto copy = plan;
+  {
+    const ScopedNormalPlans reuse(nullptr, &checked);
+    Check(std::get<std::uint64_t>(VerifyControlPlan(graph, plan)) == 1);
+    Check(std::get<ControlError>(VerifyControlPlan(graph, plan, {0, 0})) == ControlError::kWorkLimit);
+    Check(std::get<std::uint64_t>(VerifyControlPlan(other_graph, plan)) == work);
+    Check(std::get<std::uint64_t>(VerifyControlPlan(graph, copy)) == work);
+    ++copy.cfg_revision.value;
+    Check(std::get<ControlError>(VerifyControlPlan(graph, copy)) == ControlError::kRevision);
+    ++graph.revision.value;
+    Check(std::get<ControlError>(VerifyControlPlan(graph, plan)) == ControlError::kRevision);
+    --graph.revision.value;
+  }
+  Check(std::get<std::uint64_t>(VerifyControlPlan(graph, plan)) == work);
 }
 void Diamond() {
   const std::array<Targets, 4> targets{{{1, 2}, {3, {}}, {{}, 3}, {}}};
@@ -385,6 +409,7 @@ void EarlyExitSequences() {
 }  // namespace
 
 int main() {
+  ReuseCheckedControl();
   ConditionalDecisionPrefix();
   const std::array<Targets, 1> targets{};
   auto phased = Graph(targets);

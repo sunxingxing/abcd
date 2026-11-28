@@ -3,6 +3,7 @@
 #include "switch_region.h"
 #include "forward_control.h"
 #include "method_performance.h"
+#include "normal_plan_checks.h"
 
 #include <array>
 #include <limits>
@@ -382,6 +383,10 @@ void VerifyControlRegions(ControlGraphView graph, std::span<const ScopedControlE
 
 std::variant<std::uint64_t, ControlError> VerifyControlPlan(
     const analysis::ValueProgram& graph, const ControlPlan& plan, analysis::SemanticBudget budget) {
+  if (ScopedNormalPlans::Matches(graph, plan)) {
+    if (!budget.work) return Error::kWorkLimit;
+    return std::uint64_t{1};
+  }
   const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     Require(graph.phases.empty() && plan.view == ControlViewKind::kNormal, Error::kInvalidGraph);

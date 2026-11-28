@@ -1,4 +1,4 @@
-#include "../../../src/source/evaluation_flow.h"
+#include "../../../src/source/normal_plan_checks.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -88,7 +88,7 @@ void CheckedNormalPlan() {
   changed.operations.clear();
   const auto other_graph = fixture.graph;
   {
-    const ScopedNormalEvaluation reuse(checked);
+    const ScopedNormalPlans reuse(&checked, nullptr);
     Check(std::get<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)) == 1);
     Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, {0, 0})) ==
         EvaluationError::kWorkLimit);
