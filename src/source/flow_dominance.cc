@@ -9,13 +9,13 @@ namespace {
 struct FlowSuccessors {
   const RecoveryFlow& flow;
   std::size_t Size() const { return flow.events.size(); }
-  std::size_t EdgeCount() const { return flow.edges.size(); }
+  std::size_t EdgeCount() const { return flow.ActiveEdgeCount(); }
   static std::uint32_t Cursor(FlowLink link) { return link ? *link : analysis::detail::kAbsent; }
   std::uint32_t FirstOutgoing(std::uint32_t node) const { return Cursor(flow.events[node].outgoing); }
   std::uint32_t NextOutgoing(std::uint32_t edge) const { return Cursor(flow.edges[edge].outgoing); }
   std::uint32_t Successor(std::uint32_t edge) const { return flow.edges[edge].to.value; }
   bool ValidOutgoing(std::uint32_t, std::uint32_t edge) const {
-    return edge < EdgeCount() && Successor(edge) < Size();
+    return edge < flow.edges.size() && flow.edges[edge].active && Successor(edge) < Size();
   }
 };
 struct FlowAdjacency : FlowSuccessors {
@@ -23,11 +23,11 @@ struct FlowAdjacency : FlowSuccessors {
   std::uint32_t NextIncoming(std::uint32_t edge) const { return Cursor(flow.edges[edge].incoming); }
   std::uint32_t Predecessor(std::uint32_t edge) const { return flow.edges[edge].from.value; }
   bool ValidOutgoing(std::uint32_t node, std::uint32_t edge) const {
-    return edge < EdgeCount() && Predecessor(edge) == node && Successor(edge) < Size() &&
+    return FlowSuccessors::ValidOutgoing(node, edge) && Predecessor(edge) == node &&
         (!flow.edges[edge].outgoing || NextOutgoing(edge) < edge);
   }
   bool ValidIncoming(std::uint32_t node, std::uint32_t edge) const {
-    return edge < EdgeCount() && Successor(edge) == node && Predecessor(edge) < Size() &&
+    return edge < flow.edges.size() && flow.edges[edge].active && Successor(edge) == node && Predecessor(edge) < Size() &&
         (!flow.edges[edge].incoming || NextIncoming(edge) < edge);
   }
 };
@@ -47,7 +47,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     auto linked = builder.Build();
     if (auto* tree = std::get_if<analysis::DominatorTree>(&linked)) {
       const auto cost = tree->work;
-      return FlowDominance{std::move(*tree), cost.allocated_bytes, cost.steps, &flow};
+      return FlowDominance{std::move(*tree), cost.allocated_bytes, cost.steps, &flow, flow.TopologyStamp()};
     }
     const auto link_error = std::get<analysis::DominatorError>(linked);
     if (link_error != analysis::DominatorError::kInvalidEdge) {
@@ -71,7 +71,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     }
     auto tree=std::get<analysis::DominatorTree>(std::move(analyzed));
     budget.Admit(tree.work.allocated_bytes,1);budget.Step(tree.work.steps);
-    return FlowDominance{std::move(tree),budget.Bytes(),budget.Work(),&flow};
+    return FlowDominance{std::move(tree),budget.Bytes(),budget.Work(),&flow,flow.TopologyStamp()};
   } catch(analysis::DominatorError error) {
     return error == analysis::DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
         TreeStructureError::kResourceLimit;
@@ -121,12 +121,12 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
 
 FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
     const FlowDominance& dominance, std::vector<SoleFlowEdge>&& incoming, TreeCheckBudget& budget) {
-  RequireTree(dominance.owner == &flow && dominance.tree.nodes.size() == flow.events.size() &&
+  RequireTree(dominance.Matches(flow) && dominance.tree.nodes.size() == flow.events.size() &&
       incoming.size() == flow.events.size(),
               TreeStructureError::kOwnership);
   FlowReachability result;
   result.owner_ = &flow;
-  result.edges_ = flow.edges.size();
+  result.topology_ = flow.TopologyStamp();
   result.entry_ = flow.entry;
   auto& points = result.adjacency_.points;
   budget.Array(points, flow.events.size());
@@ -137,7 +137,7 @@ FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
   return result;
 }
 FlowReachability::Adjacency FlowReachability::Take(const RecoveryFlow& flow) {
-  RequireTree(owner_ == &flow && edges_ == flow.edges.size() && entry_ == flow.entry &&
+  RequireTree(owner_ == &flow && topology_ == flow.TopologyStamp() && entry_ == flow.entry &&
       adjacency_.points.size() == flow.events.size(), TreeStructureError::kOwnership);
   owner_ = nullptr;
   return std::move(adjacency_);

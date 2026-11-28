@@ -25,6 +25,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
   try {
     TreeCheckBudget budget(allowance);
     RequireTree(!initialization||(completion&&initialization->owner==&flow&&
+        initialization->topology==flow.TopologyStamp()&&
         initialization->events==flow.events.size()&&initialization->completions==flow.edges.size()&&
         initialization->observations.size()==flow.references.size()),Error::kOwnership);
     if(completion)RequireTree(completion->evaluations.size()==tree.expressions.size()&&
@@ -451,7 +452,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     budget.Array(effect_demand,completion?events:0);budget.Array(effects,completion?events:0);
     if(completion)for(const auto& edge:flow.edges) {
       budget.Step();
-      if(edge.completion!=FlowCompletion::kThrow)continue;
+      if(!edge.active||edge.completion!=FlowCompletion::kThrow)continue;
       RequireTree(edge.from.value<events,Error::kOwnership);
       if(flow.events[edge.from.value].expression)effect_demand[edge.from.value]=1;
     }
@@ -592,7 +593,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           link.source_next=initialization_heads[source->value];initialization_heads[source->value]=FlowLink(i);
         }
         if(clause.completion) {
-          RequireTree(*clause.completion<flow.edges.size(),Error::kOwnership);
+          RequireTree(*clause.completion<flow.edges.size()&&flow.edges[*clause.completion].active,Error::kOwnership);
           link.completion_next=initialization_edges[*clause.completion];initialization_edges[*clause.completion]=FlowLink(i);
         } else update_initialization(clause.target,initialization_input(clause.input));
       }
@@ -874,7 +875,8 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowValueStates& states,
     const RecoveryExpressionInput& input,analysis::SemanticBudget allowance,
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
-  if(states.owner!=&flow||states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
+  if(states.owner!=&flow||states.topology!=flow.TopologyStamp()||
+      states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
   return SolveFlowNormalKinds(tree,flow,{states.states,states.reachable,states.canonical},input,allowance,completion,initialization);
 }
 }  // namespace abcd::source

@@ -12,7 +12,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
   try {
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
     TreeCheckBudget budget(allowance);RecoveryScratch memory(budget);
-    FlowValueStates result;result.owner=&flow;
+    FlowValueStates result;result.owner=&flow;result.topology=flow.TopologyStamp();
     const auto count=flow.events.size();
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     std::pmr::vector<FlowPoint> pending(&memory);

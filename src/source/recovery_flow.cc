@@ -365,6 +365,7 @@ class FlowBuilder {
     result.scopes=std::move(flow_scopes);
     const auto copy=[&](auto& destination,const auto& source){Resize(destination,source.size());std::copy(source.begin(),source.end(),destination.begin());};
     result.events=std::move(events_);result.edges=std::move(edges_);
+    result.retired_edges=0;result.linked_edges=true;
     result.definitions=std::move(definitions_);result.references=std::move(references_);result.names=std::move(names_);
     result.discarded=std::move(discarded_);
     if(result.original)for(auto& reference:result.references) {
@@ -2829,8 +2830,8 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     TreeCheckBudget budget(allowance);
     RequireTree(executable.empty()||executable.size()==flow.edges.size(),TreeStructureError::kOwnership);
     std::vector<ExpressionEvaluation> assignments;
+    static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
     budget.Array(assignments,tree.expressions.size());
-    for(auto& effect:assignments){budget.Step();effect=ExpressionEvaluation::kRequired;}
     for(auto& definition:flow.definitions) {
       budget.Step();if(!definition.write || (definition.kind!=FlowDefinitionKind::kAssignment &&
           definition.kind!=FlowDefinitionKind::kInitializer))continue;
@@ -2845,26 +2846,52 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     for(auto& event:flow.events) {
       budget.Step();const auto effects=EvaluateFlowEventEffects(flow,tree,event,input);
       event.effect=effects.retention;event.effects=effects.intrinsic;
-      event.incoming.reset();event.outgoing.reset();
       if(event.discarded&&event.effect==ExpressionEvaluation::kRequired)
         flow.discarded[event.discarded->value].effect=ExpressionEvaluation::kRequired;
     }
-    std::size_t retained=0;
-    for(std::size_t i=0;i<flow.edges.size();++i) {
-      budget.Step();auto edge=flow.edges[i];const auto& event=flow.events[edge.from.value];
-      if(!executable.empty()&&!executable[i])continue;
-      if(edge.completion==FlowCompletion::kThrow && event.expression) {
-        // Intrinsic completion belongs to this phase, not its enclosing
-        // expression's aggregate effects. Child/coercion failures keep their
-        // own edges; an initialized lexical read cannot throw a TDZ error.
-        if(event.effects&&event.effects->exceptional==analysis::ExceptionalCompletion::kImpossible)continue;
+    if (!flow.linked_edges) {
+      // Standalone clients can supply only an edge list. Establish the same
+      // linked representation once before applying any completion changes.
+      for (auto& event : flow.events) {
+        budget.Step();
+        event.incoming.reset();
+        event.outgoing.reset();
       }
-      edge.incoming=flow.events[edge.to.value].incoming;edge.outgoing=flow.events[edge.from.value].outgoing;
-      const FlowLink next = retained;
-      flow.edges[retained++] = edge;
-      flow.events[edge.to.value].incoming = flow.events[edge.from.value].outgoing = next;
+      for (std::size_t i = 0; i < flow.edges.size(); ++i) {
+        budget.Step();
+        auto& edge = flow.edges[i];
+        if (!edge.active) continue;
+        RequireTree(edge.from.value < flow.events.size() && edge.to.value < flow.events.size(),
+                    TreeStructureError::kTarget);
+        edge.incoming = flow.events[edge.to.value].incoming;
+        edge.outgoing = flow.events[edge.from.value].outgoing;
+        flow.events[edge.to.value].incoming = flow.events[edge.from.value].outgoing = FlowLink(i);
+      }
+      flow.linked_edges = true;
     }
-    flow.edges.resize(retained);
+    // Both links go to older slots. A removed predecessor has already
+    // skipped all earlier removals in this sweep, so each link is patched
+    // once regardless of the length of a retired run.
+    for(std::size_t i=0;i<flow.edges.size();++i) {
+      budget.Step();
+      auto& edge=flow.edges[i];
+      if(!edge.active) continue;
+      if(edge.incoming && !flow.edges[*edge.incoming].active)
+        edge.incoming=flow.edges[*edge.incoming].incoming;
+      if(edge.outgoing && !flow.edges[*edge.outgoing].active)
+        edge.outgoing=flow.edges[*edge.outgoing].outgoing;
+      auto& source=flow.events[edge.from.value];
+      // Intrinsic completion belongs to this phase. Child/coercion failures
+      // keep their own edges even when a lexical read cannot throw TDZ.
+      const bool excludes_throw=edge.completion==FlowCompletion::kThrow && source.expression &&
+          source.effects && source.effects->exceptional==analysis::ExceptionalCompletion::kImpossible;
+      if((executable.empty()||executable[i])&&!excludes_throw) continue;
+      edge.active=false;
+      ++flow.retired_edges;
+      auto& target=flow.events[edge.to.value];
+      if(source.outgoing==FlowLink(i)) source.outgoing=edge.outgoing;
+      if(target.incoming==FlowLink(i)) target.incoming=edge.incoming;
+    }
     ResolveObjectInstallationActions(tree, flow, budget);
     VerifyObjectInstallationActions(flow, budget);
     return FlowRefinement{budget.Bytes(),budget.Work()};

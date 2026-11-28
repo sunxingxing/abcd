@@ -89,7 +89,8 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     // consumer or its ancestors. No target set union or ancestor walk per jump.
     std::size_t count=0;
     for(const auto& edge:flow.edges) {
-      budget.Step();RequireTree(edge.from.value<flow.events.size()&&edge.to.value<flow.events.size(),TreeStructureError::kTarget);
+      budget.Step();if(!edge.active)continue;
+      RequireTree(edge.from.value<flow.events.size()&&edge.to.value<flow.events.size(),TreeStructureError::kTarget);
       const auto owner=flow.events[edge.from.value].owner;if(!owner)continue;
       RequireTree(owner->value<size&&seen[owner->value],TreeStructureError::kOwnership);
       StatementObservations local;auto& observation=local;
@@ -129,7 +130,7 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       }
       std::size_t index=0;
       for(const auto& edge:flow.edges) {
-        budget.Step();if(edge.completion!=FlowCompletion::kJump)continue;
+        budget.Step();if(!edge.active||edge.completion!=FlowCompletion::kJump)continue;
         const auto owner=flow.events[edge.from.value].owner;if(!owner)continue;
         jumps[index]={edge.to,queries[owner->value]};queries[owner->value]=index++;
       }

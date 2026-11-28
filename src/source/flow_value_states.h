@@ -8,6 +8,7 @@ class FlowReachability;
 // transport. Joins, successful writes and callback clobbers remain explicit.
 struct FlowValueStates {
   const RecoveryFlow* owner=nullptr;
+  FlowTopologyStamp topology{};
   std::vector<LiveBinding> states;
   // Canonical source point for the same binding. A self entry keeps the
   // original state, so no optional tag or repeated binding is needed.

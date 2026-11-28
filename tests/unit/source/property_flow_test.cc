@@ -135,7 +135,7 @@ void PropertyState(bool emit,bool computed,bool read,bool reverse) {
   Check(flow.events[property.access.value].property==FlowPropertySite{FlowPropertyId{0},FlowPropertyPhase::kAccess});
   Check(flow.events[property.acquisition.value].effect==ExpressionEvaluation::kInert);
   Check(property.exceptions.thrown!=flow.terminal&&property.owner==inside[0]);
-  const auto isThrow=[&](const auto& graph){return std::any_of(graph.edges.begin(),graph.edges.end(),[&](const auto& edge){return edge.from==property.key_conversion&&edge.to==property.exceptions.thrown&&edge.completion==FlowCompletion::kThrow;});};
+  const auto isThrow=[&](const auto& graph){return std::any_of(graph.edges.begin(),graph.edges.end(),[&](const auto& edge){return edge.active&&edge.from==property.key_conversion&&edge.to==property.exceptions.thrown&&edge.completion==FlowCompletion::kThrow;});};
   Check(isThrow(flow)==computed);
   Check(std::holds_alternative<RecoveryFlow>(BuildRecoveryFlow(f.tree,projection,{flow.allocated_bytes,flow.work})));
   Check(std::get<TreeStructureError>(BuildRecoveryFlow(f.tree,projection,{flow.allocated_bytes-1,flow.work}))==TreeStructureError::kResourceLimit);
@@ -159,8 +159,10 @@ void PropertyState(bool emit,bool computed,bool read,bool reverse) {
   bool retained=false;for(unsigned i=0;i<flow.definitions.size();++i)if(flow.definitions[i].declaration==initial)retained=demand.definitions[i];
   Check(retained==read);
   if(computed&&!read) {
-    auto mutant=flow;mutant.edges.clear();for(auto& event:mutant.events){event.incoming.reset();event.outgoing.reset();}
+    auto mutant=flow;mutant.edges.clear();mutant.retired_edges=0;
+    for(auto& event:mutant.events){event.incoming.reset();event.outgoing.reset();}
     for(auto edge:flow.edges) {
+      if(!edge.active)continue;
       edge.incoming=mutant.events[edge.to.value].incoming;edge.outgoing=mutant.events[edge.from.value].outgoing;
       const auto id=mutant.edges.size();mutant.edges.push_back(edge);mutant.events[edge.to.value].incoming=id;mutant.events[edge.from.value].outgoing=id;
     }

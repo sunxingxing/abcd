@@ -21,6 +21,7 @@
 #include "../../../src/source/flow_dominance.h"
 #include "../../../src/source/flow_initialization_cuts.h"
 #include "../../../src/source/flow_motion.h"
+#include "../../../src/source/flow_next_anchors.h"
 #include <functional>
 #include "../../../src/source/binding_initializer.h"
 #include <array>
@@ -664,16 +665,56 @@ void RefinedInitializations() {
     flow.events[0].definition=FlowDefinitionId{1};
     flow.events[initialized].definition=FlowDefinitionId{0};
     flow.events[read].read=SymbolId{0};flow.events[1].expression=ExprId{0};
+    // Consecutive parallel removals precede the retained normal edges in the
+    // arena. Another removed edge is the newest head in both directions.
+    const unsigned bypasses=count+2;
+    for(unsigned i=0;i<bypasses;++i) {
+      Link(flow,1,read);flow.edges.back().completion=FlowCompletion::kThrow;
+    }
     for(unsigned i=0;i<read;++i)Link(flow,i,i+1);
     Link(flow,1,read);flow.edges.back().completion=FlowCompletion::kThrow;
     const auto bootstrap=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
+    auto old_order=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
     Check(!bootstrap.Completed({0},{read}));
     const std::array evaluations{inert?ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
     const std::array<std::uint8_t,2> normal{0,0};
-    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal)));
+    std::vector<std::uint8_t> executable(flow.edges.size(),1);
+    if(!inert)executable[0]=0; // Retire one of several equivalent throwing routes.
+    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal,{},executable)));
+    Check(flow.edges.size()==read+bypasses+1 && flow.ActiveEdgeCount()==read+(inert?0:bypasses));
+    Check(!flow.edges[0].active && flow.edges[1].active==!inert && flow.edges.back().active==!inert);
+    for(unsigned i=0;i<read;++i) {
+      const auto& retained=flow.edges[i+bypasses];
+      Check(retained.active && retained.from==FlowPoint{i} && retained.to==FlowPoint{i+1});
+    }
+    Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
+        std::move(old_order),{}))==TreeStructureError::kOwnership);
     const auto current=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
     Check(current.Completed({0},{read})==inert);
     Check(!bootstrap.Completed({0},{read}));
+    auto compact=flow;
+    compact.edges.clear();compact.retired_edges=0;
+    for(auto& event:compact.events) {event.incoming.reset();event.outgoing.reset();}
+    for(const auto& edge:flow.edges) if(edge.active) {
+      Link(compact,edge.from.value,edge.to.value);compact.edges.back().completion=edge.completion;
+    }
+    const auto reference=std::get<FlowInitializations>(AnalyzeFlowInitializations(compact));
+    Check(current.completed==reference.completed);
+    const auto stable_cycles=std::get<FlowCycles>(AnalyzeFlowCycles(flow));
+    const auto compact_cycles=std::get<FlowCycles>(AnalyzeFlowCycles(compact));
+    Check(stable_cycles.components==compact_cycles.components&&stable_cycles.cyclic==compact_cycles.cyclic);
+    std::vector<ExecutionAnchor> anchors(flow.events.size(),ExecutionAnchor::kNone);
+    anchors[initialized]=ExecutionAnchor::kRequired;
+    Check(std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(flow,anchors)).first==
+          std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(compact,anchors)).first);
+    if(inert) {
+      auto before_insert=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+      Link(flow,1,read);flow.edges.back().completion=FlowCompletion::kThrow;
+      Check(flow.ActiveEdgeCount()==read+1 && flow.edges.size()==read+bypasses+2);
+      Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
+          std::move(before_insert),{}))==TreeStructureError::kOwnership);
+      Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow)).Completed({0},{read}));
+    }
   }
 }
 void PreservedInitializations() {
@@ -1623,10 +1664,11 @@ void SourceEvents() {
   Check(refined.events.size()==flow.events.size()&&refined.references.size()==flow.references.size());
   Check(refined.value_uses==flow.value_uses);
   for(std::size_t i=0;i<flow.references.size();++i)Check(refined.references[i].exceptions==flow.references[i].exceptions && refined.references[i].owner==flow.references[i].owner);
-  Check(refined.edges.size()<flow.edges.size());
+  Check(refined.edges.size()==flow.edges.size()&&refined.ActiveEdgeCount()<flow.ActiveEdgeCount());
   const auto refined_initializations=std::get<FlowInitializations>(AnalyzeFlowInitializations(refined));
   bool coercion_throw=false;
   for(const auto& edge:refined.edges) {
+    if(!edge.active)continue;
     if(edge.from==*convert&&edge.completion==FlowCompletion::kThrow)coercion_throw=true;
     if(edge.completion==FlowCompletion::kThrow && refined.events[edge.from.value].expression==ExprId{0})Check(false);
   }

@@ -129,7 +129,8 @@ bool HasOutgoingLinks(const RecoveryFlow& flow, TreeCheckBudget& budget) {
     budget.Step();
     for (auto edge = links.First(node); edge != kAbsent;) {
       budget.Step();
-      if (edge >= flow.edges.size() || flow.edges[edge].from.value != node) return false;
+      if (edge >= flow.edges.size() || !flow.edges[edge].active || flow.edges[edge].from.value != node)
+        return false;
       RequireTree(flow.edges[edge].to.value < flow.events.size(), TreeStructureError::kTarget);
       const auto next = links.Next(node, edge);
       if (next != kAbsent && next >= edge) return false;
@@ -137,7 +138,7 @@ bool HasOutgoingLinks(const RecoveryFlow& flow, TreeCheckBudget& budget) {
       edge = next;
     }
   }
-  return seen == flow.edges.size();
+  return seen == flow.ActiveEdgeCount();
 }
 }  // namespace
 
@@ -152,9 +153,10 @@ std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
   // remain in the input arena, including parallel and exceptional arcs.
   std::vector<std::uint32_t> offsets, edges;
   budget.Array(offsets, count + 1);
-  budget.Array(edges, flow.edges.size());
+  budget.Array(edges, flow.ActiveEdgeCount());
   for (const auto& edge : flow.edges) {
     budget.Step();
+    if (!edge.active) continue;
     RequireTree(edge.from.value < count && edge.to.value < count, TreeStructureError::kTarget);
     ++offsets[edge.from.value + 1];
   }
@@ -164,6 +166,7 @@ std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
   }
   for (std::uint32_t edge = 0; edge < flow.edges.size(); ++edge) {
     budget.Step();
+    if (!flow.edges[edge].active) continue;
     edges[offsets[flow.edges[edge].from.value]++] = edge;
   }
   for (std::size_t i = count; i; --i) {

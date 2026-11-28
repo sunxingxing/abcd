@@ -24,6 +24,7 @@ std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
     budget.Array(conflict, count);
     for (const auto& edge : flow.edges) {
       budget.Step();
+      if (!edge.active) continue;
       RequireTree(edge.from.value < count && edge.to.value < count, TreeStructureError::kTarget);
       ++pending[edge.from.value];
     }
@@ -35,21 +36,28 @@ std::variant<FlowNextAnchors, TreeStructureError> AnalyzeFlowNextAnchors(
           budget.Step();
           if (*edge >= flow.edges.size()) return false;
           const auto& arc = flow.edges[*edge];
-          if (arc.to.value != node || (arc.incoming && *arc.incoming >= *edge)) return false;
+          if (!arc.active || arc.to.value != node || (arc.incoming && *arc.incoming >= *edge))
+            return false;
           ++covered;
           edge = arc.incoming;
         }
       }
-      return covered == flow.edges.size();
+      return covered == flow.ActiveEdgeCount();
     }();
     // Edge-only fixtures and adapters can omit the incoming links. The
     // ordinary RecoveryFlow already owns the complete linked index.
     if (!linked) {
       budget.Array(offsets, count + 1);
-      budget.Array(predecessors, flow.edges.size());
-      for (const auto& edge : flow.edges) { budget.Step(); ++offsets[edge.to.value + 1]; }
+      budget.Array(predecessors, flow.ActiveEdgeCount());
+      for (const auto& edge : flow.edges) {
+        budget.Step();
+        if (edge.active) ++offsets[edge.to.value + 1];
+      }
       for (std::size_t i = 1; i <= count; ++i) { budget.Step(); offsets[i] += offsets[i - 1]; }
-      for (const auto& edge : flow.edges) { budget.Step(); predecessors[offsets[edge.to.value]++] = edge.from; }
+      for (const auto& edge : flow.edges) {
+        budget.Step();
+        if (edge.active) predecessors[offsets[edge.to.value]++] = edge.from;
+      }
       for (std::size_t i = count; i; --i) { budget.Step(); offsets[i] = offsets[i - 1]; }
       offsets[0] = 0;
     }

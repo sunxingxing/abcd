@@ -78,7 +78,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     };
     std::pmr::vector<State> states(&memory);
     if (order) {
-      RequireTree(order->order.owner == &flow, TreeStructureError::kOwnership);
+      RequireTree(order->order.Matches(flow), TreeStructureError::kOwnership);
       static_cast<FlowInitializationOrder&>(result) = std::move(*order);
     } else {
       PrepareInitializationOrder(flow, result, budget,
@@ -110,6 +110,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     };
     FlowInitializationProgram program;
     program.owner = &flow;
+    program.topology = flow.TopologyStamp();
     program.events = size;
     program.completions = flow.edges.size();
     if (output == InitializationOutput::kEquations) {
@@ -134,7 +135,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
         budget.Step();
         const auto& edge = flow.edges[i];
-        if (reached(edge.from) && reached(edge.to)) incoming[edge.to.value].Add(i);
+        if (edge.active && reached(edge.from) && reached(edge.to)) incoming[edge.to.value].Add(i);
       }
       program.reachability = FlowReachability::FromDominance(flow, result.order, std::move(incoming), budget);
       program.retained_bytes = program.observations.capacity()*sizeof(FlowInitializationInput) +
@@ -195,7 +196,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
       budget.Step();
       const auto& edge = flow.edges[i];
-      if (reached(edge.from) && reached(edge.to)) {
+      if (edge.active && reached(edge.from) && reached(edge.to)) {
         incoming[edge.to.value].Add(i);
         outgoing[edge.from.value].Add(i);
       }
@@ -488,6 +489,7 @@ std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializati
   FlowInitializationProgram result;
   if (flow.references.empty() && flow.entry.value < flow.events.size()) {
     result.owner = &flow;
+    result.topology = flow.TopologyStamp();
     result.events = flow.events.size();
     result.completions = flow.edges.size();
     return result;
