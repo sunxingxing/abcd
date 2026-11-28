@@ -3,7 +3,7 @@
 #include "abcd/analysis/value_ir.h"
 #include "abcd/source/evaluation_kind.h"
 namespace abcd::source {
-enum class CallReferenceError : std::uint8_t { kNotPropertyResult, kNotInline };
+enum class CallReferenceError : std::uint8_t { kNotPropertyResult, kNotInline, kSharedCallee };
 enum class GuardedCallError : std::uint8_t { kIdentity, kUse, kOrder, kReference, kCatchState, kCorrespondence };
 struct GuardedCallFailure {
   GuardedCallError kind = GuardedCallError::kOrder;

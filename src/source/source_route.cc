@@ -510,7 +510,7 @@ std::variant<MethodRouteReceipt, RouteReceiptError> ParseRouteReceipt(
         return RouteReceiptError::kFailure;
       const auto kind = ParseUnsigned<std::uint32_t>((*item)["kind"]);
       const auto call = ParseUnsigned<std::uint32_t>((*item)["call"]);
-      if (!kind || *kind > static_cast<unsigned>(CallReferenceError::kNotInline) || !call)
+      if (!kind || *kind > static_cast<unsigned>(CallReferenceError::kSharedCallee) || !call)
         return RouteReceiptError::kFailure;
       CallReferenceEvidence evidence{static_cast<CallReferenceError>(*kind), {*call}, {}, {}, {}, {}};
       const auto field = [&](const char* name, auto& target) {

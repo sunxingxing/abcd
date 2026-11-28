@@ -131,6 +131,25 @@ bool StableReceiver(const ValueProgram& graph, const EvaluationPlan& evaluation,
 bool Property(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
+// A failed native call can be one of several invocations of a single saved
+// property result. Re-forming a member reference at each call would duplicate
+// the getter. The verified alias table identifies the value across copies.
+bool SharedCallee(const ValueProgram& graph, const EvaluationPlan& evaluation,
+    OpId call, ValueId property, CallBudget& budget) {
+  const auto callee = ResolveEvaluationValue(evaluation, property);
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (!budget.Remaining().work) return false;
+    budget.Step();
+    const auto& op = graph.ops[i];
+    if (i == call.value || op.life != ValueLife::kLive || !op.use_count ||
+        !std::holds_alternative<ValueInvoke>(op.operation)) continue;
+    const auto placement = evaluation.operations[i].kind;
+    if (placement == EvaluationKind::kMemberProjection || placement == EvaluationKind::kForOfEvent) continue;
+    const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand);
+    if (const auto* other = std::get_if<ValueId>(&operand); other && *other == callee) return true;
+  }
+  return false;
+}
 // `o.m?.(...)`: the member read is a predicate snapshot; besides the call's
 // callee, every live observation is a pure null/undefined comparison.
 bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation, OpId call, OpId property, CallBudget& budget) {
@@ -440,9 +459,12 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
           GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property, checked)), Error::kBinding);
       const bool native_reference = inline_read || member->guarded;
       if (!native_reference) {
-        if (!may_host || alternatives.empty())
-          ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property,
-              CallReferenceError::kNotInline);
+        if (!may_host || alternatives.empty()) {
+          const OpId call{static_cast<std::uint32_t>(i)};
+          ReferenceFailure(graph, evaluation, call, member->property,
+              SharedCallee(graph, evaluation, call, *property.result, checked) ?
+                  CallReferenceError::kSharedCallee : CallReferenceError::kNotInline);
+        }
       } else {
         Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),
             *property.result), Error::kCallee);
