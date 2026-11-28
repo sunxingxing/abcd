@@ -1265,3 +1265,15 @@ SSA 组合基线接近，八并发峰值略高。
 两档时间仍高于验收线。样本和整包日志见
 `build/review/lazy-declarations/{final-tests.log,final-sample.log,final-full.log}`，
 计数见同目录的 `probe-base/`、`probe-current/` 和 `probe-final/`。
+
+### 按字节码长度分组的构树与源码变量 CPU
+
+在固定 324 条记录上，把主方法构造范围内的线程 CPU（含求值和验证）及
+源码变量准备的线程 CPU 按方法关联。构造计时排除嵌套方法自己的计时区间。
+诊断输出与原 324 份源码逐字节一致。6,160 个有构造计时的尝试中，
+1,929 个方法的指令长度至多 32 字节，它们使用这两类已计量 CPU 的
+约 1.8%。有 795 个方法的指令长度超过 256 字节，它们使用了约
+71.4%。按方法数量判断短方法优化收益会高估这一批的实际收益。
+此次分组未计文件准备、方法读取及写出，不能外推为整包阶段占比。
+证据与生成脚本见 `build/review/lazy-declarations/method-costs/` 的
+`groups.log`、`probe.py` 和 `summarize.py`。
