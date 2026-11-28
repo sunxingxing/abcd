@@ -7,6 +7,7 @@
 
 #include "abcd/source/capture_preservation.h"
 #include "abcd/source/method_context.h"
+#include "call_plan.h"
 #include "constructor_forwarding.h"
 #include "derived_value_states.h"
 #include "implicit_constructor.h"
@@ -15,6 +16,37 @@ namespace {
 using Error = DerivedProjectionError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
 using State = DerivedValueState;
+
+// Select already proved no-op reads inside a member reference's lifetime so
+// the ordinary operand scheduler can place the call. Op IDs only select this
+// spelling change. Call placement still owns execution count and effect order.
+void SelectReferenceGuards(const analysis::ValueProgram& graph,
+                           std::vector<analysis::OpId>& reads,
+                           analysis::SemanticBudget& budget) {
+  using namespace analysis;
+  if (reads.empty()) return;
+  const auto count = reads.size();
+  const auto sort_work = count * (1 + std::bit_width(count));
+  Require(sort_work <= budget.work, Error::kWorkLimit);
+  budget.work -= sort_work;
+  std::sort(reads.begin(), reads.end());
+  auto next = reads.rbegin();
+  auto kept = reads.rbegin();
+  std::size_t first = graph.ops.size();
+  for (std::size_t i = graph.ops.size(); i && next != reads.rend();) {
+    Require(budget.work != 0, Error::kWorkLimit);
+    --budget.work;
+    --i;
+    if (next->value == i) {
+      if (first < i) *kept++ = *next;
+      ++next;
+    }
+    if (const auto property = MemberProperty(graph, OpId{static_cast<std::uint32_t>(i)});
+        property && property->value < i)
+      first = std::min(first, std::size_t{property->value});
+  }
+  reads.erase(reads.begin(), kept.base());
+}
 }
 std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     const FileFunction& function, const FunctionContext& owner, analysis::SemanticBudget budget,
@@ -186,13 +218,29 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           projected.returns.push_back(
               *graph.input.sites[returned.instruction.value]);
         }
+        std::vector<OpId> reference_guards;
+        const auto quiet_reads = std::count_if(range_proof->coverage.begin(),
+            range_proof->coverage.end(), [&](const auto& covered) {
+              step(); return covered.action == DerivedCheckAction::kInitializedRead;
+            });
+        reserve(reference_guards, quiet_reads);
         for (const auto& covered : range_proof->coverage) {
           step();
           const auto guard = graph.input.sites[covered.instruction.value];
           Require(guard.has_value(), Error::kOrigin);
-          if (covered.action == DerivedCheckAction::kRead)
-            projected.reads.push_back(*guard);
+          if (covered.action == DerivedCheckAction::kInitializedRead)
+            reference_guards.push_back(*guard);
         }
+        SelectReferenceGuards(graph, reference_guards, budget);
+        for (const auto& covered : range_proof->coverage) {
+          step();
+          const auto guard = *graph.input.sites[covered.instruction.value];
+          if (covered.action == DerivedCheckAction::kRead ||
+              (covered.action == DerivedCheckAction::kInitializedRead &&
+               !std::binary_search(reference_guards.begin(), reference_guards.end(), guard)))
+            projected.reads.push_back(guard);
+        }
+        budget.bytes += reference_guards.capacity() * sizeof(OpId);
         for (const auto& binding : range_proof->bindings) {
           step();
           Require(graph.input.sites[binding.guard.value] &&

@@ -148,4 +148,48 @@ for (const [name, modes] of [
     }
   }
 }
+function observeMemberArgument(Type, mode) {
+  const events = [];
+  const marker = {};
+  class Alternate {}
+  const sink = {};
+  Object.defineProperty(sink, 'use', {
+    configurable: true,
+    get() {
+      events.push('callee');
+      if (mode === 'callee-error') throw marker;
+      if (mode === 'not-callable') return null;
+      return function (...arguments_) {
+        events.push(['call', this === sink, ...arguments_]);
+      };
+    },
+  });
+  Object.defineProperty(Alternate.prototype, 'value', {
+    get() {
+      events.push('argument');
+      if (mode === 'argument-error') throw marker;
+      if (mode === 'rewrite') Object.defineProperty(sink, 'use', {
+        value() { events.push('replacement'); },
+      });
+      return this.read() === this;
+    },
+  });
+  try {
+    const result = Reflect.construct(Type, [sink, mode === 'early', [7]], Alternate);
+    return {events, initialized: Object.getPrototypeOf(result) === Alternate.prototype};
+  } catch (error) {
+    return {events, thrown: error === marker ? 'marker' : error.name};
+  }
+}
+
+for (const name of ['RangeArgument', 'SpreadArgument']) {
+  for (const mode of ['success', 'callee-error', 'argument-error', 'not-callable', 'rewrite', 'early']) {
+    assert.deepEqual(
+      observeMemberArgument(candidate[name], mode),
+      observeMemberArgument(original[name], mode),
+      `${name}/${mode}`,
+    );
+    ++cases;
+  }
+}
 console.log(JSON.stringify({cases}));

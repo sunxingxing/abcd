@@ -35,22 +35,38 @@ bool HasUndefinedApplyReceiver(const analysis::ValueProgram& graph,
   return constant && undefined(*constant);
 }
 
-std::optional<analysis::OpId> MemberProperty(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, analysis::OpId call) {
+namespace {
+std::optional<analysis::OpId> FindMemberProperty(const analysis::ValueProgram& graph,
+    const EvaluationPlan* plan, analysis::OpId call) {
   const auto& op = graph.ops[call.value];
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&op.operation);
-  if (op.life != analysis::ValueLife::kLive || plan.operations[call.value].kind == EvaluationKind::kMemberProjection ||
-      !invoke || invoke->receiver != analysis::InvokeReceiver::kExplicit || !op.use_count ||
-      (invoke->form == analysis::CallArgumentForm::kApplyArray && HasUndefinedApplyReceiver(graph, plan, op))) return {};
-  const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
+  if (op.life != analysis::ValueLife::kLive || !invoke ||
+      invoke->receiver != analysis::InvokeReceiver::kExplicit || !op.use_count ||
+      (plan && (plan->operations[call.value].kind == EvaluationKind::kMemberProjection ||
+          (invoke->form == analysis::CallArgumentForm::kApplyArray && HasUndefinedApplyReceiver(graph, *plan, op)))))
+    return {};
+  if (!plan && op.first_use.value >= graph.uses.size()) return {};
+  const auto& raw = graph.uses[op.first_use.value].operand;
+  const auto operand = plan ? ResolveEvaluationOperand(*plan, raw) : raw;
   const auto* value = std::get_if<analysis::ValueId>(&operand);
-  const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
-  if (!result) return {};
+  if (!value || (!plan && value->value >= graph.values.size())) return {};
+  const auto* result = std::get_if<analysis::OpResult>(&graph.values[value->value].origin);
+  if (!result || (!plan && result->op.value >= graph.ops.size())) return {};
   const auto& property = graph.ops[result->op.value];
   if (property.life != analysis::ValueLife::kLive || !property.result ||
+      (!plan && *property.result != *value) ||
       (!std::holds_alternative<analysis::ValueNamedRead>(property.operation) &&
        !std::holds_alternative<analysis::ValuePropertyRead>(property.operation))) return {};
   return result->op;
+}
+}  // namespace
+std::optional<analysis::OpId> MemberProperty(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, analysis::OpId call) {
+  return FindMemberProperty(graph, &plan, call);
+}
+std::optional<analysis::OpId> MemberProperty(const analysis::ValueProgram& graph,
+    analysis::OpId call) {
+  return FindMemberProperty(graph, nullptr, call);
 }
 bool MemberReferenceInline(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::OpId call, analysis::OpId property) {

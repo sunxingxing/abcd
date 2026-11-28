@@ -152,6 +152,8 @@ void NativeInitializationFixtures() {
         shared.Decode(abc::ProfileId::kDynamic1301), frame);
     Check(std::holds_alternative<RangeDerivedConstructor>(result));
     Check(std::get<RangeDerivedConstructor>(result).bindings.size() == 2);
+    Check(std::get<RangeDerivedConstructor>(result).coverage.back().action ==
+          DerivedCheckAction::kInitializedRead);
   }
   enum class Invocation { kOriginal, kForeignConstructor, kForeignNewTarget };
   for (const bool second_spread : {false, true}) {
@@ -229,9 +231,11 @@ void NativeInitializationFixtures() {
   code.Emit(Opcode::kLDA_V8, {receiver});
   code.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {0});
   code.Emit(Opcode::kRETURN);
-  Check(std::holds_alternative<RangeDerivedConstructor>(
-      ProveRangeDerivedConstructor(code.Decode(abc::ProfileId::kDynamic1301),
-                                   frame)));
+  const auto mixed = ProveRangeDerivedConstructor(
+      code.Decode(abc::ProfileId::kDynamic1301), frame);
+  Check(std::holds_alternative<RangeDerivedConstructor>(mixed));
+  Check(std::get<RangeDerivedConstructor>(mixed).coverage.back().action ==
+        DerivedCheckAction::kRead);
   auto unchecked = code.Decode(abc::ProfileId::kDynamic1301);
   for (auto& instruction : unchecked.instructions)
     if (instruction.decoded.opcode ==
