@@ -5,6 +5,7 @@
 #include "expression_children.h"
 #include "flow_kinds.h"
 #include "exception_stage_recovery.h"
+#include "recovery_scratch.h"
 #include <algorithm>
 #include <new>
 #include <limits>
@@ -51,68 +52,74 @@ std::size_t ExpressionBytes(const RecoveryExpressions& expressions) {
       expressions.evaluations.capacity()*sizeof(ExpressionEvaluation)+expressions.lexical.capacity()*sizeof(LexicalDependency)+
       expressions.kinds.capacity()*sizeof(analysis::ValueKinds);
 }
-std::vector<ExprId> DependencyOrder(const FunctionTree& tree,const RecoveryExpressionInput& input,TreeCheckBudget& budget) {
+std::vector<ExprId> DependencyOrder(const FunctionTree& tree,const RecoveryExpressionInput& input,
+    TreeCheckBudget& budget, std::span<const std::uint32_t> canonical_ranks = {}) {
   enum class State : std::uint8_t {kUnseen,kPending,kDone};
   struct Visit {ExprId expression;bool finish=false;};
   std::vector<State> states;budget.Array(states,tree.expressions.size());
-  std::size_t children=0;
-  for(auto root:input.postorder) {
-    budget.Step();RequireTree(root.value<states.size(),TreeStructureError::kOwnership);
-    VisitExpressionChildren(tree,tree.expressions[root.value].expression,[&](ExprId){budget.Step();++children;});
-  }
-  // Each pending expression needs one finish frame; unvisited dependencies
-  // need at most one frame per source edge or replacement. Count dimensions,
-  // never rescan a subtree per candidate. Invalid dependency cycles have no
-  // finite source expression; they are not an admission rule about layout.
-  RequireTree(tree.expressions.size()<=std::numeric_limits<std::size_t>::max()/2&&
-      children<=std::numeric_limits<std::size_t>::max()-tree.expressions.size()*2,TreeStructureError::kResourceLimit);
-  std::vector<Visit> stack;budget.Array(stack,tree.expressions.size()*2+children);
+  RecoveryScratch memory(budget);
+  std::pmr::vector<Visit> stack(&memory);
   std::vector<ExprId> order;budget.Array(order,tree.expressions.size());
-  std::size_t count=0;
+  std::size_t count=0, rank=0;
+  const auto push=[&](Visit next) {
+    RequireTree(next.expression.value<states.size(),TreeStructureError::kOwnership);
+    stack.push_back(next);
+  };
   for(auto root:input.postorder) {
-    std::size_t pending=1;stack[0]={root};
-    while(pending) {
-      budget.Step();const auto visit=stack[--pending];auto& state=states[visit.expression.value];
+    budget.Step();
+    push({root});
+    while(!stack.empty()) {
+      budget.Step();const auto visit=stack.back();stack.pop_back();auto& state=states[visit.expression.value];
       if(visit.finish){state=State::kDone;order[count++]=visit.expression;continue;}
       if(state==State::kDone)continue;
       RequireTree(state!=State::kPending,TreeStructureError::kOwnership);state=State::kPending;
-      const auto push=[&](Visit next){RequireTree(pending<stack.size(),TreeStructureError::kResourceLimit);stack[pending++]=next;};
       push({visit.expression,true});
       if(input.bindings.transports[visit.expression.value])continue;
       if(const auto replacement=input.bindings.replacements[visit.expression.value]) {
-        RequireTree(replacement->value<states.size(),TreeStructureError::kOwnership);push({*replacement});
-      } else VisitExpressionChildren(tree,tree.expressions[visit.expression.value].expression,[&](ExprId child){budget.Step();push({child});});
+        push({*replacement});
+      } else if(canonical_ranks.empty() || canonical_ranks[visit.expression.value]>rank) {
+        // The unchanged inputs of the current canonical root already ran.
+        // Visit actual dependencies when a replacement pulls an expression
+        // forward, including an expression that was outside the old order.
+        VisitExpressionChildren(tree,tree.expressions[visit.expression.value].expression,
+            [&](ExprId child){budget.Step();push({child});});
+      }
     }
+    ++rank;
   }
   order.resize(count);return order;
 }
 }
 std::optional<CanonicalRecoveryOrder> CanonicalRecoveryOrder::Verify(
     const FunctionTree& tree, std::span<const ExprId> order, TreeCheckBudget& budget) {
-  std::vector<std::uint8_t> ready;
-  budget.Array(ready, tree.expressions.size());
+  RequireTree(tree.expressions.size() <= kAbsent && order.size() <= kAbsent,
+              TreeStructureError::kResourceLimit);
+  std::vector<std::uint32_t> ranks;
+  budget.Array(ranks, tree.expressions.size());
+  budget.Step(ranks.size());
+  std::ranges::fill(ranks, kAbsent);
+  std::uint32_t rank = 0;
   for (const auto expression : order) {
     budget.Step();
-    if (expression.value >= ready.size() || ready[expression.value]) return {};
+    if (expression.value >= ranks.size() || ranks[expression.value] != kAbsent) return {};
     bool children_ready = true;
     VisitExpressionChildren(tree, tree.expressions[expression.value].expression, [&](ExprId child) {
       budget.Step();
-      children_ready &= child.value < ready.size() && ready[child.value];
+      children_ready &= child.value < ranks.size() && ranks[child.value] != kAbsent;
     });
     if (!children_ready) return {};
-    ready[expression.value] = 1;
+    ranks[expression.value] = rank++;
   }
-  return CanonicalRecoveryOrder(tree, order);
+  return CanonicalRecoveryOrder(tree, order, std::move(ranks));
 }
 std::optional<std::span<const ExprId>> CanonicalRecoveryOrder::For(
     const FunctionTree& tree, const RecoveryExpressionInput& input, TreeCheckBudget& budget) const {
-  if (tree_ != &tree || value_ != tree.value_revision || cfg_ != tree.cfg_revision ||
-      order_.data() != input.postorder.data() || order_.size() != input.postorder.size() ||
-      input.bindings.replacements.size() != tree.expressions.size() ||
-      input.bindings.transports.size() != tree.expressions.size()) return {};
+  if (!Matches(tree,input)) return {};
   std::size_t checked = 0;
-  while (checked < input.bindings.replacements.size()) {
-    if (input.bindings.replacements[checked] || input.bindings.transports[checked]) {
+  while (checked < ranks_.size()) {
+    const auto replacement = input.bindings.replacements[checked];
+    if (replacement && ranks_[checked] != kAbsent && !input.bindings.transports[checked] &&
+        (replacement->value >= ranks_.size() || ranks_[replacement->value] >= ranks_[checked])) {
       budget.Step(checked + 1);
       return {};
     }
@@ -120,6 +127,27 @@ std::optional<std::span<const ExprId>> CanonicalRecoveryOrder::For(
   }
   budget.Step(checked);
   return order_;
+}
+bool CanonicalRecoveryOrder::Matches(const FunctionTree& tree, const RecoveryExpressionInput& input) const {
+  return tree_ == &tree && value_ == tree.value_revision && cfg_ == tree.cfg_revision &&
+      order_.data() == input.postorder.data() && order_.size() == input.postorder.size() &&
+      ranks_.size() == tree.expressions.size() &&
+      input.bindings.replacements.size() == ranks_.size() && input.bindings.transports.size() == ranks_.size();
+}
+std::vector<ExprId> CanonicalRecoveryOrder::Update(
+    const FunctionTree& tree, const RecoveryExpressionInput& input, TreeCheckBudget& budget) const {
+  const auto ranks = Matches(tree, input) ? std::span<const std::uint32_t>{ranks_} : std::span<const std::uint32_t>{};
+  return DependencyOrder(tree, input, budget, ranks);
+}
+static std::span<const ExprId> PrepareExpressionOrder(const FunctionTree& tree,
+    const RecoveryExpressionInput& input, TreeCheckBudget& budget, std::vector<ExprId>& storage) {
+  if (input.canonical_order) {
+    if (const auto canonical = input.canonical_order->For(tree, input, budget)) return *canonical;
+    storage = input.canonical_order->Update(tree, input, budget);
+  } else {
+    storage = DependencyOrder(tree, input, budget);
+  }
+  return storage;
 }
 FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput& input,ExprId id) {
   return Equation(input,id);
@@ -289,7 +317,8 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
   RequireTree(input.bindings.replacements.size() == tree.expressions.size() &&
       input.bindings.transports.size() == tree.expressions.size(), TreeStructureError::kOwnership);
   if (input.original) CheckOriginalFlow(tree, *input.original);
-  const auto order = DependencyOrder(tree, input, budget);
+  std::vector<ExprId> built_order;
+  const auto order = PrepareExpressionOrder(tree, input, budget, built_order);
   return AnalyzeOrderedRecoveryExpressions(tree, input, order, initialized, budget, retained);
 }
 std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
@@ -321,10 +350,8 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         input.bindings.transports.size() == tree.expressions.size(), TreeStructureError::kOwnership);
     if (input.original) CheckOriginalFlow(tree, *input.original);
     TreeCheckBudget order_budget(remaining(0));
-    const auto canonical = input.canonical_order ?
-        input.canonical_order->For(tree, input, order_budget) : std::nullopt;
-    const auto built_order = canonical ? std::vector<ExprId>{} : DependencyOrder(tree, input, order_budget);
-    const auto order = canonical.value_or(std::span<const ExprId>(built_order));
+    std::vector<ExprId> built_order;
+    const auto order = PrepareExpressionOrder(tree, input, order_budget, built_order);
     charge(0, order_budget.Bytes(), order_budget.Work());
     projection_bytes += built_order.capacity() * sizeof(ExprId);
     // Sequential scratch is released at these ownership boundaries. Every
