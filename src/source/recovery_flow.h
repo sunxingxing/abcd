@@ -193,6 +193,14 @@ struct LegacyLoopAllocation {};
 // Native header entry allocation, distinct from the copied iteration units.
 struct NativeLoopAllocation {StmtId loop,entry;};
 using SourceAllocation=std::variant<UnmodeledSourceAllocation,ScopeId,LegacyLoopAllocation>;
+// The syntax census owns these coordinates and spelling identities. A native
+// loop projection can replace occurrence coordinates without replacing names.
+struct SourceScopeLayout {
+  std::vector<SourceRegion> regions;
+  std::vector<std::optional<SourcePosition>> occurrences;
+  std::vector<SourceSpellingId> spellings;
+  std::vector<std::optional<SourceSpellingId>> names;
+};
 struct SourceScopeProjection {
   std::span<const SourceRegion> regions;
   std::span<const std::optional<SourcePosition>> occurrences;
@@ -209,6 +217,8 @@ struct SourceScopeProjection {
   std::span<const std::optional<NativeLoopAllocation>> loop_allocations;
   // Actual native header occurrences, including descendants of declarators.
   std::span<const std::optional<StmtId>> loop_owners;
+  // Synchronous input. The graph takes a share of the immutable owner.
+  const std::shared_ptr<const SourceScopeLayout>* fixed_layout = nullptr;
 };
 // A lexical scope activation allocates a new unit on every visit. ScopeId
 // names the allocation site, never the dynamic cell. Completion-only inputs
@@ -850,6 +860,9 @@ struct RecoveryFlow {
   // roots are not evidence of an ignored value. Effects remain independent.
   std::vector<FlowValueUse> value_uses;
   std::vector<FlowBinding> bindings;
+  // The explicit-storage form is used by callers without a syntax census.
+  // With a shared layout, only a projected occurrence overlay owns rows here.
+  std::shared_ptr<const SourceScopeLayout> source_scope_layout;
   std::vector<SourceRegion> source_regions;
   std::vector<SourceBindingShadow> source_shadows;
   std::vector<SourceBindingPresence> binding_presence;
@@ -863,6 +876,18 @@ struct RecoveryFlow {
   // transferred capacity. allocated_bytes measures new construction admission.
   std::size_t retained_bytes = 0;
   std::uint64_t work = 0;
+  [[nodiscard]] std::span<const SourceRegion> SourceRegions() const {
+    return source_scope_layout ? source_scope_layout->regions : source_regions;
+  }
+  [[nodiscard]] std::span<const std::optional<SourcePosition>> SourceOccurrences() const {
+    return source_scope_layout && source_occurrences.empty() ? source_scope_layout->occurrences : source_occurrences;
+  }
+  [[nodiscard]] std::span<const SourceSpellingId> SourceSpellings() const {
+    return source_scope_layout ? source_scope_layout->spellings : source_spellings;
+  }
+  [[nodiscard]] std::span<const std::optional<SourceSpellingId>> SourceNameSpellings() const {
+    return source_scope_layout ? source_scope_layout->names : source_name_spellings;
+  }
   // The syntax adapter publishes original and projected lexical regions once.
   // Absence on an original binding preserves the legacy identity contract;
   // neither this query nor containment proves spelling, completion or cell identity.
@@ -875,8 +900,9 @@ struct RecoveryFlow {
   }
   [[nodiscard]] bool BindingInScope(SymbolId binding,std::optional<StmtId> occurrence) const {
     if(const auto region_id=BindingRegion(binding)) {
-      if(!occurrence || !source_occurrences[occurrence->value])return false;
-      const auto position=*source_occurrences[occurrence->value];const auto region=source_regions[region_id->value];
+      const auto positions = SourceOccurrences();
+      if(!occurrence || !positions[occurrence->value])return false;
+      const auto position=*positions[occurrence->value];const auto region=SourceRegions()[region_id->value];
       return position>=region.first&&position<region.last;
     }
     return std::holds_alternative<OriginalBindingScope>(bindings[binding.value].scope)||

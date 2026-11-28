@@ -356,7 +356,6 @@ class FlowBuilder {
     if(native_scopes_){IndexFlowLoopScopes(*flow_scopes,loop_scopes_,budget_);flow_scopes->loop_events=std::move(loop_scope_events_);}
     const auto scope_bytes=budget_.ActiveBytes()-before_scopes;
     result.scopes=std::move(flow_scopes);
-    const auto copy=[&](auto& destination,const auto& source){Resize(destination,source.size());std::copy(source.begin(),source.end(),destination.begin());};
     result.events=std::move(events_);result.edges=std::move(edges_);
     result.retired_edges=0;result.edge_activity_revision=0;result.linked_edges=true;
     result.definitions=std::move(definitions_);result.references=std::move(references_);result.names=std::move(names_);
@@ -374,9 +373,8 @@ class FlowBuilder {
     RequireTree(scopes.unique_spellings.empty() || scopes.unique_spellings.size()==tree_.symbols.size(),Error::kOwnership);
     RequireTree(scopes.spellings.empty()||scopes.spellings.size()==tree_.symbols.size(),Error::kOwnership);
     RequireTree(scopes.names.empty()||scopes.names.size()==tree_.names.size(),Error::kOwnership);
-    Resize(result.source_regions,scopes.regions.size());std::copy(scopes.regions.begin(),scopes.regions.end(),result.source_regions.begin());
-    Resize(result.source_occurrences,scopes.occurrences.size());std::copy(scopes.occurrences.begin(),scopes.occurrences.end(),result.source_occurrences.begin());
-    copy(result.source_spellings,scopes.spellings);copy(result.source_name_spellings,scopes.names);
+    BindSourceScopeLayout(scopes);
+    const auto regions = result.SourceRegions();
     Resize(result.bindings,tree_.symbols.size());
     for(std::size_t i=0;i<tree_.symbols.size();++i) {
       budget_.Step();result.bindings[i]={tree_.symbols[i].kind,
@@ -411,8 +409,8 @@ class FlowBuilder {
       if(!scopes.bindings.empty()) {
         result.bindings[i].scope=scopes.bindings[i];
         if(const auto region_id=result.BindingRegion(SymbolId{static_cast<std::uint32_t>(i)})) {
-          RequireTree(region_id->value<result.source_regions.size(),Error::kOwnership);
-          const auto& region=result.source_regions[region_id->value];
+          RequireTree(region_id->value<regions.size(),Error::kOwnership);
+          const auto& region=regions[region_id->value];
           RequireTree(!scopes.occurrences.empty()&&region.first<region.last,Error::kOwnership);
           if(std::holds_alternative<ProjectedBindingScope>(result.bindings[i].scope)) {
             // Current source ownership replaces the original allocation site.
@@ -507,6 +505,37 @@ class FlowBuilder {
     result.work=budget_.Work();return std::move(result);
   }
  private:
+  void BindSourceScopeLayout(const SourceScopeProjection& scopes) {
+    const auto copy = [&](auto& destination, auto source) {
+      Resize(destination, source.size());
+      std::ranges::copy(source, destination.begin());
+    };
+    result_.source_scope_layout.reset();
+    if (!scopes.fixed_layout) {
+      copy(result_.source_regions, scopes.regions);
+      copy(result_.source_occurrences, scopes.occurrences);
+      copy(result_.source_spellings, scopes.spellings);
+      copy(result_.source_name_spellings, scopes.names);
+      return;
+    }
+    const auto& fixed = *scopes.fixed_layout;
+    const auto same_rows = [](auto view, const auto& rows) {
+      return view.size() == rows.size() && (view.empty() || view.data() == rows.data());
+    };
+    RequireTree(fixed && same_rows(scopes.regions, fixed->regions) &&
+        same_rows(scopes.spellings, fixed->spellings) && same_rows(scopes.names, fixed->names) &&
+        scopes.occurrences.size() == fixed->occurrences.size(), Error::kOwnership);
+    // Region and spelling tables are method-owned and already admitted.
+    // Native header planning may publish a different occurrence table.
+    decltype(result_.source_regions){}.swap(result_.source_regions);
+    decltype(result_.source_spellings){}.swap(result_.source_spellings);
+    decltype(result_.source_name_spellings){}.swap(result_.source_name_spellings);
+    if (same_rows(scopes.occurrences, fixed->occurrences))
+      decltype(result_.source_occurrences){}.swap(result_.source_occurrences);
+    else
+      copy(result_.source_occurrences, scopes.occurrences);
+    result_.source_scope_layout = fixed;
+  }
   static std::size_t RetainedBytes(const RecoveryFlow& flow,std::size_t scope_bytes) {
     std::size_t bytes=scope_bytes;
     const auto add=[&]<class T>(const std::vector<T>& values) {

@@ -9,53 +9,60 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
     std::span<const SourceBindingShadow> canonical,analysis::SemanticBudget allowance) {
   try {
     TreeCheckBudget budget(allowance);SourceNameFacts result;const auto count=flow.bindings.size();
-    RequireTree(presence.size()==count&&flow.source_spellings.size()==count,TreeStructureError::kOwnership);
+    const auto spellings = flow.SourceSpellings();
+    const auto regions = flow.SourceRegions();
+    RequireTree(presence.size()==count&&spellings.size()==count,TreeStructureError::kOwnership);
     budget.Array(result.index.precision,count);budget.Array(result.index.enclosing,count);budget.Array(result.index.scope_peer,count);
     for(auto& precision:result.index.precision){budget.Step();precision=SourceNameResolution::kResolved;}
-    for(const auto spelling:flow.source_spellings){budget.Step();RequireTree(spelling.value<count,TreeStructureError::kOwnership);}
-    for(const auto spelling:flow.source_name_spellings){budget.Step();RequireTree(!spelling||spelling->value<count,TreeStructureError::kOwnership);}
+    for(const auto spelling:spellings){budget.Step();RequireTree(spelling.value<count,TreeStructureError::kOwnership);}
+    for(const auto spelling:flow.SourceNameSpellings()){budget.Step();RequireTree(!spelling||spelling->value<count,TreeStructureError::kOwnership);}
     std::vector<std::optional<SymbolId>> parents,heads,next,nearest;
     std::vector<SymbolId> ready;std::vector<std::size_t> depth;
-    budget.Array(parents,count);budget.Array(heads,count);budget.Array(next,count);budget.Array(nearest,count);
-    budget.Array(ready,count);budget.Array(depth,count);
     for(const auto& shadow:canonical) {
       budget.Step();RequireTree(shadow.binding.value<count,TreeStructureError::kOwnership);
       if(shadow.region) {
-        RequireTree(shadow.region->value<flow.source_regions.size(),TreeStructureError::kOwnership);
-        const auto region=flow.source_regions[shadow.region->value];
+        RequireTree(shadow.region->value<regions.size(),TreeStructureError::kOwnership);
+        const auto region=regions[shadow.region->value];
         RequireTree(region.first<region.last,TreeStructureError::kOwnership);
       }
-      if(!shadow.shadowing){result.index.precision[flow.source_spellings[shadow.binding.value].value]=SourceNameResolution::kUnmodeled;continue;}
+      if(!shadow.shadowing){result.index.precision[spellings[shadow.binding.value].value]=SourceNameResolution::kUnmodeled;continue;}
       const auto child=*shadow.shadowing;
+      if (parents.empty()) {
+        budget.Array(parents,count);budget.Array(heads,count);budget.Array(next,count);
+      }
       RequireTree(child.value<count&&child!=shadow.binding&&!parents[child.value]&&
-          flow.source_spellings[child.value]==flow.source_spellings[shadow.binding.value],TreeStructureError::kOwnership);
+          spellings[child.value]==spellings[shadow.binding.value],TreeStructureError::kOwnership);
       parents[child.value]=shadow.binding;next[child.value]=heads[shadow.binding.value];heads[shadow.binding.value]=child;
     }
-    std::size_t queued=0;
-    for(std::size_t i=0;i<count;++i){budget.Step();if(!parents[i])ready[queued++]={static_cast<std::uint32_t>(i)};}
-    for(std::size_t at=0;at<queued;++at) {
-      budget.Step();const auto node=ready[at];const auto parent=parents[node.value];
-      depth[node.value]=parent?depth[parent->value]+1:0;
-      switch(presence[node.value]) {
-        case SourceBindingPresence::kRetained:nearest[node.value]=node;break;
-        case SourceBindingPresence::kElided:nearest[node.value]=parent?nearest[parent->value]:std::nullopt;break;
-        default:throw TreeStructureError::kOwnership;
+    // In the absence of a canonical shadow edge every binding is a root.
+    // The interval sweep below still checks all current lexical overlap.
+    if (!parents.empty()) {
+      budget.Array(nearest,count);budget.Array(ready,count);budget.Array(depth,count);
+      std::size_t queued=0;
+      for(std::size_t i=0;i<count;++i){budget.Step();if(!parents[i])ready[queued++]={static_cast<std::uint32_t>(i)};}
+      for(std::size_t at=0;at<queued;++at) {
+        budget.Step();const auto node=ready[at];const auto parent=parents[node.value];
+        depth[node.value]=parent?depth[parent->value]+1:0;
+        if(presence[node.value]==SourceBindingPresence::kRetained)nearest[node.value]=node;
+        else if(parent)nearest[node.value]=nearest[parent->value];
+        for(auto child=heads[node.value];child;child=next[child->value]) {
+          budget.Step();RequireTree(queued<count,TreeStructureError::kOwnership);ready[queued++]=*child;
+        }
       }
-      for(auto child=heads[node.value];child;child=next[child->value]) {
-        budget.Step();RequireTree(queued<count,TreeStructureError::kOwnership);ready[queued++]=*child;
-      }
+      RequireTree(queued==count,TreeStructureError::kOwnership);
     }
-    RequireTree(queued==count,TreeStructureError::kOwnership);
     struct BindingRange {SymbolId binding;SourceSpellingId spelling;SourceRegion region;bool external=false;};
     std::vector<BindingRange> bindings;std::vector<std::size_t> stack;
     std::vector<std::optional<std::size_t>> active;budget.Array(active,count);
     budget.Array(bindings,count);budget.Array(stack,count);std::size_t retained=0;
     for(std::size_t i=0;i<count;++i) {
       budget.Step();
-      const SymbolId binding{static_cast<std::uint32_t>(i)};const auto spelling=flow.source_spellings[i];
+      RequireTree(presence[i]==SourceBindingPresence::kRetained||presence[i]==SourceBindingPresence::kElided,
+          TreeStructureError::kOwnership);
+      const SymbolId binding{static_cast<std::uint32_t>(i)};const auto spelling=spellings[i];
       if(const auto region=flow.BindingRegion(binding)) {
-        RequireTree(region->value<flow.source_regions.size(),TreeStructureError::kOwnership);
-        const auto range=flow.source_regions[region->value];RequireTree(range.first<range.last,TreeStructureError::kOwnership);
+        RequireTree(region->value<regions.size(),TreeStructureError::kOwnership);
+        const auto range=regions[region->value];RequireTree(range.first<range.last,TreeStructureError::kOwnership);
         bindings[retained++]={binding,spelling,range,false};
       } else if(std::holds_alternative<EnclosingBindingScope>(flow.bindings[i].scope)) {
         // The adapter explicitly proves an enclosing environment.
@@ -70,7 +77,7 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
       if(a.region.first!=b.region.first)return a.region.first<b.region.first;
       if(a.region.last!=b.region.last)return a.region.last>b.region.last;
       if(a.external!=b.external)return a.external;
-      if(depth[a.binding.value]!=depth[b.binding.value])return depth[a.binding.value]<depth[b.binding.value];
+      if(!depth.empty()&&depth[a.binding.value]!=depth[b.binding.value])return depth[a.binding.value]<depth[b.binding.value];
       return a.binding<b.binding;
     });
     RequireTree(count<=std::numeric_limits<std::size_t>::max()/2,TreeStructureError::kResourceLimit);
@@ -117,7 +124,7 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
         if(parent_active) {
           const auto& parent=bindings[*parent_active];
           if(binding.region.first==parent.region.first&&binding.region.last==parent.region.last) {
-            const auto original_parent=parents[binding.binding.value];
+            const auto original_parent=parents.empty()?std::nullopt:parents[binding.binding.value];
             const auto retained_parent=original_parent?nearest[original_parent->value]:std::nullopt;
             if((!binding.external&&!parent.external)||(binding.external&&parent.external&&retained_parent!=parent.binding))
               result.index.precision[binding.spelling.value]=SourceNameResolution::kAmbiguous;
@@ -140,18 +147,21 @@ std::variant<SourceNameResults,TreeStructureError> ResolveSourceNames(
     const RecoveryFlow& flow,const SourceNameIndex& index,std::span<const SourceNameQuery> queries,analysis::SemanticBudget allowance) {
   try {
     TreeCheckBudget budget(allowance);SourceNameResults result;budget.Array(result.resolutions,queries.size());
+    const auto spellings = flow.SourceSpellings();
+    const auto names = flow.SourceNameSpellings();
+    const auto occurrences = flow.SourceOccurrences();
     for(std::size_t i=0;i<queries.size();++i) {
       budget.Step();const auto& query=queries[i];auto& resolution=result.resolutions[i];resolution=SourceNameResolution::kUnmodeled;
       std::optional<SourceSpellingId> spelling;
       const auto* symbol=std::get_if<SymbolId>(&query.name);
-      if(symbol){RequireTree(symbol->value<flow.source_spellings.size(),TreeStructureError::kOwnership);spelling=flow.source_spellings[symbol->value];}
-      else {const auto name=std::get<NameId>(query.name);RequireTree(name.value<flow.source_name_spellings.size(),TreeStructureError::kOwnership);spelling=flow.source_name_spellings[name.value];}
+      if(symbol){RequireTree(symbol->value<spellings.size(),TreeStructureError::kOwnership);spelling=spellings[symbol->value];}
+      else {const auto name=std::get<NameId>(query.name);RequireTree(name.value<names.size(),TreeStructureError::kOwnership);spelling=names[name.value];}
       if(!spelling){resolution=SourceNameResolution::kResolved;continue;}
       RequireTree(spelling->value<index.precision.size(),TreeStructureError::kOwnership);
       if(index.precision[spelling->value]!=SourceNameResolution::kResolved){resolution=index.precision[spelling->value];continue;}
       if(!query.owner)continue;
-      RequireTree(query.owner->value<flow.source_occurrences.size(),TreeStructureError::kOwnership);
-      const auto position=flow.source_occurrences[query.owner->value];if(!position)continue;
+      RequireTree(query.owner->value<occurrences.size(),TreeStructureError::kOwnership);
+      const auto position=occurrences[query.owner->value];if(!position)continue;
       const auto found=std::upper_bound(index.ranges.begin(),index.ranges.end(),std::pair{*spelling,*position},[&](const auto& key,const auto& range){
         budget.Step();return key < std::pair{range.spelling,range.region.first};});
       const SourceNameRange* active=nullptr;

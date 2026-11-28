@@ -69,11 +69,11 @@ std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetiremen
     for(std::size_t i=0;i<queries.size();++i) {
       budget.Step();if(resolutions.resolutions[i]!=SourceNameResolution::kResolved){fail(i);continue;}
       const auto& lookup=queries[i].lookup;std::optional<SourceSpellingId> spelling;std::optional<SymbolId> root;
-      if(const auto* symbol=std::get_if<SymbolId>(&lookup.name)){root=*symbol;spelling=flow.source_spellings[symbol->value];}
-      else spelling=flow.source_name_spellings[std::get<NameId>(lookup.name).value];
+      if(const auto* symbol=std::get_if<SymbolId>(&lookup.name)){root=*symbol;spelling=flow.SourceSpellings()[symbol->value];}
+      else spelling=flow.SourceNameSpellings()[std::get<NameId>(lookup.name).value];
       if(!spelling)continue;
-      RequireTree(lookup.owner&&lookup.owner->value<flow.source_occurrences.size()&&flow.source_occurrences[lookup.owner->value],TreeStructureError::kOwnership);
-      positions[position_count++]={*spelling,root,*flow.source_occurrences[lookup.owner->value],i};
+      RequireTree(lookup.owner&&lookup.owner->value<flow.SourceOccurrences().size()&&flow.SourceOccurrences()[lookup.owner->value],TreeStructureError::kOwnership);
+      positions[position_count++]={*spelling,root,*flow.SourceOccurrences()[lookup.owner->value],i};
     }
     positions.resize(position_count);
     const auto key=[](const QueryPosition& query){return std::tuple{query.spelling,query.root,query.position};};
@@ -104,11 +104,11 @@ std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetiremen
     }
     for(const auto& entry:demands)demand(entry.binding,entry.retained_by);
     for(std::size_t at=0;at<queued;++at) {
-      budget.Step();const auto binding=queue[at];const auto spelling=flow.source_spellings[binding.value];
+      budget.Step();const auto binding=queue[at];const auto spelling=flow.SourceSpellings()[binding.value];
       for(auto edge=heads[binding.value];edge;edge=dependencies[*edge].next){budget.Step();retain(dependencies[*edge].binding);}
       if(const auto peer=baseline.index.scope_peer[binding.value])if(++peer_count[peer->value]>1){invalidate_spelling(spelling);continue;}
       SourceRegion range{};
-      if(const auto region=flow.BindingRegion(binding))range=flow.source_regions[region->value];
+      if(const auto region=flow.BindingRegion(binding))range=flow.SourceRegions()[region->value];
       else if(std::holds_alternative<EnclosingBindingScope>(flow.bindings[binding.value].scope)) {
         // Canonical enclosing order must be modeled in the original facts.
         // Unknown/incomparable virtual environments remain a precision gap.
