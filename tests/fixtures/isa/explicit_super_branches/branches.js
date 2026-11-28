@@ -24,3 +24,27 @@ export class Both extends Base {
     else super(...[]);
   }
 }
+
+export function makeSingleton(Parent) {
+  let instance;
+  return class extends Parent {
+    constructor(...values) {
+      if (instance === undefined) instance = super(...values);
+      return instance;
+    }
+  };
+}
+
+export class ReturnOrSpread extends Base {
+  constructor(override, values) {
+    if (override !== undefined) return override;
+    super(...values);
+  }
+}
+
+export class CheckedReturn extends Base {
+  constructor(skip, values) {
+    if (skip) return;
+    super(...values);
+  }
+}
