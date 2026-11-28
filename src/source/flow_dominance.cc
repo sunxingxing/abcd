@@ -1,5 +1,6 @@
 #include "flow_dominance.h"
 #include "tree_checks.h"
+#include "recovery_scratch.h"
 #include <limits>
 #include <stdexcept>
 namespace abcd::source {
@@ -38,6 +39,46 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
 }
+bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
+    FlowPoint commit, TreeCheckBudget& budget) {
+  const auto size = flow.events.size();
+  RequireTree(flow.entry.value < size && commit.value < size, TreeStructureError::kTarget);
+  if (flow.entry == commit) return false;
+  enum class Visit : std::uint8_t { kUnseen, kSeen, kReference };
+  RecoveryScratch memory(budget);
+  std::pmr::vector<Visit> visited(&memory);
+  std::pmr::vector<FlowPoint> pending(&memory);
+  budget.Step(size);
+  visited.resize(size);
+  for (const auto& reference : flow.references) {
+    budget.Step();
+    if (reference.binding != binding) continue;
+    RequireTree(reference.point.value < size, TreeStructureError::kTarget);
+    visited[reference.point.value] = Visit::kReference;
+  }
+  const auto reach = [&](FlowPoint point) {
+    auto& flag = visited[point.value];
+    if (point == commit || flag == Visit::kSeen) return false;
+    if (flag == Visit::kReference) return true;
+    flag = Visit::kSeen;
+    pending.push_back(point);
+    return false;
+  };
+  if (reach(flow.entry)) return true;
+  while (!pending.empty()) {
+    budget.Step();
+    const auto point = pending.back();
+    pending.pop_back();
+    for (auto edge = flow.events[point.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
+      budget.Step();
+      const auto target = flow.edges[*edge].to;
+      RequireTree(target.value < size, TreeStructureError::kTarget);
+      if (reach(target)) return true;
+    }
+  }
+  return false;
+}
+
 FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
     const FlowDominance& dominance, TreeCheckBudget& budget) {
   RequireTree(dominance.owner == &flow && dominance.tree.nodes.size() == flow.events.size(),
