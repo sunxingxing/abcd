@@ -254,12 +254,26 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
 // execute the dominating copy again, so its value is from the same activation.
 std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const ValueId> identities, const DominatorTree* dominators,
-    AliasQuota& quota) {
+    AliasQuota& quota, bool* catch_phi_candidate = nullptr) {
   if (graph.phases.empty() || !plan.exceptions || !plan.phis) return {};
   Require(plan.exceptions->staging.size() == plan.phis->copies.size(), Error::kOwnership);
   std::vector<std::uint8_t> staged;
   for (std::size_t i = 0; i < plan.phis->copies.size(); ++i) {
     quota.Step();
+    if (catch_phi_candidate && !*catch_phi_candidate) {
+      const auto destination = plan.phis->copies[i].destination;
+      Require(destination.value < graph.values.size(), Error::kOwnership);
+      const auto root = identities[destination.value];
+      if (root != destination) {
+        Require(root.value < graph.values.size(), Error::kOwnership);
+        const auto& anchor = graph.values[root.value];
+        const auto* source = std::get_if<PhiDefinition>(&anchor.origin);
+        const auto* target = std::get_if<PhiDefinition>(&graph.values[destination.value].origin);
+        *catch_phi_candidate = source && target && anchor.life == ValueLife::kLive && anchor.domain.IsLanguage() &&
+            graph.phases[source->block.value].phase == ExceptionPhase::kCatch &&
+            (!dominators || ValueAvailableAt(graph, *dominators, root, target->block, 0));
+      }
+    }
     if (!plan.exceptions->staging[i]) continue;
     const auto* value = std::get_if<ValueId>(&plan.phis->copies[i].source);
     if (!value) continue;
@@ -353,15 +367,14 @@ bool SourceIdentityRoot(const analysis::ValueProgram& graph, analysis::ValueId r
   return std::holds_alternative<OpResult>(value.origin);
 }
 std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& graph,
-    std::span<const analysis::ValueId> identities, analysis::ValueId value,
-    std::span<const std::optional<analysis::ValueId>> native_phi_aliases) {
+    std::span<const analysis::ValueId> identities, analysis::ValueId value) {
   using namespace analysis;
   if (identities.empty() || graph.values[value.value].life != ValueLife::kLive) return {};
   const auto* phi = std::get_if<PhiDefinition>(&graph.values[value.value].origin);
   if (!phi) return {};
   const auto root = identities[value.value];
   if (root != value && SourceIdentityRoot(graph, root)) return root;
-  return native_phi_aliases.empty() ? std::nullopt : native_phi_aliases[value.value];
+  return {};
 }
 
 namespace {
@@ -436,11 +449,12 @@ std::vector<PhiActivation> IndexPhiActivations(const ValueProgram& graph,
 }
 }  // namespace
 
-std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analysis::ValueProgram& graph,
+std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analysis::ValueProgram& graph,
     std::span<const analysis::ValueId> identities, const analysis::DominatorTree& dominators,
-    TreeCheckBudget& budget, std::span<const ForOfUseDisposition> for_of) {
+    TreeCheckBudget& budget, bool& has_phi_binding_roots, std::span<const ForOfUseDisposition> for_of,
+    CatchPhiBindings catch_bindings) {
   std::vector<std::optional<ValueId>> aliases;
-  if (graph.phases.empty()) return aliases;
+  has_phi_binding_roots = false;
   struct PhiPlacement { bool close = false; bool protocol = false; };
   std::vector<PhiPlacement> native;
   RequireTree(for_of.empty() || for_of.size() == graph.uses.size(), TreeStructureError::kOwnership);
@@ -459,20 +473,27 @@ std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analys
     budget.Step(); const auto& definition = graph.values[i];
     const auto* phi = std::get_if<PhiDefinition>(&definition.origin);
     if (!phi || definition.life != ValueLife::kLive) continue;
-    const bool in_close = !native.empty() && native[i].close;
-    if (!in_close && graph.phases[phi->block.value].phase != ExceptionPhase::kCatch) continue;
-    if (!native.empty() && native[i].protocol) continue;
     const auto root = identities[i];
     if (root.value == i) continue;
+    if (SourceIdentityRoot(graph, root)) {
+      if (aliases.empty()) budget.Array(aliases, graph.values.size());
+      aliases[i] = root;
+      continue;
+    }
     const auto& anchor = graph.values[root.value];
     const auto* source = std::get_if<PhiDefinition>(&anchor.origin);
-    // The native close may own an input copy without providing a place to
-    // store its result. Reuse only an actual binding from the ordinary flow.
-    if (!source || graph.phases[source->block.value].phase == ExceptionPhase::kCatch ||
-        (!native.empty() && (native[root.value].close || native[root.value].protocol)) ||
-        anchor.life != ValueLife::kLive || !anchor.domain.IsLanguage() ||
+    if (!source || anchor.life != ValueLife::kLive || !anchor.domain.IsLanguage()) continue;
+    const bool source_catch = graph.phases[source->block.value].phase == ExceptionPhase::kCatch;
+    const bool target_catch = graph.phases[phi->block.value].phase == ExceptionPhase::kCatch;
+    const bool in_close = !native.empty() && native[i].close;
+    // A join, including a nested catch entry, can reuse an established catch
+    // binding. Native close still owns its input copies and has no source slot.
+    const bool catch_binding = catch_bindings == CatchPhiBindings::kReuse && source_catch && !in_close;
+    const bool native_binding = !source_catch && !for_of.empty() && (target_catch || in_close);
+    if ((!catch_binding && !native_binding) ||
+        (!native.empty() && (native[i].protocol || native[root.value].close || native[root.value].protocol)) ||
         !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
-    if (!cycles) {
+    if (dominators.entry_reaches_cycle && !cycles) {
       auto checked = AnalyzeFlowCycles(graph, budget.Remaining());
       if (const auto* error = std::get_if<TreeStructureError>(&checked)) throw *error;
       cycles = std::get<FlowCycles>(std::move(checked));
@@ -481,12 +502,13 @@ std::vector<std::optional<analysis::ValueId>> IndexNativePhiAliases(const analys
       budget.Admit(cycles->allocated_bytes, 1); budget.Step(cycles->work);
       budget.Release(cycles->allocated_bytes - retained);
     }
-    if (cycles->cyclic[source->block.value]) {
+    if (cycles && cycles->cyclic[source->block.value]) {
       if (activation.empty()) activation = IndexPhiActivations(graph, identities, dominators, *cycles, budget);
       if (activation[i] != PhiActivation::kCurrent) continue;
     }
     if (aliases.empty()) budget.Array(aliases, graph.values.size());
     aliases[i] = root;
+    has_phi_binding_roots = true;
   }
   return aliases;
 }
@@ -603,9 +625,11 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
       identities = computed.canonical;
     }
     Require(identities.size() == graph.values.size(), Error::kOwnership);
-    auto values = DominatingSnapshots(graph, plan, identities, dominators, quota);
+    if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
+    bool candidate = false;
+    auto values = DominatingSnapshots(graph, plan, identities, dominators, quota, &candidate);
     const auto cost = quota.Cost();
-    return CatchSnapshotAliases{std::move(values), cost.work, cost.bytes};
+    return CatchSnapshotAliases{std::move(values), cost.work, cost.bytes, candidate};
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -628,18 +652,18 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const auto flow = graph.phases.empty() ? PhiFlow::kNormal : PhiFlow::kPhased;
     if (verified) {
       Require(plan.phis && verified->Matches(graph, *plan.phis, flow, uses), Error::kOwnership);
-    } else if (plan.phis && plan.for_of) {
+    } else if (plan.phis && (plan.for_of || plan.phis->has_phi_binding_roots)) {
       // A standalone alias consumer can recheck only the phi roots. The
       // enclosing evaluation verifier already owns the full copy check.
       CopyBudget copies(quota.Remaining());
-      const auto order = dominators ? DominatorTree{} : CheckPhiFlow(graph, copies, flow, true);
-      CheckPhiAliasRoots(graph, *plan.phis, dominators ? *dominators : order, copies, uses);
+      const auto order = dominators ? EvaluationFlowOrder{} : CheckPhiFlow(graph, copies, flow, true);
+      // The non-iterator proof uses the same complete identity equations.
+      CheckPhiAliasRoots(graph, *plan.phis, dominators ? dominators : order.Get(), copies, uses,
+          uses.empty() ? std::span(identities.canonical) : std::span<const ValueId>{});
       quota.Step(copies.Work());
-    } else if (plan.phis) {
-      Require(!plan.phis->has_native_identity_roots, Error::kOwnership);
     }
     Require(!plan.phis || plan.phis->identity_roots.empty() || plan.phis->identity_roots.size() == graph.values.size(), Error::kOwnership);
-    const bool checked_roots = plan.phis && (verified || plan.for_of);
+    const bool checked_roots = plan.phis && (verified || plan.for_of || plan.phis->has_phi_binding_roots);
     const auto iterator_transports = IteratorStepTransports(graph, plan, quota, dominators);
     std::optional<std::vector<std::optional<ValueId>>> retained;
     for (std::size_t i = 0; i < graph.values.size(); ++i) {

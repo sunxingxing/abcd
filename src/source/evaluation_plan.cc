@@ -69,7 +69,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const analysis::ExceptionRegions* exception_regions = nullptr,
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
-    ClassStorageSource class_storage = ClassStorageSource::kExplicit) {
+    ClassStorageSource class_storage = ClassStorageSource::kExplicit,
+    CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
   EvaluationDiagnostic witness(graph);
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
@@ -393,7 +394,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     Require(declarations.empty() || plan.cells.has_value(), Error::kInvalidGraph);
     if (has_phi) {
       auto copies = flow == EvaluationFlow::kNormal ? BuildPhiCopies(graph, {bytes, work})
-          : BuildPhasedPhiCopies(graph, {bytes, work}, plan.holes ? PhiDomain::kHoleTransport : PhiDomain::kLanguage, plan.for_in ? &*plan.for_in : nullptr, plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) : std::span<const ForOfUseDisposition>{});
+          : BuildPhasedPhiCopies(graph, {bytes, work}, plan.holes ? PhiDomain::kHoleTransport : PhiDomain::kLanguage,
+              plan.for_in ? &*plan.for_in : nullptr,
+              plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) : std::span<const ForOfUseDisposition>{},
+              catch_bindings);
       auto* phis = std::get_if<PhiCopies>(&copies);
       if (!phis) {
         const auto error = std::get<PhiCopyError>(copies);
@@ -1346,7 +1350,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     const analysis::ExceptionRegions* exception_regions = nullptr,
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
-    ClassStorageSource class_storage = ClassStorageSource::kExplicit) {
+    ClassStorageSource class_storage = ClassStorageSource::kExplicit,
+    CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1384,7 +1389,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
       &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
-      iterator_proof, sendable_environments, class_storage);
+      iterator_proof, sendable_environments, class_storage, catch_bindings);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1408,7 +1413,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
         &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
-        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof, sendable_environments, class_storage);
+        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
+        sendable_environments, class_storage, catch_bindings);
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1430,7 +1436,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-      sendable_environments, class_storage);
+      sendable_environments, class_storage, catch_bindings);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1614,12 +1620,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   bool exact_stage_cost = false;
   const auto build_uniform = [&](analysis::SemanticBudget grant,
       std::span<const std::optional<analysis::ValueId>> snapshots,
-      std::uint64_t* spent, bool* exact = nullptr) {
+      std::uint64_t* spent, bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
         ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage);
+        &iterator_proof, sendable_environments, class_storage, catch_bindings);
   };
   auto staged = build_uniform({remaining.bytes - prior->allocated_bytes, allowance}, {},
       &stage_work, &exact_stage_cost);
@@ -1670,17 +1676,24 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (live > left.bytes) return Error::kResourceLimit;
   left.bytes -= live;
 
-  std::uint64_t spent = 0;
-  auto alternative = build_uniform(left, aliases.values, &spent);
-  if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
-      alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
-      represented(*alternate, missing->call, missing->property)) {
-    alternate->work += existing->work;
-    return alternative;
+  for (const auto catch_bindings : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse}) {
+    if (catch_bindings == CatchPhiBindings::kReuse && !aliases.has_catch_phi_candidate) break;
+    std::uint64_t spent = 0;
+    bool exact = false;
+    auto alternative = build_uniform(left, aliases.values, &spent, &exact, catch_bindings);
+    if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
+        alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
+        represented(*alternate, missing->call, missing->property)) {
+      alternate->work += existing->work;
+      return alternative;
+    }
+    if (const auto* error = std::get_if<EvaluationFailure>(&alternative);
+        error && (*error == Error::kWorkLimit || *error == Error::kResourceLimit)) return *error;
+    if (spent > left.work) return Error::kWorkLimit;
+    existing->work += spent;
+    left.work -= spent;
+    if (!exact) break;
   }
-  if (const auto* error = std::get_if<EvaluationFailure>(&alternative);
-      error && (*error == Error::kWorkLimit || *error == Error::kResourceLimit)) return *error;
-  existing->work += spent;
   return current;
 }
 }  // namespace abcd::source

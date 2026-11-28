@@ -169,7 +169,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     EvaluationFlowOrder dominators;
     const bool needs_order = plan.for_of || plan.exception_stage_domain == ExceptionStageDomain::kUniform ||
-        !plan.retained_array_definitions.empty() || (plan.phis && plan.phis->has_native_identity_roots);
+        !plan.retained_array_definitions.empty() || (plan.phis && plan.phis->has_phi_binding_roots);
     const auto availability = CheckEvaluationFlow(graph, flow, {bytes, work}, needs_order ? &dominators : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
@@ -336,6 +336,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         std::span<const ForOfUseDisposition>{};
     std::optional<VerifiedPhiCopies> verified_phis;
     if (plan.phis) {
+      Require(plan.phis->catch_bindings == CatchPhiBindings::kPreserve ||
+          plan.exception_stage_domain == ExceptionStageDomain::kUniform, Error::kOwnership);
       const auto kind = flow == EvaluationFlow::kNormal ? PhiFlow::kNormal : PhiFlow::kPhased;
       const auto checked = VerifiedPhiCopies::Check(graph, *plan.phis, kind, {bytes, work}, for_of_uses);
       if (const auto* error = std::get_if<PhiCopyError>(&checked)) {

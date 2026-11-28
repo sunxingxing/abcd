@@ -65,6 +65,7 @@ void ComparePostdominators(std::uint32_t count) {
   const auto expected = std::get<DominatorTree>(BuildDominators({offsets, incoming}, {count}));
   const auto actual = std::get<DominatorTree>(BuildNormalPostdominators(graph));
   Check(actual.nodes.size() == expected.nodes.size());
+  Check(!actual.entry_reaches_cycle);
   for (std::size_t i = 0; i < actual.nodes.size(); ++i) {
     Check(actual.nodes[i].parent == expected.nodes[i].parent);
     Check(actual.nodes[i].begin == expected.nodes[i].begin);
@@ -92,6 +93,14 @@ void CompareOracle(const NormalFlow& graph, std::uint32_t entry) {
   const auto edges=std::get<EdgeDominance>(BuildEdgeDominance({offsets,successors},direct,{entry}));
   const auto reachable = Reach(graph, entry);
   const auto count = graph.blocks.size();
+  bool cycle = false;
+  for (std::uint32_t from = 0; from < count && !cycle; ++from) {
+    if (!reachable[from]) continue;
+    const auto& block = graph.blocks[from];
+    for (std::uint32_t e = 0; e < block.successor_count && !cycle; ++e)
+      cycle = Reach(graph, block.successors[e].target.value)[from];
+  }
+  Check(tree.entry_reaches_cycle == cycle && direct.entry_reaches_cycle == cycle);
   std::vector<std::vector<bool>> dominates(count, std::vector<bool>(count));
   for (std::uint32_t a = 0; a < count; ++a) {
     const auto without = Reach(graph, entry, a);

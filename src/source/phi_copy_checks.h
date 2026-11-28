@@ -6,10 +6,19 @@
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 #include "evaluation_aliases.h"
+#include "evaluation_flow.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
 inline void RequirePhiCopy(bool condition, PhiCopyError error) { if (!condition) throw error; }
+inline bool ValidPhiDomain(PhiFlow flow, PhiDomain domain) {
+  return domain == PhiDomain::kLanguage ||
+      (flow == PhiFlow::kPhased && domain == PhiDomain::kHoleTransport);
+}
+inline bool ValidCatchPhiBindings(PhiFlow flow, CatchPhiBindings bindings) {
+  return bindings == CatchPhiBindings::kPreserve ||
+      (flow == PhiFlow::kPhased && bindings == CatchPhiBindings::kReuse);
+}
 inline PhiCopyError PhiScheduleError(CopyError error) {
   if (error == CopyError::kResourceLimit) return PhiCopyError::kResourceLimit;
   if (error == CopyError::kWorkLimit) return PhiCopyError::kWorkLimit;
@@ -23,7 +32,7 @@ inline bool IncomingLess(const analysis::IncomingKey& a, const analysis::Incomin
 inline bool SameIncoming(const analysis::IncomingKey& a, const analysis::IncomingKey& b) {
   return !IncomingLess(a, b) && !IncomingLess(b, a);
 }
-inline analysis::DominatorTree CheckPhiFlow(const analysis::ValueProgram& graph, CopyBudget& budget,
+inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph, CopyBudget& budget,
     PhiFlow kind, bool retain_order) {
   std::optional<analysis::ValueAvailabilityError> failure;
   switch (kind) {
@@ -35,14 +44,18 @@ inline analysis::DominatorTree CheckPhiFlow(const analysis::ValueProgram& graph,
       failure = std::get<analysis::ValueAvailabilityError>(flow); break;
     }
     case PhiFlow::kPhased: {
-      auto flow = analysis::VerifyPhasedValueFlow(graph, budget.Remaining());
-      if (auto* proof = std::get_if<analysis::PhasedValueFlowProof>(&flow)) {
-        budget.Step(proof->work);
-        if (!retain_order) return {};
-        budget.Admit(proof->dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
-        return std::move(proof->dominators);
+      EvaluationFlowOrder order;
+      const auto flow = CheckEvaluationFlow(graph, EvaluationFlow::kPhased, budget.Remaining(),
+          retain_order ? &order : nullptr);
+      if (const auto* work = std::get_if<std::uint64_t>(&flow)) {
+        budget.Step(*work);
+        budget.Admit(order.Bytes(), 1);
+        return order;
       }
-      failure = std::get<analysis::ValueAvailabilityError>(flow); break;
+      const auto error = std::get<EvaluationFailure>(flow);
+      if (error == EvaluationError::kResourceLimit) throw PhiCopyError::kResourceLimit;
+      if (error == EvaluationError::kWorkLimit) throw PhiCopyError::kWorkLimit;
+      throw PhiCopyError::kFlow;
     }
   }
   RequirePhiCopy(failure.has_value(), PhiCopyError::kFlow);
@@ -50,20 +63,6 @@ inline analysis::DominatorTree CheckPhiFlow(const analysis::ValueProgram& graph,
   if (error == analysis::ValueAvailabilityError::kResourceLimit) throw PhiCopyError::kResourceLimit;
   if (error == analysis::ValueAvailabilityError::kWorkLimit) throw PhiCopyError::kWorkLimit;
   throw PhiCopyError::kFlow;
-}
-inline std::vector<std::optional<analysis::ValueId>> NativePhiAliases(
-    const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
-    const analysis::DominatorTree& dominators, CopyBudget& budget,
-    std::span<const ForOfUseDisposition> for_of) {
-  TreeCheckBudget checked(budget.Remaining());
-  try {
-    auto aliases = IndexNativePhiAliases(graph, identities, dominators, checked, for_of);
-    budget.Step(checked.Work()); budget.Admit(checked.Bytes(), 1);
-    return aliases;
-  } catch (TreeStructureError error) {
-    throw error == TreeStructureError::kResourceLimit ? PhiCopyError::kResourceLimit :
-        error == TreeStructureError::kWorkLimit ? PhiCopyError::kWorkLimit : PhiCopyError::kFlow;
-  }
 }
 inline std::vector<analysis::ValueId> PhiIdentities(const analysis::ValueProgram& graph,
     CopyBudget& budget, std::span<const ForOfUseDisposition> for_of) {
@@ -81,14 +80,26 @@ inline std::vector<analysis::ValueId> PhiIdentities(const analysis::ValueProgram
 }
 inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
     const analysis::ValueProgram& graph, std::span<const analysis::ValueId> identities,
-    const analysis::DominatorTree& dominators, CopyBudget& budget,
-    std::span<const ForOfUseDisposition> for_of, bool& has_native) {
-  auto roots = for_of.empty() ? std::vector<std::optional<analysis::ValueId>>{} :
-      NativePhiAliases(graph, identities, dominators, budget, for_of);
-  has_native = !roots.empty();
+    const analysis::DominatorTree* dominators, CopyBudget& budget,
+    std::span<const ForOfUseDisposition> for_of, bool& has_phi_binding_roots, CatchPhiBindings catch_bindings) {
+  if (!graph.phases.empty() && (!for_of.empty() || catch_bindings == CatchPhiBindings::kReuse)) {
+    RequirePhiCopy(dominators, PhiCopyError::kFlow);
+    TreeCheckBudget checked(budget.Remaining());
+    try {
+      auto roots = IndexPhasedPhiAliases(graph, identities, *dominators, checked, has_phi_binding_roots, for_of,
+          catch_bindings);
+      budget.Step(checked.Work()); budget.Admit(checked.Bytes(), 1);
+      return roots;
+    } catch (TreeStructureError error) {
+      throw error == TreeStructureError::kResourceLimit ? PhiCopyError::kResourceLimit :
+          error == TreeStructureError::kWorkLimit ? PhiCopyError::kWorkLimit : PhiCopyError::kFlow;
+    }
+  }
+  std::vector<std::optional<analysis::ValueId>> roots;
+  has_phi_binding_roots = false;
   for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
     budget.Step();
-    if (const auto source = SourcePhiAlias(graph, identities, analysis::ValueId{i}, roots)) {
+    if (const auto source = SourcePhiAlias(graph, identities, analysis::ValueId{i})) {
       if (roots.empty()) budget.Array(roots, graph.values.size());
       roots[i] = source;
     }
@@ -96,13 +107,17 @@ inline std::vector<std::optional<analysis::ValueId>> PhiIdentityRoots(
   return roots;
 }
 inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCopies& plan,
-    const analysis::DominatorTree& dominators, CopyBudget& budget,
-    std::span<const ForOfUseDisposition> for_of) {
-  const auto identities = PhiIdentities(graph, budget, for_of);
-  bool has_native = false;
-  const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_native);
+    const analysis::DominatorTree* dominators, CopyBudget& budget,
+    std::span<const ForOfUseDisposition> for_of,
+    std::span<const analysis::ValueId> checked_identities = {}) {
+  const auto computed = checked_identities.empty() ? PhiIdentities(graph, budget, for_of) :
+      std::vector<analysis::ValueId>{};
+  const auto identities = checked_identities.empty() ? std::span(computed) : checked_identities;
+  bool has_phi_binding_roots = false;
+  const auto roots = PhiIdentityRoots(graph, identities, dominators, budget, for_of, has_phi_binding_roots,
+      plan.catch_bindings);
   budget.Step(roots.size());
-  RequirePhiCopy(roots == plan.identity_roots && has_native == plan.has_native_identity_roots,
+  RequirePhiCopy(roots == plan.identity_roots && has_phi_binding_roots == plan.has_phi_binding_roots,
       PhiCopyError::kInput);
 }
 // Shared implementation behind explicit normal/phased entry points. The mode
@@ -110,6 +125,10 @@ inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCop
 std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
     const analysis::ValueProgram& graph, const PhiCopies& plan,
     analysis::SemanticBudget allowance, PhiFlow flow, std::span<const ForOfUseDisposition> for_of = {});
+// Both callers check SSA flow and identity roots before checking the layout.
+// The builder uses the proof it just derived. External checks rederive it.
+void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& plan,
+    CopyBudget& budget, std::span<const ForOfUseDisposition> for_of);
 inline bool PhiInput(const analysis::OperandUse& use) {
   return use.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueId>(use.owner);
 }
