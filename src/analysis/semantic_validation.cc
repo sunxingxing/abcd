@@ -7,6 +7,7 @@
 
 #include "semantic_locals.h"
 #include "argument_inputs.h"
+#include "register_copy.h"
 
 namespace abcd::analysis {
 namespace {
@@ -14,17 +15,8 @@ SemanticProofFailure Fail(SemanticProofError kind,
                           abc::CodeOffset pc = {}) {
   return {kind, pc};
 }
-bool RegisterTransport(const SemanticOperation& operation) {
-  if (const auto* copy = std::get_if<ScalarAssignment>(&operation)) {
-    const auto* input = std::get_if<ScalarValue>(&copy->expression);
-    return copy->completion == CompletionEffect::kNormal && input &&
-        (std::holds_alternative<Accumulator>(*input) ||
-         std::holds_alternative<abc::RegisterId>(*input));
-  }
-  return false;
-}
 bool AcceptsProtocolHole(const SemanticOperation& operation, const RegisterValue& value) {
-  if (std::holds_alternative<ScalarAssignment>(operation)) return RegisterTransport(operation);
+  if (std::holds_alternative<ScalarAssignment>(operation)) return detail::RegisterTransport(operation);
   if (const auto* creation = std::get_if<ClassCreation>(&operation)) {
     const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
     return reg && *reg == creation->parent;
@@ -56,7 +48,7 @@ std::optional<InternalInputEvidence> DiagnoseMixedInput(
       if (const auto* load = std::get_if<LexicalLoad>(&op))
         return UnprovedLexicalInput{i, load->address};
     }
-    if (!RegisterTransport(op)) return {};
+    if (!detail::RegisterTransport(op)) return {};
     const auto reads = method.ssa.Reads(i);
     if (reads.size() != 1) return {};
     input = reads.front().value;
@@ -308,6 +300,18 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                       : SemanticProofError::kRegisterValue,
                   pc);
     }
+    detail::EntryAccumulatorOrigin entry_accumulator{remaining - analyzed->AllocatedBytes()};
+    const auto copy_input = [&](InstructionId site) -> std::optional<SsaValueId> {
+      if (!detail::RegisterTransport(method.instructions[site.value].operation)) return {};
+      const auto reads = method.ssa.Reads(site);
+      if (reads.size() != 1) return {};
+      return reads.front().value;
+    };
+    std::uint64_t origin_work = 0;
+    const auto charge_origin = [&](std::uint64_t units) {
+      if (units > quota.Remaining() - origin_work) throw detail::IdfWorkLimit{};
+      origin_work += units;
+    };
     for (std::size_t i = 0; i < body.instructions.size(); ++i) {
       for (const auto& read : method.ssa.Reads(
                InstructionId{static_cast<std::uint32_t>(i)})) {
@@ -323,6 +327,10 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
         if (kinds && *kinds == ValueKinds::PropertyEnumerator() &&
             AcceptsPropertyEnumerator(operation)) continue;
         if (kinds && *kinds == ValueKinds::PatternRecord() && AcceptsPatternRecord(operation)) continue;
+        // An exact copy only changes the frame location. Leave its domain
+        // Unknown so the first observable consumer still needs a value proof.
+        if (kinds && *kinds == ValueKinds::Unknown() && detail::RegisterTransport(operation) &&
+            entry_accumulator.Prove(read.value, method.ssa, copy_input, charge_origin)) continue;
         if (!kinds || !kinds->IsLanguage() ||
             std::holds_alternative<NextPropertyName>(operation)) {
           const auto reason = InternalReason(kinds);
@@ -332,7 +340,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
             evidence.input = DiagnoseMixedInput(method, language_loads, read.value);
           return SemanticProofFailure{SemanticProofError::kInternalValue, body.instructions[i].offset,
               budget.bytes - remaining + analyzed->AllocatedBytes(),
-              argument_inputs.work + bound->instruction_visits + locals->work_units + initialization_work + quota.Consumed() +
+              argument_inputs.work + bound->instruction_visits + locals->work_units + initialization_work + quota.Consumed() + origin_work +
                   body.instructions.size() + method.ssa.AllReads().size(),
               evidence,
               kinds == ValueKinds::Hole() && AccumulatorGuard(std::get_if<HoleGuard>(&operation))};
@@ -348,6 +356,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                          std::move(*analyzed),
                          bytes, std::move(modules), std::move(captured_reads),
                          std::move(*locals), closure_writes, {}, receiver, argument_inputs.fact, arithmetic};
+  } catch (const detail::IdfWorkLimit&) {
+    return Fail(SemanticProofError::kResourceLimit);
   } catch (const std::bad_alloc&) {
     return Fail(SemanticProofError::kResourceLimit);
   } catch (const std::length_error&) {

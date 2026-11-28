@@ -9,6 +9,7 @@
 #include "abcd/abc/control_transfer.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/constant_object.h"
+#include "register_copy.h"
 #include "semantic_lifter.h"
 #include "abcd/analysis/regexp.h"
 
@@ -619,19 +620,10 @@ SemanticEffects Effects(const SemanticOperation& operation,
 }  // namespace
 
 bool AcceptsPatternRecordCopy(const SemanticOperation& operation) {
-  const auto* copy = std::get_if<ScalarAssignment>(&operation);
-  if (!copy || copy->completion != CompletionEffect::kNormal) return false;
-  const auto* value = std::get_if<ScalarValue>(&copy->expression);
-  return value && (std::holds_alternative<Accumulator>(*value) ||
-                   std::holds_alternative<abc::RegisterId>(*value));
+  return detail::RegisterTransport(operation);
 }
 bool AcceptsPropertyEnumerator(const SemanticOperation& operation) {
-  if (std::holds_alternative<NextPropertyName>(operation)) return true;
-  const auto* copy = std::get_if<ScalarAssignment>(&operation);
-  if (!copy || copy->completion != CompletionEffect::kNormal) return false;
-  const auto* value = std::get_if<ScalarValue>(&copy->expression);
-  return value && (std::holds_alternative<Accumulator>(*value) ||
-                   std::holds_alternative<abc::RegisterId>(*value));
+  return std::holds_alternative<NextPropertyName>(operation) || detail::RegisterTransport(operation);
 }
 
 InstructionLift LiftSemanticInstruction(const abc::BodyInstruction& site,
