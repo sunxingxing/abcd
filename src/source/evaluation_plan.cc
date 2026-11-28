@@ -921,7 +921,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (producer.block != op.block) register_normal_inline(*result, use);
         };
         std::optional<analysis::OpId> callee;
-        if (flow == EvaluationFlow::kNormal && last_discarded && NeedsMemberReference(graph, plan, {index}))
+        // An explicit call reads the saved callee and receiver before its
+        // arguments. A discarded expression may initialize those bindings.
+        if (flow == EvaluationFlow::kNormal && plan.receiver_uses == ReceiverUses::kMemberReference &&
+            last_discarded && NeedsMemberReference(graph, plan, {index}))
           callee = MemberProperty(graph, plan, {index});
         for (std::uint32_t ordinal = op.use_count; ordinal != 0; --ordinal) {
           step();
@@ -1518,13 +1521,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
     std::span<const CellStorage> binding_demands,
-    EvaluationPlan::CellCoverage cell_coverage) {
+    EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   return BuildEvaluation(
       graph, declarations, object_definitions, budget, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, self_order, prototype_reads, arrays, {}, nullptr, derived, PhasePrefixDomain::kPredicate,
-      PhaseSelectionPlacement::kExpression, ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands, {}, cell_coverage);
+      PhaseSelectionPlacement::kExpression, ExceptionStageDomain::kOriginal, nullptr, nullptr, binding_demands, {}, cell_coverage, receiver_uses);
 }
 std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget, IncomingCells incoming,

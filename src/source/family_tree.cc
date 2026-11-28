@@ -752,6 +752,9 @@ class FamilyTrees {
       const auto class_storage = i == 0 && context.IsModuleEntry() && globals &&
           IsModuleFamilyDestination(globals->family_destination)
           ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+      const auto host_operations = AvailableHostOperations(globals);
+      const auto receiver_uses = SelectReceiverUses(host_operations, phase ?
+          phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference);
       MemberCharge availability_charge{left_.bytes};
       std::optional<analysis::PhasedAvailabilityScope> phase_availability;
       if (phase) {
@@ -779,7 +782,7 @@ class FamilyTrees {
                                           phase->SelfOrder(),
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
                                           phase->Phases().ExceptionControlPlan(),
-                                          cell_coverage, phase->Phases().InvocationReceiverUses(),
+                                          cell_coverage, receiver_uses,
                                           &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage))
               : evaluation_result(CheckedNormalEvaluation::Build(
                     graph, left_,
@@ -798,7 +801,7 @@ class FamilyTrees {
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
                     derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
-                    cell_coverage));
+                    cell_coverage, receiver_uses));
       if (array_error) Fail(*array_error);
       MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
@@ -865,7 +868,7 @@ class FamilyTrees {
         constants.sendable_class_name = sendable_class_name;
         Admit(q.Bytes(), 1); Step(q.Work());
       }
-      constants.host_operations = AvailableHostOperations(globals);
+      constants.host_operations = host_operations;
       constants.ark_recompile = globals && IsModuleFamilyDestination(globals->family_destination);
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
           family.Owner(member_), graph.revision, graph.cfg_revision,
@@ -922,7 +925,7 @@ class FamilyTrees {
                   for_of ? &*for_of : nullptr, nullptr, std::span<const ClassDefinitionSite>{},
                   deferred[i], std::span<const MemberDefinitionSite>{}, guards,
                   phase->Phases().ExceptionControlPlan(),
-                  EvaluationPlan::CellCoverage::kAccesses, phase->Phases().InvocationReceiverUses(),
+                  EvaluationPlan::CellCoverage::kAccesses, receiver_uses,
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));
               Account(replacement.Plan());
