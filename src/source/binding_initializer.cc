@@ -687,7 +687,6 @@ class Initializers {
     // The trial above describes this complete transaction, including identical
     // retirement and loop-entry adaptation. Transfer its immutable owner only
     // after every edit; the runner stamps it with the committed revision.
-    // No transported-read trial annotations or partial selection are reused.
     committed_projection_=std::move(projection);
   }
   std::optional<RecoveryProjection> CheckDeclarationProposal(std::span<const DeclarationEdit> edits) const {
@@ -1051,32 +1050,47 @@ class Initializers {
     // their own graph. Keep the syntax and scope checks in both routes.
     RetainFacts({});
     const auto scratch = budget_.ActiveBytes();
-    std::optional<SnapshotProjection> accepted;
+    struct VerifiedSnapshot {
+      SnapshotProjection delta;
+      RecoveryProjection projection;
+    };
+    std::optional<VerifiedSnapshot> accepted;
+    const auto check = [&](SnapshotProjection&& delta, RecoveryProjection&& trial) {
+      verify(trial);
+      // Each annotated read has a replacement, so the replacement alone also
+      // invalidates carried original effects. The output index only relates
+      // transported occurrences to the proposal for selection and name checks.
+      auto& transports = trial.flow.expression_transports;
+      const auto provenance_bytes = transports.capacity() * sizeof(std::optional<SymbolId>);
+      RequireTree(provenance_bytes <= trial.flow.retained_bytes &&
+          provenance_bytes <= trial.retained_bytes, TreeStructureError::kOwnership);
+      std::vector<std::optional<SymbolId>>{}.swap(transports);
+      trial.flow.retained_bytes -= provenance_bytes;
+      trial.retained_bytes -= provenance_bytes;
+      return VerifiedSnapshot{std::move(delta), std::move(trial)};
+    };
     std::size_t forwards = 0;
     {
       auto delta = prepare();
-      const auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
       const auto selection_scratch = budget_.ActiveBytes();
       select(trial);
       budget_.Release(budget_.ActiveBytes() - selection_scratch);
       forwards = std::count(selections.begin(), selections.end(), SnapshotSelection::kForward);
-      if (forwards == selections.size()) {
-        verify(trial);
-        accepted.emplace(std::move(delta));
-      }
+      if (forwards == selections.size())
+        accepted.emplace(check(std::move(delta), std::move(trial)));
     }
-    budget_.Release(budget_.ActiveBytes() - scratch - (accepted ? accepted->allocated_bytes : 0));
+    const auto retained = accepted ? accepted->delta.allocated_bytes + accepted->projection.retained_bytes : 0;
+    budget_.Release(budget_.ActiveBytes() - scratch - retained);
     if (forwards == 0) return;
     if (!accepted) {
-      accepted.emplace(prepare());
+      auto delta = prepare();
       const auto final_scratch = budget_.ActiveBytes();
-      {
-        const auto trial = BuildProjectedFlow(accepted->View(plan_), declaration_sites_, accepted->transported_reads);
-        verify(trial);
-      }
-      budget_.Release(budget_.ActiveBytes() - final_scratch);
+      auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
+      accepted.emplace(check(std::move(delta), std::move(trial)));
+      budget_.Release(budget_.ActiveBytes() - final_scratch - accepted->projection.retained_bytes);
     }
-    auto& final_delta = *accepted;
+    auto& final_delta = accepted->delta;
     const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
     const auto old_bytes=bytes(plan_.statements)+bytes(plan_.omitted)+bytes(plan_.declaration_values)+
         bytes(plan_.declaration_completions)+bytes(plan_.replacements)+bytes(plan_.forwarded_values)+bytes(plan_.transports);
@@ -1091,6 +1105,7 @@ class Initializers {
     std::move(final_delta).Publish(plan_);
     budget_.Release(old_bytes);
     std::vector<std::optional<SymbolId>>{}.swap(final_delta.transported_reads);budget_.Release(read_bytes);
+    committed_projection_=std::move(accepted->projection);
   }
   std::vector<SourceNameResolution> ResolveNames(const RecoveryFlow& flow,std::span<const SourceNameQuery> queries) const {
     RequireAnalysis();auto analyzed=ResolveSourceNames(flow,queries,budget_.Remaining());

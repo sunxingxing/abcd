@@ -963,7 +963,10 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
   const auto planned=PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0});
   Check(std::holds_alternative<SnapshotProjection>(planned));const auto& delta=std::get<SnapshotProjection>(planned);
   auto input=f.Input();input.bindings=delta.View(f.plan);
-  const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),input));
+  auto annotated=f.Projection();
+  annotated.transported_reads=delta.transported_reads;
+  const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,annotated,input));
+  Check(trial.flow.expression_transports[f.values[0].value]==binding);
   Check(std::none_of(trial.flow.definitions.begin(),trial.flow.definitions.end(),[&](const auto& definition){return definition.binding==binding;}));
   Check(trial.flow.binding_presence[binding.value]==SourceBindingPresence::kElided);
   const auto call=std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand;
@@ -987,6 +990,22 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
   auto published=std::get<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0}));
   std::move(published).Publish(f.plan);
   const auto committed=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
+  Check(committed.flow.expression_transports.empty());
+  Check(trial.flow.edges.size()==committed.flow.edges.size());
+  for(std::size_t i=0;i<trial.flow.edges.size();++i) {
+    const auto& before=trial.flow.edges[i];const auto& after=committed.flow.edges[i];
+    Check(before.from==after.from&&before.to==after.to&&before.completion==after.completion);
+  }
+  Check(trial.flow.events.size()==committed.flow.events.size());
+  for(std::size_t i=0;i<trial.flow.events.size();++i) {
+    const auto& before=trial.flow.events[i];const auto& after=committed.flow.events[i];
+    Check(before.kind==after.kind&&before.owner==after.owner&&before.read==after.read&&
+        before.effect==after.effect&&before.read_completion==after.read_completion&&
+        before.carried_intrinsic==after.carried_intrinsic&&before.original_effect_valid==after.original_effect_valid);
+  }
+  Check(trial.initialized_reads==committed.initialized_reads&&
+      trial.flow.expression_owners==committed.flow.expression_owners&&
+      trial.expressions.kinds==committed.expressions.kinds);
   Check(std::none_of(committed.flow.definitions.begin(),committed.flow.definitions.end(),[&](const auto& definition){return definition.binding==binding;}));
   Check(std::count_if(committed.flow.events.begin(),committed.flow.events.end(),[&](const auto& event){return event.expression==call&&event.kind==FlowEventKind::kEvaluation;})==1);
   if(residual)Check(committed.flow.normal_exits[residual->value].has_value());

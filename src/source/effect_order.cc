@@ -19,6 +19,22 @@ bool EffectOrder::Before(const analysis::ValueProgram& graph, analysis::OpId id,
   return completed && dominators.Dominates({completed->value}, {block.value});
 }
 namespace {
+constexpr auto kOrderBytesPerOp = sizeof(EffectPredecessor) +
+    sizeof(std::optional<analysis::OpId>) + sizeof(std::uint8_t) +
+    sizeof(std::uint32_t) + sizeof(std::optional<analysis::WorkBlockId>);
+
+std::uint64_t CopyWork(const EffectOrder& order) {
+  return order.dominators.nodes.size() + order.before.size() + order.after.size() +
+      order.normal_return.size() + order.position.size() + order.completions.size();
+}
+std::size_t RetainedBytes(const EffectOrder& order) {
+  return order.dominators.nodes.capacity() * sizeof(analysis::DominatorNode) +
+      order.before.capacity() * sizeof(EffectPredecessor) +
+      order.after.capacity() * sizeof(std::optional<analysis::OpId>) +
+      order.normal_return.capacity() * sizeof(std::uint8_t) +
+      order.position.capacity() * sizeof(std::uint32_t) +
+      order.completions.capacity() * sizeof(std::optional<analysis::WorkBlockId>);
+}
 enum class OrderedDomain { kLanguageEffects, kSelectedEvents };
 std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
@@ -291,13 +307,84 @@ std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildOrder(
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
+ScopedEffectOrder::ScopedEffectOrder(const analysis::ValueProgram& graph,
+    std::size_t available_bytes)
+    : graph_(graph), revision_(graph.revision), cfg_revision_(graph.cfg_revision),
+      previous_(active_) {
+  using namespace analysis;
+  constexpr auto bytes_per_op = kOrderBytesPerOp + sizeof(OpId) + sizeof(ExecutionAnchor);
+  if (graph.blocks.size() <= available_bytes / sizeof(DominatorNode)) {
+    const auto blocks = graph.blocks.size() * sizeof(DominatorNode);
+    if (graph.ops.size() <= (available_bytes - blocks) / bytes_per_op)
+      bytes_ = blocks + graph.ops.size() * bytes_per_op;
+  }
+  active_ = this;
+}
+ScopedEffectOrder::~ScopedEffectOrder() { active_ = previous_; }
+bool ScopedEffectOrder::Matches(const analysis::ValueProgram& graph) const {
+  return bytes_ != 0 && &graph_ == &graph &&
+      graph.revision == revision_ && graph.cfg_revision == cfg_revision_;
+}
+void ScopedEffectOrder::Clear() {
+  order_.reset();
+  std::vector<analysis::OpId>{}.swap(owners_);
+  std::vector<ExecutionAnchor>{}.swap(anchors_);
+}
+
 std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
     std::span<const analysis::OpId> owners,
     std::span<const ExecutionAnchor> anchors,
     std::span<const analysis::OpId> receiver_guards) {
-  return BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects,
-                    receiver_guards);
+  auto* cache = ScopedEffectOrder::active_;
+  if (!cache || !cache->Matches(graph) || !receiver_guards.empty())
+    return BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects, receiver_guards);
+
+  using Error = analysis::ValueAvailabilityError;
+  const bool comparable = cache->order_ && cache->owners_.size() == owners.size() &&
+      cache->anchors_.size() == anchors.size();
+  const auto comparison = comparable ? owners.size() + anchors.size() : 0;
+  if (comparison > budget.work)
+    return BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects);
+  budget.work -= comparison;
+  if (comparable && std::ranges::equal(cache->owners_, owners) &&
+      std::ranges::equal(cache->anchors_, anchors)) {
+    MethodPerformanceScope performance(MethodPhase::kEffectOrder, true);
+    const auto work = CopyWork(*cache->order_);
+    if (work > budget.work) return Error::kWorkLimit;
+    if (RetainedBytes(*cache->order_) > budget.bytes) return Error::kResourceLimit;
+    try {
+      auto result = *cache->order_;
+      result.allocated_bytes = RetainedBytes(result);
+      if (result.allocated_bytes > budget.bytes) return Error::kResourceLimit;
+      result.work = work + comparison;
+      performance.Measure(result.allocated_bytes, cache->bytes_, result.work);
+      return result;
+    } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  }
+  // Callers that change execution ownership still validate it independently.
+  auto built = BuildOrder(graph, budget, owners, anchors, OrderedDomain::kLanguageEffects);
+  if (auto* result = std::get_if<EffectOrder>(&built)) {
+    const auto available = budget.work - result->work;
+    const auto work = CopyWork(*result) + owners.size() + anchors.size();
+    if (work <= available) {
+      // Release the old entries before copying. Both copies cannot borrow the
+      // same cache reservation while they coexist.
+      cache->Clear();
+      try {
+        cache->owners_.assign(owners.begin(), owners.end());
+        cache->anchors_.assign(anchors.begin(), anchors.end());
+        cache->order_.emplace(*result);
+        result->work += work;
+        const auto key_bytes = cache->owners_.capacity() * sizeof(analysis::OpId) +
+            cache->anchors_.capacity() * sizeof(ExecutionAnchor);
+        if (key_bytes > cache->bytes_ ||
+            RetainedBytes(*cache->order_) > cache->bytes_ - key_bytes) cache->Clear();
+      } catch (const std::bad_alloc&) { cache->Clear(); }
+    }
+    result->work += comparison;
+  }
+  return built;
 }
 std::variant<ExecutionAnchorOrder, analysis::ValueAvailabilityError>
 BuildExecutionAnchorOrder(const analysis::ValueProgram& graph,
