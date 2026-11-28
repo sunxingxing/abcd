@@ -20,7 +20,7 @@ const complete = ['single', 'twoargs', 'computed', 'rewrite', 'throwing', 'nonca
   // Composed across committed selections (call-references.md §5.4).
   'phconcat', 'phtwo', 'phsiblings', 'phprim', 'phprimthrow', 'phrewritearm', 'phassign', 'phthrowarm', 'phorphan',
   // A nested `??` selection whose constant fallback is shared (shared_fallbacks).
-  'optarg'];
+  'optarg', 'phireceiver-o0', 'phireceiver-o2'];
 const throwsBeforeCall = new Set(['throwing', 'phthrow', 'phprimthrow', 'phthrowarm']);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-call-references-'));
 try {
@@ -44,7 +44,7 @@ try {
     const {output, record} = exportRecord(name);
     assert.equal(record.source_status, 0, name + ' ' + JSON.stringify(record));
     const original = join(directory, name + '.orig.mjs');
-    copyFileSync(join(fixtures, name + '.js'), original);
+    copyFileSync(join(fixtures, name.replace(/-o[02]$/, '') + '.js'), original);
     const decompiled = join(output, record.source);
     const expected = evaluate(original);
     assert.equal(evaluate(decompiled), expected, name);

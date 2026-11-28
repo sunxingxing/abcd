@@ -31,16 +31,24 @@ DevEco Studio's bundled es2abc (`--bc-version` 24.0.0.0), command
 | `phorphan` | A pure `typeof` wrapper over a selection Binary beside another composed call | completes with the transitive original-throw summary; receiver/getter mutations and the Node oracle remain mandatory |
 | `phcomma` | `obj.f('a' + (G(0), H ? x.g.h : 1) + 'b')`: a comma side effect is a root event inside the span | refused, same chain as `optarg` |
 | `optarg` | `o.f(G(x.g?.h))`: the member callee is read before an argument whose optional chain splits the call's region | refused (its nested `??` selection has no single consumer) with `FunctionTreeError::kExpression → ExpressionError::kUnsupportedOperation → CallPlanError::kReference` |
+| `phireceiver-o0`, `phireceiver-o2` | Direct shared Phi inputs, nested member receivers, three tests, and distinct fallback values under `async` or `try` | complete, Node-equal outcomes and effect order |
 
-The `ph*` and `realmlit` fixtures were compiled with `--opt-level=0` added: this es2abc's
+The original `ph*` and `realmlit` fixtures were compiled with `--opt-level=0` added: this es2abc's
 default bytecode optimizer writes catch blocks with `code_size` 0, which the
 current catch-region layout refuses (a separate gap, see status.md).
+
+The two `phireceiver` fixtures share `phireceiver.js`. They use the project's
+pinned es2abc (SHA-256 `c6b1c2ee6bc422d6b4af843a1e43e94c2c2272942b0664e25a0a2a178988f1d4`),
+with `--module --merge-abc --extension=js --record-name=phireceiver
+--source-file=phireceiver.js --target-api-version=14 --opt-level=N`.
 
 `harness.mjs` defines `globalThis.obj`, `x`, `G`, and `P`/`Q` (logging and throwing `Symbol.toPrimitive`) with logging getters so the
 evaluation order (`get f` before the argument's getters) and the receiver are
 observable once the call is admitted.
 
 ```
+17d7fbbfbe290be0b00dede4c79c435bc4995757296136d771ae6af60c0ae9ce  phireceiver-o0.abc
+85a8106d3ef0fd5c1f13c4335818f7a917b82d2860e32a39b4317a80517eb3df  phireceiver-o2.abc
 d557962cde46d5c6cc9f287c9f11cfa062668c17ca833c728f865230c11f78c9  optarg.abc
 c2d8abb9e3711a396d54724ceb685045698e327f6029c097fefd3954065df4d1  single.abc
 8b5c69f80c09194d7d6b48252f49be57f619056a70bbaf5575f4f1a95dbdcaf9  twoargs.abc

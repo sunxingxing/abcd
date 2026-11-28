@@ -96,10 +96,14 @@ class ForestBuilder {
             (assignment && region.consequent && assignment->input.value < graph_.uses.size() &&
              AssignmentProducer(evaluation_, assignment->input))) &&
             !predicates[region.boolean.value] && !predicates[region.branch.value], Error::kOwnership);
-        for (const auto incoming : {region.keep_input, region.evaluate_input}) {
-          if (!incoming) continue;
+        const auto select_edge = [&](std::optional<analysis::EdgeId> incoming) {
+          if (!incoming) return;
           Require(incoming->value < selected_edges.size() && !selected_edges[incoming->value], Error::kOwnership);
           selected_edges[incoming->value] = 1;
+        };
+        for (const auto incoming : {region.keep_input, region.evaluate_input}) select_edge(incoming);
+        if (region.HasSharedInputs()) for (const auto& condition : region.conditions) {
+          Step(); select_edge(condition.shared_input);
         }
         if (evaluation_.operations[region.branch.value].kind == EvaluationKind::kLogicalValue ||
             LiteralFieldPrefix(evaluation_,region.branch)) {

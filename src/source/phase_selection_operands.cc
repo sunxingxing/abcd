@@ -1015,7 +1015,12 @@ class OperandSelections {
     std::vector<std::optional<UseId>> by_ordinal;
     budget_.Array(by_ordinal, regions_.size());
     std::vector<OperandRead> reads;
-    const auto capacity = owned.size() + selected.size() * 2;
+    auto capacity = owned.size() + selected.size() * 2;
+    for (const auto& entry : selected) {
+      budget_.Step();
+      const auto& region = regions_[scope.indices[entry.branch.value] - 1];
+      if (region.HasSharedInputs()) capacity += region.conditions.size() - 1;
+    }
     budget_.Admit(capacity, sizeof(OperandRead)); reads.reserve(capacity);
     budget_.Admit(reads.capacity() - capacity, sizeof(OperandRead));
     const auto add = [&](UseId input, SelectionRead reader) {
@@ -1029,6 +1034,8 @@ class OperandSelections {
       const auto& region = regions_[index];
       for (const auto edge : {region.keep_input, region.evaluate_input})
         if (edge) add(inputs[i], std::pair{region.merged, *edge});
+      if (region.HasSharedInputs()) for (const auto& condition : region.conditions)
+        if (condition.shared_input) add(inputs[i], std::pair{region.merged, *condition.shared_input});
     }
     for (const auto& [op, ordinal] : owned) add(*by_ordinal[ordinal], op);
     std::sort(reads.begin(), reads.end(), [&](const auto& a, const auto& b) {

@@ -232,6 +232,20 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   const auto belongs_to_operand = [&](OpId id, OpId producer, std::optional<OpId> callee) {
     return eager_roots[id.value] == producer || roots[id.value] == callee;
   };
+  const auto blocked_argument = [&](ValueId value) {
+    const auto& ancestry = references();
+    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+      budget.Step(); const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      const auto call = ancestry.ArgumentCall(use);
+      const auto property = call ? MemberProperty(graph, evaluation, *call) : std::nullopt;
+      if (!property) continue;
+      const auto original = BeforeLogicalFusion(graph, evaluation, property->value);
+      if (original.kind == EvaluationKind::kRoot && original.temporary == TemporaryReason::kCrossRegionValue)
+        return true;
+    }
+    return false;
+  };
   // An inert arm forwards an original available binding. Resolve verified
   // copy aliases once; preserve the first phi/catch materialization and
   // all authoritative exception edges instead of replaying its producer.
@@ -602,8 +616,31 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto yes = arm(shared, condition_count, nest, arm_prefixes);
     const auto no = arm(fallback, 1, nest, arm_prefixes);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
-        uses[yes->merged.value] < yes->leaves + no->leaves ||
         (nest && !yes->child && !no->child && arm_prefixes.empty())) return;
+    std::size_t yes_leaves = yes->leaves;
+    if (condition_count > 1 && !yes->tail && copies[shared.value] == 1 &&
+        evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection) {
+      // A short-circuit test can transfer directly into the phi join. Each
+      // such outcome owns its own copy. Share the consequent expression only
+      // when all of those copies observe exactly the same retained value.
+      const auto* snapshot = std::get_if<SelectionSnapshot>(&yes->value);
+      auto test = header_id;
+      std::size_t proved = 1;
+      for (; snapshot && proved < conditions.size(); ++proved) {
+        budget.Step(); test = links[test.value]->next;
+        auto& condition = conditions[proved];
+        const EdgeId edge{graph.blocks[test.value].first_edge.value + (condition.shared_on_taken ? 0U : 1U)};
+        if (copies[edge.value] != 1 || graph.edges[edge.value].target != graph.edges[shared.value].target) break;
+        const auto part = inert(std::nullopt, edge);
+        const auto* value = part ? std::get_if<SelectionSnapshot>(&part->value) : nullptr;
+        if (!value || part->merged != yes->merged || value->value != snapshot->value) break;
+        condition.shared_input = edge;
+      }
+      if (proved == conditions.size() && blocked_argument(yes->merged)) yes_leaves += proved - 1;
+      else for (std::size_t i = 1; i < proved; ++i) { budget.Step(); conditions[i].shared_input.reset(); }
+    }
+    const auto leaves = yes_leaves + no->leaves;
+    if (uses[yes->merged.value] < leaves) return;
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       const auto& ancestry = references();
@@ -621,7 +658,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     region.consequent = yes->value;
     region.copy_arms = copies[yes->edge.value] > 1 || copies[no->edge.value] > 1;
     if (region.copy_arms && (nest || !yes->pure || !no->pure || yes->child || no->child ||
-        yes->leaves + no->leaves != uses[yes->merged.value])) return;
+        leaves != uses[yes->merged.value] || yes_leaves != yes->leaves)) return;
     // Retain the original branch predicate (including VM boolean-vs-zero
     // semantics), rather than assuming JavaScript truthiness from source style.
     region.conditions = std::move(conditions); region.condition_phases = std::move(phases);
@@ -631,7 +668,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     // A link of `a?.b?.c` covers only part of the shared join; it stands only
     // as a nested child of the selection that covers the rest.
-    region.complete_phi = uses[yes->merged.value] == yes->leaves + no->leaves;
+    region.complete_phi = uses[yes->merged.value] == leaves;
     if (!arm_prefixes.empty()) {
       budget.Array(region.arm_prefixes, arm_prefixes.size());
       for (std::size_t p = 0; p < arm_prefixes.size(); ++p) {
@@ -640,7 +677,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       }
     }
     if (!header_regions.empty()) header_regions[b] = static_cast<std::uint32_t>(result.size() + 1);
-    region_leaves.push_back(yes->leaves + no->leaves);
+    region_leaves.push_back(leaves);
     result.push_back(std::move(region));
     for (const auto* side : {&*yes, &*no}) if (side->child) result[*side->child].parent = branch;
     auto part = header_id;
@@ -974,9 +1011,24 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     budget.Array(region.condition_blocks, region.condition_phases.size());
     for (std::size_t i = 1; i < region.conditions.size() && bound; ++i) {
       budget.Step();
-      if (!last->decision || last->decision->evaluate_on_taken == region.conditions[i - 1].shared_on_taken ||
-          last->decision->shared_on_taken != region.conditions[i].shared_on_taken) { bound = false; break; }
-      auto at = last->decision->evaluate; const auto terminal = last->decision->predicate.value_or(at);
+      const auto& condition = region.conditions[i];
+      const auto taken = region.conditions[i - 1].shared_on_taken;
+      ControlId at{};
+      std::optional<ControlId> terminal;
+      if (last->decision) {
+        if (last->decision->evaluate_on_taken == taken ||
+            last->decision->shared_on_taken != condition.shared_on_taken) { bound = false; break; }
+        at = last->decision->evaluate; terminal = last->decision->predicate.value_or(at);
+      } else {
+        // When the shared outcome is the join itself, ordinary control puts
+        // the next test in the sole nonempty arm. Bind that existing owner.
+        if (!condition.shared_input || !last->arms) { bound = false; break; }
+        const auto shared = taken ? last->arms->taken : last->arms->fallthrough;
+        const auto other = taken ? last->arms->fallthrough : last->arms->taken;
+        if (shared || !other) { bound = false; break; }
+        at = *other;
+      }
+      bool found = false;
       for (std::size_t visited = 0; visited < control.nodes.size(); ++visited) {
         budget.Step(); const auto& part = control.nodes[at.value];
         if (phase >= region.condition_phases.size() || source_block(part) != region.condition_phases[phase] ||
@@ -996,11 +1048,14 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
           region.prefix_regions.push_back(at); at = *part.next; continue;
         }
         region.condition_blocks[blocks] = at; region.condition_phases[blocks++] = source;
-        if (at == terminal) { last = &part; break; }
+        const auto& site = graph.phases[source.value];
+        if (terminal ? at == *terminal : site.phase == ExceptionPhase::kCommit && site.operation == condition.branch) {
+          last = &part; found = part.arms && site.operation == condition.branch; break;
+        }
         if (part.arms || part.decision || !part.next) { bound = false; break; }
         at = *part.next;
       }
-      if (!bound || graph.phases[source_block(*last)->value].operation != region.conditions[i].branch) bound = false;
+      bound &= found;
     }
     if (!bound || phase != region.condition_phases.size() || last->decision) continue;
     region.condition_blocks.resize(blocks); region.condition_phases.resize(blocks);

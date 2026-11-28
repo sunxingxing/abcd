@@ -188,6 +188,10 @@ class FlowCheck {
         ScratchArray(original_prefixes_, graph.ops.size());
         for (std::size_t i = 0; i < logicals_.size(); ++i) {
           logical_branches_[logicals_[i].branch.value] = i;
+          if (logicals_[i].HasSharedInputs()) for (const auto& condition : logicals_[i].conditions) {
+            budget.Step();
+            if (condition.shared_input) decision_branches_[condition.branch.value] = 1;
+          }
           if (logicals_[i].original_prefix) for (const auto prefix : *logicals_[i].original_prefix) {
             budget.Step(); Require(!original_prefixes_[prefix.value], Error::kPlacement); original_prefixes_[prefix.value] = 1;
           }
@@ -1188,6 +1192,7 @@ class FlowCheck {
         Require(prefix_at == condition_prefixes.size(), Error::kPlacement);
       }
       if (!current.conditions.empty()) {
+        auto shared = current.HasSharedInputs() ? current.conditions.begin() + 1 : current.conditions.end();
         for (const auto id : current.condition_blocks) {
           // Projected control units are not phase blocks; map like the builder.
           budget_.Step(); const auto& block = graph_.blocks[SourceBlock(control_.nodes[id.value]).value];
@@ -1210,9 +1215,11 @@ class FlowCheck {
             if (graph_.edges[edge.value].kind == analysis::FlowEdgeKind::kException) continue;
             // A bare arm leaves a condition block; LogicalEdges selects it.
             if (edge == current.keep_input || edge == current.evaluate_input) continue;
+            if (shared != current.conditions.end() && shared->shared_input == edge) { ++shared; continue; }
             edges_->Consume(edge, BlockStmt{}, empty);
           }
         }
+        Require(shared == current.conditions.end(), Error::kControl);
       }
       const auto arm = [&](const SelectionOperand& input, ExprId actual) {
         actual = StageValue(actual);
@@ -1377,6 +1384,10 @@ class FlowCheck {
     } else {
       if (region.keep_input) edges_->Select(*region.keep_input, region.merged, target, left);
       if (region.evaluate_input) edges_->Select(*region.evaluate_input, region.merged, target, right);
+      if (region.HasSharedInputs()) for (const auto& condition : region.conditions) {
+        budget_.Step();
+        if (condition.shared_input) edges_->Select(*condition.shared_input, region.merged, target, left);
+      }
     }
     const auto anchors = [&](analysis::WorkBlockId id) {
       const auto& block = graph_.blocks[id.value];

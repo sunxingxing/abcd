@@ -134,6 +134,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     budget.Step();
     for (const auto& condition : region.conditions) {
       budget.Step(); enclosures[roots[condition.branch.value].value] = region.branch;
+      if (condition.shared_input) phi_owners[condition.shared_input->value] = PhiOwner{region.branch, region.merged};
     }
     for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
       budget.Step(); if (!arm) continue;
