@@ -67,7 +67,7 @@ void Member(bool wrong_receiver, bool shared_callee) {
     if (shared_callee) {
       Check(failure.pc == abcd::abc::CodeOffset{101} && failure.working_pc == abcd::abc::CodeOffset{11});
       Check(failure.reference && failure.reference->call == call && failure.reference->property == OpId{0});
-      Check(failure.reference->kind == CallReferenceError::kNotInline &&
+      Check(failure.reference->kind == CallReferenceError::kSharedCallee &&
           failure.reference->placement == evaluation.operations[0].kind &&
           failure.reference->temporary == evaluation.operations[0].temporary &&
           failure.reference->consumer == evaluation.operations[0].consumer);
@@ -94,6 +94,26 @@ void Member(bool wrong_receiver, bool shared_callee) {
   budget = {};
   budget.bytes = 0;
   Check(std::get<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation, budget)) == CallPlanError::kResourceLimit);
+}
+
+void SavedReference(bool reuse) {
+  Fixture fixture;
+  fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
+  const auto alias = fixture.Add(ValueCopy{}, true, {{OperandRole::kInput, ValueId{2}}});
+  auto& copy = fixture.graph.ops[alias.value];
+  copy.normal = copy.before_throw = LanguageEffect::kNone;
+  copy.exceptional = ExceptionalCompletion::kImpossible;
+  const auto saved = *copy.result;
+  // The intervening call is an independent effect. It only consumes the
+  // original callee in the reuse variant, through the saved register copy.
+  fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true,
+      {{OperandRole::kCallee, reuse ? ValueOperand{saved} : ValueOperand{ValueId{1}}}});
+  const auto call = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 0}, true,
+      {{OperandRole::kCallee, ValueId{2}}, {OperandRole::kReceiver, ValueId{0}}});
+  const auto evaluation = fixture.Evaluation();
+  const auto failure = std::get<CallPlanFailure>(BuildCallPlan(fixture.graph, evaluation));
+  Check(failure.kind == CallPlanError::kReference && failure.reference && failure.reference->call == call);
+  Check(failure.reference->kind == (reuse ? CallReferenceError::kSharedCallee : CallReferenceError::kNotInline));
 }
 
 void NonProperty() {
@@ -159,6 +179,8 @@ int main() {
   Member(false, false);
   Member(true, false);
   Member(false, true);
+  SavedReference(false);
+  SavedReference(true);
   ValueAndConstruction();
   NonProperty();
   HostedReceiver(false, false, false);
