@@ -102,17 +102,29 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     struct Block {FlowPoint first,last;};
     std::pmr::vector<Location> locations(&memory);
     std::pmr::vector<Block> blocks(&memory);
-    std::pmr::vector<std::uint32_t> incoming(&memory),outgoing(&memory);
-    const auto size=flow.events.size();budget.Step(size);locations.resize(size);incoming.resize(size);outgoing.resize(size);
+    std::vector<SoleFlowEdge> incoming;
+    std::pmr::vector<SoleFlowEdge> outgoing(&memory);
+    const auto size=flow.events.size();budget.Step(size);locations.resize(size);outgoing.resize(size);
+    budget.Array(incoming, size);
     const auto reached=[&](FlowPoint point){return result.order.tree.nodes[point.value].begin!=0;};
-    for(const auto& edge:flow.edges){budget.Step();if(reached(edge.from)&&reached(edge.to)){++incoming[edge.to.value];++outgoing[edge.from.value];}}
+    for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
+      budget.Step();
+      const auto& edge = flow.edges[i];
+      if (reached(edge.from) && reached(edge.to)) {
+        incoming[edge.to.value].Add(i);
+        outgoing[edge.from.value].Add(i);
+      }
+    }
     const auto transition=[&](FlowPoint point) {
       if(!flow.scopes)return false;
       if(point.value<flow.scopes->events.size()&&flow.scopes->events[point.value].before!=flow.scopes->events[point.value].after)return true;
       return point.value<flow.scopes->loop_events.size()&&flow.scopes->loop_events[point.value].before!=flow.scopes->loop_events[point.value].after;
     };
-    const auto linear=[&](FlowPoint from,FlowPoint to) {
-      if(outgoing[from.value]!=1||incoming[to.value]!=1||to==flow.entry||transition(from)||transition(to))return false;
+    const auto linear=[&](std::uint32_t index) {
+      const auto& edge = flow.edges[index];
+      const auto from = edge.from, to = edge.to;
+      if (!outgoing[from.value].Is(index) || !incoming[to.value].Is(index) ||
+          to == flow.entry || transition(from) || transition(to)) return false;
       if(flow.scopes) {
         if(from.value<flow.scopes->events.size()&&to.value<flow.scopes->events.size()&&flow.scopes->events[from.value].after!=flow.scopes->events[to.value].before)return false;
         if(from.value<flow.scopes->loop_events.size()&&to.value<flow.scopes->loop_events.size()&&flow.scopes->loop_events[from.value].after!=flow.scopes->loop_events[to.value].before)return false;
@@ -121,16 +133,15 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     };
     for(std::size_t i=0;i<size;++i) {
       budget.Step();const FlowPoint first{static_cast<std::uint32_t>(i)};if(!reached(first))continue;
-      bool start=first==flow.entry||incoming[i]!=1;
-      if(!start)for(auto edge=flow.events[i].incoming;edge;edge=flow.edges[*edge].incoming){budget.Step();const auto from=flow.edges[*edge].from;if(reached(from)){start=!linear(from,first);break;}}
-      if(!start)continue;
+      const auto parent = incoming[i].Only();
+      if (parent && linear(*parent)) continue;
       const BlockId block{static_cast<std::uint32_t>(blocks.size())};blocks.push_back({first,first});auto point=first;std::uint32_t offset=0;
       while(true) {
         budget.Step();RequireTree(!locations[point.value].block,TreeStructureError::kOwnership);
         locations[point.value]={block,offset++};blocks.back().last=point;
-        std::optional<FlowPoint> next;
-        for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing){budget.Step();const auto target=flow.edges[*edge].to;if(reached(target)&&linear(point,target)){next=target;break;}}
-        if(!next)break;point=*next;
+        const auto next = outgoing[point.value].Only();
+        if (!next || !linear(*next)) break;
+        point = flow.edges[*next].to;
       }
     }
     using BindingAction=std::tuple<SymbolId,BlockId,std::uint32_t>;
@@ -294,7 +305,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     program.retained_bytes=program.clauses.capacity()*sizeof(FlowInitializationClause)+program.queries.capacity()*sizeof(FlowInitializationQuery);
     if(output==InitializationOutput::kEquations) {
       RequireTree(equations!=nullptr,TreeStructureError::kOwnership);
-      program.reachability = FlowReachability::FromDominance(flow, result.order, budget);
+      program.reachability = FlowReachability::FromDominance(flow, result.order, std::move(incoming), budget);
       program.retained_bytes += program.reachability.Bytes();
       program.allocated_bytes=budget.Bytes();program.work=budget.Work();*equations=std::move(program);
       return result;

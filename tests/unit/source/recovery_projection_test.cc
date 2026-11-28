@@ -208,6 +208,7 @@ void FixedRecoveryInputs() {
   const auto searched = std::get<FlowValueStates>(BuildFlowValueStates(a.flow));
   Check(shared.reachable == searched.reachable && shared.states == searched.states &&
       shared.canonical == searched.canonical);
+  Check(shared.work < searched.work);
 
   const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(a.flow));
   const auto cycles = std::get<FlowCycles>(AnalyzeFlowCycles(a.flow));
@@ -1779,6 +1780,41 @@ void SparseStateBudgets() {
   Check(metadata.expressions==source.expressions);
   Check(metadata.work==source.work&&metadata.allocated_bytes==source.allocated_bytes);
 }
+
+void SharedPhysicalPredecessors() {
+  for (const std::uint32_t length : {200U, 201U, 400U}) {
+    RecoveryFlow flow;
+    flow.events.resize(length + 1);
+    flow.bindings.resize(1);
+    flow.terminal = {length - 1};
+    flow.events[flow.terminal.value].read = SymbolId{0};
+    flow.references.push_back({flow.terminal, {0}, FlowReferenceKind::kRead, {}});
+    const auto add = [&](FlowPoint from, FlowPoint to, FlowCompletion kind) {
+      const auto edge = flow.edges.size();
+      flow.edges.push_back({from, to, kind, flow.events[to.value].incoming, flow.events[from.value].outgoing});
+      flow.events[from.value].outgoing = edge;
+      flow.events[to.value].incoming = edge;
+    };
+    for (std::uint32_t i = 0; i + 1 < length; ++i)
+      add({i}, {i + 1}, FlowCompletion::kNormal);
+    add({length}, {1}, FlowCompletion::kNormal);
+    add({1}, {2}, FlowCompletion::kThrow);
+
+    auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    const auto adjacency = initialization.reachability.Take(flow);
+    Check(!adjacency.points[length]);
+    Check(adjacency.incoming[1].Only() == FlowLink{0});
+    Check(!adjacency.incoming[2].Only());
+    Check(adjacency.incoming[3].Only() == FlowLink{2});
+
+    initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(flow, {}, &initialization.reachability));
+    const auto independent = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+    Check(shared.reachable == independent.reachable && shared.states == independent.states &&
+        shared.canonical == independent.canonical);
+    Check(independent.work - shared.work >= flow.edges.size());
+  }
+}
 // A deliberately conservative result equation remains Language while a loop
 // widens the captured input. Effects must wake from the input itself, even for
 // a partial graph client that has not published numeric result correspondence.
@@ -2708,6 +2744,7 @@ void CheckCarriedRecovery() {
 
 }
 int main(int argc,char** argv) {
+  SharedPhysicalPredecessors();
   CheckCarriedRecovery();
   for(bool reverse:{false,true})for(bool changed:{false,true})for(auto edit:{RawClosureEdit::kNone,RawClosureEdit::kUnknownRead,RawClosureEdit::kChangedThrowPath})
     RawProjectionClosure(changed,edit,reverse,1,true);
