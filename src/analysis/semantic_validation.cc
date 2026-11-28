@@ -14,13 +14,17 @@ SemanticProofFailure Fail(SemanticProofError kind,
                           abc::CodeOffset pc = {}) {
   return {kind, pc};
 }
-bool AcceptsProtocolHole(const SemanticOperation& operation, const RegisterValue& value) {
+bool RegisterTransport(const SemanticOperation& operation) {
   if (const auto* copy = std::get_if<ScalarAssignment>(&operation)) {
     const auto* input = std::get_if<ScalarValue>(&copy->expression);
     return copy->completion == CompletionEffect::kNormal && input &&
         (std::holds_alternative<Accumulator>(*input) ||
          std::holds_alternative<abc::RegisterId>(*input));
   }
+  return false;
+}
+bool AcceptsProtocolHole(const SemanticOperation& operation, const RegisterValue& value) {
+  if (std::holds_alternative<ScalarAssignment>(operation)) return RegisterTransport(operation);
   if (const auto* creation = std::get_if<ClassCreation>(&operation)) {
     const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
     return reg && *reg == creation->parent;
@@ -29,6 +33,35 @@ bool AcceptsProtocolHole(const SemanticOperation& operation, const RegisterValue
   if (std::holds_alternative<SuperCheck>(operation))
     return std::holds_alternative<Accumulator>(value.slot);
   return false;
+}
+
+// On an existing refusal, follow only exact single-source register copies.
+// A phi or effectful producer needs its own proof and ends this witness.
+std::optional<InternalInputEvidence> DiagnoseMixedInput(
+    const SemanticMethod& method, std::span<const std::uint8_t> language_loads, SsaValueId input) {
+  const auto values = method.ssa.Values();
+  for (std::size_t hops = 0; hops <= values.size(); ++hops) {
+    const auto& value = values[input.value];
+    if (std::holds_alternative<MethodEntry>(value.origin)) {
+      if (std::holds_alternative<Accumulator>(value.slot)) return EntryAccumulatorInput{};
+      return {};
+    }
+    const auto* producer = std::get_if<InstructionValue>(&value.origin);
+    if (!producer) return {};
+    const auto i = producer->instruction;
+    const auto& op = method.instructions[i.value].operation;
+    if (!language_loads[i.value]) {
+      if (const auto* load = std::get_if<ModuleLoad>(&op))
+        return UnprovedModuleInput{i, load->space, load->slot, load->loading, load->domain};
+      if (const auto* load = std::get_if<LexicalLoad>(&op))
+        return UnprovedLexicalInput{i, load->address};
+    }
+    if (!RegisterTransport(op)) return {};
+    const auto reads = method.ssa.Reads(i);
+    if (reads.size() != 1) return {};
+    input = reads.front().value;
+  }
+  return {};
 }
 }  // namespace
 
@@ -291,14 +324,19 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
             AcceptsPropertyEnumerator(operation)) continue;
         if (kinds && *kinds == ValueKinds::PatternRecord() && AcceptsPatternRecord(operation)) continue;
         if (!kinds || !kinds->IsLanguage() ||
-            std::holds_alternative<NextPropertyName>(operation))
+            std::holds_alternative<NextPropertyName>(operation)) {
+          const auto reason = InternalReason(kinds);
+          InternalValueEvidence evidence{reason, read.value, read.instruction, read.ordinal,
+              method.ssa.Values()[read.value.value].origin, kinds};
+          if (reason == InternalValueReason::kMixed)
+            evidence.input = DiagnoseMixedInput(method, language_loads, read.value);
           return SemanticProofFailure{SemanticProofError::kInternalValue, body.instructions[i].offset,
               budget.bytes - remaining + analyzed->AllocatedBytes(),
               argument_inputs.work + bound->instruction_visits + locals->work_units + initialization_work + quota.Consumed() +
                   body.instructions.size() + method.ssa.AllReads().size(),
-              InternalValueEvidence{InternalReason(kinds), read.value, read.instruction, read.ordinal,
-              method.ssa.Values()[read.value.value].origin, kinds},
+              evidence,
               kinds == ValueKinds::Hole() && AccumulatorGuard(std::get_if<HoleGuard>(&operation))};
+        }
       }
     }
     const auto bytes = method.allocated_bytes +

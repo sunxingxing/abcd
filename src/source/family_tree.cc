@@ -2158,6 +2158,11 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
     const ExternalFamilyCapture* external, const GlobalScope* globals, std::u16string_view sendable_class_name,
     FamilyInputRetirement* retirement) && {
   if (deferred_classes_) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
+  // A nested class may have consumed the caller's reserve while preparing
+  // its member. Check the same physical reserve before the large tree frame.
+  if (root.ClassContext() && !ClassStackAvailable())
+    return FamilyTreeFailure{.member = FileFamily::kRoot,
+        .cause = FamilyTreeError::kResourceLimit, .method = root.Target()};
   FamilyTrees builder(file,header,index,budget,modules,owner,lookup,recovery);
   try { return builder.Build(family_, &root, {}, external, globals, classes_.get(), nullptr,
                             sendable_class_name, retirement);

@@ -78,7 +78,10 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
             continue
         failure = record["source_failure"]
         evidence = failure["class_self_initialization"]
-        assert failure["causes"] == [{"domain": "abcd::source::ClassSelfError", "value": 5}]
+        assert failure["causes"] == [
+            {"domain": "abcd::source::ClassSelfError", "value": 5},
+            {"domain": "abcd::source::ClassSelfInitializationError", "value": 13},
+        ]
         assert evidence["recovery"]["kind"] == 13
         assert evidence["recovery"]["projection"] == refused[name]
         assert not record["source_complete"] and not record["executable"]

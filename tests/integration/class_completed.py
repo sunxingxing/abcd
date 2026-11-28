@@ -30,7 +30,10 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
         if name == "completed_early":
             failure = record["source_failure"]
             assert not record["source_complete"] and not record["executable"]
-            assert failure["causes"] == [{"domain":"abcd::source::ClassSelfError", "value":5}]
+            assert failure["causes"] == [
+                {"domain": "abcd::source::ClassSelfError", "value": 5},
+                {"domain": "abcd::source::ClassSelfInitializationError", "value": 13},
+            ]
             recovery = failure["class_self_initialization"]["recovery"]
             assert recovery["kind"] == 13
             # Member-inner resolution and early exposure have separate gates.

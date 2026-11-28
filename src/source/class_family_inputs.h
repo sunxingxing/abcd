@@ -7,6 +7,7 @@
 #include "class_self_deferred.h"
 #include "class_self_resource.h"
 #include "descendant_classes.h"
+#include "family_route_failure.h"
 #include "method_timing.h"
 
 namespace abcd::source {
@@ -198,7 +199,12 @@ class ClassFamilyInputs {
     values.push_back(std::move(value));
   }
   template <class T, class E> T Take(std::variant<T, E> result) const {
-    Require(std::holds_alternative<T>(result), ClassSelfResource(result).value_or(Error::kScope));
+    if (const auto* error = std::get_if<E>(&result)) {
+      auto failure = failure_;
+      failure.kind = ClassSelfResource(result).value_or(Error::kScope);
+      failure.input_failure = ClassSelfInputCause(*error);
+      throw failure;
+    }
     return std::get<T>(std::move(result));
   }
   void Add(FamilyPreparation& preparation, std::optional<ClassSelfFamilyParent> parent) {

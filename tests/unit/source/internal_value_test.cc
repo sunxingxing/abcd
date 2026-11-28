@@ -1,4 +1,5 @@
 #include "../../../src/source/family_route_failure.h"
+#include "../../../src/source/class_self_initialization_json.h"
 #include "../../../src/source/internal_value_json.h"
 #include "../../../tools/record_failure_json.h"
 #include "../../../src/source/cell_initialization.h"
@@ -40,7 +41,7 @@ abc::MethodBody Loop(std::size_t count, unsigned variant=0, bool store=true, boo
 void Diagnostic() {
   static_assert(std::is_trivially_copyable_v<InternalValueEvidence>);
   for(auto kinds:{ValueKinds{},ValueKinds::Hole(),ValueKinds::Environment(),ValueKinds::OtherInternal(),
-      ValueKinds::PropertyEnumerator(),ValueKinds::Unknown(),ValueKinds::Language()}) {
+      ValueKinds::PropertyEnumerator(),ValueKinds::PatternRecord(),ValueKinds::Unknown(),ValueKinds::Language()}) {
     InternalValueEvidence e{InternalReason(kinds),SsaValueId{0},{0},0,InstructionValue{{0}},kinds};
     for(unsigned origin=0;origin<3;++origin) {
       if(origin==0)e.producer=MethodEntry{};if(origin==1)e.producer=InstructionValue{{0}};if(origin==2)e.producer=PhiValue{{0}};
@@ -104,7 +105,56 @@ void Diagnostic() {
   const auto guarded_method=std::get<SemanticMethod>(BuildSemanticMethod(guarded,abc::ProfileId::kDynamic1206,3));
   const auto rejected=std::get<SemanticProofFailure>(VerifySemanticSource(guarded,guarded_method,3,0));
   Check(rejected.pc.value==2 && rejected.internal_value && rejected.internal_value->reason==InternalValueReason::kMixed);
-
+  Check(rejected.internal_value->input &&
+      std::holds_alternative<UnprovedLexicalInput>(*rejected.internal_value->input));
+}
+void MixedInputs() {
+  const auto prove = [](std::initializer_list<std::uint8_t> bytes) {
+    const auto body = test::Body(bytes);
+    const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, 3));
+    return VerifySemanticSource(body, method, 3, 1);
+  };
+  const auto entry = std::get<SemanticProofFailure>(prove({W(abc::Opcode::kSTA_V8), 0, W(abc::Opcode::kRETURNUNDEFINED)}));
+  Check(entry.pc.value == 0 && entry.internal_value && entry.internal_value->input &&
+      std::holds_alternative<EntryAccumulatorInput>(*entry.internal_value->input));
+  const auto reg = std::get<SemanticProofFailure>(prove({W(abc::Opcode::kLDA_V8), 0, W(abc::Opcode::kRETURN)}));
+  Check(reg.internal_value && !reg.internal_value->input);
+  const auto external = W(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8);
+  const auto module = std::get<SemanticProofFailure>(prove({external, 2, W(abc::Opcode::kRETURN)}));
+  Check(module.pc.value == 2 && module.internal_value && module.internal_value->input);
+  const auto load = std::get<UnprovedModuleInput>(*module.internal_value->input);
+  Check(load.instruction.value == 0 && load.space == ModuleSpace::kExternal && load.slot.value == 2);
+  Check(std::holds_alternative<SemanticProof>(prove({external, 2, 0xfe, 0x09, 0, 0, W(abc::Opcode::kRETURN)})));
+  for (const auto* failure : {&entry, &module}) {
+    const auto encoded = InternalValueJson(*failure->internal_value);
+    const auto decoded = ParseInternalValue(encoded);
+    Check(decoded && InternalValueJson(*decoded) == encoded);
+    auto malformed = encoded;
+    malformed["input"]["slot"] = 65536U;
+    Check(!ParseInternalValue(malformed));
+    const auto route = FamilyRouteFailure(FamilyPrepareFailure{
+        FamilyFileFailure{FunctionFileFailure{FunctionInputFailure{*failure}}}});
+    Check(route.failure_class == RouteFailureClass::kUnproved && route.causes.count == 3);
+    Check(route.causes.View().back().domain == FailureDomain<InternalValueInput>());
+  }
+}
+void ClassFallback() {
+  FamilyFileFailure member{FamilyFileError::kUnsupportedFlow, abc::EntityOffset{21}};
+  ClassSelfInitializationFailure scope{ClassSelfInitializationError::kScope};
+  scope.location.method = abc::EntityOffset{20};
+  scope.input_failure = ClassSelfInputCause(member);
+  Check(scope.input_failure && scope.input_failure->location.method == abc::EntityOffset{21});
+  const auto encoded = ClassSelfFailureJson(scope);
+  const auto decoded = ParseClassSelfFailure(encoded);
+  Check(decoded && ClassSelfFailureJson(*decoded) == encoded);
+  auto malformed = encoded;
+  malformed["input_failure"]["causes_truncated"] = true;
+  Check(!ParseClassSelfFailure(malformed));
+  FamilyFileFailure closed{FamilyFileError::kUnsupportedFlow, abc::EntityOffset{20}};
+  closed.class_self_initialization.emplace().failure = scope;
+  const auto route = FamilyRouteFailure(FamilyPrepareFailure{closed});
+  Check(route.failure_class == RouteFailureClass::kUnproved && route.method == abc::EntityOffset{20});
+  Check(route.causes.count == 3 && route.causes.View()[1].domain == FailureDomain<ClassSelfInitializationError>());
 }
 void Cyclic(std::size_t n,unsigned variant) {
   const auto body=Loop(n,variant);
@@ -135,6 +185,8 @@ void Cyclic(std::size_t n,unsigned variant) {
 }
 int main(){
   Diagnostic();
+  MixedInputs();
+  ClassFallback();
   for(auto n:{200U,201U,400U,800U})for(unsigned variant=0;variant<3;++variant)Cyclic(n,variant);
   const auto captured=Loop(1,0,true,false,true);
   const auto captured_method=std::get<SemanticMethod>(BuildSemanticMethod(captured,abc::ProfileId::kDynamic1206,3));
