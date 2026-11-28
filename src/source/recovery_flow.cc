@@ -365,7 +365,7 @@ class FlowBuilder {
     result.scopes=std::move(flow_scopes);
     const auto copy=[&](auto& destination,const auto& source){Resize(destination,source.size());std::copy(source.begin(),source.end(),destination.begin());};
     result.events=std::move(events_);result.edges=std::move(edges_);
-    result.retired_edges=0;result.linked_edges=true;
+    result.retired_edges=0;result.edge_activity_revision=0;result.linked_edges=true;
     result.definitions=std::move(definitions_);result.references=std::move(references_);result.names=std::move(names_);
     result.discarded=std::move(discarded_);
     if(result.original)for(auto& reference:result.references) {
@@ -2821,6 +2821,114 @@ FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const Functio
   }
   return {required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert,effects};
 }
+void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> edits,
+    TreeCheckBudget& budget) {
+  if (edits.empty()) return;
+  RequireTree(flow.linked_edges, TreeStructureError::kOwnership);
+  enum class Direction {kIncoming,kOutgoing};
+  struct RowEdit {
+    FlowPoint point;
+    Direction direction;
+    std::uint32_t edge;
+    auto operator<=>(const RowEdit&) const = default;
+  };
+  struct LinkWrite { FlowLink* target; FlowLink value; };
+  RecoveryScratch memory(budget);
+  std::array<RowEdit,2> single_rows{};
+  std::array<LinkWrite,4> single_writes{};
+  std::pmr::vector<RowEdit> rows(&memory);
+  std::pmr::vector<LinkWrite> writes(&memory);
+  const bool single=edits.size()==1;
+  if (!single) {
+    RequireTree(edits.size()<=flow.edges.size() && edits.size()<=SIZE_MAX/2,
+                TreeStructureError::kResourceLimit);
+    rows.reserve(edits.size()*2);
+  }
+  std::size_t added=0,removed=0;
+  std::optional<std::uint32_t> previous;
+  for (const auto edit:edits) {
+    budget.Step();
+    RequireTree(edit.edge<flow.edges.size()&&(!previous||*previous<edit.edge),
+                TreeStructureError::kTarget);
+    previous=edit.edge;
+    const auto& edge=flow.edges[edit.edge];
+    if (edge.active==edit.active) continue;
+    RequireTree(edge.from.value<flow.events.size()&&edge.to.value<flow.events.size(),
+                TreeStructureError::kTarget);
+    const std::array endpoints{RowEdit{edge.to,Direction::kIncoming,edit.edge},
+        RowEdit{edge.from,Direction::kOutgoing,edit.edge}};
+    if (single) single_rows=endpoints;
+    else rows.insert(rows.end(),endpoints.begin(),endpoints.end());
+    added+=edit.active;
+    removed+=!edit.active;
+  }
+  if (added+removed==0) return;
+  RequireTree(added<=flow.retired_edges && flow.retired_edges<=flow.edges.size() &&
+      removed<=flow.edges.size()-flow.retired_edges &&
+      flow.edge_activity_revision!=UINT64_MAX,TreeStructureError::kOwnership);
+  if (!single) std::sort(rows.begin(),rows.end(),[&](const RowEdit& a,const RowEdit& b){
+    budget.Step();return a<b;
+  });
+  const std::span<const RowEdit> ordered=single ?
+      std::span<const RowEdit>(single_rows) : std::span<const RowEdit>(rows);
+  std::size_t write_count=0;
+  const auto stage=[&](FlowLink& target,FlowLink value) {
+    if (target==value) return;
+    const LinkWrite write{&target,value};
+    if (single) {
+      RequireTree(write_count<single_writes.size(),TreeStructureError::kOwnership);
+      single_writes[write_count]=write;
+    } else writes.push_back(write);
+    ++write_count;
+  };
+  for (std::size_t first=0;first<ordered.size();) {
+    budget.Step();
+    const auto [point,direction,id]=ordered[first];
+    std::size_t end=first+1;
+    while (end<ordered.size()&&ordered[end].point==point&&ordered[end].direction==direction) {
+      budget.Step();++end;
+    }
+    const bool incoming=direction==Direction::kIncoming;
+    auto& node=flow.events[point.value];
+    auto* tail=incoming?&node.incoming:&node.outgoing;
+    auto current=*tail;
+    const auto next=[&](FlowEdge& edge)->FlowLink& {return incoming?edge.incoming:edge.outgoing;};
+    // Lists descend by slot. Merge only through the oldest edit in this row;
+    // the remaining suffix is still valid and can be linked without scanning.
+    for (std::size_t edit=end;edit>first;) {
+      budget.Step();
+      const auto slot=ordered[edit-1].edge;
+      if (!current||*current<slot) {
+        auto& edge=flow.edges[slot];
+        RequireTree(!edge.active,TreeStructureError::kTarget);
+        stage(*tail,FlowLink(slot));
+        tail=&next(edge);
+        --edit;
+        continue;
+      }
+      RequireTree(*current<flow.edges.size(),TreeStructureError::kTarget);
+      auto& edge=flow.edges[*current];
+      auto& after=next(edge);
+      RequireTree(edge.active&&(incoming?edge.to:edge.from)==point&&
+          (!after||*after<*current),TreeStructureError::kTarget);
+      if (*current==slot) --edit;
+      else {stage(*tail,current);tail=&after;}
+      current=after;
+    }
+    stage(*tail,current);
+    first=end;
+  }
+  // Preflight the entire commit. No traversal or allocation can fail after
+  // the first store, and callers may retry a rejected batch as-is.
+  budget.Step(write_count);
+  budget.Step(edits.size());
+  const std::span<const LinkWrite> publication=single ?
+      std::span<const LinkWrite>(single_writes).first(write_count) : std::span<const LinkWrite>(writes);
+  for (const auto write:publication) *write.target=write.value;
+  for (const auto edit:edits) flow.edges[edit.edge].active=edit.active;
+  flow.retired_edges=flow.retired_edges-added+removed;
+  ++flow.edge_activity_revision;
+}
 std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     RecoveryFlow& flow,const FunctionTree& tree,std::span<const ExpressionEvaluation> evaluations,
     std::span<const std::uint8_t> normal_stores,analysis::SemanticBudget allowance,
@@ -2869,28 +2977,48 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
       }
       flow.linked_edges = true;
     }
-    // Both links go to older slots. A removed predecessor has already
-    // skipped all earlier removals in this sweep, so each link is patched
-    // once regardless of the length of a retired run.
-    for(std::size_t i=0;i<flow.edges.size();++i) {
-      budget.Step();
-      auto& edge=flow.edges[i];
-      if(!edge.active) continue;
-      if(edge.incoming && !flow.edges[*edge.incoming].active)
-        edge.incoming=flow.edges[*edge.incoming].incoming;
-      if(edge.outgoing && !flow.edges[*edge.outgoing].active)
-        edge.outgoing=flow.edges[*edge.outgoing].outgoing;
-      auto& source=flow.events[edge.from.value];
+    const auto retires=[&](std::size_t i) {
+      const auto& edge=flow.edges[i];
+      if(!edge.active) return false;
+      if(!executable.empty()&&!executable[i]) return true;
       // Intrinsic completion belongs to this phase. Child/coercion failures
       // keep their own edges even when a lexical read cannot throw TDZ.
-      const bool excludes_throw=edge.completion==FlowCompletion::kThrow && source.expression &&
+      const auto& source=flow.events[edge.from.value];
+      return edge.completion==FlowCompletion::kThrow && source.expression &&
           source.effects && source.effects->exceptional==analysis::ExceptionalCompletion::kImpossible;
-      if((executable.empty()||executable[i])&&!excludes_throw) continue;
-      edge.active=false;
-      ++flow.retired_edges;
-      auto& target=flow.events[edge.to.value];
-      if(source.outgoing==FlowLink(i)) source.outgoing=edge.outgoing;
-      if(target.incoming==FlowLink(i)) target.incoming=edge.incoming;
+    };
+    std::optional<FlowEdgeActivity> first;
+    bool multiple=false;
+    for(std::size_t i=0;i<flow.edges.size();++i) {
+      budget.Step();
+      if(!retires(i))continue;
+      if(first){multiple=true;break;}
+      first=FlowEdgeActivity{static_cast<std::uint32_t>(i),false};
+    }
+    if(first&&!multiple) {
+      ApplyFlowEdgeActivity(flow,std::span(&*first,1),budget);
+    } else if(first) {
+      RequireTree(flow.edge_activity_revision!=UINT64_MAX,TreeStructureError::kResourceLimit);
+      // On a wider withdrawal the ascending sweep bounds work by slots,
+      // even when most rows are affected. Both links point to older slots
+      // that have already skipped the retired prefix.
+      for(std::size_t i=first->edge;i<flow.edges.size();++i) {
+        budget.Step();
+        auto& edge=flow.edges[i];
+        if(!edge.active) continue;
+        if(edge.incoming && !flow.edges[*edge.incoming].active)
+          edge.incoming=flow.edges[*edge.incoming].incoming;
+        if(edge.outgoing && !flow.edges[*edge.outgoing].active)
+          edge.outgoing=flow.edges[*edge.outgoing].outgoing;
+        if(!retires(i)) continue;
+        edge.active=false;
+        ++flow.retired_edges;
+        auto& source=flow.events[edge.from.value];
+        auto& target=flow.events[edge.to.value];
+        if(source.outgoing==FlowLink(i)) source.outgoing=edge.outgoing;
+        if(target.incoming==FlowLink(i)) target.incoming=edge.incoming;
+      }
+      ++flow.edge_activity_revision;
     }
     ResolveObjectInstallationActions(tree, flow, budget);
     VerifyObjectInstallationActions(flow, budget);

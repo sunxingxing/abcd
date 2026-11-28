@@ -582,7 +582,12 @@ struct FlowEdge {
 };
 struct FlowTopologyStamp {
   std::size_t events, edges, retired;
+  std::uint64_t activity_revision;
   bool operator==(const FlowTopologyStamp&) const = default;
+};
+struct FlowEdgeActivity {
+  std::uint32_t edge;
+  bool active;
 };
 // Only fixed tree/original inputs are certified here. Each proposal still
 // establishes its own event ownership, executable edges and binding lifetimes.
@@ -815,10 +820,11 @@ struct RecoveryFlow {
   // removes it from both adjacency lists without renumbering other edges.
   std::vector<FlowEdge> edges;
   std::size_t retired_edges = 0;
+  std::uint64_t edge_activity_revision = 0;
   bool linked_edges = false;
   [[nodiscard]] std::size_t ActiveEdgeCount() const { return edges.size() - retired_edges; }
   [[nodiscard]] FlowTopologyStamp TopologyStamp() const {
-    return {events.size(), edges.size(), retired_edges};
+    return {events.size(), edges.size(), retired_edges, edge_activity_revision};
   }
   std::vector<FlowDefinition> definitions;
   std::vector<FlowCapturedInput> captured_inputs;
@@ -939,6 +945,10 @@ struct FlowBindingNames {
 [[nodiscard]] std::variant<RecoveryFlow, TreeStructureError> BuildRecoveryFlow(
     const FunctionTree&, LegacyFlowProjection, analysis::SemanticBudget = {},RecoveryFlow storage = {});
 void IndexOriginalEvaluationDemand(RecoveryFlow&, TreeCheckBudget&);
+// Update stable slots on a linked graph. Edits are unique and in slot order.
+// The operation changes only touched adjacency rows and commits after all
+// validation/admission. A failure leaves the graph and its revision intact.
+void ApplyFlowEdgeActivity(RecoveryFlow&, std::span<const FlowEdgeActivity>, TreeCheckBudget&);
 // Read-only facts for one projection. A worklist may query one changed event
 // without mutating graph links, discarded groups, or another analysis product.
 struct FlowEffectInput {
