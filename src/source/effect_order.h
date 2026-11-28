@@ -81,7 +81,7 @@ class ScopedEffectOrder {
   std::vector<analysis::OpId> owners_;
   std::vector<ExecutionAnchor> anchors_;
   std::shared_ptr<const EffectOrderFacts> order_;
-  std::size_t owner_bytes_ = 0;
+  std::size_t retained_bytes_ = 0;
 };
 // Structural execution order only: selected events, not a language-effect
 // projection. Ignored calls/reads remain real and require a separate proof.

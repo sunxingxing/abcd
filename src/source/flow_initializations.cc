@@ -84,10 +84,6 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       PrepareInitializationOrder(flow, result, budget,
           output == InitializationOutput::kEquations ? nullptr : &generated);
     }
-    // Bottom fact: without a reachable initialization, no assignment or old
-    // dominance anchor can complete this binding. Index once, avoiding sparse
-    // backward walks for every early read of declarations after termination.
-    std::pmr::vector<std::uint8_t> generated_reachable(&memory);budget.Step(flow.bindings.size());generated_reachable.resize(flow.bindings.size());
     auto proof=FindFlowInitializationCertificates(flow,result.order,result.declarations,budget.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&proof))throw *error;
     const auto& certified=std::get<FlowInitializationCertificates>(proof);
@@ -239,6 +235,11 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     std::pmr::vector<BindingAction> initializations(&memory);
     std::pmr::vector<ScopeAction> scope_resets(&memory);
     std::pmr::vector<LoopAction> loop_resets(&memory);
+    // The sparse solver alone needs to know which bindings lack any
+    // reachable initialization. The certificate exits above answer directly.
+    std::pmr::vector<std::uint8_t> generated_reachable(&memory);
+    budget.Step(flow.bindings.size());
+    generated_reachable.resize(flow.bindings.size());
     generated.ForEach([&](LiveBinding fact) {
       budget.Step();
       if (reached(fact.point)) {

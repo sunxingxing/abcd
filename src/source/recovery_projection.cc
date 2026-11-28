@@ -320,7 +320,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
         case LexicalDependency::kEnclosingEnvironment:lexical=LexicalDependency::kEnclosingEnvironment;break;
       }
     });
-    facts.evaluations[id.value] = required ? ExpressionEvaluation::kRequired : evaluation;
+    facts.evaluations[id.value] = evaluation;
     facts.lexical[id.value]=lexical;
   }
   return facts;
@@ -460,8 +460,8 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         const auto analysis_live=live+value_states.retained_bytes;
         TreeCheckBudget assignment_budget(remaining(analysis_live));
         std::vector<ExpressionEvaluation> assignments;
+        static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
         assignment_budget.Array(assignments,tree.expressions.size());
-        for(auto& effect:assignments){assignment_budget.Step();effect=ExpressionEvaluation::kRequired;}
         for(const auto& definition:result.flow.definitions) {
           assignment_budget.Step();if(definition.write&&(definition.kind==FlowDefinitionKind::kAssignment||
               definition.kind==FlowDefinitionKind::kInitializer))
