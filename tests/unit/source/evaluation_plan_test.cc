@@ -1,4 +1,4 @@
-#include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_flow.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -72,6 +72,36 @@ class Fixture {
   }
   analysis::ValueProgram graph;
 };
+
+void CheckedNormalPlan() {
+  Fixture fixture;
+  fixture.Read();
+  fixture.Return({1});
+  fixture.graph.blocks = {{{0}, 2, {0}, 0}};
+  const auto built = CheckedNormalEvaluation::Build(fixture.graph);
+  const auto& checked = std::get<CheckedNormalEvaluation>(built);
+  const auto& plan = checked.Plan();
+  const auto full_work = std::get<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan));
+  Check(full_work > 1);
+
+  auto changed = plan;
+  changed.operations.clear();
+  const auto other_graph = fixture.graph;
+  {
+    const ScopedNormalEvaluation reuse(checked);
+    Check(std::get<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)) == 1);
+    Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan, {0, 0})) ==
+        EvaluationError::kWorkLimit);
+    Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, changed)) ==
+        EvaluationError::kInvalidGraph);
+    Check(std::get<std::uint64_t>(VerifyEvaluationPlan(other_graph, plan)) == full_work);
+    ++fixture.graph.cfg_revision.value;
+    Check(std::get<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)) ==
+        EvaluationError::kRevision);
+    --fixture.graph.cfg_revision.value;
+  }
+  Check(std::get<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)) == full_work);
+}
 
 void ConstructorProtocol() {
   using namespace analysis;
@@ -473,6 +503,7 @@ void ClassCreation(unsigned count, bool absent, bool barrier) {
 
 }
 int main() {
+  CheckedNormalPlan();
   ConstructorProtocol();
   // Import support must not authorize a made-up ordinary write expression.
   Check(!DescribeEvaluation(analysis::ValueDefineAccessor{}));

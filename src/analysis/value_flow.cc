@@ -413,16 +413,23 @@ std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow
 
 PhasedAvailabilityScope::PhasedAvailabilityScope(const ValueProgram& graph,
     SemanticBudget budget)
-    : previous_(active_), graph_(graph) {
-  if (!graph.phases.empty()) {
+    : previous_(active_), graph_(graph), proof_(Find(graph)) {
+  if (!proof_ && !graph.phases.empty()) {
     auto checked = VerifyAvailability(graph, budget);
-    if (auto* proof = std::get_if<ValueFlowProof>(&checked))
-      proof_.emplace(std::move(*proof));
+    if (auto* proof = std::get_if<ValueFlowProof>(&checked)) {
+      owned_.emplace(std::move(*proof));
+      proof_ = &*owned_;
+    }
   }
   active_ = this;
 }
 PhasedAvailabilityScope::~PhasedAvailabilityScope() { active_ = previous_; }
+const ValueFlowProof* PhasedAvailabilityScope::Find(const ValueProgram& graph) {
+  if (!active_ || &active_->graph_ != &graph || !active_->proof_) return nullptr;
+  const auto* proof = active_->proof_;
+  return proof->revision == graph.revision && proof->cfg_revision == graph.cfg_revision ? proof : nullptr;
+}
 std::size_t PhasedAvailabilityScope::Bytes() const {
-  return proof_ ? proof_->dominators.nodes.capacity() * sizeof(DominatorNode) : 0;
+  return owned_ ? owned_->dominators.nodes.capacity() * sizeof(DominatorNode) : 0;
 }
 }  // namespace abcd::analysis

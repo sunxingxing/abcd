@@ -114,6 +114,17 @@ int main() {
     const auto& proof = std::get<PhasedValueFlowProof>(checked);
     const PhasedAvailabilityScope shared(graph, {});
     Check(shared.Work() == proof.work);
+    Check(PhasedAvailabilityScope::Verified(graph));
+    {
+      const PhasedAvailabilityScope borrowed(graph, {0, 0});
+      Check(borrowed.Bytes() == 0 && borrowed.Work() == 0);
+      Check(PhasedAvailabilityScope::Verified(graph));
+      ++graph.revision.value;
+      Check(!PhasedAvailabilityScope::Verified(graph));
+      Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)) ==
+            ValueAvailabilityError::kInvalidGraph);
+      --graph.revision.value;
+    }
     const auto reused = std::get<PhasedValueFlowProof>(
         VerifyPhasedValueFlow(graph, {shared.Bytes(), graph.blocks.size()}));
     Check(reused.work < proof.work);
@@ -125,6 +136,7 @@ int main() {
     }
     auto edited = graph;
     Check(!ReplaceUse(edited, {2}, ValueId{1}));
+    Check(!PhasedAvailabilityScope::Verified(edited));
     Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(edited)) ==
           ValueAvailabilityError::kUnavailableValue);
   }
