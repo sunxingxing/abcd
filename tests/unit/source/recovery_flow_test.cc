@@ -676,6 +676,14 @@ void PreservedInitializations() {
     Check(std::get<TreeStructureError>(AnalyzeFlowReadCoverage(flow,live,{coverage.allocated_bytes,coverage.work-1}))==TreeStructureError::kWorkLimit);
     const std::array<LiveBinding,1> queries{{{{2},{0}}}};
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
+    auto order = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    Check(order.declarations == initialized.declarations);
+    auto other = flow;
+    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(other, queries, std::move(order), {})) ==
+          TreeStructureError::kOwnership);
+    const auto reused = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow, queries, std::move(order), {}));
+    Check(reused.completed == initialized.completed);
+    Check(reused.work < initialized.work);
     const std::array<std::optional<SymbolId>,2> storage={std::nullopt,SymbolId{0}};
     const auto result=std::get<StorageInitializations>(PlanStorageInitializations(flow,live,initialized,storage));
     Check(bool(result.blocked[1])==bypass);Check(result.stores[1].has_value()==!bypass);
