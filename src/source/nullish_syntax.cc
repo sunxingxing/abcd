@@ -662,7 +662,7 @@ struct StatementChoice {
 };
 std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const StatementMeaning& input,
     const std::vector<TextId>& texts,const std::vector<PostfixPath>& paths,const NullishSyntax* plan=nullptr,
-    std::optional<PrivateReads>* reads=nullptr,TreeCheckBudget* budget=nullptr,std::optional<StmtId> root={}) {
+    std::optional<PrivateReads>* reads=nullptr,TreeCheckBudget* budget=nullptr,std::optional<StmtId> effect_scope={}) {
   auto meaning=input;
   std::optional<ExprId> continuation,continued_assignment;
   if(!meaning.reference)return {};
@@ -725,7 +725,7 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
     syntax=ComposeOptional(tree,statement->statement,*meaning.reference,nil.formation.expression,paths,*plan,*reads,*budget,other.transported_assignment);
   if(!syntax || nil.effects || absent.effects)return {};
   if(other.effects) {
-    if(!reads || !budget || !root)return {};
+    if(!reads || !budget || !effect_scope)return {};
     if(!*reads)reads->emplace(tree,*budget);
     if(const auto* symbol=std::get_if<SymbolId>(&*meaning.reference)) {
       // Native member syntax reads its base before evaluating the key. The
@@ -734,7 +734,7 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
       if(!(*reads)->Private(tree,*symbol))return {};
       const auto formed_writes=nil.formation.expression ?
           (*reads)->WritesWithin(*symbol,*nil.formation.expression,*budget) : 0;
-      if((*reads)->WritesWithin(*symbol,*root,*budget)!=formed_writes)return {};
+      if((*reads)->WritesWithin(*symbol,*effect_scope,*budget)!=formed_writes)return {};
     }
     const bool representable=std::visit([&](auto& projection){using T=std::decay_t<decltype(projection)>;
       if constexpr(std::is_same_v<T,OptionalMemberSyntax> || std::is_same_v<T,OptionalCallSyntax>) {
@@ -929,8 +929,11 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
     }
     for (const auto id : region) { budget.Step(); members[id.value] = 0; }
     if (!closed || !transfer) continue;
-    auto chosen = ChooseStatement(tree, discarded[entry.value], texts, paths);
-    if (!chosen) chosen = ChooseStatement(tree, assigned[entry.value], texts, paths);
+    // The guard's following siblings also belong to this checked region.
+    // Reuse the label's enclosing syntax to check all writes to the callee
+    // snapshot before emitting the guarded effects at the first argument.
+    auto chosen = ChooseStatement(tree, discarded[entry.value], texts, paths, &plan, &reads, &budget, label);
+    if (!chosen) chosen = ChooseStatement(tree, assigned[entry.value], texts, paths, &plan, &reads, &budget, label);
     if (!chosen) continue;
     const auto access = GuardedAccess(tree, chosen->syntax);
     if (!access) continue;

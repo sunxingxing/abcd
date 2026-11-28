@@ -163,6 +163,41 @@ struct Syntax {
     const auto branch=Add(IfStmt{Guard(callee,Store(callee,Add(MemberExpr{Read({0}),NameId{2}}))),Block({}),Block(body)});
     Body({branch});return branch;
   }
+  StmtId ForwardGuard(unsigned count, bool split, bool empty = false, bool mutate = false) {
+    const auto callee = Temporary();
+    const NameId tick{static_cast<std::uint32_t>(tree.names.size())};
+    tree.names.push_back(u"tick");
+    const NameId value{static_cast<std::uint32_t>(tree.names.size())};
+    tree.names.push_back(u"value");
+    const auto label = Block({});
+    tree.labels.push_back(label);
+    const auto leave = [&] { return Block({Add(BreakStmt{label, LabelId{0}})}); };
+    const auto formation = Store(callee, Add(MemberExpr{Read({0}), NameId{2}}));
+    const auto nil = Add(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
+        formation, Add(TreeLiteral{NullLiteral{}})});
+    const auto absent = Add(BinaryExpr{analysis::BinaryOperator::kStrictEqual, Read(callee), Undefined()});
+    const auto root = Add(IfStmt{nil, leave(), {}});
+    std::vector<StmtId> body{root, Add(IfStmt{absent, leave(), {}})};
+    for (unsigned i = 0; i < count; ++i) {
+      const auto first = static_cast<std::uint32_t>(tree.arguments.size());
+      tree.arguments.push_back(Add(TreeLiteral{IntegerLiteral{static_cast<std::int32_t>(i)}}));
+      auto effect = Add(CallExpr{Add(MemberExpr{Read({0}), tick}), {first, 1}, CallReference::kMember});
+      if (mutate) effect = Store(callee, effect);
+      auto statement = Add(ExpressionStmt{effect});
+      body.push_back(split ? Block({statement}) : statement);
+    }
+    const auto first = static_cast<std::uint32_t>(tree.arguments.size());
+    if (!empty) tree.arguments.push_back(Add(MemberExpr{Read({0}), value}));
+    body.push_back(Add(ExpressionStmt{Add(CallExpr{Read(callee), {first, empty ? 0U : 1U},
+        CallReference::kGuardedMember})}));
+    auto& block = std::get<BlockStmt>(tree.statements[label.value].statement);
+    block.first_child = static_cast<std::uint32_t>(tree.children.size());
+    block.child_count = static_cast<std::uint32_t>(body.size());
+    block.label = LabelId{0};
+    tree.children.insert(tree.children.end(), body.begin(), body.end());
+    Body({label});
+    return root;
+  }
 
 };
 NullishSyntax Plan(const FunctionTree& tree){auto result=PlanNullishSyntax(tree);Check(std::holds_alternative<NullishSyntax>(result));return std::get<NullishSyntax>(std::move(result));}
@@ -230,6 +265,22 @@ int main() {
   }
   for(unsigned barrier=0;barrier<3;++barrier) {
     Syntax syntax;const auto root=syntax.ArgumentProgram(2,false,barrier==0,barrier==1,barrier==2);
+    Check(!Plan(syntax.tree).statement_projections[root.value]);
+  }
+  for (const auto count : {1U, 3U}) for (const bool split : {false, true}) {
+    Syntax syntax;
+    const auto root = syntax.ForwardGuard(count, split);
+    const auto plan = Plan(syntax.tree);
+    Check(plan.statement_forms[root.value] == NullishStatementForm::kProgram);
+    const auto& projected = std::get<OptionalCallSyntax>(*plan.statement_projections[root.value]);
+    Check(projected.effects.has_value());
+    std::ostringstream source;
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree, source)));
+    std::cout << nlohmann::json{{"mode", "forward-guard"}, {"count", count}, {"source", source.str()}} << '\n';
+  }
+  for (const bool empty : {false, true}) {
+    Syntax syntax;
+    const auto root = syntax.ForwardGuard(1, false, empty, !empty);
     Check(!Plan(syntax.tree).statement_projections[root.value]);
   }
   for(const bool captured:{false,true}) {

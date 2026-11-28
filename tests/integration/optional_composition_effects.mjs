@@ -2,7 +2,37 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 const outputs=execFileSync(process.argv[2],{encoding:'utf8'}).trim().split('\n').map(JSON.parse);
 let cases=0;
-for(const {source,computed,mode} of outputs.filter(x=>x.source)){
+for(const {source,computed,mode,count} of outputs.filter(x=>x.source)){
+ if(mode==='forward-guard'){
+  const generated=(0,eval)(source);
+  const observe=fn=>{
+   const results=[];
+   for(const kind of ['null','undefined','callable','noncallable'])for(let failure=0;failure<=count+3;++failure){
+    const trace=[],fault={};let step=0;
+    const touch=label=>{trace.push(label);if(++step===failure)throw fault;};
+    const input={
+     tick(i){touch(['tick',i,this===input]);},
+     get value(){touch('argument');return 42;},
+     get m(){
+      touch('getter');
+      if(kind==='null')return null;
+      if(kind==='undefined')return undefined;
+      if(kind==='noncallable')return 0;
+      return function(argument){touch(['call',this===input,argument]);};
+     },
+    };
+    let outcome;
+    try{outcome=['return',fn(input)];}catch(error){outcome=['throw',error===fault?'fault':error.name];}
+    results.push([trace,outcome]);
+   }
+   return results;
+  };
+  const effects=input=>{for(let i=0;i<count;++i)input.tick(i);return input.value;};
+  const oracle=input=>{input.m?.(effects(input));};
+  const expected=observe(oracle);assert.deepEqual(observe(generated),expected);cases+=expected.length;
+  assert.notDeepEqual(observe(input=>{for(let i=0;i<count;++i)input.tick(i);input.m?.(input.value);}),expected);
+  continue;
+ }
  if(mode==='loop-chain'||mode==='guarded-loop-chain') {
   const generated=(0,eval)(source),oracle=mode==='guarded-loop-chain' ? input=>input.get?.()?.next?.m : input=>input?.next?.next?.m;
   const observe=fn=>{
@@ -34,4 +64,4 @@ for(const {source,computed,mode} of outputs.filter(x=>x.source)){
  const early=input=>{if(input===null||input===undefined)return undefined;const method=input.m;for(let i=0;i<3;++i)input.tick(i);return method.call(input);};
  assert.notDeepEqual(observe(early),expected);
 }
-console.log(JSON.stringify({cases,mutants:6}));
+console.log(JSON.stringify({cases,mutants:10}));
