@@ -184,11 +184,6 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               budget.Step();dependency(NodeId{operand.value},target,DependencyKind::kEffects,{});
             });
         }
-        if(provenance_required)for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
-          budget.Step();guard={completion?FlowLink(*edge):FlowLink{},false};
-          dependency(event_node(flow.edges[*edge].from),target,DependencyKind::kProvenance,{});
-          guard={};
-        }
       }
       // An erased raw guard contributes no source throw edge. Its exclusion
       // still depends on the held read's value and execution context. Publish
@@ -672,6 +667,16 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             budget.Step();propagate(dependencies[*edge]);
           }
           for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next){budget.Step();propagate(dependencies[*edge]);}
+          // Completion provenance uses the existing source edges. Withdraw
+          // proofs through active successors when their predecessor changes,
+          // and through newly activated successors below.
+          if(provenance_required&&source.value>=event_offset) {
+            const auto point=source.value-event_offset;
+            for(auto edge=flow.events[point].outgoing;edge;edge=flow.edges[*edge].outgoing) {
+              budget.Step();
+              if(!completion||executable[*edge])invalidate(event_node(flow.edges[*edge].to));
+            }
+          }
         }
         if(source.value>=event_offset) {
           if(!completion)continue;
@@ -707,6 +712,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                 budget.Step();const auto& clause=initialization->clauses[*item];update_initialization(clause.target,initialization_input(clause.input));
               }
               if(!reached[route.to.value]){reached[route.to.value]=1;enqueue(event_node(route.to));}
+              if(provenance_required&&changed[source.value])invalidate(event_node(route.to));
               for(auto item=guarded[*edge];item;item=dependencies[*item].guarded_next){budget.Step();propagate(dependencies[*item]);}
             }
             for(auto item=invalidation_heads[*edge];item;item=invalidations[*item].next) {
