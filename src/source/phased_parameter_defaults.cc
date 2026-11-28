@@ -869,7 +869,9 @@ std::variant<std::shared_ptr<const PhasedParameterDefaults>,
 PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
                                const abc::FrameLayout& f, std::uint32_t l,
                                SemanticBudget q) {
-  auto proof = ProvePhasedParameterDefaults(p, b, f, l, q);
+  const auto protocol = p.ForOfInput();
+  auto proof = ProvePhasedParameterDefaults(p, protocol ? protocol->body : b,
+                                            f, l, q);
   if (const auto* e = std::get_if<Error>(&proof)) return *e;
   auto c = std::get<PhasedParameterCertificate>(std::move(proof));
   if (sizeof(PhasedParameterDefaults) > q.bytes - c.allocated_bytes)
@@ -879,8 +881,10 @@ PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
     TreeCheckBudget allocation(q);
     allocation.Admit(c.allocated_bytes, 1);
     allocation.Admit(1, sizeof(PhasedParameterDefaults));
+    std::optional<abc::MethodBody> body;
+    if (!protocol) body.emplace(std::move(b));
     auto owner = std::shared_ptr<PhasedParameterDefaults>(
-        new PhasedParameterDefaults(std::move(p), std::move(b), f,
+        new PhasedParameterDefaults(std::move(p), std::move(body), f,
                                     std::move(c)),
         std::default_delete<PhasedParameterDefaults>{},
         RecoveryAllocator<PhasedParameterDefaults>{allocation});
@@ -903,21 +907,26 @@ PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
     return Error::kResourceLimit;
   }
 }
+const abc::MethodBody& PhasedParameterDefaults::Body() const {
+  return body_ ? *body_ : original_.ForOfInput()->body;
+}
+
 std::variant<PhasedParameterResidual, PhasedParameterError>
 PhasedParameterDefaults::Residual(SemanticBudget q) const {
+  const auto& body = Body();
   auto check =
-      VerifyPhasedParameterDefaults(original_, body_, frame_, evidence_, q);
+      VerifyPhasedParameterDefaults(original_, body, frame_, evidence_, q);
   if (const auto* e = std::get_if<Error>(&check)) return *e;
-  const auto bytes = body_.instructions.size() * sizeof(abc::BodyInstruction) +
-                     body_.tries.size() * sizeof(abc::TryRegion) +
-                     body_.handlers.size() * sizeof(abc::CatchHandler);
+  const auto bytes = body.instructions.size() * sizeof(abc::BodyInstruction) +
+                     body.tries.size() * sizeof(abc::TryRegion) +
+                     body.handlers.size() * sizeof(abc::CatchHandler);
   if (bytes > q.bytes) return Error::kResourceLimit;
   const auto work = std::get<std::uint64_t>(check);
-  const auto copying = body_.instructions.size() + body_.tries.size() +
-                       body_.handlers.size() + evidence_.defaults.size();
+  const auto copying = body.instructions.size() + body.tries.size() +
+                       body.handlers.size() + evidence_.defaults.size();
   if (copying > q.work - work) return Error::kWorkLimit;
   try {
-    auto result = body_;
+    auto result = body;
     const auto& g = original_.Graph();
     for (const auto& d : evidence_.defaults) {
       auto& site = result.instructions[d.decision.value];
@@ -940,7 +949,7 @@ PhasedParameterDefaults::Residual(SemanticBudget q) const {
       }
       const auto target = g.edges[d.provided.value].target;
       const auto instruction = g.phases[target.value].instruction;
-      const auto pc = body_.instructions[instruction.value].offset;
+      const auto pc = body.instructions[instruction.value].offset;
       const auto delta = std::int64_t(pc.value) - site.offset.value;
       site.decoded.opcode = jump;
       site.decoded.accumulator_read = false;

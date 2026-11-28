@@ -1,6 +1,8 @@
 #ifndef ABCD_SOURCE_PHASED_PARAMETER_DEFAULTS_H_
 #define ABCD_SOURCE_PHASED_PARAMETER_DEFAULTS_H_
 
+#include <optional>
+
 #include "phased_body.h"
 #include "tree_checks.h"
 
@@ -69,13 +71,9 @@ struct PhasedParameterResidual {
 };
 class PhasedParameterDefaults {
  public:
-  static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
-                      PhasedParameterError>
-  Build(PhasedBody, abc::MethodBody, const abc::FrameLayout&, std::uint32_t,
-        analysis::SemanticBudget = {});
   const PhasedParameterCertificate& Evidence() const { return evidence_; }
   const PhasedBody& Original() const { return original_; }
-  const abc::MethodBody& Body() const { return body_; }
+  const abc::MethodBody& Body() const;
   const abc::FrameLayout& Frame() const { return frame_; }
   std::span<const SignatureString> Strings() const { return strings_; }
   std::variant<PhasedParameterResidual, PhasedParameterError> Residual(
@@ -84,14 +82,23 @@ class PhasedParameterDefaults {
   std::uint64_t Work() const { return evidence_.work; }
 
  private:
-  PhasedParameterDefaults(PhasedBody p, abc::MethodBody b, abc::FrameLayout f,
+  // The file reader passes the same decoded input used to build the phases.
+  // Only this handoff may select the protocol's owned copy by construction.
+  friend class FilePhasedFunction;
+  static std::variant<std::shared_ptr<const PhasedParameterDefaults>,
+                      PhasedParameterError>
+  Build(PhasedBody, abc::MethodBody, const abc::FrameLayout&, std::uint32_t,
+        analysis::SemanticBudget = {});
+
+  PhasedParameterDefaults(PhasedBody p, std::optional<abc::MethodBody> b,
+                          abc::FrameLayout f,
                           PhasedParameterCertificate c)
       : original_(std::move(p)),
         body_(std::move(b)),
         frame_(f),
         evidence_(std::move(c)) {}
   PhasedBody original_;
-  abc::MethodBody body_;
+  std::optional<abc::MethodBody> body_;
   abc::FrameLayout frame_;
   PhasedParameterCertificate evidence_;
   std::vector<SignatureString> strings_;
