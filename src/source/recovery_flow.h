@@ -628,6 +628,7 @@ class RecoveryFlowInputs {
 // initialization and original normal-value facts. The full operation/completion
 // projection is still a migration gap; this view must not duplicate ISA rules.
 class CanonicalBindingProjection;
+class CanonicalRecoveryOrder;
 struct LegacyFlowProjection {
   std::span<const std::optional<SymbolId>> aliases;
   std::span<const std::optional<PrimitiveId>> literals;
@@ -672,6 +673,7 @@ struct LegacyFlowProjection {
   // Synchronous borrow for an immutable tree and its original flow.
   const RecoveryFlowInputs* checked_inputs = nullptr;
   const CanonicalBindingProjection* canonical_bindings = nullptr;
+  const CanonicalRecoveryOrder* canonical_order = nullptr;
   [[nodiscard]] std::optional<PrimitiveId> ReadLiteral(ExprId expression,SymbolId binding) const {
     if(!read_literals.empty()&&read_literals[expression.value])return read_literals[expression.value];
     return literals[binding.value];

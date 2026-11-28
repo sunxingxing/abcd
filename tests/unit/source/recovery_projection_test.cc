@@ -248,6 +248,14 @@ void FixedRecoveryInputs() {
     const auto expected = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, direct_budget);
     const auto order = CanonicalRecoveryOrder::Verify(edited.tree, edited_input.postorder, incremental_budget);
     Check(order.has_value());
+    std::vector<ExprId> children;
+    for (const auto expression : edited_input.postorder) {
+      children.clear();
+      VisitExpressionChildren(edited.tree, edited.tree.expressions[expression.value].expression,
+          [&](ExprId child) { children.push_back(child); });
+      const auto indexed = order->Children(expression);
+      Check(indexed && std::ranges::equal(*indexed, children));
+    }
     edited_input.canonical_order = &*order;
     const auto actual = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, incremental_budget);
     TreeCheckBudget identity_budget({});
@@ -274,6 +282,11 @@ void FixedRecoveryInputs() {
   Check(!a.flow.bindings.front().stable_entry && edit.flow.bindings.front().stable_entry);
   Check(b.flow.scopes->lexical != a.flow.scopes->lexical);
   Check(a.initialized_reads == b.initialized_reads && a.expressions.kinds == b.expressions.kinds);
+  auto mismatched = fixture.Projection();
+  mismatched.canonical_order = &*canonical;
+  auto foreign_tree = fixture.tree;
+  Check(!canonical->MatchesTree(foreign_tree));
+  Check(std::get<TreeStructureError>(BuildRecoveryFlow(foreign_tree, mismatched)) == TreeStructureError::kOwnership);
 
   auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(a.flow));
   const RecoveryFlow other_flow = a.flow;

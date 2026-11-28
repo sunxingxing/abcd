@@ -165,6 +165,23 @@ authorized. Linked specialist contracts remain binding.
   Account honestly for dense inputs/output; use compact representations and
   resource limits, never discarded semantics. Small slow test oracles are OK.
 - Test 200/201 and geometric scaling; follow `docs/design/algorithms.md`.
+- Assign each reusable topology, immutable index, and proof to one analysis
+  owner. Borrow existing incoming and outgoing edges and pass checked results
+  to later stages. Key reuse by the graph and plan revisions and by any edge,
+  scope, exception, or evaluation assumptions the result depends on. Retain
+  validation of each consumer's independent obligations.
+- Give graph events and edges stable identities across incremental edits when
+  their meaning survives. Keep structural membership separate from execution
+  enabled by a proof. Propagate both additions and removals to dependent facts,
+  including reopened exception paths and invalidated initialization. Stage
+  tentative changes before publication and compare incremental results against
+  a fresh construction on representative edits. Use fresh construction while
+  an edit lacks a complete incremental publication path.
+- Match the input, executable configuration, selection, and worker count when
+  measuring an optimization. Measure calls versus actual builds or solves,
+  exclusive thread CPU, wall time, and waiting separately. Check output bytes
+  and report measured peak RSS on authorized full-corpus runs. State the sample
+  or full-run scope of each result and preserve the matched evidence.
 
 ## 3. Function Tasks
 - Default asynchronous, parallel, lazy function decompilation: proven bounded
@@ -177,6 +194,11 @@ authorized. Linked specialist contracts remain binding.
   Follow `docs/design/method-tasks.md` for cancellation, eviction, failure and
   ownership contracts. Sync/single-worker modes wrap this system; engine
   concurrency is distinct from recovered JS async semantics.
+- Use the common in-process limits and cancellation points for method recovery.
+  Warn at 1 second, stop the current method after 2 seconds, and bound its
+  private working storage to 64 MiB. Continue with independent methods and
+  records. Use shared allocator accounting for covered storage and reserve
+  separate work counters for diagnostics and complexity verification.
 
 ## 4. Maintainability and Tests
 - Use concise Prompt-in-Code comments at semantic, algorithm, version, ownership
@@ -191,7 +213,11 @@ authorized. Linked specialist contracts remain binding.
 
 ## 5. Corpus Validation
 - Include paired and batch corpora; actual local roots are currently
-  /Users/sun/abcd/samples/abc_with_code and /Users/sun/abcd/samples/abc.
+  `/Users/sun/abcd/samples/abc_with_code`, `/Users/sun/abcd/samples/abc`, and
+  the external corpus under `/Users/sun/abc`. Keep confirmed dynamic and static
+  inputs in their respective `dynamic/` and `static/` trees, preserving relative
+  paths. Prioritize dynamic ABC recovery. Check readers before changing paths
+  and retain paths still used by concurrent validation.
 - Static ABC is temporarily unsupported. Persist classification, content hash,
   detector revision and evidence in `tests/corpus/abc-index.json`; reuse valid
   static classifications without repeated detection. Never modify input ABCs.
