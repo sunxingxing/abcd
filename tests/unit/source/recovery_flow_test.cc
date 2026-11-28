@@ -709,11 +709,75 @@ void RefinedInitializations() {
           std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(compact,anchors)).first);
     if(inert) {
       auto before_insert=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
-      Link(flow,1,read);flow.edges.back().completion=FlowCompletion::kThrow;
-      Check(flow.ActiveEdgeCount()==read+1 && flow.edges.size()==read+bypasses+2);
+      TreeCheckBudget edits({});
+      const std::array restore{FlowEdgeActivity{0,true}};
+      ApplyFlowEdgeActivity(flow,restore,edits);
+      Check(flow.ActiveEdgeCount()==read+1 && flow.edges.size()==read+bypasses+1);
       Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
           std::move(before_insert),{}))==TreeStructureError::kOwnership);
       Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow)).Completed({0},{read}));
+    } else {
+      const std::array replace{FlowEdgeActivity{0,true},FlowEdgeActivity{read+bypasses,false}};
+      const auto prior=flow.TopologyStamp();
+      const auto from=flow.events[1].outgoing,to=flow.events[read].incoming;
+      for(const analysis::SemanticBudget limit : {analysis::SemanticBudget{0,UINT64_MAX},
+            analysis::SemanticBudget{1024,3}}) {
+        bool failed=false;
+        try {TreeCheckBudget quota(limit);ApplyFlowEdgeActivity(flow,replace,quota);}
+        catch(TreeStructureError error) {
+          failed=error==(limit.bytes?TreeStructureError::kWorkLimit:TreeStructureError::kResourceLimit);
+        }
+        Check(failed && flow.TopologyStamp()==prior && !flow.edges.front().active &&
+            flow.edges.back().active && flow.events[1].outgoing==from && flow.events[read].incoming==to);
+      }
+      auto before_replace=std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+      TreeCheckBudget edits({});
+      ApplyFlowEdgeActivity(flow,replace,edits);
+      Check(flow.edges.front().active && !flow.edges.back().active &&
+          flow.TopologyStamp().retired==prior.retired && flow.TopologyStamp()!=prior);
+      Check(std::get<TreeStructureError>(AnalyzeFlowInitializationQueries(flow,{},
+          std::move(before_replace),{}))==TreeStructureError::kOwnership);
+      Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow)).Completed({0},{read}));
+    }
+  }
+}
+void CompletionActivityOracle() {
+  const FunctionTree tree{};
+  for(const unsigned size:{1U,2U,200U,201U,400U,800U}) {
+    RecoveryFlow flow;
+    flow.events.resize(size);
+    for(unsigned from=0;from<size;++from) {
+      for(const auto to:{from,(from+1)%size,(from*3)%size}) Link(flow,from,to);
+    }
+    std::vector<std::uint8_t> active(flow.edges.size(),1);
+    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,{},{},{},active)));
+    for(unsigned round=0;round<4;++round) {
+      std::vector<FlowEdgeActivity> edits;
+      for(std::uint32_t i=0;i<flow.edges.size();++i) if((i+round)%3!=0) {
+        active[i]=!active[i];edits.push_back({i,active[i]!=0});
+      }
+      auto rejected=flow;
+      TreeCheckBudget quota({});
+      ApplyFlowEdgeActivity(flow,edits,quota);
+      bool limited=false;
+      try {
+        TreeCheckBudget limited_budget({quota.Bytes(),quota.Work()-1});
+        ApplyFlowEdgeActivity(rejected,edits,limited_budget);
+      }catch(TreeStructureError error) {limited=error==TreeStructureError::kWorkLimit;}
+      Check(limited);
+      std::vector<FlowLink> incoming(size),outgoing(size);
+      for(std::uint32_t i=0;i<flow.edges.size();++i) {
+        const auto& edge=flow.edges[i];
+        const auto& saved=rejected.edges[i];
+        Check(saved.active!=edge.active||((i+round)%3==0));
+        Check(edge.active==(active[i]!=0));
+        if(!edge.active)continue;
+        Check(edge.incoming==incoming[edge.to.value]&&edge.outgoing==outgoing[edge.from.value]);
+        incoming[edge.to.value]=outgoing[edge.from.value]=FlowLink(i);
+      }
+      for(unsigned point=0;point<size;++point) {
+        Check(flow.events[point].incoming==incoming[point]&&flow.events[point].outgoing==outgoing[point]);
+      }
     }
   }
 }
@@ -3888,4 +3952,4 @@ int main(int argc,char** argv){
   if(argc==2&&std::string_view(argv[1])=="--activation") {
     CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();return 0;
   }
-  ScopedCopyRoots();ScopedCopyOracle();InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();InitializedRepresentatives();GroupRepresentatives();ReadConstants();StorageScopePreference();AvailableCopyOracle();TransitiveCopyOracle();CompletionCycles();LocalCompletionOracle();StatementObservationOracle();StatementEntryOracle();InitializationInvalidation();PassContracts();PassPrerequisites();StablePassAttempts();SnapshotCheckpoints();StableValues();ExpressionConstants();ConstantEquations();SourceScopeOracle();BindingNameOracle();SourceNameOracle();RetirementOracle();SpellingOracle();StorageNameOracle();StoragePrerequisitePreference();StorageInitializationSubsets();StorageNameHoles();InitialValueObligations();ProjectedBindingRetirement();DefinitionSites();DeclarationValues();GroupOracle();RefinedInitializations();ActualRecoveryChanges();DomainStableAttempts();ProgressWitnesses();DependencyWorklist();SemanticBackEdges();BindingMapNormalization();AllocationOrdering();UniversalObservations();CompletionDominance();PreservedInitializations();SourceEvents();BindingPreferenceInputs();SmallGraphs();DemandGraphs();Scaling();}
+  ScopedCopyRoots();ScopedCopyOracle();InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();InitializedRepresentatives();GroupRepresentatives();ReadConstants();StorageScopePreference();AvailableCopyOracle();TransitiveCopyOracle();CompletionCycles();LocalCompletionOracle();StatementObservationOracle();StatementEntryOracle();InitializationInvalidation();PassContracts();PassPrerequisites();StablePassAttempts();SnapshotCheckpoints();StableValues();ExpressionConstants();ConstantEquations();SourceScopeOracle();BindingNameOracle();SourceNameOracle();RetirementOracle();SpellingOracle();StorageNameOracle();StoragePrerequisitePreference();StorageInitializationSubsets();StorageNameHoles();InitialValueObligations();ProjectedBindingRetirement();DefinitionSites();DeclarationValues();GroupOracle();RefinedInitializations();ActualRecoveryChanges();DomainStableAttempts();ProgressWitnesses();DependencyWorklist();SemanticBackEdges();BindingMapNormalization();AllocationOrdering();UniversalObservations();CompletionDominance();CompletionActivityOracle();PreservedInitializations();SourceEvents();BindingPreferenceInputs();SmallGraphs();DemandGraphs();Scaling();}
