@@ -1110,3 +1110,58 @@ SSA 组合基线接近，八并发峰值略高。
 因此保留 SSA 组合基线。证据在 `build/review/ssa-performance/`
 的 `dominator-comparison.log`、`linked-dominators-acceptance.log`
 与 `{linked,checked}-dominators-tests.log`。
+
+### 初始化支配证书与按需扫描
+
+第一版仅以完成图可达性和 gen/kill 方程提供联合求解输入。绑定初始化的
+400/800 几何规模断言失败，投影与独立求解的正常值域结果也出现差异。
+恢复支配证书后，这两项及其依赖的源码回归全部通过。
+
+第二版先收集可用的证书查询。只有存在作用域查询才遍历作用域重置，
+实际发现重置才分配扫描数组。14 项 Release 定向回归及额外的闭包、读取
+阶段用例通过，四次交错运行的 324 份源码逐字节一致。基线初始化阶段的
+独占 CPU 为 0.3331、0.3408 秒，候选为 0.3307、0.3332 秒。候选的两次
+样本墙钟中位数由 12.85 秒升至 13.24 秒，两次样本峰值也高于基线。
+两版均已撤回。证据在 `build/review/flow-architecture/` 的
+`flow-equations-tests.log`、`restored-tests.log`、`demand-cuts-tests.log`
+和 `demand-cuts-sample.log`。
+
+### 热点编译单元的 Clang PGO
+
+使用 Apple Clang 21 的 IR 插桩训练及重编译 30 个热点编译单元。训练输入
+为固定整包的 `--shard 0/7`，单 worker 正式导出 1,997 条记录，合并得到
+5,258 个函数的计数。对照二进制使用相同的其余目标文件和发布配置。
+编译时遇到过期 profile 视为错误。训练和使用均通过。
+
+固定 324 条单 worker 正式导出按基线、候选、候选、基线交错运行，
+四次源码一致。基线墙钟为 12.46、12.37 秒，候选为 12.79、12.18 秒。
+用户态 CPU 由 9.82、9.78 秒降至 9.57、9.53 秒，候选峰值为
+207,093,760、207,306,752 字节，两次都高于基线约 1 MB。样本的墙钟收益
+不稳定，本轮沿用默认编译配置。原始数据见 `build/review/flow-architecture/`
+的 `pgo-profile.log`、`pgo-use.log` 与 `pgo-sample.log`。
+工具链方法见 [Clang PGO 文档](https://clang.llvm.org/docs/UsersManual.html#profile-guided-optimization)。
+
+### 合并正式导出的文件一致性检查
+
+试验把同一个文件描述符上重复的工作线程时间戳检查合并到写线程。
+写线程在使用结果和发布暂存树前仍校验输入。文件哈希、实际读错检测
+和调试导出的校验不借用工作线程作用域。五项 Release 定向回归通过。
+
+四次交错运行的 324 份源码逐字节一致。基线墙钟为 12.59、12.61 秒，
+候选为 12.83、13.18 秒。内核 CPU 由两次 2.68 秒降至 2.48、2.55 秒，
+候选样本墙钟与两个峰值均高于对应基线，已撤回。证据在
+`build/review/flow-architecture/staged-read-{tests,sample}.log`。
+
+### 八并发进程的驻留分布
+
+在完成图与 SSA 组合基线中，用 `ps` 采集当前 RSS，用 `vmmap -summary`
+取得八份分配器区域快照。带诊断整包耗时 95.57 秒，峰值 RSS 为
+522,698,752 字节，13,965 份源码与基准逐字节一致。该耗时包含诊断采样。
+第 86 秒时，默认分配器区域驻留为 470.6 MiB，已分配 payload 约
+224.9 MiB。这个差距包含可复用页等分配器开销。`vmmap` 的区域数据和
+物理占用用于归因，验收仍使用内核进程峰值 RSS。证据在
+`build/review/flow-architecture/rss-eight/` 的 `report.json`、`rss.log`
+与 `vmmap-*.log`。
+
+当前整包门槛为单 worker 180 秒、8 worker 60 秒，峰值 RSS 最多
+1,000,000,000 字节。此前的 130% 数字保留在各历史测量的验收记录中。

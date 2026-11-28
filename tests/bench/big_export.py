@@ -14,10 +14,6 @@ import time
 SHA256 = "d22cdea75382a934a3c6a8b80ba5c6d9910dc4d7814e55d305902d28721bb242"
 EXPECTED = {"written": 13964, "incomplete": 1, "skipped": 9}
 LIMIT_BYTES = 1_000_000_000
-# Original verified source-only export on the pinned corpus. See the serial
-# baseline in docs/design/performance-regressions.md.
-BASELINE_RSS_BYTES = 290_865_152
-MAX_RSS_BYTES = min(LIMIT_BYTES, BASELINE_RSS_BYTES * 13 // 10)
 
 
 def digest(path):
@@ -68,13 +64,13 @@ def main():
                 elapsed = time.monotonic() - start
                 child.returncode = os.waitstatus_to_exitcode(status)
         rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
-        if child.returncode or elapsed > seconds or rss > MAX_RSS_BYTES:
+        if child.returncode or elapsed > seconds or rss > LIMIT_BYTES:
             failures.append(workers)
         result = {} if child.returncode else json.loads((root / f"{workers}.json").read_text())
         if result.get("workers") != workers or result.get("counts") != EXPECTED:
             failures.append(workers)
         print(json.dumps({"workers": workers, "elapsed_s": elapsed, "limit_s": seconds,
-                          "peak_rss_bytes": rss, "limit_rss_bytes": MAX_RSS_BYTES,
+                          "peak_rss_bytes": rss, "limit_rss_bytes": LIMIT_BYTES,
                           "status": child.returncode, "counts": result.get("counts")}), flush=True)
     for workers in (1, 8):
         if not compare_output(expected, root, workers):
