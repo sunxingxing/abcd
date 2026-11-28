@@ -1906,6 +1906,15 @@ class TreeBuilder {
         branch_polarity_[branch.value] = BranchPolarity::kFallthrough;
       }
     }
+    for (const auto& region : logicals_) {
+      Step(); if (!region.HasSharedInputs()) continue;
+      // The selection owns the scalar predicates even when ordinary control
+      // represents them as nested arms ending at the common join.
+      for (const auto& condition : region.conditions) {
+        Step(); branch_polarity_[condition.branch.value] = condition.shared_on_taken
+            ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
+      }
+    }
     if(control_.switches)for(const auto& clause:control_.switches->clauses)if(clause.test) {
       Step();const auto& test=*clause.test;
       branch_polarity_[test.branch.value]=test.match==graph_.blocks[test.block.value].first_edge?BranchPolarity::kTaken:BranchPolarity::kFallthrough;

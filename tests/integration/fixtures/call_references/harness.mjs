@@ -16,4 +16,50 @@ globalThis.Q = { [Symbol.toPrimitive]() { log.push('prim-throw'); throw globalTh
 globalThis.G = v => { log.push('G ' + v); return v; };
 let m, error = null;
 try { m = await import(file); } catch (e) { error = e === globalThis.sentinel ? 'sentinel' : e.constructor.name; }
-console.log(JSON.stringify({error, exports: m ? Object.fromEntries(Object.keys(m).sort().map(k => [k, m[k]])) : null, log}));
+const receiverCases = [];
+if (m?.nullishReceiver) {
+  const runCase = async (call, mode) => {
+    const events = [];
+    const sentinel = {};
+    const makeReceiver = name => ({
+      get inner() {
+        events.push(`get ${name}`);
+        if (mode === 'inner-error') throw sentinel;
+        return function () { events.push(`call ${name} ${this === saved[name]}`); return name; };
+      },
+    });
+    const saved = Object.fromEntries(['source', 'fallback', 'other'].map(name => [name, makeReceiver(name)]));
+    const outer = {
+      get f() {
+        events.push('get outer');
+        if (mode === 'outer-error') throw sentinel;
+        if (mode === 'noncallable') return 1;
+        return function (value) { events.push(`call outer ${this === outer}`); return value; };
+      },
+    };
+    const source = {
+      get value() {
+        events.push('get source');
+        if (mode === 'source-error') throw sentinel;
+        if (mode === 'rewrite') Object.defineProperty(outer, 'f', {value() { events.push('replacement'); }});
+        if (mode === 'null') return null;
+        if (mode === 'undefined') return undefined;
+        return mode === 'false' ? false : saved.source;
+      },
+    };
+    const key = () => { events.push('key'); return 'inner'; };
+    try {
+      const result = await call(outer, source, saved.fallback, call === m.computedReceiver ? key : saved.other);
+      const value = result === sentinel ? 'caught sentinel' : result instanceof Error ? result.name : result;
+      return {events, value};
+    } catch (e) {
+      return {events, error: e === sentinel ? 'sentinel' : e.name};
+    }
+  };
+  for (const call of [m.nullishReceiver, m.caughtReceiver, m.computedReceiver, m.distinctFallbacks, m.threeOutcomes]) {
+    for (const mode of ['normal', 'null', 'undefined', 'false', 'rewrite', 'noncallable', 'outer-error', 'source-error', 'inner-error']) {
+      receiverCases.push(await runCase(call, mode));
+    }
+  }
+}
+console.log(JSON.stringify({error, exports: m ? Object.fromEntries(Object.keys(m).sort().map(k => [k, m[k]])) : null, log, receiverCases}));

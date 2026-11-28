@@ -24,6 +24,9 @@ struct SelectionAssignment { analysis::UseId input; };
 struct SelectionCondition {
   analysis::OpId branch;
   bool shared_on_taken;
+  // An additional direct edge that supplies the same retained consequent.
+  // The first predicate's edge remains SelectionRegion::keep_input.
+  std::optional<analysis::EdgeId> shared_input;
 };
 struct SelectionPureTest {analysis::OpId operation;PureTruthTest meaning;};
 // Representation of a proved retained-value truth selection. The original
@@ -88,6 +91,9 @@ struct SelectionRegion {
   // conditional evaluation path. These are disjoint, flat ownership lists,
   // never a copied CFG or an unconditional evaluation of the RHS.
   std::vector<SelectionCondition> conditions;
+  [[nodiscard]] bool HasSharedInputs() const {
+    return conditions.size() > 1 && conditions[1].shared_input.has_value();
+  }
   std::vector<ControlId> condition_blocks;
   // Candidate discovery records the exact References whose member reads
   // must be inline before their containing decision can be published.
