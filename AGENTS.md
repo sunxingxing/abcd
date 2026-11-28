@@ -242,6 +242,33 @@ authorized. Linked specialist contracts remain binding.
   promptly clean finished worktrees only after checking cleanliness and preserving
   commits. Never force-delete unfinished work.
 
+### Review recovery fixes from other worktrees
+
+- Apply this review to fixes proposed by GLM5.4 through Claude Code and to
+  other worktree contributions. Review the actual patch against the current
+  integration baseline. Trace its production entry points, retries, fallbacks,
+  and validation. Identify the existing graph, storage, and proof owners and
+  check that previously verified reuse and invalidation still work.
+- Reuse or extend the existing recovery path and its typed data structures
+  when they can meet the obligation. Reuse topology, adjacency, indexes, and
+  checked facts when their identity and prerequisites still match. Continue
+  to verify each independent semantic obligation. The same review applies to
+  an alternate route, a graph copy, a second solve, or a rebuild hidden in
+  retries or verification.
+- A new graph, data structure, rebuild, or recovery path is justified when
+  the existing mechanisms cannot meet a demonstrated semantic, ownership,
+  lifetime, or resource requirement. Before merging, show that gap on a
+  reproducer, explain why reusing or extending the existing owner is
+  insufficient, and bound the new work and storage. State when the new
+  mechanism runs and which existing facts it still reuses.
+- Require matched before/after evidence for affected paths. Verify the
+  repaired case, an equivalent case, a semantic counterexample, and existing
+  outputs touched by the patch. Compare actual graph construction, copying,
+  and solving counts and relevant CPU or memory costs. Explain any increase
+  against the demonstrated requirement. Use the agreed validation scope
+  and record what broader verification remains. A recovery success alone
+  does not establish performance acceptance.
+
 ## 7. Local Artifact Storage
 - Write local builds and compiled test artifacts to
   `artifacts/build/` and decompiled sources, diagnostics, and export batches to
