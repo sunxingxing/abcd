@@ -216,6 +216,46 @@ void Contexts() {
   tree.expressions.clear();
   Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, nullptr)));
 }
+void StrictGlobalNameAssignment() {
+  using abcd::analysis::GlobalOp;
+  auto tree = Tree();
+  tree.identity.contract = kSourceContract;
+  tree.expressions[0].expression = GlobalNameExpr{{0}, ExprId{1}, GlobalOp::kWriteName};
+  tree.expressions.push_back({SymbolExpr{{0}}, {0}});
+  tree.statements[1].statement = ExpressionStmt{{0}};
+  const GlobalScope empty{};
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  Check(std::holds_alternative<TreeGlobals>(VerifyTreeGlobals(tree, &empty)));
+  std::ostringstream output;
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output, {}, {}, &empty)));
+  Check(output.str().find("SubscriberManager = params;") != std::string::npos);
+
+  const std::array<std::string_view, 1> imports{"SubscriberManager"};
+  GlobalScope enclosing{};
+  enclosing.import_names = imports;
+  Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &enclosing)) == TreeGlobalError::kShadowed);
+  tree.symbols[0].name = {0};
+  Check(std::get<TreeGlobalError>(VerifyTreeGlobals(tree, &empty)) == TreeGlobalError::kShadowed);
+  tree.symbols[0].name = {1};
+
+  const auto refused = [&] {
+    Check(std::get<TreeStructureError>(VerifyTreeStructure(tree)) == TreeStructureError::kBinding);
+  };
+  tree.strictness = Strictness::kSloppy;
+  refused();
+  tree.strictness = Strictness::kStrict;
+  tree.identity.contract = SourceContract::kLanguageSourceV8;
+  refused();
+  tree.identity.contract = kSourceContract;
+  auto& access = std::get<GlobalNameExpr>(tree.expressions[0].expression);
+  for (const auto operation : {GlobalOp::kWriteVar, GlobalOp::kInitConst, GlobalOp::kInitMutable}) {
+    access.operation = operation;
+    refused();
+  }
+  access.operation = GlobalOp::kWriteName;
+  access.declaration = GlobalDeclaration::kLet;
+  refused();
+}
 void IndexedBindings() {
   for (const std::size_t count : {200U, 201U, 4096U}) {
     auto tree = Tree();
@@ -336,5 +376,5 @@ void SnapshotContexts() {
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2) { Check(std::string_view{argv[1]} == "--scope-source"); ScopedReads(true); return 0; }
-  LocalScopes(); ScopedReads(false); Contexts(); IndexedBindings(); RealmContexts(); SymbolContexts(); SnapshotContexts();
+  LocalScopes(); ScopedReads(false); Contexts(); StrictGlobalNameAssignment(); IndexedBindings(); RealmContexts(); SymbolContexts(); SnapshotContexts();
 }

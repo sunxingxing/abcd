@@ -5,6 +5,15 @@
 #include "abcd/source/source_tree.h"
 
 namespace abcd::source {
+// The pinned compiler emits the checked name store for a strict assignment
+// to a free identifier. Scope verification still has to prove that the
+// identifier is free in the actual destination. Script declarations and
+// var stores require their own ownership proof.
+[[nodiscard]] inline bool IsStrictGlobalNameWrite(const FunctionTree& tree,
+                                                  const GlobalNameExpr& access) {
+  return GlobalScripts(tree.identity.contract) && tree.strictness == Strictness::kStrict &&
+      access.operation == analysis::GlobalOp::kWriteName && access.declaration == GlobalDeclaration::kNone;
+}
 enum class TreeGlobalError : std::uint8_t { kMissingContext, kName, kShadowed, kResourceLimit, kWorkLimit, kStructure };
 struct TreeGlobals { std::size_t allocated_bytes; std::uint64_t work; };
 // GlobalScope is the existing caller-proven complete generated enclosure, not

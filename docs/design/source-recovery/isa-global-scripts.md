@@ -5,6 +5,41 @@
 complete; earlier round-10 results below remain historical evidence. See
 [isa-misc-constructors.md](isa-misc-constructors.md) for current acceptance.
 
+## Strict checked global writes in modules (2026-11-29)
+
+`Hook.doHookForHsp` in the external dynamic corpus writes `getContext` using
+`TRYSTGLOBALBYNAME_IMM8_ID16` at PC 132. The tree validator had admitted all
+non-read global name operations only in scripts. Independently compiled ES
+module fixtures reproduced that refusal in O0 and O2. The strict assignment
+path now admits a checked free name write with no declaration under the
+current script-global output capability. The existing operand verifier checks
+the original operation, name, RHS and placement. The shared global scope
+validator checks the actual lexical ancestry and destination enclosure.
+
+Both checked-write encodings use the realm record first and throw for a
+missing binding. See the pinned [interpreter handlers](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/interpreter/interpreter-inl.cpp#L2876)
+and [record update](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/stubs/runtime_stubs-inl.h#L1776).
+Script declarations and object-domain var access retain their script-scope
+proof. The unit regression checks old contracts, non-strict code, shadowing
+by a parameter or import, and declaration/var operation refusal without proof.
+
+Both O0/O2 module exports changed from refused to complete. Their 11 Node
+observations matched the original, including an existing property, a setter,
+read-only and absent bindings, assignment protected by `try`, an
+explicit property assignment, and a local assignment. Recompilation with the
+pinned SDK reproduced the checked write in both functions and neither control
+function. This check maps the fixture's four quoted aliases to identical
+unquoted identifiers because this SDK rejects the quoted syntax. The actual
+export was used unchanged for the Node check. Ark VM execution was untested.
+
+The external `Hook` record changed from refused to complete and passes Node's
+syntax check. In the same five-input recheck, 105 previously complete sources
+were byte-identical. Of the 56 remaining refusals, 53 are in the older
+9.0.0.0 and 11.0.2.0 profiles that still require historical runtime evidence.
+Two concern call references and one concerns a derived constructor. The
+regression logs and input hashes are under
+`build/review/shared-expression-deps.2XMLpB/`.
+
 
 This is a partial implementation of the user-approved GlobalScripts predicate
 (2026-10-22), not an expansion of module routing. V9 adds the predicate; historical

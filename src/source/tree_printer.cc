@@ -674,8 +674,7 @@ class TreePrinter {
           if (const auto* assignment = std::get_if<AssignmentExpr>(&expression); assignment && child == assignment->value) {
             if (const auto* target = std::get_if<SymbolTarget>(&assignment->target)) name = Tree().symbols[Initializers().Storage(target->symbol).value].name;
           } else if (const auto* field = std::get_if<FieldDefinitionExpr>(&expression); field && child == field->value) name = field->name;
-          else if (const auto* global = std::get_if<GlobalNameExpr>(&expression);
-              global && global->value == child && Tree().script_record)
+          else if (const auto* global = std::get_if<GlobalNameExpr>(&expression); global && global->value == child)
             name = global->name;
           push(child, name);
         });
@@ -907,6 +906,7 @@ class TreePrinter {
     for(const auto& expression:Tree().expressions) {
       Step();const auto* global=std::get_if<GlobalNameExpr>(&expression.expression);
       if(!global || (!global->value && global->operation!=analysis::GlobalOp::kReadVar))continue;
+      if(!Tree().script_record && IsStrictGlobalNameWrite(Tree(),*global))continue;
       const auto* proof=Tree().script_scope?Tree().script_scope.get():scope_?scope_->script_scope:nullptr;
       if(!proof || !proof->Owns(Tree()))throw Error::kUnsupportedContext;
       if((global->operation==analysis::GlobalOp::kReadVar || global->operation==analysis::GlobalOp::kWriteVar) &&
@@ -1097,7 +1097,6 @@ class TreePrinter {
   void Expression(SymbolExpr node) { Name(node.symbol); }
   void Expression(GlobalNameExpr node) {
     if(!node.value){Identifier(Tree().names[node.name.value]);return;}
-    if(!Tree().script_record || !GlobalScripts(Tree().identity.contract))throw Error::kUnsupportedContext;
     switch(node.declaration) {
       case GlobalDeclaration::kNone:break;
       case GlobalDeclaration::kLet:
