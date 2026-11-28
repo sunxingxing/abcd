@@ -25,6 +25,13 @@ int main() {
       ValueId{0}, {}, InputRead{{0}, 1}, UseId{0}, {}});
   Check(!VerifyValueUses(graph, graph.uses.size()));
   Check(VerifyValueUses(graph, 0) == ValueGraphError::kResourceLimit);
+  // A detached use can have consistent local backlinks and still be absent
+  // from the definition's reachable chain.
+  graph.uses[0].next.reset();
+  graph.uses[1].previous = graph.uses[1].next = UseId{1};
+  Check(VerifyValueUses(graph, graph.uses.size()) == ValueGraphError::kUseLink);
+  graph.uses[0].next = UseId{1};
+  graph.uses[1].previous = UseId{0};
   graph.uses[1].next = UseId{0};
   Check(VerifyValueUses(graph, graph.uses.size()) == ValueGraphError::kUseLink);
   graph.uses[1].next.reset();
