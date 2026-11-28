@@ -1335,8 +1335,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       if(!omission_refusal && input_gap)
         omission_refusal=quota.Shared<PhasedOmissionRefusal>(*input_gap);
-      return PhasedBody(
-          std::make_unique<Storage>(Storage{context.Identity(),
+      auto storage = std::make_unique<Storage>(Storage{context.Identity(),
                                             context.Target(),
                                             frame,
                                             std::move(flow_owner),
@@ -1360,7 +1359,15 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                             conditional_binding_join,
                                             std::move(omission_refusal),
                                             peak_bytes(),
-                                            quota.Work()}));
+                                            quota.Work()});
+      // The lexical control verifier above checked this exact plan. Bind the
+      // receipt after moving into final storage. A continuation retry supplies
+      // a different control object and must pass the independent verifier.
+      if (storage->protocols) {
+        storage->protocols->checked_control_.emplace(*storage->protocol_body,
+            storage->graph, storage->Input(), storage->regions, storage->control);
+      }
+      return PhasedBody(std::move(storage));
     }
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

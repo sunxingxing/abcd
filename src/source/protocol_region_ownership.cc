@@ -19,6 +19,18 @@ bool VerifiedProtocolRegionOwnership::MatchesPrepared(const abc::MethodBody& bod
   const BodyIdentity source(body);
   return body_ == source && input_ == InputIdentity(graph, input, plan);
 }
+VerifiedProtocolRegionOwnership::ControlInput::ControlInput(const abc::MethodBody& body,
+    const analysis::ValueProgram& graph, const analysis::PhasedValueInput& input,
+    const ExceptionPlan& regions, const ExceptionControl& control)
+    : body(&body), graph(&graph), regions(&regions), control(&control), flow(&input.flow),
+      ssa(&input.ssa), environments(&input.environments), values(&input.values),
+      proof(&input.proof), frame(&input.frame) {}
+bool VerifiedProtocolRegionOwnership::MatchesCheckedControl(const abc::MethodBody& body,
+    const analysis::ValueProgram& graph, const analysis::PhasedValueInput& input,
+    const ExceptionPlan& regions, const ExceptionControl& control) const {
+  return checked_control_ && *checked_control_ == ControlInput(body, graph, input, regions, control) &&
+      input_.revision == graph.revision && input_.cfg == graph.cfg_revision;
+}
 std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody& body, abc::ProfileId profile, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& plan, IteratorKeys keys,
