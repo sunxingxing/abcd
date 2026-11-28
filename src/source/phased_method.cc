@@ -500,7 +500,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::LanguageLoadFact> initialized_modules, const ModuleSlotSet* entry_modules,
     std::span<const analysis::PatternSite> patterns,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
-    LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots) {
+    LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
+    analysis::EntryFrameCount entry_frames) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -583,8 +584,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(*ssa_value));
     const auto& ssa = *ssa_owner;
     std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
-    auto environment_result =
-        AnalyzeExceptionEnvironments(flow, {quota.Remaining().bytes});
+    auto environment_result = AnalyzeExceptionEnvironments(flow,
+        {quota.Remaining().bytes}, ExceptionEnvironmentUse::kSource, entry_frames);
     if (const auto* failed =
             std::get_if<EnvironmentFlowFailure>(&environment_result)) {
       PhasedFlowFailure failure{PhaseError(*failed, Error::kEnvironment),

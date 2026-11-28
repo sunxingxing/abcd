@@ -14,14 +14,23 @@ struct EnvironmentSite {
   // Implicit environment users, including creation and suspension.
   bool observes_environment = false;
 };
-// A finite entry counts the maximum remaining local pops on any path. Every
-// continuation must leave the current frame without observing its environment,
-// or stay indefinitely in code that cannot observe it or exhaust the chain.
+// The creator has proved that this many ordinary lexical frames exist at
+// invocation entry. Their slot contents and the rest of the chain are unknown.
+struct EntryFrameCount {
+  std::uint32_t value = 0;
+  [[nodiscard]] std::uint64_t Available(CaptureChain chain) const {
+    const auto remaining = value > chain.outer.value ? value - chain.outer.value : 0;
+    return std::uint64_t{chain.locals} + remaining;
+  }
+};
+// A finite entry bounds remaining pops along continuations that cannot observe
+// the frame. Each arrival must supply that many local or proved entry frames.
 struct EnvironmentDemand {
   std::vector<std::optional<std::uint32_t>> local_pops;
   // Draft declaration inference uses a representative catch arrival. A bit
   // identifies the original successor ordinal, never a removed runtime edge.
   std::vector<std::uint8_t> alternative_arrivals;
+  EntryFrameCount entry_frames;
 };
 struct BoundLexicalSite {
   std::uint32_t instruction = 0;

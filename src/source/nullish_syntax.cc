@@ -1,5 +1,6 @@
 #include "nullish_syntax.h"
 #include "expression_grammar.h"
+#include "recovery_scratch.h"
 #include "statement_program.h"
 #include "tree_checks.h"
 #include "statement_children.h"
@@ -607,7 +608,8 @@ std::optional<NullishProjection> ComposeOptional(const FunctionTree& tree,Nullis
   // Postfix chaining cannot make it conditional on an outer optional prefix.
   // Keep the enclosing statement guard until that conditional program is modeled.
   if(const auto* statement=std::get_if<StmtId>(&continuation);
-      statement && plan.statement_continuations[statement->value])return {};
+      statement && (plan.statement_continuations[statement->value] ||
+          (!plan.statement_tail_effects.empty() && plan.statement_tail_effects[statement->value])))return {};
   const auto& tail=plan.Projection(continuation);
   if(std::holds_alternative<NullishFallbackSyntax>(tail))return {};
   const auto base=plan.Base(tree,continuation);
@@ -755,6 +757,71 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
   }
   return StatementChoice{*syntax,continued_assignment ? continued_assignment : assignment,transfer,continuation};
 }
+
+bool SameTailEffect(const FunctionTree& tree, const std::vector<TextId>& texts,
+                    const NullishEffect& a, const NullishEffect& b) {
+  const auto* x = std::get_if<ExprId>(&a);
+  const auto* y = std::get_if<ExprId>(&b);
+  if (!x || !y) return false;
+  if (SameResult(tree, texts, *x, *y)) return true;
+  const auto* left = std::get_if<AssignmentExpr>(&tree.expressions[x->value].expression);
+  const auto* right = std::get_if<AssignmentExpr>(&tree.expressions[y->value].expression);
+  const auto* target = left ? std::get_if<SymbolTarget>(&left->target) : nullptr;
+  const auto* other = right ? std::get_if<SymbolTarget>(&right->target) : nullptr;
+  return target && other && target->symbol == other->symbol &&
+      SameResult(tree, texts, left->value, right->value);
+}
+
+struct StatementTailChoice { StatementChoice choice; NullishEffectId tail; };
+std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& tree,
+    const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
+    NullishSyntax& plan, std::optional<PrivateReads>& reads, TreeCheckBudget& budget, StmtId label) {
+  RecoveryScratch memory(budget);
+  std::pmr::vector<NullishEffectId> pending(&memory);
+  std::pmr::vector<NullishEffect> nil(&memory), absent(&memory), other(&memory);
+  const std::array rows{&nil, &absent, &other};
+  for (std::size_t domain = 0; domain < rows.size(); ++domain) {
+    const auto& result = meaning.results[domain];
+    if (!result.valid || !result.expression || result.destination || result.transported_assignment) return {};
+    if (result.effects) pending.push_back(*result.effects);
+    while (!pending.empty()) {
+      budget.Step();
+      const auto id = pending.back(); pending.pop_back();
+      const auto& effect = plan.effects[id.value];
+      if (const auto* pair = std::get_if<NullishEffectSequence>(&effect)) {
+        pending.push_back(pair->second);
+        pending.push_back(pair->first);
+      } else rows[domain]->push_back(effect);
+    }
+    rows[domain]->push_back(ResultEffect(result));
+  }
+  if (nil.size() != absent.size() || other.size() <= nil.size()) return {};
+  const auto tail = std::span(other).last(nil.size());
+  for (std::size_t i = 0; i < tail.size(); ++i) {
+    budget.Step();
+    if (!SameTailEffect(tree, texts, tail[i], nil[i]) ||
+        !SameTailEffect(tree, texts, tail[i], absent[i])) return {};
+  }
+  const auto guarded = std::span(other).first(other.size() - tail.size());
+  const auto* access = std::get_if<ExprId>(&guarded.back());
+  if (!access) return {};
+  auto prefix = meaning;
+  for (auto& result : prefix.results) {
+    result.expression.reset();
+    result.effects.reset();
+    result.last_effect.reset();
+    result.earlier_effects.reset();
+  }
+  auto& kept = prefix.results[static_cast<std::size_t>(NullishDomain::kOther)];
+  kept.expression = *access;
+  for (const auto& effect : guarded.first(guarded.size() - 1)) AppendResultEffect(kept, effect, plan, budget);
+  auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, &reads, &budget, label);
+  if (!choice) return {};
+  std::optional<NullishEffectId> common;
+  for (const auto& effect : tail) common = FollowEffects(plan, common, AppendEffect(plan, effect, budget), budget);
+  return StatementTailChoice{*choice, *common};
+}
+
 std::optional<ExprId> GuardedAccess(const FunctionTree& tree, const NullishProjection& projected) {
   std::optional<ExprId> access;
   if (const auto* call = std::get_if<OptionalCallSyntax>(&projected)) access = call->access.value_or(call->call);
@@ -934,6 +1001,14 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
     // snapshot before emitting the guarded effects at the first argument.
     auto chosen = ChooseStatement(tree, discarded[entry.value], texts, paths, &plan, &reads, &budget, label);
     if (!chosen) chosen = ChooseStatement(tree, assigned[entry.value], texts, paths, &plan, &reads, &budget, label);
+    std::optional<NullishEffectId> tail;
+    if (!chosen) {
+      if (const auto shared = ChooseStatementWithTail(tree, discarded[entry.value], texts, paths,
+          plan, reads, budget, label)) {
+        chosen = shared->choice;
+        tail = shared->tail;
+      }
+    }
     if (!chosen) continue;
     const auto access = GuardedAccess(tree, chosen->syntax);
     if (!access) continue;
@@ -942,6 +1017,10 @@ void PlanForwardGuards(const FunctionTree& tree, const std::vector<Meaning>& exp
     const auto root = *graph.nodes[entry.value].statement;
     plan.statement_projections[root.value] = chosen->syntax;
     plan.statement_continuations[root.value] = chosen->continuation;
+    if (tail) {
+      if (plan.statement_tail_effects.empty()) budget.Array(plan.statement_tail_effects, tree.statements.size());
+      plan.statement_tail_effects[root.value] = tail;
+    }
     plan.statement_assignments[root.value] = chosen->assignment;
     plan.statement_transfers[root.value] = transfer;
     plan.statement_forms[root.value] = NullishStatementForm::kProgram;
@@ -1285,6 +1364,8 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
             continuations[current.value]=1;
             auto& projection=*plan.statement_projections[current.value];
             if(plan.statement_continuations[current.value])retain(*plan.statement_continuations[current.value]);
+            if (!plan.statement_tail_effects.empty() && plan.statement_tail_effects[current.value])
+              push(*plan.statement_tail_effects[current.value]);
             std::visit([&](const auto& part){using T=std::decay_t<decltype(part)>;
               if constexpr(std::is_same_v<T,OptionalMemberSyntax>){retain(part.member);retain(part.base);}
               else if constexpr(std::is_same_v<T,OptionalCallSyntax>){retain(part.call);retain(part.base);if(part.prefix)retain(*part.prefix);}
@@ -1307,6 +1388,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         }
         if(plan.statement_omitted_by[id.value] && !continuations[id.value]) {
           plan.statement_projections[id.value].reset();plan.statement_assignments[id.value].reset();plan.statement_continuations[id.value].reset();plan.statement_transfers[id.value].reset();plan.statement_forms[id.value]=NullishStatementForm::kExpression;
+          if (!plan.statement_tail_effects.empty()) plan.statement_tail_effects[id.value].reset();
         }
         if(selected) {
           const auto& node=tree.statements[id.value].statement;
@@ -1396,7 +1478,7 @@ std::size_t NullishSyntax::Storage() const {
   // but do not charge destroyed ownership/domain indexes to later stages.
   const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
   return bytes(effects)+bytes(projections)+bytes(omitted_by)+bytes(omitted_properties_by)+
-      bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_continuations)+bytes(statement_transfers)+bytes(statement_forms)+
+      bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_continuations)+bytes(statement_tail_effects)+bytes(statement_transfers)+bytes(statement_forms)+
       bytes(statement_omitted_by)+bytes(statement_expressions_by)+bytes(statement_retained_by)+bytes(statement_properties_by);
 }
 bool NullishSyntax::Retains(ExprId root, ExprId child) const {

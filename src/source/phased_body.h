@@ -109,7 +109,8 @@ class PhasedBody {
       analysis::EnvironmentCarryMode carry = analysis::EnvironmentCarryMode::kReject,
       IteratorSurface iterator_surface = IteratorSurface::kNative,
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
-      std::optional<std::uint16_t> sendable_class_slots = {});
+      std::optional<std::uint16_t> sendable_class_slots = {},
+      analysis::EntryFrameCount entry_frames = {});
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(

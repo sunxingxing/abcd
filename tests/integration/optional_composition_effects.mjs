@@ -3,8 +3,9 @@ import {execFileSync} from 'node:child_process';
 const outputs=execFileSync(process.argv[2],{encoding:'utf8'}).trim().split('\n').map(JSON.parse);
 let cases=0;
 for(const {source,computed,mode,count} of outputs.filter(x=>x.source)){
- if(mode==='forward-guard'){
+ if(mode==='forward-guard'||mode==='forward-guard-tail'){
   const generated=(0,eval)(source);
+  const returnValue=mode==='forward-guard-tail'?21:undefined;
   const observe=fn=>{
    const results=[];
    for(const kind of ['null','undefined','callable','noncallable'])for(let failure=0;failure<=count+3;++failure){
@@ -28,9 +29,9 @@ for(const {source,computed,mode,count} of outputs.filter(x=>x.source)){
    return results;
   };
   const effects=input=>{for(let i=0;i<count;++i)input.tick(i);return input.value;};
-  const oracle=input=>{input.m?.(effects(input));};
+  const oracle=input=>{input.m?.(effects(input));return returnValue;};
   const expected=observe(oracle);assert.deepEqual(observe(generated),expected);cases+=expected.length;
-  assert.notDeepEqual(observe(input=>{for(let i=0;i<count;++i)input.tick(i);input.m?.(input.value);}),expected);
+  assert.notDeepEqual(observe(input=>{for(let i=0;i<count;++i)input.tick(i);input.m?.(input.value);return returnValue;}),expected);
   continue;
  }
  if(mode==='loop-chain'||mode==='guarded-loop-chain') {
@@ -64,4 +65,4 @@ for(const {source,computed,mode,count} of outputs.filter(x=>x.source)){
  const early=input=>{if(input===null||input===undefined)return undefined;const method=input.m;for(let i=0;i<3;++i)input.tick(i);return method.call(input);};
  assert.notDeepEqual(observe(early),expected);
 }
-console.log(JSON.stringify({cases,mutants:10}));
+console.log(JSON.stringify({cases,mutants:12}));

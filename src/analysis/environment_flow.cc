@@ -63,7 +63,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
     std::vector<EnvironmentDefinition> definitions;
     std::vector<BoundLexicalSite> bindings;
     std::vector<EnvironmentAllocation> allocations;
-    std::vector<std::uint32_t> local_depth;
+    std::vector<std::uint64_t> available_depth;
     std::vector<std::uint8_t> unobserved;
     const auto reserve = [&]<class T>(std::vector<T>& storage,
                                       std::size_t count) {
@@ -80,7 +80,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
         !reserve(before, sites.size()) ||
         !reserve(definitions, pushes) || !reserve(bindings, accesses) ||
         !reserve(allocations, pushes) ||
-        (demand && (!reserve(local_depth, pushes) ||
+        (demand && (!reserve(available_depth, pushes) ||
                     !reserve(unobserved, sites.size()))))
       return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
     entries.resize(graph.blocks.size());
@@ -89,6 +89,10 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
     if (demand && demand->local_pops[0] == 0) unobserved[0] = true;
     else entries[0] = CapturedDepth{0};
     pending.push_back({0});
+    const auto available = [&](EnvironmentRef head) {
+      if (const auto* local = std::get_if<EnvironmentId>(&head)) return available_depth[local->value];
+      return demand->entry_frames.Available({0, std::get<CapturedDepth>(head)});
+    };
     // Flat agreement lattice: unseen -> one environment site -> conflict.
     // A block is scheduled only on the first transition. Matching backedges
     // need no reprocessing; any later disagreement invalidates the whole
@@ -133,10 +137,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
         if (const auto* push = std::get_if<PushEnvironment>(&operation)) {
           const EnvironmentId allocated{
               static_cast<std::uint32_t>(definitions.size())};
-          if (demand) {
-            const auto* parent = std::get_if<EnvironmentId>(&current);
-            local_depth.push_back(parent ? local_depth[parent->value] + 1 : 1);
-          }
+          if (demand) available_depth.push_back(available(current) + 1);
           definitions.push_back({current, *push});
           allocations.push_back({static_cast<std::uint32_t>(i), allocated});
           current = allocated;
@@ -158,9 +159,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
         const auto target = block.successors[i].target;
         auto& entry = entries[target.value];
         if (demand && demand->local_pops[target.value]) {
-          const auto* local = std::get_if<EnvironmentId>(&current);
-          const auto depth = local ? local_depth[local->value] : 0;
-          const bool can_project = depth >= *demand->local_pops[target.value];
+          const bool can_project = available(current) >= *demand->local_pops[target.value];
           if (can_project ? entry.has_value() : unobserved[target.value])
             return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
                                           graph.blocks[target.value].begin};

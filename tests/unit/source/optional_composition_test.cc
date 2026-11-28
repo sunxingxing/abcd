@@ -163,7 +163,9 @@ struct Syntax {
     const auto branch=Add(IfStmt{Guard(callee,Store(callee,Add(MemberExpr{Read({0}),NameId{2}}))),Block({}),Block(body)});
     Body({branch});return branch;
   }
-  StmtId ForwardGuard(unsigned count, bool split, bool empty = false, bool mutate = false) {
+  enum class ForwardTail { kNone, kShared, kChanged };
+  StmtId ForwardGuard(unsigned count, bool split, bool empty = false, bool mutate = false,
+                      ForwardTail tail = ForwardTail::kNone) {
     const auto callee = Temporary();
     const NameId tick{static_cast<std::uint32_t>(tree.names.size())};
     tree.names.push_back(u"tick");
@@ -171,13 +173,27 @@ struct Syntax {
     tree.names.push_back(u"value");
     const auto label = Block({});
     tree.labels.push_back(label);
-    const auto leave = [&] { return Block({Add(BreakStmt{label, LabelId{0}})}); };
+    const auto left = tail == ForwardTail::kNone ? SymbolId{} : Temporary();
+    const auto right = tail == ForwardTail::kNone ? SymbolId{} : Temporary();
+    const auto saved = tail == ForwardTail::kNone ? SymbolId{} : Temporary();
+    const auto copies = [&](std::vector<StmtId>& statements, bool changed) {
+      if (tail == ForwardTail::kNone) return;
+      statements.push_back(Add(ExpressionStmt{Store(saved, Read(left))}));
+      statements.push_back(Add(ExpressionStmt{Store(left, Read(changed ? left : right))}));
+      statements.push_back(Add(ExpressionStmt{Store(right, Read(saved))}));
+    };
+    const auto leave = [&](bool changed) {
+      std::vector<StmtId> statements;
+      copies(statements, changed);
+      statements.push_back(Add(BreakStmt{label, LabelId{0}}));
+      return Block(statements);
+    };
     const auto formation = Store(callee, Add(MemberExpr{Read({0}), NameId{2}}));
     const auto nil = Add(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
         formation, Add(TreeLiteral{NullLiteral{}})});
     const auto absent = Add(BinaryExpr{analysis::BinaryOperator::kStrictEqual, Read(callee), Undefined()});
-    const auto root = Add(IfStmt{nil, leave(), {}});
-    std::vector<StmtId> body{root, Add(IfStmt{absent, leave(), {}})};
+    const auto root = Add(IfStmt{nil, leave(tail == ForwardTail::kChanged), {}});
+    std::vector<StmtId> body{root, Add(IfStmt{absent, leave(false), {}})};
     for (unsigned i = 0; i < count; ++i) {
       const auto first = static_cast<std::uint32_t>(tree.arguments.size());
       tree.arguments.push_back(Add(TreeLiteral{IntegerLiteral{static_cast<std::int32_t>(i)}}));
@@ -190,12 +206,22 @@ struct Syntax {
     if (!empty) tree.arguments.push_back(Add(MemberExpr{Read({0}), value}));
     body.push_back(Add(ExpressionStmt{Add(CallExpr{Read(callee), {first, empty ? 0U : 1U},
         CallReference::kGuardedMember})}));
+    copies(body, false);
     auto& block = std::get<BlockStmt>(tree.statements[label.value].statement);
     block.first_child = static_cast<std::uint32_t>(tree.children.size());
     block.child_count = static_cast<std::uint32_t>(body.size());
     block.label = LabelId{0};
     tree.children.insert(tree.children.end(), body.begin(), body.end());
-    Body({label});
+    if (tail == ForwardTail::kNone) Body({label});
+    else {
+      const auto one = Add(TreeLiteral{IntegerLiteral{1}});
+      const auto two = Add(TreeLiteral{IntegerLiteral{2}});
+      const auto ten = Add(TreeLiteral{IntegerLiteral{10}});
+      const auto combined = Add(BinaryExpr{analysis::BinaryOperator::kAdd,
+          Add(BinaryExpr{analysis::BinaryOperator::kMultiply, Read(left), ten}), Read(right)});
+      Body({Add(ExpressionStmt{Store(left, one)}), Add(ExpressionStmt{Store(right, two)}),
+          label, Add(ReturnStmt{combined})});
+    }
     return root;
   }
 
@@ -281,6 +307,20 @@ int main() {
   for (const bool empty : {false, true}) {
     Syntax syntax;
     const auto root = syntax.ForwardGuard(1, false, empty, !empty);
+    Check(!Plan(syntax.tree).statement_projections[root.value]);
+  }
+  for (const bool split : {false, true}) {
+    Syntax syntax;
+    const auto root = syntax.ForwardGuard(2, split, false, false, Syntax::ForwardTail::kShared);
+    const auto plan = Plan(syntax.tree);
+    Check(!plan.statement_tail_effects.empty() && plan.statement_tail_effects[root.value]);
+    std::ostringstream source;
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree, source)));
+    std::cout << nlohmann::json{{"mode", "forward-guard-tail"}, {"count", 2}, {"source", source.str()}} << '\n';
+  }
+  {
+    Syntax syntax;
+    const auto root = syntax.ForwardGuard(1, false, false, false, Syntax::ForwardTail::kChanged);
     Check(!Plan(syntax.tree).statement_projections[root.value]);
   }
   for(const bool captured:{false,true}) {

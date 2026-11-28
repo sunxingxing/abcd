@@ -445,7 +445,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
         if (demand && !incoming) {
           const auto bound = demand->local_pops[target.value];
           const auto chain = flow.environments.Chain(current);
-          Require(bound && chain && *bound <= chain->locals, Error::kState);
+          Require(bound && chain && *bound <= demand->entry_frames.Available(*chain), Error::kState);
         } else Require(incoming == current, Error::kState);
       }
     }
