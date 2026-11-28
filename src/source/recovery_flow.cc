@@ -1895,13 +1895,16 @@ class FlowBuilder {
                    at.id,
                    {construct, bind, context.Exceptions()},
                    {bind, context.next, context.Exceptions()}});
-        const auto* arguments = std::get_if<ArgumentRange>(&super->arguments);
-        RequireTree(arguments, Error::kOwnership);
         auto next = construct;
-        for (std::uint32_t i = arguments->count; i > 0; --i) {
-          budget_.Step();
-          next = Expr(tree_.arguments[arguments->first + i - 1],
-                      context.Operand(next));
+        if (const auto* arguments = std::get_if<ArgumentRange>(&super->arguments)) {
+          for (std::uint32_t i = arguments->count; i > 0; --i) {
+            budget_.Step();
+            next = Expr(tree_.arguments[arguments->first + i - 1], context.Operand(next));
+          }
+        } else {
+          const auto* spread = std::get_if<SpreadArguments>(&super->arguments);
+          RequireTree(spread, Error::kOwnership);
+          next = Expr(spread->iterable, context.Operand(next));
         }
         Link(start, next);
         return;

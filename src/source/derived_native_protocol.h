@@ -31,6 +31,12 @@ inline bool IsBaseReceiverEntry(CallableKind callable,
 }
 // Fresh protocol membership is checked at every consumer. The original-body
 // proof additionally owns identity, execution domains and effect ordering.
+inline bool IsExplicitSuperConstruction(const analysis::ValueOperation& operation) {
+  if (const auto* call = std::get_if<analysis::ValueSuperCall>(&operation))
+    return call->source == analysis::SuperArgumentSource::kExplicit &&
+        call->callee == analysis::SuperCalleeSource::kInvocationFunction;
+  return std::holds_alternative<analysis::ValueSuperSpread>(operation);
+}
 template <class Step>
 bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
                                 const DerivedNativeProtocol& protocol,
@@ -49,10 +55,7 @@ bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
   for (const auto id : protocol.calls) {
     step();
     const auto& op = graph.ops[id.value];
-    const auto* call = std::get_if<analysis::ValueSuperCall>(&op.operation);
-    if (op.life != analysis::ValueLife::kLive || !call ||
-        call->source != analysis::SuperArgumentSource::kExplicit ||
-        call->callee != analysis::SuperCalleeSource::kInvocationFunction)
+    if (op.life != analysis::ValueLife::kLive || !IsExplicitSuperConstruction(op.operation))
       return false;
   }
   for (const auto id : protocol.returns) {
@@ -95,8 +98,9 @@ bool CheckDerivedNativeProtocol(const analysis::ValueProgram& graph,
     step();
     const auto& op = graph.ops[i];
     if (op.life != analysis::ValueLife::kLive) continue;
-    if (const auto* call = std::get_if<analysis::ValueSuperCall>(&op.operation);
-        call && call->source == analysis::SuperArgumentSource::kExplicit) {
+    const auto* call = std::get_if<analysis::ValueSuperCall>(&op.operation);
+    if ((call && call->source == analysis::SuperArgumentSource::kExplicit) ||
+        std::holds_alternative<analysis::ValueSuperSpread>(op.operation)) {
       if (calls == protocol.calls.size() || protocol.calls[calls++].value != i)
         return false;
     }

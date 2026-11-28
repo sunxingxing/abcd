@@ -68,8 +68,12 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       }
     }
     bool spread = false;
-    for (const auto& instruction : function.input.Input().instructions)
+    std::size_t explicit_calls = 0;
+    for (const auto& instruction : function.input.Input().instructions) {
       spread |= std::holds_alternative<SuperSpread>(instruction.operation);
+      explicit_calls += std::holds_alternative<SuperSpread>(instruction.operation) ||
+          std::holds_alternative<SuperRange>(instruction.operation);
+    }
     // Select from the actual protocol, never retry a failed range proof under
     // a more permissive form. Both share normal-flow initialization analysis.
     std::optional<RangeDerivedConstructor> range_proof;
@@ -79,15 +83,16 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         const auto call = implicit ? implicit->first_call : explicit_forward->calls.front();
         return graph.origins[graph.ops[call.value].origin.value].pc;
       }
-      if (spread) {
+      if (spread && explicit_calls == 1) {
         const auto checked = ProveSpreadDerivedConstructor(function.body, function.frame,
             {budget.bytes, budget.work}, function.input.Identity().profile, preserved.sites);
         if (const auto* error = std::get_if<DerivedConstructorError>(&checked)) return *error;
         return std::get<SpreadDerivedConstructor>(checked).super_pc;
       }
-      auto checked = ProveRangeDerivedConstructor(
-          function.body, function.frame, {budget.bytes, budget.work},
-          function.input.Identity().profile, preserved.sites);
+      auto checked = spread ? ProveExplicitConstructorProtocol(function.body, function.frame,
+          function.input.Input(), {budget.bytes, budget.work}) : ProveRangeDerivedConstructor(
+              function.body, function.frame, {budget.bytes, budget.work},
+              function.input.Identity().profile, preserved.sites);
       if (const auto* error = std::get_if<DerivedConstructorError>(&checked)) return *error;
       range_proof.emplace(
           std::get<RangeDerivedConstructor>(std::move(checked)));
@@ -300,7 +305,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       }
     }
     std::vector<SsaValueId> original_roots;
-    if (result.native) {
+    if (result.native || (range_proof && spread)) {
       const auto count = input.ssa.Values().size();
       Require(count <= budget.bytes /
                            (sizeof(SsaValueId) * 2 + sizeof(std::uint8_t)),
@@ -348,6 +353,12 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         }
       }
     }
+    const auto same_operand = [&](const SsaRead& read, const OperandUse& use) {
+      if (read.value.value >= original_roots.size()) return false;
+      const auto root = original_roots[read.value.value];
+      const auto* actual = std::get_if<ValueId>(&use.operand);
+      return actual && root.value < graph.input.values.size() && *actual == graph.input.values[root.value];
+    };
     for (std::size_t i = 0; i < input.instructions.size(); ++i) {
       step(); const auto& original = input.instructions[i];
       const auto* check = std::get_if<SuperCheck>(&original.operation);
@@ -387,7 +398,8 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
                 Error::kOrigin);
       } else if (spread_call) {
         const auto* current = std::get_if<ValueSuperSpread>(&op.operation);
-        Require(id == result.call && current && current->cache_slot == spread_call->cache_slot &&
+        Require((range_proof ? std::binary_search(result.calls.begin(), result.calls.end(), id) : id == result.call) &&
+            current && current->cache_slot == spread_call->cache_slot &&
             op.result && op.use_count == 2 && op.first_use.value <= graph.uses.size() &&
             graph.uses.size() - op.first_use.value >= 2, Error::kOrigin);
         const auto& constructor = graph.uses[op.first_use.value];
@@ -398,6 +410,11 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
             constructor.role == OperandRole::kConstructor && array.role == OperandRole::kInput &&
             constructor.purpose == ReadPurpose::kOperand && array.purpose == ReadPurpose::kOperand &&
             classify(constructor.operand) == State::kConstructor, Error::kOperand);
+        if (range_proof) {
+          const auto reads = input.ssa.Reads({static_cast<std::uint32_t>(i)});
+          Require(reads.size() == 2 && same_operand(reads[0], constructor) && same_operand(reads[1], array),
+              Error::kOperand);
+        }
       } else {
         const auto* current = std::get_if<ValueSuperCheck>(&op.operation);
         Require(current && current->kind == check->kind && !op.result && op.use_count == 1 &&
@@ -410,13 +427,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           // The path proof alone is never authority for a mutated work graph.
           const auto reads =
               input.ssa.Reads(InstructionId{static_cast<std::uint32_t>(i)});
-          Require(reads.size() == 1 &&
-                      reads[0].value.value < graph.input.values.size(),
-                  Error::kOperand);
-          const auto expected =
-              graph.input.values[original_roots[reads[0].value.value].value];
-          const auto* actual = std::get_if<ValueId>(&use.operand);
-          Require(actual && *actual == expected, Error::kOperand);
+          Require(reads.size() == 1 && same_operand(reads[0], use), Error::kOperand);
           if (std::binary_search(result.native->reads.begin(),
                                  result.native->reads.end(), id))
             continue;

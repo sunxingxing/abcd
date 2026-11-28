@@ -143,8 +143,23 @@ and rules are unchanged; current regression evidence is recorded in status.md.
 
 固定 SDK 的 12.0.6.0 profile 上，O0/O2 均能恢复两个 range 分支和单次
 spread。混合分支、对调 spread 的分支，以及两个 spread 分支均触发相同拒绝。
-普通投影当前按方法选择一种调用形式，spread 路径只保留单个调用点。
-后续应对每个 `super` 调用点保留实际操作数证明，由已有接收者状态求解在
-汇合处检查每条可达路径的调用次数和成功初始化。异常边和重复初始化反例
-仍需独立验证。编译输入和清单在 `artifacts/build/ordinary-phi-trial/derived-followup/`
-与 `artifacts/decompile/dynamic-call-reference/`。
+根因是普通投影的单 spread 证明只保留一个调用点。多调用点现在直接
+借用原始语义方法的 CFG 和指令，并沿用多 range 已有的接收者、待提交构造
+和 Phi 方程校验。该校验已有一份观察槽 SSA，用于表达原始寄存器 SSA 中
+没有的接收者绑定和待提交构造。spread 的显式构造器和所有相关调用的
+隐式 `new.target` 必须等于当前调用帧入口值。投影独立核对 spread 的两个
+源操作数，再由原构造和绑定事件验证参数顺序以及抛出前后的状态。
+
+原有单 spread 与只用 range 的成功路径保持原协议。共享绑定点的低层变体
+覆盖混合与双 spread，替换当前构造器或 `new.target` 均被拒绝。
+`tests/fixtures/isa/explicit_super_branches/` 的独立 O0/O2 夹具检查两个
+分支上的参数、空值和非迭代输入、自定义迭代器及原异常传播，并核对不同
+`new.target` 的实例原型。夹具在修复后共通过 72 项 Node 对照。
+
+`f0927` 的 39 份既有完整源码逐字节一致。构造器通过后，原 record
+`21712` 继续拒绝于方法 `22729` 的 PC 60。该方法在 PC 19 读取外层成员，
+在空值选择后于 PC 49、53 读取并调用内层成员，再调用外层成员。
+独立 O2 夹具 `owner.binding.setValue((input.value ?? 0).toString())` 在同一
+PC 报相同的调用引用拒绝。它的 O0 编译、同步版本、直接传递选值和提前
+求值的版本均成功。仍需定位内层引用与外层参数的证明交接。诊断在
+`artifacts/decompile/derived-branches/`。

@@ -62,6 +62,9 @@ bool Copy(const SemanticInstruction& instruction) {
          instruction.effects.normal == LanguageEffect::kNone &&
          instruction.effects.exceptional == ExceptionalCompletion::kImpossible;
 }
+bool ExplicitSuper(const SemanticOperation& op) {
+  return std::holds_alternative<SuperRange>(op) || std::holds_alternative<SuperSpread>(op);
+}
 enum class Pending : std::uint8_t { kNone = 1, kConstructed = 2 };
 struct PathState {
   std::uint8_t receiver = 0, pending = 0;
@@ -77,11 +80,14 @@ struct EdgeState {
 class Protocol {
  public:
   Protocol(const abc::MethodBody& body, const abc::FrameLayout& frame,
-           abc::ProfileId profile, Quota& quota)
+           abc::ProfileId profile, Quota& quota, const NormalFlow& graph,
+           std::span<const SemanticInstruction> instructions = {})
       : body_(body),
         frame_(frame),
         profile_(profile),
         quota_(quota),
+        graph_(graph),
+        instructions_(instructions),
         pairs_(&quota),
         defined_(&quota),
         owners_(&quota) {}
@@ -95,14 +101,19 @@ class Protocol {
             Error::kControlFlow);
     Require(body_.instructions.size() <= UINT32_MAX / kSitesPerInstruction,
             Error::kResourceLimit);
-    auto built = BuildNormalFlow(body_, {quota_.left.bytes});
-    if (const auto* error = std::get_if<FlowFailure>(&built))
-      throw error->kind == FlowError::kResourceLimit ? Error::kResourceLimit
-                                                     : Error::kControlFlow;
-    graph_ = std::get<NormalFlow>(std::move(built));
-    quota_.Admit(graph_.blocks.capacity(), sizeof(FlowBlock));
     const auto n = body_.instructions.size();
-    quota_.Array(instructions_, n);
+    const bool original = !instructions_.empty();
+    if (original) {
+      Require(frame_.function->value >= frame_.locals && frame_.function->value < frame_.registers &&
+          frame_.new_target->value >= frame_.locals && frame_.new_target->value < frame_.registers &&
+          frame_.function != frame_.this_value && frame_.function != frame_.new_target &&
+          frame_.this_value != frame_.new_target, Error::kFrame);
+    }
+    if (!original) {
+      quota_.Array(lifted_, n);
+      instructions_ = lifted_;
+    }
+    Require(instructions_.size() == n && !graph_.blocks.empty(), Error::kControlFlow);
     quota_.Array(sites_, n * kSitesPerInstruction);
     quota_.Array(blocks_, n);
     quota_.Array(checks_, n);
@@ -114,25 +125,35 @@ class Protocol {
     std::size_t calls = 0, checks = 0, returns = 0;
     for (std::uint32_t i = 0; i < n; ++i) {
       quota_.Step();
-      auto lifted = LiftSemanticInstruction(body_.instructions[i], profile_,
-                                            frame_.registers, &frame_);
-      if (const auto* error = std::get_if<SemanticFailure>(&lifted))
-        throw error->kind == SemanticError::kResourceLimit
-            ? Error::kResourceLimit
-            : Error::kInstruction;
-      instructions_[i] = std::get<SemanticInstruction>(std::move(lifted));
+      if (!original) {
+        auto lifted = LiftSemanticInstruction(body_.instructions[i], profile_,
+                                              frame_.registers, &frame_);
+        if (const auto* error = std::get_if<SemanticFailure>(&lifted))
+          throw error->kind == SemanticError::kResourceLimit
+              ? Error::kResourceLimit : Error::kInstruction;
+        lifted_[i] = std::get<SemanticInstruction>(std::move(lifted));
+      }
+      Require(instructions_[i].pc == body_.instructions[i].offset, Error::kInstruction);
       auto effect = instructions_[i].effects.normal_registers;
       const auto& op = instructions_[i].operation;
-      Require(!std::holds_alternative<SuperSpread>(op) &&
-                  !std::holds_alternative<SuperForward>(op),
+      Require((original || !std::holds_alternative<SuperSpread>(op)) &&
+              !std::holds_alternative<SuperForward>(op),
               Error::kInstruction);
       if (const auto* call = std::get_if<SuperRange>(&op)) {
         Require(call->callee == SuperCalleeSource::kInvocationFunction,
                 Error::kValue);
+      }
+      if (ExplicitSuper(op)) {
         ++calls;
         sites_[i * kSitesPerInstruction + 1].effect = {};
         sites_[i * kSitesPerInstruction + 1].effect.reads[0] = Accumulator{};
         sites_[i * kSitesPerInstruction + 1].effect.read_count = 1;
+        // The runtime reads the physical new.target slot implicitly. The
+        // call writes only acc, so the companion also sees the incoming slot.
+        if (original) {
+          auto& observation = sites_[i * kSitesPerInstruction + 1].effect;
+          observation.reads[observation.read_count++] = *frame_.new_target;
+        }
         sites_[i * kSitesPerInstruction + 1].effect.write = pending;
       }
       if (const auto* check = std::get_if<SuperCheck>(&op)) {
@@ -201,6 +222,8 @@ class Protocol {
       if (const auto* entry = std::get_if<MethodEntry>(&value.origin)) {
         static_cast<void>(entry);
         const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+        if (reg && *reg == *frame_.function) entry_constructor_ = SsaValueId{v};
+        if (reg && *reg == *frame_.new_target) entry_new_target_ = SsaValueId{v};
         if (reg && (*reg == receiver || *reg == *frame_.this_value)) {
           if (entry_this_)
             copy_[v] = *entry_this_;
@@ -211,8 +234,10 @@ class Protocol {
                      std::get_if<InstructionValue>(&value.origin)) {
         const auto i = site->instruction.value / kSitesPerInstruction;
         const auto reads = Reads(site->instruction);
-        if (site->instruction.value % kSitesPerInstruction ||
-            Copy(instructions_[i])) {
+        if (site->instruction.value % kSitesPerInstruction) {
+          Require(!reads.empty(), Error::kInstruction);
+          copy_[v] = reads.front().value;
+        } else if (Copy(instructions_[i])) {
           if (reads.size() == 1) copy_[v] = reads[0].value;
         } else if (const auto* check =
                        std::get_if<SuperCheck>(&instructions_[i].operation);
@@ -265,7 +290,18 @@ class Protocol {
     equations_ = pair_limit_ * kEquationVisitsPerInput;
     // Verify every guard operand against the same shadow binding. A failed
     // comparison never licenses an elision, including in unreachable blocks.
-    for (std::uint32_t i = 0; i < n; ++i)
+    for (std::uint32_t i = 0; i < n; ++i) {
+      if (original && ExplicitSuper(instructions_[i].operation)) {
+        const auto reads = Reads({i * kSitesPerInstruction + 1});
+        Require(entry_new_target_ && reads.size() == 2 && reads[1].ordinal == 1, Error::kValue);
+        Equal(reads[1].value, *entry_new_target_, Error::kValue);
+      }
+      if (std::holds_alternative<SuperSpread>(instructions_[i].operation)) {
+        const auto reads = Reads({i * kSitesPerInstruction});
+        Require(entry_constructor_ && reads.size() == 2 && reads[0].ordinal == 0 &&
+            std::holds_alternative<Accumulator>(ssa_->Values()[reads[0].value.value].slot), Error::kValue);
+        Equal(reads[0].value, *entry_constructor_, Error::kValue);
+      }
       if (const auto* check =
               std::get_if<SuperCheck>(&instructions_[i].operation)) {
         quota_.Step();
@@ -281,13 +317,14 @@ class Protocol {
             checks_[i] = proof_.bindings[first].construction;
         }
       }
+    }
     SolvePaths();
     CheckPendingCycles();
     BuildRefinements();
     for (std::uint32_t i = 0; i < n; ++i) {
       quota_.Step();
       const auto& op = instructions_[i].operation;
-      if (std::holds_alternative<SuperRange>(op))
+      if (ExplicitSuper(op))
         proof_.sites.push_back({{i}, body_.instructions[i].offset});
       if (const auto* check = std::get_if<SuperCheck>(&op))
         proof_.coverage.push_back(
@@ -359,7 +396,7 @@ class Protocol {
       const auto* site = std::get_if<InstructionValue>(&origin);
       Require(
           site && site->instruction.value % kSitesPerInstruction == 0 &&
-              std::holds_alternative<SuperRange>(
+              ExplicitSuper(
                   instructions_[site->instruction.value / kSitesPerInstruction]
                       .operation),
           Error::kGuard);
@@ -369,7 +406,7 @@ class Protocol {
           {guard, {site->instruction.value / kSitesPerInstruction}});
     }
   }
-  void Equal(SsaValueId a, SsaValueId b) {
+  void Equal(SsaValueId a, SsaValueId b, Error error = Error::kGuard) {
     pair_queue_.clear();
     const auto add = [&](SsaValueId x, SsaValueId y) {
       x = Root(x);
@@ -389,7 +426,7 @@ class Protocol {
       const auto [x, y] = pair_queue_[cursor];
       const auto* p = std::get_if<PhiValue>(&ssa_->Values()[x.value].origin);
       const auto* r = std::get_if<PhiValue>(&ssa_->Values()[y.value].origin);
-      Require(p || r, Error::kGuard);
+      Require(p || r, error);
       if (p && r && p->block == r->block) {
         const auto left = Inputs(x), right = Inputs(y);
         Require(left.size() == right.size(), Error::kGuard);
@@ -433,7 +470,7 @@ class Protocol {
           continue;
         }
         const auto& instruction = instructions_[i];
-        if (std::holds_alternative<SuperRange>(instruction.operation)) {
+        if (ExplicitSuper(instruction.operation)) {
           Require(!state.receiver || state.pending == static_cast<std::uint8_t>(
                                                           Pending::kNone),
                   Error::kGuard);
@@ -677,7 +714,7 @@ class Protocol {
         const auto& op =
             instructions_[site->instruction.value / kSitesPerInstruction]
                 .operation;
-        if (std::holds_alternative<SuperRange>(op) ||
+        if (ExplicitSuper(op) ||
             std::holds_alternative<EmptyObjectCreation>(op) ||
             std::holds_alternative<FunctionCreation>(op) ||
             std::holds_alternative<StringLoad>(op))
@@ -712,11 +749,12 @@ class Protocol {
   const abc::FrameLayout& frame_;
   abc::ProfileId profile_;
   Quota& quota_;
-  NormalFlow graph_;
-  std::vector<SemanticInstruction> instructions_;
+  const NormalFlow& graph_;
+  std::span<const SemanticInstruction> instructions_;
+  std::vector<SemanticInstruction> lifted_;
   std::vector<RegisterSite> sites_;
   std::optional<RegisterSsa> ssa_;
-  std::optional<SsaValueId> entry_this_;
+  std::optional<SsaValueId> entry_this_, entry_constructor_, entry_new_target_;
   std::vector<SsaValueId> roots_;
   std::vector<std::optional<SsaValueId>> copy_;
   std::vector<BlockId> blocks_;
@@ -739,7 +777,26 @@ RangeDerivedConstructorResult ProveRangeConstructorProtocol(
     DerivedConstructorBudget budget, abc::ProfileId profile) {
   try {
     Quota quota(budget);
-    return Protocol(body, frame, profile, quota).Run();
+    const auto built = BuildNormalFlow(body, {quota.left.bytes});
+    if (const auto* error = std::get_if<FlowFailure>(&built))
+      return error->kind == FlowError::kResourceLimit ? Error::kResourceLimit : Error::kControlFlow;
+    const auto& graph = std::get<NormalFlow>(built);
+    quota.Admit(graph.blocks.capacity(), sizeof(FlowBlock));
+    return Protocol(body, frame, profile, quota, graph).Run();
+  } catch (Error error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
+  }
+}
+RangeDerivedConstructorResult ProveExplicitConstructorProtocol(
+    const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const SemanticMethod& input, DerivedConstructorBudget budget) {
+  try {
+    Quota quota(budget);
+    return Protocol(body, frame, {}, quota, input.flow, input.instructions).Run();
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {

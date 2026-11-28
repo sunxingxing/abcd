@@ -151,6 +151,49 @@ void NativeInitializationFixtures() {
     Check(std::holds_alternative<RangeDerivedConstructor>(result));
     Check(std::get<RangeDerivedConstructor>(result).bindings.size() == 2);
   }
+  enum class Invocation { kOriginal, kForeignConstructor, kForeignNewTarget };
+  for (const bool second_spread : {false, true}) {
+    for (const auto invocation : {Invocation::kOriginal, Invocation::kForeignConstructor, Invocation::kForeignNewTarget}) {
+      constexpr auto profile = abc::ProfileId::kDynamic1301;
+      const auto function = static_cast<std::uint8_t>(frame.function->value);
+      InitializationCode shared;
+      shared.Emit(Opcode::kLDA_V8, {parameter});
+      shared.Jump(Opcode::kJEQZ_IMM32, Label::kCall);
+      if (invocation == Invocation::kForeignNewTarget)
+        shared.Emit(Opcode::kMOV_V8_V8, {static_cast<std::uint8_t>(frame.new_target->value), parameter});
+      shared.Emit(Opcode::kLDA_V8, {invocation == Invocation::kForeignConstructor ? parameter : function});
+      shared.Emit(Opcode::kSUPERCALLSPREAD_IMM8_V8, {0, parameter});
+      shared.Emit(Opcode::kSTA_V8, {0});
+      shared.Jump(Opcode::kJMP_IMM32, Label::kTail);
+      shared.Mark(Label::kCall);
+      if (second_spread) {
+        shared.Emit(Opcode::kLDA_V8, {function});
+        shared.Emit(Opcode::kSUPERCALLSPREAD_IMM8_V8, {0, parameter});
+      } else {
+        shared.Emit(Opcode::kSUPERCALLTHISRANGE_IMM8_IMM8_V8, {0, 0, parameter});
+      }
+      shared.Emit(Opcode::kSTA_V8, {0});
+      shared.Mark(Label::kTail);
+      shared.Emit(Opcode::kLDA_V8, {receiver});
+      shared.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {1});
+      shared.Emit(Opcode::kLDA_V8, {0});
+      shared.Emit(Opcode::kSTA_V8, {receiver});
+      shared.Emit(Opcode::kLDA_V8, {receiver});
+      shared.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {0});
+      shared.Emit(Opcode::kRETURN);
+      const auto body = shared.Decode(profile);
+      const auto input = BuildSemanticMethod(body, profile, frame.registers, {}, {}, &frame);
+      Check(std::holds_alternative<SemanticMethod>(input));
+      const auto result = ProveExplicitConstructorProtocol(body, frame, std::get<SemanticMethod>(input));
+      if (invocation != Invocation::kOriginal) {
+        Check(std::get<DerivedConstructorError>(result) == DerivedConstructorError::kValue);
+      } else {
+        const auto& proof = std::get<RangeDerivedConstructor>(result);
+        Check(proof.sites.size() == 2 && proof.bindings.size() == 2);
+        Check(proof.returns.size() == 1 && proof.returns.front().receiver == ReceiverState::kInitialized);
+      }
+    }
+  }
   {
     InitializationCode loop;
     loop.Mark(Label::kLoop);
