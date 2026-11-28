@@ -57,14 +57,21 @@ struct FlowInitializationProgram {
   std::size_t retained_bytes=0,allocated_bytes=0;
   std::uint64_t work=0;
 };
-struct FlowInitializations {
+// Placement queries only need declaration anchors and conservative dominance.
+struct FlowInitializationOrder {
   FlowDominance order;
   std::vector<std::optional<FlowPoint>> declarations;
+  std::size_t allocated_bytes=0;
+  std::uint64_t work=0;
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return order.tree.nodes.capacity()*sizeof(analysis::DominatorNode)+
+        declarations.capacity()*sizeof(std::optional<FlowPoint>);
+  }
+};
+struct FlowInitializations : FlowInitializationOrder {
   // Sparse demanded states, after successful events. Implicit reads precede
   // allocation/initialization; ordinary read events do not change this state.
   std::vector<LiveBinding> completed;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
   // Source references/definitions/inputs are included automatically; callers
   // request additional candidate states explicitly. Missing query precision is
   // conservative, never a single old declaration's dominance certificate.
@@ -79,6 +86,12 @@ struct FlowInitializations {
     const RecoveryFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
     const RecoveryFlow&,std::span<const LiveBinding> queries,analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<FlowInitializationOrder,TreeStructureError> AnalyzeFlowInitializationOrder(
+    const RecoveryFlow&,analysis::SemanticBudget = {});
+// The caller already admitted the live order and paid for its construction.
+// Returned accounting covers only the additional proof computation.
+[[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
+    const RecoveryFlow&,std::span<const LiveBinding> queries,FlowInitializationOrder&&,analysis::SemanticBudget);
 [[nodiscard]] std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
     const RecoveryFlow&,analysis::SemanticBudget = {});
 }

@@ -353,11 +353,8 @@ class Initializers {
   // A semantic commit destroys this aggregate, so adding an analysis cannot
   // accidentally omit its invalidation. Proved spelling-only edits may transfer
   // the owner's revision; an exact accepted trial may become the new owner.
-  // Occurrence initialization follows the same owner;
-  // destroyed cache admission is released, while the peak/work stay counted.
   struct ProjectionFacts {
     ProjectionRevision revision;
-    std::optional<FlowInitializations> initializations;
     std::optional<RecoveryProjection> projection;
     std::optional<FlowLiveness> liveness;
     std::optional<FlowDemand> demand;
@@ -372,7 +369,7 @@ class Initializers {
   }
   ProjectionFacts& CurrentFacts() const {
     RequireAnalysis();
-    if(!facts_)facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{},{}});
+    if(!facts_)facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{}});
     schedule_.RequireCurrent(facts_->revision);
     return *facts_;
   }
@@ -391,7 +388,6 @@ class Initializers {
     // Callers have ended their borrows of the optional products at this
     // boundary. The immutable projection and its revision remain owned.
     // Allowed queries still follow RequiredFacts.
-    retain(RecoveryFact::kInitializations,facts_->initializations);
     retain(RecoveryFact::kLiveness,facts_->liveness,
         facts_->liveness ? facts_->liveness->RetainedBytes() : 0);
     retain(RecoveryFact::kDemand,facts_->demand,
@@ -488,7 +484,7 @@ class Initializers {
     cost_.commits+=changed;
     if(committed_projection_) {
       RequireTree(changed&&!facts_,TreeStructureError::kOwnership);
-      facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{},{}});
+      facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{}});
       facts_->admitted_bytes=committed_projection_->retained_bytes;
       facts_->projection=std::move(committed_projection_);committed_projection_.reset();
     }
@@ -1254,22 +1250,6 @@ class Initializers {
     }
     return *facts.demand;
   }
-  const FlowInitializations& CurrentInitializations() const {
-    schedule_.RequireFact(RecoveryFact::kInitializations);
-    auto& facts=CurrentFacts();
-    const auto& flow=CurrentFlow();
-    // Storage placement needs declaration anchors, final-graph dominance and
-    // additional point queries. This common analysis does not replace the
-    // read certificates already published by CurrentProjection.
-    if(!facts.initializations) {
-      auto analyzed=AnalyzeFlowInitializations(flow,budget_.Remaining());
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      facts.initializations=std::get<FlowInitializations>(std::move(analyzed));
-      budget_.Admit(facts.initializations->allocated_bytes,1);budget_.Step(facts.initializations->work);
-      facts.admitted_bytes+=facts.initializations->allocated_bytes;
-    }
-    return *facts.initializations;
-  }
   bool PrivateDefinitionStorage(std::size_t i) const {
     const auto& use = uses_[i];
     const auto kind = tree_.symbols[i].kind;
@@ -1389,7 +1369,13 @@ class Initializers {
     if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
     auto facts = std::get<BindingInterference>(std::move(analyzed));
     budget_.Admit(facts.allocated_bytes, 1); budget_.Step(facts.work);
-    const auto& initialization_order=CurrentInitializations();
+    schedule_.RequireFact(RecoveryFact::kInitializations);
+    auto order = AnalyzeFlowInitializationOrder(flow, budget_.Remaining());
+    if (const auto* error = std::get_if<TreeStructureError>(&order)) throw *error;
+    auto initialization_order = std::get<FlowInitializationOrder>(std::move(order));
+    budget_.Admit(initialization_order.allocated_bytes, 1);
+    budget_.Step(initialization_order.work);
+    budget_.Release(initialization_order.allocated_bytes - initialization_order.RetainedBytes());
     std::vector<StorageBinding> bindings;budget_.Array(bindings,uses_.size());
     for(std::size_t i=0;i<bindings.size();++i) {
       budget_.Step();const SymbolId symbol{static_cast<std::uint32_t>(i)};
@@ -1453,7 +1439,8 @@ class Initializers {
     budget_.Array(initialization_queries,occurrences);std::size_t queried=0;
     for(const auto& reference:flow.references){budget_.Step();if(const auto root=proposed[reference.binding.value])initialization_queries[queried++]={reference.point,*root};}
     for(const auto& definition:flow.definitions){budget_.Step();if(const auto root=proposed[definition.binding.value])initialization_queries[queried++]={definition.point,*root};}
-    auto candidate_initialized=AnalyzeFlowInitializations(flow,std::span<const LiveBinding>{initialization_queries}.first(queried),budget_.Remaining());
+    auto candidate_initialized=AnalyzeFlowInitializations(flow,std::span<const LiveBinding>{initialization_queries}.first(queried),
+        std::move(initialization_order),budget_.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&candidate_initialized))throw *error;
     const auto& candidate_initialization=std::get<FlowInitializations>(candidate_initialized);
     budget_.Admit(candidate_initialization.allocated_bytes,1);budget_.Step(candidate_initialization.work);
