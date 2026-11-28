@@ -5,6 +5,14 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 动态模块的检查式全局赋值（2026-11-29）
+
+严格模式允许无声明的检查式全局名写入，仍用共同分析验证操作、右值、执行
+位置和词法遮蔽。`Hook.doHookForHsp` 所在 record 从拒绝变为完整，五个
+动态输入的 105 份原有完整源码逐字节一致。6 项定向 CTest 通过，独立
+O0/O2 夹具行为一致。旧版 profile、调用引用和派生构造器仍有未覆盖项。
+[固定 ISA 与回归证据](isa-global-scripts.md#strict-checked-global-writes-in-modules-2026-11-29)
+
 ## 批量样本按动态和静态字节码归类（2026-11-29）
 
 重新扫描后的仓库样本有 177 个动态文件、1 个校验和不符的文件。外部样本

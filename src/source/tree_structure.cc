@@ -17,7 +17,6 @@
 #include <type_traits>
 
 #include "../analysis/register_value_rule.h"
-#include "abcd/source/global_reference.h"
 #include "abcd/source/scalar_expression.h"
 #include "borrowed_print_trees.h"
 #include "class_inner_scope.h"
@@ -25,6 +24,7 @@
 #include "parameter_expression_tree.h"
 #include "sendable_class.h"
 #include "tree_checks.h"
+#include "tree_globals.h"
 #include "switch_syntax.h"
 
 namespace abcd::source {
@@ -402,7 +402,8 @@ class StructureCheck {
       } else if constexpr (std::is_same_v<T, GlobalNameExpr>) {
         RequireTree(expression.name.value < tree_.names.size(), Error::kRange);
         if (expression.operation != analysis::GlobalOp::kReadName)
-          RequireTree(GlobalScripts(tree_.identity.contract) && tree_.script_record, Error::kBinding);
+          RequireTree((GlobalScripts(tree_.identity.contract) && tree_.script_record) ||
+              IsStrictGlobalNameWrite(tree_, expression), Error::kBinding);
         RequireTree(expression.value.has_value() == !analysis::ReadsGlobal(expression.operation), Error::kOwnership);
         // Publication resolves the actual active lexical scopes, including
         // TDZ. Sibling/body-only names cannot shadow this occurrence. Outer
