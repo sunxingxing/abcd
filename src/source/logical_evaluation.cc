@@ -2904,12 +2904,13 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
         plan.joint_selection_uses.empty() && plan.saved_selections.empty());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
-      witness = EvaluationAt(graph, plan, id, EvaluationObligation::kLogicalCoverage);
-      Require((plan.logical_objects.empty() || !plan.logical_objects[i] || RetainedArrayAllocation(plan, id)) &&
-          plan.operations[i].kind != EvaluationKind::kLogicalValue &&
-          !(plan.operations[i].kind == EvaluationKind::kInitializer &&
-            IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) && !RetainedArrayOwner(plan, id)) &&
-          !FieldValue(graph, plan, id) && !CrossLogicalInline(graph, plan, id));
+      if ((!plan.logical_objects.empty() && plan.logical_objects[i] && !RetainedArrayAllocation(plan, id)) ||
+          plan.operations[i].kind == EvaluationKind::kLogicalValue ||
+          (plan.operations[i].kind == EvaluationKind::kInitializer &&
+            IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) && !RetainedArrayOwner(plan, id)) ||
+          FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id))
+        throw EvaluationFailure{EvaluationError::kOwnership,
+            EvaluationAt(graph, plan, id, EvaluationObligation::kLogicalCoverage)};
     }
     return;
   }
@@ -3157,31 +3158,37 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
   }
   for (std::size_t i = 0; i < values.size(); ++i) {
-    budget.Step(); witness = {}; witness.obligation = EvaluationObligation::kLogicalCoverage;
+    budget.Step();
+    if (plan.logical_values[i].has_value() == (values[i] != 0) &&
+        (!independent_required[i] || local_domains[i])) continue;
+    witness = {}; witness.obligation = EvaluationObligation::kLogicalCoverage;
     if (plan.logical_values[i]) witness = EvaluationAt(graph, plan, *plan.logical_values[i], EvaluationObligation::kLogicalCoverage);
     witness.value = ValueId{static_cast<std::uint32_t>(i)};
     witness.logical_coverage = LogicalCoverageEvidence{LogicalCoverageCheck::kValueMap,
         plan.logical_values[i], {}, {}, plan.logical_values[i].has_value(), values[i] != 0};
-    Require(plan.logical_values[i].has_value() == (values[i] != 0));
-    Require(!independent_required[i] || local_domains[i]);
+    throw EvaluationFailure{EvaluationError::kOwnership, witness};
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
-    witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLogicalCoverage);
-    witness.logical_coverage = LogicalCoverageEvidence{LogicalCoverageCheck::kConsumedEvent,
-        {}, {}, {}, true, consumed[i] != 0};
+    const OpId id{static_cast<std::uint32_t>(i)};
+    const auto require_consumer = [&](bool valid) {
+      if (valid) return;
+      auto evidence = EvaluationAt(graph, plan, id, EvaluationObligation::kLogicalCoverage);
+      evidence.logical_coverage = LogicalCoverageEvidence{LogicalCoverageCheck::kConsumedEvent,
+          {}, {}, {}, true, consumed[i] != 0};
+      throw EvaluationFailure{EvaluationError::kOwnership, evidence};
+    };
     if (!plan.logical_objects.empty() && plan.logical_objects[i]) {
-      const OpId id{static_cast<std::uint32_t>(i)};
-      Require(RetainedArrayAllocation(plan, id) ||
+      require_consumer(RetainedArrayAllocation(plan, id) ||
           (objects[i] && consumed[i] && plan.logical_objects[i]->value < graph.ops.size() && consumed[plan.logical_objects[i]->value]));
     }
-    if (IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(i)}) &&
+    if (IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
         plan.operations[i].kind == EvaluationKind::kInitializer &&
-        !RetainedArrayOwner(plan, OpId{static_cast<std::uint32_t>(i)})) Require(consumed[i]);
+        !RetainedArrayOwner(plan, id)) require_consumer(consumed[i]);
     if (plan.operations[i].kind == EvaluationKind::kLogicalValue ||
-        FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(i)}) || CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(i)})) Require(consumed[i]);
+        FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id)) require_consumer(consumed[i]);
     if (i < plan.linear_reference_operands.size() && plan.linear_reference_operands[i])
-      Require(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
+      require_consumer(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, plan.linear_reference_operands[i], {}} && consumed[i]);
   }
   VerifyPredicateSnapshots(graph, plan, budget, class_keys, regions);
 }
