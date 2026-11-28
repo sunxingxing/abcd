@@ -1,6 +1,10 @@
 #include "../../../src/source/family_file.h"
+#include "../../../src/source/module_aliases.h"
 #include "../../../src/source/runtime_name.h"
 #include "analysis/ssa_fixture.h"
+
+#include <algorithm>
+
 using namespace abcd;
 using namespace abcd::source;
 using test::Check;
@@ -27,20 +31,34 @@ int main(int argc, char** argv) {
       analysis::FunctionCreationSites::Build(*file, header, index, lookup));
   auto identity = MakeRouteInputIdentity(hash, header);
   identity.contract = SourceContract::kLanguageSourceV2;
-  unsigned tested = 0, captured = 0;
+  unsigned tested = 0, captured = 0, with_iterator = 0;
   for (const auto& method : index.methods) {
     const auto name = RuntimeName(method);
     if (name != "plain" && name != "captured" && name != "multiple" &&
         name != "scale200" && name != "scale201" && name != "scale400" &&
-        name != "scale800")
+        name != "scale800" && name != "gather")
       continue;
+    const bool iterator_defaults = name == "gather";
+    auto method_identity = identity;
+    if (iterator_defaults) method_identity.contract = kSourceContract;
     const auto sites = functions.Find(method.offset);
     Check(sites.count == 1);
     FunctionContext context{Take<CreationTreeContext>(
         CreationTreeContext::Resolve(*file, header, index, lookup, roles,
-                                     functions, sites.first, identity))};
+                                     functions, sites.first, method_identity))};
+    std::optional<RecordModuleContext> record_module;
+    std::optional<PhasedModuleBinding> modules;
+    if (iterator_defaults) {
+      const auto record = std::ranges::find(index.records, method.owner_offset,
+                                           &abc::RecordInfo::offset);
+      Check(record != index.records.end());
+      record_module.emplace(Take<RecordModuleContext>(ReadRecordModuleContext(
+          *file, header, index, *record, abc::FilePackaging::kMerged)));
+      modules.emplace(PhasedModuleBinding{*file, header, index, *record_module, {}});
+    }
     auto input = Take<FilePhasedFunction>(
-        FilePhasedFunction::Read(*file, header, index, context));
+        FilePhasedFunction::Read(*file, header, index, context, {},
+                                 modules ? &*modules : nullptr));
     const auto owner = input.ParameterDefaults();
     Check(owner != nullptr);
     const auto good = owner->Evidence();
@@ -49,6 +67,23 @@ int main(int argc, char** argv) {
                                            owner->Frame(), c);
     };
     const auto verified = Take<std::uint64_t>(check(good));
+    if (iterator_defaults) {
+      const auto protocol = owner->Original().ForOfInput();
+      Check(protocol && &protocol->body == &owner->Body());
+      Check(good.defaults.size() == 3);
+      auto copied = owner->Body();
+      Take<std::uint64_t>(VerifyPhasedParameterDefaults(
+          owner->Original(), copied, owner->Frame(), good));
+      copied.instructions.pop_back();
+      Check(std::get<PhasedParameterError>(VerifyPhasedParameterDefaults(
+                owner->Original(), copied, owner->Frame(), good)) ==
+            PhasedParameterError::kInput);
+      const auto residual = Take<PhasedParameterResidual>(owner->Residual());
+      Check(residual.body.instructions.size() ==
+            owner->Body().instructions.size());
+      ++with_iterator;
+      continue;
+    }
     Check(std::get<PhasedParameterError>(VerifyPhasedParameterDefaults(
               owner->Original(), owner->Body(), owner->Frame(), good,
               {analysis::SemanticBudget{}.bytes, verified - 1})) ==
@@ -141,5 +176,7 @@ int main(int argc, char** argv) {
               << " work=" << exact.work << '\n';
     ++tested;
   }
-  Check((tested == 3 && captured == 1) || (tested == 1 && captured == 0));
+  Check((tested == 3 && captured == 1 && with_iterator == 0) ||
+        (tested == 1 && captured == 0 && with_iterator == 0) ||
+        (tested == 0 && captured == 0 && with_iterator == 1));
 }
