@@ -25,6 +25,7 @@
 #include "parameter_expression_tree.h"
 #include "parameter_recovery.h"
 #include "phased_parameter_defaults.h"
+#include "recovery_projection.h"
 #include "recovery_scratch.h"
 #include "switch_syntax.h"
 #include "template_tree.h"
@@ -119,7 +120,7 @@ class FlowBuilder {
  public:
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,analysis::SemanticBudget budget,RecoveryFlow storage)
       : tree_(tree), projection_(projection), budget_(budget), memory_(budget_),
-        exits_(&memory_), tasks_(&memory_), seen_(&memory_), reads_(&memory_), read_states_(&memory_), initializers_(&memory_), catch_parameters_(&memory_), scope_lifetimes_(&memory_), statement_scopes_(&memory_), loop_entries_(&memory_), native_bindings_(&memory_), loop_members_(&memory_), member_next_(&memory_), loop_bodies_(&memory_), repeats_(&memory_), iteration_scopes_(&memory_), close_routes_(NativeCloseRouteLess{&budget_},&memory_), result_(std::move(storage)) {
+        exits_(&memory_), tasks_(&memory_), child_scratch_(&memory_), seen_(&memory_), reads_(&memory_), read_states_(&memory_), initializers_(&memory_), catch_parameters_(&memory_), scope_lifetimes_(&memory_), statement_scopes_(&memory_), loop_entries_(&memory_), native_bindings_(&memory_), loop_members_(&memory_), member_next_(&memory_), loop_bodies_(&memory_), repeats_(&memory_), iteration_scopes_(&memory_), close_routes_(NativeCloseRouteLess{&budget_},&memory_), result_(std::move(storage)) {
     precharged_storage_ = RetainedBytes(result_, 0) != 0;
     events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
@@ -143,6 +144,7 @@ class FlowBuilder {
     decltype(result_.carried_opaque_values){}.swap(result_.carried_opaque_values);
   }
   RecoveryFlow Run() {
+    RequireTree(!projection_.canonical_order || projection_.canonical_order->MatchesTree(tree_), Error::kOwnership);
     if (projection_.checked_inputs)
       RequireTree(projection_.checked_inputs->Matches(tree_, projection_.original), Error::kOwnership);
     else
@@ -2089,8 +2091,13 @@ class FlowBuilder {
       }
       Link(start,next);return;
     }
-    std::pmr::vector<ExprId> children(&memory_);
-    VisitExpressionChildren(tree_,node,[&](ExprId child){budget_.Step();children.push_back(child);});
+    const auto indexed = projection_.canonical_order ? projection_.canonical_order->Children(at.id) : std::nullopt;
+    if (!indexed) {
+      child_scratch_.clear();
+      VisitExpressionChildren(tree_,node,[&](ExprId child){budget_.Step();child_scratch_.push_back(child);});
+    }
+    const auto children = indexed.value_or(std::span<const ExprId>{child_scratch_});
+    if (indexed) budget_.Step(children.size());
     auto next=effect;
     if(const auto* update=std::get_if<UpdateExpr>(&node)) {
       const auto read=New({FlowEventKind::kRead,Resolve(update->symbol),{},at.id});events_[read.value].discarded=context.discarded;Link(read,effect);
@@ -2515,6 +2522,7 @@ class FlowBuilder {
   std::vector<std::optional<FlowStatementAction>> statement_actions_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
   std::pmr::vector<Point> exits_;std::pmr::vector<Task> tasks_;
+  std::pmr::vector<ExprId> child_scratch_;
   std::pmr::vector<std::uint8_t> seen_;std::vector<FlowDefinition> definitions_;
   std::pmr::vector<std::optional<SymbolId>> reads_;std::pmr::vector<ReadState> read_states_;
   std::pmr::vector<std::optional<StmtId>> initializers_;

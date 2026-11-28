@@ -92,12 +92,16 @@ std::vector<ExprId> DependencyOrder(const FunctionTree& tree,const RecoveryExpre
 }
 std::optional<CanonicalRecoveryOrder> CanonicalRecoveryOrder::Verify(
     const FunctionTree& tree, std::span<const ExprId> order, TreeCheckBudget& budget) {
-  RequireTree(tree.expressions.size() <= kAbsent && order.size() <= kAbsent,
+  RequireTree(tree.expressions.size() <= kAbsent && order.size() <= kAbsent && order.size() < SIZE_MAX,
               TreeStructureError::kResourceLimit);
   std::vector<std::uint32_t> ranks;
   budget.Array(ranks, tree.expressions.size());
   budget.Step(ranks.size());
   std::ranges::fill(ranks, kAbsent);
+  std::vector<std::uint32_t> child_offsets;
+  budget.Array(child_offsets, order.size()+1);
+  RecoveryScratch memory(budget);
+  std::pmr::vector<ExprId> edges(&memory);
   std::uint32_t rank = 0;
   for (const auto expression : order) {
     budget.Step();
@@ -106,11 +110,17 @@ std::optional<CanonicalRecoveryOrder> CanonicalRecoveryOrder::Verify(
     VisitExpressionChildren(tree, tree.expressions[expression.value].expression, [&](ExprId child) {
       budget.Step();
       children_ready &= child.value < ranks.size() && ranks[child.value] != kAbsent;
+      RequireTree(edges.size()<kAbsent,TreeStructureError::kResourceLimit);
+      edges.push_back(child);
     });
     if (!children_ready) return {};
     ranks[expression.value] = rank++;
+    child_offsets[rank] = static_cast<std::uint32_t>(edges.size());
   }
-  return CanonicalRecoveryOrder(tree, order, std::move(ranks));
+  std::vector<ExprId> children;
+  budget.Array(children, edges.size());
+  std::ranges::copy(edges,children.begin());
+  return CanonicalRecoveryOrder(tree, order, std::move(ranks), std::move(child_offsets), std::move(children));
 }
 std::optional<std::span<const ExprId>> CanonicalRecoveryOrder::For(
     const FunctionTree& tree, const RecoveryExpressionInput& input, TreeCheckBudget& budget) const {
@@ -128,10 +138,13 @@ std::optional<std::span<const ExprId>> CanonicalRecoveryOrder::For(
   budget.Step(checked);
   return order_;
 }
-bool CanonicalRecoveryOrder::Matches(const FunctionTree& tree, const RecoveryExpressionInput& input) const {
+bool CanonicalRecoveryOrder::MatchesTree(const FunctionTree& tree) const {
   return tree_ == &tree && value_ == tree.value_revision && cfg_ == tree.cfg_revision &&
+      ranks_.size() == tree.expressions.size();
+}
+bool CanonicalRecoveryOrder::Matches(const FunctionTree& tree, const RecoveryExpressionInput& input) const {
+  return MatchesTree(tree) &&
       order_.data() == input.postorder.data() && order_.size() == input.postorder.size() &&
-      ranks_.size() == tree.expressions.size() &&
       input.bindings.replacements.size() == ranks_.size() && input.bindings.transports.size() == ranks_.size();
 }
 std::vector<ExprId> CanonicalRecoveryOrder::Update(
@@ -265,6 +278,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
       (initialized.empty()||initialized.size()==size),TreeStructureError::kOwnership);
   RequireTree(input.normal_kinds.empty()||input.normal_kinds.size()==size,TreeStructureError::kOwnership);
   RequireTree(retained.empty()||retained.size()==size,TreeStructureError::kOwnership);
+  const auto* children = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
   RecoveryExpressions facts;
   budget.Array(facts.bindings, tree.expressions.size());
   budget.Array(facts.literals, tree.expressions.size());
@@ -322,7 +336,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     // Normal domains belong to this projection's success definitions. Raw
     // operand domains cannot survive a changed producer merely because the
     // read occurrence is unchanged. GetValue/effect completion stay separate.
-    VisitExpressionChildren(tree, node, [&](ExprId child) {
+    VisitRecoveryChildren(tree, children, id, [&](ExprId child) {
       budget.Step(); if (facts.evaluations[child.value] == ExpressionEvaluation::kRequired)
         evaluation = ExpressionEvaluation::kRequired;
       switch(facts.lexical[child.value]) {
@@ -348,6 +362,7 @@ static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryEx
   RequireTree(initialized.size() == tree.expressions.size() &&
               input.normal_kinds.size() == tree.expressions.size() &&
               (retained.empty() || retained.size() == tree.expressions.size()), TreeStructureError::kOwnership);
+  const auto* children = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
   for (const auto id : order) {
     budget.Step();
     const bool required = !retained.empty() && retained[id.value];
@@ -374,7 +389,7 @@ static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryEx
       if (const auto* forwarded = std::get_if<FlowExpressionValue>(&equation))
         kinds = facts.kinds[forwarded->expression.value];
     }
-    if (evaluation == ExpressionEvaluation::kInert) VisitExpressionChildren(tree, node, [&](ExprId child) {
+    if (evaluation == ExpressionEvaluation::kInert) VisitRecoveryChildren(tree, children, id, [&](ExprId child) {
       budget.Step();
       if (facts.evaluations[child.value] == ExpressionEvaluation::kRequired)
         evaluation = ExpressionEvaluation::kRequired;
@@ -465,6 +480,7 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
       charge(0,expression_budget.Bytes(),expression_budget.Work());
       Apply(projection,input,result.expressions);
       projection.canonical_bindings = &normalized;
+      projection.canonical_order = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
       const auto live=ExpressionBytes(result.expressions);
       auto built=BuildRecoveryFlow(tree,projection,remaining(live));
       if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;

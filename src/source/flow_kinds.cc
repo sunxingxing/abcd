@@ -34,6 +34,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         completion->input_kinds.empty(),Error::kOwnership);
     RequireTree(flow.original==input.original&&live.reachable.size()==flow.events.size(),Error::kOwnership);
     if(input.original)CheckOriginalFlow(tree,*input.original);
+    const auto* children=input.canonical_order && input.canonical_order->MatchesTree(tree)?input.canonical_order:nullptr;
     const auto expressions=tree.expressions.size(),facts=live.live_in.size(),events=flow.events.size();
     RequireTree(flow.captured_inputs.size()<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     std::size_t caught=0;bool provenance_required=false;
@@ -195,7 +196,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             // re-evaluate the committed write of a definition.
             const auto& node = tree.expressions[event.expression->value].expression;
             if (!event.definition && NormalValueEffectsReadOperands(node))
-              VisitExpressionChildren(tree, node, [&](ExprId operand) {
+              VisitRecoveryChildren(tree, children, *event.expression, [&](ExprId operand) {
                 budget.Step();
                 dependency(NodeId{operand.value}, target, DependencyKind::kEffects, {});
               });
@@ -270,7 +271,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             (void)ReadNormalValueKinds(node,record);
             if(const auto* unary=std::get_if<UnaryExpr>(&node);unary&&unary->operation==TreeUnary::kNot)
               (void)record(unary->operand);
-            VisitExpressionChildren(tree,node,[&](ExprId id) {
+            VisitRecoveryChildren(tree,children,ExprId{target.value},[&](ExprId id) {
               budget.Step();RequireTree(id.value<expressions,Error::kOwnership);
               if(provenance_required && value_operands[id.value]!=ExprId{target.value})
                 dependency(NodeId{id.value},target,DependencyKind::kProvenance,{});

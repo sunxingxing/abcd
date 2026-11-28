@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_RECOVERY_PROJECTION_H_
 #define ABCD_SOURCE_RECOVERY_PROJECTION_H_
 #include "binding_plan_view.h"
+#include "expression_children.h"
 #include "flow_constants.h"
 #include "flow_dominance.h"
 namespace abcd::source {
@@ -27,19 +28,40 @@ class CanonicalRecoveryOrder {
       const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
   [[nodiscard]] std::vector<ExprId> Update(
       const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
-  [[nodiscard]] std::size_t RetainedBytes() const { return ranks_.capacity() * sizeof(ranks_[0]); }
+  [[nodiscard]] bool MatchesTree(const FunctionTree&) const;
+  [[nodiscard]] std::optional<std::span<const ExprId>> Children(ExprId id) const {
+    if (id.value >= ranks_.size() || ranks_[id.value] == kAbsent) return {};
+    const auto rank = ranks_[id.value];
+    return std::span<const ExprId>(children_).subspan(child_offsets_[rank], child_offsets_[rank+1]-child_offsets_[rank]);
+  }
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return (ranks_.capacity()+child_offsets_.capacity()) * sizeof(ranks_[0]) + children_.capacity() * sizeof(ExprId);
+  }
  private:
   [[nodiscard]] bool Matches(const FunctionTree&, const RecoveryExpressionInput&) const;
   static constexpr auto kAbsent = std::numeric_limits<std::uint32_t>::max();
   CanonicalRecoveryOrder(const FunctionTree& tree, std::span<const ExprId> order,
-      std::vector<std::uint32_t> ranks)
-      : tree_(&tree), order_(order), ranks_(std::move(ranks)), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
+      std::vector<std::uint32_t> ranks, std::vector<std::uint32_t> child_offsets, std::vector<ExprId> children)
+      : tree_(&tree), order_(order), ranks_(std::move(ranks)), child_offsets_(std::move(child_offsets)),
+        children_(std::move(children)), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
   const FunctionTree* tree_;
   std::span<const ExprId> order_;
   std::vector<std::uint32_t> ranks_;
+  std::vector<std::uint32_t> child_offsets_;
+  std::vector<ExprId> children_;
   analysis::IrRevision value_;
   analysis::CfgRevision cfg_;
 };
+// Checked syntax children are independent of replacements and value proofs.
+// An analysis still selects the projected child/root before using this view.
+template <class Visit>
+void VisitRecoveryChildren(const FunctionTree& tree, const CanonicalRecoveryOrder* order, ExprId id, Visit visit) {
+  if (order) if (const auto children = order->Children(id)) {
+    for (const auto child : *children) visit(child);
+    return;
+  }
+  VisitExpressionChildren(tree, tree.expressions[id.value].expression, visit);
+}
 // Borrow one complete, unchanged proposal during synchronous analysis. The
 // binding/declaration/value plan is read-only; owned candidate overlays replace
 // its spans before any query. Canonical equations belong to preparation.
