@@ -550,6 +550,10 @@ struct FlowEvent {
         kind==FlowEventKind::kLeaveLoopEnvironment;
   }
   [[nodiscard]] bool MayInvokeUserCode(FlowCompletion completion) const {
+    return MayInvokeUserCode(completion, effect, effects);
+  }
+  [[nodiscard]] static bool MayInvokeUserCode(FlowCompletion completion,
+      ExpressionEvaluation effect, const std::optional<SourceEffects>& effects) {
     if(completion==FlowCompletion::kConservativeCleanup)return true;
     if(!effects)return effect==ExpressionEvaluation::kRequired;
     switch(completion) {

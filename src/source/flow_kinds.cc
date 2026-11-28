@@ -173,16 +173,25 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         if(event.input)RequireTree(event.input->value<flow.captured_inputs.size()&&
             flow.captured_inputs[event.input->value].action==FlowPoint{static_cast<std::uint32_t>(i)},Error::kOwnership);
         const auto target=event_node(FlowPoint{static_cast<std::uint32_t>(i)});
-        if(provenance_required&&event.expression)dependency(NodeId{event.expression->value},target,DependencyKind::kProvenance,{});
-        if(completion&&event.expression) {
-          dependency(NodeId{event.expression->value},target,DependencyKind::kEffects,{});
-          // Operand kinds wake only an effect that reads them (see
-          // EvaluateFlowEventEffects): never a definition's committed write.
-          const auto& node=tree.expressions[event.expression->value].expression;
-          if(!event.definition&&NormalValueEffectsReadOperands(node))
-            VisitExpressionChildren(tree,node,[&](ExprId operand) {
-              budget.Step();dependency(NodeId{operand.value},target,DependencyKind::kEffects,{});
-            });
+        if (event.expression) {
+          // In the joint solve an effect dependency already withdraws the
+          // source proof in propagate() and also tracks value readiness.
+          // A second unguarded provenance edge between these same nodes
+          // would repeat the invalidation without adding evidence.
+          const NodeId source{event.expression->value};
+          if (completion) {
+            dependency(source, target, DependencyKind::kEffects, {});
+            // Operand kinds wake only an effect that reads them, and never
+            // re-evaluate the committed write of a definition.
+            const auto& node = tree.expressions[event.expression->value].expression;
+            if (!event.definition && NormalValueEffectsReadOperands(node))
+              VisitExpressionChildren(tree, node, [&](ExprId operand) {
+                budget.Step();
+                dependency(NodeId{operand.value}, target, DependencyKind::kEffects, {});
+              });
+          } else if (provenance_required) {
+            dependency(source, target, DependencyKind::kProvenance, {});
+          }
         }
       }
       // An erased raw guard contributes no source throw edge. Its exclusion
@@ -625,8 +634,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       const auto& edge=flow.edges[*condition.edge];const auto& effect=effects[edge.from.value];
       // Reuse the common completion contract, including resume-throw and
       // resume-return; normal/throw alone would omit suspension effects.
-      auto event=flow.events[edge.from.value];event.effect=effect.retention;event.effects=effect.intrinsic;
-      return event.MayInvokeUserCode(edge.completion);
+      return FlowEvent::MayInvokeUserCode(edge.completion, effect.retention, effect.intrinsic);
     };
     const auto propagate=[&](const Dependency& dependency) {
       if(!admitted(dependency.guard))return;
