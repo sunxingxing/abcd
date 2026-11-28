@@ -61,7 +61,8 @@ struct Guard {
   // The `closed = true` store; absent when the optimizer deleted it as dead.
   std::optional<ExceptionNodeId> write;
   ExceptionNodeId first,bypass;
-  abc::RegisterId storage;
+  // Empty when SSA proves that this occurrence always takes the close arm.
+  std::optional<abc::RegisterId> storage;
 };
 struct Continuation {
   PendingCompletion pending;
@@ -757,10 +758,9 @@ class Derivation {
     if(const auto elided=ElidedGuard(read)){guards_[read.value]=*elided;return *elided;}
     q_.Require(false,CloseEntryError::kGuard,read);return {};
   }
-  // es2abc's optimizer deletes `closed = true` when nothing reads the state
-  // after the close. The guard is then the nearest dominating branch on a
-  // register-backed boolean that bypasses the read when true. State() still
-  // proves every reaching value is the protocol's own false initializer.
+  // es2abc can remove the state store or specialize the branch. This search
+  // finds the nearest candidate. State() checks every actual flag read and
+  // write, and completion replay checks the selected exits independently.
   std::optional<Guard> ElidedGuard(ExceptionNodeId read) {
     // Register allocation may also move the state: the `true` store between
     // the guard and the read can target another register than the test.
@@ -773,15 +773,26 @@ class Derivation {
       if(!b)continue;
       const auto input=Read(*before_[n.instruction.value],b->predicate.input);
       if(!input)return {};
-      const auto& d=deps_[input->value];const auto truth=Predicate(d,b->predicate.op);
-      if(!d.storage || !d.first || !truth || truth->first==truth->second)return {};
+      const auto& d=deps_[input->value];
+      const auto truth=Predicate(d,b->predicate.op);
+      const bool reads_state=d.storage && d.first && truth && truth->first!=truth->second;
+      if(!reads_state && !d.boolean)return {};
       unsigned controlled=0;std::optional<ExceptionNodeId> bypass;bool taken=false;
       for(std::uint8_t e=0;e<n.successor_count;++e) {
         q_.Step();if(EdgeDominates(branch,e,read))++controlled;
         else {bypass=n.successors[e].target;taken=n.successors[e].kind==ExceptionArcKind::kTaken;}
       }
-      if(controlled!=1 || !bypass || truth->second!=taken)return {};
-      return Guard{branch,write,*d.first,*bypass,*d.storage};
+      if(controlled!=1 || !bypass)return {};
+      if(reads_state && truth->second==taken)
+        return Guard{branch,write,*d.first,*bypass,d.storage};
+      // Optimizers can specialize one close without eliminating the live
+      // flag used by another close (notably the enclosing throw handler).
+      // Use the actual SSA Boolean at this branch. Its infeasible arm is
+      // still the original continuation candidate, checked by replay.
+      if(!d.boolean)return {};
+      const auto boolean_test=Predicate(Dependency{.converted=true},b->predicate.op);
+      if(!boolean_test || (*d.boolean?boolean_test->second:boolean_test->first)==taken)return {};
+      return Guard{branch,write,*before_[n.instruction.value],*bypass,{}};
     }
     return {};
   }
@@ -892,6 +903,9 @@ class Derivation {
       q_.Step();
       if(region.role!=IteratorRegionRole::kReturnProtection || !mixed[region.protocol.value])continue;
       const auto guard=GuardFor(region.read.before);
+      // A constant predicate supplies no flag version for the mixed advance
+      // re-entry proof. That proof must still check live state.
+      q_.Require(guard.storage.has_value(),CloseEntryError::kGuard,guard.first);
       // A removed store is conceptually executed before the getter. It is
       // harmless only when no later guard observes the pre-close false.
       auto& write=writes[guard.write.value_or(region.read.before).value];
@@ -989,11 +1003,16 @@ class Derivation {
     // Guards of one protocol may test different registers (register
     // allocation moves the state, and an elided store leaves only a copy).
     // The backward walk below proves each reaching value is protocol state.
+    bool reads_state=false;
     for(auto p=region_offsets_[region.protocol.value];p<region_offsets_[region.protocol.value+1];++p) {
       q_.Step();const auto& r=scan_.regions[region_index_[p]];const auto candidate=GuardFor(r.read.before);
-      const auto reads=Reads(candidate.first);
-      q_.Require(reads.size()==1,CloseEntryError::kGuard,candidate.first);
-      queue.push_back(reads[0].value);if(candidate.write)queue.push_back(*Write(*candidate.write));
+      if(candidate.storage) {
+        reads_state=true;
+        const auto reads=Reads(candidate.first);
+        q_.Require(reads.size()==1,CloseEntryError::kGuard,candidate.first);
+        queue.push_back(reads.front().value);
+      }
+      if(candidate.write)queue.push_back(*Write(*candidate.write));
     }
     std::optional<ExceptionNodeId> initialized;
     for(std::size_t i=0;i<queue.size();++i) {
@@ -1021,7 +1040,7 @@ class Derivation {
         queue.push_back(*copy_[id.value]);
       }
     }
-    q_.Require(initialized.has_value(),CloseEntryError::kGuard,guard.first);
+    q_.Require(!reads_state || initialized.has_value(),CloseEntryError::kGuard,guard.first);
     // Closed state is private control, not an observable user boolean. Follow
     // real SSA use links through transport/phis to the certified predicates.
     const auto forward=Stamp();
@@ -1044,20 +1063,22 @@ class Derivation {
     }
     state_checked_[region.protocol.value]=true;
     }
-    const auto root_reads=Reads(guard.first);q_.Require(root_reads.size()==1,CloseEntryError::kGuard,guard.first);
-    auto version=root_reads[0].value;auto snapshot=guard.first;
-    for(;;) {
-      q_.Step();const auto& value=in_.ssa.Values()[version.value];
-      const auto* slot=std::get_if<abc::RegisterId>(&value.slot);
-      if(slot && *slot==guard.storage)break;
-      const auto* origin=std::get_if<InstructionValue>(&value.origin);
-      q_.Require(origin && copy_[version.value],CloseEntryError::kGuard,guard.first);
-      snapshot=*before_[Node({origin->instruction.value}).instruction.value];version=*copy_[version.value];
+    if (const auto storage=guard.storage) {
+      const auto root_reads=Reads(guard.first);q_.Require(root_reads.size()==1,CloseEntryError::kGuard,guard.first);
+      auto version=root_reads[0].value;auto snapshot=guard.first;
+      for(;;) {
+        q_.Step();const auto& value=in_.ssa.Values()[version.value];
+        const auto* slot=std::get_if<abc::RegisterId>(&value.slot);
+        if(slot && *slot==*storage)break;
+        const auto* origin=std::get_if<InstructionValue>(&value.origin);
+        q_.Require(origin && copy_[version.value],CloseEntryError::kGuard,guard.first);
+        snapshot=*before_[Node({origin->instruction.value}).instruction.value];version=*copy_[version.value];
+      }
+      // A register alias is allowed, but not a stale snapshot retained across a
+      // previous close. Reprove availability on the original exception graph.
+      Between(snapshot,guard.first,*storage,false,false);
+      Between(guard.first,guard.predicate,*storage,false,true);
     }
-    // A register alias is allowed, but not a stale snapshot retained across a
-    // previous close. Reprove availability on the original exception graph.
-    Between(snapshot,guard.first,guard.storage,false,false);
-    Between(guard.first,guard.predicate,guard.storage,false,true);
     // Reaching the return getter must not bypass the true update through a
     // redefinition of the closed state. Walk original predecessors (including
     // pre-throw snapshots), never infer this from physical instruction order.
@@ -1067,7 +1088,7 @@ class Derivation {
         std::get<abc::RegisterId>(in_.ssa.Values()[Write(*guard.write)->value].slot),true,false);
     // Without a store, the tested SSA value stays in force; the compiler may
     // reuse its register to spill an unrelated value on the way to the getter.
-    else Between(guard.predicate,region.read.before,guard.storage,false,false,true);
+    else if(guard.storage)Between(guard.predicate,region.read.before,*guard.storage,false,false,true);
     // The return method must be called on this exact iterator, not on the
     // flag, the next-result object, or a separately created iterator.
     const auto result=g_.ops[region.read.operation.value].result;q_.Require(result.has_value(),CloseEntryError::kAcquisition);

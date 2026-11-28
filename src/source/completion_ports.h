@@ -106,7 +106,7 @@ struct CompletionGate {
   analysis::ExceptionNodeId predicate;
   std::optional<analysis::ExceptionNodeId> write;
   std::optional<analysis::SsaValueId> definition;
-  abc::RegisterId slot;
+  std::optional<abc::RegisterId> slot;
   bool operator==(const CompletionGate&) const = default;
 };
 struct CompletionClosedNode {

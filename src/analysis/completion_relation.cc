@@ -215,7 +215,7 @@ struct CompletionRelationInputs::Index {
     Fail(CompletionRelationError::kInput,*before);
   }
   void IndexValues(RawEventArena& arena_) {
-    std::pmr::vector<std::optional<SsaValueId>> copy(ssa_.Values().size(),{},arena_.Resource());
+    std::pmr::vector<std::optional<SsaValueId>> input(ssa_.Values().size(),{},arena_.Resource());
     for(std::uint32_t v=0;v<ssa_.Values().size();++v) {
       arena_.Step();fallback_[v].payload=SsaValueId{v};
       if(const auto* phi=std::get_if<PhiValue>(&ssa_.Values()[v].origin)) {
@@ -229,27 +229,44 @@ struct CompletionRelationInputs::Index {
         if(n.phase!=ExceptionPhase::kCommit) Fail(CompletionRelationError::kInput);
         const auto& op=flow_.instructions[n.instruction.value].operation;
         if(std::holds_alternative<LoadHole>(op)) fallback_[v].constant=Constant::kHole;
-        if(const auto* assignment=std::get_if<ScalarAssignment>(&op))
-          if(const auto* scalar=std::get_if<ScalarValue>(&assignment->expression)) {
-            if(const auto* reg=std::get_if<abc::RegisterId>(scalar)) copy[v]=Read(n.instruction,*reg,arena_);
-            else if(std::holds_alternative<Accumulator>(*scalar)) copy[v]=Read(n.instruction,Accumulator{},arena_);
-            else {fallback_[v]=Literal(*scalar);fallback_[v].payload=SsaValueId{v};}
-          }
+        const auto* assignment=std::get_if<ScalarAssignment>(&op);
+        if(!assignment)continue;
+        const auto* scalar=std::get_if<ScalarValue>(&assignment->expression);
+        const auto* unary=std::get_if<UnaryExpression>(&assignment->expression);
+        const auto* operand=scalar?scalar:unary?&unary->input:nullptr;
+        if(!operand)continue;
+        if(const auto* reg=std::get_if<abc::RegisterId>(operand))input[v]=Read(n.instruction,*reg,arena_);
+        else if(std::holds_alternative<Accumulator>(*operand))input[v]=Read(n.instruction,Accumulator{},arena_);
+        else if(scalar) {fallback_[v]=Literal(*scalar);fallback_[v].payload=SsaValueId{v};}
+        else if(const auto truth=Truth(Literal(*operand),unary->op))
+          fallback_[v].constant=*truth?Constant::kTrue:Constant::kFalse;
       }
     }
-    std::pmr::vector<std::uint8_t> color(copy.size(),0,arena_.Resource());
+    std::pmr::vector<std::uint8_t> color(input.size(),0,arena_.Resource());
     std::pmr::vector<std::uint32_t> stack(arena_.Resource());
-    for(std::uint32_t v=0;v<copy.size();++v) {
+    for(std::uint32_t v=0;v<input.size();++v) {
       auto next=v;
       while(color[next]==0) {
         arena_.Step();color[next]=1;stack.push_back(next);
-        if(!copy[next]) break;
-        next=copy[next]->value;
+        if(!input[next]) break;
+        next=input[next]->value;
       }
-      if(copy[stack.empty()?v:stack.back()] && color[next]==1) Fail(CompletionRelationError::kInput);
+      if(input[stack.empty()?v:stack.back()] && color[next]==1) Fail(CompletionRelationError::kInput);
       while(!stack.empty()) {
         arena_.Step();const auto id=stack.back();stack.pop_back();
-        if(copy[id]) fallback_[id]=fallback_[copy[id]->value];
+        if(input[id]) {
+          const auto& source=fallback_[input[id]->value];
+          const auto& origin=std::get<InstructionValue>(ssa_.Values()[id].origin);
+          const auto& node=flow_.nodes[origin.instruction.value];
+          const auto& op=std::get<ScalarAssignment>(flow_.instructions[node.instruction.value].operation);
+          // An entry may start after the guard operand was computed. Use the
+          // same typed truth rule as replay without borrowing analysis flags.
+          // Unary results retain their own SSA identity.
+          if(const auto* unary=std::get_if<UnaryExpression>(&op.expression)) {
+            if(const auto truth=Truth(source,unary->op))
+              fallback_[id].constant=*truth?Constant::kTrue:Constant::kFalse;
+          } else fallback_[id]=source;
+        }
         color[id]=2;
       }
     }

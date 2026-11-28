@@ -522,7 +522,7 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   for(const auto& close:closes.closes) {
     q.Step();
     if(!close.state_write) {
-      // The dead closed-state store was elided; the guard names the slot.
+      // There is no closed-state write. Register guards name the read slot.
       out.gates.push_back({close.protocol,close.read,close.predicate,{},{},close.state_slot});
       continue;
     }
