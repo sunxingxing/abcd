@@ -181,8 +181,37 @@ void FixedRecoveryInputs() {
   Check(canonical->For(fixture.tree, input, budget).has_value());
   const auto reused = PrepareRecoveryProjection(fixture.tree, projection, input);
   fixture.plan.replacements[fixture.reads.front().value] = fixture.values.front();
-  Check(!canonical->For(fixture.tree, input, budget).has_value());
+  Check(canonical->For(fixture.tree, input, budget).has_value());
   fixture.plan.replacements[fixture.reads.front().value].reset();
+  // A forward replacement updates the order. A cycle must still be refused.
+  const auto early = fixture.values.front();
+  const auto later = fixture.reads.back();
+  fixture.plan.replacements[early.value] = later;
+  Check(!canonical->For(fixture.tree, input, budget).has_value());
+  const auto updated = canonical->Update(fixture.tree, input, budget);
+  Check(std::ranges::find(updated, later) < std::ranges::find(updated, early));
+  fixture.plan.replacements[later.value] = early;
+  bool rejected_cycle = false;
+  try { (void)canonical->Update(fixture.tree, input, budget); }
+  catch (TreeStructureError error) { rejected_cycle = error == TreeStructureError::kOwnership; }
+  Check(rejected_cycle);
+  fixture.plan.replacements[later.value].reset();
+  fixture.plan.replacements[early.value].reset();
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) for (const bool reversed : {false, true}) {
+    Fixture edited(count, reversed);
+    edited.plan.replacements[edited.values.front().value] = edited.results.back();
+    auto edited_input = edited.Input();
+    TreeCheckBudget direct_budget({}), incremental_budget({});
+    const auto expected = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, direct_budget);
+    const auto order = CanonicalRecoveryOrder::Verify(edited.tree, edited_input.postorder, incremental_budget);
+    Check(order.has_value());
+    edited_input.canonical_order = &*order;
+    const auto actual = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, incremental_budget);
+    Check(actual.roots == expected.roots && actual.kinds == expected.kinds &&
+          actual.bindings == expected.bindings && actual.literals == expected.literals &&
+          actual.lexical == expected.lexical && actual.evaluations == expected.evaluations &&
+          actual.normal_stores == expected.normal_stores);
+  }
   std::vector<std::uint8_t> stable_entries(fixture.tree.symbols.size());
   stable_entries.front() = 1;
   auto edited_projection = projection;

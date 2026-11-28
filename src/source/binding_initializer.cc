@@ -313,7 +313,9 @@ class Initializers {
         std::span<const ExprId>(completions_).first(completion_count_), fixed_inputs);
     budget_.Admit(fixed_inputs.Bytes(), 1);
     budget_.Step(fixed_inputs.Work());
-    budget_.Release(fixed_inputs.Bytes()-checked_inputs_->LexicalIndexBytes());
+    const auto fixed_bytes = checked_inputs_->LexicalIndexBytes() +
+        (canonical_order_ ? canonical_order_->RetainedBytes() : 0);
+    budget_.Release(fixed_inputs.Bytes()-fixed_bytes);
     if(original_&&!original_->object_rests.empty()) {
       VerifyObjectRestSurface(tree_,*original_,budget_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);

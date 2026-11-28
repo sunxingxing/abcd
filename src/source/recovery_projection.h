@@ -14,19 +14,27 @@ struct RecoveryExpressions {
   std::vector<analysis::ValueKinds> kinds;
 };
 struct RecoveryExpressionInput;
-// Borrow the planner's immutable canonical postorder after checking every
-// child. Proposals reusing it must preserve all expression dependency edges.
+// Borrow the planner's immutable postorder and index its occurrence ranks.
+// A revision can remove dependencies or replace them with earlier inputs
+// without rebuilding the expression schedule.
 class CanonicalRecoveryOrder {
  public:
   [[nodiscard]] static std::optional<CanonicalRecoveryOrder> Verify(
       const FunctionTree&, std::span<const ExprId>, TreeCheckBudget&);
   [[nodiscard]] std::optional<std::span<const ExprId>> For(
       const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
+  [[nodiscard]] std::vector<ExprId> Update(
+      const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&) const;
+  [[nodiscard]] std::size_t RetainedBytes() const { return ranks_.capacity() * sizeof(ranks_[0]); }
  private:
-  CanonicalRecoveryOrder(const FunctionTree& tree, std::span<const ExprId> order)
-      : tree_(&tree), order_(order), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
+  [[nodiscard]] bool Matches(const FunctionTree&, const RecoveryExpressionInput&) const;
+  static constexpr auto kAbsent = std::numeric_limits<std::uint32_t>::max();
+  CanonicalRecoveryOrder(const FunctionTree& tree, std::span<const ExprId> order,
+      std::vector<std::uint32_t> ranks)
+      : tree_(&tree), order_(order), ranks_(std::move(ranks)), value_(tree.value_revision), cfg_(tree.cfg_revision) {}
   const FunctionTree* tree_;
   std::span<const ExprId> order_;
+  std::vector<std::uint32_t> ranks_;
   analysis::IrRevision value_;
   analysis::CfgRevision cfg_;
 };
