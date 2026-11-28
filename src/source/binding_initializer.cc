@@ -1491,10 +1491,22 @@ class Initializers {
     std::vector<LiveBinding> initialization_queries;
     RequireTree(flow.references.size()<=std::numeric_limits<std::size_t>::max()-flow.definitions.size(),TreeStructureError::kResourceLimit);
     const auto occurrences=flow.references.size()+flow.definitions.size();
-    budget_.Array(initialization_queries,occurrences);std::size_t queried=0;
-    for(const auto& reference:flow.references){budget_.Step();if(const auto root=proposed[reference.binding.value])initialization_queries[queried++]={reference.point,*root};}
-    for(const auto& definition:flow.definitions){budget_.Step();if(const auto root=proposed[definition.binding.value])initialization_queries[queried++]={definition.point,*root};}
-    auto candidate_initialized=AnalyzeFlowInitializations(flow,std::span<const LiveBinding>{initialization_queries}.first(queried),
+    RequireTree(occurrences<=std::numeric_limits<std::size_t>::max()-flow.references.size(),TreeStructureError::kResourceLimit);
+    budget_.Array(initialization_queries, occurrences + flow.references.size());
+    std::size_t queried=0;
+    for(const auto& reference:flow.references) {
+      budget_.Step();
+      if(const auto root=proposed[reference.binding.value]) {
+        initialization_queries[queried++]={reference.point,*root};
+        initialization_queries[queried++]={reference.point,reference.binding};
+      }
+    }
+    for(std::size_t i=0;i<flow.definitions.size();++i) {
+      budget_.Step();const auto& definition=flow.definitions[i];
+      if(definition.kind!=FlowDefinitionKind::kUndefined||!liveness.live_definitions[i]||!definition.declaration)continue;
+      if(const auto root=proposed[definition.binding.value])initialization_queries[queried++]={definition.point,*root};
+    }
+    auto candidate_initialized=AnalyzeFlowInitializationQueries(flow,std::span<const LiveBinding>{initialization_queries}.first(queried),
         std::move(initialization_order),budget_.Remaining());
     if(const auto* error=std::get_if<TreeStructureError>(&candidate_initialized))throw *error;
     const auto& candidate_initialization=std::get<FlowInitializations>(candidate_initialized);

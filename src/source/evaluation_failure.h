@@ -71,5 +71,90 @@ inline EvaluationEvidence EvaluationAt(const analysis::ValueProgram& graph,
   }
   return result;
 }
+
+// The successful hot loops keep only the failing site's identity and exact
+// placement snapshot. Translate to source/working coordinates on refusal.
+class EvaluationDiagnostic {
+ public:
+  explicit EvaluationDiagnostic(const analysis::ValueProgram& graph) : graph_(graph) {}
+
+  void At(const EvaluationPlan& plan, analysis::OpId id, EvaluationObligation obligation) {
+    Reset();
+    site_.emplace(Site{id, obligation,
+        id.value < plan.operations.size() ? std::optional{plan.operations[id.value]} : std::nullopt});
+  }
+
+  void Reset() {
+    site_.reset();
+    detail_.reset();
+  }
+
+  void Obligation(EvaluationObligation obligation) {
+    if (site_ && !detail_) site_->obligation = obligation;
+    else Edit().obligation = obligation;
+  }
+
+  void ExpectOperand(analysis::UseId use, analysis::OpId owner, bool report_use = false) {
+    site_->expected_consumer = use;
+    site_->expected_owner = owner;
+    if (report_use) site_->use = use;
+  }
+
+  void Use(std::optional<analysis::UseId> use) {
+    if (site_ && !detail_) site_->use = use;
+    else Edit().use = use;
+  }
+
+  void ExpectTemporary(std::optional<TemporaryReason> temporary) {
+    if (site_ && !detail_) site_->expected_temporary = temporary;
+    else Edit().expected_temporary = temporary;
+  }
+
+  void ExpectConsumer(std::optional<analysis::UseId> use) {
+    if (site_ && !detail_) site_->expected_consumer = use;
+    else Edit().expected_consumer = use;
+  }
+
+  EvaluationEvidence& Edit() {
+    if (!detail_) detail_.emplace(Get());
+    return *detail_;
+  }
+
+  EvaluationEvidence Get() const {
+    if (detail_) return *detail_;
+    EvaluationEvidence result;
+    if (!site_) return result;
+    const auto& site = *site_;
+    result.location = OperationLocation(graph_, site.id);
+    result.obligation = site.obligation;
+    result.use = site.use;
+    result.expected_consumer = site.expected_consumer;
+    result.expected_temporary = site.expected_temporary;
+    if (site.expected_owner) result.expected_owner = OperationLocation(graph_, *site.expected_owner);
+    if (const auto& placement = site.placement) {
+      result.placement = placement->kind;
+      result.temporary = placement->temporary;
+      result.actual_consumer = placement->consumer;
+      if (placement->consumer && placement->consumer->value < graph_.uses.size())
+        if (const auto* owner = std::get_if<analysis::OpId>(&graph_.uses[placement->consumer->value].owner))
+          result.actual_owner = OperationLocation(graph_, *owner);
+    }
+    return result;
+  }
+
+ private:
+  struct Site {
+    analysis::OpId id;
+    EvaluationObligation obligation;
+    std::optional<OpEvaluation> placement;
+    std::optional<analysis::UseId> use, expected_consumer;
+    std::optional<analysis::OpId> expected_owner;
+    std::optional<TemporaryReason> expected_temporary;
+  };
+
+  const analysis::ValueProgram& graph_;
+  std::optional<Site> site_;
+  std::optional<EvaluationEvidence> detail_;
+};
 } // namespace abcd::source
 #endif

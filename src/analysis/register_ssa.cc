@@ -153,24 +153,20 @@ RegisterSsa::BuildImpl(const abc::MethodBody* body, const NormalFlow& graph,
     const auto& uses = std::get<RegisterUses>(used);
     builder.memory.Observe(uses.work.peak_bytes);
     Builder::Retained uses_bytes{builder.memory, uses.AllocatedBytes()};
+    DominatorTree tree;
+    std::optional<Builder::Retained> tree_bytes;
     {
       builder.Charge(graph.blocks.size());
-      auto indexed = IdfIndex::Build(graph, {}, {builder.memory.Available()});
+      auto indexed =
+          IdfIndex::Build(graph, {}, {builder.memory.Available()}, &tree);
       if (const auto* error = std::get_if<IdfError>(&indexed)) return *error;
       const auto& index = std::get<IdfIndex>(indexed);
       builder.memory.Observe(index.PeakBytes());
+      tree_bytes.emplace(builder.memory,
+                         tree.nodes.capacity() * sizeof(DominatorNode));
       Builder::Retained index_bytes{builder.memory, index.AllocatedBytes()};
       if (const auto error = builder.Place(uses, index)) return *error;
     }
-    builder.Charge(graph.blocks.size());
-    auto dominated =
-        BuildNormalDominators(graph, {}, {builder.memory.Available()});
-    if (const auto* error = std::get_if<DominatorError>(&dominated))
-      return *error;
-    const auto& tree = std::get<DominatorTree>(dominated);
-    builder.memory.Observe(tree.work.allocated_bytes);
-    Builder::Retained tree_bytes{builder.memory,
-                                 tree.nodes.capacity() * sizeof(DominatorNode)};
     builder.Rename(uses, tree);
     return builder.Publish();
   } catch (const detail::IdfWorkLimit&) {

@@ -15,8 +15,14 @@ std::size_t IdfIndex::AllocatedBytes() const {
 }
 
 std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
-                                                 BlockId entry,
-                                                 IdfBudget budget) {
+                                               BlockId entry,
+                                               IdfBudget budget) {
+  return Build(graph, entry, budget, nullptr);
+}
+std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
+                                               BlockId entry,
+                                               IdfBudget budget,
+                                               DominatorTree* shared_tree) {
   for (const auto& block : graph.blocks) {
     if (block.successor_count > block.successors.size())
       return IdfError::kInvalidEdge;
@@ -49,7 +55,7 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
         return IdfError::kResourceLimit;
     }
   }
-  const auto& tree = std::get<DominatorTree>(built);
+  auto& tree = std::get<DominatorTree>(built);
   const auto retained = tree.nodes.capacity() * sizeof(DominatorNode);
   const auto count = graph.blocks.size();
   std::size_t edges = 0;
@@ -138,6 +144,7 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
       index.min_depth_[parent] = std::min(index.min_depth_[2 * parent],
                                           index.min_depth_[2 * parent + 1]);
     }
+    if (shared_tree) *shared_tree = std::move(tree);
     return index;
   } catch (const std::bad_alloc&) {
     return IdfError::kResourceLimit;

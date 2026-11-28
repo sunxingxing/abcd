@@ -63,8 +63,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
-  EvaluationEvidence witness;
-  const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
+  EvaluationDiagnostic witness(graph);
+  const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   try {
     Require(plan.flow == flow, Error::kUnsupportedOperation);
     Require(plan.phase_prefix_domain == PhasePrefixDomain::kPredicate ||
@@ -91,8 +91,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       budget.work -= checked.Work();
     }
     auto work = budget.work;
+    constexpr unsigned kPollVisits = 32;
+    unsigned visits_until_poll = 1;
     const auto step = [&](std::size_t count = 1) {
-      MethodTiming::Poll();
+      if (!--visits_until_poll) {
+        visits_until_poll = kPollVisits;
+        MethodTiming::Poll<kPollVisits>();
+      }
       Require(count <= work, Error::kWorkLimit); work -= count;
     };
     auto bytes = budget.bytes;
@@ -106,8 +111,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto of=VerifyForOfEvaluation(graph,for_of,plan,{bytes,work});
     if(const auto* error=std::get_if<EvaluationFailure>(&of))return *error;
     step(std::get<std::uint64_t>(of));
-    bool has_template=false, has_notification=false;
-    for(const auto& op:graph.ops){step();has_template|=IsTemplateObject(op);has_notification|=std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);}
+    bool has_template = false, has_notification = false, has_holes = false;
+    for (const auto& op : graph.ops) {
+      step();
+      has_template |= IsTemplateObject(op);
+      has_notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
+      has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
+    }
     Require(has_notification==plan.concurrent.has_value(),Error::kOwnership);
     if(plan.concurrent) {
       auto checked=VerifyConcurrentCompletion(graph,*plan.concurrent,{bytes,work});
@@ -158,17 +168,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (const auto* error = std::get_if<EvaluationFailure>(&availability)) return *error;
     step(std::get<std::uint64_t>(availability));
     admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
-    bool has_holes = false;
-    for (const auto& op : graph.ops) { step(); has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation); }
     Require(plan.holes.has_value() == has_holes, Error::kOwnership);
     if (plan.holes) {
       EvaluationInputSite failure;
       const auto analyzed = AnalyzeHoleProtocol(graph, {bytes, work}, &failure, plan.for_of ? &*plan.for_of : nullptr);
       const auto* protocol = std::get_if<HoleProtocol>(&analyzed);
       if (!protocol) {
-        witness.plan_cause = std::get<HoleProtocolError>(analyzed);
-        witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
-        if (failure.operation) witness.location = OperationLocation(graph, *failure.operation);
+        witness.Edit().plan_cause = std::get<HoleProtocolError>(analyzed);
+        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
         switch (std::get<HoleProtocolError>(analyzed)) {
           case HoleProtocolError::kInput: throw Error::kInvalidGraph;
           case HoleProtocolError::kResourceLimit: throw Error::kResourceLimit;
@@ -301,12 +309,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       EvaluationInputSite failure;
       const auto checked = verify_cells(graph, *plan.cells, {bytes, work}, &failure);
       if (const auto* error = std::get_if<CellEvaluationError>(&checked)) {
-        witness.plan_cause = *error;
-        witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
-        if (failure.operation) witness.location = OperationLocation(graph, *failure.operation);
-        if (*error == CellEvaluationError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness};
-        if (*error == CellEvaluationError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness};
-        return EvaluationFailure{Error::kUnsupportedOperation, witness};
+        witness.Edit().plan_cause = *error;
+        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
+        if (*error == CellEvaluationError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness.Get()};
+        if (*error == CellEvaluationError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
+        return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
       step(std::get<std::uint64_t>(checked));
       if (!plan.cells->deferred.empty()) {
@@ -393,12 +401,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           VerifyPhasedLiteralPlan(graph, *plan.literals, plan, {bytes, work}, module_index.peers, projected_literals, &failure) :
           VerifyLiteralPlan(graph, *plan.literals, {bytes, work}, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract);
       if (const auto* error = std::get_if<LiteralError>(&checked)) {
-        witness.plan_cause = *error;
-        witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
-        if (failure.operation) witness.location = OperationLocation(graph, *failure.operation);
-        if (*error == LiteralError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness};
-        if (*error == LiteralError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness};
-        return EvaluationFailure{Error::kUnsupportedOperation, witness};
+        witness.Edit().plan_cause = *error;
+        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
+        if (*error == LiteralError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness.Get()};
+        if (*error == LiteralError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
+        return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
       step(std::get<std::uint64_t>(checked));
       for (const auto& object : plan.literals->objects) {
@@ -582,7 +590,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
       const auto& op = graph.ops[i];
-      witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
+      witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
       const auto& published = plan.operations[i];
       Require(published.logical_observations == LogicalObservations::kOrdinary ||
           (published.logical_observations == LogicalObservations::kJoint && flow == EvaluationFlow::kNormal &&
@@ -699,7 +707,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             const auto demand = PhiInputDemand(graph, plan, *use);
             if (!demand || !SameCopyValue(*demand, occurrence.operand)) continue;
             const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
-            witness.use = *use;
+            witness.Use(*use);
             const bool protocol_use = IsArrayCursorInput(graph, plan, graph.uses[use->value]) ||
                 (owner && ForOfOperation(plan, *owner));
             Require(protocol_use || (owner &&
@@ -753,7 +761,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             !placement.temporary && op.result, Error::kOwnership);
         visits[i] = EvaluationVisit::kDone;
       } else if (placement.kind == EvaluationKind::kPhiInput) {
-        witness.obligation = EvaluationObligation::kPhiInput;
+        witness.Obligation(EvaluationObligation::kPhiInput);
         // VerifyLogicalValues already rebuilt the original phi sink, private
         // construction census and forward effect interval for a logical object.
         // Its construction-base uses are not extra external observations.
@@ -765,7 +773,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                  (!plan.literal_arm_inputs.empty() && plan.literal_arm_inputs[i] == placement.consumer)) &&
                 visible[i].first == placement.consumer && !visible[i].multiple)),Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kLogicalLeft) {
-        witness.obligation = EvaluationObligation::kLogicalInput;
+        witness.Obligation(EvaluationObligation::kLogicalInput);
         Require(!pinned[i] && op.result && !placement.temporary && placement.consumer &&
             !logical_inputs.empty() && logical_inputs[i] == placement.consumer, Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kInline) {
@@ -773,7 +781,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           if (const auto error = CheckEvaluationUse(graph, graph.uses[op.first_use.value], *shape, 0)) return *error;
           continue; // The class operand traversal below owns it.
         }
-        witness.obligation = EvaluationObligation::kInlineConsumer;
+        witness.Obligation(EvaluationObligation::kInlineConsumer);
         Require(!pinned[i] || (cross(i) && PhaseCorridors::Aggregate(op.operation)), Error::kOwnership);
         Require((op.result || MemberUpdateAt(plan,{static_cast<std::uint32_t>(i)}) || (i < plan.assignment_consumers.size() && plan.assignment_consumers[i])) && placement.consumer && !placement.temporary, Error::kOwnership);
         Require(placement.consumer->value < graph.uses.size(), Error::kOwnership);
@@ -796,16 +804,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         const auto consumer_shape = DescribeEvaluation(graph.ops[owner->value].operation);
         Require(consumer_shape && !consumer_shape->NeedsSnapshot(plan, *owner, use.role), Error::kOrder);
       } else {
-        witness.obligation = EvaluationObligation::kRootTemporary;
+        witness.Obligation(EvaluationObligation::kRootTemporary);
         Require(placement.kind == EvaluationKind::kRoot && !placement.consumer, Error::kOwnership);
-        witness.obligation = EvaluationObligation::kTemporaryPresence;
+        witness.Obligation(EvaluationObligation::kTemporaryPresence);
         const auto visible_uses = visible[i];
         const auto reason = RootTemporaryReason(graph, plan, id, visible_uses);
-        witness.expected_consumer = visible_uses.first;
+        witness.ExpectConsumer(visible_uses.first);
         Require(reason.has_value() == placement.temporary.has_value(), Error::kOwnership);
         if (reason) {
-          witness.obligation = EvaluationObligation::kTemporaryReason;
-          witness.expected_temporary = reason;
+          witness.Obligation(EvaluationObligation::kTemporaryReason);
+          witness.ExpectTemporary(reason);
           Require(placement.temporary == reason, Error::kOwnership);
         }
       }
@@ -816,13 +824,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (const auto error = CheckEvaluationUse(graph, use, *shape, ordinal)) return *error;
       }
     }
-    witness = {};
+    witness.Reset();
     std::size_t next_op = 0;
     std::optional<analysis::OpId> fused_guard;
-    for (const auto end : sequence.ends) {
+    for (std::size_t group = 0; group < sequence.Groups(); ++group) {
+      const auto end = sequence.End(group);
       step();
       auto expected = next_op;
-      const auto expected_op = [&] { return sequence.operations[expected].value; };
+      const auto expected_op = [&] { return sequence.At(expected).value; };
       const auto skip_pure = [&] {
         if (expected < end && fused_guard && fused_guard->value == expected_op()) {
           Require(BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard, Error::kOrder);
@@ -852,14 +861,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                                   MemberUpdateIntrinsic(plan,{expected_op()}) || !sequence.Ordered(graph.ops[expected_op()]))) { step(); ++expected; }
       };
       for (auto cursor = next_op; cursor < end; ++cursor) {
-        step(); const auto i = sequence.operations[cursor].value;
+        step(); const auto i = sequence.At(cursor).value;
         if ((!literal_prefixes.next.empty() && LiteralFieldPrefix(plan, {i})) ||
             (flow == EvaluationFlow::kNormal && argument_prefixes.Owns({i}))) continue;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
         if (BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kRoot &&
             BeforeLogicalFusion(graph, plan, i).kind != EvaluationKind::kPhiInput) continue;
-        witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kDuplicateVisit);
+        witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kDuplicateVisit);
         Require(visits[i] == EvaluationVisit::kUnseen, Error::kOwnership);
         std::size_t depth = 1;
         stack[0] = {{static_cast<std::uint32_t>(i)}, 0};
@@ -885,9 +894,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               continue;
             const auto result = EvaluationProducer(graph, plan, use_id);
             if (!result || MemberUpdateIntrinsic(plan,*result)) continue;
-            witness = EvaluationAt(graph, plan, *result, EvaluationObligation::kOperandOwnership);
-            witness.use = witness.expected_consumer = use_id;
-            witness.expected_owner = OperationLocation(graph, frame.op);
+            witness.At(plan, *result, EvaluationObligation::kOperandOwnership);
+            witness.ExpectOperand(use_id, frame.op, true);
             const auto& producer = graph.ops[result->value];
             const auto placement = BeforeLogicalFusion(graph, plan, result->value);
             if (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft) {
@@ -933,12 +941,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             }
           } else if (frame.next_operand - operands.Size() < keys.size()) {
             const auto& key = keys[frame.next_operand++ - operands.Size()];
-            witness = EvaluationAt(graph, plan, key.conversion, EvaluationObligation::kOperandOwnership);
+            witness.At(plan, key.conversion, EvaluationObligation::kOperandOwnership);
             Require(visits[key.conversion.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
             visits[key.conversion.value] = EvaluationVisit::kActive;
             stack[depth++] = {key.conversion, 0, frame.literal_boundary};
           } else {
-            witness = EvaluationAt(graph, plan, frame.op, EvaluationObligation::kPlan);
+            witness.At(plan, frame.op, EvaluationObligation::kPlan);
             // Check the final expression root, not only the immediate
             // consumer: a pure wrapper must not carry a closure past pop/push.
             if (CapturesEnvironment(op.operation))
@@ -960,11 +968,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                   // Only pure register copies may separate the pair; they are
                   // not ordered events, so the guard is the next ordered event.
                   const auto guard = module_index.peers[frame.op.value];
-                  Require(guard && sequence.position[guard->value] >= expected && sequence.position[guard->value] < end &&
+                  Require(guard && sequence.Position(*guard) >= expected && sequence.Position(*guard) < end &&
                       CopyOnlyModuleGuardInterval(graph, frame.op, *guard) &&
                       BeforeLogicalFusion(graph, plan, guard->value).kind == EvaluationKind::kModuleGuard, Error::kOrder);
-                  step(sequence.position[guard->value] - expected);
-                  expected = sequence.position[guard->value] + 1;
+                  step(sequence.Position(*guard) - expected);
+                  expected = sequence.Position(*guard) + 1;
                 }
               }
             }
@@ -979,16 +987,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
       }
       skip_pure();
-      witness = {};
-      if (expected < end) witness = EvaluationAt(graph, plan, {expected_op()}, EvaluationObligation::kPlan);
+      witness.Reset();
+      if (expected < end) witness.At(plan, {expected_op()}, EvaluationObligation::kPlan);
       Require(expected == end, Error::kOrder);
       next_op = end;
     }
-    witness = {};
+    witness.Reset();
     Require(next_op == graph.ops.size() && !fused_guard, Error::kInvalidGraph);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
-      witness = EvaluationAt(graph, plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLiveCoverage);
+      witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kLiveCoverage);
       Require(graph.ops[i].life != analysis::ValueLife::kLive || visits[i] == EvaluationVisit::kDone,
               Error::kOwnership);
     }
@@ -1004,11 +1012,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       case TreeStructureError::kOrigin: case TreeStructureError::kUnsupportedSyntax:
       case TreeStructureError::kGlobalShadowed: case TreeStructureError::kRegExpSyntax:
       case TreeStructureError::kRegExpUnproven: case TreeStructureError::kRegExpSource:
-      case TreeStructureError::kContract: return EvaluationFailure{Error::kOwnership, witness};
+      case TreeStructureError::kContract: return EvaluationFailure{Error::kOwnership, witness.Get()};
     }
-    return EvaluationFailure{Error::kOwnership, witness};
+    return EvaluationFailure{Error::kOwnership, witness.Get()};
   } catch (const EvaluationFailure& error) { return error;
-  } catch (Error error) { return EvaluationFailure{error, witness};
+  } catch (Error error) { return EvaluationFailure{error, witness.Get()};
   } catch (MemberUpdateError) { return Error::kOwnership;
   } catch (LiteralEventError) {
     return Error::kOwnership;

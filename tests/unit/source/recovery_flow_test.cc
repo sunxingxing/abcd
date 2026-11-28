@@ -687,6 +687,17 @@ void PreservedInitializations() {
     const auto reused = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow, queries, std::move(order), {}));
     Check(reused.completed == initialized.completed);
     Check(reused.work < initialized.work);
+    const std::array<LiveBinding,3> requested{{queries.front(), {{3},{1}}, queries.front()}};
+    auto request_order = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    Check(std::get<TreeStructureError>(
+        AnalyzeFlowInitializationQueries(other, requested, std::move(request_order), {})) ==
+        TreeStructureError::kOwnership);
+    const auto queried = std::get<FlowInitializations>(
+        AnalyzeFlowInitializationQueries(flow, requested, std::move(request_order), {}));
+    for (const auto [point, binding] : requested)
+      Check(queried.Completed(binding, point) == initialized.Completed(binding, point));
+    Check(queried.completed.size() == (bypass ? 1 : 2));
+    Check(queried.work < reused.work);
     const std::array<std::optional<SymbolId>,2> storage={std::nullopt,SymbolId{0}};
     const auto result=std::get<StorageInitializations>(PlanStorageInitializations(flow,live,initialized,storage));
     Check(bool(result.blocked[1])==bypass);Check(result.stores[1].has_value()==!bypass);

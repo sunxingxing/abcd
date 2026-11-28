@@ -373,7 +373,8 @@ class ForestBuilder {
     // Ordinary inline producers can follow their consumer in the physical
     // arena. Build each proven execution corridor in its original order;
     // this creates syntax once and never replays the original effects.
-    for (const auto operation : sequence.operations) {
+    for (std::size_t cursor = 0; cursor < graph_.ops.size(); ++cursor) {
+      const auto operation = sequence.At(cursor);
       Step(); const auto i = operation.value;
       if (!logical_joins.empty() && logical_joins[i]) LogicalTree(logicals_[*logical_joins[i]]);
       while (deferred_at != deferred.end() && deferred_at->after == operation) {
