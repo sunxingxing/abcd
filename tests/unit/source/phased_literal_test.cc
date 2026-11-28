@@ -409,18 +409,18 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
           !std::holds_alternative<ValueIndexedWrite>(graph.ops[i].operation)) continue;
       const OpId id{static_cast<std::uint32_t>(i)};
       if (shape == Shape::kAllPathBypass || shape == Shape::kAllPathBarrier || shape == Shape::kAllPathLoop)
-        test::Check(effects.after[previous.value] != id);
+        test::Check(effects->after[previous.value] != id);
       else {
-        test::Check(effects.after[previous.value] == id);
-        test::Check(effects.before[i] == EffectPredecessor{previous});
+        test::Check(effects->after[previous.value] == id);
+        test::Check(effects->before[i] == EffectPredecessor{previous});
       }
-      test::Check(effects.completions[i] && graph.phases[effects.completions[i]->value].phase == ExceptionPhase::kCommit);
+      test::Check(effects->completions[i] && graph.phases[effects->completions[i]->value].phase == ExceptionPhase::kCommit);
       for (std::size_t b = 0; b < graph.phases.size(); ++b)
         if (graph.phases[b].phase == ExceptionPhase::kCatch)
           test::Check(!effects.Before(graph, id, {static_cast<std::uint32_t>(b)}, 0));
       previous = id;
     }
-    test::Check(effects.normal_return[previous.value]);
+    test::Check(effects->normal_return[previous.value]);
   }
   const auto result = BuildPhasedEvaluationPlan(graph);
   if (predicate_loop) {
@@ -442,7 +442,7 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     std::vector<ExecutionAnchor> anchors(graph.ops.size());
     anchors[read->value] = anchors[decision->value] = ExecutionAnchor::kRequired;
     const auto order = std::get<EffectOrder>(BuildEffectOrder(graph, {}, {}, anchors));
-    test::Check(order.after[read->value] != decision);
+    test::Check(order->after[read->value] != decision);
     test::Check(std::get<EvaluationFailure>(result) == EvaluationError::kUnsupportedOperation);
     return 0;
   }

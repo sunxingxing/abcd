@@ -253,11 +253,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const bool checked = producer && GuardedInput(plan, producer->op);
     if ((!graph.values[value->value].domain.IsLanguage() && !checked) ||
         (root != owner && !child_input &&
-            !ValueAvailableAt(graph, effects.dominators, *value, site.block, site.order)))
+            !ValueAvailableAt(graph, effects->dominators, *value, site.block, site.order)))
       rejected[allocation->value] = 1;
   }
   const auto adjacent = [&](OpId first, OpId next) {
-    return effects.after[first.value] == next && effects.before[next.value] == EffectPredecessor{first};
+    return effects->after[first.value] == next && effects->before[next.value] == EffectPredecessor{first};
   };
   // Discover the effect chain for each literal independently. A child span
   // may bridge the two anchors only at an owned operand of that field. The
@@ -268,13 +268,13 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     auto previous = allocation;
     for (std::uint32_t p = 0; p < object.count; ++p) {
       budget.Step(); const auto definition = plan.literals->definitions[object.first + p];
-      auto next = effects.after[previous.value];
+      auto next = effects->after[previous.value];
       while (next && child_fields[next->value] == definition && adjacent(previous, *next)) {
         budget.Step();
         const auto tail = expressions[next->value] ? *next : *selected[next->value];
-        if (effects.position[tail.value] <= effects.position[previous.value]) break;
+        if (effects->position[tail.value] <= effects->position[previous.value]) break;
         previous = tail;
-        next = effects.after[previous.value];
+        next = effects->after[previous.value];
       }
       if (!adjacent(previous, definition)) rejected[allocation.value] = 1;
       previous = definition;
@@ -462,15 +462,15 @@ static std::vector<std::optional<LiteralReferenceView>> IndexLegacyLiteralRefere
       budget.Step();
       const auto definition = plan.literals->definitions[object.first + i];
       ordered &=
-          effects.after[previous.value] == definition &&
-          effects.before[definition.value] == EffectPredecessor{previous};
+          effects->after[previous.value] == definition &&
+          effects->before[definition.value] == EffectPredecessor{previous};
       previous = definition;
     }
     if (!ordered || previous != last ||
-        effects.after[callee->value] != allocation ||
-        effects.before[allocation.value] != EffectPredecessor{*callee} ||
-        effects.after[last.value] != *call ||
-        effects.before[call->value] != EffectPredecessor{last})
+        effects->after[callee->value] != allocation ||
+        effects->before[allocation.value] != EffectPredecessor{*callee} ||
+        effects->after[last.value] != *call ||
+        effects->before[call->value] != EffectPredecessor{last})
       continue;
     result[allocation.value] = LiteralReferenceView{last, use};
   }

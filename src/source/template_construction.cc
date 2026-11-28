@@ -290,10 +290,10 @@ class Derive {
         RequireTree(site.events.size() < events && p.owners[cursor.value] == id,
                     kProof);
         site.events.push_back(cursor);
-        const auto next_event = order.after[cursor.value];
+        const auto next_event = order->after[cursor.value];
         RequireTree(next_event.has_value(), kProof);
         RequireTree(
-            order.before[next_event->value] == EffectPredecessor{cursor},
+            order->before[next_event->value] == EffectPredecessor{cursor},
             kProof);
         cursor = *next_event;
       }

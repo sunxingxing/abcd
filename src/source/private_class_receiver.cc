@@ -108,12 +108,12 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
     }
     // All ordered operations, including RHS calls/reads and each field Commit,
     // form one must-reach chain. No branch can skip, replay or reorder an event.
-    std::optional<OpId> next = order.first, previous;
+    std::optional<OpId> next = order->first, previous;
     while (next) {
       step(); const auto id = *next;
       require(result.evidence.effects.size() < effects, Error::kOrder);
       const auto& op = graph.ops[id.value];
-      require(HasOrderedEffect(op) && order.before[id.value] ==
+      require(HasOrderedEffect(op) && order->before[id.value] ==
           (previous ? EffectPredecessor{*previous} : EffectPredecessor{EntryEffect{}}), Error::kOrder);
       if (previous) require(order.Before(graph, *previous, op.block, op.order), Error::kOrder);
       result.evidence.effects.push_back(id);
@@ -121,8 +121,8 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
           field && field->kind == OwnWriteKind::kDefineField &&
           receiver(graph.uses[op.first_use.value].operand))
         result.evidence.fields.push_back(id);
-      previous = id; next = order.after[id.value];
-      if (!next) require(order.normal_return[id.value], Error::kOrder);
+      previous = id; next = order->after[id.value];
+      if (!next) require(order->normal_return[id.value], Error::kOrder);
     }
     require(returned && !result.evidence.fields.empty() &&
         result.evidence.effects.size() == effects, Error::kOrder);

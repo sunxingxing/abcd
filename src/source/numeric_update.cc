@@ -45,8 +45,8 @@ bool Paired(const ValueProgram& graph, const EffectOrder& order, OpId source, Op
   // The common effect equations admit copies and pure control splitting, but
   // not an intervening callback, bypass or extra dynamic execution. Keep both
   // throw/commit ports; this relation never declares the update nonthrowing.
-  return order.after[source.value] == update &&
-      order.before[update.value] == EffectPredecessor{source} &&
+  return order->after[source.value] == update &&
+      order->before[update.value] == EffectPredecessor{source} &&
       order.Before(graph, source, op.block, op.order);
 }
 }

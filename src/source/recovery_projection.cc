@@ -167,6 +167,35 @@ bool WritableRecoveryBinding(const FunctionTree& tree,SymbolId symbol) {
   }
   throw TreeStructureError::kBinding;
 }
+static ExpressionEvaluation ProjectedEvaluation(const FunctionTree& tree, ExprId id,
+    const RecoveryExpressionInput& input, std::span<const analysis::ValueKinds> kinds,
+    std::span<const std::uint8_t> initialized, TreeCheckBudget& budget) {
+  const auto& node = tree.expressions[id.value].expression;
+  if (const auto* read = std::get_if<SymbolExpr>(&node);
+      read && read->loading == analysis::ModuleLoading::kOrdinary &&
+      read->domain == analysis::ModuleDomain::kOrdinary &&
+      ((!initialized.empty() && initialized[id.value]) || input.bindings.ReadLiteral(id, read->symbol)))
+    return ExpressionEvaluation::kInert;
+  if (const auto* receiver = std::get_if<ThisExpr>(&node);
+      receiver && receiver->owner == tree.owner && tree.callable != CallableKind::kDerivedConstructor &&
+      !IsArrowCallable(tree.callable))
+    return ExpressionEvaluation::kInert;
+  if (const auto* object = std::get_if<ObjectExpr>(&node)) {
+    // Spread copying owns its callbacks even when its source is an inert read.
+    for (std::uint32_t p = 0; p < object->properties.count; ++p) {
+      budget.Step();
+      if (!tree.properties[object->properties.first + p].key) return ExpressionEvaluation::kRequired;
+    }
+  }
+  return NormalValueEvaluation(node, kinds, kSourceResourceFailures);
+}
+
+static bool InitializedStore(const FunctionTree& tree, const TreeExpression& node, bool initialized) {
+  const auto* assignment = std::get_if<AssignmentExpr>(&node);
+  const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+  return initialized && target && WritableRecoveryBinding(tree, target->symbol);
+}
+
 static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const ExprId> order,
     std::span<const std::uint8_t> initialized, TreeCheckBudget& budget,
@@ -224,17 +253,8 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
       continue;
     }
     const auto equation=ProjectedRecoveryEquation(input,id);
-    auto evaluation = NormalValueEvaluation(node,facts.kinds,kSourceResourceFailures);
-    if (const auto* object=std::get_if<ObjectExpr>(&node)) {
-      // Spread copying owns callbacks even when its result is discarded and
-      // the source expression is an inert binding read. Count each owned
-      // property once; do not infer effects from a child's value expression.
-      for(std::uint32_t p=0;p<object->properties.count;++p) {
-        budget.Step();
-        if(!tree.properties[object->properties.first+p].key)
-          evaluation=ExpressionEvaluation::kRequired;
-      }
-    }
+    auto evaluation = required ? ExpressionEvaluation::kRequired :
+        ProjectedEvaluation(tree, id, input, facts.kinds, initialized, budget);
     auto lexical=IntrinsicLexicalDependency(node);
     if (const auto* read = std::get_if<SymbolExpr>(&node)) {
       literal=input.bindings.ReadLiteral(id,read->symbol);
@@ -242,24 +262,18 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
         const auto source = input.bindings.ReadBinding(id,read->symbol);
         result = source;
       }
-      if (read->loading == analysis::ModuleLoading::kOrdinary && read->domain == analysis::ModuleDomain::kOrdinary && (literal || (!initialized.empty() && initialized[id.value])))
-        evaluation = ExpressionEvaluation::kInert;
     } else if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
       literal=facts.literals[assignment->value.value];
       if (const auto* target = std::get_if<SymbolTarget>(&assignment->target);
           target && WritableRecoveryBinding(tree,target->symbol)) {
         result = input.bindings.Storage(target->symbol);
-        facts.normal_stores[id.value] = !initialized.empty() && initialized[id.value];
+        facts.normal_stores[id.value] = InitializedStore(tree, node, !initialized.empty() && initialized[id.value]);
       }
     } else if (const auto* update = std::get_if<UpdateExpr>(&node)) {
       if (update->result == UpdateResult::kPrefix && WritableRecoveryBinding(tree,update->symbol)) result = input.bindings.Storage(update->symbol);
     } else if (const auto* sequence = std::get_if<SequenceExpr>(&node)) result = stored[sequence->right.value];
     else if (const auto* choice = std::get_if<ConditionalExpr>(&node)) result = join(choice->consequent, choice->alternate);
     else if (const auto* logical = std::get_if<LogicalExpr>(&node)) result = join(logical->left, logical->right);
-    else if (const auto* receiver = std::get_if<ThisExpr>(&node)) {
-      if (receiver->owner == tree.owner && tree.callable != CallableKind::kDerivedConstructor &&
-          !IsArrowCallable(tree.callable)) evaluation = ExpressionEvaluation::kInert;
-    }
     // ECMA-262 completion values: sequence/assignment forward a value;
     // conditional joins equal values or selects a known primitive condition;
     // logical selection uses ToBoolean/nullish, never user coercion. Unknown
@@ -311,6 +325,49 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
   }
   return facts;
 }
+// The joint solve changes normal domains, initialization and required
+// evaluation. Literal selections, value owners, binding identities and
+// lexical dependencies depend only on the proposal and its expression order.
+static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryExpressionInput& input,
+    std::span<const ExprId> order, std::span<const std::uint8_t> initialized,
+    std::span<const std::uint8_t> retained, RecoveryExpressions& facts, TreeCheckBudget& budget) {
+  const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
+  RequireTree(initialized.size() == tree.expressions.size() &&
+              input.normal_kinds.size() == tree.expressions.size() &&
+              (retained.empty() || retained.size() == tree.expressions.size()), TreeStructureError::kOwnership);
+  for (const auto id : order) {
+    budget.Step();
+    const bool required = !retained.empty() && retained[id.value];
+    auto& kinds = facts.kinds[id.value];
+    auto& evaluation = facts.evaluations[id.value];
+    if (const auto transport = input.bindings.transports[id.value]) {
+      kinds = PrimitiveKinds(Literal(input, transport->replacement));
+      evaluation = required ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
+      continue;
+    }
+    if (const auto replacement = input.bindings.replacements[id.value]) {
+      kinds = facts.kinds[replacement->value];
+      evaluation = required ? ExpressionEvaluation::kRequired : facts.evaluations[replacement->value];
+      continue;
+    }
+    kinds = input.normal_kinds[id.value];
+    evaluation = required ? ExpressionEvaluation::kRequired :
+        ProjectedEvaluation(tree, id, input, facts.kinds, initialized, budget);
+    const auto& node = tree.expressions[id.value].expression;
+    facts.normal_stores[id.value] = InitializedStore(tree, node, initialized[id.value]);
+    if (facts.literals[id.value]) kinds = PrimitiveKinds(Literal(input, *facts.literals[id.value]));
+    else {
+      const auto equation = ProjectedRecoveryEquation(input, id);
+      if (const auto* forwarded = std::get_if<FlowExpressionValue>(&equation))
+        kinds = facts.kinds[forwarded->expression.value];
+    }
+    if (evaluation == ExpressionEvaluation::kInert) VisitExpressionChildren(tree, node, [&](ExprId child) {
+      budget.Step();
+      if (facts.evaluations[child.value] == ExpressionEvaluation::kRequired)
+        evaluation = ExpressionEvaluation::kRequired;
+    });
+  }
+}
 RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const std::uint8_t> initialized,
     TreeCheckBudget& budget, std::span<const std::uint8_t> retained) {
@@ -358,24 +415,20 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     // phase is admitted against ALL simultaneously live output/scratch. Work
     // remains cumulative. Reporting cumulative freed bytes as retained storage
     // would exhaust the later printer without representing real peak memory.
-    std::vector<ExpressionEvaluation> conservative_effects;
-    std::vector<std::uint8_t> conservative_stores;
     {
       TreeCheckBudget expression_budget(remaining(0));
-      auto conservative=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},expression_budget,{});
+      result.expressions=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},expression_budget,{});
       charge(0,expression_budget.Bytes(),expression_budget.Work());
-      Apply(projection,input,conservative);
+      Apply(projection,input,result.expressions);
       projection.canonical_bindings = &normalized;
-      const auto live=ExpressionBytes(conservative);
+      const auto live=ExpressionBytes(result.expressions);
       auto built=BuildRecoveryFlow(tree,projection,remaining(live));
       if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;
       result.flow=std::get<RecoveryFlow>(std::move(built));
       charge(live,result.flow.allocated_bytes,result.flow.work);
-      conservative_effects = std::move(conservative.evaluations);
-      conservative_stores = std::move(conservative.normal_stores);
+
     }
-    projection_bytes += conservative_effects.capacity() * sizeof(ExpressionEvaluation) +
-        conservative_stores.capacity() * sizeof(std::uint8_t);
+    projection_bytes += ExpressionBytes(result.expressions);
     // Provider accounting is a conservative bound on its retained flow; using
     // it as the live charge includes all owned vectors and control metadata.
     const auto flow_bytes=result.flow.retained_bytes;
@@ -417,7 +470,8 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
         }
         charge(analysis_live,assignment_budget.Bytes(),assignment_budget.Work());
         const auto typed_live=analysis_live+assignment_budget.Bytes();
-        const FlowEffectInput completion{conservative_effects,conservative_stores,assignments,{}};
+        const FlowEffectInput completion{result.expressions.evaluations,
+            result.expressions.normal_stores,assignments,{}};
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,remaining(typed_live),&completion,&initialization_program);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
@@ -445,12 +499,12 @@ std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     TreeCheckBudget expression_budget(remaining(retained+domains_bytes));
     // The joint solve can exclude a throw without discharging the physical
     // occurrence consumed by an original handler/close correspondence.
-    result.expressions=AnalyzeOrderedRecoveryExpressions(tree,refined_input,order,domains.initialized_reads,
-        expression_budget,result.flow.original_evaluation_demand);
+    RefineRecoveryExpressions(tree,refined_input,order,domains.initialized_reads,
+        result.flow.original_evaluation_demand,result.expressions,expression_budget);
     result.initialized_reads = std::move(domains.initialized_reads);
     charge(retained+domains_bytes,expression_budget.Bytes(),expression_budget.Work());
     std::copy(result.expressions.kinds.begin(),result.expressions.kinds.end(),result.flow.normal_kinds.begin());
-    const auto live=retained+domains_bytes+ExpressionBytes(result.expressions);
+    const auto live=retained+domains_bytes;
     auto refined=RefineRecoveryFlowEffects(result.flow,tree,result.expressions.evaluations,
         result.expressions.normal_stores,remaining(live),domains.executable);
     if(const auto* error=std::get_if<TreeStructureError>(&refined))throw *error;

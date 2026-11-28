@@ -157,6 +157,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         auto& write=writes[reference.point.value];RequireTree(!write||*write==reference.binding,Error::kOwnership);write=reference.binding;
       }
     }
+    // A source operand can affect the result category, the raw proof, or
+    // both. Use the same transfer function to identify operands that affect
+    // the category, and keep the remaining syntax edges only for proof loss.
+    std::vector<FlowOptionalId<ExprId>> value_operands;
+    if(provenance_required)budget.Array(value_operands,expressions);
     // Each input is an expression edge or a sparse incoming liveness fact.
     // No read x definition relation, per-binding graph walk or layout test.
     struct Constant {NodeId target;NormalValueDomain value;Guard guard;FlowLink next;};
@@ -253,8 +258,22 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           else if constexpr(std::is_same_v<T,FlowChoiceValue>){expression(value.condition);expression(value.consequent);expression(value.alternate);
             dependency(NodeId{value.condition.value},target,DependencyKind::kProvenance,{});}
           else if constexpr(std::is_same_v<T,FlowLogicalValue>){expression(value.left);expression(value.right);}
-          else if constexpr(std::is_same_v<T,UnknownFlowValue>)
-            VisitExpressionChildren(tree,tree.expressions[i].expression,expression);
+          else if constexpr(std::is_same_v<T,UnknownFlowValue>) {
+            const auto& node=tree.expressions[i].expression;
+            const auto record=[&](ExprId id) {
+              expression(id);
+              if(provenance_required)value_operands[id.value]=ExprId{target.value};
+              return K{};
+            };
+            (void)ReadNormalValueKinds(node,record);
+            if(const auto* unary=std::get_if<UnaryExpr>(&node);unary&&unary->operation==TreeUnary::kNot)
+              (void)record(unary->operand);
+            VisitExpressionChildren(tree,node,[&](ExprId id) {
+              budget.Step();RequireTree(id.value<expressions,Error::kOwnership);
+              if(provenance_required && value_operands[id.value]!=ExprId{target.value})
+                dependency(NodeId{id.value},target,DependencyKind::kProvenance,{});
+            });
+          }
           else static_assert(std::is_same_v<T,FlowPrimitiveReference>||std::is_same_v<T,FlowBindingValue>);
         },equation);
       }
@@ -685,13 +704,17 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const auto solve=[&] {
       while(ready) {
         budget.Step();const auto source=pending[--ready];queued[source.value]=0;
-        if(changed[source.value]&&!propagated_invalidation[source.value]) {
+        const bool withdraw=changed[source.value]&&!propagated_invalidation[source.value];
+        if(withdraw) {
           propagated_invalidation[source.value]=1;
           if(source.value<expressions)update(source,expression(source));
           if(source.value<value_count)for(auto edge=incoming[source.value];edge;edge=dependencies[*edge].input_next) {
             budget.Step();propagate(dependencies[*edge]);
           }
-          for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next){budget.Step();propagate(dependencies[*edge]);}
+          if(source.value>=value_count)
+            for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next) {
+              budget.Step();propagate(dependencies[*edge]);
+            }
           // Completion provenance uses the existing source edges. Withdraw
           // proofs through active successors when their predecessor changes,
           // and through newly activated successors below.
@@ -778,6 +801,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next) {
           budget.Step();const auto& dependency=dependencies[*edge];
           if(dependency.kind==DependencyKind::kEffects) {
+            if(withdraw)propagate(dependency);
             if(first){auto& count=missing[dependency.target.value-event_offset];RequireTree(count>0,Error::kOwnership);--count;}
             enqueue(dependency.target);
           } else if(dependency.kind==DependencyKind::kControl) {

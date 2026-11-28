@@ -495,8 +495,8 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     bool valid = true;
     for (std::size_t i = 1; i < count; ++i) {
       budget.Step();
-      valid &= order.after[chain[i - 1].value] == chain[i] &&
-               order.before[chain[i].value] == EffectPredecessor{chain[i - 1]};
+      valid &= order->after[chain[i - 1].value] == chain[i] &&
+               order->before[chain[i].value] == EffectPredecessor{chain[i - 1]};
     }
     if (!valid) continue;
     mutation.first = chain[0];
@@ -511,9 +511,9 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     const auto add = [&](OpId id, MemberUpdatePhase phase) {
       MemberUpdatePort port{id,
                             phase,
-                            order.completions.empty()
+                            order->completions.empty()
                                 ? std::nullopt
-                                : order.completions[id.value],
+                                : order->completions[id.value],
                             exceptions[id.value],
                             {}};
       if (port.exception)

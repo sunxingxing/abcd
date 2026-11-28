@@ -303,7 +303,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   for (const auto range : result.ranges) {
     budget.Step(); auto first = result.operations.begin() + range.first;
     std::sort(first, first + range.count, [&](OpId a, OpId b) {
-      budget.Step(); return result.order.position[a.value] < result.order.position[b.value];
+      budget.Step(); return result.order->position[a.value] < result.order->position[b.value];
     });
   }
   return result;

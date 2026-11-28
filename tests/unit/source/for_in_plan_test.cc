@@ -1,3 +1,4 @@
+#include "../../../src/source/phased_evaluation_check.h"
 #include "../../../src/source/for_in_plan.h"
 #include "../../../src/source/for_in_emission.h"
 #include "../../../src/source/exception_tree.h"
@@ -554,6 +555,18 @@ EvaluationPlan Evaluated(const ValueProgram& graph) {
   auto plan = std::get<EvaluationPlan>(std::move(result));
   Check(plan.for_in && plan.for_in_events);
   Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
+  auto owner = std::get<CheckedPhasedEvaluation>(CheckedPhasedEvaluation::Build(graph));
+  const ScopedPhasedEvaluationCheck shared(owner);
+  const auto verified = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan()));
+  Check(verified > 1);
+  Check(std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan(), {0, 1})) == 1);
+  const auto denied = VerifyPhasedEvaluationPlan(graph, owner.Plan(), {0, 0});
+  Check(std::get<EvaluationFailure>(denied) == EvaluationError::kWorkLimit);
+  auto copied = owner.Plan();
+  copied.operations.clear();
+  Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, copied)));
+  owner = std::get<CheckedPhasedEvaluation>(CheckedPhasedEvaluation::Build(graph));
+  Check(std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, owner.Plan())) == verified);
   for (const auto& loop : plan.for_in->loops) {
     for (const auto op : {loop.acquisition, loop.advance}) {
       Check(plan.operations[op.value].kind == EvaluationKind::kForInEvent);

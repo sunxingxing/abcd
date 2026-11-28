@@ -87,16 +87,16 @@ std::variant<ClosedClassFields, ClosedClassFieldError> ClosedClassFields::Build(
     // Shared past identity and future must-reach prove each original definition
     // executes exactly once, in this order, before every normal return. A pure
     // fork is not a new template; bypass, divergence and interposed effects fail.
-    std::optional<OpId> next = order.first;
+    std::optional<OpId> next = order->first;
     std::optional<OpId> previous;
     while (next) {
       step(); const auto id = *next;
       require(id.value < fields.size() && fields[id.value] == FieldState::kPending);
-      require(order.before[id.value] == (previous ? EffectPredecessor{*previous} : EffectPredecessor{EntryEffect{}}));
+      require(order->before[id.value] == (previous ? EffectPredecessor{*previous} : EffectPredecessor{EntryEffect{}}));
       if (previous) require(order.Before(graph,*previous,graph.ops[id.value].block,graph.ops[id.value].order));
       fields[id.value] = FieldState::kConsumed; result.fields_.push_back(id);
-      previous = id; next = order.after[id.value];
-      if (!next) require(order.normal_return[id.value]);
+      previous = id; next = order->after[id.value];
+      if (!next) require(order->normal_return[id.value]);
     }
     require(result.fields_.size() == field_count);
     result.revision_ = graph.revision; result.cfg_revision_ = graph.cfg_revision;

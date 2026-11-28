@@ -116,8 +116,8 @@ inline analysis::ValueKinds NumericValueKinds(analysis::ValueKinds input) {
 // ECMA-262 normal results only. Bottom is an unresolved equation, never a
 // language value. Unknown Number/BigInt and observable cells stay Language;
 // initialization, effects and exceptional completion have independent owners.
-inline analysis::ValueKinds NormalValueKinds(const TreeExpression& expression,
-    std::span<const analysis::ValueKinds> kinds) {
+template<class Read>
+inline analysis::ValueKinds ReadNormalValueKinds(const TreeExpression& expression, Read read) {
   using K=analysis::ValueKinds;
   return std::visit([&](const auto& node)->K {
     using T=std::decay_t<decltype(node)>;
@@ -135,7 +135,7 @@ inline analysis::ValueKinds NormalValueKinds(const TreeExpression& expression,
         case TreeUnary::kClassKey:return K::Defined();
         case TreeUnary::kPlus:return K::Number();
         case TreeUnary::kNegate:case TreeUnary::kBitNot: {
-          const auto input=kinds[node.operand.value];
+          const auto input=read(node.operand);
           return NumericValueKinds(input);
         }
       }
@@ -148,7 +148,7 @@ inline analysis::ValueKinds NormalValueKinds(const TreeExpression& expression,
         case analysis::BinaryOperator::kIn:case analysis::BinaryOperator::kInstanceOf:return K::Boolean();
         case analysis::BinaryOperator::kShiftRightUnsigned:return K::Number();
         case analysis::BinaryOperator::kAdd: {
-          const auto left=kinds[node.left.value],right=kinds[node.right.value];
+          const auto left=read(node.left),right=read(node.right);
           if(left.IsEmpty()||right.IsEmpty())return {};
           if(left.IsString()||right.IsString())return K::String();
           return CoercionPrimitive(left)&&CoercionPrimitive(right)?K::Number():K::Language();
@@ -158,15 +158,15 @@ inline analysis::ValueKinds NormalValueKinds(const TreeExpression& expression,
         case analysis::BinaryOperator::kExponent:case analysis::BinaryOperator::kShiftLeft:
         case analysis::BinaryOperator::kShiftRightSigned:case analysis::BinaryOperator::kBitAnd:
         case analysis::BinaryOperator::kBitOr:case analysis::BinaryOperator::kBitXor: {
-          const auto left=kinds[node.left.value],right=kinds[node.right.value];
+          const auto left=read(node.left),right=read(node.right);
           if(left.IsEmpty()||right.IsEmpty())return {};
           return CoercionPrimitive(left)&&CoercionPrimitive(right)?K::Number():K::Language();
         }
       }
-    } else if constexpr(std::is_same_v<T,AssignmentExpr>)return kinds[node.value.value];
-    else if constexpr(std::is_same_v<T,SequenceExpr>)return kinds[node.right.value];
-    else if constexpr(std::is_same_v<T,ConditionalExpr>)return kinds[node.consequent.value].Join(kinds[node.alternate.value]);
-    else if constexpr(std::is_same_v<T,LogicalExpr>)return kinds[node.left.value].Join(kinds[node.right.value]);
+    } else if constexpr(std::is_same_v<T,AssignmentExpr>)return read(node.value);
+    else if constexpr(std::is_same_v<T,SequenceExpr>)return read(node.right);
+    else if constexpr(std::is_same_v<T,ConditionalExpr>)return read(node.consequent).Join(read(node.alternate));
+    else if constexpr(std::is_same_v<T,LogicalExpr>)return read(node.left).Join(read(node.right));
     else {
       static_assert(std::is_same_v<T,SymbolExpr>||std::is_same_v<T,GlobalNameExpr>||
           std::is_same_v<T,RealmObjectExpr>||std::is_same_v<T,SymbolConstructorExpr>||
@@ -180,6 +180,10 @@ inline analysis::ValueKinds NormalValueKinds(const TreeExpression& expression,
     }
     throw TreeStructureError::kOwnership;
   },expression);
+}
+inline analysis::ValueKinds NormalValueKinds(const TreeExpression& expression,
+    std::span<const analysis::ValueKinds> kinds) {
+  return ReadNormalValueKinds(expression, [&](ExprId id) { return kinds[id.value]; });
 }
 // ECMA-262 2025 GetValue/PutValue convert a retained reference's key, after
 // receiver conversion (and after an assignment RHS). Acquisition is inert.

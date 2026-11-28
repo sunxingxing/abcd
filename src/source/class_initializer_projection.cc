@@ -91,20 +91,20 @@ void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
   if (!std::holds_alternative<PushSendableEnvironment>(operation.operation) ||
       !operation.result || graph.values[operation.result->value].first_use ||
       !HasOrderedEffect(operation)) return;
-  if (!order.first || !std::holds_alternative<EntryEffect>(order.before[order.first->value])) return;
-  if (order.first != push) {
-    if (!std::holds_alternative<ValueEnvironmentPush>(graph.ops[order.first->value].operation) ||
-        order.after[order.first->value] != push ||
-        order.before[push.value] != EffectPredecessor{*order.first}) return;
+  if (!order->first || !std::holds_alternative<EntryEffect>(order->before[order->first->value])) return;
+  if (order->first != push) {
+    if (!std::holds_alternative<ValueEnvironmentPush>(graph.ops[order->first->value].operation) ||
+        order->after[order->first->value] != push ||
+        order->before[push.value] != EffectPredecessor{*order->first}) return;
   }
   for (const auto& exit : graph.exceptional_exits) {
     budget.Step();
-    if (exit.handler && (exit.op == push || exit.op == *order.first)) return;
+    if (exit.handler && (exit.op == push || exit.op == *order->first)) return;
   }
   {
     // Effect order ignores catch arrivals. Traverse the original graph as
     // well so a handler or a pure backedge cannot re-enter the entry allocation.
-    const auto entry = graph.ops[order.first->value].block;
+    const auto entry = graph.ops[order->first->value].block;
     std::vector<WorkBlockId> pending;
     std::vector<std::uint8_t> seen;
     budget.Array(pending, graph.blocks.size());
@@ -134,8 +134,8 @@ void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
     if (store.environment != allocation.environment || store.slot.value >= slots.size() ||
         slots[store.slot.value] || classes[store.creation.value] ||
         !order.Before(graph, push, creation.block, creation.order) ||
-        order.before[store.store.value] != EffectPredecessor{store.creation} ||
-        order.after[store.creation.value] != store.store ||
+        order->before[store.store.value] != EffectPredecessor{store.creation} ||
+        order->after[store.creation.value] != store.store ||
         (!result.owners.empty() && result.owners[store.store.value])) return;
     slots[store.slot.value] = 1;
     classes[store.creation.value] = 1;
@@ -481,10 +481,10 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step(); if (!effects[i]) continue;
-      const auto* predecessor = std::get_if<OpId>(&order.before[i]);
+      const auto* predecessor = std::get_if<OpId>(&order->before[i]);
       require(predecessor && (*predecessor == *effects[i] || effects[predecessor->value] == effects[i]), Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order) &&
-          order.after[predecessor->value] == OpId{static_cast<std::uint32_t>(i)} &&
+          order->after[predecessor->value] == OpId{static_cast<std::uint32_t>(i)} &&
           !successors[predecessor->value], Error::kFlow);
       successors[predecessor->value] = 1;
     }

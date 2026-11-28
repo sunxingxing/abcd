@@ -199,7 +199,7 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
       }
       const auto& order = std::get<EffectOrder>(built);
       admit(order.allocated_bytes, 1); step(order.work);
-      for (auto& site : result.sites) { step(); site.order = {order.position[site.definition.value]}; }
+      for (auto& site : result.sites) { step(); site.order = {order->position[site.definition.value]}; }
     }
     result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
     return result;

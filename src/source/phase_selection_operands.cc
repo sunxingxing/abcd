@@ -299,7 +299,7 @@ class OperandSelections {
     // Argument ancestry can reach a future call through an expression that
     // already completed before its Reference. That expression can own the
     // selection locally, subject to the same interval and exception proof.
-    if (local_owner && !predicates_.order.dominators.nodes.empty() &&
+    if (local_owner && !predicates_.order->dominators.nodes.empty() &&
         predicates_.order.Before(graph_, *local_owner, at.block, at.order)) return false;
     return ValueAvailableAt(graph_, Availability(), region.merged, at.block, at.order);
   }
@@ -1163,8 +1163,8 @@ class OperandSelections {
       if (OwnsTransport(region.branch, id)) continue;
       const auto next = p + 1 == range.count ? region.branch : predicates_.operations[range.first + p + 1];
       const bool adjacent =
-          predicates_.order.after[id.value] == next &&
-          predicates_.order.before[next.value] == EffectPredecessor{id};
+          predicates_.order->after[id.value] == next &&
+          predicates_.order->before[next.value] == EffectPredecessor{id};
       if (!adjacent && placement == Placement::kConsumer) {
         // Keep materialized values at their original roots. Only the
         // contiguous suffix can move into the conditional's consumer.
@@ -1179,7 +1179,7 @@ class OperandSelections {
           const auto& branch = graph_.ops[region.branch.value];
           if (!root.result ||
               !HasRetainedEvaluationValue(graph_, plan_, *root.result) ||
-              !ValueAvailableAt(graph_, predicates_.order.dominators,
+              !ValueAvailableAt(graph_, predicates_.order->dominators,
                                 *root.result, branch.block, branch.order))
             return {};
           if (reference) {
@@ -1187,7 +1187,7 @@ class OperandSelections {
             // argument cannot depend on an independent root produced inside
             // that interval, even when it was available at the condition.
             const auto& callee = graph_.ops[reference->value];
-            if (!ValueAvailableAt(graph_, predicates_.order.dominators,
+            if (!ValueAvailableAt(graph_, predicates_.order->dominators,
                                   *root.result, callee.block, callee.order))
               return {};
           }
@@ -1235,8 +1235,8 @@ class OperandSelections {
         budget_.Step(); const auto id = predicates_.operations[range.first + p];
         if (OwnsTransport(branch, id)) continue;
         const auto next = p + 1 == range.count ? branch : predicates_.operations[range.first + p + 1];
-        if (predicates_.order.after[id.value] != next ||
-            predicates_.order.before[next.value] != EffectPredecessor{id} ||
+        if (predicates_.order->after[id.value] != next ||
+            predicates_.order->before[next.value] != EffectPredecessor{id} ||
             !predicates_.order.Before(graph_, id, graph_.ops[branch.value].block, graph_.ops[branch.value].order) ||
             corridors_.NeedsLocalStage(id) ||
             (EvaluationMayThrow(graph_, plan_, id) &&
@@ -2050,7 +2050,7 @@ class OperandSelections {
   PhaseBudget phase_budget_;
   PhaseCorridors corridors_;
   const DominatorTree& Availability() {
-    if (!predicates_.order.dominators.nodes.empty()) return predicates_.order.dominators;
+    if (!predicates_.order->dominators.nodes.empty()) return predicates_.order->dominators;
     // Pure predicates have no effect-prefix index. Build their common
     // availability proof once, lazily; an absent index is not a negative fact.
     if (const auto* shared = PhasedAvailabilityScope::Dominators(graph_)) return *shared;

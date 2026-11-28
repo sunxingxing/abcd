@@ -691,8 +691,8 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
             q.Admit(read_order->allocated_bytes);
             q.Step(read_order->work);
           }
-          q.Require(read_order->after[access.operation.value] == guard &&
-                        read_order->before[guard->value] ==
+          q.Require((*read_order)->after[access.operation.value] == guard &&
+                        (*read_order)->before[guard->value] ==
                             EffectPredecessor{access.operation},
                     Error::kGuard);
           const auto& guard_op = g.ops[guard->value];

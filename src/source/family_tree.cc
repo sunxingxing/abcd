@@ -16,6 +16,7 @@
 #include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
 #include "normal_plan_checks.h"
+#include "phased_evaluation_check.h"
 #include "effect_order.h"
 #include "abcd/analysis/dominators.h"
 #include "../analysis/phased_availability_scope.h"
@@ -758,13 +759,13 @@ class FamilyTrees {
         availability_charge.bytes = bytes;
         Step(phase_availability->Work());
       }
-      using EvaluationResult = std::variant<EvaluationPlan, CheckedNormalEvaluation, EvaluationFailure>;
+      using EvaluationResult = std::variant<CheckedPhasedEvaluation, CheckedNormalEvaluation, EvaluationFailure>;
       const auto evaluation_result = [](auto built) {
         return std::visit([](auto& value) -> EvaluationResult { return std::move(value); }, built);
       };
       auto evaluated =
           phase
-              ? evaluation_result(BuildPhasedEvaluationPlan(graph, left_,
+              ? evaluation_result(CheckedPhasedEvaluation::Build(graph, left_,
                                           i == 0 && !family.root_capture
                                               ? IncomingCells::kReject
                                               : IncomingCells::kConditional,
@@ -809,9 +810,12 @@ class FamilyTrees {
       MemberCharge evaluation_charge{left_.bytes};
       if (const auto* error = std::get_if<EvaluationFailure>(&evaluated)) Fail(*error);
       const auto* normal = std::get_if<CheckedNormalEvaluation>(&evaluated);
-      const auto& evaluation = normal ? normal->Plan() : std::get<EvaluationPlan>(evaluated);
+      auto* checked_phased = std::get_if<CheckedPhasedEvaluation>(&evaluated);
+      const auto& evaluation = normal ? normal->Plan() : checked_phased->Plan();
       std::optional<ScopedNormalPlans> normal_plans;
+      std::optional<ScopedPhasedEvaluationCheck> phased_check;
       if (normal) normal_plans.emplace(normal, &*normal_control);
+      else phased_check.emplace(*checked_phased);
       Account(evaluation);
       evaluation_charge.bytes = evaluation.allocated_bytes;
       const auto verify_deferred = [&] {
@@ -909,16 +913,20 @@ class FamilyTrees {
               for_of.reset();
               if (auto fresh = phase->Phases().ForOfInput()) for_of.emplace(*fresh);
               array_source.names = syntax.syntax.names;
-              auto rebuilt = BuildPhasedEvaluationPlan(graph,left_,
+              auto rebuilt = CheckedPhasedEvaluation::Build(graph,left_,
                   i == 0 && !family.root_capture ? IncomingCells::kReject : IncomingCells::kConditional,
-                  body_functions,module_evaluations,demands,{},phase->Locals().writes,array_source,guarded,
-                  for_of ? &*for_of : nullptr, nullptr, {}, deferred[i], {}, guards,
+                  body_functions,module_evaluations,demands,std::span<const ClassInitializerCall>{},
+                  phase->Locals().writes,array_source,guarded,
+                  for_of ? &*for_of : nullptr, nullptr, std::span<const ClassDefinitionSite>{},
+                  deferred[i], std::span<const MemberDefinitionSite>{}, guards,
                   phase->Phases().ExceptionControlPlan(),
                   EvaluationPlan::CellCoverage::kAccesses, phase->Phases().InvocationReceiverUses(),
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
-              auto replacement = Take<EvaluationPlan, EvaluationFailure>(std::move(rebuilt));
-              Account(replacement);
-              std::get<EvaluationPlan>(evaluated) = std::move(replacement);
+              auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));
+              Account(replacement.Plan());
+              phased_check.reset();
+              *checked_phased = std::move(replacement);
+              phased_check.emplace(*checked_phased);
               left_.bytes += evaluation_charge.bytes;
               evaluation_charge.bytes = evaluation.allocated_bytes;
               verify_deferred();

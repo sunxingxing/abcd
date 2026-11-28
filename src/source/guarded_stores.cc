@@ -41,11 +41,11 @@ GuardedStores BuildGuardedStores(const ValueProgram& graph,
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto& store = graph.ops[i];
     if (store.life != ValueLife::kLive || !std::holds_alternative<ValueLexicalStore>(store.operation)) continue;
-    const auto* previous = std::get_if<OpId>(&order.before[i]);
+    const auto* previous = std::get_if<OpId>(&order->before[i]);
     if (!previous || !guards[previous->value]) continue;
     const auto& read = reads.reads[*guards[previous->value]];
     const OpId id{static_cast<std::uint32_t>(i)};
-    if (order.after[read.guard.value] != id || !order.Before(graph, read.guard, store.block, store.order)) continue;
+    if (order->after[read.guard.value] != id || !order.Before(graph, read.guard, store.block, store.order)) continue;
     const auto& from = bindings[read.read.value]; const auto& to = bindings[i];
     if (!from || !to || from->environment != to->environment || from->slot.value != to->slot.value) continue;
     const auto* depth = std::get_if<CapturedDepth>(&to->environment);
