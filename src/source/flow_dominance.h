@@ -118,6 +118,11 @@ struct FlowInitializations : FlowInitializationOrder {
 // Returned accounting covers only the additional proof computation.
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializations(
     const RecoveryFlow&,std::span<const LiveBinding> queries,FlowInitializationOrder&&,analysis::SemanticBudget);
+// Exact requests on the unchanged flow used for placement. Reuse the order
+// and resolve queries at certified initialization cuts before requesting
+// block-entry equations. Only the supplied occurrences are published.
+[[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializationQueries(
+    const RecoveryFlow&,std::span<const LiveBinding>,FlowInitializationOrder&&,analysis::SemanticBudget);
 [[nodiscard]] std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
     const RecoveryFlow&,analysis::SemanticBudget = {});
 }

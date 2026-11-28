@@ -10,7 +10,7 @@
 #include <stdexcept>
 namespace abcd::source {
 namespace {
-enum class InitializationOutput {kProofs,kEquations};
+enum class InitializationOutput {kProofs,kRequestedProofs,kEquations};
 template <class Visit>
 void VisitInitializationDefinitions(const RecoveryFlow& flow, TreeCheckBudget& budget, Visit visit) {
   for (const auto& definition : flow.definitions) {
@@ -80,11 +80,9 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     if (order) {
       RequireTree(order->order.owner == &flow, TreeStructureError::kOwnership);
       static_cast<FlowInitializationOrder&>(result) = std::move(*order);
-      VisitInitializationDefinitions(flow, budget, [&](const FlowDefinition& definition, bool) {
-        generated.Insert({definition.point, definition.binding});
-      });
     } else {
-      PrepareInitializationOrder(flow, result, budget, &generated);
+      PrepareInitializationOrder(flow, result, budget,
+          output == InitializationOutput::kEquations ? nullptr : &generated);
     }
     // Bottom fact: without a reachable initialization, no assignment or old
     // dominance anchor can complete this binding. Index once, avoiding sparse
@@ -94,6 +92,100 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     if(const auto* error=std::get_if<TreeStructureError>(&proof))throw *error;
     const auto& certified=std::get<FlowInitializationCertificates>(proof);
     budget.Admit(certified.allocated_bytes,1);budget.Step(certified.work);
+    budget.Release(certified.allocated_bytes - certified.clear.capacity());
+    const auto size = flow.events.size();
+    const auto reached = [&](FlowPoint point) {
+      return result.order.tree.nodes[point.value].begin != 0;
+    };
+    // Cuts hold on the conservative graph, so either answer is independent
+    // of the subset of completions activated by the joint solver. A failed
+    // cut leaves the obligation to the usual reset-aware block equations.
+    const auto at_cut = [&](LiveBinding fact) -> std::optional<FlowInitializationValue> {
+      RequireTree(fact.point.value < size && fact.binding.value < flow.bindings.size(),
+                  TreeStructureError::kOwnership);
+      if (!reached(fact.point)) return FlowInitializationValue::kInitialized;
+      const auto presence = flow.BindingPresence(fact.binding, fact.point, FlowScopePhase::kAfter);
+      if (presence != FlowUnitPresence::kActive && presence != FlowUnitPresence::kCompletionOnly)
+        return FlowInitializationValue::kUninitialized;
+      if (certified.clear[fact.binding.value] &&
+          result.order.Dominates(*result.declarations[fact.binding.value], fact.point))
+        return FlowInitializationValue::kInitialized;
+      return {};
+    };
+    if (output == InitializationOutput::kEquations &&
+        std::ranges::all_of(flow.references, [&](const auto& reference) {
+          budget.Step();
+          return at_cut({reference.point, reference.binding}).has_value();
+        })) {
+      RequireTree(equations != nullptr, TreeStructureError::kOwnership);
+      for (const auto& reference : flow.references) {
+        budget.Step();
+        roots.Insert({reference.point, reference.binding});
+      }
+      FlowInitializationProgram program;
+      program.owner = &flow;
+      program.events = size;
+      program.completions = flow.edges.size();
+      budget.Array(program.queries, roots.Size());
+      std::size_t next = 0;
+      roots.ForEach([&](LiveBinding fact) {
+        budget.Step();
+        program.queries[next++] = {fact, *at_cut(fact)};
+      });
+      roots.Clear();
+      // Sparse value states still consume the same conservative predecessor
+      // census even when initialization supplied only constant roots.
+      std::vector<SoleFlowEdge> incoming;
+      budget.Array(incoming, size);
+      for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
+        budget.Step();
+        const auto& edge = flow.edges[i];
+        if (reached(edge.from) && reached(edge.to)) incoming[edge.to.value].Add(i);
+      }
+      program.reachability = FlowReachability::FromDominance(flow, result.order, std::move(incoming), budget);
+      program.retained_bytes = program.queries.capacity()*sizeof(FlowInitializationQuery) +
+          program.reachability.Bytes();
+      program.allocated_bytes = budget.Bytes();
+      program.work = budget.Work();
+      *equations = std::move(program);
+      return result;
+    }
+    const auto sort_completed = [&] {
+      std::sort(result.completed.begin(), result.completed.end(), [&](LiveBinding left, LiveBinding right) {
+        budget.Step();
+        return left < right;
+      });
+      budget.Step(result.completed.size());
+      result.completed.erase(std::unique(result.completed.begin(), result.completed.end()), result.completed.end());
+    };
+    std::pmr::vector<LiveBinding> remaining_queries(&memory);
+    if (output == InitializationOutput::kRequestedProofs) {
+      budget.Array(result.completed, queries.size());
+      std::size_t known = 0;
+      for (const auto fact : queries) {
+        budget.Step();
+        const auto answer = at_cut(fact);
+        if (!answer) {
+          remaining_queries.push_back(fact);
+          continue;
+        }
+        if (*answer == FlowInitializationValue::kUninitialized) continue;
+        result.completed[known++] = fact;
+      }
+      result.completed.resize(known);
+      if (remaining_queries.empty()) {
+        sort_completed();
+        result.allocated_bytes = budget.Bytes();
+        result.work = budget.Work();
+        return result;
+      }
+      queries = remaining_queries;
+    }
+    if (order || output == InitializationOutput::kEquations) {
+      VisitInitializationDefinitions(flow, budget, [&](const FlowDefinition& definition, bool) {
+        generated.Insert({definition.point, definition.binding});
+      });
+    }
     // Classical basic blocks contract straight-line control, never recovery
     // admission. Unit-context changes remain boundaries. Indexed local gen/kill
     // avoids B * instruction walks through implicit multi-binding copy clauses.
@@ -104,9 +196,8 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     std::pmr::vector<Block> blocks(&memory);
     std::vector<SoleFlowEdge> incoming;
     std::pmr::vector<SoleFlowEdge> outgoing(&memory);
-    const auto size=flow.events.size();budget.Step(size);locations.resize(size);outgoing.resize(size);
+    budget.Step(size);locations.resize(size);outgoing.resize(size);
     budget.Array(incoming, size);
-    const auto reached=[&](FlowPoint point){return result.order.tree.nodes[point.value].begin!=0;};
     for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
       budget.Step();
       const auto& edge = flow.edges[i];
@@ -204,7 +295,8 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       RequireTree(fact.point.value<size&&fact.binding.value<flow.bindings.size(),TreeStructureError::kOwnership);
       if(roots.Insert(fact))local(fact,[](bool){},add);
     };
-    for(const auto& reference:flow.references){budget.Step();root({reference.point,reference.binding});}
+    if (output != InitializationOutput::kRequestedProofs)
+      for(const auto& reference:flow.references){budget.Step();root({reference.point,reference.binding});}
     // The joint solver observes this program through the reference table.
     // Standalone placement proofs also query definition and transport points.
     if (output == InitializationOutput::kProofs) {
@@ -218,10 +310,10 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
         root({definition.point, definition.binding});
         if (definition.input) root({definition.input->point, definition.input->binding});
       }
-      for (const auto fact : queries) {
-        budget.Step();
-        root(fact);
-      }
+    }
+    for (const auto fact : queries) {
+      budget.Step();
+      root(fact);
     }
     // Block-entry states form an intersection lattice. Starting at true,
     // entry/reset/unknown transfer counterexamples propagate once. A reachable
@@ -331,7 +423,13 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       budget.Step();const auto source=rejected.back();rejected.pop_back();
       for(auto edge=heads[source];edge;edge=dependencies[*edge].next){budget.Step();reject(dependencies[*edge].target);}
     }
-    budget.Array(result.completed,program.queries.size());std::size_t completed=0;
+    auto completed = result.completed.size();
+    if (output == InitializationOutput::kRequestedProofs) {
+      budget.Step(program.queries.size());
+      result.completed.resize(completed + program.queries.size());
+    } else {
+      budget.Array(result.completed,program.queries.size());
+    }
     for(const auto& query:program.queries) {
       budget.Step();const bool initialized=std::holds_alternative<FlowInitializationValue>(query.input)?
           std::get<FlowInitializationValue>(query.input)==FlowInitializationValue::kInitialized:
@@ -339,6 +437,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       if(initialized)result.completed[completed++]=query.fact;
     }
     result.completed.resize(completed);
+    if (output == InitializationOutput::kRequestedProofs) sort_completed();
     result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
@@ -370,6 +469,11 @@ std::variant<FlowInitializations, TreeStructureError> AnalyzeFlowInitializations
     const RecoveryFlow& flow, std::span<const LiveBinding> queries, FlowInitializationOrder&& order,
     analysis::SemanticBudget allowance) {
   return PrepareInitializations(flow, queries, allowance, InitializationOutput::kProofs, nullptr, &order);
+}
+std::variant<FlowInitializations, TreeStructureError> AnalyzeFlowInitializationQueries(
+    const RecoveryFlow& flow, std::span<const LiveBinding> queries, FlowInitializationOrder&& order,
+    analysis::SemanticBudget allowance) {
+  return PrepareInitializations(flow, queries, allowance, InitializationOutput::kRequestedProofs, nullptr, &order);
 }
 std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
     const RecoveryFlow& flow,analysis::SemanticBudget allowance) {

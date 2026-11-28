@@ -70,8 +70,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit) {
-  EvaluationEvidence witness;
-  const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness}; };
+  EvaluationDiagnostic witness(graph);
+  const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
   bool measured = false;
   struct WorkReport {
@@ -82,8 +82,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (exact) *exact = measured;
     }
   } report{spent, budget.work, work, measured, exact_cost};
+  constexpr unsigned kPollVisits = 32;
+  unsigned visits_until_poll = 1;
   const auto step = [&](std::size_t count = 1) {
-    MethodTiming::Poll();
+    if (!--visits_until_poll) {
+      visits_until_poll = kPollVisits;
+      MethodTiming::Poll<kPollVisits>();
+    }
     Require(count <= work, Error::kWorkLimit);
     work -= count;
   };
@@ -156,7 +161,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.receiver_uses = receiver_uses;
     plan.exception_stage_domain = staging;
     plan.call_spread_contract = array_source.contract;
-    bool has_notification=false, has_template=false;
+    bool has_notification=false, has_template=false, has_enumeration=false, has_holes=false;
     for(std::size_t i = 0; i < graph.ops.size(); ++i) {
       step(); const auto& op = graph.ops[i];
       if (const auto failure = NameSettingRefusal(graph, {static_cast<std::uint32_t>(i)}, false, array_source.contract)) return *failure;
@@ -165,6 +170,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (const auto failure = CallSpreadRefusal(graph, {static_cast<std::uint32_t>(i)}, array_source.contract)) return *failure;
       has_template |= IsTemplateObject(op);
       has_notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
+      has_enumeration |= op.life == analysis::ValueLife::kLive &&
+          std::holds_alternative<analysis::ValueEnumeration>(op.operation);
+      has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
     }
     if(has_notification) {
       auto proof=BuildConcurrentCompletion(graph,{bytes,work});
@@ -176,11 +184,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       plan.concurrent=std::get<ConcurrentCompletion>(std::move(proof));admit(plan.concurrent->allocated_bytes,1);step(plan.concurrent->work);
     }
 
-    bool has_enumeration = false;
-    for (const auto& op : graph.ops) {
-      step(); has_enumeration |= op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueEnumeration>(op.operation);
-    }
     // Increment I connects the two phased production callers. Normal-flow
     // enumeration keeps its existing refusal until its event-order adapter is
     // implemented; raw protocol proofs alone never authorize expression fusion.
@@ -337,16 +340,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     Require(next_function == functions.size(), Error::kOwnership);
     Require(has_arguments == graph.arguments.has_value(), Error::kOwnership);
-    bool has_holes = false;
-    for (const auto& op : graph.ops) { step(); has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation); }
     if (has_holes) {
       EvaluationInputSite failure;
       auto analyzed = AnalyzeHoleProtocol(graph, {bytes, work}, &failure, plan.for_of ? &*plan.for_of : nullptr);
       const auto* protocol = std::get_if<HoleProtocol>(&analyzed);
       if (!protocol) {
-        witness.plan_cause = std::get<HoleProtocolError>(analyzed);
-        witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
-        if (failure.operation) witness.location = OperationLocation(graph, *failure.operation);
+        witness.Edit().plan_cause = std::get<HoleProtocolError>(analyzed);
+        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
         switch (std::get<HoleProtocolError>(analyzed)) {
           case HoleProtocolError::kInput: throw Error::kInvalidGraph;
           case HoleProtocolError::kResourceLimit: throw Error::kResourceLimit;
@@ -365,12 +366,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           ? BuildPhasedCellEvaluation(graph, {bytes, work}, incoming, writes, demands, &failure)
           : BuildCellEvaluation(graph, {bytes, work}, incoming, writes, demands, entry_demands, &failure, binding_demands);
       if (const auto* error = std::get_if<CellEvaluationError>(&built)) {
-        witness.plan_cause = *error;
-        witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
-        if (failure.operation) witness.location = OperationLocation(graph, *failure.operation);
-        if (*error == CellEvaluationError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness};
-        if (*error == CellEvaluationError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness};
-        return EvaluationFailure{Error::kUnsupportedOperation, witness};
+        witness.Edit().plan_cause = *error;
+        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
+        if (*error == CellEvaluationError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness.Get()};
+        if (*error == CellEvaluationError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
+        return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
       plan.cells = std::get<CellEvaluation>(std::move(built));
       admit(plan.cells->allocated_bytes, 1); step(plan.cells->work);
@@ -384,12 +385,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         CellEvaluationError failure;
         const auto marked = MarkDeferredCells(graph, *plan.cells, declarations, {bytes, work}, &rejected, &failure);
         if (!marked) {
-          witness.plan_cause = failure;
-          if (failure == CellEvaluationError::kResourceLimit) throw EvaluationFailure{Error::kResourceLimit, witness};
-          if (failure == CellEvaluationError::kWorkLimit) throw EvaluationFailure{Error::kWorkLimit, witness};
+          witness.Edit().plan_cause = failure;
+          if (failure == CellEvaluationError::kResourceLimit) throw EvaluationFailure{Error::kResourceLimit, witness.Get()};
+          if (failure == CellEvaluationError::kWorkLimit) throw EvaluationFailure{Error::kWorkLimit, witness.Get()};
           if (rejected && *rejected < declarations.size() && declarations[*rejected].store.value < graph.ops.size())
-            witness.location = OperationLocation(graph, declarations[*rejected].store);
-          throw EvaluationFailure{Error::kUnsupportedOperation, witness};
+            witness.Edit().location = OperationLocation(graph, declarations[*rejected].store);
+          throw EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
         }
         admit(plan.cells->allocated_bytes - prior_bytes, 1); step(*marked);
       }
@@ -499,12 +500,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           BuildLiteralPlan(graph, {bytes, work}, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract, buffers);
       const auto* error = std::get_if<LiteralError>(&built);
       if (error) {
-        witness.plan_cause = *error;
-        witness.input_check = failure.check; witness.use = failure.use; witness.value = failure.value;
-        if (failure.operation) witness.location = OperationLocation(graph, *failure.operation);
-        if (*error == LiteralError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness};
-        if (*error == LiteralError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness};
-        return EvaluationFailure{Error::kUnsupportedOperation, witness};
+        witness.Edit().plan_cause = *error;
+        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
+        if (*error == LiteralError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness.Get()};
+        if (*error == LiteralError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
+        return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
       plan.literals = std::get<LiteralPlan>(std::move(built));
       plan.literals->arrays = std::move(arrays);
@@ -747,14 +748,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     std::size_t next_op = 0;
-    for (const auto end : sequence.ends) {
+    for (std::size_t group = 0; group < sequence.Groups(); ++group) {
+      const auto end = sequence.End(group);
       step();
       std::uint32_t serial = 0;
       std::uint32_t last_discarded = 0;
       for (auto cursor = next_op; cursor < end; ++cursor) {
         step();
-        const auto index = sequence.operations[cursor].value;
-        witness = EvaluationAt(graph, plan, {index}, EvaluationObligation::kPlan);
+        const auto index = sequence.At(cursor).value;
+        witness.At(plan, {index}, EvaluationObligation::kPlan);
         const auto& op = graph.ops[index];
         if(op.life==analysis::ValueLife::kLive&&std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation)) {
           Require(plan.concurrent&&plan.concurrent->members[index],Error::kOwnership);
@@ -814,8 +816,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto shape = DescribeEvaluation(op.operation);
         if (const auto error = CheckArgumentSnapshot(graph, op)) return *error;
         if (!shape) {
-          witness.plan_cause = EvaluationShapeError::kMissingShape;
-          throw EvaluationFailure{Error::kUnsupportedOperation, witness};
+          witness.Edit().plan_cause = EvaluationShapeError::kMissingShape;
+          throw EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
         }
         Require(op.use_count == shape->Count() && shape->expression == op.result.has_value(),
                 Error::kInvalidGraph);
@@ -879,9 +881,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           const auto id = it->conversion;
           const auto interval = groups[id.value];
           auto& child = plan.operations[id.value];
-          witness = EvaluationAt(graph, plan, id, EvaluationObligation::kProducerOwnership);
-          witness.expected_consumer = it->key;
-          witness.expected_owner = OperationLocation(graph, {index});
+          witness.At(plan, id, EvaluationObligation::kProducerOwnership);
+          witness.ExpectOperand(it->key, {index});
           Require(!pinned[id.value] && child.kind == EvaluationKind::kRoot &&
               sequence.Before(id, {index}) && interval.count && interval.count <= expected &&
               interval.end == expected, Error::kOrder);
@@ -914,8 +915,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           expected -= interval.count;
           effects += interval.count;
           auto& child = plan.operations[result->value];
-          witness = EvaluationAt(graph, plan, *result, EvaluationObligation::kProducerOwnership);
-          witness.expected_consumer = use; witness.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(index)});
+          witness.At(plan, *result, EvaluationObligation::kProducerOwnership);
+          witness.ExpectOperand(use, {index});
           Require(child.kind == EvaluationKind::kRoot, Error::kOwnership);
           child = {EvaluationKind::kInline, use, {}};
           if (producer.block != op.block) register_normal_inline(*result, use);
@@ -988,7 +989,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       next_op = end;
     }
     admit(field_budget.Bytes(), 1); step(field_budget.Work());
-    witness = {};
+    witness.Reset();
     Require(next_op == graph.ops.size(), Error::kInvalidGraph);
     if (flow == EvaluationFlow::kPhased) {
       TreeCheckBudget arm_budget({bytes, work});
@@ -1028,7 +1029,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // Use-site assignments are independent of phi/predicate syntax. A later
       // logical LHS proof may supersede the provisional snapshot using the
       // original forest, without losing any other retained observation.
-      witness = {}; witness.obligation = EvaluationObligation::kProjection;
+      witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
       BuildPredicateSnapshots(graph, plan, logical_budget, &class_keys);
       const auto inputs = FindLogicalLeftInputs(graph, plan, logical_budget);
       for (std::size_t i = 0; i < inputs.size(); ++i) {
@@ -1041,13 +1042,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (flow == EvaluationFlow::kPhased) {
       // Only guarded member calls split across phase blocks (`o.cb?.(v)`).
       TreeCheckBudget snapshot_budget({bytes, work});
-      witness = {}; witness.obligation = EvaluationObligation::kProjection;
+      witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
       BuildPredicateSnapshots(graph, plan, snapshot_budget);
       admit(snapshot_budget.Bytes(), 1); step(snapshot_budget.Work());
     }
     if (flow == EvaluationFlow::kNormal && plan.phis) {
       TreeCheckBudget logical_budget({bytes, work});
-      witness = {}; witness.obligation = EvaluationObligation::kProjection;
+      witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
       BuildLogicalValues(graph, plan, logical_budget, module_index.peers, class_keys);
       admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     }
@@ -1085,9 +1086,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       try {
         BuildPhaseSelectionOperands(graph, plan, selection_budget);
         BuildPhasedObjectOperands(graph, plan, selection_budget);
-        witness = {}; witness.obligation = EvaluationObligation::kProjection;
+        witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
         ComposePhaseExpressions(graph, plan, selection_budget);
-        witness = {}; witness.obligation = EvaluationObligation::kProjection;
+        witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
         ComposeCheckedCalls(graph, plan, selection_budget);
         BuildMemberUpdates(graph, plan, selection_budget);
         if (!MemberUpdates(plan).updates.empty()) ComposePhaseExpressions(graph, plan, selection_budget);
@@ -1143,7 +1144,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (placement.kind != (phi ? EvaluationKind::kPhiInput : EvaluationKind::kInline) ||
           placement.consumer != consumer || placement.temporary) {
         measured = true;
-        return EvaluationFailure{Error::kOwnership, witness};
+        return EvaluationFailure{Error::kOwnership, witness.Get()};
       }
     }
     // A proposed postfix whose old value did not become an inline operand is
@@ -1159,9 +1160,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             plan.operations[i].kind != EvaluationKind::kInline) postfix_unplaced->push_back(cell->update);
       }
       if (!postfix_unplaced->empty()) {
-        witness = EvaluationAt(graph, plan, postfix_unplaced->front(), EvaluationObligation::kPlan);
-        witness.placement = plan.operations[postfix_unplaced->front().value].kind;
-        return EvaluationFailure{Error::kOwnership, witness};
+        witness.At(plan, postfix_unplaced->front(), EvaluationObligation::kPlan);
+        witness.Edit().placement = plan.operations[postfix_unplaced->front().value].kind;
+        return EvaluationFailure{Error::kOwnership, witness.Get()};
       }
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
@@ -1308,11 +1309,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       case TreeStructureError::kOrigin: case TreeStructureError::kUnsupportedSyntax:
       case TreeStructureError::kGlobalShadowed: case TreeStructureError::kRegExpSyntax:
       case TreeStructureError::kRegExpUnproven: case TreeStructureError::kRegExpSource:
-      case TreeStructureError::kContract: return EvaluationFailure{Error::kOwnership, witness};
+      case TreeStructureError::kContract: return EvaluationFailure{Error::kOwnership, witness.Get()};
     }
-    return EvaluationFailure{Error::kOwnership, witness};
+    return EvaluationFailure{Error::kOwnership, witness.Get()};
   } catch (const EvaluationFailure& error) { return error;
-  } catch (Error error) { return EvaluationFailure{error, witness};
+  } catch (Error error) { return EvaluationFailure{error, witness.Get()};
   } catch (MemberUpdateError) { return Error::kOwnership;
   } catch (LiteralEventError) {
     return Error::kOwnership;
