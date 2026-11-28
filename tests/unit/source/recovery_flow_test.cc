@@ -619,6 +619,10 @@ void CompletionDominance() {
       for(unsigned b=0;b<3;++b) {
         Check(result.Dominates({a},{b})==(all[b]&&!without[b]));
         Check(initialized.Completed({a},{b})==(!all[b]||!without[b]));
+        flow.references.push_back({{b},{a},FlowReferenceKind::kRead,ExprId{0}});
+        TreeCheckBudget bypass({});
+        Check(HasReferenceBypassing(flow, {a}, {a}, bypass)==without[b]);
+        flow.references.pop_back();
       }
     }
     Check(std::holds_alternative<FlowInitializations>(AnalyzeFlowInitializations(flow,queries,{initialized.allocated_bytes,initialized.work})));

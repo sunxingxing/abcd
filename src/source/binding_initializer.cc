@@ -536,14 +536,12 @@ class Initializers {
       budget_.Step();candidate |= use.declaration && !use.escaped && !use.generation_storage;
     }
     if(!candidate)return candidates;
-    const auto& flow=CurrentFlow();const auto& expressions=AnalyzeExpressions();
+    const auto& flow=CurrentFlow();
+    const auto& expressions=AnalyzeExpressions();
     std::size_t order_bytes=0;
     {
-      auto analyzed=AnalyzeFlowDominance(flow,budget_.Remaining());
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      const auto& order=std::get<FlowDominance>(analyzed);
-      budget_.Admit(order.allocated_bytes,1);budget_.Step(order.work);
-      order_bytes=order.allocated_bytes;
+      std::optional<FlowDominance> order;
+      std::optional<SymbolId> single;
       for(const auto& definition:flow.definitions) {
         budget_.Step();const auto& use=uses_[definition.binding.value];
         if(!use.declaration || use.escaped || use.generation_storage || !definition.write ||
@@ -558,42 +556,61 @@ class Initializers {
         const auto owner=declaration_containers_[statement.value];
         const auto* effect=std::get_if<ExpressionStmt>(&tree_.statements[statement.value].statement);
         if(!owner || !effect || expressions.roots[effect->expression.value]!=*definition.write)continue;
+        const DeclarationCandidate choice{{statement,*owner},*definition.write,definition.point};
         auto& selected=candidates[definition.binding.value];
-        const auto position=order.tree.nodes[definition.point.value].begin;
-        const auto previous=selected?order.tree.nodes[selected->completion.value].begin:0;
+        if (!single) {
+          single = definition.binding;
+          selected = choice;
+          continue;
+        }
+        if (!order) {
+          auto analyzed=AnalyzeFlowDominance(flow,budget_.Remaining());
+          if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
+          order.emplace(std::get<FlowDominance>(std::move(analyzed)));
+          budget_.Admit(order->allocated_bytes,1);
+          budget_.Step(order->work);
+          order_bytes=order->allocated_bytes;
+        }
+        const auto position=order->tree.nodes[definition.point.value].begin;
+        const auto previous=selected?order->tree.nodes[selected->completion.value].begin:0;
         // An ancestor precedes its descendants in dominator preorder. A valid
         // initializer must dominate every write, including other candidates;
         // therefore only the earliest candidate can satisfy all references.
         // Prefer reachable candidates; unreachable syntax has no order demand.
         if(!selected || (position && (!previous || position<previous)))
-          selected=DeclarationCandidate{{statement,*owner},*definition.write,definition.point};
+          selected=choice;
+      }
+      // A single completion needs only the absence of a bypass path.
+      // Several completions share one dominator tree and its preorder.
+      if (!order) {
+        if (single) {
+          auto& selected = candidates[single->value];
+          if (HasReferenceBypassing(flow, *single, selected->completion, budget_)) selected.reset();
+        }
+        return candidates;
       }
       for(const auto& reference:flow.references) {
         budget_.Step();auto& selected=candidates[reference.binding.value];
-        if(selected && order.tree.nodes[reference.point.value].begin &&
-            !order.Dominates(selected->completion,reference.point))selected.reset();
+        if(selected && order->tree.nodes[reference.point.value].begin &&
+            !order->Dominates(selected->completion,reference.point))selected.reset();
       }
     }
-    // Candidates retain only stable occurrence IDs. Dominance and its scratch
-    // are destroyed before the independent proposal solve; neither is a cache.
+    // Candidates retain stable occurrence IDs. Release the placement proof
+    // before constructing the independent proposal.
     budget_.Release(order_bytes);
     return candidates;
   }
   void Declarations(DeclarationPlacement placement) {
     RequireAnalysis();
     const auto candidates=DeclarationCandidates();
-    const auto extents=RetainedExtents();
-    const auto& flow=CurrentFlow();
+    std::optional<std::vector<BindingExtent>> extents;
+    const RecoveryFlow* flow = nullptr;
     std::vector<DeclarationEdit> proposed;
-    budget_.Array(proposed,uses_.size());std::size_t count=0;
+    std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
       budget_.Step(); const auto& use = uses_[i];
       if(!use.declaration || use.generation_storage)continue;
       std::optional<DeclarationSite> site;std::optional<ExprId> assignment;
-      // This grammar action replaces a later assignment with initialization;
-      // an existing lexical initializer already owns that binding completion.
-      const auto& binding=flow.bindings[i];
-      if(!binding.declaration || binding.initialization==FlowDefinitionKind::kInitializer)continue;
       if(use.escaped) {
         // Transitional capture proof: child-cell observations are not fully
         // represented in shared flow. Preserve the original admission and
@@ -609,11 +626,21 @@ class Initializers {
       } else if(const auto& selected=candidates[i]) {
         site=selected->site;assignment=selected->assignment;
       }
-      if(!site || loops_.initializer_owners[site->statement.value].has_value()!=(placement==DeclarationPlacement::kLoop) ||
-          (use.escaped ? !LegacyConfined(use,site->container) :
-          !Confined(extents[i],site->container)))continue;
-      // Completion and lexical extent are independent obligations. Retain a
-      // mutable binding here; final declaration spelling consumes later writes.
+      if(!site || loops_.initializer_owners[site->statement.value].has_value()!=(placement==DeclarationPlacement::kLoop))
+        continue;
+      if (!flow) flow = &CurrentFlow();
+      // This grammar action moves a declaration to its later write. The
+      // existing initializer and the lexical extent each retain their own check.
+      const auto& binding = flow->bindings[i];
+      if (!binding.declaration || binding.initialization == FlowDefinitionKind::kInitializer) continue;
+      if (use.escaped) {
+        if (!LegacyConfined(use,site->container)) continue;
+      } else {
+        if (!extents) extents.emplace(RetainedExtents());
+        if (!Confined((*extents)[i],site->container)) continue;
+      }
+      if (proposed.empty()) budget_.Array(proposed,uses_.size());
+      // Final declaration spelling consumes later writes.
       proposed[count++] = {*site,
           {SymbolId{static_cast<std::uint32_t>(i)}, *assignment, DeclarationKind::kLet},*binding.declaration};
     }

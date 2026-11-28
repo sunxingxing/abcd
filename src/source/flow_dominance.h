@@ -19,6 +19,10 @@ struct FlowDominance {
 // fanout needs no synthetic events and never becomes a recovery admission.
 [[nodiscard]] std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     const RecoveryFlow&,analysis::SemanticBudget = {});
+// For one completion proof, reachability with the commit removed is
+// equivalent to a reachable reference that the commit fails to dominate.
+[[nodiscard]] bool HasReferenceBypassing(const RecoveryFlow&, SymbolId,
+    FlowPoint commit, TreeCheckBudget&);
 // A one-time handoff between analyses of the same conservative graph.
 // The consumer takes the backing array and admits it in its own budget.
 class FlowReachability {
