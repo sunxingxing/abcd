@@ -3,6 +3,7 @@
 #include "abcd/analysis/value_environment.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_heritage.h"
+#include "../../../src/analysis/value_use_topology.h"
 
 #include "analysis/ssa_fixture.h"
 
@@ -138,6 +139,19 @@ int main() {
       const auto& call = std::get<ValueSuperCall>(operation.operation);
       test::Check(call.arguments == count && call.cache_slot == (wide ? std::nullopt : std::optional<std::uint16_t>{7}));
       test::Check(operation.use_count == count && operation.result && operation.exceptional == ExceptionalCompletion::kMayThrow);
+      if (count == 1) {
+        auto scoped = graph;
+        const ScopedValueUseTopology scope(scoped);
+        test::Check(!VerifyValueUses(scoped, scoped.uses.size()));
+        test::Check(!VerifyValueUses(scoped, scoped.uses.size()));
+        test::Check(VerifyValueUses(scoped, 0) == ValueGraphError::kResourceLimit);
+        auto changed = scoped;
+        changed.ops[0].first_use.value = static_cast<std::uint32_t>(changed.uses.size());
+        test::Check(VerifyValueUses(changed, changed.uses.size()) == ValueGraphError::kUseRange);
+        scoped = std::move(changed);
+        ++scoped.revision.value;
+        test::Check(VerifyValueUses(scoped, scoped.uses.size()) == ValueGraphError::kUseRange);
+      }
       test::Check(operation.normal == input.instructions[0].effects.normal &&
           operation.before_throw == input.instructions[0].effects.before_throw);
       for (unsigned i = 0; i < count; ++i) {

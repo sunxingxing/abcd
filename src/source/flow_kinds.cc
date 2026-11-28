@@ -763,7 +763,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             }
             if(route.completion==FlowCompletion::kThrow&&event.expression&&effects[point].intrinsic&&
                 effects[point].intrinsic->exceptional==analysis::ExceptionalCompletion::kImpossible)continue;
-            if(!executable[*edge]) {
+            const bool activates = !executable[*edge];
+            if(activates) {
               executable[*edge]=1;
               if(!initialization_edges.empty())for(auto item=initialization_edges[*edge];item;item=initialization_links[*item].completion_next) {
                 budget.Step();const auto& clause=initialization->clauses[*item];update_initialization(clause.target,initialization_input(clause.input));
@@ -772,11 +773,17 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               if(provenance_required&&changed[source.value])invalidate(event_node(route.to));
               for(auto item=guarded[*edge];item;item=dependencies[*item].guarded_next){budget.Step();propagate(dependencies[*item]);}
             }
+            // Unconditional contributions are consumed on activation. An
+            // already executable edge only has new work if a callback guard
+            // can turn on as its source effect widens.
+            if (!activates && !effect_demand[point]) continue;
             for(auto item=invalidation_heads[*edge];item;item=invalidations[*item].next) {
-              budget.Step();const auto& seed=invalidations[*item];if(admitted(seed.guard))invalidate(seed.target);
+              budget.Step();const auto& seed=invalidations[*item];
+              if((activates||seed.guard.user_code)&&admitted(seed.guard))invalidate(seed.target);
             }
             for(auto item=constant_heads[*edge];item;item=constants[*item].next) {
-              budget.Step();const auto& constant=constants[*item];if(admitted(constant.guard))update(constant.target,constant.value);
+              budget.Step();const auto& constant=constants[*item];
+              if((activates||constant.guard.user_code)&&admitted(constant.guard))update(constant.target,constant.value);
             }
           }
           continue;
@@ -802,8 +809,16 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           budget.Step();const auto& dependency=dependencies[*edge];
           if(dependency.kind==DependencyKind::kEffects) {
             if(withdraw)propagate(dependency);
-            if(first){auto& count=missing[dependency.target.value-event_offset];RequireTree(count>0,Error::kOwnership);--count;}
-            enqueue(dependency.target);
+            const auto point=dependency.target.value-event_offset;
+            auto& unresolved=missing[point];
+            if(first){RequireTree(unresolved>0,Error::kOwnership);--unresolved;}
+            // Readiness, predicates and observable effects can activate new
+            // completions. Value widening alone cannot on an unconditional
+            // event with no effect consumers. Provenance withdraws separately.
+            const auto kind=flow.events[point].kind;
+            if(!unresolved&&reached[point]&&(first||effect_demand[point]||
+                kind==FlowEventKind::kTruthBranch||kind==FlowEventKind::kNullishBranch))
+              enqueue(dependency.target);
           } else if(dependency.kind==DependencyKind::kControl) {
             propagate(dependency);
             RequireTree(static_cast<bool>(dependency.definition),Error::kOwnership);

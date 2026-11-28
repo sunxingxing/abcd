@@ -21,6 +21,7 @@
 #include "abcd/analysis/dominators.h"
 #include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_flow.h"
+#include "../analysis/value_use_topology.h"
 
 #include <limits>
 #include <bit>
@@ -494,6 +495,7 @@ class FamilyTrees {
         Require(input.Proof().receiver == analysis::FrameReceiver::kUnknown || input.MatchesOwner(context), FamilyTreeError::kContext);
       } else Require(lookup_ && phase->MatchesOwner(context), FamilyTreeError::kContext);
       const auto& graph = function.Graph();
+      const analysis::ScopedValueUseTopology value_uses(graph);
       const bool has_carried_topology = graph.environment_renewal && graph.environment_renewal->CarriedTopology();
       Require(!has_carried_topology || IsModuleFamilyDestination(family.destination),
           FamilyTreeError::kContext);
