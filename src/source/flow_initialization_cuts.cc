@@ -22,13 +22,13 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
     std::pmr::vector<Kill> kills(&memory);std::pmr::vector<Query> certificates(&memory);
     FlowInitializationCertificates result;
     std::pmr::vector<std::int64_t> counts(&memory),fenwick(&memory);
-    budget.Array(result.clear,flow.bindings.size());budget.Step(flow.bindings.size());counts.resize(flow.bindings.size());
+    budget.Array(result.clear,flow.bindings.size());
     const auto scopes=flow.scopes.get();
     const auto lexical_paths=scopes?scopes->Paths():std::span<const FlowScopePath>{};
     const auto lexical_regions=scopes?scopes->Regions():std::span<const FlowScopeRegion>{};
     const auto physical=lexical_paths.size(),iterations=scopes?scopes->loop_paths.size():0;
     RequireTree(physical<=std::numeric_limits<std::size_t>::max()-iterations-1,TreeStructureError::kResourceLimit);
-    const auto units=physical+iterations;budget.Step(units+1);fenwick.resize(units+1);
+    const auto units=physical+iterations;
     const auto kill=[&](std::size_t first,std::size_t last,FlowPoint point) {
       budget.Step();RequireTree(first<last&&last<=units,TreeStructureError::kScope);
       const auto position=order.tree.nodes[point.value].begin;if(position)kills.push_back({first,last,position});
@@ -55,7 +55,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
       }
     };
     const auto physical_entry=[&](const FlowScopeContext& before,const FlowScopeContext& after,FlowPoint point) {
-      if(!physical)return;
+      if(!physical||before==after)return;
       if(std::holds_alternative<CompletionOnlyScope>(after)) {
         if(!std::holds_alternative<CompletionOnlyScope>(before))kill(0,physical,point);
       } else difference(lexical_paths,position(before,lexical_regions),position(after,lexical_regions),0,point);
@@ -68,8 +68,31 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
         }
         return position(context,scopes->loop_regions);
       };
-      if(iterations)difference(scopes->loop_paths,guaranteed(before),guaranteed(after),physical,point);
+      if(iterations&&before!=after)difference(scopes->loop_paths,guaranteed(before),guaranteed(after),physical,point);
     };
+    for(std::size_t i=0;i<flow.bindings.size();++i) {
+      budget.Step();const auto gen=anchors[i];if(!gen||!order.tree.nodes[gen->value].begin)continue;
+      const auto& binding=flow.bindings[i];if(flow.BindingUnit(SymbolId{static_cast<std::uint32_t>(i)})==FlowUnitCapability::kUnmodeled)continue;
+      if(binding.allocation&&binding.allocation!=gen&&order.Dominates(*gen,*binding.allocation))continue;
+      std::optional<std::size_t> unit;
+      if(const auto* lifetime=std::get_if<ScopeBindingLifetime>(&binding.lifetime)) {
+        if(!physical)continue;const auto at=position(FlowScopeContext{lifetime->scope},lexical_regions);if(!at||at->value>=physical)continue;unit=at->value;
+      } else if(const auto* lifetime=std::get_if<LoopBindingLifetime>(&binding.lifetime)) {
+        if(!iterations)continue;const auto at=position(FlowLoopContext{lifetime->loop},scopes->loop_regions);if(!at||at->value>=iterations)continue;unit=physical+at->value;
+      }
+      result.clear[i]=1;
+      if(unit) {
+        const auto node=order.tree.nodes[gen->value];const SymbolId id{static_cast<std::uint32_t>(i)};
+        certificates.push_back({node.begin,*unit,id,false});certificates.push_back({node.end-1,*unit,id,true});
+      }
+    }
+    // Only a certificate for a current lexical unit needs the graph-wide
+    // reset index. Enclosing invocation units have no scope reset here.
+    if (certificates.empty()) {
+      result.allocated_bytes=budget.Bytes();result.work=budget.Work();return result;
+    }
+    budget.Step(flow.bindings.size());counts.resize(flow.bindings.size());
+    budget.Step(units+1);fenwick.resize(units+1);
     if(scopes) {
       for(std::size_t i=0;i<flow.events.size();++i) {
         budget.Step();const auto& event=flow.events[i];const FlowPoint point{static_cast<std::uint32_t>(i)};
@@ -85,22 +108,6 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
         budget.Step();
         if(edge.to.value<scopes->events.size())physical_entry(edge.from.value<scopes->events.size()?scopes->events[edge.from.value].after:FlowScopeContext{UnmodeledScope{}},scopes->events[edge.to.value].before,edge.to);
         if(edge.to.value<scopes->loop_events.size())iteration_entry(edge.from.value<scopes->loop_events.size()?scopes->loop_events[edge.from.value].after:FlowLoopContext{UnmodeledScope{}},scopes->loop_events[edge.to.value].before,edge.to);
-      }
-    }
-    for(std::size_t i=0;i<flow.bindings.size();++i) {
-      budget.Step();const auto gen=anchors[i];if(!gen||!order.tree.nodes[gen->value].begin)continue;
-      const auto& binding=flow.bindings[i];if(flow.BindingUnit(SymbolId{static_cast<std::uint32_t>(i)})==FlowUnitCapability::kUnmodeled)continue;
-      if(binding.allocation&&binding.allocation!=gen&&order.Dominates(*gen,*binding.allocation))continue;
-      std::optional<std::size_t> unit;
-      if(const auto* lifetime=std::get_if<ScopeBindingLifetime>(&binding.lifetime)) {
-        if(!physical)continue;const auto at=position(FlowScopeContext{lifetime->scope},lexical_regions);if(!at||at->value>=physical)continue;unit=at->value;
-      } else if(const auto* lifetime=std::get_if<LoopBindingLifetime>(&binding.lifetime)) {
-        if(!iterations)continue;const auto at=position(FlowLoopContext{lifetime->loop},scopes->loop_regions);if(!at||at->value>=iterations)continue;unit=physical+at->value;
-      }
-      result.clear[i]=1;
-      if(unit) {
-        const auto node=order.tree.nodes[gen->value];const SymbolId id{static_cast<std::uint32_t>(i)};
-        certificates.push_back({node.begin,*unit,id,false});certificates.push_back({node.end-1,*unit,id,true});
       }
     }
     std::sort(kills.begin(),kills.end(),[&](const auto& a,const auto& b){budget.Step();return a.point<b.point;});

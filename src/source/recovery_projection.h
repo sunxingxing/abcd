@@ -4,9 +4,11 @@
 #include "flow_constants.h"
 #include "flow_dominance.h"
 namespace abcd::source {
-struct RecoveryExpressions {
+struct RecoveryValueIdentities {
   std::vector<std::optional<SymbolId>> bindings;
   std::vector<std::optional<PrimitiveId>> literals;
+};
+struct RecoveryExpressions : RecoveryValueIdentities {
   std::vector<ExprId> roots;
   std::vector<std::uint8_t> normal_stores;
   std::vector<ExpressionEvaluation> evaluations;
@@ -55,6 +57,10 @@ struct RecoveryExpressionInput {
 };
 [[nodiscard]] FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput&,ExprId);
 [[nodiscard]] bool WritableRecoveryBinding(const FunctionTree&,SymbolId);
+// Successful result identities depend on the proposal's expression operands
+// and canonical bindings. They carry no initialization or execution proof.
+[[nodiscard]] RecoveryValueIdentities AnalyzeRecoveryValueIdentities(
+    const FunctionTree&, const RecoveryExpressionInput&, TreeCheckBudget&);
 // Pure facts, not a plan updater. Original normal-result facts are replaced by
 // the actual proposal producer; effects and initialization remain independent.
 [[nodiscard]] RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree&,

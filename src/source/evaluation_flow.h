@@ -3,8 +3,23 @@
 
 #include "evaluation_plan.h"
 #include "../analysis/phased_availability_scope.h"
+#include "../analysis/value_use_topology.h"
 
 namespace abcd::source {
+template<class Step>
+bool EvaluationHasLivePhi(const analysis::ValueProgram& graph, const Step& step) {
+  if (const auto* topology = analysis::ScopedValueUseTopology::Checked(graph)) {
+    step(graph.values.size());
+    return topology->has_live_phi;
+  }
+  bool has_phi = false;
+  for (const auto& value : graph.values) {
+    step();
+    has_phi |= value.life == analysis::ValueLife::kLive &&
+        std::holds_alternative<analysis::PhiDefinition>(value.origin);
+  }
+  return has_phi;
+}
 struct EvaluationFlowOrder {
   analysis::DominatorTree owned;
   const analysis::DominatorTree* borrowed = nullptr;

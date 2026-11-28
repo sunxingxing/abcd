@@ -196,6 +196,65 @@ static bool InitializedStore(const FunctionTree& tree, const TreeExpression& nod
   return initialized && target && WritableRecoveryBinding(tree, target->symbol);
 }
 
+// A binding identity is a successful completion value. A retained GetValue,
+// write, conversion or exception still needs independent execution proof.
+static void ComputeRecoveryValueIdentity(const FunctionTree& tree,
+    const RecoveryExpressionInput& input, ExprId id, const FlowValueEquation& equation,
+    RecoveryValueIdentities& identities) {
+  const auto& node = tree.expressions[id.value].expression;
+  auto& stored = identities.bindings;
+  auto& literals = identities.literals;
+  auto& result = stored[id.value];
+  auto& literal = literals[id.value];
+  const auto join = [&](ExprId left, ExprId right) -> std::optional<SymbolId> {
+    return stored[left.value] == stored[right.value] ? stored[left.value] : std::nullopt;
+  };
+  if (const auto* read = std::get_if<SymbolExpr>(&node)) {
+    literal=input.bindings.ReadLiteral(id,read->symbol);
+    if (!literal) {
+      result = input.bindings.ReadBinding(id,read->symbol);
+    }
+  } else if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
+    literal=literals[assignment->value.value];
+    if (const auto* target = std::get_if<SymbolTarget>(&assignment->target);
+        target && WritableRecoveryBinding(tree,target->symbol)) {
+      result = input.bindings.Storage(target->symbol);
+    }
+  } else if (const auto* update = std::get_if<UpdateExpr>(&node)) {
+    if (update->result == UpdateResult::kPrefix && WritableRecoveryBinding(tree,update->symbol)) result = input.bindings.Storage(update->symbol);
+  } else if (const auto* sequence = std::get_if<SequenceExpr>(&node)) result = stored[sequence->right.value];
+  else if (const auto* choice = std::get_if<ConditionalExpr>(&node)) result = join(choice->consequent, choice->alternate);
+  else if (const auto* logical = std::get_if<LogicalExpr>(&node)) result = join(logical->left, logical->right);
+  // ECMA-262 completion values: sequence/assignment forward a value;
+  // conditional joins equal values or selects a known primitive condition;
+  // logical selection uses ToBoolean/nullish, never user coercion. Unknown
+  // operators/calls/updates/suspensions retain no primitive fact. Effects,
+  // initialization and source ownership are still analyzed separately.
+  std::visit([&](const auto& value) {
+    using T=std::decay_t<decltype(value)>;
+    if constexpr(std::is_same_v<T,FlowPrimitiveReference>)literal=value.primitive;
+    else if constexpr(std::is_same_v<T,FlowExpressionValue>)literal=literals[value.expression.value];
+    else if constexpr(std::is_same_v<T,FlowChoiceValue>) {
+      const auto a=literals[value.consequent.value],b=literals[value.alternate.value];
+      if(const auto condition=literals[value.condition.value]) {
+        const auto selected=PrimitiveTruth(Literal(input,*condition),tree.texts)?value.consequent:value.alternate;
+        literal=literals[selected.value];result=stored[selected.value];
+      } else if(a&&b&&SamePrimitiveValue(Literal(input,*a),Literal(input,*b)))literal=a;
+    } else if constexpr(std::is_same_v<T,FlowLogicalValue>) {
+      if(const auto left=literals[value.left.value]) {
+        bool right=false;
+        switch(value.operation) {
+          case TreeLogical::kAnd:right=PrimitiveTruth(Literal(input,*left),tree.texts);break;
+          case TreeLogical::kOr:right=!PrimitiveTruth(Literal(input,*left),tree.texts);break;
+          case TreeLogical::kNullish:right=PrimitiveNullish(Literal(input,*left));break;
+        }
+        literal=right?literals[value.right.value]:left;
+        result=stored[(right?value.right:value.left).value];
+      }
+    } else static_assert(std::is_same_v<T,UnknownFlowValue>||std::is_same_v<T,FlowBindingValue>);
+  },equation);
+}
+
 static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const ExprId> order,
     std::span<const std::uint8_t> initialized, TreeCheckBudget& budget,
@@ -234,9 +293,6 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     auto& kinds=facts.kinds[id.value];
     kinds=!input.normal_kinds.empty()?input.normal_kinds[id.value]:
         NormalValueKinds(node,facts.kinds);
-    const auto join = [&](ExprId left, ExprId right) -> std::optional<SymbolId> {
-      return stored[left.value] == stored[right.value] ? stored[left.value] : std::nullopt;
-    };
     if(const auto transport=input.bindings.transports[id.value]) {
       literal=transport->replacement;kinds=PrimitiveKinds(Literal(input,*literal));
       facts.evaluations[id.value]=required ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
@@ -256,52 +312,9 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     auto evaluation = required ? ExpressionEvaluation::kRequired :
         ProjectedEvaluation(tree, id, input, facts.kinds, initialized, budget);
     auto lexical=IntrinsicLexicalDependency(node);
-    if (const auto* read = std::get_if<SymbolExpr>(&node)) {
-      literal=input.bindings.ReadLiteral(id,read->symbol);
-      if (!literal) {
-        const auto source = input.bindings.ReadBinding(id,read->symbol);
-        result = source;
-      }
-    } else if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
-      literal=facts.literals[assignment->value.value];
-      if (const auto* target = std::get_if<SymbolTarget>(&assignment->target);
-          target && WritableRecoveryBinding(tree,target->symbol)) {
-        result = input.bindings.Storage(target->symbol);
-        facts.normal_stores[id.value] = InitializedStore(tree, node, !initialized.empty() && initialized[id.value]);
-      }
-    } else if (const auto* update = std::get_if<UpdateExpr>(&node)) {
-      if (update->result == UpdateResult::kPrefix && WritableRecoveryBinding(tree,update->symbol)) result = input.bindings.Storage(update->symbol);
-    } else if (const auto* sequence = std::get_if<SequenceExpr>(&node)) result = stored[sequence->right.value];
-    else if (const auto* choice = std::get_if<ConditionalExpr>(&node)) result = join(choice->consequent, choice->alternate);
-    else if (const auto* logical = std::get_if<LogicalExpr>(&node)) result = join(logical->left, logical->right);
-    // ECMA-262 completion values: sequence/assignment forward a value;
-    // conditional joins equal values or selects a known primitive condition;
-    // logical selection uses ToBoolean/nullish, never user coercion. Unknown
-    // operators/calls/updates/suspensions retain no primitive fact. Effects,
-    // initialization and source ownership are still analyzed separately.
-    std::visit([&](const auto& value) {
-      using T=std::decay_t<decltype(value)>;
-      if constexpr(std::is_same_v<T,FlowPrimitiveReference>)literal=value.primitive;
-      else if constexpr(std::is_same_v<T,FlowExpressionValue>)literal=facts.literals[value.expression.value];
-      else if constexpr(std::is_same_v<T,FlowChoiceValue>) {
-        const auto a=facts.literals[value.consequent.value],b=facts.literals[value.alternate.value];
-        if(const auto condition=facts.literals[value.condition.value]) {
-          const auto selected=PrimitiveTruth(Literal(input,*condition),tree.texts)?value.consequent:value.alternate;
-          literal=facts.literals[selected.value];result=stored[selected.value];
-        } else if(a&&b&&SamePrimitiveValue(Literal(input,*a),Literal(input,*b)))literal=a;
-      } else if constexpr(std::is_same_v<T,FlowLogicalValue>) {
-        if(const auto left=facts.literals[value.left.value]) {
-          bool right=false;
-          switch(value.operation) {
-            case TreeLogical::kAnd:right=PrimitiveTruth(Literal(input,*left),tree.texts);break;
-            case TreeLogical::kOr:right=!PrimitiveTruth(Literal(input,*left),tree.texts);break;
-            case TreeLogical::kNullish:right=PrimitiveNullish(Literal(input,*left));break;
-          }
-          literal=right?facts.literals[value.right.value]:left;
-          result=stored[(right?value.right:value.left).value];
-        }
-      } else static_assert(std::is_same_v<T,UnknownFlowValue>||std::is_same_v<T,FlowBindingValue>);
-    },equation);
+    ComputeRecoveryValueIdentity(tree, input, id, equation, facts);
+    if (!initialized.empty() && initialized[id.value])
+      facts.normal_stores[id.value] = InitializedStore(tree, node, true);
     if(literal)kinds=PrimitiveKinds(Literal(input,*literal));
     else {
       if(const auto* value=std::get_if<FlowExpressionValue>(&equation))kinds=facts.kinds[value->expression.value];
@@ -367,6 +380,37 @@ static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryEx
         evaluation = ExpressionEvaluation::kRequired;
     });
   }
+}
+RecoveryValueIdentities AnalyzeRecoveryValueIdentities(const FunctionTree& tree,
+    const RecoveryExpressionInput& supplied, TreeCheckBudget& budget) {
+  const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
+  const auto size = tree.expressions.size();
+  RequireTree(supplied.equations.size() == size &&
+      supplied.bindings.replacements.size() == size &&
+      supplied.bindings.transports.size() == size, TreeStructureError::kOwnership);
+  auto input = supplied;
+  const CanonicalBindingProjection normalized(tree.symbols.size(), input.bindings.aliases,
+      input.bindings.storage, budget);
+  input.bindings.aliases = normalized.Aliases();
+  input.bindings.storage = normalized.Storage();
+  std::vector<ExprId> built_order;
+  const auto order = PrepareExpressionOrder(tree, input, budget, built_order);
+  RecoveryValueIdentities identities;
+  budget.Array(identities.bindings, size);
+  budget.Array(identities.literals, size);
+  for (const auto id : order) {
+    budget.Step();
+    if (const auto transport = input.bindings.transports[id.value]) {
+      identities.literals[id.value] = transport->replacement;
+    } else if (const auto replacement = input.bindings.replacements[id.value]) {
+      identities.bindings[id.value] = identities.bindings[replacement->value];
+      identities.literals[id.value] = identities.literals[replacement->value];
+    } else {
+      const auto equation = ProjectedRecoveryEquation(input, id);
+      ComputeRecoveryValueIdentity(tree, input, id, equation, identities);
+    }
+  }
+  return identities;
 }
 RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const std::uint8_t> initialized,

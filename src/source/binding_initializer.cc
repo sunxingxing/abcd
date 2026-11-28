@@ -1618,15 +1618,28 @@ class Initializers {
     }
     for(const auto& value:plan_.declaration_values){budget_.Step();candidate|=value&&value->target.has_value();}
     if(!candidate)return;
-    // Analysis and proposals observe one immutable projection. Only this
-    // commit changes replacements; consumers derive their own current facts.
-    const auto& facts = AnalyzeExpressions();
-    const auto replacements = PlanStoredResultElisions(facts);
+    // The decision depends only on identities at successful completion.
+    // Borrow that part of the current projection, or compute just identities
+    // while no completion graph is needed for this revision.
+    schedule_.RequireFact(RecoveryFact::kExpressions);
+    const auto& facts = CurrentFacts();
+    std::optional<RecoveryValueIdentities> local;
+    std::span<const std::optional<SymbolId>> bindings;
+    if (facts.projection || !original_preferences_) {
+      bindings = AnalyzeExpressions().bindings;
+    } else {
+      const RecoveryExpressionInput input{plan_, value_equations_,
+          std::span<const ExprId>(completions_).first(completion_count_), original_, {},
+          canonical_order_ ? &*canonical_order_ : nullptr};
+      local = AnalyzeRecoveryValueIdentities(tree_, input, budget_);
+      bindings = local->bindings;
+    }
+    const auto replacements = PlanStoredResultElisions(bindings);
     std::vector<StmtId> declaration_values;
     budget_.Array(declaration_values,plan_.declaration_values.size());std::size_t count=0;
     for(std::size_t i=0;i<plan_.declaration_values.size();++i) {
       budget_.Step();const auto& value=plan_.declaration_values[i];
-      if(value && value->target && facts.bindings[value->value.value]==plan_.Storage(*value->target))
+      if(value && value->target && bindings[value->value.value]==plan_.Storage(*value->target))
         declaration_values[count++]={static_cast<std::uint32_t>(i)};
     }
     ApplyStoredResultElisions(replacements);
@@ -1696,7 +1709,8 @@ class Initializers {
   }
   const TreeLiteral& LiteralValue(PrimitiveId literal) const {return plan_.primitives[literal.value];}
   bool SameLiteral(PrimitiveId left,PrimitiveId right) const {return SamePrimitiveValue(LiteralValue(left),LiteralValue(right));}
-  std::vector<std::optional<ExprId>> PlanStoredResultElisions(const ExpressionFacts& facts) const {
+  std::vector<std::optional<ExprId>> PlanStoredResultElisions(
+      std::span<const std::optional<SymbolId>> bindings) const {
     std::vector<std::optional<ExprId>> replacements;
     budget_.Array(replacements, tree_.expressions.size());
     for (std::size_t at = 0; at < completion_count_; ++at) {
@@ -1705,8 +1719,7 @@ class Initializers {
       const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[id.value].expression);
       // The result-binding fact is produced only for writable declarative
       // assignment targets. Missing identity is not evidence of equality.
-      if (assignment && facts.bindings[id.value] &&
-          facts.bindings[id.value] == facts.bindings[assignment->value.value])
+      if (assignment && bindings[id.value] && bindings[id.value] == bindings[assignment->value.value])
         replacements[id.value] = assignment->value;
     }
     return replacements;

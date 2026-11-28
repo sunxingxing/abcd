@@ -3,6 +3,7 @@
 #include "../../../src/source/module_evaluation.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
+#include "../../../src/analysis/value_use_topology.h"
 #include "analysis/ssa_fixture.h"
 #include "source/action_regions.h"
 
@@ -43,6 +44,14 @@ test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = tr
       InputCaptureMode::kClosed, fixture_budget));
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame, fixture_budget));
   const auto& graph = values.graph;
+  const ScopedValueUseTopology topology(graph);
+  test::Check(!VerifyValueUses(graph, graph.uses.size()));
+  if (!count) {
+    const auto empty = IndexModuleEvaluations(graph, {}, {0, graph.ops.size()});
+    test::Check(std::get<ModuleEvaluationIndex>(empty).work == graph.ops.size());
+    test::Check(std::get<EvaluationFailure>(IndexModuleEvaluations(
+        graph, {}, {0, graph.ops.size()-1})) == EvaluationError::kWorkLimit);
+  }
   std::vector<ModuleEvaluation> modules;
   for (const auto& pair : values.modules.pairs)
     modules.push_back({pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {{7}, {0}}});
