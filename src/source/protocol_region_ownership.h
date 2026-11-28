@@ -1,9 +1,12 @@
 #ifndef ABCD_SOURCE_PROTOCOL_REGION_OWNERSHIP_H_
 #define ABCD_SOURCE_PROTOCOL_REGION_OWNERSHIP_H_
+#include <optional>
+
 #include "close_completion.h"
 #include "exception_forwarding.h"
 namespace abcd::source {
 class PhasedBody;
+struct ExceptionControl;
 // A summary is diagnostic data. Only independent original-flow verification
 // can mint ownership; one missing close prevents projection of the whole method.
 class VerifiedProtocolRegionOwnership {
@@ -21,6 +24,8 @@ class VerifiedProtocolRegionOwnership {
   // unchanged, owner-held input. Standalone callers still replay verification.
   bool MatchesPrepared(const abc::MethodBody&, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&) const;
+  bool MatchesCheckedControl(const abc::MethodBody&, const analysis::ValueProgram&,
+      const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&) const;
  private:
   friend class PhasedBody;
   friend class VerifiedCompletionPorts;
@@ -48,6 +53,21 @@ class VerifiedProtocolRegionOwnership {
     InputIdentity(const analysis::ValueProgram&, const analysis::PhasedValueInput&, const ExceptionPlan&);
     bool operator==(const InputIdentity&) const = default;
   };
+  struct ControlInput {
+    const abc::MethodBody* body;
+    const analysis::ValueProgram* graph;
+    const ExceptionPlan* regions;
+    const ExceptionControl* control;
+    const analysis::ExceptionFlow* flow;
+    const analysis::ExceptionSsa* ssa;
+    const analysis::EnvironmentFlow* environments;
+    const analysis::ExceptionValueFlow* values;
+    const analysis::ExceptionInputProof* proof;
+    const abc::FrameLayout* frame;
+    ControlInput(const abc::MethodBody&, const analysis::ValueProgram&,
+        const analysis::PhasedValueInput&, const ExceptionPlan&, const ExceptionControl&);
+    bool operator==(const ControlInput&) const = default;
+  };
   VerifiedProtocolRegionOwnership(CloseCompletionSummary summary, IteratorKeys keys,
       IteratorProtocolScan scan, ProtocolForwarding forwarding, abc::ProfileId profile, SourceContract contract,
       std::uint64_t work, BodyIdentity body, InputIdentity input)
@@ -63,6 +83,7 @@ class VerifiedProtocolRegionOwnership {
   std::uint64_t verification_work_;
   BodyIdentity body_;
   InputIdentity input_;
+  std::optional<ControlInput> checked_control_;
   bool prepared_ = false;
   friend std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,

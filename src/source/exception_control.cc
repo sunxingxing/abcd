@@ -333,6 +333,11 @@ std::variant<std::uint64_t, ExceptionControlError> VerifyExceptionControl(
     const PhasedValueInput& input, const ExceptionPlan& regions,
     const ExceptionControl& control, SemanticBudget budget,
     const VerifiedProtocolRegionOwnership* protocols, TryExitMode exit_mode) {
+  if (protocols && exit_mode == TryExitMode::kLexical &&
+      protocols->MatchesCheckedControl(body, graph, input, regions, control)) {
+    if (!budget.work) return Error::kWorkLimit;
+    return std::uint64_t{1};
+  }
   const MethodPerformanceScope performance(MethodPhase::kControlValidation);
   try {
     if(control.single_pass) {

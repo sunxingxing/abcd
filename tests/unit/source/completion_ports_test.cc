@@ -135,6 +135,20 @@ int main(int argc, char** argv) {
       const auto& frozen = *certificate;
       Check(frozen.ownership.MatchesPrepared(frozen.body, phased.Graph(), frozen.input, frozen.regions));
       Check(!frozen.ownership.MatchesPrepared(body, phased.Graph(), frozen.input, frozen.regions));
+      Check(Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
+          frozen.regions, frozen.control, {0, 1}, &frozen.ownership)) == 1);
+      Check(Take<ExceptionControlError>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
+          frozen.regions, frozen.control, {0, 0}, &frozen.ownership)) == ExceptionControlError::kWorkLimit);
+      const auto copied_control = frozen.control;
+      Check(Take<std::uint64_t>(VerifyExceptionControl(frozen.body, phased.Graph(), frozen.input,
+          frozen.regions, copied_control, {}, &frozen.ownership)) > 1);
+      Check(!frozen.ownership.MatchesCheckedControl(body, phased.Graph(), frozen.input, frozen.regions, frozen.control));
+      const auto copied_regions = frozen.regions;
+      Check(!frozen.ownership.MatchesCheckedControl(frozen.body, phased.Graph(), frozen.input,
+          copied_regions, frozen.control));
+      Check(std::holds_alternative<ExceptionControlError>(VerifyExceptionControl(frozen.body,
+          phased.Graph(), frozen.input, frozen.regions, frozen.control, {0, 1}, &frozen.ownership,
+          TryExitMode::kSingleContinuation)));
       if (frozen.ownership.Summary().completion_ports) {
         EvaluationPlan evaluation;
         SemanticBudget evaluation_budget;
