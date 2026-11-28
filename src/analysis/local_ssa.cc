@@ -14,13 +14,13 @@ namespace abcd::analysis {
 namespace {
 constexpr std::uint8_t kKnownWriter = 1;
 constexpr std::uint8_t kUnknownCapture = 2;
-}  // namespace
-
 std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     const abc::MethodBody& body, const NormalFlow& graph,
     const RegisterSsa& registers, std::uint64_t frame_size,
     abc::ProfileId profile, IdfBudget budget,
-    std::uint64_t work, std::span<const CapturePreservation> preserved) {
+    std::uint64_t work, std::span<const CapturePreservation> preserved,
+    std::span<const SemanticInstruction> semantics,
+    const EnvironmentFlow* bound) {
   using Error = LocalSsaError;
   if (!body.tries.empty() || !body.handlers.empty()) return Error::kControlFlow;
   try {
@@ -38,16 +38,21 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     const auto& order = std::get<BlockOrder>(ordered);
     if (order.work.allocated_bytes > budget.bytes) return Error::kResourceLimit;
     budget.bytes -= order.work.allocated_bytes;
-    const auto environments = AnalyzeEnvironments(body, graph, frame_size, {budget.bytes});
-    const auto* bound = std::get_if<EnvironmentFlow>(&environments);
+    std::optional<EnvironmentFlow> environments;
     if (!bound) {
-      return std::get<EnvironmentFlowFailure>(environments).kind ==
-                     EnvironmentFlowError::kResourceLimit
-                 ? Error::kResourceLimit : Error::kEnvironment;
+      auto analyzed = AnalyzeEnvironments(body, graph, frame_size, {budget.bytes});
+      if (const auto* error = std::get_if<EnvironmentFlowFailure>(&analyzed))
+        return error->kind == EnvironmentFlowError::kResourceLimit
+                   ? Error::kResourceLimit : Error::kEnvironment;
+      environments.emplace(std::get<EnvironmentFlow>(std::move(analyzed)));
+      bound = &*environments;
+      if (bound->allocated_bytes > budget.bytes) return Error::kResourceLimit;
+      budget.bytes -= bound->allocated_bytes;
+      charge(bound->instruction_visits);
     }
-    if (bound->allocated_bytes > budget.bytes) return Error::kResourceLimit;
-    budget.bytes -= bound->allocated_bytes;
-    charge(bound->instruction_visits);
+    if ((!semantics.empty() && semantics.size() != body.instructions.size()) ||
+        bound->before.size() != body.instructions.size())
+      return Error::kInstruction;
     if (bound->bindings.size() > budget.bytes / sizeof(LocalCell))
       return Error::kResourceLimit;
     std::vector<LocalCell> cells;
@@ -99,9 +104,15 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
       sites[i].pc = instruction.offset;
       // No implicit bytecode rewriting: this effect program only describes
       // accesses to cell bindings, never the instruction's VM register effect.
-      const auto lifted = LiftSemanticInstruction(instruction, profile, frame_size);
-      const auto* semantic = std::get_if<SemanticInstruction>(&lifted);
-      if (!semantic) return Error::kInstruction;
+      std::optional<SemanticInstruction> lifted;
+      if (semantics.empty()) {
+        auto decoded = LiftSemanticInstruction(instruction, profile, frame_size);
+        auto* semantic = std::get_if<SemanticInstruction>(&decoded);
+        if (!semantic) return Error::kInstruction;
+        lifted.emplace(std::move(*semantic));
+      }
+      const auto* semantic = lifted ? &*lifted : &semantics[i];
+      if (semantic->pc != instruction.offset) return Error::kInstruction;
       const auto& operation = semantic->operation;
       if (std::holds_alternative<CurrentEnvironment>(operation))
         return Error::kEnvironment;
@@ -258,5 +269,25 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
   } catch (const std::length_error&) {
     return Error::kResourceLimit;
   }
+}
+}  // namespace
+
+std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
+    const abc::MethodBody& body, const NormalFlow& graph, const RegisterSsa& registers,
+    std::uint64_t frame_size, abc::ProfileId profile, IdfBudget budget,
+    std::uint64_t work, std::span<const CapturePreservation> preserved) {
+  return BuildLocalSsa(body, graph, registers, frame_size, profile, budget,
+                       work, preserved, {}, nullptr);
+}
+
+std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
+    const abc::MethodBody& body, const SemanticMethod& method,
+    const EnvironmentFlow& environments, std::uint64_t frame_size,
+    IdfBudget budget, std::uint64_t work,
+    std::span<const CapturePreservation> preserved) {
+  if (method.instructions.size() != body.instructions.size())
+    return LocalSsaError::kInstruction;
+  return BuildLocalSsa(body, method.flow, method.ssa, frame_size, abc::ProfileId::kUnknown,
+                       budget, work, preserved, method.instructions, &environments);
 }
 }  // namespace abcd::analysis

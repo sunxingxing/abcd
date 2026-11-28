@@ -74,6 +74,18 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       explicit_calls += std::holds_alternative<SuperSpread>(instruction.operation) ||
           std::holds_alternative<SuperRange>(instruction.operation);
     }
+    const auto& input = function.input.Input();
+    auto local_proof = PrepareDerivedLocals(function, preserved.sites, budget);
+    if (const auto* error = std::get_if<Error>(&local_proof)) throw *error;
+    auto locals = std::get<std::optional<LocalSsa>>(std::move(local_proof));
+    if (locals) {
+      Require(locals->AllocatedBytes() <= budget.bytes &&
+                  locals->work_units <= budget.work,
+              Error::kResourceLimit);
+      budget.bytes -= locals->AllocatedBytes();
+      budget.work -= locals->work_units;
+    }
+    const auto* local = locals ? &*locals : nullptr;
     // Choose from the actual protocol. A unique spread can use the compact
     // dominance proof while it establishes every return. Other return routes
     // require the existing explicit receiver and edge-specific value proof.
@@ -87,16 +99,16 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       if (spread && explicit_calls == 1) {
         const auto checked = ProveSpreadDerivedConstructor(
             function.body, function.frame, {budget.bytes, budget.work},
-            function.input.Identity().profile, preserved.sites);
+            function.input.Identity().profile, preserved.sites, local);
         if (const auto* initialized = std::get_if<SpreadDerivedConstructor>(&checked))
           return initialized->super_pc;
         const auto error = std::get<DerivedConstructorError>(checked);
         if (error != DerivedConstructorError::kReturn) return error;
       }
       auto checked = spread ? ProveExplicitConstructorProtocol(function.body, function.frame,
-          function.input.Input(), {budget.bytes, budget.work}) : ProveRangeDerivedConstructor(
+          input, {budget.bytes, budget.work}, local) : ProveRangeDerivedConstructor(
               function.body, function.frame, {budget.bytes, budget.work},
-              function.input.Identity().profile, preserved.sites);
+              function.input.Identity().profile, preserved.sites, local ? &input : nullptr, local);
       if (const auto* error = std::get_if<DerivedConstructorError>(&checked)) return *error;
       range_proof.emplace(
           std::get<RangeDerivedConstructor>(std::move(checked)));
@@ -107,7 +119,6 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     Require(budget.bytes >= sizeof(DerivedProjection), Error::kResourceLimit);
     budget.bytes -= sizeof(DerivedProjection);
     const auto& graph = function.values.graph;
-    const auto& input = function.input.Input();
     Require(graph.input.sites.size() == input.instructions.size(), Error::kOrigin);
     const auto step = [&](std::uint64_t count = 1) {
       Require(count <= budget.work, Error::kWorkLimit);
@@ -200,12 +211,10 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
                   });
       }
     }
-    auto classified = range_proof
-                          ? BuildDerivedValueStates(
-                                function, std::span<const OpId>(result.calls),
-                                preserved.sites, budget)
-                          : BuildDerivedValueStates(function, result.call,
-                                                    preserved.sites, budget);
+    const auto calls = range_proof ? std::span<const OpId>(result.calls) :
+                                    std::span<const OpId>(&result.call, 1);
+    auto classified = BuildDerivedValueStates(function, calls, preserved.sites,
+                                               budget, &locals);
     if (const auto* error = std::get_if<Error>(&classified)) throw *error;
     const auto& states = std::get<DerivedValueStates>(classified);
     Require(states.allocated_bytes <= budget.bytes && states.work <= budget.work, Error::kResourceLimit);

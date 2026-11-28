@@ -64,9 +64,26 @@ void SolveDerivedValueStates(std::span<State> states, std::span<const DerivedVal
     }
   }
 }
+std::variant<std::optional<LocalSsa>, Error> PrepareDerivedLocals(
+    const FileFunction& function, std::span<const CapturePreservation> preserved,
+    SemanticBudget budget) {
+  const auto& environments = function.input.Proof().environments;
+  if (environments.bindings.empty()) return std::optional<LocalSsa>{};
+  auto built = BuildLocalSsa(function.body, function.input.Input(), environments,
+      function.frame.registers, {budget.bytes}, budget.work, preserved);
+  if (auto* locals = std::get_if<LocalSsa>(&built))
+    return std::optional<LocalSsa>{std::move(*locals)};
+  if (std::get<LocalSsaError>(built) == LocalSsaError::kResourceLimit)
+    return Error::kResourceLimit;
+  // Unsupported local effects grant no origin. A register-only proof and
+  // the working-graph checks can still proceed.
+  return std::optional<LocalSsa>{};
+}
+
 std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     const FileFunction& function, std::span<const OpId> calls,
-    std::span<const CapturePreservation> preserved, SemanticBudget budget) {
+    std::span<const CapturePreservation> preserved, SemanticBudget budget,
+    std::optional<LocalSsa>* prepared) {
   const auto initial = budget;
   try {
     const auto step = [&](std::size_t count = 1) {
@@ -98,22 +115,17 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     }
     step(std::get<ValueFlowProof>(available).work); // Availability scratch is released here.
 
-    bool lexical = false;
-    for (const auto& op : graph.ops) { step(); lexical |= op.life == ValueLife::kLive &&
-        (std::holds_alternative<ValueLexicalLoad>(op.operation) ||
-         std::holds_alternative<ValueLexicalStore>(op.operation)); }
-    std::optional<LocalSsa> locals;
-    if (lexical) {
-      auto built = BuildLocalSsa(function.body, input.flow, input.ssa, function.frame.registers,
-          function.input.Identity().profile, {budget.bytes}, budget.work, preserved);
-      if (auto* local = std::get_if<LocalSsa>(&built)) {
-        admit(local->AllocatedBytes(), 1); step(local->work_units);
-        locals.emplace(std::move(*local));
-      } else if (std::get<LocalSsaError>(built) == LocalSsaError::kResourceLimit)
-        throw Error::kResourceLimit;
-      // Unsupported local effects grant no origin. Register-only constructors
-      // retain their proof; a lexical guard input will remain kOther.
+    std::optional<LocalSsa> owned;
+    if (!prepared) {
+      auto built = PrepareDerivedLocals(function, preserved, budget);
+      if (const auto* error = std::get_if<Error>(&built)) throw *error;
+      owned = std::get<std::optional<LocalSsa>>(std::move(built));
+      if (owned) {
+        admit(owned->AllocatedBytes(), 1);
+        step(owned->work_units);
+      }
     }
+    auto& locals = prepared ? *prepared : owned;
     const auto values = graph.values.size(), cells = locals ? locals->values.Values().size() : 0;
     Require(cells <= std::numeric_limits<std::size_t>::max() - values, Error::kResourceLimit);
     const auto count = values + cells;

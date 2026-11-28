@@ -48,3 +48,29 @@ export class CheckedReturn extends Base {
     super(...values);
   }
 }
+
+export class RangeReceiver extends Base {
+  constructor(hook, value) {
+    const early = hook(arguments);
+    if (early !== undefined) return early;
+    super(value);
+    this.read = () => this;
+  }
+}
+
+export class SpreadReceiver extends Base {
+  constructor(hook, values) {
+    const early = hook(arguments);
+    if (early !== undefined) return early;
+    super(...values);
+    this.read = () => this;
+  }
+}
+
+export class CheckedReceiver extends Base {
+  constructor(skip, value) {
+    if (skip) return;
+    super(value);
+    this.read = () => this;
+  }
+}

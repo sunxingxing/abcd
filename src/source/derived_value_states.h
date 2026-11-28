@@ -21,6 +21,12 @@ struct DerivedValueStates {
   std::vector<analysis::LocalCaptureWrite> capture_writes;
   std::vector<std::optional<analysis::InstructionRank>> site_order;
 };
+// One caller-owned local-SSA result can serve original receiver proofs and
+// independent working-graph validation. Empty means no proven local SSA.
+[[nodiscard]] std::variant<std::optional<analysis::LocalSsa>, DerivedProjectionError>
+PrepareDerivedLocals(const FileFunction&,
+                     std::span<const analysis::CapturePreservation>,
+                     analysis::SemanticBudget);
 // Same original input and current work graph. Caller independently inspected
 // every supplied same-body preservation site. Sparse local SSA selects stores;
 // actual load/store addresses, effects and operands are checked again here.
@@ -30,7 +36,8 @@ struct DerivedValueStates {
 BuildDerivedValueStates(const FileFunction&,
                         std::span<const analysis::OpId> calls,
                         std::span<const analysis::CapturePreservation>,
-                        analysis::SemanticBudget);
+                        analysis::SemanticBudget,
+                        std::optional<analysis::LocalSsa>* prepared = nullptr);
 [[nodiscard]] std::variant<DerivedValueStates, DerivedProjectionError> BuildDerivedValueStates(
     const FileFunction&, analysis::OpId call,
     std::span<const analysis::CapturePreservation>, analysis::SemanticBudget);

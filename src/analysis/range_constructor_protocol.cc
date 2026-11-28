@@ -4,6 +4,7 @@
 #include <set>
 
 #include "abcd/analysis/derived_constructor.h"
+#include "abcd/analysis/local_ssa.h"
 #include "abcd/analysis/semantic_ir.h"
 
 namespace abcd::analysis {
@@ -81,13 +82,15 @@ class Protocol {
  public:
   Protocol(const abc::MethodBody& body, const abc::FrameLayout& frame,
            abc::ProfileId profile, Quota& quota, const NormalFlow& graph,
-           std::span<const SemanticInstruction> instructions = {})
+           std::span<const SemanticInstruction> instructions = {},
+           const LocalSsa* locals = nullptr)
       : body_(body),
         frame_(frame),
         profile_(profile),
         quota_(quota),
         graph_(graph),
         instructions_(instructions),
+        locals_(locals),
         pairs_(&quota),
         defined_(&quota),
         owners_(&quota) {}
@@ -213,11 +216,30 @@ class Protocol {
     ssa_.emplace(std::get<RegisterSsa>(std::move(ssa)));
     quota_.Admit(ssa_->AllocatedBytes());
     quota_.Step(work.Consumed());
-    quota_.Array(roots_, ssa_->Values().size());
+    const auto register_count = ssa_->Values().size();
+    const auto local_count = locals_ ? locals_->values.Values().size() : 0;
+    Require(register_count <= UINT32_MAX &&
+                local_count <= UINT32_MAX - register_count,
+            Error::kResourceLimit);
+    local_base_ = static_cast<std::uint32_t>(register_count);
+    quota_.Array(roots_, register_count + local_count);
     quota_.Array(copy_, roots_.size());
     for (std::uint32_t v = 0; v < roots_.size(); ++v) {
       quota_.Step();
       roots_[v] = {v};
+      if (v >= local_base_) {
+        // A local definition denotes the original lexical store's input, not
+        // the accumulator at a later load. The existing local SSA supplies
+        // phis with the same predecessor coordinates as the receiver SSA.
+        if (const auto* store = std::get_if<InstructionValue>(&Value({v}).origin)) {
+          const auto i = store->instruction.value;
+          Require(i < n && std::holds_alternative<LexicalStore>(instructions_[i].operation),
+                  Error::kInstruction);
+          const auto reads = Reads({i * kSitesPerInstruction});
+          if (reads.size() == 1) copy_[v] = reads[0].value;
+        }
+        continue;
+      }
       const auto& value = ssa_->Values()[v];
       if (const auto* entry = std::get_if<MethodEntry>(&value.origin)) {
         static_cast<void>(entry);
@@ -239,6 +261,11 @@ class Protocol {
           copy_[v] = reads.front().value;
         } else if (Copy(instructions_[i])) {
           if (reads.size() == 1) copy_[v] = reads[0].value;
+        } else if (locals_ && locals_->PreservesRead({i}) &&
+                   std::holds_alternative<LexicalLoad>(instructions_[i].operation)) {
+          quota_.Step(1 + std::bit_width(locals_->values.AllReads().size()));
+          const auto local = locals_->values.Reads({i});
+          if (local.size() == 1) copy_[v] = LocalId(local[0].value);
         } else if (const auto* check =
                        std::get_if<SuperCheck>(&instructions_[i].operation);
                    check &&
@@ -274,8 +301,8 @@ class Protocol {
         done[x.value] = 2;
       }
     }
-    pair_limit_ = ssa_->Values().size() + ssa_->AllInputs().size() +
-                  ssa_->AllReads().size();
+    pair_limit_ = roots_.size() + ssa_->AllInputs().size() + ssa_->AllReads().size() +
+                  (locals_ ? locals_->values.AllInputs().size() : 0);
     quota_.Reserve(pair_queue_, pair_limit_);
     quota_.Reserve(proof_.bindings, pair_limit_);
     // Bound the size of relational equation exploration by its indexed input.
@@ -361,13 +388,23 @@ class Protocol {
   static constexpr std::uint8_t kInitialized =
       static_cast<std::uint8_t>(ReceiverState::kInitialized);
   SsaValueId Root(SsaValueId v) const { return roots_[v.value]; }
+  SsaValueId LocalId(SsaValueId v) const { return {local_base_ + v.value}; }
+  const RegisterValue& Value(SsaValueId v) const {
+    if (v.value < local_base_) return ssa_->Values()[v.value];
+    return locals_->values.Values()[v.value - local_base_];
+  }
   std::span<const SsaRead> Reads(InstructionId site) {
     quota_.Step(1 + std::bit_width(ssa_->AllReads().size()));
     return ssa_->Reads(site);
   }
   std::span<const PhiInput> Inputs(SsaValueId value) {
-    quota_.Step(1 + std::bit_width(ssa_->AllInputs().size()));
-    return ssa_->Inputs(value);
+    const bool local = value.value >= local_base_;
+    const auto& ssa = local ? locals_->values : *ssa_;
+    quota_.Step(1 + std::bit_width(ssa.AllInputs().size()));
+    return ssa.Inputs({value.value - (local ? local_base_ : 0)});
+  }
+  SsaValueId InputValue(SsaValueId phi, const PhiInput& input) const {
+    return phi.value >= local_base_ ? LocalId(input.value) : input.value;
   }
   void EquationStep() {
     Require(equations_ != 0, Error::kResourceLimit);
@@ -385,17 +422,17 @@ class Protocol {
       if (owners_.contains({guard.value, at.value})) continue;
       Require(owners_.size() < pair_limit_, Error::kResourceLimit);
       owners_.insert({guard.value, at.value});
-      const auto& origin = ssa_->Values()[at.value].origin;
+      const auto& origin = Value(at).origin;
       if (std::holds_alternative<PhiValue>(origin)) {
         for (const auto& input : Inputs(at)) {
           EquationStep();
-          pending.push_back(input.value);
+          pending.push_back(InputValue(at, input));
         }
         continue;
       }
       const auto* site = std::get_if<InstructionValue>(&origin);
       Require(
-          site && site->instruction.value % kSitesPerInstruction == 0 &&
+          site && at.value < local_base_ && site->instruction.value % kSitesPerInstruction == 0 &&
               ExplicitSuper(
                   instructions_[site->instruction.value / kSitesPerInstruction]
                       .operation),
@@ -424,8 +461,8 @@ class Protocol {
     for (std::size_t cursor = 0; cursor < pair_queue_.size(); ++cursor) {
       EquationStep();
       const auto [x, y] = pair_queue_[cursor];
-      const auto* p = std::get_if<PhiValue>(&ssa_->Values()[x.value].origin);
-      const auto* r = std::get_if<PhiValue>(&ssa_->Values()[y.value].origin);
+      const auto* p = std::get_if<PhiValue>(&Value(x).origin);
+      const auto* r = std::get_if<PhiValue>(&Value(y).origin);
       Require(p || r, error);
       if (p && r && p->block == r->block) {
         const auto left = Inputs(x), right = Inputs(y);
@@ -439,13 +476,27 @@ class Protocol {
                         edge->successor == other.successor,
                     Error::kGuard);
           }
-          add(left[e].value, right[e].value);
+          add(InputValue(x, left[e]), InputValue(y, right[e]));
         }
       } else if (p)
-        for (const auto& input : Inputs(x)) add(input.value, y);
+        for (const auto& input : Inputs(x)) add(InputValue(x, input), y);
       else
-        for (const auto& input : Inputs(y)) add(x, input.value);
+        for (const auto& input : Inputs(y)) add(x, InputValue(y, input));
     }
+  }
+  bool IsUnobservableBeforeBind(std::uint32_t i) {
+    const auto& instruction = instructions_[i];
+    if (instruction.effects.exceptional != ExceptionalCompletion::kImpossible)
+      return false;
+    if (instruction.effects.normal == LanguageEffect::kNone) return true;
+    // A raw, nonthrowing read of a proven local slot neither calls code nor
+    // publishes the pending receiver. Captured writers and unknown slots
+    // cannot supply the alias already checked against the receiver.
+    if (!locals_ || !std::holds_alternative<LexicalLoad>(instruction.operation))
+      return false;
+    quota_.Step(1 + std::bit_width(ssa_->Values().size()));
+    const auto result = ssa_->Write({i * kSitesPerInstruction});
+    return result && copy_[result->value] && copy_[result->value]->value >= local_base_;
   }
   void SolvePaths() {
     std::vector<BlockId> queue;
@@ -495,10 +546,7 @@ class Protocol {
         } else if (state.receiver &&
                    state.pending ==
                        static_cast<std::uint8_t>(Pending::kConstructed)) {
-          Require(instruction.effects.normal == LanguageEffect::kNone &&
-                      instruction.effects.exceptional ==
-                          ExceptionalCompletion::kImpossible,
-                  Error::kGuard);
+          Require(IsUnobservableBeforeBind(static_cast<std::uint32_t>(i)), Error::kGuard);
           Require(
               !std::holds_alternative<ReturnOperation>(instruction.operation),
               Error::kGuard);
@@ -564,6 +612,7 @@ class Protocol {
   };
   bool Undefined(SsaValueId value) const {
     value = Root(value);
+    if (value.value >= local_base_) return false;
     const auto* origin =
         std::get_if<InstructionValue>(&ssa_->Values()[value.value].origin);
     if (!origin) return false;
@@ -617,6 +666,7 @@ class Protocol {
       const auto reads = Reads({i * kSitesPerInstruction});
       if (reads.size() != 1) continue;
       const auto condition = Root(reads[0].value);
+      if (condition.value >= local_base_) continue;
       const auto* origin = std::get_if<InstructionValue>(
           &ssa_->Values()[condition.value].origin);
       if (!origin) continue;
@@ -709,8 +759,9 @@ class Protocol {
         if (item.value == at && item.begin <= position && position < item.end)
           continue;
       }
-      const auto& origin = ssa_->Values()[at.value].origin;
+      const auto& origin = Value(at).origin;
       if (const auto* site = std::get_if<InstructionValue>(&origin)) {
+        if (at.value >= local_base_) return false;
         const auto& op =
             instructions_[site->instruction.value / kSitesPerInstruction]
                 .operation;
@@ -737,7 +788,7 @@ class Protocol {
           const auto e =
               edge->source.value * kMaxNormalSuccessors + edge->successor;
           if (edges_[e].receiver & kUninitialized)
-            pending.push_back({input.value, edge_blocks_[e]});
+            pending.push_back({InputValue(at, input), edge_blocks_[e]});
         }
         continue;
       }
@@ -751,9 +802,11 @@ class Protocol {
   Quota& quota_;
   const NormalFlow& graph_;
   std::span<const SemanticInstruction> instructions_;
+  const LocalSsa* locals_;
   std::vector<SemanticInstruction> lifted_;
   std::vector<RegisterSite> sites_;
   std::optional<RegisterSsa> ssa_;
+  std::uint32_t local_base_ = 0;
   std::optional<SsaValueId> entry_this_, entry_constructor_, entry_new_target_;
   std::vector<SsaValueId> roots_;
   std::vector<std::optional<SsaValueId>> copy_;
@@ -793,10 +846,11 @@ RangeDerivedConstructorResult ProveRangeConstructorProtocol(
 }
 RangeDerivedConstructorResult ProveExplicitConstructorProtocol(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
-    const SemanticMethod& input, DerivedConstructorBudget budget) {
+    const SemanticMethod& input, DerivedConstructorBudget budget,
+    const LocalSsa* locals) {
   try {
     Quota quota(budget);
-    return Protocol(body, frame, {}, quota, input.flow, input.instructions).Run();
+    return Protocol(body, frame, {}, quota, input.flow, input.instructions, locals).Run();
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {

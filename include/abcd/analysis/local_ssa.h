@@ -6,6 +6,8 @@
 #include "abcd/analysis/instruction_rank.h"
 
 namespace abcd::analysis {
+struct EnvironmentFlow;
+struct SemanticMethod;
 enum class LocalSsaError { kControlFlow, kEnvironment, kInstruction, kResourceLimit };
 enum class LocalReadState : std::uint8_t {
   kUnreachable, kPreserved, kExposed, kUnknownCapture, kKnownWriter
@@ -57,5 +59,12 @@ struct LocalSsa {
     const RegisterSsa& registers, std::uint64_t frame_size,
     abc::ProfileId profile, IdfBudget budget,
     std::uint64_t work, std::span<const CapturePreservation> preserved = {});
+// Borrow the typed instructions and environment bindings already verified for
+// this unchanged body. In particular, frame-dependent operations are not
+// lifted again without their owning frame.
+[[nodiscard]] std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
+    const abc::MethodBody&, const SemanticMethod&, const EnvironmentFlow&,
+    std::uint64_t frame_size, IdfBudget, std::uint64_t work,
+    std::span<const CapturePreservation> preserved = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_LOCAL_SSA_H_
