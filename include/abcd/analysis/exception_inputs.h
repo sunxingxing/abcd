@@ -35,6 +35,9 @@ enum class ExceptionInputDomain : std::uint8_t { kLanguage, kHoleTransport };
 // kHoleTransport additionally retains Language|Hole operands for VM IR analysis;
 // their domains remain unchanged. It does not establish a closed protocol or
 // license printing, coercion, escape, or an unguarded source throw.
+// It also retains exact register copies proved to originate only at the
+// opaque invocation accumulator. All non-copy reads still require the same
+// domain proof, including reads in handlers and after normalized resumes.
 // Environment presence establishes reachability, not cell initialization.
 // This is conditional on the value solver's owner premises. It does not
 // discharge capture/module bindings, prove host semantics or permit code motion.
@@ -42,7 +45,9 @@ enum class ExceptionInputDomain : std::uint8_t { kLanguage, kHoleTransport };
 // Snapshot inputs additionally need an owner-certified invocation fact matching
 // the retained layout, including zero declared slots. The fact is a premise,
 // not inferred from that layout; callers must retain their callable identity.
-// O(N+U+S log V) for nodes, reads, snapshots and SSA values; O(1) storage.
+// O(N+U+S log V) for nodes, reads, snapshots and SSA values on the ordinary
+// path. An opaque-copy proof follows each reached copy/phi once, uses existing
+// SSA indexes and allocates at most O(V) query-local storage on demand.
 [[nodiscard]] std::variant<ExceptionInputProof, ExceptionInputFailure>
 VerifyExceptionInputs(const ExceptionFlow& flow, const ExceptionSsa& ssa,
                       const EnvironmentFlow& environments,

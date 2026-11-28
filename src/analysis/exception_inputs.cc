@@ -4,6 +4,7 @@
 
 #include "abcd/analysis/environment_renewal.h"
 #include "argument_inputs.h"
+#include "register_copy.h"
 
 namespace abcd::analysis {
 std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
@@ -59,6 +60,25 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     if (units > work - proof.work_units) return false;
     proof.work_units += units;
     return true;
+  };
+  detail::EntryAccumulatorOrigin entry_accumulator{bytes};
+  const auto copy_input = [&](InstructionId site) -> std::optional<SsaValueId> {
+    if (!site.value || site.value >= flow.nodes.size()) return {};
+    const auto& commit = flow.nodes[site.value];
+    // The flow stores each instruction's Before and Commit pair together.
+    // Use the Before identity since Commit has no register reads.
+    const ExceptionNodeId before{site.value - 1};
+    if (commit.phase != ExceptionPhase::kCommit ||
+        flow.nodes[before.value].phase != ExceptionPhase::kBefore ||
+        flow.nodes[before.value].instruction != commit.instruction ||
+        commit.instruction.value >= flow.instructions.size() ||
+        !detail::RegisterTransport(flow.instructions[commit.instruction.value].operation)) return {};
+    const auto operands = ssa.Reads(before);
+    if (operands.size() != 1) return {};
+    return operands.front().value;
+  };
+  const auto charge_origin = [&](std::uint64_t units) {
+    if (!charge(units)) throw detail::IdfWorkLimit{};
   };
   std::optional<InstructionId> previous_module;
   for (const auto& premise : initialized_modules) {
@@ -149,8 +169,21 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       const bool record = kinds == ValueKinds::PatternRecord() && AcceptsPatternRecord(instruction.operation);
       const bool consumer = std::holds_alternative<ArrayPatternOperation>(instruction.operation) &&
           std::get<ArrayPatternOperation>(instruction.operation).action != PatternAction::kAcquire;
+      // Only VM IR may retain these opaque copies. Subsequent Before reads,
+      // including actual handler and resumed uses, still face the domain check.
+      bool opaque_copy = false;
+      if (domain == ExceptionInputDomain::kHoleTransport && kinds == ValueKinds::Unknown() &&
+          detail::RegisterTransport(instruction.operation)) {
+        try {
+          opaque_copy = entry_accumulator.Prove(read.value, ssa, copy_input, charge_origin);
+        } catch (const detail::IdfWorkLimit&) {
+          return fail(Error::kResourceLimit, pc, id, read.value);
+        } catch (const std::bad_alloc&) {
+          return fail(Error::kResourceLimit, pc, id, read.value);
+        }
+      }
       if ((consumer && !record) ||
-          (!record && !kinds.IsLanguage() && !hole_transport && !enumerator) ||
+          (!record && !kinds.IsLanguage() && !hole_transport && !enumerator && !opaque_copy) ||
           (std::holds_alternative<NextPropertyName>(instruction.operation) && !enumerator))
         return fail(Error::kInternalValue, pc, id, read.value);
       ++proof.reads;
