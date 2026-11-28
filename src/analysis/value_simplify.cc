@@ -266,23 +266,14 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     quota.Reserve(values, count); quota.Work(count); values.resize(count);
   };
   const auto blocks = graph.blocks.size(), edges = graph.edges.size(), uses = graph.uses.size();
-  size(candidates, blocks); size(first, blocks); size(next, edges);
-  size(phi_first, edges); size(phi_next, uses); size(phi_blocks, blocks);
+  if (blocks < 2) return;  // The invocation block cannot be specialized.
   for (const auto& value : graph.values) {
     quota.Work();
     if (value.life == ValueLife::kLive)
-      if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) phi_blocks[phi->block.value] = true;
-  }
-  for (std::size_t i = 0; i < edges; ++i) {
-    quota.Work(); const auto target = graph.edges[i].target.value;
-    next[i] = first[target]; first[target] = EdgeId{static_cast<std::uint32_t>(i)};
-  }
-  for (std::size_t i = 0; i < uses; ++i) {
-    quota.Work(); const auto& use = graph.uses[i];
-    if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner) || !use.incoming) continue;
-    const auto* edge = std::get_if<EdgeId>(&*use.incoming);
-    if (!edge) continue;
-    phi_next[i] = phi_first[edge->value]; phi_first[edge->value] = UseId{static_cast<std::uint32_t>(i)};
+      if (const auto* phi = std::get_if<PhiDefinition>(&value.origin)) {
+        if (phi_blocks.empty()) size(phi_blocks, blocks);
+        phi_blocks[phi->block.value] = true;
+      }
   }
   std::size_t copies = 0, extra_uses = 0, extra_ops = 0, extra_values = 0;
   const auto add = [&](std::size_t& count, std::size_t amount) {
@@ -291,7 +282,7 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
   };
   for (std::size_t b = 1; b < blocks; ++b) {
     quota.Work(); const auto& block = graph.blocks[b];
-    if (phi_blocks[b] || block.edge_count != 1) continue;
+    if ((!phi_blocks.empty() && phi_blocks[b]) || block.edge_count != 1) continue;
     std::optional<OpId> literal, jump;
     bool valid = true;
     for (std::size_t i = block.first_op.value; i < block.first_op.value + block.op_count; ++i) {
@@ -315,8 +306,22 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
         valid = false; break;
       }
     }
-    if (valid) candidates[b] = Candidate{literal, *jump};
+    if (valid) {
+      if (candidates.empty()) size(candidates, blocks);
+      candidates[b] = Candidate{literal, *jump};
+    }
   }
+  if (candidates.empty()) return;
+  // The tail proof is unchanged. Index incoming edges only when there is
+  // a tail to consider, and prove cycle freedom only if it is shared.
+  size(first, blocks); size(next, edges);
+  bool shared = false;
+  for (std::size_t i = 0; i < edges; ++i) {
+    quota.Work(); const auto target = graph.edges[i].target.value;
+    shared |= first[target].has_value() && candidates[target].has_value();
+    next[i] = first[target]; first[target] = EdgeId{static_cast<std::uint32_t>(i)};
+  }
+  if (!shared) return;
   // A tail must eventually leave the copy/jump chain. In particular, do not
   // manufacture more blocks each time simplification sees a pure jump cycle.
   enum class TailState : std::uint8_t { kUnknown, kVisiting, kExit, kCycle };
@@ -336,10 +341,21 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
     quota.Work();
     if (!candidates[b]) continue;
     if (states[b] != TailState::kExit || !first[b] || !next[first[b]->value]) { candidates[b].reset(); continue; }
+    if (copies == 0 && !phi_blocks.empty()) {
+      size(phi_first, edges); size(phi_next, uses);
+      for (std::size_t i = 0; i < uses; ++i) {
+        quota.Work(); const auto& use = graph.uses[i];
+        if (use.life != ValueLife::kLive || !std::holds_alternative<ValueId>(use.owner) || !use.incoming) continue;
+        const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+        if (!edge) continue;
+        phi_next[i] = phi_first[edge->value]; phi_first[edge->value] = UseId{static_cast<std::uint32_t>(i)};
+      }
+    }
     const auto& block = graph.blocks[b];
     std::size_t count = 0, phi_count = 0;
     for (auto edge = first[b]; edge; edge = next[edge->value]) { quota.Work(); ++count; }
-    for (auto use = phi_first[block.first_edge.value]; use; use = phi_next[use->value]) { quota.Work(); ++phi_count; }
+    for (auto use = phi_first.empty() ? std::nullopt : phi_first[block.first_edge.value];
+         use; use = phi_next[use->value]) { quota.Work(); ++phi_count; }
     const auto duplicates = count - 1;
     Require(phi_count < std::numeric_limits<std::uint32_t>::max() &&
         duplicates <= std::numeric_limits<std::uint32_t>::max() / (phi_count + 1), Error::kResourceLimit);
@@ -390,7 +406,8 @@ void SpecializePureTails(ValueProgram& graph, BatchBudget& quota, ValueSimplifyS
       auto outgoing = graph.edges[original_edge.value]; outgoing.source = block;
       graph.edges.push_back(outgoing); graph.blocks.push_back({op, original_value ? 2U : 1U, edge, 1});
       graph.edges[incoming->value].target = block;
-      for (auto use = phi_first[original_edge.value]; use; use = phi_next[use->value]) {
+      for (auto use = phi_first.empty() ? std::nullopt : phi_first[original_edge.value];
+           use; use = phi_next[use->value]) {
         quota.Work(); auto copied = graph.uses[use->value];
         copied.incoming = IncomingKey{edge}; copied.previous.reset(); copied.next.reset();
         if (const auto* operand = std::get_if<ValueId>(&copied.operand); original_value && operand && *operand == *original_value)
@@ -422,6 +439,7 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
                               ValueSimplifyStats& stats) {
   const auto edges = graph.edges.size(), uses = graph.uses.size(),
              ops = graph.ops.size();
+  if (!edges) return;
   std::vector<std::optional<UseId>> heads, next;
   std::vector<std::optional<OpId>> producers;
   const auto size = [&](auto& a, std::size_t n) {
@@ -429,9 +447,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
     quota.Work(n);
     a.resize(n);
   };
-  size(heads, edges);
-  size(next, uses);
-  size(producers, uses);
   struct Occurrence {
     UseId use;
     ValueId owner, value;
@@ -450,8 +465,6 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
       continue;
     const auto* edge = std::get_if<EdgeId>(&*use.incoming);
     if (!edge) continue;
-    next[i] = heads[edge->value];
-    heads[edge->value] = UseId{static_cast<std::uint32_t>(i)};
     const auto value = std::get<ValueId>(use.operand);
 
     const auto* result =
@@ -473,8 +486,27 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
         input.purpose != ReadPurpose::kOperand ||
         std::holds_alternative<ValueId>(input.operand))
       continue;
+    if (producers.empty()) size(producers, uses);
     producers[i] = result->op;
     ++count;
+  }
+  if (!count) return;
+  // Keep every existing phi occurrence for independent verification, but
+  // build these edge lists only after a literal needs rematerialization.
+  size(heads, edges);
+  size(next, uses);
+  std::size_t edge_occurrences = 0;
+  for (std::size_t i = 0; i < uses; ++i) {
+    quota.Work();
+    const auto& use = graph.uses[i];
+    if (use.life != ValueLife::kLive ||
+        !std::holds_alternative<ValueId>(use.owner) || !use.incoming)
+      continue;
+    const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+    if (!edge) continue;
+    next[i] = heads[edge->value];
+    heads[edge->value] = UseId{static_cast<std::uint32_t>(i)};
+    ++edge_occurrences;
   }
   for (std::size_t e = 0; e < edges; ++e) {
     quota.Work();
@@ -485,8 +517,7 @@ void RematerializePhiLiterals(ValueProgram& graph, BatchBudget& quota,
     }
     splits += found;
   }
-  if (!count) return;
-  quota.Reserve(occurrences, uses);
+  quota.Reserve(occurrences, edge_occurrences);
   quota.Reserve(original_edges, edges);
   quota.Work(edges);
   original_edges.assign(graph.edges.begin(), graph.edges.end());
