@@ -18,6 +18,27 @@ record 结构和部分函数体可输出源码。解码、方法体源码准入�
 ## 导出反编译源码
 
 `abc_structure 输入.abc 输出目录` 直接按包路径写入源码。输出目录须是新目录。
+
+### 本机产物目录
+
+本机使用 `tools/artifacts.py` 构建和反编译。主工作树及其 Git worktree 共用
+`artifacts/build/` 和 `artifacts/decompile/`。命令结束后检查对应目录的磁盘占用，
+上限分别为 **5 GB** 和 **100 GB**，均以十进制字节计。
+
+```bash
+python3 tools/artifacts.py build release -- -G Ninja -DBUILD_TESTING=OFF
+python3 tools/artifacts.py decompile samples/big.abc big-run -- --workers 8
+python3 tools/artifacts.py clean
+```
+
+`build` 默认编译 `abc_structure`，通过 `--target` 选用其他目标。构建目标如果
+需要指定本地依赖路径，用 `--` 传入已有的 CMake 配置参数。反编译输出按任务名保存，
+额外参数由 `--` 传给反编译器。
+
+超限时从最旧的闲置产物开始清理，优先保留刚完成的结果。如果单个结果已超过
+上限，则删除该结果并返回错误。需长期保存的交付物请移到归档目录。旧 `build/`
+和 `out/` 目录保留历史证据和交付物。直接调用 CMake 或 `abc_structure` 写入
+受管目录后，可用 `clean` 应用同一规则。
 需要排查反编译结果时，添加 `--debug-artifacts`。此时 `sources/` 存放同一份源码，
 `positions/` 存放字节码与源码位置映射，`records/` 存放原始模块元数据及结构声明，
 `manifest.json` 记录每条 record 的输出路径与状态。独立运行需要清单的回归脚本时可设

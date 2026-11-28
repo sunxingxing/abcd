@@ -241,3 +241,17 @@ authorized. Linked specialist contracts remain binding.
 - At most eight worktrees including the primary checkout. Reuse isolation;
   promptly clean finished worktrees only after checking cleanliness and preserving
   commits. Never force-delete unfinished work.
+
+## 7. Local Artifact Storage
+- Write local builds and compiled test artifacts to
+  `artifacts/build/` and decompiled sources, diagnostics, and export batches to
+  `artifacts/decompile/` under the primary checkout. All linked worktrees share
+  these roots. The limits after each command are 5,000,000,000 and
+  100,000,000,000 allocated bytes respectively.
+- Use `python3 tools/artifacts.py build` or `decompile` for local builds and
+  exports. Check the corresponding directory once after each command exits.
+  When above its limit, delete idle artifacts oldest first until it fits.
+  Prefer retaining the new result. Keep inputs, permanent archives, Git
+  worktrees, and dependencies outside these directories.
+- Use `python3 tools/artifacts.py clean` after standalone tooling writes to
+  the managed directories and to apply the same policy on demand.
