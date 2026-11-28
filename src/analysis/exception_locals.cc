@@ -90,7 +90,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     std::vector<std::uint8_t> captured;
     std::vector<std::uint8_t> capture_writes;
     std::vector<ExceptionCaptureScope> stores;
-    NormalFlow graph;
     reserve(allocations, allocation_count);
     reserve(commits, flow.instructions.size());
     reserve(captured, allocation_count);
@@ -99,7 +98,6 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     reserve(plan.accesses, environments.bindings.size());
     reserve(plan.stores, environments.bindings.size());
     reserve(result.loads, environments.bindings.size());
-    reserve(graph.blocks, flow.nodes.size());
     allocations.resize(allocation_count);
     commits.resize(flow.instructions.size());
     captured.resize(allocation_count);
@@ -145,19 +143,11 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
           }
         }
       }
-      FlowBlock block;
-      block.begin = instruction.pc;
-      block.end = instruction.pc;
-      block.first_instruction = static_cast<std::uint32_t>(i);
-      block.instruction_count = 1;
-      block.successor_count = node.successor_count;
       for (std::size_t e = 0; e < node.successor_count; ++e) {
         charge();
-        const auto target = node.successors[e].target;
-        if (target.value >= flow.nodes.size()) return fail(Error::kInvalidEnvironment, instruction.pc);
-        block.successors[e] = {BlockId{target.value}, FlowEdgeKind::kTaken};
+        if (node.successors[e].target.value >= flow.nodes.size())
+          return fail(Error::kInvalidEnvironment, instruction.pc);
       }
-      graph.blocks.push_back(block);
     }
     // Environment IDs are parent-before-child. One reverse pass propagates
     // possible capture; never walk every ancestor for every creation or cell.
@@ -174,7 +164,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       return captured[plan.cells[cell.value].environment.value] ||
           (!capture_writes.empty() && capture_writes[cell.value]);
     };
-    const auto built = BuildNormalDominators(graph, {}, {budget.bytes - spent});
+    const auto built = BuildExceptionDominators(flow, {}, {budget.bytes - spent});
     const auto* dominance = std::get_if<DominatorTree>(&built);
     if (!dominance) return fail(std::get<DominatorError>(built) == DominatorError::kResourceLimit
         ? Error::kResourceLimit : Error::kInvalidEnvironment);

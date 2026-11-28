@@ -48,18 +48,16 @@ class FlowReadVersions {
     RequireTree(edges.size() < UINT32_MAX, Error::kResourceLimit);
     std::sort(edges.begin(), edges.end(), [&](const auto& a, const auto& b) { budget.Step(); return a < b; });
     std::pmr::vector<std::uint32_t> offsets(count + 2, 0, &memory);
-    std::pmr::vector<BlockId> successors(&memory);
-    successors.reserve(edges.size());
     std::uint32_t at = 0;
     for (std::uint32_t i = 0; i <= count; ++i) {
       budget.Step(); offsets[i] = at;
       while (at < edges.size() && edges[at].first.value == i) {
-        budget.Step(); successors.push_back(edges[at++].second);
+        budget.Step(); ++at;
       }
     }
     offsets.back() = at;
     const auto left = budget.Remaining();
-    auto built = BuildDominators({offsets, successors}, BlockId{}, {left.bytes, left.work});
+    auto built = BuildGroupedArcDominators(offsets, edges, BlockId{}, {left.bytes, left.work});
     if (const auto* error = std::get_if<DominatorError>(&built))
       throw *error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;

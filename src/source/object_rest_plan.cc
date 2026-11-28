@@ -21,20 +21,22 @@ std::optional<SpecialValue> Special(const ValueProgram& g,const EvaluationPlan& 
   return {};
 }
 struct Fact {ValueId source;std::uint8_t mask=0;};
-// Shared edge-split dominance carries null/undefined exclusion facts. Real
-// exception edges participate: a successful Get is not assumed on its Catch.
+// A guard edge contributes its fact to the target's subtree only when
+// every path into that subtree crosses the edge. Exceptional arcs remain.
 std::vector<std::uint8_t> NonNull(const ValueProgram& g,const EvaluationPlan& p,TreeCheckBudget& b) {
-  const auto n=g.blocks.size(), e=g.edges.size();RequireTree(n+e<UINT32_MAX,kProof);
-  std::vector<std::uint32_t> offsets,cursors;std::vector<BlockId> targets;
-  b.Array(offsets,n+e+1);b.Array(cursors,n+e);b.Array(targets,2*e);
-  for(const auto& edge:g.edges){b.Step();++offsets[edge.source.value+1];}
-  for(std::size_t i=0;i<e;++i)offsets[n+i+1]=1;
-  for(std::size_t i=1;i<offsets.size();++i){b.Step();offsets[i]+=offsets[i-1];}
-  std::copy(offsets.begin(),offsets.end()-1,cursors.begin());
-  for(std::uint32_t i=0;i<e;++i){b.Step();const auto& edge=g.edges[i];targets[cursors[edge.source.value]++]={static_cast<std::uint32_t>(n+i)};targets[cursors[n+i]++]={edge.target.value};}
-  auto built=BuildDominators({offsets,targets},{},{b.Remaining().bytes,b.Remaining().work});
-  if(const auto* error=std::get_if<DominatorError>(&built))throw *error==DominatorError::kWorkLimit?TreeStructureError::kWorkLimit:*error==DominatorError::kResourceLimit?TreeStructureError::kResourceLimit:kProof;
+  const auto n=g.blocks.size(), e=g.edges.size();
+  const auto require = [](DominatorError error) {
+    throw error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
+        error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : kProof;
+  };
+  auto built=BuildValueDominators(g, {}, {b.Remaining().bytes,b.Remaining().work});
+  if(const auto* error=std::get_if<DominatorError>(&built)) require(*error);
   auto dom=std::get<DominatorTree>(std::move(built));b.Admit(dom.work.allocated_bytes,1);b.Step(dom.work.steps);
+  b.Release(dom.work.allocated_bytes - dom.nodes.capacity()*sizeof(DominatorNode));
+  auto indexed=BuildValueEdgeDominance(g, dom, {}, {b.Remaining().bytes,b.Remaining().work});
+  if(const auto* error=std::get_if<DominatorError>(&indexed)) require(*error);
+  const auto& edge_order=std::get<EdgeDominance>(indexed);
+  b.Admit(edge_order.allocated_bytes,1);b.Step(edge_order.work);
   std::vector<Fact> facts; b.Array(facts,e);
   for(std::uint32_t i=0;i<e;++i){b.Step();const auto& edge=g.edges[i];const auto& block=g.blocks[edge.source.value];if((g.phases.empty()&&!block.op_count)||(edge.kind!=FlowEdgeKind::kTaken&&edge.kind!=FlowEdgeKind::kFallthrough))continue;
     OpId id{};
@@ -54,7 +56,16 @@ std::vector<std::uint8_t> NonNull(const ValueProgram& g,const EvaluationPlan& p,
   }
   // Sort entry/leave events by dominator interval; rollback facts on leaving.
   struct Event{std::uint32_t at;bool leave;Fact fact;};std::vector<Event> events;b.Array(events,2*e);std::size_t count=0;
-  for(std::uint32_t i=0;i<e;++i)if(facts[i].mask&&dom.nodes[n+i].begin){b.Step();events[count++]={dom.nodes[n+i].begin,false,facts[i]};events[count++]={dom.nodes[n+i].end,true,facts[i]};}events.resize(count);
+  for(std::uint32_t i=0;i<e;++i) if(facts[i].mask) {
+    b.Step();
+    const auto& edge=g.edges[i];
+    const BlockId target{edge.target.value};
+    const DominatorEdge identity{{edge.source.value}, i-g.blocks[edge.source.value].first_edge.value};
+    if(!edge_order.Dominates(dom,identity,target,target)) continue;
+    const auto& node=dom.nodes[target.value];
+    events[count++]={node.begin,false,facts[i]};events[count++]={node.end,true,facts[i]};
+  }
+  events.resize(count);
   std::sort(events.begin(),events.end(),[&](const Event& a,const Event& c){b.Step();if(a.at!=c.at)return a.at<c.at;return a.leave>c.leave;});
   std::vector<std::array<std::uint32_t,2>> active;b.Array(active,g.values.size());std::vector<std::uint32_t> ordered;b.Array(ordered,n);for(std::uint32_t i=0;i<n;++i)ordered[i]=i;std::sort(ordered.begin(),ordered.end(),[&](auto a,auto c){b.Step();return dom.nodes[a].begin<dom.nodes[c].begin;});
   std::vector<std::uint8_t> result;b.Array(result,g.ops.size());std::size_t at=0;

@@ -10,7 +10,7 @@ struct FlowCycles {
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
 };
-// Iterative Kosaraju on every retained completion edge. A cyclic point may
+// Iterative Tarjan on every retained completion edge. A cyclic point may
 // repeat; absence of a graph cycle proves finite traversal only, never that
 // calls/coercions/suspension are inert. No per-region or per-binding graph walk.
 [[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(

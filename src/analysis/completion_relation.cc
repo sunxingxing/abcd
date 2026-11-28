@@ -24,21 +24,7 @@ void BuildRawEvents(RawEventGraph& raw, abc::ProfileId profile,
       (!all && flow.awaits.empty()) ? nullptr : &semantics);
 }
 DominatorTree BuildEntryDominance(const ExceptionFlow& flow, RawEventArena& arena) {
-  std::pmr::vector<std::uint32_t> offsets(arena.Resource());
-  std::pmr::vector<BlockId> edges(arena.Resource());
-  offsets.push_back(0);
-  for (const auto& node : flow.nodes) {
-    arena.Step();
-    if (node.successor_count > node.successors.size())
-      throw RawEventFailure{RawEventError::kCorrespondence};
-    for (std::uint8_t e = 0; e < node.successor_count; ++e) {
-      arena.Step();
-      if (edges.size() == UINT32_MAX) throw RawEventFailure{RawEventError::kResourceLimit};
-      edges.push_back({node.successors[e].target.value});
-    }
-    offsets.push_back(static_cast<std::uint32_t>(edges.size()));
-  }
-  auto built = BuildDominators({offsets, edges}, {0}, {arena.Available(), arena.RemainingWork()});
+  auto built = BuildExceptionDominators(flow, {}, {arena.Available(), arena.RemainingWork()});
   if (const auto* error = std::get_if<DominatorError>(&built)) {
     if (*error == DominatorError::kResourceLimit) throw RawEventFailure{RawEventError::kResourceLimit};
     if (*error == DominatorError::kWorkLimit) throw RawEventFailure{RawEventError::kWorkLimit};

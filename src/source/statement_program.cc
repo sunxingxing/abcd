@@ -1,57 +1,83 @@
 #include "statement_program.h"
 #include <algorithm>
 #include <limits>
+#include "../analysis/dominator_builder.h"
 namespace abcd::source {
 namespace {
 struct Pending { StmtId statement; StatementSuccessor next; ScopeId bound_scope; };
 struct Visit { StatementProgramId node; bool finish; };
 
-analysis::DominatorTree IndexDominators(std::span<const std::uint32_t> offsets,
-    std::span<const analysis::BlockId> edges, StatementProgramId root, TreeCheckBudget& budget) {
+// The root supplies separate lexical entries. Other rows borrow the typed
+// successors directly; transfers and stops are outside this execution graph.
+struct StatementAdjacency {
+  std::span<const StatementProgramNode> nodes;
+  std::span<const StatementProgramId> roots;
+  std::span<const std::uint32_t> incoming_offsets;
+  std::span<const analysis::BlockId> incoming;
+
+  std::size_t Size() const { return nodes.size(); }
+  bool Valid(std::size_t) const { return true; }
+  std::size_t Count(std::size_t node) const {
+    if (node + 1 == Size()) return roots.size();
+    const auto& next = nodes[node].successors;
+    return std::holds_alternative<StatementProgramId>(next[0]) +
+        std::holds_alternative<StatementProgramId>(next[1]);
+  }
+  analysis::BlockId Target(std::size_t node, std::size_t ordinal) const {
+    if (node + 1 == Size()) return {roots[ordinal].value};
+    const auto& next = nodes[node].successors;
+    if (ordinal != 0 || !std::holds_alternative<StatementProgramId>(next[0]))
+      return {std::get<StatementProgramId>(next[1]).value};
+    return {std::get<StatementProgramId>(next[0]).value};
+  }
+  bool Exits(std::size_t node, std::size_t degree) const {
+    return degree == 0 || (nodes[node].kind == StatementProgramKind::kDecision && degree < 2);
+  }
+  std::size_t PredecessorCount(std::uint32_t node) const {
+    return incoming_offsets[node + 1] - incoming_offsets[node];
+  }
+  std::uint32_t PredecessorAt(std::uint32_t node, std::size_t ordinal) const {
+    return incoming[incoming_offsets[node] + ordinal].value;
+  }
+};
+
+template<class Adjacency>
+analysis::DominatorTree IndexDominators(Adjacency graph, StatementProgramId root,
+                                       TreeCheckBudget& budget) {
   const auto left = budget.Remaining();
-  auto analyzed = analysis::BuildDominators({offsets, edges}, {root.value}, {left.bytes, left.work});
-  if (const auto* error = std::get_if<analysis::DominatorError>(&analyzed)) {
-    switch (*error) {
+  try {
+    auto analyzed = analysis::detail::DominatorBuilder(graph, {root.value}, {left.bytes, left.work}).Build();
+    if (const auto* error = std::get_if<analysis::DominatorError>(&analyzed)) throw *error;
+    auto tree = std::get<analysis::DominatorTree>(std::move(analyzed));
+    budget.Admit(tree.work.allocated_bytes, 1);
+    budget.Step(tree.work.steps);
+    return tree;
+  } catch (analysis::DominatorError error) {
+    switch (error) {
       case analysis::DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;
       case analysis::DominatorError::kResourceLimit: throw TreeStructureError::kResourceLimit;
       case analysis::DominatorError::kEmptyGraph:
       case analysis::DominatorError::kInvalidEntry:
       case analysis::DominatorError::kInvalidEdge: throw TreeStructureError::kOwnership;
     }
+    throw TreeStructureError::kOwnership;
+  } catch (const std::bad_alloc&) {
+    throw TreeStructureError::kResourceLimit;
   }
-  auto tree = std::get<analysis::DominatorTree>(std::move(analyzed));
-  budget.Admit(tree.work.allocated_bytes, 1);
-  budget.Step(tree.work.steps);
-  return tree;
 }
 
-analysis::DominatorTree IndexPostdominators(std::span<const StatementProgramNode> nodes,
-    std::span<const std::uint32_t> offsets, std::span<const analysis::BlockId> edges,
-    TreeCheckBudget& budget) {
-  const auto size = nodes.size();
-  const StatementProgramId exit{static_cast<std::uint32_t>(size)};
-  std::vector<std::uint32_t> reverse, cursor;
-  std::vector<analysis::BlockId> incoming;
-  budget.Array(reverse, size + 2);
-  budget.Array(cursor, size + 2);
-  const auto terminal = [&](std::size_t id) {
-    const auto degree = offsets[id + 1] - offsets[id];
-    return degree == 0 || (nodes[id].kind == StatementProgramKind::kDecision && degree < 2);
-  };
-  for (const auto target : edges) { budget.Step(); ++reverse[target.value + 1]; }
-  for (std::size_t i = 0; i < size; ++i) { budget.Step(); if (terminal(i)) ++reverse[size + 1]; }
-  for (std::size_t i = 1; i < reverse.size(); ++i) { budget.Step(); reverse[i] += reverse[i - 1]; }
-  budget.Step(reverse.size());
-  std::copy(reverse.begin(), reverse.end(), cursor.begin());
-  budget.Array(incoming, reverse.back());
-  for (std::uint32_t i = 0; i < size; ++i) {
-    budget.Step();
-    for (auto edge = offsets[i]; edge < offsets[i + 1]; ++edge) {
-      budget.Step(); incoming[cursor[edges[edge].value]++] = {i};
-    }
-    if (terminal(i)) incoming[cursor[exit.value]++] = {i};
+void IndexPredecessors(const StatementAdjacency& graph, bool postdominance, TreeCheckBudget& budget,
+                       std::vector<std::uint32_t>& offsets, std::vector<analysis::BlockId>& incoming) {
+  try {
+    std::vector<std::uint32_t> cursor;
+    analysis::detail::IndexDominatorPredecessors(graph, postdominance,
+        [&](auto& vector, std::size_t size) { budget.Array(vector, size); },
+        [&] { budget.Step(); }, offsets, incoming, cursor);
+    budget.Release(cursor.capacity() * sizeof(std::uint32_t));
+  } catch (analysis::DominatorError error) {
+    if (error == analysis::DominatorError::kResourceLimit) throw TreeStructureError::kResourceLimit;
+    throw TreeStructureError::kOwnership;
   }
-  return IndexDominators(reverse, incoming, exit, budget);
 }
 }
 StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget& budget,
@@ -157,17 +183,16 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     // no handler/finalizer or iteration protocol is crossed by this adapter.
   }
   const StatementProgramId root{static_cast<std::uint32_t>(used++)};result.nodes.resize(used);
-  std::vector<std::uint32_t> offsets;std::vector<analysis::BlockId> edges;
-  budget.Array(offsets,used+1);budget.Array(edges,2*used+root_count);
-  std::size_t edge_count=0;
-  for(std::size_t i=0;i<used;++i) {
-    budget.Step();offsets[i]=static_cast<std::uint32_t>(edge_count);
-    if(i==root.value)for(std::size_t j=0;j<root_count;++j)edges[edge_count++]={roots[j].value};
-    else for(const auto& next:result.nodes[i].successors)if(const auto* target=std::get_if<StatementProgramId>(&next))edges[edge_count++]={target->value};
-  }
-  offsets.back()=static_cast<std::uint32_t>(edge_count);edges.resize(edge_count);
-  result.dominators = IndexDominators(offsets, edges, root, budget);
-  if (follow_labels) result.postdominators = IndexPostdominators(result.nodes, offsets, edges, budget);
+  std::vector<std::uint32_t> offsets;
+  std::vector<analysis::BlockId> incoming;
+  StatementAdjacency graph{result.nodes, std::span{roots}.first(root_count), {}, {}};
+  IndexPredecessors(graph, follow_labels, budget, offsets, incoming);
+  graph.incoming_offsets = offsets;
+  graph.incoming = incoming;
+  result.dominators = IndexDominators(graph, root, budget);
+  if (follow_labels)
+    result.postdominators = IndexDominators(analysis::detail::TransposedDominatorAdjacency{graph, {offsets, incoming}},
+        {static_cast<std::uint32_t>(used)}, budget);
   std::vector<Visit> visits;std::vector<std::uint8_t> colors;
   budget.Array(visits,2*used);budget.Array(colors,used);budget.Array(result.postorder,used);
   size=0;std::size_t ordered=0;visits[size++]={root,false};
@@ -176,8 +201,8 @@ StatementProgram BuildStatementProgram(const FunctionTree& tree, TreeCheckBudget
     if(visit.finish){colors[id]=2;result.postorder[ordered++]=visit.node;continue;}
     if(colors[id]==2)continue;
     RequireTree(colors[id]==0,TreeStructureError::kOwnership);colors[id]=1;visits[size++]={visit.node,true};
-    for(auto edge=offsets[id];edge<offsets[id+1];++edge) {
-      budget.Step();RequireTree(size<visits.size(),TreeStructureError::kOwnership);visits[size++]={{edges[edge].value},false};
+    for (std::size_t edge = 0; edge < graph.Count(id); ++edge) {
+      budget.Step();RequireTree(size<visits.size(),TreeStructureError::kOwnership);visits[size++]={{graph.Target(id, edge).value},false};
     }
   }
   result.postorder.resize(ordered);return result;

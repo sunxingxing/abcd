@@ -607,6 +607,20 @@ void CompletionDominance() {
     };
     const auto all=reachable({});const auto result=std::get<FlowDominance>(AnalyzeFlowDominance(flow));
     Check(result.tree.nodes.size()==flow.events.size());
+    if (mask != 0) {
+      // Legacy consumers may supply outgoing adjacency only. Compare every
+      // immediate parent and interval with the same graph using both links.
+      auto outgoing = flow;
+      for (auto& event : outgoing.events) event.incoming.reset();
+      const auto standalone = std::get<FlowDominance>(AnalyzeFlowDominance(outgoing));
+      for (std::size_t i = 0; i < result.tree.nodes.size(); ++i) {
+        const auto& linked = result.tree.nodes[i];
+        const auto& indexed = standalone.tree.nodes[i];
+        Check(linked.parent == indexed.parent && linked.begin == indexed.begin && linked.end == indexed.end);
+      }
+      if (std::ranges::count(all, true) > 1)
+        Check(result.allocated_bytes < standalone.allocated_bytes);
+    }
     flow.statements.resize(3);
     for(unsigned a=0;a<3;++a) {
       flow.bindings.push_back({BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate,StmtId{a}});
@@ -2734,6 +2748,12 @@ void CompletionCycles() {
     }
     for(unsigned k=0;k<3;++k)for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)reach[i][j]|=reach[i][k]&&reach[k][j];
     const auto result=std::get<FlowCycles>(AnalyzeFlowCycles(flow));
+    for (const auto& edge : flow.edges) {
+      const auto from = result.components[edge.from.value];
+      const auto to = result.components[edge.to.value];
+      Check(from <= to);
+    }
+
     for(unsigned i=0;i<3;++i)Check(bool(result.cyclic[reverse?flow.events.size()-1-i:i])==reach[i][i]);++cases;
   }
   for(bool cycle:{false,true}) {

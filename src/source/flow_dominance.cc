@@ -1,29 +1,66 @@
 #include "flow_dominance.h"
 #include "tree_checks.h"
 #include "recovery_scratch.h"
+#include "../analysis/dominator_builder.h"
 #include <limits>
 #include <stdexcept>
 namespace abcd::source {
+namespace {
+struct FlowSuccessors {
+  const RecoveryFlow& flow;
+  std::size_t Size() const { return flow.events.size(); }
+  std::size_t EdgeCount() const { return flow.edges.size(); }
+  static std::uint32_t Cursor(FlowLink link) { return link ? *link : analysis::detail::kAbsent; }
+  std::uint32_t FirstOutgoing(std::uint32_t node) const { return Cursor(flow.events[node].outgoing); }
+  std::uint32_t NextOutgoing(std::uint32_t edge) const { return Cursor(flow.edges[edge].outgoing); }
+  std::uint32_t Successor(std::uint32_t edge) const { return flow.edges[edge].to.value; }
+  bool ValidOutgoing(std::uint32_t, std::uint32_t edge) const {
+    return edge < EdgeCount() && Successor(edge) < Size();
+  }
+};
+struct FlowAdjacency : FlowSuccessors {
+  std::uint32_t FirstIncoming(std::uint32_t node) const { return Cursor(flow.events[node].incoming); }
+  std::uint32_t NextIncoming(std::uint32_t edge) const { return Cursor(flow.edges[edge].incoming); }
+  std::uint32_t Predecessor(std::uint32_t edge) const { return flow.edges[edge].from.value; }
+  bool ValidOutgoing(std::uint32_t node, std::uint32_t edge) const {
+    return edge < EdgeCount() && Predecessor(edge) == node && Successor(edge) < Size() &&
+        (!flow.edges[edge].outgoing || NextOutgoing(edge) < edge);
+  }
+  bool ValidIncoming(std::uint32_t node, std::uint32_t edge) const {
+    return edge < EdgeCount() && Successor(edge) == node && Predecessor(edge) < Size() &&
+        (!flow.edges[edge].incoming || NextIncoming(edge) < edge);
+  }
+};
+}
 std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     const RecoveryFlow& flow,analysis::SemanticBudget allowance) {
   try {
     TreeCheckBudget budget(allowance);
     constexpr auto limit=std::numeric_limits<std::uint32_t>::max();
     RequireTree(flow.events.size()<limit && flow.edges.size()<limit,TreeStructureError::kResourceLimit);
-    std::vector<std::uint32_t> offsets;
-    std::vector<analysis::BlockId> successors;
-    budget.Array(offsets,flow.events.size()+1);budget.Array(successors,flow.edges.size());
-    std::size_t count=0;
-    for(std::size_t i=0;i<flow.events.size();++i) {
-      budget.Step();offsets[i]=static_cast<std::uint32_t>(count);
-      for(auto edge=flow.events[i].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        budget.Step();RequireTree(count<successors.size(),TreeStructureError::kTarget);
-        successors[count++]={flow.edges[*edge].to.value};
+    // Builder/refiner links point back to earlier arena entries. Ownership,
+    // decreasing links, and exact coverage verify both directions without
+    // copying adjacency. A graph without these links still uses the existing
+    // successor projection and reverse index.
+    analysis::detail::DominatorBuilder builder(FlowAdjacency{{flow}}, {flow.entry.value},
+        {allowance.bytes, allowance.work});
+    auto linked = builder.Build();
+    if (auto* tree = std::get_if<analysis::DominatorTree>(&linked)) {
+      const auto cost = tree->work;
+      return FlowDominance{std::move(*tree), cost.allocated_bytes, cost.steps, &flow};
+    }
+    const auto link_error = std::get<analysis::DominatorError>(linked);
+    if (link_error != analysis::DominatorError::kInvalidEdge) {
+      switch (link_error) {
+        case analysis::DominatorError::kWorkLimit: return TreeStructureError::kWorkLimit;
+        case analysis::DominatorError::kResourceLimit: return TreeStructureError::kResourceLimit;
+        default: return TreeStructureError::kTarget;
       }
     }
-    offsets.back()=static_cast<std::uint32_t>(count);successors.resize(count);
+    budget.Step(builder.Work());
     const auto remaining=budget.Remaining();
-    auto analyzed=analysis::BuildDominators({offsets,successors},{flow.entry.value},{remaining.bytes,remaining.work});
+    auto analyzed=analysis::detail::DominatorBuilder(FlowSuccessors{flow}, {flow.entry.value},
+        {remaining.bytes,remaining.work}).Build();
     if(const auto* error=std::get_if<analysis::DominatorError>(&analyzed)) {
       switch(*error) {
         case analysis::DominatorError::kEmptyGraph: case analysis::DominatorError::kInvalidEntry:
@@ -35,6 +72,9 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     auto tree=std::get<analysis::DominatorTree>(std::move(analyzed));
     budget.Admit(tree.work.allocated_bytes,1);budget.Step(tree.work.steps);
     return FlowDominance{std::move(tree),budget.Bytes(),budget.Work(),&flow};
+  } catch(analysis::DominatorError error) {
+    return error == analysis::DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
+        TreeStructureError::kResourceLimit;
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
   catch(const std::length_error&){return TreeStructureError::kResourceLimit;}

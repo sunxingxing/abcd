@@ -197,6 +197,15 @@ void AnchorGraphs() {
     exact = {proof.allocated_bytes - 1, proof.work};
     Check(std::get<TreeStructureError>(AnalyzeFlowNextAnchors(
               flow, anchors, exact)) == TreeStructureError::kResourceLimit);
+    auto linked = flow;
+    for (std::size_t edge = 0; edge < linked.edges.size(); ++edge) {
+      auto& arc = linked.edges[edge];
+      auto& target = linked.events[arc.to.value].incoming;
+      arc.incoming = target;
+      target = FlowLink{edge};
+    }
+    const auto borrowed = std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(linked, anchors));
+    Check(borrowed.first == proof.first && borrowed.allocated_bytes < proof.allocated_bytes);
     // A second reachable anchor destroys the common next-anchor proof.
     anchors[1] = ExecutionAnchor::kRequired;
     Check(!std::get<FlowNextAnchors>(AnalyzeFlowNextAnchors(flow, anchors))

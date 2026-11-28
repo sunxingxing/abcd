@@ -19,25 +19,10 @@ PhaseSnapshotReads::PhaseSnapshotReads(const ValueProgram& graph, const Evaluati
     Need(phase.operation->value < graph.ops.size() && !completions_[phase.operation->value]);
     completions_[phase.operation->value] = WorkBlockId{static_cast<std::uint32_t>(i)};
   }
-  std::vector<std::uint32_t> offsets, cursors;
-  std::vector<BlockId> successors;
-  budget.Array(offsets, graph.blocks.size() + 1);
-  budget.Array(cursors, graph.blocks.size());
-  budget.Array(successors, graph.edges.size());
   // All completions, including exceptions: a handler read may bypass the
   // proposed save even when every ordinary continuation follows it.
-  for (const auto& edge : graph.edges) {
-    budget.Step(); Need(edge.source.value < graph.blocks.size() && edge.target.value < graph.blocks.size());
-    ++offsets[edge.source.value + 1];
-  }
-  for (std::size_t i = 0; i < graph.blocks.size(); ++i) {
-    budget.Step(); offsets[i + 1] += offsets[i]; cursors[i] = offsets[i];
-  }
-  for (const auto& edge : graph.edges) {
-    budget.Step(); successors[cursors[edge.source.value]++] = BlockId{edge.target.value};
-  }
   const auto left = budget.Remaining();
-  auto built = BuildDominators({offsets, successors}, BlockId{entry.value}, {left.bytes, left.work});
+  auto built = BuildValueDominators(graph, BlockId{entry.value}, {left.bytes, left.work});
   if (const auto* error = std::get_if<DominatorError>(&built)) {
     switch (*error) {
       case DominatorError::kWorkLimit: throw TreeStructureError::kWorkLimit;

@@ -641,10 +641,15 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
   }
   auto aliases = evaluation; aliases.aliases.back().value = graph.values.size();
   test::Check(std::get<LiteralError>(VerifyPhasedLiteralPlan(graph, literal, aliases)) == LiteralError::kFlow);
+  // The evaluation candidate can borrow its enclosing availability proof.
+  // An independent rebuild pays for its own proof before replaying the plan.
+  const auto standalone = BuildPhasedLiteralPlan(graph, evaluation);
+  test::Check(std::holds_alternative<LiteralPlan>(standalone));
+  const auto work = std::get<LiteralPlan>(standalone).work;
   test::Check(std::holds_alternative<LiteralPlan>(BuildPhasedLiteralPlan(graph, evaluation,
-      {SemanticBudget{}.bytes, literal.work})));
+      {SemanticBudget{}.bytes, work})));
   test::Check(std::get<LiteralError>(BuildPhasedLiteralPlan(graph, evaluation,
-      {SemanticBudget{}.bytes, literal.work - 1})) == LiteralError::kWorkLimit);
+      {SemanticBudget{}.bytes, work - 1})) == LiteralError::kWorkLimit);
   test::Check(std::get<LiteralError>(BuildPhasedLiteralPlan(graph, evaluation, {0})) == LiteralError::kResourceLimit);
   if (dead_copy) {
     // A forged dead label cannot hide an own-store effect or a copy whose

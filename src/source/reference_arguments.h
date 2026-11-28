@@ -5,6 +5,7 @@
 #include "logical_evaluation.h"
 #include "phase_evaluation.h"
 #include "tree_checks.h"
+#include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_flow.h"
 #include <limits>
 namespace abcd::source {
@@ -25,39 +26,27 @@ class CallCompletionOrder {
     const auto& read = graph_.ops[property->value];
     const auto* result = std::get_if<OpResult>(&graph_.values[invoke.result->value].origin);
     if (!result || result->op != call) return false;
-    if (result->commit || invoke.block != read.block) {
-      if (dominance_.nodes.empty()) IndexDominators();
-    }
-    return ValueAvailableAt(graph_, dominance_, *invoke.result, read.block, read.order);
+    if ((result->commit || invoke.block != read.block) && !borrowed_ && dominance_.nodes.empty())
+      IndexDominators();
+    return ValueAvailableAt(graph_, borrowed_ ? *borrowed_ : dominance_, *invoke.result, read.block, read.order);
   }
 
  private:
   void IndexDominators() {
     using namespace analysis;
-    const auto retained = budget_.ActiveBytes();
-    {
-      std::vector<std::uint32_t> offsets;
-      std::vector<BlockId> targets;
-      RequireTree(graph_.edges.size() < std::numeric_limits<std::uint32_t>::max(),
-          TreeStructureError::kResourceLimit);
-      budget_.Array(offsets, graph_.blocks.size() + 1);
-      budget_.Array(targets, graph_.edges.size());
-      for (std::size_t i = 0; i < graph_.blocks.size(); ++i) {
-        budget_.Step(); offsets[i] = graph_.blocks[i].first_edge.value;
-      }
-      offsets.back() = static_cast<std::uint32_t>(targets.size());
-      for (std::size_t i = 0; i < targets.size(); ++i) {
-        budget_.Step(); targets[i] = {graph_.edges[i].target.value};
-      }
-      const auto left = budget_.Remaining();
-      auto built = BuildDominators({offsets, targets}, {}, {left.bytes, left.work});
-      if (const auto* error = std::get_if<DominatorError>(&built))
-        throw *error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
-            *error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : TreeStructureError::kOwnership;
-      dominance_ = std::get<DominatorTree>(std::move(built));
-      budget_.Admit(dominance_.work.allocated_bytes, 1);
-      budget_.Step(dominance_.work.steps);
+    if (const auto* borrowed = PhasedAvailabilityScope::Dominators(graph_)) {
+      borrowed_ = borrowed;
+      return;
     }
+    const auto retained = budget_.ActiveBytes();
+    const auto left = budget_.Remaining();
+    auto built = BuildValueDominators(graph_, {}, {left.bytes, left.work});
+    if (const auto* error = std::get_if<DominatorError>(&built))
+      throw *error == DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
+          *error == DominatorError::kResourceLimit ? TreeStructureError::kResourceLimit : TreeStructureError::kOwnership;
+    dominance_ = std::get<DominatorTree>(std::move(built));
+    budget_.Admit(dominance_.work.allocated_bytes, 1);
+    budget_.Step(dominance_.work.steps);
     const auto nodes = dominance_.nodes.capacity() * sizeof(DominatorNode);
     budget_.Release(budget_.ActiveBytes() - retained - nodes);
   }
@@ -66,6 +55,7 @@ class CallCompletionOrder {
   const EvaluationPlan& plan_;
   TreeCheckBudget& budget_;
   analysis::DominatorTree dominance_;
+  const analysis::DominatorTree* borrowed_ = nullptr;
 };
 
 enum class ReferenceArgumentCalls : std::uint8_t { kUnplaced, kAllMembers };

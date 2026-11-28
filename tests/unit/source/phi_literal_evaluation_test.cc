@@ -509,11 +509,14 @@ void OrdinarySequences() {
     }
     EvaluationPlan plan{}; plan.flow = EvaluationFlow::kNormal;
     TreeCheckBudget measured(kBudget); const EvaluationSequence sequence(graph, plan, measured);
-    test::Check(sequence.ends.size() == 1 && sequence.operations.size() == count);
-    for (unsigned i = 0; i < count; ++i) test::Check(sequence.operations[i] == OpId{count-1-i});
+    test::Check(sequence.Groups() == 1 && sequence.End(0) == count);
+    for (unsigned i = 0; i < count; ++i) test::Check(sequence.At(i) == OpId{count-1-i});
     TreeCheckBudget exact({measured.Bytes(), measured.Work()});
-    test::Check(EvaluationSequence(graph, plan, exact).operations == sequence.operations);
+    const EvaluationSequence replay(graph, plan, exact);
+    test::Check(replay.Groups() == sequence.Groups() && replay.End(0) == sequence.End(0));
+    for (unsigned i = 0; i < count; ++i) test::Check(replay.At(i) == sequence.At(i));
     for (const bool bytes : {false, true}) {
+      if (bytes && measured.Bytes() == 0) continue;
       TreeCheckBudget short_budget({measured.Bytes() - unsigned(bytes), measured.Work() - unsigned(!bytes)});
       bool refused = false;
       try { (void)EvaluationSequence(graph, plan, short_budget); }
@@ -525,7 +528,7 @@ void OrdinarySequences() {
     bundle.schedule.steps.push_back({ValueId{0}, ValueOperand{SpecialValue::kUndefined}});
     plan.phis->bundles.push_back(bundle);
     TreeCheckBudget copied(kBudget); const EvaluationSequence split(graph, plan, copied);
-    test::Check(split.ends.size() == 2 && !split.Before({1}, {0}));
+    test::Check(split.Groups() == 2 && !split.Before({1}, {0}));
     plan.phis.reset();
     auto entered = graph;
     entered.blocks.back().edge_count = 2;
@@ -538,7 +541,7 @@ void OrdinarySequences() {
     graph.blocks[0].edge_count = 1;
     graph.edges.push_back({{0}, {count-1}, FlowEdgeKind::kTaken, 0});
     TreeCheckBudget cyclic(kBudget); const EvaluationSequence cycle(graph, plan, cyclic);
-    test::Check(cycle.ends.size() == count && !cycle.Before({1}, {0}));
+    test::Check(cycle.Groups() == count && !cycle.Before({1}, {0}));
   }
 }
 

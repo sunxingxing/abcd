@@ -731,39 +731,7 @@ class Proof {
     }
   }
   void Postdominators() {
-    const auto n = flow_.blocks.size();
-    q_.Array(offsets_, n + 2);
-    std::size_t edges = 0;
-    for (const auto& b : flow_.blocks) {
-      q_.Step();
-      if (!b.successor_count) {
-        ++offsets_[n + 1];
-        ++edges;
-      } else
-        for (std::uint32_t e = 0; e < b.successor_count; ++e) {
-          ++offsets_[b.successors[e].target.value + 1];
-          ++edges;
-        }
-    }
-    for (std::size_t i = 1; i < offsets_.size(); ++i) {
-      q_.Step();
-      offsets_[i] += offsets_[i - 1];
-    }
-    q_.Array(successors_, edges);
-    q_.Admit(offsets_.size(), sizeof(std::uint32_t));
-    auto cursors = offsets_;
-    for (std::uint32_t b = 0; b < n; ++b) {
-      q_.Step();
-      const auto& block = flow_.blocks[b];
-      if (!block.successor_count)
-        successors_[cursors[n]++] = {b};
-      else
-        for (std::uint32_t e = 0; e < block.successor_count; ++e)
-          successors_[cursors[block.successors[e].target.value]++] = {b};
-    }
-    auto built = BuildDominators({offsets_, successors_},
-                                 {static_cast<std::uint32_t>(n)},
-                                 {q_.Remaining().bytes, q_.Remaining().work});
+    auto built = BuildNormalPostdominators(flow_, {q_.Remaining().bytes, q_.Remaining().work});
     CheckResult(built);
     post_ = std::get<DominatorTree>(std::move(built));
     q_.Admit(post_.work.allocated_bytes, 1);
@@ -791,8 +759,7 @@ class Proof {
   std::vector<Atom> atoms_, cells_;
   std::vector<std::optional<OpId>> cell_stores_;
   std::vector<std::uint8_t> known_, visited_, prefix_, defaulted_;
-  std::vector<std::uint32_t> offsets_, phi_first_;
-  std::vector<BlockId> successors_;
+  std::vector<std::uint32_t> phi_first_;
   std::vector<ValueId> phis_;
   std::vector<std::vector<UseId>> phi_inputs_;
 };

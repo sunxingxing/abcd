@@ -238,10 +238,7 @@ class Body {
   void Dominance(const CloseBodyIndex* shared) {
     if(shared) {dom_=shared->dominance;Require(dom_ && dom_->nodes.size()==flow_.nodes.size());}
     else {
-    std::pmr::vector<std::uint32_t> offsets(&memory_);std::pmr::vector<BlockId> edges(&memory_);
-    offsets.push_back(0);
-    for(const auto& node:flow_.nodes){Step();for(std::uint8_t e=0;e<node.successor_count;++e){Step();edges.push_back({node.successors[e].target.value});}offsets.push_back(static_cast<std::uint32_t>(edges.size()));}
-    auto dom=BuildDominators({offsets,edges},{0},{memory_.Available(),left_});
+    auto dom=BuildExceptionDominators(flow_, {}, {memory_.Available(),left_});
     if(const auto* f=std::get_if<DominatorError>(&dom))throw CloseCompletionFailure{*f==DominatorError::kWorkLimit?CloseCompletionError::kWorkLimit:*f==DominatorError::kResourceLimit?CloseCompletionError::kResourceLimit:CloseCompletionError::kCorrespondence};
     owned_dom_=std::get<DominatorTree>(std::move(dom));dom_=&owned_dom_;
     memory_.Observe(dom_->work.allocated_bytes);memory_.Retain(dom_->work.allocated_bytes);

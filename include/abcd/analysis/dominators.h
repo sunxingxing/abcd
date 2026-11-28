@@ -3,10 +3,13 @@
 
 #include <optional>
 #include <span>
+#include <utility>
 
 #include "abcd/analysis/normal_flow.h"
 
 namespace abcd::analysis {
+struct ExceptionFlow;
+struct ValueProgram;
 struct DominatorNode {
   std::optional<BlockId> parent;
   // Zero means unreachable. Reachable subtrees occupy [begin, end).
@@ -46,6 +49,18 @@ using DominatorResult = std::variant<DominatorTree, DominatorError>;
 // Do not use this normal-only result as dominance over exceptional execution.
 [[nodiscard]] DominatorResult BuildNormalDominators(
     const NormalFlow& graph, BlockId entry = {}, DominatorBudget budget = {});
+// Borrow the complete topology in its owning representation. A ValueProgram
+// includes any exception edges represented in its working blocks.
+[[nodiscard]] DominatorResult BuildValueDominators(
+    const ValueProgram&, BlockId entry = {}, DominatorBudget budget = {});
+[[nodiscard]] DominatorResult BuildExceptionDominators(
+    const ExceptionFlow&, BlockId entry = {}, DominatorBudget budget = {});
+// The transposed graph adds a virtual exit after the last original block.
+// Its predecessor traversal borrows the original successor rows.
+[[nodiscard]] DominatorResult BuildNormalPostdominators(
+    const NormalFlow&, DominatorBudget budget = {});
+[[nodiscard]] DominatorResult BuildValuePostdominators(
+    const ValueProgram&, DominatorBudget budget = {});
 // General completion graphs use CSR adjacency without synthetic binary-fanout
 // nodes. The same LT implementation and budgets apply to every supplied edge.
 struct DominatorAdjacency {
@@ -54,6 +69,10 @@ struct DominatorAdjacency {
 };
 [[nodiscard]] DominatorResult BuildDominators(
     DominatorAdjacency graph,BlockId entry = {},DominatorBudget budget = {});
+// The caller already grouped typed (source, target) arcs by source.
+[[nodiscard]] DominatorResult BuildGroupedArcDominators(
+    std::span<const std::uint32_t> offsets, std::span<const std::pair<BlockId, BlockId>> arcs,
+    BlockId entry = {}, DominatorBudget budget = {});
 
 struct DominatorEdge {
   BlockId source;
@@ -75,5 +94,9 @@ struct EdgeDominance {
 [[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildEdgeDominance(
     DominatorAdjacency graph, const DominatorTree& tree, BlockId entry = {},
     DominatorBudget budget = {});
+[[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildValueEdgeDominance(
+    const ValueProgram& graph, const DominatorTree& tree, BlockId entry = {}, DominatorBudget budget = {});
+[[nodiscard]] std::variant<EdgeDominance, DominatorError> BuildExceptionEdgeDominance(
+    const ExceptionFlow& graph, const DominatorTree& tree, BlockId entry = {}, DominatorBudget budget = {});
 }  // namespace abcd::analysis
 #endif

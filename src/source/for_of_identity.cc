@@ -32,7 +32,7 @@ class Proof {
  public:
   Proof(const ValueProgram& graph,const PhasedValueInput& input,Quota& quota)
       :g(graph),in(input),q(quota),commits(&q.memory),keys(&q.memory),
-       original_ops(&q.memory),instruction_ops(&q.memory),close(&q.memory),offsets(&q.memory),targets(&q.memory) {}
+       original_ops(&q.memory),instruction_ops(&q.memory),close(&q.memory) {}
   void Index(const IteratorKeys& names,const CloseCompletionSummary& summary) {
     ports=summary.completion_ports.get();
     q.Require(g.phases.size()==g.blocks.size());
@@ -68,13 +68,7 @@ class Proof {
         } else close[op->value]=r.protocol;
       }
     }
-    offsets.resize(g.blocks.size()+1);
-    targets.resize(g.edges.size());
-    for(const auto& e:g.edges){q.Step();q.Require(e.source.value<g.blocks.size() && e.target.value<g.blocks.size());++offsets[e.source.value+1];}
-    for(std::size_t i=1;i<offsets.size();++i){q.Step();offsets[i]+=offsets[i-1];}
-    auto cursor=std::pmr::vector<std::uint32_t>(offsets,&q.memory);
-    for(const auto& e:g.edges){q.Step();targets[cursor[e.source.value]++]={e.target.value};}
-    auto dominated=BuildDominators({offsets,targets},{},{q.memory.Available(),q.left});
+    auto dominated=BuildValueDominators(g, {}, {q.memory.Available(),q.left});
     if(const auto* e=std::get_if<DominatorError>(&dominated))q.Fail(*e==DominatorError::kResourceLimit?ForOfIdentityError::kResourceLimit:*e==DominatorError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kCorrespondence);
     dom=std::get<DominatorTree>(std::move(dominated));q.memory.Retain(dom.work.allocated_bytes);q.Step(dom.work.steps);
   }
@@ -354,8 +348,6 @@ class Proof {
   std::pmr::vector<std::optional<IteratorKey>> keys;
   std::pmr::vector<std::optional<OpId>> original_ops, instruction_ops;
   std::pmr::vector<std::optional<IteratorProtocolId>> close;
-  std::pmr::vector<std::uint32_t> offsets;
-  std::pmr::vector<BlockId> targets;
 };
 ForOfIdentityIndex BuildValueIndex(const ValueProgram& graph,const PhasedValueInput& input,
     const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& summary,Quota& q) {

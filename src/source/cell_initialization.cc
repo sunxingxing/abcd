@@ -87,29 +87,19 @@ InitializationFlow Prepare(const analysis::ValueProgram& graph,
       Require(graph.values[op.result->value].domain.IsLanguage() || CarriedSnapshot(graph, id), Error::kDomain);
   }
   InitializationFlow result;
-  if (mode == InitializationMode::kPhased) quota.Size(result.commits, graph.ops.size());
-  analysis::NormalFlow flow; quota.Size(flow.blocks, graph.blocks.size());
-  for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-    quota.Step(); const auto& block = graph.blocks[b]; auto& target = flow.blocks[b];
-    if (mode == InitializationMode::kPhased) {
-      const auto& phase = graph.phases[b];
+  if (mode == InitializationMode::kPhased) {
+    quota.Size(result.commits, graph.ops.size());
+    for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
+      quota.Step();
+      const auto& phase = graph.phases[block];
       if (phase.phase == analysis::ExceptionPhase::kCommit) {
         Require(phase.operation && !result.commits[phase.operation->value], Error::kCells);
-        result.commits[phase.operation->value] = analysis::WorkBlockId{static_cast<std::uint32_t>(b)};
+        result.commits[phase.operation->value] = analysis::WorkBlockId{block};
       }
-    }
-    target.successor_count = block.edge_count;
-    for (std::uint8_t e = 0; e < block.edge_count; ++e) {
-      quota.Step(); const auto& edge = graph.edges[block.first_edge.value + e];
-      // Dominance consumes connectivity, not edge spelling. Preserve every
-      // exception target; only the temporary topology adapter relabels edges.
-      const auto kind = mode == InitializationMode::kPhased && edge.kind == analysis::FlowEdgeKind::kException
-          ? analysis::FlowEdgeKind::kTaken : edge.kind;
-      target.successors[e] = {{edge.target.value}, kind};
     }
   }
   const auto budget = quota.Remaining();
-  auto built = analysis::BuildNormalDominators(flow, {}, {budget.bytes, budget.work});
+  auto built = analysis::BuildValueDominators(graph, {}, {budget.bytes, budget.work});
   if (const auto* error = std::get_if<analysis::DominatorError>(&built)) {
     if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
