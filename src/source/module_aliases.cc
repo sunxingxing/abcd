@@ -271,7 +271,7 @@ class AliasBinder {
         Step(); return a.first < b.first;
       });
     }
-    const auto* previous = std::get_if<analysis::OpId>(&effects_->before[write.value]);
+    const auto* previous = std::get_if<analysis::OpId>(&(*effects_)->before[write.value]);
     if (!previous) return false;
     Step(std::bit_width(guard_slots_->size()) + 1);
     const auto found = std::lower_bound(guard_slots_->begin(), guard_slots_->end(), *previous,

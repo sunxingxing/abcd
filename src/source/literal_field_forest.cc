@@ -245,7 +245,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     const auto start = result.prefixes.size();
     auto previous = candidate.allocation;
     const auto reach = [&](OpId anchor, OpId definition, bool allow_prefix) {
-      auto next = order.after[previous.value];
+      auto next = order->after[previous.value];
       while (next && *next != anchor && allow_prefix) {
         budget.Step();
         const auto id = *next;
@@ -257,7 +257,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
             (!native_selections[id.value] &&
              (!shape || !shape->expression || !op.result ||
               !plan.operations[id.value].temporary)) ||
-            order.before[id.value] != EffectPredecessor{previous} ||
+            order->before[id.value] != EffectPredecessor{previous} ||
             !order.Before(graph, id, graph.ops[definition.value].block,
                           graph.ops[definition.value].order)) {
           return false;
@@ -266,9 +266,9 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
         result.prefixes.push_back(id);
         root_fields[id.value] = definition;
         previous = id;
-        next = order.after[id.value];
+        next = order->after[id.value];
       }
-      if (next != anchor || order.before[anchor.value] != EffectPredecessor{previous}) return false;
+      if (next != anchor || order->before[anchor.value] != EffectPredecessor{previous}) return false;
       previous = anchor;
       return true;
     };

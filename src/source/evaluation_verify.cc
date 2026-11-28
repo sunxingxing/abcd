@@ -18,6 +18,7 @@
 #include "evaluation_failure.h"
 #include "evaluation_flow.h"
 #include "normal_plan_checks.h"
+#include "phased_evaluation_check.h"
 #include "evaluation_sequence.h"
 #include "evaluation_plan.h"
 #include "class_key_operands.h"
@@ -60,6 +61,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     return std::uint64_t{1};
   }
   if (flow == EvaluationFlow::kPhased && !exception_regions && for_of && for_of->MatchesTreeEvaluation(graph, plan)) {
+    if (!budget.work) return Error::kWorkLimit;
+    return std::uint64_t{1};
+  }
+  auto* shared_check = flow == EvaluationFlow::kPhased && !for_of && !exception_regions
+      ? ScopedPhasedEvaluationCheck::Find(graph, plan) : nullptr;
+  if (shared_check && shared_check->Verified()) {
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
@@ -999,6 +1006,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(graph.ops[i].life != analysis::ValueLife::kLive || visits[i] == EvaluationVisit::kDone,
               Error::kOwnership);
     }
+    if (shared_check) shared_check->Publish();
     return budget.work - work;
   } catch (TreeStructureError error) {
     // A failed structural proof is not evidence of exhausted memory.

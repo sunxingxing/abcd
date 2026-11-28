@@ -69,7 +69,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       while (next < candidates.sites.size() && candidates.sites[next].definition < site.definition) { step(); ++next; }
       require(next < candidates.sites.size() && candidates.sites[next] == site); ++next;
       auto& corridor = corridors[site.creation.value];
-      if (!corridor.last || order.position[corridor.last->value] < site.order.value) corridor.last = site.definition;
+      if (!corridor.last || order->position[corridor.last->value] < site.order.value) corridor.last = site.definition;
       const auto claim = [&](OpId id, bool shared = false) {
         const auto& op = graph.ops[id.value]; const auto& definition = graph.ops[site.definition.value];
         require(order.Before(graph, site.creation, op.block, op.order) &&
@@ -269,8 +269,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                            home, found->placement, write->name, false, false});
       }
       std::sort(entries.begin(), entries.end(), [&](const auto& a, const auto& b) {
-        step(); return std::tuple(a.creation, a.placement, a.key.value, order.position[a.operation.value]) <
-                       std::tuple(b.creation, b.placement, b.key.value, order.position[b.operation.value]);
+        step(); return std::tuple(a.creation, a.placement, a.key.value, order->position[a.operation.value]) <
+                       std::tuple(b.creation, b.placement, b.key.value, order->position[b.operation.value]);
       });
       std::vector<KeyOrder> keys; reserve(keys, entries.size());
       for (std::size_t begin = 0; begin < entries.size();) {
@@ -297,11 +297,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                 op.exceptional == last.exceptional &&
                 order.Before(graph, entry.operation, last.block, last.order);
           }
-          if (!entry.removed && !projected) projected = order.position[entry.operation.value];
+          if (!entry.removed && !projected) projected = order->position[entry.operation.value];
         }
         require(projected.has_value());
         keys.push_back({entries[begin].creation, entries[begin].placement,
-                       order.position[entries[begin].operation.value], *projected, 0});
+                       order->position[entries[begin].operation.value], *projected, 0});
         begin = end;
       }
       // Compare complete first-definition orders, rather than requiring adjacent
@@ -333,7 +333,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       step();
       if (!owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
       const auto creation = *owner(i);
-      const auto* predecessor = std::get_if<OpId>(&order.before[i]);
+      const auto* predecessor = std::get_if<OpId>(&order->before[i]);
       require(predecessor && (*predecessor == creation ||
                               owner(predecessor->value) == creation),
               Error::kFlow);

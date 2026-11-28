@@ -109,13 +109,13 @@ std::variant<ClassSelfStores, ClassSelfError> FindClassSelfStores(
       // push/pop one; the chain must be one predecessor path.
       const auto* heritage = std::get_if<ValueId>(&graph.uses[creation.first_use.value].operand);
       const bool derived = !heritage || graph.values[heritage->value].domain != ValueKinds::Hole();
-      if (creation.use_count != 1 || order.before[store->value] != EffectPredecessor{source->op} ||
-          order.after[source->op.value] != *store) continue;
+      if (creation.use_count != 1 || order->before[store->value] != EffectPredecessor{source->op} ||
+          order->after[source->op.value] != *store) continue;
       bool linear = true;
       for (auto at = source->op;;) {
         step();
-        const auto* previous = std::get_if<OpId>(&order.before[at.value]);
-        if (!previous || order.after[previous->value] != at) { linear = false; break; }
+        const auto* previous = std::get_if<OpId>(&order->before[at.value]);
+        if (!previous || order->after[previous->value] != at) { linear = false; break; }
         if (*previous == local->allocation) break;
         const auto& event = graph.ops[previous->value];
         if (!derived || std::holds_alternative<ValueFunctionCreation>(event.operation) ||

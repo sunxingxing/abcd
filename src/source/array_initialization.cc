@@ -127,7 +127,7 @@ class Construction {
     }
     const auto key = [&](OpId id) {
       const auto& op = g_.ops[id.value];
-      return std::tuple{*result.owners[id.value], effects_.dominators.nodes[op.block.value].begin, op.order};
+      return std::tuple{*result.owners[id.value], effects_->dominators.nodes[op.block.value].begin, op.order};
     };
     std::sort(storage_order.begin(), storage_order.end(), [&](OpId left, OpId right) {
       b_.Step(); return key(left) < key(right);
@@ -412,7 +412,7 @@ class Construction {
     if (const auto* id = std::get_if<ValueId>(&input)) {
       const auto value = Canonical(*id); const auto& at = g_.ops[allocation.value];
       if (g_.values[value.value].domain.IsLanguage() &&
-          ValueAvailableAt(g_, effects_.dominators, value, at.block, at.order)) return true;
+          ValueAvailableAt(g_, effects_->dominators, value, at.block, at.order)) return true;
       const auto* origin = std::get_if<OpResult>(&g_.values[value.value].origin);
       if (!origin || !ImmediateCopyOperand(g_, origin->op)) return false;
       if (plan) {
@@ -589,8 +589,8 @@ class Construction {
     bool share_catch;
   };
   void Event(OpId id, InitializationOrder& sequence, PhaseCorridors* corridors, bool selected = false) {
-    b_.Step(); Require(selected || (effects_.after[sequence.previous.value] == id &&
-        effects_.before[id.value] == EffectPredecessor{sequence.previous}), Error::kOrder);
+    b_.Step(); Require(selected || (effects_->after[sequence.previous.value] == id &&
+        effects_->before[id.value] == EffectPredecessor{sequence.previous}), Error::kOrder);
     if (corridors && g_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow) {
       // For a nonthrowing allocation, the common literal stage planner can
       // save one snapshot before the expression's original first event.

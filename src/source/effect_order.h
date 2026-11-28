@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_EFFECT_ORDER_H_
 #define ABCD_SOURCE_EFFECT_ORDER_H_
 #include "../analysis/value_flow.h"
+#include <memory>
 namespace abcd::source {
 struct EntryEffect { bool operator==(const EntryEffect&) const = default; };
 struct EffectJoin {
@@ -9,7 +10,7 @@ struct EffectJoin {
 };
 using EffectPredecessor = std::variant<EntryEffect, EffectJoin, analysis::OpId>;
 enum class ExecutionAnchor : std::uint8_t { kNone, kRequired };
-struct EffectOrder {
+struct EffectOrderFacts {
   analysis::DominatorTree dominators;
   // Exact first effect reached by all paths from method entry, including empty
   // entry blocks. This is a control fact, not the first physical operation.
@@ -26,14 +27,36 @@ struct EffectOrder {
   // Phased writes become available only after their successful Commit. This
   // index keeps normal effect reachability separate from exceptional exits.
   std::vector<std::optional<analysis::WorkBlockId>> completions;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   [[nodiscard]] bool Before(const analysis::ValueProgram&, analysis::OpId,
       analysis::WorkBlockId, std::uint32_t) const;
 };
+// An uncached result owns its facts inline. A cached result and its readers
+// share one immutable owner, even if the scope later caches a different key.
+class EffectOrder {
+ public:
+  EffectOrder() = default;
+  explicit EffectOrder(EffectOrderFacts facts) : facts_(std::move(facts)) {}
+  explicit EffectOrder(std::shared_ptr<const EffectOrderFacts> facts) : facts_(std::move(facts)) {}
+  [[nodiscard]] const EffectOrderFacts* operator->() const {
+    if (const auto* shared = std::get_if<std::shared_ptr<const EffectOrderFacts>>(&facts_))
+      return shared->get();
+    return &std::get<EffectOrderFacts>(facts_);
+  }
+  [[nodiscard]] bool Before(const analysis::ValueProgram& graph, analysis::OpId operation,
+      analysis::WorkBlockId block, std::uint32_t order) const {
+    return (*this)->Before(graph, operation, block, order);
+  }
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+
+ private:
+  std::variant<EffectOrderFacts, std::shared_ptr<const EffectOrderFacts>> facts_;
+};
+
 // Lives only while a family member lends an immutable graph. Cache the last
 // exact language-effect projection with the same owners and anchors.
-// Reserve Bytes() for the scope; each caller owns and pays for its result.
+// Reserve Bytes() for the scope. The caller charges retained facts against
+// its own budget as they may survive a replacement of the cached entry.
 class ScopedEffectOrder {
  public:
   ScopedEffectOrder(const analysis::ValueProgram&, std::size_t available_bytes);
@@ -57,7 +80,8 @@ class ScopedEffectOrder {
   std::size_t bytes_ = 0;
   std::vector<analysis::OpId> owners_;
   std::vector<ExecutionAnchor> anchors_;
-  std::optional<EffectOrder> order_;
+  std::shared_ptr<const EffectOrderFacts> order_;
+  std::size_t owner_bytes_ = 0;
 };
 // Structural execution order only: selected events, not a language-effect
 // projection. Ignored calls/reads remain real and require a separate proof.

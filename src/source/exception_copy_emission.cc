@@ -401,7 +401,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       else needs_equivalents |= event.operation != acquire && snapshot && *snapshot != kEmptySnapshot;
     }
     if (needs_equivalents) {
-      auto aliases = BuildCatchSnapshotAliases(graph, plan, budget.Remaining(), &order.dominators);
+      auto aliases = BuildCatchSnapshotAliases(graph, plan, budget.Remaining(), &order->dominators);
       if (const auto* failure = std::get_if<EvaluationFailure>(&aliases)) throw failure->kind;
       equivalents = std::move(std::get<CatchSnapshotAliases>(aliases));
       budget.Step(equivalents.work);
@@ -444,8 +444,8 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     if (!StagingBoundary(graph, plan, id)) continue;
     const auto root = owners[i];
     auto& entry = entries[root.value]; const auto& op = graph.ops[i];
-    if (!entry || order.dominators.nodes[op.block.value].begin <
-        order.dominators.nodes[graph.ops[entry->value].block.value].begin ||
+    if (!entry || order->dominators.nodes[op.block.value].begin <
+        order->dominators.nodes[graph.ops[entry->value].block.value].begin ||
         (op.block == graph.ops[entry->value].block && op.order < graph.ops[entry->value].order)) entry = id;
   }
   for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
@@ -474,7 +474,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
             ? std::span<const std::optional<ValueId>>{equivalents.values} : std::span<const std::optional<ValueId>>{});
         if (const auto* value = std::get_if<ValueId>(&source))
           Require(HasRetainedEvaluationValue(graph, plan, *value) &&
-              ValueAvailableAt(graph, order.dominators, *value, start.block, start.order));
+              ValueAvailableAt(graph, order->dominators, *value, start.block, start.order));
         result.assignments.push_back({*plan.exceptions->staging[copy], source});
       }
       result.groups.push_back({root, entry, stage->handler, static_cast<std::uint32_t>(b), first,
@@ -516,7 +516,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     const auto& shared = result.groups[*group]; const auto& start = graph.ops[shared.entry.value];
     const auto& op = graph.ops[i];
     if (!StagingBoundary(graph, plan, OpId{static_cast<std::uint32_t>(i)})) continue;
-    Require(order.dominators.Dominates({start.block.value}, {op.block.value}) &&
+    Require(order->dominators.Dominates({start.block.value}, {op.block.value}) &&
         (start.block != op.block || start.order <= op.order));
     // A root suspension keeps its native resume/throw/return boundary. Its
     // private catch save is established before evaluating the operand and

@@ -1171,10 +1171,23 @@ std::pair<std::uint64_t,std::size_t> JointProjectionSource(bool reverse,unsigned
 }
 void Case(bool reverse) {
   Fixture f(1,reverse);
+  const auto compare_refinement = [&](const RecoveryProjection& projection) {
+    auto input = f.Input();
+    input.normal_kinds = projection.flow.normal_kinds;
+    TreeCheckBudget budget({});
+    const auto rebuilt = AnalyzeRecoveryExpressions(f.tree, input, projection.initialized_reads,
+        budget, projection.flow.original_evaluation_demand);
+    const auto& shared = projection.expressions;
+    Check(rebuilt.bindings == shared.bindings && rebuilt.literals == shared.literals &&
+          rebuilt.roots == shared.roots && rebuilt.lexical == shared.lexical);
+    Check(rebuilt.evaluations == shared.evaluations && rebuilt.normal_stores == shared.normal_stores &&
+          rebuilt.kinds == shared.kinds);
+  };
   TreeCheckBudget provisional_budget({});
   const auto provisional=AnalyzeRecoveryExpressions(f.tree,f.Input(),{},provisional_budget);
   Check(provisional.evaluations[f.reads[0].value]==ExpressionEvaluation::kRequired);
   const auto current=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
+  compare_refinement(current);
   // The same proposal has distinct intermediate/final precision. Only the
   // completed owner is suitable for publication to an in-progress pass.
   Check(current.expressions.evaluations[f.reads[0].value]==ExpressionEvaluation::kInert);
@@ -1185,6 +1198,7 @@ void Case(bool reverse) {
   f.plan.replacements[f.reads[0].value]=std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand;
   f.plan.transports[f.stores[0].value]=ExpressionTransport{f.values[0],PrimitiveId{0}};
   const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
+  compare_refinement(trial);
   std::reverse(f.order.begin(),f.order.end());
   const auto reordered=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
   Check(reordered.expressions.evaluations==trial.expressions.evaluations);

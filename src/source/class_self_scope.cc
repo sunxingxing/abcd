@@ -232,8 +232,8 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
   const bool member_reads = std::any_of(scope.references.begin(), scope.references.end(),
       [&](const auto& ref) { q.Step(); return ref.owner.family || ref.owner.member; });
   if (member_reads) {
-    q.Require(raw.call.creation.value < order.after.size() &&
-              order.after[raw.call.creation.value] == raw.store, Error::kOrder);
+    q.Require(raw.call.creation.value < order->after.size() &&
+              order->after[raw.call.creation.value] == raw.store, Error::kOrder);
   }
   auto defined = FindClassDefinitions(graph, q.left);
   const auto* definitions = std::get_if<ClassDefinitionSites>(&defined);
@@ -356,8 +356,8 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
               Error::kOrder);
     corridor[current.value] = false;
     ++seen;
-    const auto* prior = std::get_if<OpId>(&order.before[current.value]);
-    q.Require(prior && order.after[prior->value] == current, Error::kOrder);
+    const auto* prior = std::get_if<OpId>(&order->before[current.value]);
+    q.Require(prior && order->after[prior->value] == current, Error::kOrder);
     current = *prior;
   }
   q.Require(seen == required, Error::kOrder);

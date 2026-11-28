@@ -191,9 +191,9 @@ class LiteralPath {
       analysis::OpId previous{static_cast<std::uint32_t>(i)};
       bool native = true;
       for (std::uint32_t n = 0; n < count[i]; ++n) {
-        budget.Step(); const auto next = effects_.after[previous.value];
+        budget.Step(); const auto next = effects_->after[previous.value];
         if (!next || owners[next->value] != analysis::OpId{static_cast<std::uint32_t>(i)} ||
-            effects_.before[next->value] != EffectPredecessor{previous}) { native = false; break; }
+            effects_->before[next->value] != EffectPredecessor{previous}) { native = false; break; }
         const auto& write = graph.ops[next->value];
         const auto rhs = Resolve(graph.uses[write.first_use.value+1].operand);
         if (const auto* value = std::get_if<analysis::ValueId>(&rhs))
@@ -255,11 +255,11 @@ class LiteralPath {
   bool IdentityPhi(const analysis::OperandUse& use) const {
     return IsIdentityPhiInput(evaluation_ ? *evaluation_ : normal_aliases_, use);
   }
-  std::uint32_t Position(analysis::OpId id) const { return effects_.position[id.value]; }
+  std::uint32_t Position(analysis::OpId id) const { return effects_->position[id.value]; }
   bool ComputedNames() const { return computed_names_; }
   bool MustFollow(analysis::OpId before, analysis::OpId after) const {
-    return effects_.after[before.value] == after &&
-        effects_.before[after.value] == EffectPredecessor{before};
+    return effects_->after[before.value] == after &&
+        effects_->before[after.value] == EffectPredecessor{before};
   }
   bool NativeBefore(analysis::OpId allocation, const analysis::ValueOp& write) const {
     // Candidate only. VerifyNesting independently proves the complete exact
