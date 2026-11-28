@@ -1,6 +1,6 @@
 # Staged object fields under a saved member callee
 
-`build.json` pins the compiler SHA-256, exact O0 commands and source/ABC hashes.
+`build.json` pins the compiler SHA-256, exact O0/O2 commands and source/ABC hashes.
 Only ABC reaches the decompiler. `fields.js` is the independent Node oracle.
 
 - `run`: a saved getter/callee and receiver, then four ordered own definitions;
@@ -11,9 +11,11 @@ Only ABC reaches the decompiler. `fields.js` is the independent Node oracle.
   proofs must close each arm before the outer literal is composed.
 - `shared_selection`: an optional read supplies the second predicate of a
   shared-arm test. The other arm includes an optional indexed access. Tests
-  cover nested fields, a trailing argument and an awaited field, with 72
-  Node comparisons across both contracts. The oracle checks repeated getter
-  observations, branch-local throws, own definitions and the saved receiver.
+  cover nested fields, a trailing argument and an awaited field. In O2 one
+  immediate supplies both the length comparison and the selected index. The
+  O0 and O2 oracles check 160 scenarios across the two source contracts,
+  including repeated getters, coercion and throws, own definitions and
+  the saved receiver.
 - `tdz`: calling a closure before its captured `let` initializes remains
   refused at `FunctionTreeError::kSemantics > TreeSemanticError::kFlow >
   TreeFlowError::kStructure > TreeObligation::kSemantics`.
