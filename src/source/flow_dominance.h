@@ -4,6 +4,7 @@
 #include "flow_liveness.h"
 #include "abcd/analysis/dominators.h"
 #include <algorithm>
+#include <limits>
 namespace abcd::source {
 struct FlowDominance {
   analysis::DominatorTree tree;
@@ -24,21 +25,42 @@ struct FlowDominance {
 [[nodiscard]] bool HasReferenceBypassing(const RecoveryFlow&, SymbolId,
     FlowPoint commit, TreeCheckBudget&);
 // A one-time handoff between analyses of the same conservative graph.
-// The consumer takes the backing array and admits it in its own budget.
+// Parallel physical edges count separately. The graph has fewer edges than
+// UINT32_MAX, leaving two sentinels in each adjacency slot.
+class SoleFlowEdge {
+ public:
+  void Add(std::uint32_t edge) { index_ = index_ == kNone ? edge : kMultiple; }
+  void Reset() { index_ = kNone; }
+  [[nodiscard]] FlowLink Only() const { return index_ < kMultiple ? FlowLink(index_) : FlowLink{}; }
+  [[nodiscard]] bool Is(std::uint32_t edge) const { return index_ < kMultiple && index_ == edge; }
+
+ private:
+  static constexpr auto kNone = std::numeric_limits<std::uint32_t>::max();
+  static constexpr auto kMultiple = kNone - 1;
+  std::uint32_t index_ = kNone;
+};
+
 class FlowReachability {
  public:
+  struct Adjacency {
+    std::vector<std::uint8_t> points;
+    std::vector<SoleFlowEdge> incoming;
+  };
   FlowReachability() = default;
   FlowReachability(FlowReachability&&) noexcept = default;
   FlowReachability& operator=(FlowReachability&&) noexcept = default;
   [[nodiscard]] static FlowReachability FromDominance(
-      const RecoveryFlow&, const FlowDominance&, TreeCheckBudget&);
-  [[nodiscard]] std::size_t Bytes() const { return points_.capacity() * sizeof(std::uint8_t); }
-  [[nodiscard]] std::vector<std::uint8_t> Take(const RecoveryFlow&);
+      const RecoveryFlow&, const FlowDominance&, std::vector<SoleFlowEdge>&&, TreeCheckBudget&);
+  [[nodiscard]] std::size_t Bytes() const {
+    return adjacency_.points.capacity() * sizeof(std::uint8_t) +
+        adjacency_.incoming.capacity() * sizeof(SoleFlowEdge);
+  }
+  [[nodiscard]] Adjacency Take(const RecoveryFlow&);
  private:
   const RecoveryFlow* owner_ = nullptr;
   std::size_t edges_ = 0;
   FlowPoint entry_;
-  std::vector<std::uint8_t> points_;
+  Adjacency adjacency_;
 };
 struct FlowInitializationId {std::uint32_t value;auto operator<=>(const FlowInitializationId&)const=default;};
 enum class FlowInitializationValue : std::uint8_t {kUninitialized,kInitialized};

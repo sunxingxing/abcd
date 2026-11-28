@@ -80,24 +80,27 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
 }
 
 FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
-    const FlowDominance& dominance, TreeCheckBudget& budget) {
-  RequireTree(dominance.owner == &flow && dominance.tree.nodes.size() == flow.events.size(),
+    const FlowDominance& dominance, std::vector<SoleFlowEdge>&& incoming, TreeCheckBudget& budget) {
+  RequireTree(dominance.owner == &flow && dominance.tree.nodes.size() == flow.events.size() &&
+      incoming.size() == flow.events.size(),
               TreeStructureError::kOwnership);
   FlowReachability result;
   result.owner_ = &flow;
   result.edges_ = flow.edges.size();
   result.entry_ = flow.entry;
-  budget.Array(result.points_, flow.events.size());
+  auto& points = result.adjacency_.points;
+  budget.Array(points, flow.events.size());
   budget.Step(flow.events.size());
-  for (std::size_t i = 0; i < result.points_.size(); ++i)
-    result.points_[i] = dominance.tree.nodes[i].begin != 0;
+  for (std::size_t i = 0; i < points.size(); ++i)
+    points[i] = dominance.tree.nodes[i].begin != 0;
+  result.adjacency_.incoming = std::move(incoming);
   return result;
 }
-std::vector<std::uint8_t> FlowReachability::Take(const RecoveryFlow& flow) {
+FlowReachability::Adjacency FlowReachability::Take(const RecoveryFlow& flow) {
   RequireTree(owner_ == &flow && edges_ == flow.edges.size() && entry_ == flow.entry &&
-      points_.size() == flow.events.size(), TreeStructureError::kOwnership);
+      adjacency_.points.size() == flow.events.size(), TreeStructureError::kOwnership);
   owner_ = nullptr;
-  return std::move(points_);
+  return std::move(adjacency_);
 }
 
 }

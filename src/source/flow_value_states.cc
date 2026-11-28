@@ -16,9 +16,12 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const auto count=flow.events.size();
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     std::pmr::vector<FlowPoint> pending(&memory);
+    std::vector<SoleFlowEdge> parents;
     if (reached) {
       budget.Admit(reached->Bytes(), 1);
-      result.reachable = reached->Take(flow);
+      auto adjacency = reached->Take(flow);
+      result.reachable = std::move(adjacency.points);
+      parents = std::move(adjacency.incoming);
     } else {
       budget.Array(result.reachable, count);
       if (count) {
@@ -78,16 +81,18 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
       };
       return unchanged(scopes.events)&&unchanged(scopes.loop_events);
     };
-    std::pmr::vector<FlowLink> parents(&memory);
-    parents.resize(count);budget.Step(count);
+    if (!reached) budget.Array(parents, count);
     for(std::size_t i=0;i<count;++i) {
       budget.Step();if(!result.reachable[i])continue;
-      std::size_t degree=0;FlowLink only;
-      for(auto edge=flow.events[i].incoming;edge;edge=flow.edges[*edge].incoming) {
-        budget.Step();if(result.reachable[flow.edges[*edge].from.value]){++degree;only=edge;}
+      if (!reached) for (auto edge = flow.events[i].incoming; edge; edge = flow.edges[*edge].incoming) {
+        budget.Step();
+        if (result.reachable[flow.edges[*edge].from.value]) parents[i].Add(*edge);
       }
-      if(FlowPoint{static_cast<std::uint32_t>(i)}!=flow.entry&&degree==1&&same_context(flow.edges[*only]))parents[i]=only;
-      else pending.push_back({static_cast<std::uint32_t>(i)});
+      const auto parent = parents[i].Only();
+      if (FlowPoint{static_cast<std::uint32_t>(i)} == flow.entry || !parent || !same_context(flow.edges[*parent])) {
+        parents[i].Reset();
+        pending.push_back({static_cast<std::uint32_t>(i)});
+      }
     }
     struct Action {FlowPoint point;SymbolId binding;auto operator<=>(const Action&)const=default;};
     std::pmr::vector<Action> actions(&memory);
@@ -137,7 +142,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     while(!pending.empty()) {
       budget.Step();const auto point=pending.back();pending.pop_back();++visited;
       auto& state=states[point.value];
-      if(const auto parent=parents[point.value]) {
+      if(const auto parent=parents[point.value].Only()) {
         const auto& edge=flow.edges[*parent];state=states[edge.from.value];++state.depth;
         for(const auto& action:actions_at(edge.from)) {
           budget.Step();state.map=set(set,state.map,0,flow.bindings.size(),action.binding,point);
@@ -145,7 +150,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         if(flow.events[edge.from.value].MayInvokeUserCode(edge.completion))state.callback=point;
       } else state.root=point;
       for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        budget.Step();const auto target=flow.edges[*edge].to;if(parents[target.value]==edge)pending.push_back(target);
+        budget.Step();const auto target=flow.edges[*edge].to;if(parents[target.value].Is(*edge))pending.push_back(target);
       }
     }
     std::size_t reached=0;for(const auto value:result.reachable){budget.Step();reached+=value!=0;}
@@ -187,7 +192,9 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     // Only the canonical state maps survive into publication. The traversal
     // vectors and action index own no facts needed by the output.
     decltype(pending){std::move(pending)};
+    const auto parent_bytes = parents.capacity() * sizeof(SoleFlowEdge);
     decltype(parents){std::move(parents)};
+    budget.Release(parent_bytes);
     decltype(actions){std::move(actions)};
     decltype(action_offsets){std::move(action_offsets)};
     decltype(queries){std::move(queries)};
