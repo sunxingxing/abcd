@@ -21,8 +21,8 @@ class RecoveryWorklist {
     return {};
   }
  private:
-  // InitialValues and Bindings are indivisible ordered prerequisites of the
-  // demand group, not independently queued opportunities. Priority affects
+  // Binding retirement follows its value cleanup in the demand group.
+  // Priority affects
   // scheduling only; every changed input reschedules its consumers, including
   // the producer itself. Resume after the last consumer instead of restarting
   // at the first pass after each edit; pending consumers cannot be starved by

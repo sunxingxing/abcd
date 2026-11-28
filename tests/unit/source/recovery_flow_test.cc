@@ -195,7 +195,6 @@ void DependencyWorklist() {
     RecoveryWorklist queue(stage);std::vector<Pass> initial;
     while(const auto next=queue.Next())initial.push_back(*next);
     for(const auto pass:initial)Check(RecoveryPassAllowed(pass,stage));
-    Check(std::ranges::find(initial,Pass::kInitialValues)==initial.end());
     Check(std::ranges::find(initial,Pass::kBindings)==initial.end());
     queue.Changed({});Check(!queue.Next());
     for(const auto domain:{D::kValues,D::kExecution,D::kDefinitions,D::kStorage,D::kNames,D::kGrammar}) {
@@ -311,7 +310,7 @@ void SemanticBackEdges() {
 }
 void DomainStableAttempts() {
   TestRecoverySchedule schedule;
-  for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kInitialValues,RecoveryPass::kBindings}) {
+  for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kBindings}) {
     schedule.Start(pass);Check(!schedule.Finish());
   }
   schedule.EnterStorage();
@@ -1309,13 +1308,13 @@ void InitialValueObligations() {
       flow.discarded.push_back({{2},required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert,
           modeled?std::optional{SymbolId{0}}:std::nullopt,ExprId{7}});
       demand.definitions={std::uint8_t(needed)};demand.retained={std::uint8_t(required)};
-      const auto result=std::get<InitialValueElisions>(FindDeadInitialValues(flow,demand));
+      const auto result=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
       const bool remove=!needed&&private_binding&&inert&&modeled;
-      Check(result.values.size()==std::size_t(remove));
-      if(remove)Check(result.values[0].evaluation==(required?std::optional{ExprId{7}}:std::nullopt));
-      Check(std::holds_alternative<InitialValueElisions>(FindDeadInitialValues(flow,demand,{result.allocated_bytes,result.work})));
-      Check(std::get<TreeStructureError>(FindDeadInitialValues(flow,demand,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
-      Check(std::get<TreeStructureError>(FindDeadInitialValues(flow,demand,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
+      Check(result.initial_values.size()==std::size_t(remove));
+      if(remove)Check(result.initial_values[0].evaluation==(required?std::optional{ExprId{7}}:std::nullopt));
+      Check(std::holds_alternative<DefinitionElisions>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes,result.work})));
+      Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes-1,result.work}))==TreeStructureError::kResourceLimit);
+      Check(std::get<TreeStructureError>(PlanDefinitionElisions(flow,demand,{result.allocated_bytes,result.work-1}))==TreeStructureError::kWorkLimit);
     }
   // Outlining a required RHS must survive both binding removal and later
   // dead-slot-write removal. Neither decision can erase its evaluation.
@@ -1329,6 +1328,57 @@ void InitialValueObligations() {
   flow.definitions[0].kind=FlowDefinitionKind::kUndefinedStore;flow.discarded[0].initializer.reset();
   const auto store=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
   Check(store.writes.size()==1&&store.writes[0].value==ExprId{7}&&store.statements.empty());
+
+  // Elide both values on one unchanged flow while retaining the initializer's
+  // declaration commit and the effects at both RHS occurrences.
+  flow.events.resize(2);
+  flow.events[1].discarded=DiscardedId{1};
+  flow.discarded.push_back({{3},ExpressionEvaluation::kRequired,SymbolId{0},ExprId{8}});
+  flow.definitions.push_back({{1},{0},FlowDefinitionKind::kInitializer,{},ExprId{8},StmtId{3},{},FlowWriteEffect::kInert});
+  demand.definitions.push_back(0);
+  demand.retained.push_back(1);
+  const auto together=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
+  Check(together.writes==store.writes&&together.statements.empty());
+  Check(together.initial_values.size()==1&&together.initial_values[0].statement==StmtId{3}&&
+      together.initial_values[0].evaluation==ExprId{8});
+}
+void ProjectedBindingRetirement() {
+  for (const bool keep_rhs : {false, true}) for (const bool remove_read : {false, true}) {
+    RecoveryFlow flow{};
+    flow.statements.resize(4);
+    flow.expressions.resize(4);
+    flow.events.resize(4);
+    flow.bindings = {{BindingKind::kCompilerTemporary, FlowBindingExposure::kPrivate},
+                     {BindingKind::kCompilerTemporary, FlowBindingExposure::kPrivate}};
+    flow.definitions = {{{0},{0},FlowDefinitionKind::kInitializer,{},ExprId{0},StmtId{0},ExprId{1},FlowWriteEffect::kInert},
+                        {{1},{1},FlowDefinitionKind::kUndefined,{},{},StmtId{1}}};
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.events[0].discarded = DiscardedId{0};
+    flow.events[1].definition = FlowDefinitionId{1};
+    flow.events[2].read = SymbolId{1};
+    flow.events[2].discarded = DiscardedId{1};
+    flow.events[3].read = SymbolId{0};
+    flow.events[3].discarded = DiscardedId{1};
+    flow.discarded = {{{0},ExpressionEvaluation::kRequired,SymbolId{0},ExprId{0}}, {{2}}};
+    FlowDemand demand;
+    demand.definitions = {0,0};
+    demand.retained = {std::uint8_t(keep_rhs),std::uint8_t(!remove_read)};
+    const auto edits = std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
+    auto rebuilt = flow;
+    rebuilt.definitions[0].kind = FlowDefinitionKind::kUndefined;
+    rebuilt.definitions[0].write.reset();
+    if (!keep_rhs) rebuilt.events[0].discarded.reset();
+    if (remove_read) {
+      rebuilt.events[2].read.reset();
+      rebuilt.events[3].read.reset();
+    }
+    const auto expected = std::get<BindingElisions>(FindUnusedBindings(rebuilt,demand));
+    Check(std::get<TreeStructureError>(FindUnusedBindings(rebuilt,demand,edits,{})) ==
+          TreeStructureError::kOwnership);
+    const auto actual = std::get<BindingElisions>(FindUnusedBindings(flow,demand,edits,{}));
+    Check(actual.declarations==expected.declarations);
+    Check(actual.declarations.size()==(remove_read?2U:0U));
+  }
 }
 void DefinitionSites() {
   // Cartesian semantic obligations: site representation cannot decide whether
@@ -1346,6 +1396,7 @@ void DefinitionSites() {
       const auto result=std::get<DefinitionElisions>(PlanDefinitionElisions(flow,demand));
       const bool remove=!needed&&inert&&(kind==FlowDefinitionKind::kAssignment||kind==FlowDefinitionKind::kUndefinedStore);
       Check(result.writes.size()==std::size_t(remove));
+      Check(result.initial_values.empty()); // Value-only graphs lack binding exposure.
       if(remove) {
         Check(result.writes[0].site==(statement?FlowReferenceSite{StmtId{4}}:FlowReferenceSite{ExprId{3}}));
         Check(result.writes[0].value==flow.definitions[0].value);
@@ -2334,7 +2385,7 @@ void StorageScopePreference() {
 }
 void SnapshotCheckpoints() {
   const auto rejects=[](const auto& action){try{action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}};
-  const auto cleanup=[](TestRecoverySchedule& schedule){for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kInitialValues,RecoveryPass::kBindings}){schedule.Start(pass);Check(!schedule.Finish());}};
+  const auto cleanup=[](TestRecoverySchedule& schedule){for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kBindings}){schedule.Start(pass);Check(!schedule.Finish());}};
   for(unsigned count:{0U,1U,200U,201U,400U,800U})for(bool changes:{false,true}) {
     TestRecoverySchedule schedule;Check(rejects([&]{schedule.Start(RecoveryPass::kSnapshots);}));
     cleanup(schedule);schedule.EnterStorage();Check(rejects([&]{schedule.EnterReadValues();}));
@@ -2361,8 +2412,6 @@ void SnapshotCheckpoints() {
   // Even a no-op cleanup must finish its ordered owners before another pass.
   TestRecoverySchedule clean;cleanup(clean);clean.EnterStorage();
   clean.Start(RecoveryPass::kDeadDefinitions);Check(!clean.Finish());
-  Check(rejects([&]{clean.Start(RecoveryPass::kSnapshots);}));
-  clean.Start(RecoveryPass::kInitialValues);Check(!clean.Finish());
   Check(rejects([&]{clean.Start(RecoveryPass::kSnapshots);}));
   clean.Start(RecoveryPass::kBindings);Check(!clean.Finish());
   clean.Start(RecoveryPass::kSnapshots);Check(!clean.Finish());
@@ -2852,7 +2901,7 @@ void StatementEntryOracle() {
   }
   const auto rejects=[](const auto& action){try{action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}};
   TestRecoverySchedule schedule;Check(rejects([&]{schedule.Start(RecoveryPass::kStatementValues);}));
-  const auto cleanup=[&]{for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kInitialValues,RecoveryPass::kBindings}){schedule.Start(pass);Check(!schedule.Finish());}};
+  const auto cleanup=[&]{for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kBindings}){schedule.Start(pass);Check(!schedule.Finish());}};
   cleanup();schedule.EnterStorage();schedule.Start(RecoveryPass::kSnapshots);Check(!schedule.Finish());schedule.EnterReadValues();
   Check(rejects([&]{schedule.Start(RecoveryPass::kStatementValues);}));
   schedule.Start(RecoveryPass::kBindingValues);Check(schedule.Commit());Check(schedule.Finish());
@@ -2869,7 +2918,7 @@ void InitializationInvalidation() {
     try {action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}
   };
   const auto cleanup=[](TestRecoverySchedule& schedule) {
-    for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kInitialValues,RecoveryPass::kBindings}) {
+    for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kBindings}) {
       schedule.Start(pass);Check(!schedule.Finish());
     }
   };
@@ -2878,7 +2927,7 @@ void InitializationInvalidation() {
   const std::array obligations{
       RecoveryPass::kDeclarations,RecoveryPass::kConstants,RecoveryPass::kBindingValues,
       RecoveryPass::kAliases,RecoveryPass::kStoredResults,RecoveryPass::kDeadDefinitions,
-      RecoveryPass::kInitialValues,RecoveryPass::kBindings,RecoveryPass::kSnapshots,
+      RecoveryPass::kBindings,RecoveryPass::kSnapshots,
       RecoveryPass::kStorage,RecoveryPass::kInertStatements,RecoveryPass::kInertOperands,
       RecoveryPass::kStatementValues,RecoveryPass::kLoopInitializers,RecoveryPass::kLoopDeclarations,RecoveryPass::kDeclarationKinds};
   for(const auto pass:obligations)for(bool commit:{false,true}) {
@@ -2895,9 +2944,8 @@ void InitializationInvalidation() {
         }
       }
     }
-    if(pass==RecoveryPass::kInitialValues||pass==RecoveryPass::kBindings) {
+    if(pass==RecoveryPass::kBindings) {
       schedule.Start(RecoveryPass::kDeadDefinitions);Check(!schedule.Finish());
-      if(pass==RecoveryPass::kBindings){schedule.Start(RecoveryPass::kInitialValues);Check(!schedule.Finish());}
     }
     const auto source=schedule.Revision();
     schedule.Start(pass);schedule.RequireCurrent(source);
@@ -2949,7 +2997,7 @@ void StablePassAttempts() {
     // A modifying attempt never certifies its own new projection as stable.
     Check(!attempt(Pass::kStoredResults,false));
     Check(attempt(Pass::kStoredResults,false));Check(runs==4);
-    for(const auto pass:{Pass::kDeadDefinitions,Pass::kInitialValues,Pass::kBindings})Check(!attempt(pass,false));
+    for(const auto pass:{Pass::kDeadDefinitions,Pass::kBindings})Check(!attempt(pass,false));
     Check(!schedule.DemandCleanupNeeded());
     // Stage legality and prerequisite checks remain mandatory, but unchanged
     // semantic inputs retain their no-op certificate across the barrier.
@@ -2963,15 +3011,14 @@ void StablePassAttempts() {
 }
 void PassPrerequisites() {
   using Pass=RecoveryPass;using Barrier=RecoveryBarrier;
-  const std::vector<Pass> cleanup{Pass::kDeadDefinitions,Pass::kInitialValues,Pass::kBindings};
+  const std::vector<Pass> cleanup{Pass::kDeadDefinitions,Pass::kBindings};
   const auto rejects=[](const auto& action){try{action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}};
   const auto commit=[](Pass pass,unsigned changes) {
     switch(pass) {
       case Pass::kDeadDefinitions:return bool(changes&1U);
-      case Pass::kInitialValues:return bool(changes&2U);
-      case Pass::kBindings:return bool(changes&4U);
-      case Pass::kBindingValues:return bool(changes&8U);
-      case Pass::kSnapshots:return bool(changes&16U);
+      case Pass::kBindings:return bool(changes&2U);
+      case Pass::kBindingValues:return bool(changes&4U);
+      case Pass::kSnapshots:return bool(changes&8U);
       default:Check(false);return false;
     }
   };
@@ -2989,7 +3036,7 @@ void PassPrerequisites() {
     }
     return trace;
   };
-  for(unsigned changes=0;changes<32;++changes) {
+  for(unsigned changes=0;changes<16;++changes) {
     for(const auto consumer:{Pass::kDeclarations,Pass::kAliases}) {
       TestRecoverySchedule schedule;
       Check(rejects([&]{schedule.Start(consumer);}));
@@ -3015,8 +3062,8 @@ void PassPrerequisites() {
       Check(prepare(schedule,Barrier::kReadValues,changes)==expected);schedule.Arrive(Barrier::kReadValues);
       if(resumed){schedule.Start(Pass::kDeadDefinitions);Check(!schedule.Finish());}
       Check(rejects([&]{schedule.Start(Pass::kStatementValues);}));
-      expected=resumed?std::vector<Pass>{Pass::kInitialValues,Pass::kBindings}:std::vector<Pass>{};
-      expected.push_back(Pass::kBindingValues);if(changes&8U)expected.insert(expected.end(),cleanup.begin(),cleanup.end());
+      expected=resumed?std::vector<Pass>{Pass::kBindings}:std::vector<Pass>{};
+      expected.push_back(Pass::kBindingValues);if(changes&4U)expected.insert(expected.end(),cleanup.begin(),cleanup.end());
       Check(prepare(schedule,Pass::kStatementValues,changes)==expected);
       schedule.Start(Pass::kStatementValues);Check(schedule.Commit());Check(schedule.Finish());
       Check(prepare(schedule,Barrier::kGrammar,changes)==cleanup);schedule.Arrive(Barrier::kGrammar);
@@ -3025,8 +3072,6 @@ void PassPrerequisites() {
     }
     TestRecoverySchedule pending;
     pending.Start(Pass::kDeadDefinitions);Check(!pending.Finish());
-    Check(!pending.Prerequisite(Pass::kInitialValues));
-    pending.Start(Pass::kInitialValues);Check(!pending.Finish());
     Check(prepare(pending,Pass::kAliases,changes)==std::vector<Pass>{Pass::kBindings});
     Check(!pending.Prerequisite(Pass::kAliases));
   }
@@ -3045,7 +3090,7 @@ void PassContracts() {
     try {action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}
   };
   const auto cleanup=[](TestRecoverySchedule& schedule) {
-    for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kInitialValues,RecoveryPass::kBindings}) {
+    for(const auto pass:{RecoveryPass::kDeadDefinitions,RecoveryPass::kBindings}) {
       schedule.Start(pass);Check(!schedule.Finish());
     }
   };
@@ -3121,13 +3166,10 @@ void PassContracts() {
   }
   TestRecoverySchedule unfinished;
   Check(rejects([&]{unfinished.Start(RecoveryPass::kAliases);}));
-  Check(rejects([&]{unfinished.Start(RecoveryPass::kInitialValues);}));
   Check(rejects([&]{unfinished.Start(RecoveryPass::kBindings);}));
   unfinished.Start(RecoveryPass::kDeadDefinitions);Check(!unfinished.Finish());
-  Check(rejects([&]{unfinished.Start(RecoveryPass::kBindings);}));
   Check(rejects([&]{unfinished.Start(RecoveryPass::kConstants);}));
   Check(rejects([&]{unfinished.EnterStorage();}));
-  unfinished.Start(RecoveryPass::kInitialValues);Check(!unfinished.Finish());
   unfinished.Start(RecoveryPass::kBindings);Check(!unfinished.Finish());
   Check(!unfinished.DemandCleanupNeeded());
   unfinished.Start(RecoveryPass::kAliases);unfinished.RequireFact(RecoveryFact::kFlow);
@@ -3769,4 +3811,4 @@ int main(int argc,char** argv){
   if(argc==2&&std::string_view(argv[1])=="--activation") {
     CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();return 0;
   }
-  ScopedCopyRoots();ScopedCopyOracle();InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();InitializedRepresentatives();GroupRepresentatives();ReadConstants();StorageScopePreference();AvailableCopyOracle();TransitiveCopyOracle();CompletionCycles();LocalCompletionOracle();StatementObservationOracle();StatementEntryOracle();InitializationInvalidation();PassContracts();PassPrerequisites();StablePassAttempts();SnapshotCheckpoints();StableValues();ExpressionConstants();ConstantEquations();SourceScopeOracle();BindingNameOracle();SourceNameOracle();RetirementOracle();SpellingOracle();StorageNameOracle();StoragePrerequisitePreference();StorageInitializationSubsets();StorageNameHoles();InitialValueObligations();DefinitionSites();DeclarationValues();GroupOracle();RefinedInitializations();ActualRecoveryChanges();DomainStableAttempts();ProgressWitnesses();DependencyWorklist();SemanticBackEdges();BindingMapNormalization();AllocationOrdering();UniversalObservations();CompletionDominance();PreservedInitializations();SourceEvents();BindingPreferenceInputs();SmallGraphs();DemandGraphs();Scaling();}
+  ScopedCopyRoots();ScopedCopyOracle();InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();InitializedRepresentatives();GroupRepresentatives();ReadConstants();StorageScopePreference();AvailableCopyOracle();TransitiveCopyOracle();CompletionCycles();LocalCompletionOracle();StatementObservationOracle();StatementEntryOracle();InitializationInvalidation();PassContracts();PassPrerequisites();StablePassAttempts();SnapshotCheckpoints();StableValues();ExpressionConstants();ConstantEquations();SourceScopeOracle();BindingNameOracle();SourceNameOracle();RetirementOracle();SpellingOracle();StorageNameOracle();StoragePrerequisitePreference();StorageInitializationSubsets();StorageNameHoles();InitialValueObligations();ProjectedBindingRetirement();DefinitionSites();DeclarationValues();GroupOracle();RefinedInitializations();ActualRecoveryChanges();DomainStableAttempts();ProgressWitnesses();DependencyWorklist();SemanticBackEdges();BindingMapNormalization();AllocationOrdering();UniversalObservations();CompletionDominance();PreservedInitializations();SourceEvents();BindingPreferenceInputs();SmallGraphs();DemandGraphs();Scaling();}
