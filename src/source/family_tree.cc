@@ -16,6 +16,7 @@
 #include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
 #include "normal_plan_checks.h"
+#include "effect_order.h"
 #include "abcd/analysis/dominators.h"
 #include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_flow.h"
@@ -504,6 +505,14 @@ class FamilyTrees {
         std::size_t bytes = 0;
         ~MemberCharge() { available += bytes; }
       } inputs_charge{left_.bytes, syntaxes_[i].allocated_bytes};
+      MemberCharge effect_order_charge{left_.bytes};
+      std::optional<ScopedEffectOrder> effect_order;
+      if (phase) {
+        effect_order.emplace(graph, left_.bytes);
+        const auto bytes = effect_order->Bytes();
+        Admit(bytes, 1);
+        effect_order_charge.bytes = bytes;
+      }
       auto local_aliases = std::move(normal_aliases_[i]);
       normal_aliases_[i].reset();
       if (local_aliases) inputs_charge.bytes += local_aliases->allocated_bytes;

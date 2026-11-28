@@ -31,6 +31,34 @@ struct EffectOrder {
   [[nodiscard]] bool Before(const analysis::ValueProgram&, analysis::OpId,
       analysis::WorkBlockId, std::uint32_t) const;
 };
+// Lives only while a family member lends an immutable graph. Cache the last
+// exact language-effect projection with the same owners and anchors.
+// Reserve Bytes() for the scope; each caller owns and pays for its result.
+class ScopedEffectOrder {
+ public:
+  ScopedEffectOrder(const analysis::ValueProgram&, std::size_t available_bytes);
+  ~ScopedEffectOrder();
+  ScopedEffectOrder(const ScopedEffectOrder&) = delete;
+  ScopedEffectOrder& operator=(const ScopedEffectOrder&) = delete;
+  [[nodiscard]] std::size_t Bytes() const { return bytes_; }
+
+ private:
+  friend std::variant<EffectOrder, analysis::ValueAvailabilityError> BuildEffectOrder(
+      const analysis::ValueProgram&, analysis::SemanticBudget,
+      std::span<const analysis::OpId>, std::span<const ExecutionAnchor>,
+      std::span<const analysis::OpId>);
+  [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
+  void Clear();
+  inline static thread_local ScopedEffectOrder* active_ = nullptr;
+  const analysis::ValueProgram& graph_;
+  const analysis::IrRevision revision_;
+  const analysis::CfgRevision cfg_revision_;
+  ScopedEffectOrder* previous_;
+  std::size_t bytes_ = 0;
+  std::vector<analysis::OpId> owners_;
+  std::vector<ExecutionAnchor> anchors_;
+  std::optional<EffectOrder> order_;
+};
 // Structural execution order only: selected events, not a language-effect
 // projection. Ignored calls/reads remain real and require a separate proof.
 struct ExecutionAnchorOrder {

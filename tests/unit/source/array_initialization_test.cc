@@ -348,6 +348,39 @@ void AnchorBranches() {
   anchors[0] = anchors[6] = ExecutionAnchor::kRequired;
   Check(std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0] == OpId{6});
   Check(!std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)).after[0]);
+  {
+    const auto baseline = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
+    const ScopedEffectOrder cache(sample.graph, SemanticBudget{}.bytes);
+    Check(cache.Bytes() != 0);
+    const auto first = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
+    const auto reuse = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
+    Check(first.work >= baseline.work && reuse.work < baseline.work);
+    Check(reuse.first == baseline.first && reuse.before == baseline.before &&
+          reuse.after == baseline.after && reuse.normal_return == baseline.normal_return &&
+          reuse.position == baseline.position && reuse.completions == baseline.completions);
+    const auto copy = sample.graph;
+    Check(std::get<EffectOrder>(BuildEffectOrder(copy)).work == baseline.work);
+    Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, {0, reuse.work})) ==
+          ValueAvailabilityError::kResourceLimit);
+    std::vector<OpId> owners(sample.graph.ops.size());
+    for (std::uint32_t i = 0; i < owners.size(); ++i) owners[i] = OpId{i};
+    owners[2] = owners[4] = OpId{6};
+    const auto different = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners));
+    Check(different.after[0] == OpId{6} && different.after != reuse.after);
+    Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, owners)).work < different.work);
+    owners[2] = OpId{static_cast<std::uint32_t>(sample.graph.ops.size())};
+    Check(std::get<ValueAvailabilityError>(BuildEffectOrder(sample.graph, {}, owners)) ==
+          ValueAvailabilityError::kInvalidGraph);
+    const auto anchored = std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors));
+    Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph, {}, {}, anchors)).work < anchored.work);
+    // Anchor-only queries and changed language-effect anchors have different
+    // semantics. An old result may not hide either change.
+    anchors[2] = ExecutionAnchor::kRequired;
+    Check(std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0] != OpId{6});
+    anchors[2] = ExecutionAnchor::kNone;
+    ++sample.graph.cfg_revision.value;
+    Check(std::get<EffectOrder>(BuildEffectOrder(sample.graph)).work == baseline.work);
+  }
   // A structural join never discharges either callback's source effects.
   Check(std::get<ArrayInitializationError>(BuildArrayInitializations(sample.graph,
       kSourceContract, sample.Constants(), sample.names)) == ArrayInitializationError::kOrder);
@@ -355,6 +388,21 @@ void AnchorBranches() {
   Check(!std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0]);
   sample.graph.edges[3].target = {2};
   Check(!std::get<ExecutionAnchorOrder>(BuildExecutionAnchorOrder(sample.graph, anchors)).next[0]);
+}
+void EffectCacheScaling() {
+  for (bool split : {false, true}) {
+    std::uint64_t previous = 0;
+    for (auto count : {200U, 201U, 400U, 800U}) {
+      auto sample = Make(count, true, split);
+      const auto baseline = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
+      const ScopedEffectOrder cache(sample.graph, SemanticBudget{}.bytes);
+      Check(std::holds_alternative<EffectOrder>(BuildEffectOrder(sample.graph)));
+      const auto reused = std::get<EffectOrder>(BuildEffectOrder(sample.graph));
+      Check(reused.before == baseline.before && reused.after == baseline.after);
+      Check(reused.work < baseline.work && (previous == 0 || reused.work < 3 * previous));
+      previous = reused.work;
+    }
+  }
 }
 void NestedArrays() {
   const auto make = [](std::uint32_t depth, bool split, bool observe, bool mixed) {
@@ -641,6 +689,7 @@ int main() {
 
   AnchorBranches();
   AnchorOrder();
+  EffectCacheScaling();
   NestedArrays();
   LateCounterexamples();
   Trees();
