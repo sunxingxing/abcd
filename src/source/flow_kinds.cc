@@ -2,9 +2,11 @@
 #include "method_performance.h"
 #include "flow_kinds.h"
 #include "recovery_projection.h"
+#include "recovery_scratch.h"
 #include "expression_children.h"
 #include "truth_domains.h"
 #include <algorithm>
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -61,7 +63,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const auto event_node=[&](FlowPoint point){return NodeId{static_cast<std::uint32_t>(event_offset+point.value)};};
     // The projection's equations stay fixed while their values and the
     // executable completions widen. Resolve aliases and overrides once for
-    // both dependency passes and every later worklist visit.
+    // dependency construction and every later worklist visit.
     std::vector<FlowValueEquation> equations;
     budget.Array(equations, expressions);
     for (std::uint32_t i = 0; i < expressions; ++i) {
@@ -408,13 +410,14 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         guard={};
       }
     };
-    std::size_t edges=0,constant_count=0,invalidation_count=0;
-    inputs([&](NodeId,NormalValueDomain){++constant_count;},[&](NodeId,NodeId,DependencyKind,std::optional<FlowDefinitionId>){++edges;},[&](NodeId){++invalidation_count;});
-    RequireTree(edges<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-    std::vector<Dependency> dependencies;budget.Array(dependencies,edges);
-    std::vector<Constant> constants;budget.Array(constants,constant_count);
+    // Emit rows in source order once. Segmented storage keeps their indices
+    // stable and avoids copying live rows on growth. Charge blocks and their
+    // index tables to the same peak as the worklist and its other inputs.
+    RecoveryScratch equation_memory(budget);
+    std::pmr::deque<Dependency> dependencies(&equation_memory);
+    std::pmr::deque<Constant> constants(&equation_memory);
     struct Invalidation {NodeId target;Guard guard;FlowLink next;};
-    std::vector<Invalidation> invalidations;budget.Array(invalidations,invalidation_count);
+    std::pmr::deque<Invalidation> invalidations(&equation_memory);
     std::vector<FlowLink> guarded,constant_heads,invalidation_heads,incoming;
     std::vector<std::uint8_t> propagated_invalidation;budget.Array(propagated_invalidation,count);
     budget.Array(incoming,value_count);budget.Array(invalidation_heads,completion?flow.edges.size():0);
@@ -424,7 +427,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     budget.Array(guarded,completion?flow.edges.size():0);budget.Array(constant_heads,completion?flow.edges.size():0);
     budget.Array(executable,completion?flow.edges.size():0);budget.Array(reached,completion?events:0);
     budget.Array(resolved,completion?value_count:0);budget.Array(missing,completion?events:0);budget.Array(effects,completion?events:0);
-    std::size_t next=0,constant_next=0,invalidation_next=0,ready=0;
+    std::size_t ready=0;
     const auto enqueue=[&](NodeId id){if(!queued[id.value]){queued[id.value]=1;pending[ready++]=id;}};
     const auto invalidate=[&](NodeId id){budget.Step();if(!changed[id.value]){changed[id.value]=1;enqueue(id);}};
     const auto update=[&](NodeId id,NormalValueDomain incoming) {
@@ -434,24 +437,27 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       value=joined;truth=joined_truth;enqueue(id);
     };
     inputs([&](NodeId target,NormalValueDomain value) {
-      RequireTree(constant_next<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      const auto id=static_cast<std::uint32_t>(constant_next++);constants[id]={target,value,guard,{}};
-      if(guard.edge){constants[id].next=constant_heads[*guard.edge];constant_heads[*guard.edge]=FlowLink(id);}
+      budget.Step();
+      const FlowLink id{constants.size()};
+      auto& row = constants.emplace_back(Constant{target,value,guard,{}});
+      if(guard.edge){row.next=constant_heads[*guard.edge];constant_heads[*guard.edge]=id;}
     },[&](NodeId source,NodeId target,DependencyKind kind,std::optional<FlowDefinitionId> definition) {
-      const auto id=static_cast<std::uint32_t>(next++);
+      budget.Step();
+      const FlowLink id{dependencies.size()};
       const auto definition_link=definition?FlowLink(definition->value):FlowLink{};
-      dependencies[id]={source,target,definition_link,heads[source.value],{},{},guard,kind};
-      heads[source.value]=FlowLink(id);
+      auto& row = dependencies.emplace_back(Dependency{source,target,definition_link,heads[source.value],{},{},guard,kind});
+      heads[source.value]=id;
       if(kind==DependencyKind::kValue||kind==DependencyKind::kNumeric) {
         RequireTree(target.value<value_count,Error::kOwnership);
-        dependencies[id].input_next=incoming[target.value];incoming[target.value]=FlowLink(id);
+        row.input_next=incoming[target.value];incoming[target.value]=id;
       }
-      if(guard.edge){dependencies[id].guarded_next=guarded[*guard.edge];guarded[*guard.edge]=FlowLink(id);}
+      if(guard.edge){row.guarded_next=guarded[*guard.edge];guarded[*guard.edge]=id;}
       if(kind==DependencyKind::kEffects)++missing[target.value-event_offset];
     },[&](NodeId target) {
-      RequireTree(invalidation_next<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      const auto id=static_cast<std::uint32_t>(invalidation_next++);invalidations[id]={target,guard,{}};
-      if(guard.edge){invalidations[id].next=invalidation_heads[*guard.edge];invalidation_heads[*guard.edge]=FlowLink(id);}
+      budget.Step();
+      const FlowLink id{invalidations.size()};
+      auto& row = invalidations.emplace_back(Invalidation{target,guard,{}});
+      if(guard.edge){row.next=invalidation_heads[*guard.edge];invalidation_heads[*guard.edge]=id;}
     });
     // A raw successful-definition domain remains conditional on its entire
     // current operand/completion cone. Source edits, unknown cells and
