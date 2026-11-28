@@ -570,6 +570,7 @@ class TreePrinter {
     auto planned = family_ ? PlanPrintedClassNames(*family_, scope_, remaining_, prepared) :
         PlanPrintedClassNames(Tree(), scope_, remaining_, prepared);
     if (const auto* error = std::get_if<TreeStructureError>(&planned)) {
+      if (auto* trace = TreePrintTrace::Active()) trace->failure.cause = *error;
       if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kUnsupportedContext;
@@ -3016,6 +3017,7 @@ class TreePrinter {
       Site(TreePrintSite::kVariableProjection);
       auto planned = PrepareSourceVariables(Tree(), remaining_,Original());
       if (const auto* error = std::get_if<TreeStructureError>(&planned)) {
+        if (auto* trace = TreePrintTrace::Active()) trace->failure.cause = *error;
         if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == TreeStructureError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kUnsupportedContext;
@@ -3650,9 +3652,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
   TreePrintTrace trace;trace.failure.site=TreePrintSite::kClassNamePlanning;trace.failure.location.method=tree.creation.target;
   auto planned = PlanPrintedClassNames(tree, globals, budget);
   if (const auto* error = std::get_if<TreeStructureError>(&planned)) {
+    trace.failure.cause = *error;
     if (*error == TreeStructureError::kResourceLimit) return trace.Capture(TreePrintError::kResourceLimit);
     if (*error == TreeStructureError::kWorkLimit) return trace.Capture(TreePrintError::kWorkLimit);
-    return TreePrintError::kUnsupportedContext;
+    return trace.Capture(TreePrintError::kUnsupportedContext);
   }
   const auto& names = std::get<ClassNames>(planned);
   if (names.sendable_storage_namespace) return TreePrintError::kUnsupportedContext;

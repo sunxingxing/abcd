@@ -59,17 +59,24 @@ class SiteScan {
         creator_ = method.offset; pc_.reset(); Step();
         if (!method.code) continue;
         Step(method.code->instruction_bytes);
-        const auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(
-            file, header.profile, *method.code, {remaining_.bytes}));
-        for (const auto& instruction : body.instructions) {
-          pc_ = instruction.offset; Step();
-          const auto lifted = LiftFunctionSiteAction(instruction.decoded);
-          if (const auto* action = std::get_if<FunctionSiteAction>(&lifted)) {
-            publish(method.offset, instruction.offset, *action);
-          } else if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode) {
-            Fail(Error::kMalformedCreation);
-          }
-        }
+        const auto failure = abc::VisitMethodInstructions(
+            file, header.profile, *method.code, {remaining_.bytes},
+            [&](const abc::BodyInstruction& instruction, std::size_t scratch,
+                std::size_t& decoder_limit) {
+              pc_ = instruction.offset;
+              Step();
+              const auto lifted = LiftFunctionSiteAction(instruction.decoded);
+              if (const auto* action = std::get_if<FunctionSiteAction>(&lifted)) {
+                Admit(scratch, 1);
+                publish(method.offset, instruction.offset, *action);
+                Release(scratch);
+                decoder_limit = remaining_.bytes;
+              } else if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode) {
+                Fail(Error::kMalformedCreation);
+              }
+              return true;
+            });
+        if (failure) throw FunctionSiteFailure{*failure, creator_, failure->offset};
       }
     }
     creator_.reset(); pc_.reset();

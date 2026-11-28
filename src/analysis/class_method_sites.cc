@@ -79,19 +79,20 @@ void ScanClasses(const corpus::AbcFile& file, const abc::Header& header,
     budget.Step();
     if (!method.code) continue;
     budget.Step(method.code->instruction_bytes);
-    const auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code, {budget.Bytes()}));
-    for (const auto& instruction : body.instructions) {
-      budget.Step();
-      const auto lifted = LiftClassCreation(instruction.decoded);
-      const auto* creation = std::get_if<ClassCreation>(&lifted);
-      if (!creation) {
-        if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode)
-          throw ClassSiteFailure{ClassSiteError::kMalformedCreation};
-        continue;
-      }
-      const auto registers = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
-      publish(method.offset, instruction.offset, *creation, registers);
-    }
+    const auto failure = abc::VisitMethodInstructions(
+        file, header.profile, *method.code, {budget.Bytes()},
+        [&](const abc::BodyInstruction& instruction, std::size_t, std::size_t&) {
+          budget.Step();
+          const auto lifted = LiftClassCreation(instruction.decoded);
+          if (const auto* creation = std::get_if<ClassCreation>(&lifted)) {
+            const auto registers = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
+            publish(method.offset, instruction.offset, *creation, registers);
+          } else if (std::get<CreationError>(lifted) != CreationError::kUnsupportedOpcode) {
+            throw ClassSiteFailure{ClassSiteError::kMalformedCreation};
+          }
+          return true;
+        });
+    if (failure) throw ClassSiteFailure{*failure};
   }
 }
 template <class Visit>
