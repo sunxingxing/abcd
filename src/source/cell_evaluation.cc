@@ -371,4 +371,13 @@ std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
   if (failure) *failure = {};
   return VerifyEvaluation(graph, plan, budget, CellFlow::kPhased, failure);
 }
+std::variant<VerifiedCellEvaluation, CellEvaluationError> VerifiedCellEvaluation::Check(
+    const analysis::ValueProgram& graph, const CellEvaluation& plan,
+    analysis::SemanticBudget budget, EvaluationInputSite* failure) {
+  if (failure) *failure = {};
+  const auto checked = VerifyEvaluation(graph, plan, budget,
+      graph.phases.empty() ? CellFlow::kNormal : CellFlow::kPhased, failure);
+  if (const auto* error = std::get_if<CellEvaluationError>(&checked)) return *error;
+  return VerifiedCellEvaluation(graph, plan, std::get<std::uint64_t>(checked));
+}
 }  // namespace abcd::source

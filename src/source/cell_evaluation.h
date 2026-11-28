@@ -68,5 +68,31 @@ struct CellEvaluation {
     std::span<const CellDemand> demands = {}, EvaluationInputSite* failure = nullptr);
 [[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, analysis::SemanticBudget budget = {}, EvaluationInputSite* failure = nullptr);
+
+// Lend the identity equations checked by the cell verifier to another
+// consumer in the same verification. The graph and cell plan stay immutable.
+class VerifiedCellEvaluation {
+ public:
+  [[nodiscard]] static std::variant<VerifiedCellEvaluation, CellEvaluationError> Check(
+      const analysis::ValueProgram&, const CellEvaluation&, analysis::SemanticBudget,
+      EvaluationInputSite* = nullptr);
+  [[nodiscard]] const analysis::ValueIdentities* Identities(
+      const analysis::ValueProgram& graph, const CellEvaluation& plan) const {
+    return graph_ == &graph && plan_ == &plan && graph.revision == revision_ &&
+        graph.cfg_revision == cfg_revision_ ? &plan.identities : nullptr;
+  }
+  [[nodiscard]] std::uint64_t Work() const { return work_; }
+
+ private:
+  VerifiedCellEvaluation(const analysis::ValueProgram& graph, const CellEvaluation& plan,
+      std::uint64_t work)
+      : graph_(&graph), plan_(&plan), revision_(graph.revision),
+        cfg_revision_(graph.cfg_revision), work_(work) {}
+  const analysis::ValueProgram* graph_;
+  const CellEvaluation* plan_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  std::uint64_t work_;
+};
 }  // namespace abcd::source
 #endif

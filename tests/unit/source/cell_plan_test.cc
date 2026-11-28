@@ -377,6 +377,16 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
   }
   test::Check(fields == count);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, {})));
+  const auto verified = std::get<VerifiedCellEvaluation>(VerifiedCellEvaluation::Check(graph, *plan.cells, {}));
+  test::Check(verified.Identities(graph, *plan.cells) == &plan.cells->identities);
+  test::Check(std::holds_alternative<std::uint64_t>(
+      VerifyEvaluationAliases(graph, plan, {}, nullptr, nullptr, &verified)));
+  auto forged = plan;
+  forged.cells->identities.canonical.front() = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+  test::Check(std::get<CellEvaluationError>(VerifiedCellEvaluation::Check(graph, *forged.cells, {})) ==
+      CellEvaluationError::kInternalIdentity);
+  test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, {}, nullptr, nullptr, &verified)) ==
+      EvaluationError::kOwnership);
   if (overwrite || expose) {
     std::optional<ValueId> receiver;
     for (std::uint32_t i = 0; i < graph.values.size(); ++i)
@@ -389,6 +399,8 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
       plan.operations[i].kind = EvaluationKind::kAlias;
     }
     test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {})) == EvaluationError::kOwnership);
+    test::Check(std::get<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, {}, nullptr, nullptr, &verified)) ==
+        EvaluationError::kOwnership);
   } else {
     // Exact quota includes one exposure fixed point and a single access census.
     auto fresh = plan;

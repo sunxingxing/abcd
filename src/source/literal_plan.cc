@@ -89,16 +89,19 @@ analysis::DominatorTree Flow(const analysis::ValueProgram& graph, LiteralBudget&
     budget.Admit(dominators.nodes.capacity(), sizeof(analysis::DominatorNode));
     // Guard omission requires a fresh completed-store/owner witness, not merely
     // a caller-supplied placement. Keep catch edges and original PC identities.
+    std::optional<VerifiedCellEvaluation> verified_cells;
     if (evaluation->cells) {
-      const auto cells = VerifyPhasedCellEvaluation(graph, *evaluation->cells, budget.Remaining());
+      const auto cells = VerifiedCellEvaluation::Check(graph, *evaluation->cells, budget.Remaining());
       if (const auto* error = std::get_if<CellEvaluationError>(&cells)) {
         if (*error == CellEvaluationError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == CellEvaluationError::kWorkLimit) throw Error::kWorkLimit;
         throw Error::kFlow;
       }
-      budget.Step(std::get<std::uint64_t>(cells));
+      verified_cells = std::get<VerifiedCellEvaluation>(cells);
+      budget.Step(verified_cells->Work());
     }
-    const auto aliases = VerifyEvaluationAliases(graph, *evaluation, budget.Remaining(), &dominators);
+    const auto aliases = VerifyEvaluationAliases(graph, *evaluation, budget.Remaining(), &dominators,
+        nullptr, verified_cells ? &*verified_cells : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) {
       if (*error == EvaluationError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;

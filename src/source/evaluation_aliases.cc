@@ -613,11 +613,15 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
 
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
-    const analysis::DominatorTree* dominators, const VerifiedPhiCopies* verified) {
+    const analysis::DominatorTree* dominators, const VerifiedPhiCopies* verified,
+    const VerifiedCellEvaluation* verified_cells) {
   try {
     Require(plan.aliases.size() == graph.values.size(), Error::kOwnership);
     AliasQuota quota(budget);
-    const auto identities = IdentityFacts(graph, quota);
+    const auto* borrowed = verified_cells && plan.cells ? verified_cells->Identities(graph, *plan.cells) : nullptr;
+    Require(!verified_cells || borrowed, Error::kOwnership);
+    std::optional<ValueIdentities> independent;
+    const auto& identities = borrowed ? *borrowed : independent.emplace(IdentityFacts(graph, quota));
     const auto snapshots = ReceiverSnapshots(graph, plan, plan.cells ? &*plan.cells : nullptr, identities, quota);
     const auto uses = plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) :
         std::span<const ForOfUseDisposition>{};
