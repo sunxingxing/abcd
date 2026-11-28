@@ -35,7 +35,8 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
                   std::uint32_t tries = 0, std::uint32_t registers = 1,
                   std::uint32_t arguments = 0, BodyBudget budget = {},
                   ProfileId profile = ProfileId::kDynamic1301,
-                  bool change_metadata = false) {
+                  bool change_metadata = false,
+                  std::vector<CodeOffset>* visited = nullptr) {
   std::vector<std::uint8_t> bytes(kDynamicHeaderSize);
   CodeInfo code;
   code.offset.value = bytes.size();
@@ -59,9 +60,18 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
   auto opened = abcd::corpus::AbcFile::Open(path);
   Check(std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
   if (change_metadata) ++code.registers;
-  auto result = DecodeMethodBody(
-      *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), profile, code,
-      budget);
+  const auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
+  BodyResult result;
+  if (visited) {
+    const auto failure = VisitMethodInstructions(file, profile, code, budget,
+        [&](const BodyInstruction& instruction, std::size_t, std::size_t&) {
+          visited->push_back(instruction.offset);
+          return true;
+        });
+    if (failure) result = *failure;
+  } else {
+    result = DecodeMethodBody(file, profile, code, budget);
+  }
   // Unlink only after parsing: unlink changes ctime of an open descriptor.
   Check(unlink(path) == 0);
   return result;
@@ -157,10 +167,35 @@ void HandlesGrowingMethodsAndBudgets() {
   Check(std::get<MethodBody>(Decode(dense, {}, 0, 1, 0, {250000}))
             .instructions.size() == dense.size());
 }
+
+void VisitsInstructionsWithoutMaterializingBody() {
+  constexpr BodyBudget budget{16 * 1024};
+  const auto scan = [&](std::span<const std::uint8_t> code,
+                        std::vector<CodeOffset>& visited,
+                        std::span<const std::uint8_t> exceptions = {}) {
+    return Decode(code, exceptions, exceptions.empty() ? 0 : 1, 1, 0, budget,
+                  ProfileId::kDynamic1301, false, &visited);
+  };
+  std::vector<std::uint8_t> code(8192, 0xd5);  // nop
+  code.back() = 0x64;
+  Fails(Decode(code, {}, 0, 1, 0, budget), BodyError::kResourceLimit);
+  std::vector<CodeOffset> visited;
+  Check(std::holds_alternative<MethodBody>(scan(code, visited)));
+  Check(visited.size() == code.size() && visited.back().value == code.size() - 1);
+  const std::uint8_t branch[]{0x4d, 2, 0x64};
+  visited.clear();
+  Check(std::holds_alternative<MethodBody>(scan(branch, visited)));
+  Check((visited == std::vector<CodeOffset>{{0}, {2}}));
+  const std::uint8_t bad_branch[]{0x4d, 1, 0x64};
+  Fails(scan(bad_branch, visited), BodyError::kBranchBoundary);
+  const std::uint8_t bad_handler[]{0, 2, 1, 0, 1, 2};
+  Fails(scan(branch, visited, bad_handler), BodyError::kExceptionBoundary);
+}
 }  // namespace
 
 int main() {
   ValidatesInstructionBoundariesAndRegisters();
   PreservesExceptionOrderAndChecksRanges();
   HandlesGrowingMethodsAndBudgets();
+  VisitsInstructionsWithoutMaterializingBody();
 }

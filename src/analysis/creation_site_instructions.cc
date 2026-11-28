@@ -50,7 +50,7 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
     const auto append = [&](auto& rows, const auto& row) {
       if (rows.size() == rows.capacity()) {
         // A sparse census owns only creation sites. On growth both buffers
-        // and the current method body are live. Defer to the ordinary index
+        // and the decoder scratch are live. Defer to the ordinary index
         // scan if geometric growth cannot be admitted.
         constexpr std::size_t kGrowth = 2;
         const auto old = rows.capacity();
@@ -68,33 +68,35 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
       if (!work(1)) return {};
       if (!method.code) continue;
       if (!work(method.code->instruction_bytes)) return {};
-      const auto before_body = budget.bytes;
-      std::size_t body_bytes;
-      {
-        const auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.bytes});
-        const auto* body = std::get_if<abc::MethodBody>(&decoded);
-        if (!body || !work(body->instructions.size())) return {};
-        if (!charge(body->instructions.capacity(), sizeof(abc::BodyInstruction)) ||
-            !charge(body->tries.capacity(), sizeof(abc::TryRegion)) ||
-            !charge(body->handlers.capacity(), sizeof(abc::CatchHandler))) return {};
-        body_bytes = before_body - budget.bytes;
-        const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
-        for (const auto& instruction : body->instructions) {
-          const auto lifted_function = LiftFunctionSiteAction(instruction.decoded);
-          if (const auto* action = std::get_if<FunctionSiteAction>(&lifted_function)) {
-            if (!append(result.functions_, FunctionSiteInstruction{method.offset, instruction.offset, *action})) return {};
-          } else if (std::get<CreationError>(lifted_function) != CreationError::kUnsupportedOpcode) {
-            return {};
-          }
-          const auto lifted_class = LiftClassCreation(instruction.decoded);
-          if (const auto* action = std::get_if<ClassCreation>(&lifted_class)) {
-            if (!append(result.classes_, ClassSiteInstruction{method.offset, instruction.offset, *action, frame_size})) return {};
-          } else if (std::get<CreationError>(lifted_class) != CreationError::kUnsupportedOpcode) {
-            return {};
-          }
-        }
-      }
-      budget.bytes += body_bytes;
+      const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
+      const auto failure = abc::VisitMethodInstructions(
+          file, header.profile, *method.code, {budget.bytes},
+          [&](const abc::BodyInstruction& instruction, std::size_t scratch,
+              std::size_t& decoder_limit) {
+            if (!work(1)) return false;
+            const auto lifted_function = LiftFunctionSiteAction(instruction.decoded);
+            const auto* function_action = std::get_if<FunctionSiteAction>(&lifted_function);
+            if (!function_action &&
+                std::get<CreationError>(lifted_function) != CreationError::kUnsupportedOpcode)
+              return false;
+            const auto lifted_class = LiftClassCreation(instruction.decoded);
+            const auto* class_action = std::get_if<ClassCreation>(&lifted_class);
+            if (!class_action &&
+                std::get<CreationError>(lifted_class) != CreationError::kUnsupportedOpcode)
+              return false;
+            if (!function_action && !class_action) return true;
+            if (!charge(scratch, 1)) return false;
+            if (function_action && !append(result.functions_,
+                FunctionSiteInstruction{method.offset, instruction.offset, *function_action}))
+              return false;
+            if (class_action && !append(result.classes_,
+                ClassSiteInstruction{method.offset, instruction.offset, *class_action, frame_size}))
+              return false;
+            budget.bytes += scratch;
+            decoder_limit = budget.bytes;
+            return true;
+          });
+      if (failure) return {};
     }
     if (file.CheckUnchanged()) return {};
     return result;

@@ -393,7 +393,9 @@ int Export(const std::filesystem::path& input,
   // failure; only the planning budget is file-wide (S3).
   std::vector<structure::RecordSourcePath> source_paths;
   if (emit_source) {
-    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index);
+    // Plan the shared file namespace once, before starting record workers.
+    constexpr std::size_t kSourcePathBytes = 32 * 1024 * 1024;
+    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, kSourcePathBytes);
     if (const auto code = process_failed(0)) return *code;
     if (const auto* error = std::get_if<structure::PathError>(&planned)) {
       if (!file_failure) {

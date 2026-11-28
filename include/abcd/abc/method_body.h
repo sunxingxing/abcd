@@ -87,5 +87,26 @@ using BodyResult = std::variant<MethodBody, BodyFailure>;
                                           const CodeInfo& code,
                                           BodyBudget budget = {});
 
+// Synchronous instruction census with the same structural validation as body
+// decoding. Occurrences are provisional until the entire method is checked.
+// The visitor receives the live decoder scratch size and can reduce the shared
+// byte limit as it retains data. Returning false abandons the census.
+namespace detail {
+[[nodiscard]] std::optional<BodyFailure> VisitMethodInstructions(
+    const corpus::AbcFile&, ProfileId, const CodeInfo&, BodyBudget, void*,
+    bool (*)(void*, const BodyInstruction&, std::size_t, std::size_t&));
+}
+template <class Visitor>
+[[nodiscard]] std::optional<BodyFailure> VisitMethodInstructions(
+    const corpus::AbcFile& file, ProfileId profile, const CodeInfo& code,
+    BodyBudget budget, Visitor visitor) {
+  return detail::VisitMethodInstructions(
+      file, profile, code, budget, &visitor,
+      [](void* context, const BodyInstruction& instruction, std::size_t scratch,
+         std::size_t& bytes) {
+        return (*static_cast<Visitor*>(context))(instruction, scratch, bytes);
+      });
+}
+
 }  // namespace abcd::abc
 #endif  // ABCD_ABC_METHOD_BODY_H_

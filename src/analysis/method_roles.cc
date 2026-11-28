@@ -31,35 +31,37 @@ void Scan(const corpus::AbcFile& file, const abc::Header& header,
           const abc::MetadataIndex& index, std::size_t bytes, Use use) {
   for (const auto& method : index.methods) {
     if (!method.code) continue;
-    const auto body = Take<abc::MethodBody>(
-        abc::DecodeMethodBody(file, header.profile, *method.code, {bytes}));
-    for (const auto& instruction : body.instructions) {
-      bool constructor = false;
-      switch (instruction.decoded.opcode) {
-        case abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8:
-        case abc::Opcode::kDEFINECLASSWITHBUFFER_IMM16_ID16_ID16_IMM16_V8:
-        case abc::Opcode::
-            kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8:
-          constructor = true;
-          break;
-        case abc::Opcode::kDEPRECATED_CREATEARRAYWITHBUFFER_PREF_IMM16:
-        case abc::Opcode::kDEPRECATED_CREATEOBJECTWITHBUFFER_PREF_IMM16:
-        case abc::Opcode::
-            kDEPRECATED_DEFINECLASSWITHBUFFER_PREF_ID16_IMM16_IMM16_V8_V8:
-          throw MethodRoleFailure{MethodRoleError::kLegacyLiteral};
-        default:
-          break;
-      }
-      for (const auto& operand : std::span(instruction.decoded.operands)
-                                     .first(instruction.decoded.operand_count))
-        if (operand.kind == abc::OperandKind::kLiteralArray ||
-            (constructor && operand.kind == abc::OperandKind::kMethod))
-          use(method.offset,
-              abc::PoolIndex{static_cast<std::uint32_t>(operand.raw_bits)},
-              operand.kind == abc::OperandKind::kLiteralArray
-                  ? abc::PoolEntityKind::kLiteralArray
-                  : abc::PoolEntityKind::kMethod);
-    }
+    const auto failure = abc::VisitMethodInstructions(
+        file, header.profile, *method.code, {bytes},
+        [&](const abc::BodyInstruction& instruction, std::size_t, std::size_t&) {
+          bool constructor = false;
+          switch (instruction.decoded.opcode) {
+            case abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8:
+            case abc::Opcode::kDEFINECLASSWITHBUFFER_IMM16_ID16_ID16_IMM16_V8:
+            case abc::Opcode::
+                kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8:
+              constructor = true;
+              break;
+            case abc::Opcode::kDEPRECATED_CREATEARRAYWITHBUFFER_PREF_IMM16:
+            case abc::Opcode::kDEPRECATED_CREATEOBJECTWITHBUFFER_PREF_IMM16:
+            case abc::Opcode::
+                kDEPRECATED_DEFINECLASSWITHBUFFER_PREF_ID16_IMM16_IMM16_V8_V8:
+              throw MethodRoleFailure{MethodRoleError::kLegacyLiteral};
+            default:
+              break;
+          }
+          for (const auto& operand : std::span(instruction.decoded.operands)
+                                         .first(instruction.decoded.operand_count))
+            if (operand.kind == abc::OperandKind::kLiteralArray ||
+                (constructor && operand.kind == abc::OperandKind::kMethod))
+              use(method.offset,
+                  abc::PoolIndex{static_cast<std::uint32_t>(operand.raw_bits)},
+                  operand.kind == abc::OperandKind::kLiteralArray
+                      ? abc::PoolEntityKind::kLiteralArray
+                      : abc::PoolEntityKind::kMethod);
+          return true;
+        });
+    if (failure) throw MethodRoleFailure{*failure};
   }
 }
 std::optional<MethodRole> Role(abc::LiteralTag tag) {

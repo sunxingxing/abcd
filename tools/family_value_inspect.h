@@ -1,7 +1,7 @@
 #ifndef ABCD_TOOLS_FAMILY_VALUE_INSPECT_H_
 #define ABCD_TOOLS_FAMILY_VALUE_INSPECT_H_
 
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 #include <iosfwd>
 
 #include "abcd/abc/method_lookup.h"
