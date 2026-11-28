@@ -435,7 +435,8 @@ enum class ValueGraphError : std::uint8_t {
   kUseLink, kUseOwner, kUseRange, kDefinition, kResourceLimit
 };
 // Structural use-chain verifier only, not dominance/input/effect verification.
-// O(values + uses + ops), one byte/use scratch, charged before allocation.
+// O(values + uses + ops) time and O(1) scratch. The caller-facing admission
+// remains one byte per use.
 [[nodiscard]] std::optional<ValueGraphError> VerifyValueUses(
     const ValueProgram& program, std::size_t scratch_bytes);
 }  // namespace abcd::analysis
