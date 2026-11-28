@@ -161,6 +161,57 @@ void RetainedWrites() {
   test::Check(std::holds_alternative<DefinitionElisions>(built));
   test::Check(std::get<DefinitionElisions>(built).writes.size() == 2);
 }
+void InitializedGuardExclusion() {
+  enum class Change { kNone, kMissingRoute, kDifferentRead, kDifferentHandler, kLiveThrow };
+  for (const auto change : {Change::kNone, Change::kMissingRoute, Change::kDifferentRead,
+                           Change::kDifferentHandler, Change::kLiveThrow}) {
+    Fixture fixture(1, false);
+    auto& original = fixture.original;
+    auto& flow = fixture.flow;
+    const auto& stage = original.exception_stages.front();
+    const auto load = stage.entry;
+    const auto guard = stage.operation;
+    const auto value = *original.operations[load.value].result;
+    const auto expression = stage.root;
+    const auto read = flow.original_results[load.value]->entry;
+    const auto success = flow.original_results[load.value]->normal;
+    original.operations[guard.value].initialized_guard = OriginalInitializedGuard{load, value};
+    original.cells.emplace();
+    original.cells->bindings.push_back({{analysis::CapturedDepth{0}, {}}, SymbolId{0}, ScopeId{0}});
+    original.cells->references.resize(original.operations.size());
+    original.cells->references[load.value] = OriginalCellReference{CellId{0}, CellAccessKind::kLoad, expression};
+    flow.bindings[0].lifetime = EnclosingBindingLifetime{};
+    flow.original_cell_units.push_back(FlowOriginalUnit{{}, flow.bindings[0].lifetime, {}, {}});
+    flow.references.push_back({read, SymbolId{0}, FlowReferenceKind::kRead, expression});
+    flow.original_cell_references.resize(original.operations.size());
+    flow.original_cell_references[load.value] = FlowReferenceId{0};
+    flow.original_actions[load.value] = FlowOriginalAction{read, success, {flow.terminal, {}}};
+    flow.original_actions[guard.value].reset();
+    flow.original_exceptions.front() = FlowExcludedGuardFailure{expression, read, flow.terminal};
+    switch (change) {
+      case Change::kNone: break;
+      case Change::kMissingRoute: flow.original_exceptions.front().reset(); break;
+      case Change::kDifferentRead: flow.references.front().site = stage.assignment; break;
+      case Change::kDifferentHandler: flow.original_actions[load.value]->exceptions.thrown = success; break;
+      case Change::kLiveThrow: {
+        auto coverage = stage;
+        coverage.operation = load;
+        coverage.edge = analysis::EdgeId{1};
+        original.exception_stages.push_back(coverage);
+        original.edges.push_back({analysis::WorkBlockId{0}, coverage.handler, analysis::FlowEdgeKind::kException, 0});
+        original.exceptional_exits.push_back({load, {}, analysis::LanguageEffect::kNone, {}});
+        flow.original_exceptions.push_back(FlowOriginalException{read, flow.terminal});
+        break;
+      }
+    }
+    // The original guard cannot observe this later write. The actual load
+    // still cannot borrow that exclusion, even with the same snapshot slot.
+    bool accepted = false;
+    try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
+    catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (change == Change::kNone));
+  }
+}
 void Refusals() {
   for (unsigned mutation = 0; mutation < 9; ++mutation) {
     Fixture fixture(1, false);
@@ -195,6 +246,7 @@ int main() {
   SharedResult();
   EquivalentResultReads();
   RetainedWrites();
+  InitializedGuardExclusion();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
     std::uint64_t previous = 0;
     for (auto count : {1U, 200U, 201U, 400U, 800U}) {
