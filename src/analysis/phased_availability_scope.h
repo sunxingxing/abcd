@@ -4,11 +4,10 @@
 #include "value_flow.h"
 
 namespace abcd::analysis {
-// A synchronous evaluation may try several proposals against the same
-// immutable ValueProgram. Full-flow availability belongs to that input,
-// while execution/exception plans still check each proposal independently.
-// Keep the verified tree in this scope and reserve Bytes()/Work() before
-// invoking consumers. Nested scopes restore the prior worker-local binding.
+// Evaluation proposals and their tree consumer can share availability for an
+// immutable ValueProgram. Execution and exception plans are still checked
+// independently. Reserve Bytes()/Work() before invoking consumers. A nested
+// scope for the same graph borrows the proof and restores the prior binding.
 class PhasedAvailabilityScope {
  public:
   PhasedAvailabilityScope(const ValueProgram&, SemanticBudget);
@@ -17,15 +16,18 @@ class PhasedAvailabilityScope {
   PhasedAvailabilityScope& operator=(const PhasedAvailabilityScope&) = delete;
 
   std::size_t Bytes() const;
-  std::uint64_t Work() const { return proof_ ? proof_->work : 0; }
+  std::uint64_t Work() const { return owned_ ? owned_->work : 0; }
+  static bool Verified(const ValueProgram& graph) { return Find(graph) != nullptr; }
 
  private:
   friend std::variant<PhasedValueFlowProof, ValueAvailabilityError>
   VerifyPhasedValueFlow(const ValueProgram&, SemanticBudget);
+  static const ValueFlowProof* Find(const ValueProgram&);
   inline static thread_local const PhasedAvailabilityScope* active_ = nullptr;
   const PhasedAvailabilityScope* previous_;
   const ValueProgram& graph_;
-  std::optional<ValueFlowProof> proof_;
+  std::optional<ValueFlowProof> owned_;
+  const ValueFlowProof* proof_ = nullptr;
 };
 }  // namespace abcd::analysis
 #endif

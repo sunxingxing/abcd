@@ -53,6 +53,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
     const analysis::ExceptionRegions* exception_regions) {
+  if (flow == EvaluationFlow::kNormal && !exception_regions && !for_of &&
+      ScopedNormalEvaluation::Matches(graph, plan)) {
+    if (!budget.work) return Error::kWorkLimit;
+    return std::uint64_t{1};
+  }
   if (flow == EvaluationFlow::kPhased && !exception_regions && for_of && for_of->MatchesTreeEvaluation(graph, plan)) {
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};

@@ -15,6 +15,7 @@
 #include "derived_projection.h"
 #include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
+#include "evaluation_flow.h"
 #include "abcd/analysis/dominators.h"
 #include "../analysis/value_flow.h"
 
@@ -22,6 +23,7 @@
 #include <bit>
 #include <new>
 #include <stdexcept>
+#include <utility>
 #include "phased_capture_evaluation.h"
 
 namespace abcd::source {
@@ -737,9 +739,22 @@ class FamilyTrees {
       const auto class_storage = i == 0 && context.IsModuleEntry() && globals &&
           IsModuleFamilyDestination(globals->family_destination)
           ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+      MemberCharge availability_charge{left_.bytes};
+      std::optional<analysis::PhasedAvailabilityScope> phase_availability;
+      if (phase) {
+        phase_availability.emplace(graph, left_);
+        const auto bytes = phase_availability->Bytes();
+        Admit(bytes, 1);
+        availability_charge.bytes = bytes;
+        Step(phase_availability->Work());
+      }
+      using EvaluationResult = std::variant<EvaluationPlan, CheckedNormalEvaluation, EvaluationFailure>;
+      const auto evaluation_result = [](auto built) {
+        return std::visit([](auto& value) -> EvaluationResult { return std::move(value); }, built);
+      };
       auto evaluated =
           phase
-              ? BuildPhasedEvaluationPlan(graph, left_,
+              ? evaluation_result(BuildPhasedEvaluationPlan(graph, left_,
                                           i == 0 && !family.root_capture
                                               ? IncomingCells::kReject
                                               : IncomingCells::kConditional,
@@ -752,8 +767,8 @@ class FamilyTrees {
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
                                           phase->Phases().ExceptionControlPlan(),
                                           cell_coverage, phase->Phases().InvocationReceiverUses(),
-                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage)
-              : BuildEvaluationPlan(
+                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage))
+              : evaluation_result(CheckedNormalEvaluation::Build(
                     graph, left_,
                     i == 0 && !family.root_capture
                         ? IncomingCells::kReject
@@ -770,7 +785,7 @@ class FamilyTrees {
                                      : std::span<const ClassPrototypeRead>{},
                     array_source,
                     derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
-                    cell_coverage);
+                    cell_coverage));
       if (array_error) Fail(*array_error);
       MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
@@ -782,7 +797,11 @@ class FamilyTrees {
       // at the end of this iteration. Keep its charge through verification
       // and ABI recovery, and then return it to the family.
       MemberCharge evaluation_charge{left_.bytes};
-      auto evaluation = Take<EvaluationPlan, EvaluationFailure>(std::move(evaluated));
+      if (const auto* error = std::get_if<EvaluationFailure>(&evaluated)) Fail(*error);
+      const auto* normal = std::get_if<CheckedNormalEvaluation>(&evaluated);
+      const auto& evaluation = normal ? normal->Plan() : std::get<EvaluationPlan>(evaluated);
+      std::optional<ScopedNormalEvaluation> normal_evaluation;
+      if (normal) normal_evaluation.emplace(*normal);
       Account(evaluation);
       evaluation_charge.bytes = evaluation.allocated_bytes;
       const auto verify_deferred = [&] {
@@ -889,7 +908,7 @@ class FamilyTrees {
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
               auto replacement = Take<EvaluationPlan, EvaluationFailure>(std::move(rebuilt));
               Account(replacement);
-              evaluation = std::move(replacement);
+              std::get<EvaluationPlan>(evaluated) = std::move(replacement);
               left_.bytes += evaluation_charge.bytes;
               evaluation_charge.bytes = evaluation.allocated_bytes;
               verify_deferred();
@@ -1004,6 +1023,8 @@ class FamilyTrees {
       // No tree mutation follows the final semantic check. Reuse its actual
       // correspondence; a default-signature rewrite above replaces the proof.
       Require(constructed.flow.has_value(), FamilyTreeError::kContext);
+      phase_availability.reset();
+      left_.bytes += std::exchange(availability_charge.bytes, 0);
       auto flow = std::move(*constructed.flow);
       if (phased_derived && !member.children.empty()) {
         if (phased_receivers.empty()) {
