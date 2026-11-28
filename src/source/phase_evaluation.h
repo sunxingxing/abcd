@@ -17,8 +17,10 @@ struct PhaseEvaluationCost {
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget);
 // Source occurrence projection on an already validated graph and alias map.
+// A caller supplying copy_steps requests pure-copy identity and charges its walk.
 [[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, const analysis::OperandUse& use);
+    const EvaluationPlan& plan, const analysis::OperandUse& use,
+    std::uint64_t* copy_steps = nullptr);
 // Only after fresh evaluation verification; lookup, not a certificate. Includes
 // the same owned cross-phase references in freshly checked literal nesting,
 // and normal-flow closed pure values with independently checked single uses.

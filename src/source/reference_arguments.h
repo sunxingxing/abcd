@@ -264,12 +264,20 @@ struct ReferenceArguments {
     if (!owner || owner == kUnowned) return {};
     return analysis::OpId{owner - 1};
   }
+  bool NeedsMemberArgument(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+      const analysis::OperandUse& use) const {
+    const auto call = ArgumentCall(use);
+    const auto property = call ? MemberProperty(graph, plan, *call) : std::nullopt;
+    if (!property) return false;
+    const auto placement = BeforeLogicalFusion(graph, plan, property->value);
+    return placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue;
+  }
   // The outer reference interval verifies the inner member call and its
   // actual base occurrence. Only there does the duplicate receiver wire
   // participate as transport in selection discovery.
   bool ReceiverTransport(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-      const analysis::OperandUse& use) const {
-    return IsMemberReceiver(graph, plan, use) && ArgumentCall(use).has_value();
+      const analysis::OperandUse& use, std::uint64_t* copy_steps = nullptr) const {
+    return IsMemberReceiver(graph, plan, use, copy_steps) && ArgumentCall(use).has_value();
   }
  private:
   std::uint32_t Owning(const analysis::OperandUse& use) const {

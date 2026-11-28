@@ -236,13 +236,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto& ancestry = references();
     for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
       budget.Step(); const auto& use = graph.uses[at->value];
-      if (use.life != ValueLife::kLive) continue;
-      const auto call = ancestry.ArgumentCall(use);
-      const auto property = call ? MemberProperty(graph, evaluation, *call) : std::nullopt;
-      if (!property) continue;
-      const auto original = BeforeLogicalFusion(graph, evaluation, property->value);
-      if (original.kind == EvaluationKind::kRoot && original.temporary == TemporaryReason::kCrossRegionValue)
-        return true;
+      if (use.life == ValueLife::kLive && ancestry.NeedsMemberArgument(graph, evaluation, use)) return true;
     }
     return false;
   };
