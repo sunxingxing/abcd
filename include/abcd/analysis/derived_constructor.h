@@ -17,6 +17,7 @@
 
 namespace abcd::analysis {
 struct SemanticMethod;
+struct LocalSsa;
 struct SuperForward {
   abc::RegisterId constructor;
 };
@@ -131,12 +132,13 @@ using RangeDerivedConstructorResult =
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     DerivedConstructorBudget budget = {},
     abc::ProfileId profile = abc::ProfileId::kDynamic1301,
-    std::span<const CapturePreservation> preserved = {});
+    std::span<const CapturePreservation> preserved = {},
+    const SemanticMethod* original = nullptr, const LocalSsa* locals = nullptr);
 // The original semantic method supplies the unchanged normal topology and
 // instructions. One binding proof covers all explicit range and spread sites.
 [[nodiscard]] RangeDerivedConstructorResult ProveExplicitConstructorProtocol(
     const abc::MethodBody&, const abc::FrameLayout&, const SemanticMethod&,
-    DerivedConstructorBudget = {});
+    DerivedConstructorBudget = {}, const LocalSsa* = nullptr);
 struct SpreadDerivedConstructor {
   abc::CodeOffset super_pc;
 };
@@ -150,7 +152,8 @@ using SpreadDerivedConstructorResult =
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     DerivedConstructorBudget budget = {},
     abc::ProfileId profile = abc::ProfileId::kDynamic1301,
-    std::span<const CapturePreservation> preserved = {});
+    std::span<const CapturePreservation> preserved = {},
+    const LocalSsa* locals = nullptr);
 }  // namespace abcd::analysis
 
 #endif  // ABCD_ANALYSIS_DERIVED_CONSTRUCTOR_H_

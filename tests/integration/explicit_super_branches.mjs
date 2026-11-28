@@ -96,4 +96,56 @@ for (const [name, overrides] of [
     }
   }
 }
+function observeLexicalReceiver(Type, name, mode, foreignTarget) {
+  const events = [];
+  const marker = {};
+  const cached = {};
+  const value = {tag: 'single'};
+  const values = [value, 5];
+  values[Symbol.iterator] = function* () {
+    events.push('iterate');
+    yield value;
+    if (mode === 'iterator-error') throw marker;
+    yield 5;
+  };
+  const argument = name === 'SpreadReceiver' ? values : value;
+  const hook = function (frame) {
+    events.push([frame.length, frame[0] === hook, frame[1] === argument]);
+    if (mode === 'hook-error') throw marker;
+    if (mode === 'cached') return cached;
+    if (mode === 'primitive') return null;
+  };
+  class Alternate {}
+  const Target = foreignTarget ? Alternate : Type;
+  const first = name === 'CheckedReceiver' ? mode === 'skip' : hook;
+  try {
+    const result = Reflect.construct(Type, [first, argument], Target);
+    return {
+      cached: result === cached,
+      prototype: Object.getPrototypeOf(result) === Target.prototype,
+      captures: result.read?.call({}) === result,
+      values: result.values,
+      events,
+    };
+  } catch (error) {
+    return {thrown: error === marker ? 'marker' : error.name, events};
+  }
+}
+
+for (const [name, modes] of [
+  ['RangeReceiver', ['fresh', 'cached', 'primitive', 'hook-error']],
+  ['SpreadReceiver', ['fresh', 'cached', 'primitive', 'hook-error', 'iterator-error']],
+  ['CheckedReceiver', ['fresh', 'skip']],
+]) {
+  for (const mode of modes) {
+    for (const foreignTarget of [false, true]) {
+      assert.deepEqual(
+        observeLexicalReceiver(candidate[name], name, mode, foreignTarget),
+        observeLexicalReceiver(original[name], name, mode, foreignTarget),
+        `${name}/${mode}/${foreignTarget}`,
+      );
+      ++cases;
+    }
+  }
+}
 console.log(JSON.stringify({cases}));

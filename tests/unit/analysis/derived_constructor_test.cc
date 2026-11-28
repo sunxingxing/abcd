@@ -1,6 +1,8 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/analysis/register_effect.h"
 #include "abcd/analysis/derived_constructor.h"
+#include "abcd/analysis/environment_flow.h"
+#include "abcd/analysis/local_ssa.h"
 
 #include <array>
 #include <cstdlib>
@@ -241,6 +243,73 @@ void NativeInitializationFixtures() {
   Check(std::get<DerivedConstructorError>(ProveRangeDerivedConstructor(
             unchecked, frame)) == DerivedConstructorError::kReturn);
 }
+void LexicalReceiverFixtures() {
+  using namespace abcd;
+  using namespace analysis;
+  using abc::Opcode;
+  constexpr auto profile = abc::ProfileId::kDynamic1301;
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(4, 4, abc::CallFlags{true, true, true, true}));
+  const auto receiver = static_cast<std::uint8_t>(frame.this_value->value);
+  const auto parameter = static_cast<std::uint8_t>(frame.first_parameter.value);
+  const auto constructor = static_cast<std::uint8_t>(frame.function->value);
+  enum class CellInput { kReceiver, kForeignArm, kWriteBeforeBind };
+  for (const bool spread : {false, true}) {
+    for (const auto variant : {CellInput::kReceiver, CellInput::kForeignArm,
+                              CellInput::kWriteBeforeBind}) {
+      InitializationCode code;
+      code.Emit(Opcode::kGETUNMAPPEDARGS);
+      code.Emit(Opcode::kNEWLEXENV_IMM8, {2});
+      code.Emit(Opcode::kLDA_V8, {parameter});
+      code.Jump(Opcode::kJEQZ_IMM32, Label::kCall);
+      code.Emit(Opcode::kLDA_V8, {receiver});
+      code.Emit(Opcode::kSTLEXVAR_IMM4_IMM4, {0});
+      code.Jump(Opcode::kJMP_IMM32, Label::kTail);
+      code.Mark(Label::kCall);
+      code.Emit(Opcode::kLDA_V8,
+                {variant == CellInput::kForeignArm ? parameter : receiver});
+      code.Emit(Opcode::kSTLEXVAR_IMM4_IMM4, {0});
+      code.Mark(Label::kTail);
+      if (spread) {
+        code.Emit(Opcode::kLDA_V8, {constructor});
+        code.Emit(Opcode::kSUPERCALLSPREAD_IMM8_V8, {0, parameter});
+      } else {
+        code.Emit(Opcode::kSUPERCALLTHISRANGE_IMM8_IMM8_V8, {0, 1, parameter});
+      }
+      code.Emit(Opcode::kSTA_V8, {0});
+      if (variant == CellInput::kWriteBeforeBind)
+        code.Emit(Opcode::kSTLEXVAR_IMM4_IMM4, {0x10});
+      code.Emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      code.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {1});
+      code.Emit(Opcode::kLDA_V8, {0});
+      code.Emit(Opcode::kSTLEXVAR_IMM4_IMM4, {0});
+      code.Emit(Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+      code.Emit(Opcode::kTHROW_IFSUPERNOTCORRECTCALL_PREF_IMM8, {0});
+      code.Emit(Opcode::kRETURN);
+      const auto body = code.Decode(profile);
+      const auto input = BuildSemanticMethod(body, profile, frame.registers, {}, {}, &frame);
+      Check(std::holds_alternative<SemanticMethod>(input));
+      const auto& method = std::get<SemanticMethod>(input);
+      const auto environments = AnalyzeEnvironments(body, method.flow, frame.registers);
+      Check(std::holds_alternative<EnvironmentFlow>(environments));
+      const auto locals = BuildLocalSsa(body, method, std::get<EnvironmentFlow>(environments),
+                                      frame.registers, {}, UINT64_MAX);
+      Check(std::holds_alternative<LocalSsa>(locals));
+      const auto result = ProveExplicitConstructorProtocol(
+          body, frame, method, {}, &std::get<LocalSsa>(locals));
+      if (variant == CellInput::kReceiver) {
+        Check(std::holds_alternative<RangeDerivedConstructor>(result));
+        const auto& proof = std::get<RangeDerivedConstructor>(result);
+        Check(proof.sites.size() == 1 && proof.bindings.size() == 1);
+        Check(proof.returns.size() == 1 &&
+              proof.returns[0].receiver == ReceiverState::kInitialized);
+      } else {
+        Check(std::holds_alternative<DerivedConstructorError>(result));
+        Check(std::get<DerivedConstructorError>(result) == DerivedConstructorError::kGuard);
+      }
+    }
+  }
+}
 void InitializationFixtures() {
   using namespace abcd;
   using namespace analysis;
@@ -367,6 +436,7 @@ void InitializationFixtures() {
 
 int main() {
   NativeInitializationFixtures();
+  LexicalReceiverFixtures();
   InitializationFixtures();
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1206, abcd::abc::ProfileId::kDynamic1301, abcd::abc::ProfileId::kDynamic1202}) {
     using namespace abcd; using namespace analysis;

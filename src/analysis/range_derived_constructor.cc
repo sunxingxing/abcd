@@ -110,7 +110,8 @@ using InitializationResult = std::variant<abc::CodeOffset, DerivedConstructorErr
 InitializationResult ProveInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     DerivedConstructorBudget budget, abc::ProfileId profile,
-    std::span<const CapturePreservation> preserved, CallForm form) {
+    std::span<const CapturePreservation> preserved, CallForm form,
+    const LocalSsa* locals) {
   using Error = DerivedConstructorError;
   if (!frame.function || !frame.new_target || !frame.this_value ||
       frame.registers < frame.locals ||
@@ -212,8 +213,8 @@ InitializationResult ProveInitialization(
       return Error::kResourceLimit;
     budget.bytes -= ssa.AllocatedBytes();
     budget.work -= quota.Consumed();
-    std::optional<LocalSsa> locals;
-    if (lexical_loads) {
+    std::optional<LocalSsa> owned_locals;
+    if (lexical_loads && !locals) {
       auto built_locals = BuildLocalSsa(body, graph, ssa, frame.registers, profile,
                                        {budget.bytes}, budget.work, preserved);
       if (auto* local = std::get_if<LocalSsa>(&built_locals)) {
@@ -222,7 +223,8 @@ InitializationResult ProveInitialization(
           return Error::kResourceLimit;
         budget.bytes -= local->AllocatedBytes();
         budget.work -= local->work_units;
-        locals.emplace(std::move(*local));
+        owned_locals.emplace(std::move(*local));
+        locals = &*owned_locals;
       } else if (std::get<LocalSsaError>(built_locals) == LocalSsaError::kResourceLimit) {
         return Error::kResourceLimit;
       }
@@ -414,13 +416,15 @@ InitializationResult ProveInitialization(
 RangeDerivedConstructorResult ProveRangeDerivedConstructor(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     DerivedConstructorBudget budget, abc::ProfileId profile,
-    std::span<const CapturePreservation> preserved) {
-  const auto result = ProveInitialization(body, frame, budget, profile, preserved, CallForm::kRange);
+    std::span<const CapturePreservation> preserved, const SemanticMethod* original,
+    const LocalSsa* locals) {
+  const auto result = ProveInitialization(body, frame, budget, profile, preserved, CallForm::kRange, locals);
   if (const auto* error = std::get_if<DerivedConstructorError>(&result)) {
     if (*error == DerivedConstructorError::kResourceLimit ||
         *error == DerivedConstructorError::kFrame)
       return *error;
-    auto general = ProveRangeConstructorProtocol(body, frame, budget, profile);
+    auto general = original ? ProveExplicitConstructorProtocol(body, frame, *original, budget, locals) :
+                              ProveRangeConstructorProtocol(body, frame, budget, profile);
     if (const auto* refused = std::get_if<DerivedConstructorError>(&general);
         refused && *refused != DerivedConstructorError::kResourceLimit)
       return *error;
@@ -470,8 +474,8 @@ RangeDerivedConstructorResult ProveRangeDerivedConstructor(
 SpreadDerivedConstructorResult ProveSpreadDerivedConstructor(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     DerivedConstructorBudget budget, abc::ProfileId profile,
-    std::span<const CapturePreservation> preserved) {
-  const auto result = ProveInitialization(body, frame, budget, profile, preserved, CallForm::kSpread);
+    std::span<const CapturePreservation> preserved, const LocalSsa* locals) {
+  const auto result = ProveInitialization(body, frame, budget, profile, preserved, CallForm::kSpread, locals);
   if (const auto* error = std::get_if<DerivedConstructorError>(&result)) return *error;
   return SpreadDerivedConstructor{std::get<abc::CodeOffset>(result)};
 }

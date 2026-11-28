@@ -3,9 +3,9 @@
   "fixtures": [
     {
       "path": "tests/fixtures/isa/explicit_super_branches/branches-O0.abc",
-      "sha256": "933e23a68b6401026cc7ebe8c231302bfcd00fab0e00398fb180e93db904f7e6",
+      "sha256": "afffec83a5014a418659ad83e904b91cefe67142d0033036836f6ee181dcf9b0",
       "source": "tests/fixtures/isa/explicit_super_branches/branches.js",
-      "source_sha256": "2ccc14e0017016530cd8bc843e4233a2a5f58e61fd8e39193e5ca5bcc7107458",
+      "source_sha256": "4551840e3643be3b839a26b9095cabab5824a387e770966729608f46e10329a6",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/js/build-tools/ace-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
@@ -21,9 +21,9 @@
     },
     {
       "path": "tests/fixtures/isa/explicit_super_branches/branches-O2.abc",
-      "sha256": "4e8967c250a57859d62bd17469b3bda0c7f5fef1c39525a22cdacc0b04ee7a29",
+      "sha256": "eeb21505f77bae80b21af29b5c3fc99a39f85af3bbb5f7e7bd21d01957f886f3",
       "source": "tests/fixtures/isa/explicit_super_branches/branches.js",
-      "source_sha256": "2ccc14e0017016530cd8bc843e4233a2a5f58e61fd8e39193e5ca5bcc7107458",
+      "source_sha256": "4551840e3643be3b839a26b9095cabab5824a387e770966729608f46e10329a6",
       "command": [
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/js/build-tools/ace-loader/bin/ark/build-mac/bin/es2abc",
         "--module",
