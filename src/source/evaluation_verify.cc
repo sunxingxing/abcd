@@ -551,7 +551,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const EvaluationSequence sequence(graph, plan, sequence_budget);
     const auto& argument_prefixes = plan.argument_prefixes;
     if (!argument_prefixes.roots.empty()) {
-      Require(argument_prefixes.operands.size() == graph.uses.size() &&
+      Require(plan.receiver_uses == ReceiverUses::kMemberReference &&
+          argument_prefixes.operands.size() == graph.uses.size() &&
           argument_prefixes.owners.size() == graph.ops.size(), Error::kOwnership);
       std::size_t count = 0;
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {

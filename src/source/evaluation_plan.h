@@ -154,6 +154,10 @@ struct PhaseSelectionControl {
 // An explicit-call surface may need the saved receiver after the property
 // read. Keep that use in the common evaluation census from the start.
 enum class ReceiverUses : std::uint8_t { kMemberReference, kExplicit };
+inline ReceiverUses SelectReceiverUses(HostOperationSet host,
+    ReceiverUses base = ReceiverUses::kMemberReference) {
+  return host.Contains(HostOperation::kCallReceiver) ? ReceiverUses::kExplicit : base;
+}
 struct PhaseSelectionOperand {
   // Direct eager operands and member arguments share control ownership. A
   // member Reference additionally retains its original callee/receiver order.
@@ -740,7 +744,8 @@ BuildEvaluationPlan(
     std::span<const DeferredCellInitialization> declarations = {},
     std::span<const MemberDefinitionSite> object_definitions = {},
     std::span<const CellStorage> binding_demands = {},
-    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses);
+    EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
+    ReceiverUses receiver_uses = ReceiverUses::kMemberReference);
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.

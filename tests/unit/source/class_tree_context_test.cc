@@ -59,7 +59,7 @@ enum class ExceptionShape {
   kNestedNegate, kNestedBitNot, kNestedDeadRead, kNestedDeadArray,
   kLiteralArgument, kLiteralArrayArgument, kLiteralArguments, kGuardedCatchLoop, kUnguardedCatchLoop,
   kIteratorHostAcquire, kIteratorHostCheck, kHostCallValue, kHostCallSaved, kHostCallRange,
-  kHostCallSavedReceiver
+  kHostCallSavedReceiver, kHostCallSavedReceiverNormal
 };
 void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof = false,
          bool object_initializer = false, bool snapshot = false, std::ostream* evidence = nullptr,
@@ -76,7 +76,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const bool generator = exception == ExceptionShape::kGeneratorYield || exception == ExceptionShape::kGeneratorCatch;
   const bool generator_catch = exception == ExceptionShape::kGeneratorCatch;
   const bool hosted_iterator = exception == ExceptionShape::kIteratorHostAcquire || exception == ExceptionShape::kIteratorHostCheck;
-  const bool saved_receiver = exception == ExceptionShape::kHostCallSavedReceiver;
+  const bool normal_saved_receiver = exception == ExceptionShape::kHostCallSavedReceiverNormal;
+  const bool saved_receiver = exception == ExceptionShape::kHostCallSavedReceiver || normal_saved_receiver;
   const bool hosted_call = exception == ExceptionShape::kHostCallValue ||
       exception == ExceptionShape::kHostCallSaved || exception == ExceptionShape::kHostCallRange || saved_receiver;
   constexpr unsigned kFunctionKindShift = 8, kByteBits = 8;
@@ -206,8 +207,10 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
         // invocation. This getter and the final call share the receiver value.
         code.insert(code.end(), {op(abc::Opcode::kCALLARG0_IMM8), kCache, kStore, kReceiverCopy,
             op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), kCache, kNamePool, 0, kStore, kCallee,
+            kLoad, kCallee, op(abc::Opcode::kCALLTHIS0_IMM8_V8), kCache, kReceiverCopy,
             kLoad, kValue, op(abc::Opcode::kCALLARG0_IMM8), kCache,
-            kLoad, kCallee, op(abc::Opcode::kCALLTHIS0_IMM8_V8), kCache, kReceiverCopy});
+            op(abc::Opcode::kLDTRUE), kStore, kFirstCopy,
+            kLoad, kCallee, op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), kCache, kReceiverCopy, kFirstCopy});
       } else {
         code.insert(code.end(), {op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), kCache, kNamePool, 0, kStore, kCallee,
             kLoad, kValue, op(abc::Opcode::kCALLARG0_IMM8), kCache});
@@ -221,10 +224,12 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       }
       code.push_back(kReturn);
       const auto handler = static_cast<std::uint8_t>(code.size());
-      code.push_back(kReturn);
-      member = {kLocals, kArgs, static_cast<std::uint8_t>(code.size()), kSingleTry};
+      if (!normal_saved_receiver) code.push_back(kReturn);
+      member = {kLocals, kArgs, static_cast<std::uint8_t>(code.size()),
+          normal_saved_receiver ? std::uint8_t{0} : kSingleTry};
       member.insert(member.end(), code.begin(), code.end());
-      member.insert(member.end(), {0, handler, kSingleTry, kCatchAll, handler, 1});
+      if (!normal_saved_receiver)
+        member.insert(member.end(), {0, handler, kSingleTry, kCatchAll, handler, 1});
     }
     if (exception == ExceptionShape::kGuardedCatchLoop || exception == ExceptionShape::kUnguardedCatchLoop) {
       constexpr std::uint8_t kLocals = 3, kArgs = 4, kChoose = kLocals + 3;
@@ -819,35 +824,25 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const HostReceiverCallBinding host{u"arkCallReceiver"};
       GlobalScope globals{}; globals.receiver_call_binding = &host;
       const FamilyDestination destination{Strictness::kStrict, &globals, FunctionFragment::kClassMember};
+      if (saved_receiver) {
+        auto prepared = PreparedFamily::PrepareClass(file, header, index, lookup, roles,
+            functions, sites, range.first, identity, destination);
+        Check(std::holds_alternative<PreparedFamily>(prepared));
+        std::ostringstream output;
+        const auto printed = std::get<PreparedFamily>(prepared).PrintDraft(destination, output);
+        Check(std::holds_alternative<PrintedFamilyDraft>(printed));
+        const auto& artifact = std::get<PrintedFamilyDraft>(printed).members.front();
+        Check(!artifact.incomplete && artifact.receiver_call_binding == host.name);
+        if (evidence) *evidence << nlohmann::json{{"source", output.str()},
+            {"savedReceiver", true}, {"catch", !normal_saved_receiver}}.dump() << '\n';
+        Check(unlink(path) == 0);
+        return;
+      }
       const auto method = std::get<PhasedMethod>(PhasedMethod::Build(owner, decoded));
       auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index, owner, decoded, method.Graph(), {1}));
       auto constants = syntax.View();
       constants.host_operations = AvailableHostOperations(&globals);
       const auto input = method.TreeInput(decoded);
-      if (saved_receiver) {
-        const auto& graph = method.Graph();
-        const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject,
-            {}, {}, {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {},
-            PhaseSelectionPlacement::kExpression, EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kExplicit));
-        const auto built = BuildExceptionFunctionDraft(graph, input, plan, std::move(syntax.syntax), constants);
-        Check(std::holds_alternative<ExceptionFunctionDraft>(built));
-        const auto& tree = std::get<ExceptionFunctionDraft>(built).tree;
-        const auto call = std::ranges::find_if(tree.expressions, [](const auto& node) {
-          return std::holds_alternative<HostReceiverCallExpr>(node.expression);
-        });
-        Check(call != tree.expressions.end());
-        const auto receiver = std::get<HostReceiverCallExpr>(call->expression).receiver;
-        const auto property = std::ranges::find_if(tree.expressions, [](const auto& node) {
-          return std::holds_alternative<MemberExpr>(node.expression);
-        });
-        Check(property != tree.expressions.end());
-        const auto base = std::get<MemberExpr>(property->expression).base;
-        const auto* lookup = std::get_if<SymbolExpr>(&tree.expressions[base.value].expression);
-        const auto* invocation = std::get_if<SymbolExpr>(&tree.expressions[receiver.value].expression);
-        Check(base != receiver && lookup != nullptr && invocation != nullptr && lookup->symbol == invocation->symbol);
-        Check(unlink(path) == 0);
-        return;
-      }
       const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(method.Graph(), input, method.Evaluation(),
           std::move(syntax.syntax), constants));
       auto forged = draft.tree;
@@ -1693,7 +1688,8 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--hosted-call") {
     for (auto shape : {ExceptionShape::kHostCallValue, ExceptionShape::kHostCallSaved, ExceptionShape::kHostCallRange})
       Run(DefaultEncoding::kNone, false, false, false, &std::cout, shape);
-    Run(DefaultEncoding::kNone, false, false, false, nullptr, ExceptionShape::kHostCallSavedReceiver);
+    Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kHostCallSavedReceiver);
+    Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kHostCallSavedReceiverNormal);
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-json") {

@@ -626,9 +626,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
     }
     std::optional<ArrayInitializationError> array_error;
+    const auto host_operations = AvailableHostOperations(&class_scope);
     auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
-        {identity.contract, constants->View(), constants->names, &array_error}, nullptr, deferred, object_definitions);
+        {identity.contract, constants->View(), constants->names, &array_error}, nullptr, deferred, object_definitions,
+        {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations));
     auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
     if (!evaluation) {
       if (array_error) return fail_with(Error::kValue, *array_error);
@@ -669,7 +671,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         return deferred_failure(DeferredCellError::kPlacement, &deferred.front());
     }
     auto view = constants->View();
-    view.host_operations = AvailableHostOperations(&class_scope);
+    view.host_operations = host_operations;
     view.ark_recompile = IsModuleFamilyDestination(class_scope.family_destination);
     syntax.names = std::move(constants->names); syntax.texts = std::move(constants->texts);
     auto constructed = BuildFunctionTree(graph, *control, *evaluation, std::move(syntax), view, {budget.bytes});

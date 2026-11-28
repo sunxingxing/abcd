@@ -125,6 +125,7 @@ struct RetryPartition {
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
     const ExpressionCatches& catches, std::vector<EffectInterval>& intervals, PhaseBudget& budget,
     const RetryPartition* retry = nullptr) {
+  const bool native_prefixes = plan.receiver_uses == ReceiverUses::kMemberReference;
   std::vector<std::optional<OpId>> discarded;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
@@ -189,7 +190,9 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
         expected -= interval.count; intervals[i].count += interval.count;
       }
     }
-    if (base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i])) {
+    // Explicit receiver calls need the original preceding statements before
+    // their first two operands. Only a native Reference uses this index.
+    if (native_prefixes && base && intervals[i].count && NormalDiscardedExpression(op, plan.operations[i])) {
       if (discarded.empty()) budget.Array(discarded, graph.ops.size() + graph.blocks.size());
       discarded[*base + intervals[i].end] = id;
     }

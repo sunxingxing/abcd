@@ -144,6 +144,7 @@ RecordSourceResult BuildScriptTree(
     const auto* cells = family.members.front().function.Cells();
     const auto demands = cells ? std::span<const CellDemand>(cells->demands)
                                : std::span<const CellDemand>{};
+    const auto host_operations = AvailableHostOperations(&globals);
     auto evaluated = BuildEvaluationPlan(
         graph, {budget.bytes}, IncomingCells::kReject,
         family.members.front().children, {}, demands,
@@ -155,7 +156,8 @@ RecordSourceResult BuildScriptTree(
         function.self_order ? &*function.self_order : nullptr, prototypes.reads,
         {identity.contract, constants.View(), constants.names}, nullptr, {},
         object_descriptors ? std::span<const MemberDefinitionSite>(object_descriptors->sites)
-                           : std::span<const MemberDefinitionSite>{});
+                           : std::span<const MemberDefinitionSite>{},
+        {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations));
     if (const auto* error = std::get_if<EvaluationFailure>(&evaluated))
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto evaluation = std::get<EvaluationPlan>(std::move(evaluated));
@@ -175,7 +177,7 @@ RecordSourceResult BuildScriptTree(
     syntax.names = constants.names;
     syntax.texts = constants.texts;
     auto view = constants.View();
-    view.host_operations = AvailableHostOperations(&globals);
+    view.host_operations = host_operations;
     auto built =
         BuildFunctionTree(graph, control, evaluation, std::move(syntax),
                           view, {budget.bytes});
