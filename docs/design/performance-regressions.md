@@ -1180,3 +1180,9 @@ SSA 组合基线接近，八并发峰值略高。
 源码逐字节一致，单次整包墙钟分别较上一版少 5.21 秒和多 0.30 秒。
 日志在 `build/review/effect-provenance-edges/` 的 `tests.log`、
 `sample.log` 和 `full.log`。
+
+另用相同代码试验按来源连续存放值域依赖，保留原有的逆插入顺序和完成边
+守卫。四轮交错的 324 份源码一致。正常值域独占 CPU 为基线 0.7644、
+0.7656 秒，连续表候选 0.7811、0.7619 秒，未观察到稳定收益。候选只保存在
+`build/review/effect-provenance-edges/contiguous/`，该目录含构建脚本和
+`sample.log`。
