@@ -89,7 +89,7 @@ enum class ReceiverState : std::uint8_t {
   kInitialized = 2,
   kBoth = 3
 };
-enum class DerivedCheckAction : std::uint8_t { kNoop, kBind, kRead };
+enum class DerivedCheckAction : std::uint8_t { kNoop, kBind, kRead, kInitializedRead };
 struct DerivedSuperSite {
   InstructionId instruction;
   abc::CodeOffset pc;

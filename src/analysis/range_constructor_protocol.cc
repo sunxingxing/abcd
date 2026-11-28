@@ -353,13 +353,17 @@ class Protocol {
       const auto& op = instructions_[i].operation;
       if (ExplicitSuper(op))
         proof_.sites.push_back({{i}, body_.instructions[i].offset});
+      // Successful binding on every incoming path makes an initialized read
+      // nonthrowing. Preserve the ordinary read on a mixed receiver state.
       if (const auto* check = std::get_if<SuperCheck>(&op))
         proof_.coverage.push_back(
             {{i},
              check->kind == SuperCheckKind::kRequireUninitialized
                  ? DerivedCheckAction::kBind
              : check->kind == SuperCheckKind::kRequireInitialized
-                 ? DerivedCheckAction::kRead
+                 ? (at_[i].receiver == kInitialized
+                        ? DerivedCheckAction::kInitializedRead
+                        : DerivedCheckAction::kRead)
                  : DerivedCheckAction::kNoop,
              checks_[i]});
       if (std::holds_alternative<ReturnOperation>(op)) {

@@ -74,3 +74,21 @@ export class CheckedReceiver extends Base {
     this.read = () => this;
   }
 }
+
+export class RangeArgument extends Base {
+  constructor(sink, early) {
+    if (early) return {};
+    super();
+    this.read = () => this;
+    sink.use('token', this.value);
+  }
+}
+
+export class SpreadArgument extends Base {
+  constructor(sink, early, values) {
+    if (early) return {};
+    super(...values);
+    this.read = () => this;
+    sink.use('token', this.value);
+  }
+}

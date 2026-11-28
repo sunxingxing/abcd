@@ -16,6 +16,9 @@ namespace abcd::source {
     const EvaluationPlan&, analysis::OpId call);
 [[nodiscard]] std::optional<analysis::OpId> MemberProperty(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::OpId);
+// Direct origin in the verified value graph, before evaluation placement.
+[[nodiscard]] std::optional<analysis::OpId> MemberProperty(
+    const analysis::ValueProgram&, analysis::OpId);
 [[nodiscard]] bool MemberReferenceInline(const analysis::ValueProgram&, const EvaluationPlan&,
     analysis::OpId call, analysis::OpId property);
 struct NoCall {};
