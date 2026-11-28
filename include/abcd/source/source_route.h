@@ -106,6 +106,10 @@ struct FailureCauseChain {
     truncated |= inner.truncated;
   }
 };
+struct ClassSelfInputFailure {
+  TreeLocation location;
+  FailureCauseChain causes;
+};
 struct RouteFailure {
   RouteFailureClass failure_class;
   ValueRouteError reason;
@@ -149,6 +153,10 @@ template <class E>
 void AppendFailureCause(FailureCauseChain& chain, E value) {
   static_assert(FailureDomain<E>().size() < kMaxFailureDomainBytes);
   chain.Append({std::string(FailureDomain<E>()), static_cast<std::uint32_t>(value)});
+}
+inline void AppendInternalValueCauses(FailureCauseChain& chain, const analysis::InternalValueEvidence& evidence) {
+  AppendFailureCause(chain, evidence.reason);
+  if (evidence.input) AppendFailureCause(chain, analysis::InternalInputKind(*evidence.input));
 }
 
 // Typed identity binding route evidence to the exact input it describes

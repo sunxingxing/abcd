@@ -1,5 +1,6 @@
 #include "../src/source/phased_body.h"
 #include "../src/source/class_self_initialization_json.h"
+#include "../src/source/failure_cause_json.h"
 #include "../src/source/non_executable_json.h"
 #include "../src/source/cell_parameter_default_json.h"
 #include "../src/source/sendable_failure_json.h"
@@ -21,12 +22,6 @@
 
 namespace abcd::tools {
 namespace {
-nlohmann::json DescribeCauses(const source::FailureCauseChain& chain) {
-  nlohmann::json causes = nlohmann::json::array();
-  for (const auto& cause : chain.View())
-    causes.push_back({{"domain", cause.domain}, {"value", cause.value}});
-  return causes;
-}
 nlohmann::json DescribeReference(const source::CallReferenceEvidence& evidence) {
   nlohmann::json reference = {{"kind", static_cast<unsigned>(evidence.kind)}, {"call", evidence.call.value}};
   if (evidence.property) reference["property"] = evidence.property->value;
@@ -93,10 +88,10 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
             source::AppendFailureCause(chain, source::PhasedMethodError::kEnvironment);
           std::visit([&](auto cause) { source::AppendFailureCause(chain, cause); }, member.cause);
         }
-        if (member.internal_value) source::AppendFailureCause(chain, member.internal_value->reason);
+        if (member.internal_value) source::AppendInternalValueCauses(chain, *member.internal_value);
         if (member.additional_causes) chain.Extend(*failure.omission_causes.at(member.additional_causes->value));
         nlohmann::json item{{"constructor", member.constructor.value}, {"member", member.member.value},
-            {"method", member.method.value}, {"causes", DescribeCauses(chain)}};
+            {"method", member.method.value}, {"causes", source::FailureCausesJson(chain)}};
         if (member.pc) item["pc"] = member.pc->value;
         if (member.elapsed) {
           item["class"] = source::RouteFailureClassName(source::RouteFailureClass::kTimeout);
@@ -105,7 +100,7 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         if(member.protocol_location)item["protocol_location"]=source::TreeLocationJson(*member.protocol_location);
         if(member.later_causes) {
           auto& later=item["later_failure"];
-          later["causes"]=DescribeCauses(*failure.omission_causes.at(member.later_causes->value));
+          later["causes"]=source::FailureCausesJson(*failure.omission_causes.at(member.later_causes->value));
           if(member.later_location)later["location"]=source::TreeLocationJson(*member.later_location);
           if(member.later_reference)later["call_reference"]=DescribeReference(*member.later_reference);
         }
@@ -171,7 +166,7 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
       if (failure.failure.call_reference) {
         record["source_failure"]["call_reference"] = DescribeReference(*failure.failure.call_reference);
       }
-      record["source_failure"]["causes"] = DescribeCauses(failure.failure.causes);
+      record["source_failure"]["causes"] = source::FailureCausesJson(failure.failure.causes);
       record["source_failure"]["causes_truncated"] = failure.failure.causes.truncated;
     } else if constexpr (std::is_same_v<T, source::RecordProgramFailure>) {
       record["source_failure_domain"] = "record_program";
@@ -194,7 +189,7 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
       if (failure.method) record["source_method"] = failure.method->value;
       if (failure.working_pc) record["source_working_pc"] = failure.working_pc->value;
       if (failure.pc) record["source_pc"] = failure.pc->value;
-      record["source_causes"] = DescribeCauses(failure.causes);
+      record["source_causes"] = source::FailureCausesJson(failure.causes);
       record["source_causes_truncated"] = failure.causes.truncated;
     }
   }, result);
@@ -214,7 +209,7 @@ void DescribeModuleContextFailure(const source::RecordModuleFailure& failure, nl
   // Preserve the historical status/index fields, add the actual typed leaf.
   record["source_error"]=failure.reason.index();
   record["source_failure_domain"]="module_context";
-  record["source_causes"]=DescribeCauses(chain);
+  record["source_causes"]=source::FailureCausesJson(chain);
   record["source_causes_truncated"]=chain.truncated;
 }
 

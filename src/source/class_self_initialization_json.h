@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_CLASS_SELF_INITIALIZATION_JSON_H_
 #define ABCD_SOURCE_CLASS_SELF_INITIALIZATION_JSON_H_
 #include "abcd/source/class_self_failure.h"
+#include "failure_cause_json.h"
 #include "tree_failure_json.h"
 namespace abcd::source {
 inline nlohmann::json ClassSelfFailureJson(
@@ -24,6 +25,11 @@ inline nlohmann::json ClassSelfFailureJson(
     e["abi_lengths"] = {{"method", f.abi_lengths->method.value},
                         {"declared", f.abi_lengths->declared},
                         {"signature", f.abi_lengths->signature}};
+  if (f.input_failure) {
+    auto& input = e["input_failure"];
+    input["location"] = TreeLocationJson(f.input_failure->location);
+    WriteFailureCauses(input, f.input_failure->causes);
+  }
   return e;
 }
 inline nlohmann::json ClassSelfInitializationJson(
@@ -110,6 +116,15 @@ inline std::optional<ClassSelfInitializationFailure> ParseClassSelfFailure(
   if (f.projection == ClassSelfInitializationFailure::Projection::kMemberAbi &&
       !f.abi_lengths)
     return {};
+  if (e.contains("input_failure")) {
+    const auto& input = e["input_failure"];
+    if (!input.is_object() || !input.contains("location")) return {};
+    const auto where = ParseTreeLocation(input["location"]);
+    auto causes = ParseFailureCauses(input);
+    if (!where || !causes || !causes->count) return {};
+    f.input_failure = std::make_shared<const ClassSelfInputFailure>(
+        ClassSelfInputFailure{*where, std::move(*causes)});
+  }
   return f;
 }
 inline std::optional<ClassSelfInitializationDiagnostic>

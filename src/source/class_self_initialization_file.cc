@@ -72,6 +72,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
         nullptr, ClassRootBinding::kRequirements, modules.destination, modules.iterator_surface);
     auto* family = std::get_if<FileFamily>(&read);
+    if (const auto* error = std::get_if<FamilyFileFailure>(&read))
+      failure.input_failure = ClassSelfInputCause(*error);
     require(family, ClassSelfResource(read).value_or(Error::kScope));
     admit(family->allocated_bytes);
     step(family->work);
@@ -94,6 +96,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements,
         nullptr, modules, FamilyClassMode::kRetainDescendants);
     auto* members = std::get_if<ClassPreparation>(&prepared);
+    if (const auto* error = std::get_if<ClassTreeFailure>(&prepared))
+      failure.input_failure = ClassSelfInputCause(*error);
     require(members, ClassSelfResource(prepared).value_or(Error::kScope));
     admit(members->allocated_bytes);
     step(members->work);

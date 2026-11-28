@@ -1,4 +1,5 @@
 #include "family_route_failure.h"
+#include "creator_classes.h"
 
 #include <type_traits>
 
@@ -186,6 +187,21 @@ template<class T> RouteFailure ProjectWithCauses(const T& error, ValueRouteError
   CollectFailureCauses(error, result.causes);
   return result;
 }
+template <class T>
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInput(const T& error) noexcept {
+  try {
+    auto route = ProjectWithCauses(error, ValueRouteError::kTreeStage);
+    TreeLocation location = route.tree ? route.tree->location : TreeLocation{};
+    if (!location.method) location.method = route.method;
+    if (!location.pc) location.pc = route.pc;
+    if (!location.working_pc) location.working_pc = route.working_pc;
+    return std::make_shared<const ClassSelfInputFailure>(
+        ClassSelfInputFailure{location, std::move(route.causes)});
+  } catch (const std::bad_alloc&) {
+    // Diagnostic storage cannot change the class proof's rejection category.
+    return {};
+  }
+}
 }  // namespace
 RouteFailure FamilyRouteFailure(const EvaluationFailure& failure) { return ProjectWithCauses(failure, ValueRouteError::kTreeStage); }
 RouteFailure FamilyRouteFailure(const FunctionTreeFailure& failure) { return ProjectWithCauses(failure, ValueRouteError::kTreeStage); }
@@ -193,4 +209,16 @@ RouteFailure FamilyRouteFailure(const FamilyTreeFailure& failure) { return Proje
 RouteFailure FamilyRouteFailure(const FamilyPrepareFailure& failure) { return ProjectWithCauses(failure, ValueRouteError::kTreeStage); }
 RouteFailure FamilyRouteFailure(const FamilyEmitFailure& failure) { return ProjectWithCauses(failure, ValueRouteError::kPrintStage); }
 RouteFailure FamilyRouteFailure(const analysis::FunctionSiteFailure& failure) { return ProjectWithCauses(failure, ValueRouteError::kContextStage); }
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const FamilyFileFailure& error) noexcept {
+  return ClassSelfInput(error);
+}
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const ClassTreeFailure& error) noexcept {
+  return ClassSelfInput(error);
+}
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const CreatorClassFailure& error) noexcept {
+  return ClassSelfInput(error.cause);
+}
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const FamilyTreeFailure& error) noexcept {
+  return ClassSelfInput(error);
+}
 }  // namespace abcd::source

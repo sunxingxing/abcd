@@ -1,4 +1,5 @@
 #include "class_self_initialization_json.h"
+#include "failure_cause_json.h"
 #include "non_executable_json.h"
 #include "cell_parameter_default_json.h"
 #include "sendable_failure_json.h"
@@ -235,11 +236,7 @@ std::variant<std::string, RouteReceiptError> SerializeRouteReceipt(
                               ? Json(receipt.failure->pc->value)
                               : Json(nullptr)}};
     // Schema 5: the typed cause chain, outermost first, last entry the leaf.
-    Json causes = Json::array();
-    for (const auto& cause : receipt.failure->causes.View())
-      causes.push_back(Json{{"domain", cause.domain}, {"value", cause.value}});
-    failure["causes"] = std::move(causes);
-    failure["causes_truncated"] = receipt.failure->causes.truncated;
+    WriteFailureCauses(failure, receipt.failure->causes);
     if (receipt.failure->sendable) failure["sendable"] = SendableJson(*receipt.failure->sendable);
     if (receipt.failure->shared_module) failure["shared_module"] = SharedModuleJson(*receipt.failure->shared_module);
     if (receipt.failure->concurrent) failure["concurrent"] = ConcurrentJson(*receipt.failure->concurrent);
@@ -552,26 +549,9 @@ std::variant<MethodRouteReceipt, RouteReceiptError> ParseRouteReceipt(
       typed.pc = abc::CodeOffset{*offset};
     }
     // Required and exactly typed: never defaulted (schema 5).
-    const auto causes = failure->find("causes");
-    const auto truncated = failure->find("causes_truncated");
-    if (causes == failure->end() || !causes->is_array() ||
-        causes->size() > kMaxFailureCauses || truncated == failure->end() ||
-        !truncated->is_boolean())
-      return RouteReceiptError::kFailure;
-    for (const auto& cause : *causes) {
-      if (!cause.is_object() || cause.size() != 2) return RouteReceiptError::kFailure;
-      const auto domain = cause.find("domain");
-      const auto value = cause.find("value");
-      if (domain == cause.end() || !domain->is_string() || domain->get<std::string>().empty() ||
-          value == cause.end())
-        return RouteReceiptError::kFailure;
-      const auto number = ParseUnsigned<std::uint32_t>(*value);
-      if (!number) return RouteReceiptError::kFailure;
-      typed.causes.Append({domain->get<std::string>(), *number});
-    }
-    typed.causes.truncated = truncated->get<bool>();
-    if (typed.causes.truncated && typed.causes.count != kMaxFailureCauses)
-      return RouteReceiptError::kFailure;
+    auto causes = ParseFailureCauses(*failure);
+    if (!causes) return RouteReceiptError::kFailure;
+    typed.causes = std::move(*causes);
     receipt.failure = std::move(typed);
   }
   // A syntactically complete receipt must still describe a state the reached

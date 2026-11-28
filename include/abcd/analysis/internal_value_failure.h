@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/register_ssa.h"
 #include "abcd/analysis/linear_lexicals.h"
+#include "abcd/analysis/module_load.h"
 #include "abcd/analysis/value_kinds.h"
 
 namespace abcd::analysis {
@@ -24,6 +25,29 @@ constexpr InternalValueReason InternalReason(std::optional<ValueKinds> kinds) {
   if (kinds->IsLanguage()) return InternalValueReason::kEnumerationProtocol;
   return InternalValueReason::kMixed;
 }
+// The origin reached by exact register transports. The value's original
+// producer and the rejected observer remain separate evidence.
+enum class InternalValueInput : std::uint8_t {
+  kEntryAccumulator, kUnprovedModuleRead, kUnprovedLexicalRead
+};
+struct EntryAccumulatorInput {};
+struct UnprovedModuleInput {
+  InstructionId instruction;
+  ModuleSpace space;
+  ModuleSlot slot;
+  ModuleLoading loading;
+  ModuleDomain domain;
+};
+struct UnprovedLexicalInput {
+  InstructionId instruction;
+  LexicalAddress address;
+};
+using InternalInputEvidence = std::variant<EntryAccumulatorInput, UnprovedModuleInput, UnprovedLexicalInput>;
+inline InternalValueInput InternalInputKind(const InternalInputEvidence& input) {
+  if (std::holds_alternative<EntryAccumulatorInput>(input)) return InternalValueInput::kEntryAccumulator;
+  if (std::holds_alternative<UnprovedModuleInput>(input)) return InternalValueInput::kUnprovedModuleRead;
+  return InternalValueInput::kUnprovedLexicalRead;
+}
 struct InternalValueEvidence {
   InternalValueReason reason;
   std::optional<SsaValueId> value;
@@ -37,6 +61,7 @@ struct InternalValueEvidence {
   std::optional<LocalCell> cell;
   std::optional<InstructionId> allocation;
   std::optional<InstructionId> store;
+  std::optional<InternalInputEvidence> input;
 };
 }  // namespace abcd::analysis
 #endif

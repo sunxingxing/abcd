@@ -11,6 +11,21 @@ inline nlohmann::json InternalValueJson(const analysis::InternalValueEvidence& e
   if (e.cell) j["cell"] = {{"environment", e.cell->environment.value}, {"slot", e.cell->slot.value}};
   if (e.allocation) j["allocation"] = e.allocation->value;
   if (e.store) j["store"] = e.store->value;
+  if (e.input) {
+    nlohmann::json input{{"kind", static_cast<unsigned>(analysis::InternalInputKind(*e.input))}};
+    if (const auto* load = std::get_if<analysis::UnprovedModuleInput>(&*e.input)) {
+      input["instruction"] = load->instruction.value;
+      input["space"] = static_cast<unsigned>(load->space);
+      input["slot"] = load->slot.value;
+      input["loading"] = static_cast<unsigned>(load->loading);
+      input["domain"] = static_cast<unsigned>(load->domain);
+    } else if (const auto* load = std::get_if<analysis::UnprovedLexicalInput>(&*e.input)) {
+      input["instruction"] = load->instruction.value;
+      input["depth"] = load->address.depth.value;
+      input["slot"] = load->address.slot.value;
+    }
+    j["input"] = std::move(input);
+  }
   if (e.producer) {
   j["producer_kind"] = e.producer->index();
   if (const auto* site = std::get_if<analysis::InstructionValue>(&*e.producer))
@@ -26,6 +41,36 @@ inline nlohmann::json InternalValueJson(const analysis::InternalValueEvidence& e
   }
   return j;
 }
+inline std::optional<analysis::InternalInputEvidence> ParseInternalInput(const nlohmann::json& j) {
+  using namespace analysis;
+  if (!j.is_object()) return {};
+  const auto number = [&](const char* key, std::uint32_t max) -> std::optional<std::uint32_t> {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number_unsigned() || it->get<std::uint64_t>() > max) return {};
+    return it->get<std::uint32_t>();
+  };
+  const auto kind = number("kind", static_cast<unsigned>(InternalValueInput::kUnprovedLexicalRead));
+  if (!kind) return {};
+  if (static_cast<InternalValueInput>(*kind) == InternalValueInput::kEntryAccumulator) {
+    if (j.size() != 1) return {};
+    return EntryAccumulatorInput{};
+  }
+  const auto instruction = number("instruction", UINT32_MAX);
+  const auto slot = number("slot", UINT16_MAX);
+  if (!instruction || !slot) return {};
+  const auto index = static_cast<std::uint16_t>(*slot);
+  if (static_cast<InternalValueInput>(*kind) == InternalValueInput::kUnprovedLexicalRead) {
+    const auto depth = number("depth", UINT16_MAX);
+    if (!depth || j.size() != 4) return {};
+    return UnprovedLexicalInput{{*instruction}, {{static_cast<std::uint16_t>(*depth)}, {index}}};
+  }
+  const auto space = number("space", static_cast<unsigned>(ModuleSpace::kExternal));
+  const auto loading = number("loading", static_cast<unsigned>(ModuleLoading::kLazy));
+  const auto domain = number("domain", static_cast<unsigned>(ModuleDomain::kSendable));
+  if (!space || !loading || !domain || j.size() != 6) return {};
+  return UnprovedModuleInput{{*instruction}, static_cast<ModuleSpace>(*space), {index},
+      static_cast<ModuleLoading>(*loading), static_cast<ModuleDomain>(*domain)};
+}
 inline std::optional<analysis::InternalValueEvidence> ParseInternalValue(const nlohmann::json& j) {
   if (!j.is_object()) return {};
   const auto number = [&](const char* key) -> std::optional<std::uint32_t> {
@@ -34,7 +79,7 @@ inline std::optional<analysis::InternalValueEvidence> ParseInternalValue(const n
     return it->get<std::uint32_t>();
   };
   const auto reason=number("reason"), observer=number("observer_instruction");
-  if (!reason || *reason>static_cast<unsigned>(analysis::InternalValueReason::kCellPreservation) || !observer) return {};
+  if (!reason || *reason>static_cast<unsigned>(analysis::InternalValueReason::kPatternRecord) || !observer) return {};
   analysis::InternalValueEvidence e{static_cast<analysis::InternalValueReason>(*reason), {}, {*observer}, {}, {}, {}};
   const auto optional_id=[&](const char* key, auto& out) {
     if (!j.contains(key)) return true;
@@ -84,7 +129,13 @@ inline std::optional<analysis::InternalValueEvidence> ParseInternalValue(const n
     }
     e.kinds=kinds;
   }
-  const bool local=e.reason>=analysis::InternalValueReason::kCyclicCellInitialization;
+  if (const auto it = j.find("input"); it != j.end()) {
+    if (e.reason != analysis::InternalValueReason::kMixed) return {};
+    e.input = ParseInternalInput(*it);
+    if (!e.input) return {};
+  }
+  const bool local=e.reason>=analysis::InternalValueReason::kCyclicCellInitialization &&
+      e.reason<=analysis::InternalValueReason::kCellPreservation;
   if (local) {
     if (!e.cell || e.value || e.producer || e.read_ordinal || e.kinds) return {};
   } else if (!e.value || !e.producer || !e.read_ordinal || e.cell || e.allocation || e.store ||

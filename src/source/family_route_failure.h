@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_FAMILY_ROUTE_FAILURE_H_
 #define ABCD_SOURCE_FAMILY_ROUTE_FAILURE_H_
 
+#include "class_tree.h"
 #include "family_emission.h"
 
 #include <type_traits>
@@ -44,9 +45,19 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
     if constexpr (std::is_same_v<T, FamilyFileFailure>) {
       if (error.family_creation) CollectFailureCauses(error.family_creation->reason, out);
       CollectFailureCauses(error.creation_cause, out);
+      if (error.class_self_initialization) {
+        const auto& self = *error.class_self_initialization;
+        const auto* fallback = self.failure ? &*self.failure :
+            self.scope_view && self.scope_view->failure ? &*self.scope_view->failure :
+            self.recovery ? &*self.recovery : nullptr;
+        if (fallback) {
+          AppendFailureCause(out, fallback->kind);
+          if (fallback->input_failure) out.Extend(fallback->input_failure->causes);
+        }
+      }
     }
     if constexpr (std::is_same_v<T, analysis::SemanticProofFailure>)
-      if (error.internal_value) CollectFailureCauses(error.internal_value->reason, out);
+      if (error.internal_value) AppendInternalValueCauses(out, *error.internal_value);
     if constexpr (std::is_same_v<T, EvaluationFailure>) {
       CollectFailureCauses(error.evaluation.obligation, out);
       CollectFailureCauses(error.evaluation.plan_cause, out);
@@ -94,5 +105,10 @@ RouteFailure FamilyRouteFailure(const EvaluationFailure& failure);
 RouteFailure FamilyRouteFailure(const FamilyPrepareFailure& failure);
 RouteFailure FamilyRouteFailure(const FamilyEmitFailure& failure);
 RouteFailure FamilyRouteFailure(const analysis::FunctionSiteFailure& failure);
+struct CreatorClassFailure;
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const FamilyFileFailure&) noexcept;
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const ClassTreeFailure&) noexcept;
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const CreatorClassFailure&) noexcept;
+std::shared_ptr<const ClassSelfInputFailure> ClassSelfInputCause(const FamilyTreeFailure&) noexcept;
 }  // namespace abcd::source
 #endif

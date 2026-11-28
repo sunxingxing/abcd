@@ -1,7 +1,9 @@
 #ifndef ABCD_SOURCE_CLASS_SELF_FAILURE_H_
 #define ABCD_SOURCE_CLASS_SELF_FAILURE_H_
+#include <memory>
 #include "abcd/source/tree_failure.h"
 namespace abcd::source {
+struct ClassSelfInputFailure;
 // Append-only. A recovery gate is evidence of preparation, never publication.
 enum class ClassSelfInitializationError : std::uint8_t {
   kOccurrence,
@@ -47,6 +49,7 @@ struct ClassSelfInitializationFailure {
     std::uint32_t declared, signature;
   };
   std::optional<AbiLengths> abi_lengths;
+  std::shared_ptr<const ClassSelfInputFailure> input_failure;
 };
 enum class ClassSelfInitializationStatus : std::uint8_t { kMissing, kVerified };
 // This is a storage-bound scope VIEW, not a ClassTree/recovery receipt. A
