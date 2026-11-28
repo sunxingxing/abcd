@@ -2816,7 +2816,7 @@ void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) 
   }
 }
 FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const FunctionTree& tree,
-    const FlowEvent& event,FlowEffectInput input) {
+    const FlowEvent& event,FlowEffectInput input,FlowEventProof proof) {
   if (event.carried_intrinsic) {
     RequireTree(event.effects.has_value() &&
         (!event.definition || event.definition->value < flow.definitions.size()), Error::kOwnership);
@@ -2873,11 +2873,11 @@ FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const Functio
   }
   if(event.kind==FlowEventKind::kRead&&std::holds_alternative<UpdateExpr>(node))
     effects=NormalValueEffects(SymbolExpr{std::get<UpdateExpr>(node).symbol},{},resources);
-  if(event.kind==FlowEventKind::kRead&&event.read_completion==FlowReadCompletion::kInitialized &&
+  if(event.kind==FlowEventKind::kRead&&proof.read_completion==FlowReadCompletion::kInitialized &&
       !(std::get_if<SymbolExpr>(&node) && std::get<SymbolExpr>(node).loading==analysis::ModuleLoading::kLazy)) {
     required=false;effects=SourceEffects{};
   }
-  if(event.original_effect_valid&&event.kind==FlowEventKind::kEvaluation&&!flow.original_effects.empty()) {
+  if(proof.original_effect_valid&&event.kind==FlowEventKind::kEvaluation&&!flow.original_effects.empty()) {
     RequireTree(id.value<flow.original_effects.size(),Error::kOwnership);
     if(const auto& proof=flow.original_effects[id.value]) {
       effects=IntersectSourceEffects(effects,*proof);required=effects.Evaluation()==ExpressionEvaluation::kRequired;
@@ -2885,8 +2885,10 @@ FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const Functio
   }
   return {required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert,effects};
 }
-void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> edits,
-    TreeCheckBudget& budget) {
+namespace {
+enum class FlowEdgeEditDomain { kStructural, kProof };
+void EditFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> edits,
+    TreeCheckBudget& budget, FlowEdgeEditDomain domain) {
   if (edits.empty()) return;
   RequireTree(flow.linked_edges, TreeStructureError::kOwnership);
   enum class Direction {kIncoming,kOutgoing};
@@ -2909,6 +2911,7 @@ void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity>
     rows.reserve(edits.size()*2);
   }
   std::size_t added=0,removed=0;
+  bool presence_changed=false;
   std::optional<std::uint32_t> previous;
   for (const auto edit:edits) {
     budget.Step();
@@ -2916,6 +2919,8 @@ void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity>
                 TreeStructureError::kTarget);
     previous=edit.edge;
     const auto& edge=flow.edges[edit.edge];
+    presence_changed |= domain==FlowEdgeEditDomain::kStructural && edge.present!=edit.active;
+    RequireTree(domain==FlowEdgeEditDomain::kStructural || edge.present, TreeStructureError::kOwnership);
     if (edge.active==edit.active) continue;
     RequireTree(edge.from.value<flow.events.size()&&edge.to.value<flow.events.size(),
                 TreeStructureError::kTarget);
@@ -2926,14 +2931,14 @@ void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity>
     added+=edit.active;
     removed+=!edit.active;
   }
-  if (added+removed==0) return;
+  if (added+removed==0 && !presence_changed) return;
   RequireTree(added<=flow.retired_edges && flow.retired_edges<=flow.edges.size() &&
       removed<=flow.edges.size()-flow.retired_edges &&
       flow.edge_activity_revision!=UINT64_MAX,TreeStructureError::kOwnership);
   if (!single) std::sort(rows.begin(),rows.end(),[&](const RowEdit& a,const RowEdit& b){
     budget.Step();return a<b;
   });
-  const std::span<const RowEdit> ordered=single ?
+  const std::span<const RowEdit> ordered=single && added+removed!=0 ?
       std::span<const RowEdit>(single_rows) : std::span<const RowEdit>(rows);
   std::size_t write_count=0;
   const auto stage=[&](FlowLink& target,FlowLink value) {
@@ -2989,9 +2994,62 @@ void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity>
   const std::span<const LinkWrite> publication=single ?
       std::span<const LinkWrite>(single_writes).first(write_count) : std::span<const LinkWrite>(writes);
   for (const auto write:publication) *write.target=write.value;
-  for (const auto edit:edits) flow.edges[edit.edge].active=edit.active;
+  for (const auto edit:edits) {
+    auto& edge = flow.edges[edit.edge];
+    edge.active = edit.active;
+    if (domain==FlowEdgeEditDomain::kStructural) edge.present = edit.active;
+  }
   flow.retired_edges=flow.retired_edges-added+removed;
   ++flow.edge_activity_revision;
+}
+// Reopening a selected path can insert a slot anywhere in both linked rows.
+// Small selections update only affected rows. Large selections use slot
+// order to relink in linear time without a second adjacency table.
+template <class Selected>
+void SelectFlowCompletions(RecoveryFlow& flow, TreeCheckBudget& budget, Selected selected) {
+  RequireTree(flow.linked_edges, Error::kOwnership);
+  constexpr std::size_t kInlineEdits = 8;
+  std::array<FlowEdgeActivity,kInlineEdits> edits{};
+  std::size_t retired = 0;
+  std::size_t changed = 0;
+  for (std::size_t i = 0; i < flow.edges.size(); ++i) {
+    budget.Step();
+    const auto& edge = flow.edges[i];
+    RequireTree(edge.from.value < flow.events.size() && edge.to.value < flow.events.size(), Error::kTarget);
+    const bool active = edge.present && selected(i);
+    retired += !active;
+    if (active != edge.active) {
+      RequireTree(edge.present && i<UINT32_MAX, Error::kOwnership);
+      if (changed < edits.size()) edits[changed] = {static_cast<std::uint32_t>(i),active};
+      ++changed;
+    }
+  }
+  if (!changed) return;
+  if (changed<=edits.size()) {
+    EditFlowEdgeActivity(flow,std::span(edits).first(changed),budget,FlowEdgeEditDomain::kProof);
+    return;
+  }
+  RequireTree(flow.edge_activity_revision != UINT64_MAX, Error::kResourceLimit);
+  budget.Step(flow.events.size());
+  budget.Step(flow.edges.size());
+  for (auto& event : flow.events) { event.incoming.reset(); event.outgoing.reset(); }
+  for (std::size_t i = 0; i < flow.edges.size(); ++i) {
+    auto& edge = flow.edges[i];
+    edge.active = edge.present && selected(i);
+    if (!edge.active) continue;
+    auto& source = flow.events[edge.from.value];
+    auto& target = flow.events[edge.to.value];
+    edge.incoming = target.incoming;
+    edge.outgoing = source.outgoing;
+    source.outgoing = target.incoming = FlowLink(i);
+  }
+  flow.retired_edges = retired;
+  ++flow.edge_activity_revision;
+}
+}  // namespace
+void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> edits,
+    TreeCheckBudget& budget) {
+  EditFlowEdgeActivity(flow,edits,budget,FlowEdgeEditDomain::kStructural);
 }
 std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     RecoveryFlow& flow,const FunctionTree& tree,std::span<const ExpressionEvaluation> evaluations,
@@ -3029,10 +3087,11 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
         event.incoming.reset();
         event.outgoing.reset();
       }
+      flow.retired_edges = 0;
       for (std::size_t i = 0; i < flow.edges.size(); ++i) {
         budget.Step();
         auto& edge = flow.edges[i];
-        if (!edge.active) continue;
+        if (!edge.active) { ++flow.retired_edges; edge.present = false; continue; }
         RequireTree(edge.from.value < flow.events.size() && edge.to.value < flow.events.size(),
                     TreeStructureError::kTarget);
         edge.incoming = flow.events[edge.to.value].incoming;
@@ -3041,32 +3100,22 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
       }
       flow.linked_edges = true;
     }
-    const auto retires=[&](std::size_t i) {
+    const auto selected=[&](std::size_t i) {
       const auto& edge=flow.edges[i];
-      if(!edge.active) return false;
-      if(!executable.empty()&&!executable[i]) return true;
+      if(!executable.empty()&&!executable[i]) return false;
       // Intrinsic completion belongs to this phase. Child/coercion failures
       // keep their own edges even when a lexical read cannot throw TDZ.
       const auto& source=flow.events[edge.from.value];
-      return edge.completion==FlowCompletion::kThrow && source.expression &&
-          source.effects && source.effects->exceptional==analysis::ExceptionalCompletion::kImpossible;
+      return !(edge.completion==FlowCompletion::kThrow && source.expression &&
+          source.effects && source.effects->exceptional==analysis::ExceptionalCompletion::kImpossible);
     };
-    std::optional<FlowEdgeActivity> first;
-    bool multiple=false;
-    for(std::size_t i=0;i<flow.edges.size();++i) {
-      budget.Step();
-      if(!retires(i))continue;
-      if(first){multiple=true;break;}
-      first=FlowEdgeActivity{static_cast<std::uint32_t>(i),false};
-    }
-    if(first&&!multiple) {
-      ApplyFlowEdgeActivity(flow,std::span(&*first,1),budget);
-    } else if(first) {
-      RequireTree(flow.edge_activity_revision!=UINT64_MAX,TreeStructureError::kResourceLimit);
-      // On a wider withdrawal the ascending sweep bounds work by slots,
-      // even when most rows are affected. Both links point to older slots
-      // that have already skipped the retired prefix.
-      for(std::size_t i=first->edge;i<flow.edges.size();++i) {
+    if (flow.retired_edges && !executable.empty()) {
+      SelectFlowCompletions(flow, budget, selected);
+    } else {
+      // An initial solve only retires edges. Successors in slot order already
+      // skipped earlier withdrawals, so each edge needs just one visit.
+      const auto prior_retired = flow.retired_edges;
+      for(std::size_t i=0;i<flow.edges.size();++i) {
         budget.Step();
         auto& edge=flow.edges[i];
         if(!edge.active) continue;
@@ -3074,7 +3123,9 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
           edge.incoming=flow.edges[*edge.incoming].incoming;
         if(edge.outgoing && !flow.edges[*edge.outgoing].active)
           edge.outgoing=flow.edges[*edge.outgoing].outgoing;
-        if(!retires(i)) continue;
+        if(selected(i)) continue;
+        if(flow.retired_edges==prior_retired)
+          RequireTree(flow.edge_activity_revision!=UINT64_MAX,TreeStructureError::kResourceLimit);
         edge.active=false;
         ++flow.retired_edges;
         auto& source=flow.events[edge.from.value];
@@ -3082,7 +3133,7 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
         if(source.outgoing==FlowLink(i)) source.outgoing=edge.outgoing;
         if(target.incoming==FlowLink(i)) target.incoming=edge.incoming;
       }
-      ++flow.edge_activity_revision;
+      if(flow.retired_edges!=prior_retired) ++flow.edge_activity_revision;
     }
     ResolveObjectInstallationActions(tree, flow, budget);
     VerifyObjectInstallationActions(flow, budget);

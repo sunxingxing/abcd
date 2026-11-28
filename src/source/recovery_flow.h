@@ -583,6 +583,9 @@ struct FlowEdge {
   FlowPoint from, to;
   FlowCompletion completion = FlowCompletion::kNormal;
   bool active = true;
+  // A completion proof can hide a physical path for one revision. A syntax
+  // edit removes the path itself, which a later proof cannot bring back.
+  bool present = true;
   FlowLink incoming, outgoing;
 
   FlowEdge() = default;
@@ -971,7 +974,7 @@ struct FlowBindingNames {
 [[nodiscard]] std::variant<RecoveryFlow, TreeStructureError> BuildRecoveryFlow(
     const FunctionTree&, LegacyFlowProjection, analysis::SemanticBudget = {},RecoveryFlow storage = {});
 void IndexOriginalEvaluationDemand(RecoveryFlow&, TreeCheckBudget&);
-// Update stable slots on a linked graph. Edits are unique and in slot order.
+// Edit structural presence in stable slots. Edits are unique and in slot order.
 // The operation changes only touched adjacency rows and commits after all
 // validation/admission. A failure leaves the graph and its revision intact.
 void ApplyFlowEdgeActivity(RecoveryFlow&, std::span<const FlowEdgeActivity>, TreeCheckBudget&);
@@ -990,13 +993,21 @@ struct FlowEventEffects {
   ExpressionEvaluation retention=ExpressionEvaluation::kInert;
   std::optional<SourceEffects> intrinsic;
 };
+struct FlowEventProof {
+  FlowReadCompletion read_completion;
+  bool original_effect_valid;
+};
 [[nodiscard]] FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow&,
-    const FunctionTree&,const FlowEvent&,FlowEffectInput);
+    const FunctionTree&,const FlowEvent&,FlowEffectInput,FlowEventProof);
+[[nodiscard]] inline FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,
+    const FunctionTree& tree,const FlowEvent& event,FlowEffectInput input) {
+  return EvaluateFlowEventEffects(flow,tree,event,input,{event.read_completion,event.original_effect_valid});
+}
 struct FlowRefinement { std::size_t allocated_bytes=0; std::uint64_t work=0; };
 // Refine a conservative graph's binding effects after initialization proof.
 // Event/definition/reference identities are preserved. An exact-projection
-// executable mask may additionally remove proved inactive completions. Never
-// compact edges before the joint initialization/value/provenance solve ends.
+// executable mask selects from all structurally present completions, including
+// slots suppressed by an earlier proof. Without a mask this only narrows.
 // The supplied summaries must describe this unchanged projection, not a plan
 // mutation. Demand/liveness must be computed after this refinement.
 [[nodiscard]] std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(

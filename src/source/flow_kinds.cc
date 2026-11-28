@@ -48,7 +48,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         caught<=std::numeric_limits<std::uint32_t>::max()-expressions-facts&&
         events<=std::numeric_limits<std::uint32_t>::max()-expressions-facts-caught,Error::kResourceLimit);
     struct NodeId {std::uint32_t value;};
-    enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kEffects, kControl };
+    enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kReadiness, kEffects, kControl };
     struct Guard {FlowLink edge;bool user_code=false;};
     Guard guard;
     enum class ValueOccurrence : std::uint8_t {kUnmodeled,kRead,kNumeric};
@@ -183,13 +183,14 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             flow.captured_inputs[event.input->value].action==FlowPoint{static_cast<std::uint32_t>(i)},Error::kOwnership);
         const auto target=event_node(FlowPoint{static_cast<std::uint32_t>(i)});
         if (event.expression) {
-          // In the joint solve an effect dependency already withdraws the
-          // source proof in propagate() and also tracks value readiness.
-          // A second unguarded provenance edge between these same nodes
-          // would repeat the invalidation without adding evidence.
+          // The result of an evaluation supplies readiness and raw-proof
+          // validity. Intrinsic effects read operands, not the result kind.
+          // Property phases own separate operand adapters, so keep their
+          // existing result wakeups; predicates consume the result directly.
           const NodeId source{event.expression->value};
           if (completion) {
-            dependency(source, target, DependencyKind::kEffects, {});
+            dependency(source, target, event.kind == FlowEventKind::kPropertyReference ?
+                DependencyKind::kEffects : DependencyKind::kReadiness, {});
             // Operand kinds wake only an effect that reads them, and never
             // re-evaluate the committed write of a definition.
             const auto& node = tree.expressions[event.expression->value].expression;
@@ -489,7 +490,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         row.input_next=incoming[target.value];incoming[target.value]=id;
       }
       if(guard.edge){row.guarded_next=guarded[*guard.edge];guarded[*guard.edge]=id;}
-      if(kind==DependencyKind::kEffects)++missing[target.value-event_offset];
+      if(kind==DependencyKind::kEffects||kind==DependencyKind::kReadiness)++missing[target.value-event_offset];
     },[&](NodeId target) {
       budget.Step();
       observe_user_code();
@@ -676,7 +677,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const auto propagate=[&](const Dependency& dependency) {
       if(!admitted(dependency.guard))return;
       if(changed[dependency.source.value])invalidate(dependency.target);
-      if(dependency.kind==DependencyKind::kProvenance||dependency.kind==DependencyKind::kEffects||dependency.kind==DependencyKind::kControl)return;
+      if(dependency.kind==DependencyKind::kProvenance||dependency.kind==DependencyKind::kReadiness||
+          dependency.kind==DependencyKind::kEffects||dependency.kind==DependencyKind::kControl)return;
       const auto target=dependency.target;
       auto incoming=dependency.kind==DependencyKind::kNumeric?NormalValueDomain{NumericValueKinds(values[dependency.source.value])}:domain(dependency.source.value);
       if(dependency.definition&&!changed[dependency.source.value]&&!changed[target.value]) {
@@ -742,13 +744,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           if(effect_demand[point]) {
             auto facts=*completion;facts.normal_kinds={values.data(),expressions};
             facts.input_kinds=captured_values;
-            auto current=event;
-            current.original_effect_valid=event.expression&&!changed[source.value]&&!changed[event.expression->value];
             if(initialization) {
               facts.normal_stores=normal_stores;facts.assignments=assignments;
-              current.read_completion=read_completions[point];
             }
-            effects[point]=EvaluateFlowEventEffects(flow,tree,current,facts);
+            effects[point]=EvaluateFlowEventEffects(flow,tree,event,facts,{
+                initialization?read_completions[point]:event.read_completion,
+                event.expression&&!changed[source.value]&&!changed[event.expression->value]});
           }
           for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
             budget.Step();const auto& route=flow.edges[*edge];
@@ -808,7 +809,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         if(first)resolved[source.value]=1;
         for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next) {
           budget.Step();const auto& dependency=dependencies[*edge];
-          if(dependency.kind==DependencyKind::kEffects) {
+          if(dependency.kind==DependencyKind::kEffects||dependency.kind==DependencyKind::kReadiness) {
             if(withdraw)propagate(dependency);
             const auto point=dependency.target.value-event_offset;
             auto& unresolved=missing[point];
@@ -817,7 +818,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             // completions. Value widening alone cannot on an unconditional
             // event with no effect consumers. Provenance withdraws separately.
             const auto kind=flow.events[point].kind;
-            if(!unresolved&&reached[point]&&(first||effect_demand[point]||
+            if(!unresolved&&reached[point]&&(first||(effect_demand[point]&&dependency.kind==DependencyKind::kEffects)||
                 kind==FlowEventKind::kTruthBranch||kind==FlowEventKind::kNullishBranch))
               enqueue(dependency.target);
           } else if(dependency.kind==DependencyKind::kControl) {
