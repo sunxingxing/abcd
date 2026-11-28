@@ -308,12 +308,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require(has_arguments == graph.arguments.has_value(), Error::kOwnership);
     Require((has_definitions || has_spread) == plan.literals.has_value(), Error::kOwnership);
     Require(has_cells == plan.cells.has_value(), Error::kOwnership);
+    std::optional<VerifiedCellEvaluation> verified_cells;
     if (plan.cells) {
       Require(plan.cells->initialization.closure_writes == (plan.functions.empty()
           ? plan.closure_writes : analysis::ClosureWrites::kLanguage), Error::kOwnership);
-      const auto verify_cells = flow == EvaluationFlow::kPhased ? VerifyPhasedCellEvaluation : VerifyCellEvaluation;
       EvaluationInputSite failure;
-      const auto checked = verify_cells(graph, *plan.cells, {bytes, work}, &failure);
+      const auto checked = VerifiedCellEvaluation::Check(graph, *plan.cells, {bytes, work}, &failure);
       if (const auto* error = std::get_if<CellEvaluationError>(&checked)) {
         witness.Edit().plan_cause = *error;
         witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
@@ -322,7 +322,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (*error == CellEvaluationError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
         return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
       }
-      step(std::get<std::uint64_t>(checked));
+      verified_cells = std::get<VerifiedCellEvaluation>(checked);
+      step(verified_cells->Work());
       if (!plan.cells->deferred.empty()) {
         CellEvaluationError failure;
         const auto declarations = VerifyDeferredCells(graph, *plan.cells, {bytes, work}, &failure);
@@ -346,7 +347,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       step(verified_phis->Work());
     }
     const auto* checked_phis = verified_phis ? &*verified_phis : nullptr;
-    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, dominators.Get(), checked_phis);
+    const auto aliases = VerifyEvaluationAliases(graph, plan, {bytes, work}, dominators.Get(), checked_phis,
+        verified_cells ? &*verified_cells : nullptr);
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     step(std::get<std::uint64_t>(aliases));
     const auto release_order = [&] {

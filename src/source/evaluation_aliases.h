@@ -37,11 +37,12 @@ struct CatchSnapshotAliases {
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
     const analysis::DominatorTree* dominators = nullptr);
-// Checks local copy equations/flat roots and independently recomputes anchored
-// phi/copy SCC identities against the original graph. No layout certificates.
+// Checks local copy equations/flat roots against independently checked
+// phi/copy SCC identities. A caller can lend the proof from cell verification.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::SemanticBudget budget,
     const analysis::DominatorTree* dominators = nullptr,
-    const VerifiedPhiCopies* verified = nullptr);
+    const VerifiedPhiCopies* verified = nullptr,
+    const VerifiedCellEvaluation* verified_cells = nullptr);
 }  // namespace abcd::source
 #endif
