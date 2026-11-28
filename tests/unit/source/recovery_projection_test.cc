@@ -207,6 +207,9 @@ void FixedRecoveryInputs() {
     Check(order.has_value());
     edited_input.canonical_order = &*order;
     const auto actual = AnalyzeRecoveryExpressions(edited.tree, edited_input, {}, incremental_budget);
+    TreeCheckBudget identity_budget({});
+    const auto identities = AnalyzeRecoveryValueIdentities(edited.tree, edited_input, identity_budget);
+    Check(identities.bindings == expected.bindings && identities.literals == expected.literals);
     Check(actual.roots == expected.roots && actual.kinds == expected.kinds &&
           actual.bindings == expected.bindings && actual.literals == expected.literals &&
           actual.lexical == expected.lexical && actual.evaluations == expected.evaluations &&
@@ -1177,11 +1180,13 @@ void Case(bool reverse) {
     TreeCheckBudget budget({});
     const auto rebuilt = AnalyzeRecoveryExpressions(f.tree, input, projection.initialized_reads,
         budget, projection.flow.original_evaluation_demand);
+    const auto identities = AnalyzeRecoveryValueIdentities(f.tree, input, budget);
     const auto& shared = projection.expressions;
     Check(rebuilt.bindings == shared.bindings && rebuilt.literals == shared.literals &&
           rebuilt.roots == shared.roots && rebuilt.lexical == shared.lexical);
     Check(rebuilt.evaluations == shared.evaluations && rebuilt.normal_stores == shared.normal_stores &&
           rebuilt.kinds == shared.kinds);
+    Check(identities.bindings == shared.bindings && identities.literals == shared.literals);
   };
   TreeCheckBudget provisional_budget({});
   const auto provisional=AnalyzeRecoveryExpressions(f.tree,f.Input(),{},provisional_budget);

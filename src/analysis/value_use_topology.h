@@ -6,6 +6,8 @@
 namespace abcd::analysis {
 struct ValueUseTopology {
   std::size_t live_phi_inputs = 0;
+  bool has_live_phi = false;
+  bool has_module_reads = false;
 };
 
 std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
@@ -21,11 +23,19 @@ class ScopedValueUseTopology {
   ~ScopedValueUseTopology() { active_ = previous_; }
   ScopedValueUseTopology(const ScopedValueUseTopology&) = delete;
   ScopedValueUseTopology& operator=(const ScopedValueUseTopology&) = delete;
+  [[nodiscard]] static const ValueUseTopology* Checked(const ValueProgram& program) {
+    const auto* scope = Match(program);
+    return scope && scope->checked_ ? &*scope->checked_ : nullptr;
+  }
 
  private:
   friend std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
       const ValueProgram&, std::size_t);
   inline static thread_local ScopedValueUseTopology* active_ = nullptr;
+  static ScopedValueUseTopology* Match(const ValueProgram& program) {
+    return active_ && &active_->program_ == &program && active_->revision_ == program.revision &&
+        active_->cfg_ == program.cfg_revision ? active_ : nullptr;
+  }
   const ValueProgram& program_;
   const IrRevision revision_;
   const CfgRevision cfg_;

@@ -460,12 +460,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards,use_budget);
     admit(use_budget.Bytes(),1); step(use_budget.Work());
 
-    bool has_phi = false;
-    for (const auto& value : graph.values) {
-      step();
-      has_phi |= value.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::PhiDefinition>(value.origin);
-    }
+    const bool has_phi = EvaluationHasLivePhi(graph, step);
     Require(has_phi == plan.phis.has_value(), Error::kLivePhi);
     Require(plan.exceptions.has_value() == (flow == EvaluationFlow::kPhased && has_phi), Error::kLivePhi);
     if (plan.exceptions) {

@@ -26,6 +26,7 @@ std::variant<ValueUseTopology, ValueGraphError> CheckValueUseTopology(const Valu
     } else if (const auto* phi = std::get_if<PhiDefinition>(&definition.origin)) {
       if (phi->block.value >= program.blocks.size())
         return ValueGraphError::kDefinition;
+      topology.has_live_phi |= definition.life == ValueLife::kLive;
     } else if (const auto* caught = std::get_if<CatchDefinition>(&definition.origin)) {
       if (definition.life != ValueLife::kLive ||
           caught->block.value >= program.phases.size() ||
@@ -54,6 +55,8 @@ std::variant<ValueUseTopology, ValueGraphError> CheckValueUseTopology(const Valu
   }
   for (std::size_t index = 0; index < program.ops.size(); ++index) {
     const auto& op = program.ops[index];
+    topology.has_module_reads |= op.life == ValueLife::kLive &&
+        std::holds_alternative<ValueModuleRead>(op.operation);
     if (op.first_use.value > program.uses.size() ||
         op.use_count > program.uses.size() - op.first_use.value)
       return ValueGraphError::kUseRange;
@@ -133,9 +136,8 @@ std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
     const ValueProgram& program, std::size_t scratch_bytes) {
   // Keep the existing caller admission even when a method owns the proof.
   if (program.uses.size() > scratch_bytes) return ValueGraphError::kResourceLimit;
-  auto* scope = ScopedValueUseTopology::active_;
-  if (!scope || &scope->program_ != &program || scope->revision_ != program.revision ||
-      scope->cfg_ != program.cfg_revision) return CheckValueUseTopology(program);
+  auto* scope = ScopedValueUseTopology::Match(program);
+  if (!scope) return CheckValueUseTopology(program);
   if (scope->checked_) return *scope->checked_;
   auto proof = CheckValueUseTopology(program);
   if (const auto* checked = std::get_if<ValueUseTopology>(&proof)) scope->checked_ = *checked;

@@ -119,12 +119,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     step(std::get<std::uint64_t>(availability));
     admit(phased_dominators.Bytes(), 1);
     Require(graph.ops.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    bool has_phi = false;
-    for (const auto& value : graph.values) {
-      step();
-      has_phi |= value.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::PhiDefinition>(value.origin);
-    }
+    const bool has_phi = EvaluationHasLivePhi(graph, step);
     plan.cell_coverage = cell_coverage;
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
