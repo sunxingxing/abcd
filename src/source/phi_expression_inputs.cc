@@ -218,6 +218,8 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     const auto* value = std::get_if<ValueId>(&operand);
     return value ? std::optional{aliases.empty() ? *value : aliases[value->value]} : std::nullopt;
   };
+  const auto member_owners = source ? EvaluationMemberOwners(*source) :
+      std::span<const std::optional<OpId>>{};
   // One census of original observations. Checked module guards and native
   // literal definitions belong to their expression, not additional reads.
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
@@ -253,6 +255,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     const auto literal =
         literal_ends.empty() ? std::nullopt : literal_ends[id.value];
     const auto* owner = std::get_if<OpId>(&use.owner);
+    if (literal && owner && IsPrivateMemberReceiverUse(member_owners, *owner, id, use.role)) continue;
     const auto* arrays = source ? ArrayInitializations(*source) : nullptr;
     if (arrays && owner && arrays->owners[owner->value] == id &&
         i == graph.ops[owner->value].first_use.value &&
