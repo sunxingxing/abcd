@@ -8,6 +8,9 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-call-reference-'));
 const inner = 'nested: {mode: cfg.kind === mode ? cfg.mode : cfg.fallback, tail: cfg.tail}';
+const fieldTests = 'cfg.is(mode, null) || cfg.is(mode, (cfg.discard, undefined))';
+const guardedField = `mode: (${fieldTests})
+  ? cfg.mode : cfg.fallback`;
 const argumentsByShape = {
   nested: `{url: cfg.url, ${inner}, final: cfg.end}`,
   siblings: `{url: cfg.url, ${inner}, second: {size: cfg.vertical ? cfg.big : cfg.small}, final: cfg.end}`,
@@ -21,6 +24,10 @@ const argumentsByShape = {
     final: cfg.optional()?.(value => cfg.hit(value))
   }`,
   direct: '{url: cfg.url, mode: cfg.kind === mode ? cfg.mode : cfg.fallback, tail: cfg.tail}',
+  discardedPredicate: `{url: cfg.url, ${guardedField}, tail: cfg.tail}`,
+  discardedComputed: `{url: cfg.url, ${guardedField}, tail: cfg.tail}, cfg.trailing()`,
+  discardedArm: `{url: cfg.url, mode: (${fieldTests} || cfg.is(mode, (cfg.discard, false)))
+    ? (cfg.discard, undefined) : cfg.fallback, tail: cfg.tail}`,
 };
 
 async function observe(run, mode, fault) {
@@ -60,6 +67,16 @@ async function observe(run, mode, fault) {
     get big() { return event('big', 3); },
     get small() { return event('small', 4); },
     get end() { return event('end', 9); },
+    get request() { return event('request', 'load'); },
+    get discard() { return event('discard'); },
+    key(value) { assert.equal(this, cfg); return event('key', value); },
+    is(value, hint) {
+      assert.equal(this, cfg);
+      if (hint === false) return event('third predicate', value === 2);
+      return event(hint === null ? 'first predicate' : 'second predicate',
+        hint === null ? value === 0 : value === 1);
+    },
+    trailing() { assert.equal(this, cfg); return event('trailing', false); },
     get optional() {
       return event('optional', () => mode === 1 ? callback => event('register', callback(6)) : undefined);
     },
@@ -79,10 +96,12 @@ try {
   let comparisons = 0;
   for (const [name, argument] of Object.entries(argumentsByShape)) {
     const awaited = name !== 'nativeChild';
+    const discarded = name.startsWith('discarded');
+    const member = name === 'discardedComputed' ? 'target[cfg.key(cfg.request)]' : 'target.load';
     const source = `export ${awaited ? 'async ' : ''}function run(target, cfg, mode) {
       try {
         ${name === 'callbacks' ? 'const saved = cfg.prepare();' : ''}
-        return ${awaited ? 'await ' : ''}target.load(${argument});
+        return ${awaited ? 'await ' : ''}${member}(${argument});
       } catch (error) { return target.error(error); }
     }`;
     const input = join(directory, `${name}.js`);
@@ -94,13 +113,17 @@ try {
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
       const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
-      for (const mode of [0, 1]) for (const fault of ['', 'lookup', 'url', 'kind', 'mode', 'fallback',
-        'tail', 'vertical', 'big', 'small', 'end', 'prepare', 'optional', 'register', 'hit', 'invoke', 'reject']) {
+      const faults = discarded
+        ? ['', 'request', 'key', 'lookup', 'url', 'first predicate', 'discard',
+          'second predicate', 'third predicate', 'mode', 'fallback', 'tail', 'trailing', 'invoke', 'reject']
+        : ['', 'lookup', 'url', 'kind', 'mode', 'fallback', 'tail', 'vertical', 'big',
+          'small', 'end', 'prepare', 'optional', 'register', 'hit', 'invoke', 'reject'];
+      for (const mode of discarded ? [0, 1, 2, 3] : [0, 1]) for (const fault of faults) {
         assert.deepEqual(await observe(recovered, mode, fault), await observe(original, mode, fault),
           `${label} ${mode} ${fault}`);
         comparisons++;

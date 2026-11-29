@@ -2,6 +2,7 @@
 
 #include "assignment_values.h"
 #include "call_plan.h"
+#include "checked_read_event.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_sequence.h"
@@ -10,6 +11,8 @@
 #include "logical_regions.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
+
+#include <bit>
 
 namespace abcd::source {
 bool RequiresNativeObjectLiteral(const analysis::ValueProgram& graph,
@@ -34,6 +37,7 @@ void Require(bool ok) {
 // stays a boundary until the complete field interval has been checked.
 std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
                         const LiteralFieldCandidates& candidates,
+                        std::span<const SelectionRegion> regions,
                         std::span<const PhaseSelectionOperand> bindings,
                         TreeCheckBudget& budget) {
   std::vector<std::optional<OpId>> parent;
@@ -68,6 +72,9 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
          p.kind == EvaluationKind::kLogicalValue) &&
         p.consumer)
       parent[i] = owner(*p.consumer);
+    const OpId id{static_cast<std::uint32_t>(i)};
+    if (plan.argument_prefixes.Owns(id))
+      parent[i] = owner(*plan.argument_prefixes.owners[i]);
     if (i < plan.phase_prefixes.size() && plan.phase_prefixes[i])
       parent[i] = plan.phase_prefixes[i];
     if (i < plan.phase_children.size() && plan.phase_children[i])
@@ -80,6 +87,21 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     for (const auto prefix : binding.prefix) {
       budget.Step();
       parent[prefix.value] = binding.branch;
+    }
+  }
+  // A sealed selection owns scalar tests and discarded arm expressions as
+  // well as its phi inputs. Preserve those edges in the field projection;
+  // treating a conditional effect as an independent field root splits order.
+  if (!plan.phase_selections.empty()) for (const auto& region : regions) {
+    budget.Step(std::bit_width(plan.phase_selections.size()) + 1);
+    if (!FindPhaseSelectionOperand(graph, plan, region.branch)) continue;
+    for (const auto& condition : region.conditions) {
+      budget.Step();
+      if (condition.branch != region.branch) parent[condition.branch.value] = region.branch;
+    }
+    for (const auto effect : region.arm_effects) {
+      budget.Step();
+      parent[effect.value] = region.branch;
     }
   }
   if (plan.literals) {
@@ -154,7 +176,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   const auto regions = FindPhasedPhiSelections(graph, plan, budget);
   const auto bindings =
       FindPhaseSelectionBindings(graph, plan, regions, budget);
-  const auto roots = Roots(graph, plan, candidates, bindings, budget);
+  const auto roots = Roots(graph, plan, candidates, regions, bindings, budget);
   std::vector<std::uint8_t> native_selections;
   budget.Array(native_selections, graph.ops.size());
   for (const auto& binding : bindings) {
@@ -378,11 +400,27 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       invalid[allocation.value] = 1;
       continue;
     }
-    std::optional<PhaseEffectInterval> children;
+    PhaseEffectInterval children;
     for (std::uint32_t n = 0; n < op.use_count; ++n) {
       budget.Step();
       const UseId use{op.first_use.value + n};
       const auto& occurrence = graph.uses[use.value];
+      const auto prefixes = plan.argument_prefixes.For(use);
+      if (!prefixes.empty()) {
+        auto prior = phases.ArgumentPrefixStart(id, use);
+        for (const auto prefix : prefixes) {
+          budget.Step();
+          if (!prior || !phases.MatchesArgumentPrefix(*prior, prefix, id, use) ||
+              consumed[prefix.value] || result.members[prefix.value] != allocation ||
+              (EvaluationMayThrow(graph, plan, prefix) && !phases.SameCatch(prefix, id)) ||
+              !intervals[prefix.value].count || !children.Append(intervals[prefix.value])) {
+            invalid[allocation.value] = 1;
+            break;
+          }
+          consumed[prefix.value] = 1;
+          prior = prefix;
+        }
+      }
       // The initializer's base wires identify its own allocation. Only the
       // enclosing field observes the completed nested literal as an operand.
       if (IsMemberReceiver(graph, plan, occurrence) ||
@@ -405,30 +443,23 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
       }
       consumed[child->value] = 1;
       const auto interval = intervals[child->value];
-      if (interval.count > interval.end ||
-          (std::holds_alternative<ValueBranch>(op.operation) && interval.count))
+      if ((std::holds_alternative<ValueBranch>(op.operation) && interval.count) ||
+          !children.Append(interval))
         invalid[allocation.value] = 1;
-      if (!interval.count) continue;
-      if (children) {
-        if (children->end != interval.end - interval.count)
-          invalid[allocation.value] = 1;
-        children->count += interval.count;
-        children->end = interval.end;
-      } else
-        children = interval;
     }
-    if (children) {
-      if (children->end != phases.EffectsBefore(id))
+    if (children.count) {
+      if (children.end != phases.EffectsBefore(id))
         invalid[allocation.value] = 1;
-      intervals[i].count += children->count;
+      intervals[i].count += children.count;
     }
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
-    if (result.members[i] && !checked_roots[ordinary_roots[i].value] &&
-        plan.operations[i].kind == EvaluationKind::kInline && !consumed[i] &&
-        !CrossLogicalInline(graph, plan, {static_cast<std::uint32_t>(i)}))
-      invalid[result.members[i]->value] = 1;
+    if (!result.members[i] || consumed[i]) continue;
+    const OpId id{static_cast<std::uint32_t>(i)};
+    const bool unchecked_inline = !checked_roots[ordinary_roots[i].value] &&
+        plan.operations[i].kind == EvaluationKind::kInline && !CrossLogicalInline(graph, plan, id);
+    if (plan.argument_prefixes.Owns(id) || unchecked_inline) invalid[result.members[i]->value] = 1;
   }
   budget.Step(phase_budget.Cost().work - phase_initial.work);
   // A retained root is explicitly assigned inside its field, not replayed at

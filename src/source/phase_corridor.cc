@@ -7,6 +7,8 @@
 #include "assignment_values.h"
 #include "evaluation_liveness.h"
 #include "evaluation_aliases.h"
+#include "call_plan.h"
+#include "literal_field_forest.h"
 
 #include <type_traits>
 
@@ -435,6 +437,16 @@ bool PhaseCorridors::CanFuse(OpId producer, OpId consumer, UseId use) const {
   if (!semantics) return false;
   if (*semantics) return true;
   return BeforeInSequence(producer, consumer);
+}
+std::optional<OpId> PhaseCorridors::ArgumentPrefixStart(OpId call, UseId input) const {
+  if (!EagerCallArgument(graph_.ops[call.value], graph_.uses[input.value])) return {};
+  return MemberProperty(graph_, plan_, call);
+}
+bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId prefix, OpId call, UseId input) const {
+  return prefix < call && plan_.argument_prefixes.Owns(prefix) &&
+      plan_.argument_prefixes.owners[prefix.value] == input &&
+      NormalDiscardedExpression(graph_.ops[prefix.value], plan_.operations[prefix.value]) &&
+      BeforeInSequence(prior, prefix) && BeforeInSequence(prefix, call) && !NeedsLocalStage(prefix);
 }
 bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {
   const auto& start = positions_[graph_.ops[producer.value].block.value];

@@ -1283,6 +1283,9 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph
     }
   }
   for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
+  // The saved-call replay can consume the same complete literal interval as
+  // regular composition. Keep its separately verified members in the mask.
+  proof.MaskLiteralMembers(covered);
   proof.Account(); return covered;
 }
 static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
