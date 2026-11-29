@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C03 短路条件的保存读取与丢弃表达式（2026-11-29）
+
+- **首个失败与共性。** `f1505/832839` 的 `SpanTextView` 在方法
+  833500、PC 282 调用计算成员，实参 Phi 22 的两条输入有原有
+  表达式证据。发现第二个短路测试时，旧代码把 PC 212 已由该测试
+  独占的读取视为条件值已经开始，随后 PC 218 丢弃结果的 getter
+  被判为交错，导致整个选择未被发现。命名和计算成员的 O0/O2
+  同步生成器、异步函数夹具在旧版同样停在外层调用引用。
+- **共用证明与适用范围。** 使用现有标量条件前缀索引判断保存读取
+  的归属，让后续丢弃表达式进入同一前缀。保留对尚未完成的表达式、
+  已开始的测试值、输入作用域与重复执行的限制。发布前仍由
+  `ConditionPrefixes` 核对相邻效果、原始异常分派与捕获快照。
+  未新增构图、索引或求解。
+- **近邻与反例。** 八个匹配夹具恢复。新回归的 384 组运行对照
+  覆盖短路跳过、读后改写捕获变量、替换已取得的调用成员、两侧
+  getter、异常对象和接收者。16 个无短路对照的源码逐字节一致。
+  若首个测试另有尚未闭合的嵌套引用，八个夹具能发现选择，
+  仍停在调用前缀 `kPrefixImpure`。本次修复继续要求这些调用
+  提供自己的求值和异常证明。
+- **匹配验证。** 以 `da503b84` 为基线，13 个文件的 650 条
+  定向记录中，11 条转完整，462 份旧源码逐字节一致，177 条
+  仍拒绝。新增源码全数通过模块语法检查。最高单进程 RSS
+  312,442,880 字节，11 项定向 CTest 通过。叠加上一提交，
+  较 `5cf90f74` 共完整恢复 24 条，449 份旧源码逐字节一致。
+  `f1505/832839` 输出完整源码 68,298 字节。
+
+[首失败追踪](../../../artifacts/build/corpus-follow/r34-phi-arm/links.trace)
+· [定向对比](../../../artifacts/build/corpus-follow/r34-phi-arm/compare.log)
+· [两次改动的累计对比](../../../artifacts/build/corpus-follow/r34-phi-arm/compare-combined.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r34-phi-arm/ctest.log)
+· [基线复现](../../../artifacts/build/corpus-follow/r34-phi-arm/regression-baseline.log)
+
 ## 语料回路 第 7 轮跟进 · C03 赋值实参与调用引用（2026-11-29）
 
 - **首个失败与共性。** `f1505/832839` 的 `SpanTextView` 在方法
@@ -34,11 +66,11 @@
   `phased_selections` 通过，`phased_member_calls` 在基线
   和当前都因 `phased_member_calls_guarded` 已能输出、夹具
   仍预期拒绝而失败。
-- **同一记录的下一项。** PC 202 已闭合，方法 833500 继续在
+- **当时的下一项。** PC 202 已闭合，方法 833500 曾在
   PC 282 拒绝。调用 87 的实参是 Phi 22，两条入边都已有单值
-  拷贝及表达式证据。PC 234 的 getter 仍是独立表达式根，
-  紧接着的值搬运从 PC 239 提供其中一条 Phi 输入。嵌套控制
-  遍历在 getter 处中断，未能闭合这两条入边。
+  拷贝及表达式证据。PC 234 的 getter 是单独的丢弃表达式，
+  PC 239 另行提供该 Phi 的输入。共享分支的标量条件证明由
+  上一节所述修复闭合。
 
 [验证重放差异](../../../artifacts/build/corpus-follow/r33-ancestry/ancestry.trace)
 · [定向记录对比](../../../artifacts/build/corpus-follow/r33-ancestry/compare-sealed.log)
