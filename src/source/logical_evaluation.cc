@@ -107,8 +107,8 @@ bool Inputs(EvaluationKind kind) {
   return kind == EvaluationKind::kRoot || kind == EvaluationKind::kInline || kind == EvaluationKind::kPredicateSnapshot ||
       kind == EvaluationKind::kLogicalLeft || kind == EvaluationKind::kLogicalValue || kind == EvaluationKind::kPhiInput;
 }
-std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints = {},
-    ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kPublished) {
+std::optional<ControlPlan> NormalSelectionControl(
+    const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   if (plan.flow != EvaluationFlow::kNormal || !plan.phis) return {};
   bool predicate = false;
   for (const auto& op : graph.ops) {
@@ -116,21 +116,24 @@ std::vector<SelectionRegion> Regions(const ValueProgram& graph, const Evaluation
     if (op.life == ValueLife::kLive && branch) { predicate = true; break; }
   }
   if (!predicate) return {};
-  std::vector<SelectionRegion> regions;
-  std::size_t control_bytes;
-  {
-    const auto built = BuildControlPlan(graph, budget.Remaining());
-    const auto* control = std::get_if<ControlPlan>(&built);
-    if (!control) {
-      const auto error = ControlResultError(built);
-      if (error == ControlError::kResourceLimit) throw EvaluationError::kResourceLimit;
-      if (error == ControlError::kWorkLimit) throw EvaluationError::kWorkLimit;
-      return {};
-    }
-    control_bytes = control->allocated_bytes;
-    budget.Admit(control_bytes, 1); budget.Step(control->work);
-    regions = FindSelectionExpressions(graph, *control, plan, budget, nullptr, joints, true, constructions);
+  auto built = BuildControlPlan(graph, budget.Remaining());
+  const auto* control = std::get_if<ControlPlan>(&built);
+  if (!control) {
+    const auto error = ControlResultError(built);
+    if (error == ControlError::kResourceLimit) throw EvaluationError::kResourceLimit;
+    if (error == ControlError::kWorkLimit) throw EvaluationError::kWorkLimit;
+    return {};
   }
+  budget.Admit(control->allocated_bytes, 1);
+  budget.Step(control->work);
+  return std::get<ControlPlan>(std::move(built));
+}
+std::vector<SelectionRegion> Regions(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  auto control = NormalSelectionControl(graph, plan, budget);
+  if (!control) return {};
+  auto regions = FindSelectionExpressions(graph, *control, plan, budget);
+  const auto control_bytes = control->allocated_bytes;
+  control.reset();
   budget.Release(control_bytes);
   return regions;
 }
@@ -2050,19 +2053,21 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
   return result;
 }
 void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::uint8_t> local_domains, std::span<const std::optional<OpId>> module_peers) {
+    const ControlPlan& control, std::span<const std::uint8_t> local_domains,
+    std::span<const std::optional<OpId>> module_peers) {
   std::size_t unmet=0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
     if(const auto property=MemberProperty(graph,plan,call);property && !MemberReferenceInline(graph,plan,call,*property))++unmet;
   }
   if(!unmet)return;
-  const auto proposals = FindJointSelectionUses(graph, plan, budget);
+  const auto proposals = FindJointSelectionUses(graph, plan, control, budget);
   // A sealed local selection can close the predicate or arm of a containing
   // Reference argument even when no phi has a joint predicate/keep use.
   // Discover on the updated placements once, with either source of evidence.
   if (proposals.empty() && local_domains.empty()) return;
-  const auto regions=Regions(graph,plan,budget,proposals,ConstructionArmDiscovery::kPendingReferences);
+  const auto regions = FindSelectionExpressions(graph, control, plan, budget, nullptr,
+      proposals, true, ConstructionArmDiscovery::kPendingReferences);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
   const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget,true);
@@ -2340,7 +2345,11 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
 }
 void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const std::optional<OpId>> module_peers, const ClassKeyOperands& class_keys) {
-  auto joint_proposals = FindJointSelectionUses(graph, plan, budget);
+  // Control ownership does not depend on tentative expression placement.
+  // Borrow one verified plan across discovery and reference completion.
+  const auto control = NormalSelectionControl(graph, plan, budget);
+  if (!control) return;
+  auto joint_proposals = FindJointSelectionUses(graph, plan, *control, budget);
   std::vector<std::pair<ValueId, std::optional<OpId>>> joint_origins;
   budget.Array(joint_origins, joint_proposals.size());
   for (std::size_t i = 0; i < joint_proposals.size(); ++i) {
@@ -2358,7 +2367,9 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     }
     joint_proposals.resize(count);
   }
-  const auto regions = Regions(graph, plan, budget, joint_proposals, ConstructionArmDiscovery::kCandidates); if (regions.empty()) return;
+  const auto regions = FindSelectionExpressions(graph, *control, plan, budget, nullptr,
+      joint_proposals, true, ConstructionArmDiscovery::kCandidates);
+  if (regions.empty()) return;
   std::optional<ConstructionDependencies> construction_dependencies;
   std::vector<std::uint8_t> construction_published;
   std::vector<std::uint8_t> local_domains;
@@ -2638,7 +2649,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   publish_nested_constructions();
   construction_dependencies.reset();
-  CompleteReferenceRoutes(graph, plan, budget, local_domains, module_peers);
+  CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.call < b.call;
   });

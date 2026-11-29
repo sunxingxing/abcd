@@ -168,7 +168,94 @@ async function checkImportArguments() {
   }
 }
 
+function observeSelectionChain(run, missingAt, missing, fault) {
+  const events = [];
+  const abrupt = new Error('original');
+  const step = event => {
+    events.push(event);
+    if (event === fault) throw abrupt;
+  };
+  const target = {};
+  const probe = {
+    method() { step('method'); return 'use'; },
+    same(left, right) {
+      assert.equal(this, probe);
+      step(right === null ? 'same null' : 'same undefined');
+      return left === right;
+    },
+    first() { step('first key'); return 'value'; },
+    second() { step('second key'); return 'value'; },
+    third() { step('third key'); return 'value'; },
+    get discardTest1() {
+      step('first test prefix');
+      Object.defineProperty(target, 'use', {value() { step('replacement'); }});
+    },
+    get discardTest2() { step('second test prefix'); },
+    get discardTest3() { step('third test prefix'); },
+    get discard1() { step('first arm prefix'); },
+    get discard2() { step('second arm prefix'); },
+    get discard3() { step('third arm prefix'); },
+  };
+  Object.defineProperty(target, 'use', {configurable: true, get() {
+    step('callee');
+    if (fault === 'noncallable') return 7;
+    return function (value, tail) {
+      assert.equal(this, target);
+      step('call');
+      return [value, tail];
+    };
+  }});
+  let item = 17;
+  for (let depth = 2; depth >= 0; --depth) {
+    const inner = item;
+    item = depth === missingAt ? missing : {get value() { step(`get ${depth}`); return inner; }};
+  }
+  try {
+    return {events, result: run(target, probe, item)};
+  } catch (error) {
+    if (error !== abrupt && !(error instanceof TypeError)) throw error;
+    return {events, error: error === abrupt ? 'original' : error.name};
+  }
+}
+
+async function checkSelectionChain() {
+  for (const [callee, label] of [['target.use', 'named'], ['target[probe.method()]', 'computed']]) {
+    const code = `export function run(target, probe, item) {
+      let first, second;
+      return ${callee}(
+        (second = ((first = (probe.same(item, null) || probe.same(item, (probe.discardTest1, undefined))
+          ? (probe.discard1, undefined) : item[probe.first()])) === null ||
+          probe.same(first, (probe.discardTest2, undefined))
+            ? (probe.discard2, undefined) : first[probe.second()])) === null ||
+          second === (probe.discardTest3, undefined)
+            ? (probe.discard3, undefined) : second[probe.third()], null);
+    }`;
+    const source = join(root, `selection-chain-${label}.js`);
+    writeFileSync(source, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const output = join(root, `selection-chain-${label}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const missingAt of [0, 1, 2, -1]) for (const missing of [null, undefined]) {
+        const expected = observeSelectionChain(original, missingAt, missing);
+        for (const fault of [undefined, 'noncallable', ...new Set(expected.events)])
+          assert.deepEqual(observeSelectionChain(run, missingAt, missing, fault),
+            observeSelectionChain(original, missingAt, missing, fault),
+            `${output} ${missingAt} ${missing} ${fault}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkSelectionChain();
   await checkImportArguments();
   for (const {name, predicate, callee = 'widget.render', deferred} of cases) {
     const input = join(root, `${name}.js`);
