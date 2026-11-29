@@ -1,5 +1,7 @@
 #include "../../../src/source/family_route_failure.h"
 #include "../../../src/source/tree_failure_json.h"
+#include "../../../src/source/tree_print_failure_json.h"
+#include "../../../src/source/tree_print_trace.h"
 #include "../../../tools/record_failure_json.h"
 #include <cstdlib>
 #include <iostream>
@@ -15,7 +17,9 @@ MethodRouteReceipt Receipt(RouteFailure failure) {
   r.identity.file_size=4096; r.identity.file_hash.bytes[0]=1;
   r.identity.abc_version={{12,0,6,0}}; r.identity.profile=abc::ProfileId::kDynamic1206;
   r.method=abc::EntityOffset{777}; r.record=abc::EntityOffset{111};
-  r.route=SourceRoute::kValueTree; r.stage=SourceStage::kValuesVerified; r.work_revision=0; r.coverage=Coverage::kUnsupported;
+  r.route=SourceRoute::kValueTree;
+  r.stage=failure.reason==ValueRouteError::kPrintStage ? SourceStage::kTreeVerified : SourceStage::kValuesVerified;
+  r.work_revision=0; r.coverage=Coverage::kUnsupported;
   r.failure=failure; return r;
 }
 void RoundTrip(const RouteFailure& failure) {
@@ -26,12 +30,17 @@ void RoundTrip(const RouteFailure& failure) {
   const auto& actual=*std::get<MethodRouteReceipt>(decoded).failure;
   Check(actual.tree==failure.tree);
   Check(actual.evaluation==failure.evaluation);
+  if (failure.printing) {
+    Check(actual.printing.has_value());
+    Check(TreePrintFailureJson(*actual.printing)==TreePrintFailureJson(*failure.printing));
+  }
   Check(actual.pc==failure.pc && actual.working_pc==failure.working_pc && actual.method==failure.method);
   if(failure.deferred) Check(DeferredCellJson(*actual.deferred)==DeferredCellJson(*failure.deferred));
   Check(actual.causes.count==failure.causes.count);
   nlohmann::json routed; tools::DescribeRecordFailure(RouteRefusal{failure},routed);
   RecordProgramFailure entry{RecordProgramError::kFunction, failure.pc};
   entry.evaluation=failure.evaluation;entry.tree=failure.tree;entry.deferred=failure.deferred;entry.causes=failure.causes;
+  entry.printing=failure.printing;
   entry.method=failure.method;entry.working_pc=failure.working_pc;
   nlohmann::json recorded; tools::DescribeRecordFailure(entry,recorded);
   if(failure.evaluation) Check(recorded["source_evaluation"]==routed["source_failure"]["evaluation"]);
@@ -41,11 +50,43 @@ void RoundTrip(const RouteFailure& failure) {
     Check(parsed==failure.tree);
   }
   if(failure.deferred) Check(recorded["source_deferred"]==routed["source_failure"]["deferred"]);
+  if(failure.printing) Check(recorded["source_printing"]==routed["source_failure"]["printing"]);
   Check(recorded.contains("source_pc")==failure.pc.has_value());
   Check(recorded["source_causes"]==routed["source_failure"]["causes"]);
 }
 }
 int main() {
+  {
+    TreePrintTrace printer;
+    const TreeLocation site{.method = abc::EntityOffset{7}, .operation = analysis::OpId{2},
+        .edge = analysis::EdgeId{3}, .pc = abc::CodeOffset{0}, .working_pc = abc::CodeOffset{4}};
+    {
+      TreePrintTrace names(true);
+      {
+        TreePrintTrace variables(true);
+        PrintObligation(TreeObligation::kCatchStaging, site, FunctionOwnerId{1});
+        variables.failure.cause = TreeStructureError::kOwnership;
+        variables.Propagate();
+      }
+      names.Propagate();
+    }
+    const auto failure=printer.Capture(TreePrintError::kUnsupportedContext);
+    Check(failure.obligation==TreeObligation::kCatchStaging && failure.location==site &&
+        failure.owner==FunctionOwnerId{1});
+    auto encoded=TreePrintFailureJson(failure);
+    const auto decoded=ParseTreePrintFailure(encoded);
+    Check(decoded && TreePrintFailureJson(*decoded)==encoded);
+    encoded["obligation"]=UINT32_MAX;
+    Check(!ParseTreePrintFailure(encoded));
+    const auto route=FamilyRouteFailure(failure);
+    Check(route.causes.count==3 && route.causes.View().back().domain==FailureDomain<TreeObligation>());
+    RoundTrip(route);
+    {
+      TreePrintTrace successful(true);
+      Check(!successful.failure.obligation);
+    }
+    Check(printer.failure.obligation==TreeObligation::kCatchStaging);
+  }
   static_assert(std::is_trivially_copyable_v<EvaluationFailure>);
   static_assert(static_cast<unsigned>(EvaluationError::kOwnership)==5);
   static_assert(static_cast<unsigned>(EvaluationError::kWorkLimit)==8);

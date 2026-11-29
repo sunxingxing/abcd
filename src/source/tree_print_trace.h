@@ -21,19 +21,29 @@ class TreePrintCensusScope {
 class TreePrintTrace {
  public:
   explicit TreePrintTrace(bool inherit=false) : previous_(active_) {
-    if(inherit && previous_) {failure=previous_->failure;failure.budget.reset();failure.cause={};}
+    if(inherit && previous_) {
+      failure=previous_->failure;failure.budget.reset();failure.obligation.reset();failure.cause={};
+    }
     active_=this;
   }
   ~TreePrintTrace() { active_=previous_; }
   TreePrintTrace(const TreePrintTrace&)=delete;
   static TreePrintTrace* Active() { return active_; }
-  void Propagate() const {if(previous_ && failure.budget)previous_->failure=failure;}
+  void Propagate() const {if(previous_ && (failure.budget || failure.obligation))previous_->failure=failure;}
   TreePrintFailure Capture(TreePrintError kind) const { auto f=failure;f.kind=kind;return f; }
   TreePrintFailure failure{TreePrintError::kResourceLimit};
  private:
   inline static thread_local TreePrintTrace* active_=nullptr;
   TreePrintTrace* previous_;
 };
+inline void PrintObligation(TreeObligation obligation, const TreeLocation& location,
+    std::optional<FunctionOwnerId> owner = {}) {
+  if (auto* trace = TreePrintTrace::Active()) {
+    trace->failure.obligation = obligation;
+    trace->failure.location = location;
+    if (owner) trace->failure.owner = owner;
+  }
+}
 inline void PrintCharge(TreePrintBudgetKind kind,std::optional<std::uint64_t> requested,
     std::uint64_t remaining,std::uint64_t limit,std::uint64_t peak=0) {
   if(auto* trace=TreePrintTrace::Active())

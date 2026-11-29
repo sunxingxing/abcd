@@ -9,6 +9,7 @@
 #include "exception_copy_emission.h"
 #include "forwarded_exclusion.h"
 #include "flow_read_versions.h"
+#include "tree_print_trace.h"
 
 namespace abcd::source {
 namespace {
@@ -72,7 +73,30 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, TreeCheckBudget& budget,
     const FunctionTree* tree, const LegacyFlowProjection* projection) {
   using Error = TreeStructureError;
-  const auto need = [](bool ok) { RequireTree(ok, Error::kOwnership); };
+  const OriginalStageCoverage* current = nullptr;
+  const auto need = [&](bool ok) {
+    if (ok) return;
+    if (const auto* trace = TreePrintTrace::Active(); tree && trace &&
+        trace->failure.site == TreePrintSite::kVariableProjection) {
+      TreeLocation location{.method = tree->method};
+      if (current) {
+        location.operation = current->operation;
+        location.edge = current->edge;
+        location.expression = current->root;
+        if (current->operation.value < flow.original->operations.size()) {
+          const auto& operation = flow.original->operations[current->operation.value];
+          location.block = operation.block;
+          if (operation.origin.value < tree->origins.size())
+            if (const auto* origin = std::get_if<OriginalSite>(&tree->origins[operation.origin.value])) {
+              location.working_pc = origin->pc;
+              location.pc = origin->original.value_or(origin->pc);
+            }
+        }
+      }
+      PrintObligation(TreeObligation::kCatchStaging, location, tree->owner);
+    }
+    throw Error::kOwnership;
+  };
   const auto* steps = flow.original && flow.original->iterations &&
       !flow.original->iterations->step_assignments.empty() ? &*flow.original->iterations : nullptr;
   const auto* enumeration = flow.original && !flow.original->enumeration_steps.assignments.empty() ?
@@ -180,6 +204,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   // owner comes from current flow, including trial projections, not raw PCs.
   // Shared sparse liveness/definition queries avoid per-copy graph traversals.
   for (const auto& stage : flow.original->exception_stages) {
+    current = &stage;
     budget.Step(); need(stage.assignment.value < definitions.size());
     need(stage.edge.value < flow.original->edges.size());
     const auto& edge = flow.original->edges[stage.edge.value];
@@ -294,6 +319,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     state_queries[state_count] = query;
     expected_states[state_count++] = {query, *id};
   }
+  current = nullptr;
   for (const auto& row : flow.original->forwarded_exception_stages) {
     budget.Step(); const auto& stage = row.placement;
     need(stage.edge.value < flow.original->edges.size() && stage.operation.value < iteration_failures.size() &&
