@@ -1002,11 +1002,19 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
     std::pmr::vector<OpId> arm_effects(&sequence_scratch);
     const auto argument = value_uses[merged.value].use;
+    const bool published_region = !evaluation.logical_values.empty() &&
+        evaluation.logical_values[merged.value] == branch_id;
     const bool proposed = DiscoversCandidates(construction_mode) ||
         (!evaluation.logical_values.empty() && evaluation.logical_values[merged.value]);
+    // A joint value can have found its original arm through a surrounding
+    // Reference that has since been placed. Replay its exact published region
+    // and still check every original prefix event and its consuming interval.
+    const bool joint_replay = published_region &&
+        evaluation.operations[branch_id.value].logical_observations == LogicalObservations::kJoint &&
+        !joint_values.empty() && joint_values[merged.value].has_value();
     if (!condition_prefixes.empty()) {
-      if (!proposed || !argument ||
-          (!references.ArgumentCall(graph.uses[argument->value]) && !nested_argument(merged))) continue;
+      if (!proposed || !argument || (!joint_replay &&
+          !references.ArgumentCall(graph.uses[argument->value]) && !nested_argument(merged))) continue;
       // A comma prefix precedes the complete scalar test. Reuse the arm
       // ownership census on the existing condition blocks only after an
       // eager argument needs this selection. Never reorder a test operand.
@@ -1062,8 +1070,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (arm.effect_path || !closed(arm.block, value, input, arm.entry)) {
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
-        if (!proposed || !argument ||
-            (!references.Contains(graph.uses[argument->value]) && !nested_argument(merged)) ||
+        if (!proposed || !argument || (!joint_replay &&
+            !references.Contains(graph.uses[argument->value]) && !nested_argument(merged)) ||
             !arm_sequence(arm, input, arm_effects)) return {};
       }
       if (AssignmentProducer(evaluation, input)) return SelectionAssignment{input};

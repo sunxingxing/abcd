@@ -72,9 +72,12 @@ inline std::variant<std::uint64_t, EvaluationFailure> CheckEvaluationFlow(
 }
 // Explicit entry points share planning/verification, but never turn a phased
 // graph into a normal graph by dropping its phase or exception information.
+// A pending result-saved selection receives its replacement exception
+// emission only after the full replay succeeds.
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of = nullptr,
-    const analysis::ExceptionRegions* exception_regions = nullptr);
+    const analysis::ExceptionRegions* exception_regions = nullptr,
+    ExceptionCopyEmission* pending_emission = nullptr);
 }  // namespace abcd::source
 #endif

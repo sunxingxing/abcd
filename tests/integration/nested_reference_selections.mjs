@@ -282,6 +282,7 @@ function runSavedArgument(run, first, second, accept, mode, fault, computeShared
     get shared() { return touch("computed shared value", shared); },
   };
   const ops = {
+    outerName() { return touch("outer key", "outer"); },
     get outer() {
       return touch("lookup", mode === "noncallable" ? null : function (value, last) {
         assert.equal(this, ops);
@@ -306,7 +307,12 @@ function runSavedArgument(run, first, second, accept, mode, fault, computeShared
     getKey() { return touch("key", "picked"); },
     replace(value) { return touch("read selected", value === item ? "item" : value); },
     other(value) { return touch("compare", value === undefined); },
-    failed(error) { return touchAfterFailure(error); },
+    mark(stage) { return touch(`stage ${stage}`, stage); },
+    see(value) { assert.equal(value, shared); return touch("observe shared value"); },
+    failed(error, stage) {
+      const kind = touchAfterFailure(error);
+      return stage === undefined ? kind : [kind, stage];
+    },
   };
   function touchAfterFailure(error) {
     if (error === marker) return "marker";
@@ -805,6 +811,44 @@ try {
     }
   }
   console.log(`${savedArgumentComparisons} saved-argument behavior comparisons`);
+  let catchOwnerComparisons = 0;
+  for (const computed of [false, true]) for (const laterWrite of [false, true]) {
+    const callee = computed ? "ops[ops.outerName()]" : "ops.outer";
+    const source = `export function run(ops, object) {
+      let cached = object, selected, stage = 1;
+      try {
+        stage = ops.mark(2);
+        const result = ${callee}(selected = ${computedSelection}, null);
+        stage = ops.mark(3);
+        ops.see(cached);
+        ${laterWrite ? "stage = ops.mark(4);" : ""}
+        ${observeAfter}
+      } catch (error) { return ops.failed(error, stage); }
+    }`;
+    const name = `saved_argument_catch_owner_${computed}_${laterWrite}`;
+    const input = join(scratch, `${name}.js`);
+    const output = join(scratch, name);
+    const abc = `${output}.abc`;
+    writeFileSync(input, source);
+    execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+      "--target-api-version=18", "--opt-level=2", `--output=${abc}`, input]);
+    execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+    const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+      .records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+    for (const [first, second] of [[true, false], [false, true], [false, false]])
+      for (const accept of [false, true]) for (const mode of ["normal", "replace", "noncallable"]) {
+        const success = runSavedArgument(expected, first, second, accept, mode, 0, true);
+        for (let fault = 0; fault <= success.events.length; ++fault) {
+          assert.deepEqual(runSavedArgument(actual, first, second, accept, mode, fault, true),
+            runSavedArgument(expected, first, second, accept, mode, fault, true), `${name}/${fault}`);
+          ++catchOwnerComparisons;
+        }
+      }
+  }
+  console.log(`${catchOwnerComparisons} catch-owner behavior comparisons`);
   let retainedComparisons = 0;
   for (const [name, select] of [
     ["nullish", "ops.config() ?? initial"],
