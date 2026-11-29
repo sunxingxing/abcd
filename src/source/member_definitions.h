@@ -92,6 +92,14 @@ struct MemberDefinitionProjection {
   std::uint64_t work = 0;
   std::vector<ClassKeyEvaluation> key_evaluations;
 };
+// The verified installation carries the allocation as receiver or home
+// object. Even an owned operation's other operands may observe a value.
+[[nodiscard]] inline bool IsPrivateMemberReceiverUse(
+    std::span<const std::optional<analysis::OpId>> owners, analysis::OpId owner,
+    analysis::OpId allocation, analysis::OperandRole role) {
+  return !owners.empty() && owners[owner.value] == allocation &&
+      (role == analysis::OperandRole::kBase || role == analysis::OperandRole::kHomeObject);
+}
 // Proves a closed, unobserved allocation-to-installation effect corridor on
 // fresh ordinary objects, rederiving supplied sites. No class private-cell,
 // prototype-read or instance-initializer exceptions apply. This does not prove

@@ -42,6 +42,11 @@ export function inlineMixed(input, holder) {
     tail: 7
   })];
 }
+export function conditionalMixed(holder, flag, select, left, right) {
+  return holder.read(flag && select
+    ? { get id() { return this.type; }, type: -1, params: [left()] }
+    : { get id() { return this.type; }, type: -2, params: [right()] });
+}
 `;
 const scriptSource = `
 "use strict";
@@ -67,7 +72,7 @@ function descriptors(box, hasReadonly) {
   return value;
 }
 
-function verifyModule({ box, initialized, replacement, mixed, inlineMixed }) {
+function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed }) {
   assert.equal(initialized, 12);
   const value = descriptors(box, true);
   const other = { head: 7 };
@@ -125,6 +130,41 @@ function verifyModule({ box, initialized, replacement, mixed, inlineMixed }) {
   assert.equal(inline.id, -1);
   assert.equal(inline.params[0], input);
   assert.equal(inline.tail, 7);
+
+  for (const [flag, select] of [[true, true], [true, false], [false, true]]) {
+    const chooseLeft = flag && select;
+    const chosen = chooseLeft ? "left" : "right";
+    for (const fault of [undefined, "load", chosen, "invoke"]) {
+      const log = [];
+      const failure = new Error("conditional initializer");
+      const step = event => { log.push(event); if (event === fault) throw failure; };
+      const receiver = { get read() {
+        step("load");
+        return function (value) {
+          assert.equal(this, receiver);
+          step("invoke");
+          return value;
+        };
+      }};
+      const initializer = side => () => {
+        step(side);
+        Object.defineProperty(receiver, "read", { value() { assert.fail("receiver was read again"); } });
+        return input;
+      };
+      const invoke = () => conditionalMixed(receiver, flag, select, initializer("left"), initializer("right"));
+      const expected = ["load", chosen, "invoke"];
+      if (fault) {
+        assert.throws(invoke, error => error === failure);
+        assert.deepEqual(log, expected.slice(0, expected.indexOf(fault) + 1));
+      } else {
+        const selected = invoke();
+        assert.deepEqual(log, expected);
+        assert.deepEqual(Object.keys(selected), ["id", "type", "params"]);
+        assert.equal(selected.id, chooseLeft ? -1 : -2);
+        assert.equal(selected.params[0], input);
+      }
+    }
+  }
 }
 
 function verifyScript(source) {

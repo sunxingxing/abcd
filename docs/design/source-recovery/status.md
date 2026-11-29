@@ -5,6 +5,52 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 3 轮跟进 · C03 混合字面量的调用实参（2026-11-29）
+
+七条访问器字面量跟进记录全部输出完整源码，包括四条直线调用实参、两条
+条件调用实参及此前已经恢复的 QQ 对照。六个相关整包共 9,374 条记录，
+相对此前提交新增 130 条完整、2 条部分，已有源码保持原发布状态。
+8,458 份既有源码逐字节一致，20 份文本变化，主要是暂存字段改为内联
+定义和由此得到的条件表达式。逐条保留差异。真实应用依赖未执行，语言行为
+由独立编译夹具及源码模型校验。
+
+- **共因和范围。** `getUiElements` 的原始 `setIcon` 读取领先于判定和两个
+  分支，后续一次调用必须保留该读取的结果和接收者。访问器函数携带 `kHomeObject`
+  以及安装指令使用的 `kBase` 都指向同一个已验证私有对象。嵌套验证把安装事件
+  当成区间外事件，迫使普通字段保留为语句。普通 CFG 的 Phi 观察清点又把这两个
+  私有传递当成额外观察，导致两臂的字面量留在根位置，条件发现没有得到表达式
+  输入。普通数据字面量对照能通过。只改其中一处时，API 18 O0/O2 的短路、
+  效果实参和模块变量夹具仍拒绝。
+- **共用机制。** 活跃对象的成员安装复用已经验证的归属，有序执行和异常位置
+  继续接受现有验证。Phi 观察和字面量观察共用 `IsPrivateMemberReceiverUse`，
+  仅在同一分配的 `kBase` 或 `kHomeObject` 时视为私有传递。SSA 身份、Phi
+  原边、到达路径、剩余观察、读取顺序、接收者和源异常检查保持原规则。没有
+  新增图、缓存、求解或重试。六包的关闭入口、关闭求解和完成端口求解次数
+  保持一致。
+- **行为与反例。** 11 项定向 CTest 通过。独立 O0/O2 夹具覆盖两个条件臂、
+  短路、属性读取、RHS 改写同一属性、实际接收者和三处抛出。输出仍使用原来
+  的 callee，getter 只执行一次。把成员安装放进处理器保护区的独立样例仍在
+  更早的创建上下文关口拒绝，未在本提交调整该条件。
+- **第 3 轮交接重放。** B 站 `f1530/2794823` 仍完整，源码逐字节一致且通过
+  模块语法检查。`f1410`/`f1411` 的 `694037` 仍在打印阶段拒绝，已追到
+  `VerifyExceptionStageRecovery` 在绑定初始化投影中的拒绝。`f1533/4010601`
+  的 `minZoom` 两种表达式形态通过 2,187 组局部 getter、异常和 setter
+  对照。此结果只覆盖差异区块，其余文本差异与 C04 等独立项仍待复核。
+
+`big.abc` 的 8 worker 调试导出为 13,964 条完整、1 条部分、9 条仅结构，
+13,965 份源码逐字节一致。峰值 RSS 487,096,320 字节。投影构图、初始化、
+关闭入口、关闭求解和完成端口求解次数仍为 737,092、734,317、8,515、
+6,235、488。共享负载下进程墙钟 298.11 秒，前次 263.72 秒，此组计时未做
+独占负载对照。
+
+[七条真实记录](../../../artifacts/build/corpus-follow/mixed-inline/phi-production-targeted.log)
+· [六个整包对照](../../../artifacts/build/corpus-follow/mixed-inline/phi-package-summary.log)
+· [相机源码差异](../../../artifacts/build/corpus-follow/mixed-inline/phi-retained-diffs.log)
+· [相册源码差异](../../../artifacts/build/corpus-follow/mixed-inline/phi-photos-retained-diffs.log)
+· [定向测试](../../../artifacts/build/corpus-follow/mixed-inline/phi-ctest.log)
+· [第 3 轮定向重放](../../../artifacts/build/corpus-follow/mixed-inline/r3/regressions-final.log)
+· [整包源码与资源对照](../../../artifacts/build/corpus-follow/mixed-inline/phi-big-compare.log)
+
 ## 语料回路 第 2 轮跟进 · 描述符与内联字段的联合映射（2026-11-29）
 
 相机安装包 `f1497`、`f1500` 共 3,224 条记录逐条对照。两包各新增 4 条

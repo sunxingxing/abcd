@@ -664,6 +664,10 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     budget.Step(); const auto& op = graph.ops[i];
     if (depth && !(path.ComputedNames() && !path.Phased()))
       Require(path.Same(graph.ops[stack[0].value].block, op.block), Error::kFlow);
+    const bool own_member = depth && !projected.empty() &&
+        projected[i] == stack[depth - 1] &&
+        std::holds_alternative<analysis::ValueObjectAllocation>(
+            graph.ops[stack[depth - 1].value].operation);
     if ((!projected.empty() && projected[i] && plan.nested[projected[i]->value]) ||
         op.life != analysis::ValueLife::kLive || path.Alias({static_cast<std::uint32_t>(i)}) || path.InitializedGuard({static_cast<std::uint32_t>(i)})) continue;
     if (path.ComputedNames() && !path.Phased() && HasOrderedEffect(op)) {
@@ -682,7 +686,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto guard_read = path.GuardPeer(guards, {static_cast<std::uint32_t>(i)});
     const bool nested_guard = guard_read &&
         std::holds_alternative<analysis::ValueGuard>(op.operation) && plan.nested[guard_read->value];
-    if (depth && phases && (owners[i] || plan.nested[i] || nested_guard) && OrderedEvaluation(op) &&
+    if (depth && phases && (owners[i] || plan.nested[i] || nested_guard || own_member) && OrderedEvaluation(op) &&
         op.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
       const analysis::OpId site{static_cast<std::uint32_t>(i)};
       // A nonthrowing allocation has no catch signature. Its first real throw
@@ -757,7 +761,9 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         }
       } else if (nested_guard) {
         Require(value_owners[guard_read->value] == stack[depth - 1], Error::kObserved);
-      } else {
+      } else if (!own_member) {
+        // An already projected member of the active object owns its effect
+        // in this interval. It still participated in the order/catch checks.
         const bool initialized_receiver = !initialized_receivers.empty() && initialized_receivers[i];
         const bool heritage_hole = class_heritage && std::holds_alternative<analysis::ValueHole>(op.operation) &&
             op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
@@ -839,17 +845,12 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
         (a == f ? 0 : allocation_targets), Error::kFlow);
   }
 }
-// Object member installation has an independently verified private interval.
-// Its receiver and home-object operands only carry the allocation identity;
-// an ordinary value operand at the same operation still observes the object.
 bool IsPrivateLiteralUse(const analysis::ValueProgram& graph, std::size_t use,
     analysis::OpId user, analysis::OpId allocation, Guards owners,
     Guards projected) {
   if (owners[user.value] == allocation && graph.ops[user.value].first_use.value == use)
     return true;
-  if (projected.empty() || projected[user.value] != allocation) return false;
-  const auto role = graph.uses[use].role;
-  return role == analysis::OperandRole::kBase || role == analysis::OperandRole::kHomeObject;
+  return IsPrivateMemberReceiverUse(projected, user, allocation, graph.uses[use].role);
 }
 // Staged writes retain their CFG sites. The historical DAG proof is unchanged;
 // cyclic methods additionally prove activation-local coverage before use checks.
