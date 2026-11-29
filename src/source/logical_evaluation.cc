@@ -2654,8 +2654,13 @@ std::optional<OpId> IndexedElementProducer(const ValueProgram& graph, const Eval
 std::optional<TemporaryReason> RetainIndexedElement(const ValueProgram& graph, const EvaluationPlan& plan,
     const ArrayInitializationStep& step, OpId producer) {
   const auto& placement = plan.operations[producer.value];
-  if (placement.kind != EvaluationKind::kInline || placement.consumer != step.value ||
-      AssignmentProducer(plan, *step.value) || CrossLogicalInline(graph, plan, producer)) return {};
+  if (placement.consumer != step.value || AssignmentProducer(plan, *step.value) ||
+      CrossLogicalInline(graph, plan, producer)) return {};
+  // A saved RHS anchored at its own indexed write would otherwise move that
+  // save to the final commit. Restore its original evaluation and binding.
+  if (plan.flow == EvaluationFlow::kNormal && placement.kind == EvaluationKind::kPredicateSnapshot)
+    return TemporaryReason::kMultipleUses;
+  if (placement.kind != EvaluationKind::kInline) return {};
   // The verified private definition gives this RHS its original operand
   // occurrence. A native delayed literal may read the value from its original
   // evaluation point. The ordinary operand/effect verifier still checks the
@@ -2809,13 +2814,15 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
 }  // namespace
 
 void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const EvaluationUses> visible, const DominatorTree* phased_dominators) {
+    std::span<const EvaluationUses> visible, const DominatorTree* phased_dominators,
+    const ClassKeyOperands* class_keys) {
   if (plan.flow == EvaluationFlow::kNormal) BuildLinearArrayReferences(graph, plan, budget);
   plan.retained_array_definitions = IndexRetainedArrayCommits(graph, plan, budget, phased_dominators, true);
   if (plan.retained_array_definitions.empty()) return;
   if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
   const bool phased = plan.flow == EvaluationFlow::kPhased;
   std::vector<std::optional<OpId>> operand_roots;
+  std::vector<OpId> snapshots;
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto last = plan.literals->definitions[object.first + object.count - 1];
@@ -2829,20 +2836,35 @@ void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, 
       if (producer && !KeepsFinalIndexedOperand(graph, plan, step, last, *producer)) {
         if (const auto temporary = RetainIndexedElement(graph, plan, step, *producer)) {
           const auto id = producer->value;
-          const auto reason = phased ? RootTemporaryReason(graph, plan, *producer, visible[id]) : temporary;
-          Require(reason.has_value());
-          plan.operations[id] = {EvaluationKind::kRoot, {}, reason};
-          if (!plan.closed_expressions.empty()) plan.closed_expressions[id].reset();
-          if (!plan.normal_expressions.empty()) plan.normal_expressions[id].reset();
-          if (!plan.snapshot_operands.empty()) plan.snapshot_operands[id] = 0;
-          if (phased) {
-            if (operand_roots.empty()) budget.Array(operand_roots, graph.ops.size());
-            operand_roots[step.operation.value] = *producer;
+          if (plan.operations[id].kind == EvaluationKind::kPredicateSnapshot) {
+            if (snapshots.empty()) {
+              const auto count = plan.literals->indexed_commits.size();
+              budget.Admit(count, sizeof(OpId)); snapshots.reserve(count);
+              budget.Admit(snapshots.capacity() - count, sizeof(OpId));
+            }
+            snapshots.push_back(*producer);
+          } else {
+            const auto reason = phased ? RootTemporaryReason(graph, plan, *producer, visible[id]) : temporary;
+            Require(reason.has_value());
+            plan.operations[id] = {EvaluationKind::kRoot, {}, reason};
+            if (!plan.closed_expressions.empty()) plan.closed_expressions[id].reset();
+            if (!plan.normal_expressions.empty()) plan.normal_expressions[id].reset();
+            if (!plan.snapshot_operands.empty()) plan.snapshot_operands[id] = 0;
+            if (phased) {
+              if (operand_roots.empty()) budget.Array(operand_roots, graph.ops.size());
+              operand_roots[step.operation.value] = *producer;
+            }
           }
         }
       }
       plan.operations[step.operation.value] = {EvaluationKind::kInitializer, {}, {}};
     }
+  }
+  if (!snapshots.empty()) {
+    const auto retained = budget.ActiveBytes() - snapshots.capacity() * sizeof(OpId);
+    RestoreSnapshotEvaluations(graph, plan, snapshots, budget, class_keys);
+    std::vector<OpId>().swap(snapshots);
+    budget.Release(budget.ActiveBytes() - retained);
   }
   if (operand_roots.empty()) return;
   // Earlier definitions end with a private write after their single stored
