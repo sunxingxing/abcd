@@ -68,10 +68,9 @@ bool PhaseCorridors::ConsumesOperands(const ValueOperation& operation) {
   switch (shape->source) {
     case SourceEvaluation::kDirect: case SourceEvaluation::kPure:
     case SourceEvaluation::kSnapshotInputs:
-    // Await/yield evaluate their operand before suspension. They may own the
-    // preceding effect suffix. Await may itself be an operand; yield remains
-    // a root. CanFuse and final-root SameCatch still prove availability,
-    // execution count, order and abrupt completion.
+    // Await/yield evaluate their operand before suspension and may own the
+    // preceding effect suffix. Moving a suspension into another expression
+    // also needs its own completion proof and the final owner's catch proof.
     case SourceEvaluation::kSuspending: return true;
     case SourceEvaluation::kInvocation:
     case SourceEvaluation::kUnsupported: return false;
@@ -350,11 +349,14 @@ bool PhaseCorridors::HasCatchCopies(OpId operation) const {
   return bundle && StagedCopyCount(*plan_.exceptions, *plan_.phis, *bundle) != 0;
 }
 bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
-  // A resumed await result can be a value in either an operand or a prefix
-  // snapshot. ExceptionCopyEmission cannot yet span a suspension's catch
-  // copies, and yield still requires its independent completion routes.
-  return std::holds_alternative<ValueAwait>(graph_.ops[operation.value].operation) &&
-      !HasCatchCopies(operation);
+  const auto& op = graph_.ops[operation.value].operation;
+  if (const auto* yield = std::get_if<ValueYield>(&op)) {
+    // A native yield preserves NEXT, THROW and RETURN inside an expression.
+    // An explicit RETURN cleanup still needs the standalone statement that
+    // CompletionTree encloses. Exception staging likewise needs its own root.
+    return !yield->origin.return_route && !HasCatchCopies(operation);
+  }
+  return std::holds_alternative<ValueAwait>(op) && !HasCatchCopies(operation);
 }
 std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, UseId use) const {
   return FusionSemantics(producer, consumer, use, false);

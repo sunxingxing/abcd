@@ -404,8 +404,109 @@ function runTolerance(tolerance, values, useFallback, fault) {
   return { events, result: result === marker ? "marker" : result };
 }
 
+function runSuspendedReference(run, completion, stop, fault, delegated, construct) {
+  const events = [];
+  const marker = {};
+  const record = (name, value) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const receiver = {
+    get consume() {
+      return record("get", function (...args) {
+        assert.equal(new.target !== undefined, construct);
+        assert.equal(this === receiver, !construct);
+        return record("invoke", args);
+      });
+    },
+  };
+  const source = {
+    key() { return record("key", "consume"); },
+    first() { return record("earlier", "first"); },
+    prepare(value) {
+      record("prepare");
+      if (!delegated) return value;
+      return (function* () {
+        try { return yield value; }
+        finally { record("delegate cleanup"); }
+      })();
+    },
+    caught(error) {
+      assert.equal(error, marker);
+      return record("caught", "caught");
+    },
+    cleanup() { record("cleanup"); },
+  };
+  const iterator = run(receiver, source, "outbound");
+  const results = [];
+  let step = 0;
+  for (;;) {
+    const action = step === stop ? completion : "next";
+    const payload = action === "throw" ? marker : `resumed ${step}`;
+    let result;
+    try { result = iterator[action](payload); }
+    catch (error) {
+      assert.equal(error, marker);
+      results.push("throw");
+      break;
+    }
+    results.push({done: result.done, value: result.value === receiver ? "receiver" : result.value});
+    if (result.done) break;
+    assert.ok(++step <= 2, "unexpected additional suspension");
+    Object.defineProperty(receiver, "consume", {
+      value() { return record("replacement", "replacement"); }, configurable: true,
+    });
+  }
+  assert.deepEqual(iterator.next(), {done: true, value: undefined});
+  return {events, results};
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-reference-"));
 try {
+  let suspendedComparisons = 0;
+  for (const [name, body, options] of [
+    ["named", "receiver.consume(yield source.prepare(value)); return receiver;"],
+    ["computed", "receiver[source.key()](yield source.prepare(value)); return receiver;"],
+    ["protected", "try { receiver.consume(yield source.prepare(value)); return receiver; } catch (error) { return source.caught(error); }"],
+    ["earlier_argument", "receiver.consume(source.first(), yield source.prepare(value)); return receiver;"],
+    ["two_yields", "receiver.consume(yield source.prepare(value), yield source.prepare(value)); return receiver;"],
+    ["delegate", "receiver.consume(yield* source.prepare(value)); return receiver;", [0]],
+    ["construct", "new receiver.consume(yield source.prepare(value)); return receiver;"],
+    ["after_resume", "const resumed = yield source.prepare(value); receiver.consume(resumed); return receiver;"],
+    ["cleanup", "try { const resumed = yield source.prepare(value); receiver.consume(resumed); } finally { source.cleanup(); } return receiver;"],
+  ]) {
+    const source = `export function* run(receiver, source, value) { ${body} }`;
+    const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const input = join(scratch, `suspend_${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of options ?? [0, 2]) {
+      const output = join(scratch, `suspend_${name}_${opt}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const stop of name === "two_yields" ? [0, 1, 2] : [0, 1]) {
+        for (const completion of ["next", "throw", "return"]) {
+          for (const fault of [null, "key", "get", "earlier", "prepare", "invoke", "cleanup", "delegate cleanup"]) {
+            // es2abc may route an exception from injected RETURN cleanup
+            // back through the ordinary cleanup. Compare source semantics
+            // only where raw bytecode has the same dispatch.
+            if (name === "cleanup" && completion === "return" && stop > 0 && fault === "cleanup") continue;
+            const args = [completion, stop, fault, name === "delegate", name === "construct"];
+            assert.deepEqual(runSuspendedReference(actual, ...args), runSuspendedReference(original, ...args),
+              `${name}/O${opt}/${completion}/${stop}/${fault}`);
+            ++suspendedComparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${suspendedComparisons} suspended reference behavior comparisons`);
   for (const count of [1, 2, 3, 6]) for (const construct of [true, false]) {
     const source = fixture(count, construct);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).make;
