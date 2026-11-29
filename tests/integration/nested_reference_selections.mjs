@@ -323,6 +323,47 @@ function runSavedArgument(run, first, second, accept, mode, fault, computeShared
   return {events, result: result === item ? "item" : result};
 }
 
+function observeTestedKeep(run, flag, input, fault) {
+  const events = [];
+  const marker = new Error("original");
+  const item = {get tail() { return touch("tail", "picked"); }};
+  const values = {null: null, undefined, zero: 0, false: false, object: item};
+  function touch(site, value) {
+    events.push(site);
+    if (site === fault) throw marker;
+    return value;
+  }
+  const ops = {
+    key() { return touch("key", "outer"); },
+    get outer() {
+      return touch("lookup", function (argument) {
+        assert.equal(this, ops);
+        return touch("invoke", argument);
+      });
+    },
+    get flag() { return touch("flag", flag); },
+    left() { return touch("left", values[input]); },
+    right() { return touch("right", values[input]); },
+    get note() {
+      touch("note");
+      Object.defineProperty(ops, "outer", {
+        value() { return touch("replacement"); }, configurable: true,
+      });
+    },
+    get arm() { return touch("arm"); },
+    same(value, tag) { assert.equal(this, ops); return touch("same", value === tag); },
+    tailKey() { return touch("tail key", "tail"); },
+    fallback() { return touch("fallback", "fallback"); },
+  };
+  try {
+    const result = run(ops);
+    return {events, result: result === item ? "item" : result};
+  } catch (error) {
+    if (error !== marker) throw error;
+    return {events, error: "original"};
+  }
+}
+
 function observeRetainedArgument(run, picked, hasSection, fault) {
   const events = [];
   const marker = {};
@@ -922,6 +963,50 @@ try {
     }
   }
   console.log(`${savedPredicateComparisons} saved-predicate behavior comparisons`);
+  let testedKeepComparisons = 0;
+  for (const computed of [false, true])
+    for (const mode of ["ordinary", "effect", "effect-arm", "nested", "next"]) {
+      const callee = computed ? "ops[ops.key()]" : "ops.outer";
+      const initial = "ops.flag ? ops.left() : ops.right()";
+      const picked = mode === "nested"
+        ? `(first = (${initial})) === null || ops.same(first, (ops.note, undefined))
+            ? (ops.arm, undefined) : first[ops.tailKey()]`
+        : initial;
+      const secondTest = mode === "ordinary" ? "picked !== undefined" : "(ops.note, picked !== undefined)";
+      const test = `(picked = (${picked})) !== null && ${secondTest}`;
+      const arm = mode === "effect-arm" ? "(ops.arm, undefined)" : "ops.fallback()";
+      const value = `(${test}) ? picked : ${arm}`;
+      const argument = mode === "next"
+        ? `(second = (${value})) !== null && (ops.note, second !== undefined) ? second : ops.fallback()`
+        : value;
+      const source = `export function run(ops) {
+        let first, picked, second;
+        return ${callee}(${argument});
+      }`;
+      const label = `tested_keep_${computed}_${mode}`;
+      const input = join(scratch, label + ".js");
+      writeFileSync(input, source);
+      const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+      for (const opt of [0, 2]) {
+        const output = join(scratch, `${label}_${opt}`), abc = output + ".abc";
+        execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+          "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
+        execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+        const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+          .records.find(row => row.source_status !== 2);
+        assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+        const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+        for (const flag of [false, true]) for (const value of ["null", "undefined", "false", "zero", "object"]) {
+          const events = observeTestedKeep(expected, flag, value, null).events;
+          for (const fault of [null, ...new Set(events)]) {
+            assert.deepEqual(observeTestedKeep(actual, flag, value, fault),
+              observeTestedKeep(expected, flag, value, fault), `${label}/O${opt}/${flag}/${value}/${fault}`);
+            ++testedKeepComparisons;
+          }
+        }
+      }
+    }
+  console.log(`${testedKeepComparisons} tested-keep behavior comparisons`);
   let armComparisons = 0;
   for (const [fields, lazy] of [
     [["selected", "unselected"], true],

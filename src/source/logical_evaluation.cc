@@ -578,30 +578,59 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   for (const auto& region:regions) {
     budget.Step();if(region.parent || !region.complete_phi || !joint_values[region.merged.value])continue;
     const auto& proof=joints[*joint_values[region.merged.value]];
+    auto& consumer = index.consumers[region.branch.value];
     if(proof.snapshot) {
       // The save happens where the join first looks at the value; every other
       // occurrence is dominated by it and reads the saved symbol.
       const auto owner=std::get<OpId>(graph.uses[proof.keep.value].owner);
-      if(corridors.Follows(region.join, graph.ops[owner.value].block))
-        index.consumers[region.branch.value]={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,proof.keep,{},proof.keep,{}};
+      if(corridors.Follows(region.join, graph.ops[owner.value].block)) {
+        consumer={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,proof.keep,{},proof.keep,{}};
+        consumer.saves_value = true;
+      }
       continue;
     }
-    const auto next=joint_headers[terminals[region.join.value].value];if(!next)continue;
-    const auto& later=regions[*next];
-    if(!later.logical || later.logical->value!=region.merged)continue;
     const auto& keep=graph.uses[proof.keep.value];
-    const auto incoming=later.logical->shared_keep
-        ? std::optional{std::get<EdgeId>(*graph.uses[later.logical->shared_keep->value].incoming)}
-        : later.logical->keep_consequent?later.keep_input:later.evaluate_input;
     const auto* edge=keep.incoming?std::get_if<EdgeId>(&*keep.incoming):nullptr;
-    if(keep.owner!=decltype(keep.owner){later.merged} || !incoming || !edge || *incoming!=*edge)continue;
-    bool covered=true;
-    for(const auto use:proof.predicates) {
-      budget.Step();const auto owner=std::get<OpId>(graph.uses[use.value].owner);
-      if(truth_owners[owner.value]!=later.branch)covered=false;
+    const auto next=joint_headers[terminals[region.join.value].value];
+    if (!next || !edge) continue;
+    const auto& later=regions[*next];
+    if (keep.owner != decltype(keep.owner){later.merged}) continue;
+    if (later.logical && later.logical->value == region.merged) {
+      const auto incoming=later.logical->shared_keep
+          ? std::optional{std::get<EdgeId>(*graph.uses[later.logical->shared_keep->value].incoming)}
+          : later.logical->keep_consequent?later.keep_input:later.evaluate_input;
+      if (!incoming || *incoming != *edge) continue;
+      bool covered=true;
+      for(const auto use:proof.predicates) {
+        budget.Step();const auto owner=std::get<OpId>(graph.uses[use.value].owner);
+        if(truth_owners[owner.value]!=later.branch)covered=false;
+      }
+      if(!covered || !std::binary_search(proof.predicates.begin(),proof.predicates.end(),later.logical->input))continue;
+      consumer={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,later.logical->input,{},proof.keep,*edge};
+      continue;
     }
-    if(!covered || !std::binary_search(proof.predicates.begin(),proof.predicates.end(),later.logical->input))continue;
-    index.consumers[region.branch.value]={SelectionExitKind::kPredicateKeep,SelectionExitReason::kNone,later.logical->input,{},proof.keep,*edge};
+    // A joint keep can also occur in an explicit conditional whose tests
+    // cannot be folded, for example because a later test executes effects.
+    // Put the save at the first observation on the original join corridor.
+    // Its unique continuation makes all later uses read that saved value.
+    if (!later.complete_phi || !later.consequent) continue;
+    std::optional<UseId> first_test;
+    const auto& departure = graph.edges[edge->value];
+    const auto position = [&](UseId use) {
+      const auto& op = graph.ops[std::get<OpId>(graph.uses[use.value].owner).value];
+      return std::tuple{corridors.position[op.block.value], op.order, use};
+    };
+    for (const auto use : proof.predicates) {
+      budget.Step();
+      const auto& test = graph.ops[std::get<OpId>(graph.uses[use.value].owner).value];
+      if (!corridors.Follows(region.join, test.block) ||
+          (departure.source != test.block && corridors.Follows(departure.source, test.block))) continue;
+      if (!first_test || position(use) < position(*first_test)) first_test = use;
+    }
+    if (first_test) {
+      consumer = {SelectionExitKind::kPredicateKeep, SelectionExitReason::kNone, first_test, {}, proof.keep, {}};
+      consumer.saves_value = true;
+    }
   }
   }
   IndexObjectGroups(graph, plan, regions, corridors, index, budget, constructions);
@@ -1356,7 +1385,7 @@ class Domain {
     for (const auto* region : route_) {
       budget_.Step();
       const auto& consumer = selections_.consumers[region->branch.value];
-      if (!consumer.keep) continue;
+      if (!consumer.keep || consumer.saves_value) continue;
       const auto* phi = std::get_if<ValueId>(&graph_.uses[consumer.keep->value].owner);
       // An arm can forward the kept result directly into its enclosing
       // selection's phi. The checked consumer supplies the exact keep edge.
@@ -2228,7 +2257,8 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
     budget.Step();if(!committed[proof.value.value] || existing[proof.value.value])continue;
     budget.Admit(proof.predicates.size(),sizeof(UseId));plan.joint_selection_uses.push_back(proof);
     budget.Admit(plan.joint_selection_uses.back().predicates.capacity()-proof.predicates.size(),sizeof(UseId));
-    if(proof.snapshot)plan.saved_selections.push_back(proof.value);
+    const auto branch = *plan.logical_values[proof.value.value];
+    if(index.consumers[branch.value].saves_value)plan.saved_selections.push_back(proof.value);
   }
   budget.Step(plan.joint_selection_uses.size() * std::bit_width(plan.joint_selection_uses.size()));
   std::sort(plan.joint_selection_uses.begin(), plan.joint_selection_uses.end(), [](const auto& a, const auto& b) { return a.value < b.value; });
@@ -2428,7 +2458,8 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     bool closed = true;
     for (const auto* region : route) {
       budget.Step(); const auto at = joint_values[region->merged.value]; if (!at) continue;
-      const auto& proof = joint_proposals[*at]; if (proof.snapshot) continue;
+      const auto& proof = joint_proposals[*at];
+      if (index.consumers[region->branch.value].saves_value) continue;
       const auto target = std::get<ValueId>(graph.uses[proof.keep.value].owner);
       // Without a saved value, tests and keep must belong to a complete native
       // selection. Reaching its first predicate does not seal a partial phi.
@@ -2545,7 +2576,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       budget.Admit(proof.predicates.size(), sizeof(UseId)); plan.joint_selection_uses.push_back(proof);
       budget.Admit(plan.joint_selection_uses.back().predicates.capacity() - proof.predicates.size(), sizeof(UseId));
       local_joint_values.push_back(proof.value);
-      if (proof.snapshot) plan.saved_selections.push_back(proof.value);
+      if (index.consumers[branch.value].saves_value) plan.saved_selections.push_back(proof.value);
     }
   }
   std::size_t unmet = 0;
@@ -3090,8 +3121,11 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
   }
   std::size_t saved=0;
-  for(const auto& proof:plan.joint_selection_uses) if(proof.snapshot) {
-    budget.Step();Require(saved<plan.saved_selections.size() && plan.saved_selections[saved++]==proof.value);
+  for(const auto& proof:plan.joint_selection_uses) {
+    budget.Step();
+    const auto branch = *plan.logical_values[proof.value.value];
+    if (index.consumers[branch.value].saves_value)
+      Require(saved<plan.saved_selections.size() && plan.saved_selections[saved++]==proof.value);
   }
   Require(saved==plan.saved_selections.size());
   for (const auto r : EvaluationOrder(graph, regions, index, budget)) {
@@ -3187,7 +3221,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     witness.value = proof.value; witness.expected_consumer = proof.keep;
     Require(local_eligible[i]);
     Require(!local_domains.empty() && local_domains[proof.value.value] && !reference_branches[branch.value]);
-    if (!proof.snapshot) {
+    if (!index.consumers[branch.value].saves_value) {
       const auto target = std::get<ValueId>(graph.uses[proof.keep.value].owner);
       Require(values[target.value] && plan.logical_values[target.value].has_value());
     }

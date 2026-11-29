@@ -96,7 +96,7 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned count) {
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
   test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));return plan;
 }
-void Tree(const ValueProgram& graph,const EvaluationPlan& plan) {
+void Tree(const ValueProgram& graph,const EvaluationPlan& plan, bool distinct_fallbacks = false) {
   FunctionSyntax syntax{};syntax.owner={0};syntax.callable=CallableKind::kFunction;syntax.strictness=Strictness::kStrict;
   syntax.names={u"object",u"first",u"second",u"invoke"};
   for(unsigned i=0;i<3;++i)syntax.parameters.push_back({NameId{i},NameEvidence::kDebugRange});
@@ -113,6 +113,20 @@ void Tree(const ValueProgram& graph,const EvaluationPlan& plan) {
   test::Check(std::holds_alternative<ConstructedFunction>(built));
   const auto& tree=std::get<ConstructedFunction>(built).tree;
   test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph,control,plan,tree,resolved)));
+  if (distinct_fallbacks) {
+    bool seven = false, eight = false;
+    for (const auto& node : tree.expressions) {
+      if (const auto* logical = std::get_if<LogicalExpr>(&node.expression))
+        test::Check(logical->operation != TreeLogical::kNullish);
+      if (const auto* literal = std::get_if<TreeLiteral>(&node.expression))
+        if (const auto* number = std::get_if<abcd::source::IntegerLiteral>(literal)) {
+          seven |= number->value == 7;
+          eight |= number->value == 8;
+        }
+    }
+    test::Check(seven && eight);
+    return;
+  }
   bool changed=false;
   for(std::size_t i=0;i<tree.expressions.size();++i)if(std::holds_alternative<LogicalExpr>(tree.expressions[i].expression)) {
     auto wrong=tree;auto& logical=std::get<LogicalExpr>(wrong.expressions[i].expression);std::swap(logical.left,logical.right);
@@ -166,7 +180,18 @@ void Mutations(bool nullish=false) {
         }
       }
       test::Check(mutated);const auto replanned=std::get<EvaluationPlan>(BuildEvaluationPlan(changed,kBudget));
-      test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(changed,replanned,kBudget)));
+      const auto calls = BuildCallPlan(changed,replanned,kBudget);
+      if (change_domain) test::Check(std::holds_alternative<CallPlanFailure>(calls));
+      else {
+        // The unchanged input still needs a save, but distinct null and
+        // undefined fallbacks cannot be represented by one coalesce.
+        test::Check(std::holds_alternative<CallPlan>(calls));
+        test::Check(replanned.saved_selections == std::vector<ValueId>{proof.value});
+        auto without_save = replanned;
+        without_save.saved_selections.clear();
+        test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(changed,without_save,kBudget)));
+        Tree(changed,replanned,true);
+      }
     }
   }
   const auto interrupted=Graph(1,false,false,0,true,false,nullish);const auto blocked=std::get<EvaluationPlan>(BuildEvaluationPlan(interrupted,kBudget));
