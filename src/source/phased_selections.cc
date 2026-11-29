@@ -33,7 +33,7 @@ struct DiscardedPhaseOrder {
   bool value_started = false;
 
   DiscardedEvent Observe(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-      analysis::OpId id, analysis::OpId root) {
+      analysis::OpId id, analysis::OpId root, const auto& scalar_prefix) {
     const auto& parent = graph.ops[root.value];
     const auto placement = BeforeLogicalFusion(graph, plan, root.value);
     const bool ordered = HasOrderedEffect(graph.ops[id.value]);
@@ -43,7 +43,10 @@ struct DiscardedPhaseOrder {
     if (!discarded) {
       if (!ordered) return DiscardedEvent::kOther;
       if (open) return DiscardedEvent::kInterleaved;
-      value_started = true;
+      // A retained scalar input is already a candidate for its test's
+      // ordered prefix. A discarded forest can follow it in the same
+      // prefix; the complete test will still verify both original effects.
+      value_started |= !scalar_prefix();
       return DiscardedEvent::kOther;
     }
     if (!ordered && id != root) return DiscardedEvent::kOperand;
@@ -396,7 +399,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         }
         const auto root = roots[id.value];
         if (expanded_prefix) {
-          switch (discard_order.Observe(graph, evaluation, id, root)) {
+          switch (discard_order.Observe(graph, evaluation, id, root, [] { return false; })) {
             case DiscardedEvent::kOther: break;
             case DiscardedEvent::kInterleaved: return {};
             case DiscardedEvent::kRoot:
@@ -571,8 +574,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               root = roots[read.op.value];
             }
           }
+          const bool test_value = root == branch || (composed && predicate_roots[id.value] == branch);
+          const auto scalar_prefix = [&] { return !test_value && owns_condition(root, branch); };
           if (expanded_prefix) {
-            switch (discard_order.Observe(graph, evaluation, id, root)) {
+            switch (discard_order.Observe(graph, evaluation, id, root, scalar_prefix)) {
               case DiscardedEvent::kOther: break;
               case DiscardedEvent::kInterleaved: return false;
               case DiscardedEvent::kRoot:
@@ -581,8 +586,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               case DiscardedEvent::kOperand: continue;
             }
           }
-          if (root == branch || (composed && predicate_roots[id.value] == branch) ||
-              owns_condition(root, branch) ||
+          if (test_value || scalar_prefix() ||
               (composed && !prefix_owner.empty() && prefix_owner[root.value] == branch)) continue;
           if (!composed || !repeated_immediates || kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kMultipleUses || !ImmediateCopyOperand(graph, id)) return false;

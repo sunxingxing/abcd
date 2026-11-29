@@ -59,6 +59,79 @@ function observe(load, install, flag, token, fault) {
   return {value, events};
 }
 
+async function observeCondition(make, generator, initial, enabled, fault) {
+  const state = make(initial);
+  const events = [];
+  const failure = new Error('sentinel');
+  const at = (site, value) => {
+    events.push(site);
+    if (site === fault) throw failure;
+    return value;
+  };
+  const probe = {
+    outerName() { return at('key', 'outer'); },
+    get outer() {
+      return at('callee', function (argument) {
+        assert.equal(this, probe);
+        return at('call', argument);
+      });
+    },
+    get enabled() { return at('enabled', enabled); },
+    get before() {
+      at('before');
+      state.replace('new value');
+      Object.defineProperty(probe, 'outer', {value() { return at('replacement'); }});
+    },
+    get whenTrue() { return at('true arm'); },
+    whenFalse(value) { return at('false arm', value); },
+    caught(value, error) { return at('catch', [value, error === failure]); },
+  };
+  const result = state.run(probe);
+  const value = generator ? [result.next(), result.next()] : await result;
+  return {value, events, saved: state.read()};
+}
+
+async function checkConditionPrefixes(root) {
+  let compared = 0;
+  for (const mode of ['generator', 'async']) for (const computed of [false, true]) {
+    const generator = mode === 'generator';
+    const callee = computed ? 'probe[probe.outerName()]' : 'probe.outer';
+    const decision = 'probe.enabled && (snapshot = saved, probe.before, snapshot === null)';
+    const argument = `(${decision}) ? (probe.whenTrue, undefined) : probe.whenFalse(saved)`;
+    const expression = `${callee}(${argument})`;
+    const body = generator ? `yield ${expression}; return saved;` : `return ${expression};`;
+    const name = `condition-prefix-${mode}-${computed ? 'computed' : 'named'}`;
+    const fixture = join(root, name + '.mjs');
+    writeFileSync(fixture, `export function make(initial) {
+      let saved = initial;
+      ${generator ? 'function*' : 'async function'} run(probe) {
+        try { let snapshot; ${body} } catch (error) { return probe.caught(saved, error); }
+      }
+      return {run, read() { return saved; }, replace(value) { saved = value; }};
+    }`);
+    const original = (await import(pathToFileURL(fixture))).make;
+    for (const opt of [0, 2]) {
+      const output = join(root, name + '-O' + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, fixture]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).make;
+      for (const initial of [null, undefined, 'old value']) for (const enabled of [false, true]) {
+        for (const fault of [null, 'key', 'callee', 'enabled', 'before', 'true arm', 'false arm', 'call']) {
+          assert.deepEqual(await observeCondition(actual, generator, initial, enabled, fault),
+            await observeCondition(original, generator, initial, enabled, fault), `${name}/O${opt}/${fault}`);
+          ++compared;
+        }
+      }
+    }
+  }
+  return compared;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-retained-phase-selection-'));
 try {
   writeFileSync(join(root, 'receiver.mjs'), provider);
@@ -95,7 +168,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({compared}));
+  console.log(JSON.stringify({compared, conditionPrefixes: await checkConditionPrefixes(root)}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
