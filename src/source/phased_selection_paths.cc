@@ -38,6 +38,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   struct PhiInputs {
     std::uint32_t leaves = 0;
     ArgumentUse argument = ArgumentUse::kUnseen;
+    bool attached_prefix = false;
   };
   std::vector<std::optional<Path>> paths;
   std::vector<std::optional<UseId>> inputs;
@@ -52,8 +53,16 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   budget.Array(inputs, graph.edges.size()); budget.Array(phi_inputs, graph.values.size());
   budget.Array(leaf_parents, graph.edges.size());
   budget.Array(prefix_owner, graph.ops.size());
+  for (const auto& region : candidates) {
+    budget.Step();
+    // This alternative closes the incoming edges of one Phi. A prefix that
+    // is already attached to another selection also has an execution owner
+    // across Phis. Leave that family to discovery and its shared verifier.
+    if (region.prefix_parent) phi_inputs[region.merged.value].attached_prefix = true;
+  }
   const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
-  const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget, candidates);
+  const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget,
+      plan.phase_prefix_domain == PhasePrefixDomain::kSelection ? candidates : std::span<const SelectionRegion>{});
   for (std::size_t b = 0; b < prefixes.ranges.size(); ++b) {
     budget.Step(); const auto range = prefixes.ranges[b];
     for (std::size_t i = 0; i < range.count; ++i) {
@@ -200,7 +209,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const auto count = yes->leaves + no->leaves;
     const auto* phi = std::get_if<PhiDefinition>(&graph.values[yes->value.value].origin);
     const auto leaves = phi_inputs[yes->value.value].leaves;
-    if (!phi || phi->block != yes->join || count > leaves ||
+    if (phi_inputs[yes->value.value].attached_prefix || !phi || phi->block != yes->join || count > leaves ||
         !graph.values[yes->value.value].domain.IsLanguage()) continue;
     SelectionRegion region{TreeLogical::kOr, predicate->op, branch, yes->value, *condition,
         no->operand, block_id, yes->tail, no->tail, yes->join, yes->incoming, no->incoming};

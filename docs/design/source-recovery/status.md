@@ -5,6 +5,50 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 3 轮复验跟进 · 可选调用内层选择的执行归属（2026-11-29）
+
+独立复验 `2b72f178` 覆盖 1,063 个输入、1,025,636 条记录。B 站
+`f1530/2794823` 是报告中唯一从完整转为拒绝的记录。修复后对照同一输入
+的 6,155 条记录，只有这一条转回完整，原有 6,003 份完整源码逐字节
+一致。新增源码通过模块语法检查。使用受控依赖，对照此前发布的源码，
+120 项 Node 行为检查覆盖空接收者、空值参数、接收者和实参顺序、
+getter 与方法抛错，以及异步结果。
+
+- **共因。** 方法 `2795036` 在原始 PC 721 的入边 578 尝试写外层
+  Phi 23，但原计划已把它分配给条件表达式。该表达式绑定失败是因为
+  后续同 Phi 的替代发现移除了内层 Phi 22 附带的外层执行归属，
+  使外层可选调用无法认领实参里的分支。入口绑定冲突是首次可见的拒绝。
+- **其他触发方式。** 独立使用 API 13/18 的 es2abc O2 编译，8 个
+  空值合并、显式空值判断和嵌套条件变体在修复前重现同一发现冲突。
+  这些变体原先有可完成的回退路径。现有条件前缀、异常边拷贝、
+  分相实参和嵌套字面量回归共 14 项通过。更广的动态语料及其他优化
+  级别仍待独立复验。
+- **适用边界。** 已附到另一个选择的分支保留现有候选族和执行归属，
+  覆盖路径实参与谓词两处的附着。独立选择仍可使用同 Phi 的嵌套候选。
+  已归属的路径继续经过原有的支配、路径覆盖和异常边验证。
+- **共用机制。** `DiscoverPhasedPhiSelections` 传递既有附着关系，
+  `NestedPhaseSelections` 在现有 Phi 工作表中记录归属并在生成替代
+  候选前检查。保留原谓词前缀索引的输入域。没有新增图、求解或重试。
+
+额外运行的 `phased_literal_test` 全单元仍因 `std::bad_variant_access`
+终止。使用修复前 `526f6afc` 的实现重链同一测试也复现终止。
+第 2 轮的 `f1528/1744719` 在当前实现仍完整，已验证 71,086 字节的
+源码与此前完整恢复一致，模块语法检查通过。
+
+`big.abc` 用 8 worker 调试导出，13,965 份源码逐字节一致，含 1 份部分
+源码。墙钟 204.37 秒，峰值 RSS 509,952,000 字节。投影构图、初始化、
+关闭入口、关闭求解和完成端口求解次数保持 737,092、734,317、8,515、
+6,235、488。此测量与独立语料复验同机运行。
+
+[发现归属冲突](../../../artifacts/build/corpus-phi/f1530-prefix.log)
+· [独立编译探针](../../../artifacts/build/corpus-phi/fixtures.log)
+· [逐记录对照](../../../artifacts/build/corpus-phi/f1530-general-compare.log)
+· [行为对照](../../../artifacts/build/corpus-phi/f1530-general-behavior.log)
+· [定向 CTest](../../../artifacts/build/corpus-phi/general-test.log)
+· [旧版单元复现](../../../artifacts/build/corpus-phi/unit-baseline/test.log)
+· [TransferAttr 对照](../../../artifacts/build/corpus-phi/transfer-compare.log)
+· [整包源码对照](../../../artifacts/build/corpus-phi/big-general-bytes.log)
+
 ## 语料回路 第 2 轮跟进 · C11 关闭重抛的结果快照（2026-11-29）
 
 - **首个失败。** 交管 `f1430/1134962` 的方法 `1136254` 和闲鱼
@@ -45,16 +89,6 @@
 · [交管逐记录对照](../../../artifacts/build/corpus-flow/f1430-compare.log)
 · [定向 CTest](../../../artifacts/build/corpus-flow/final-test.log)
 · [整包对照](../../../artifacts/build/corpus-flow/big-source-bytes.log)
-
-### 独立第 3 轮的一条覆盖回退
-
-独立复验报告使用 `2b72f178`。在 1,063 个输入、1,025,636 条记录中，
-B 站 `f1530/2794823` 是唯一一条从完整变为拒绝的记录。当前主仓
-复现方法 `2795036` 的 `ExpressionError::kBinding`。计划将
-Phi 23 认领为不需要槽位的条件表达式，但原始 PC 721 对应的入边
-578 仍在普通边拷贝中写同一 Phi。关闭新增的嵌套选择探测或前缀
-扩展，分别重放仍然拒绝。需要核对选择区域对所有入边写入的所有权。
-[绑定冲突证据](../../../artifacts/build/corpus-flow/binding/f1530-ownership.log)
 
 ## 语料回路 第 2 轮跟进 · C11 常量化的迭代器关闭分支（2026-11-29）
 
