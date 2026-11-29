@@ -1,5 +1,6 @@
 #include "exception_result_stages.h"
 
+#include "evaluation_aliases.h"
 #include "evaluation_plan.h"
 #include "flow_definitions.h"
 #include "flow_definition_index.h"
@@ -13,13 +14,50 @@ template<class T> void Reserve(std::vector<T>& rows, std::size_t count, TreeChec
   budget.Admit(count, sizeof(T)); rows.reserve(count);
   budget.Admit(rows.capacity() - count, sizeof(T));
 }
+using SnapshotAliases = std::vector<std::optional<ValueId>>;
+ValueOperand StageOperand(const EvaluationPlan& plan, const ValueOperand& operand,
+    const SnapshotAliases& aliases) {
+  const auto* value = std::get_if<ValueId>(&operand);
+  if (value && !aliases.empty() && aliases[value->value])
+    return ResolveEvaluationValue(plan, *aliases[value->value]);
+  return operand;
+}
+SnapshotAliases NormalizeResultSnapshots(const ValueProgram& graph, const EvaluationPlan& plan,
+    ExceptionSnapshotIndex& snapshots, TreeCheckBudget& budget) {
+  for (const auto& module : plan.modules) {
+    budget.Step();
+    if (!module.pair.guard) continue;
+    const auto read = module.pair.read.value, guard = module.pair.guard->value;
+    Need(read < snapshots.operations.size() && guard < snapshots.operations.size());
+    if (snapshots.operations[read] == snapshots.operations[guard]) continue;
+    // A checked module read has one physical throw port. Spill copies at the
+    // raw guard may name the same value after that port. Reuse the dominating
+    // snapshot proof before assigning normal saves; reaching definitions must
+    // still match the exact operand on every original throw path.
+    auto checked = BuildCatchSnapshotAliases(graph, plan, budget.Remaining());
+    if (const auto* error = std::get_if<EvaluationFailure>(&checked)) {
+      if (*error == EvaluationError::kResourceLimit) throw TreeStructureError::kResourceLimit;
+      if (*error == EvaluationError::kWorkLimit) throw TreeStructureError::kWorkLimit;
+      throw TreeStructureError::kOwnership;
+    }
+    auto& proof = std::get<CatchSnapshotAliases>(checked);
+    budget.Step(proof.work); budget.Admit(proof.checked_bytes, 1);
+    budget.Release(proof.checked_bytes - proof.values.capacity() * sizeof(SnapshotAliases::value_type));
+    if (!proof.values.empty()) for (auto& cell : snapshots.cells) {
+      budget.Step(); cell.source = StageOperand(plan, cell.source, proof.values);
+    }
+    return std::move(proof.values);
+  }
+  return {};
+}
 ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
     const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget,
-    const ExceptionResultStages* proposal) {
+    const ExceptionResultStages* proposal, SnapshotAliases& aliases) {
   ExceptionResultStages result{graph.revision, graph.cfg_revision, entry};
   if (!plan.exceptions) return result;
   Need(graph.phases.size() == graph.blocks.size() && entry.value < graph.blocks.size());
-  const auto snapshots = BuildExceptionSnapshotIndex(graph, plan, budget);
+  auto snapshots = BuildExceptionSnapshotIndex(graph, plan, budget);
+  aliases = NormalizeResultSnapshots(graph, plan, snapshots, budget);
   budget.Array(result.slots, plan.exceptions->slots.size());
   std::vector<ExceptionResultStage> writes;
   Reserve(writes, proposal ? proposal->writes.size() : snapshots.cells.size(), budget);
@@ -153,20 +191,16 @@ ExceptionResultStages AnalyzeStages(const ValueProgram& graph,
   }
   return result;
 }
-}  // namespace
-ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
-    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget) {
-  return AnalyzeStages(graph, plan, entry, budget, nullptr);
-}
-void VerifyExceptionResultStages(const ValueProgram& graph, const EvaluationPlan& plan,
-    WorkBlockId entry, const ExceptionResultStages& proposal, TreeCheckBudget& budget) {
+void VerifyResultStages(const ValueProgram& graph, const EvaluationPlan& plan,
+    WorkBlockId entry, const ExceptionResultStages& proposal, TreeCheckBudget& budget,
+    SnapshotAliases& aliases) {
   Need(proposal.revision == graph.revision && proposal.cfg_revision == graph.cfg_revision && proposal.entry == entry);
   Need(proposal.slots.size() == (plan.exceptions ? plan.exceptions->slots.size() : 0));
   for (const auto& write : proposal.writes) {
     budget.Step(); Need(write.slot.value < proposal.slots.size() &&
         proposal.slots[write.slot.value] == ExceptionResultStageStatus::kProven);
   }
-  const auto proof = AnalyzeStages(graph, plan, entry, budget, &proposal);
+  const auto proof = AnalyzeStages(graph, plan, entry, budget, &proposal, aliases);
   for (std::size_t i = 0; i < proposal.slots.size(); ++i) {
     budget.Step();
     switch (proposal.slots[i]) {
@@ -179,10 +213,25 @@ void VerifyExceptionResultStages(const ValueProgram& graph, const EvaluationPlan
     }
   }
 }
+}  // namespace
+ExceptionResultStages BuildExceptionResultStages(const ValueProgram& graph,
+    const EvaluationPlan& plan, WorkBlockId entry, TreeCheckBudget& budget) {
+  SnapshotAliases aliases;
+  auto result = AnalyzeStages(graph, plan, entry, budget, nullptr, aliases);
+  budget.Release(aliases.capacity() * sizeof(SnapshotAliases::value_type));
+  return result;
+}
+void VerifyExceptionResultStages(const ValueProgram& graph, const EvaluationPlan& plan,
+    WorkBlockId entry, const ExceptionResultStages& proposal, TreeCheckBudget& budget) {
+  SnapshotAliases aliases;
+  VerifyResultStages(graph, plan, entry, proposal, budget, aliases);
+  budget.Release(aliases.capacity() * sizeof(SnapshotAliases::value_type));
+}
 static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
     const EvaluationPlan& plan, WorkBlockId entry, const ExceptionResultStages& proposal,
     TreeCheckBudget& budget) {
-  VerifyExceptionResultStages(graph, plan, entry, proposal, budget);
+  SnapshotAliases aliases;
+  VerifyResultStages(graph, plan, entry, proposal, budget, aliases);
   ExceptionResultStageIndex result;
   budget.Array(result.saved_slots, proposal.slots.size());
   budget.Array(result.producers, graph.ops.size());
@@ -211,7 +260,7 @@ static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
     if (!slot) continue;
     Need(slot->value < proposal.slots.size());
     if (proposal.slots[slot->value] != ExceptionResultStageStatus::kProven) continue;
-    const auto operand = ResolveEvaluationOperand(plan, plan.phis->copies[i].source);
+    const auto operand = StageOperand(plan, ResolveEvaluationOperand(plan, plan.phis->copies[i].source), aliases);
     const auto* value = std::get_if<ValueId>(&operand);
     Need(value && value->value < graph.values.size());
     const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
@@ -222,6 +271,7 @@ static ExceptionResultStageIndex IndexResultStages(const ValueProgram& graph,
     Need(at != result.writes.end() && key(*at) == wanted && at->value == *value && at->commit == *origin->commit);
     result.copies[i] = ExceptionResultWriteId{static_cast<std::size_t>(at - result.writes.begin())};
   }
+  budget.Release(aliases.capacity() * sizeof(SnapshotAliases::value_type));
   return result;
 }
 ExceptionResultStageIndex IndexExceptionResultStages(const analysis::ValueProgram& graph,

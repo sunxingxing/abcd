@@ -36,6 +36,8 @@ struct ExceptionResultStageIndex {
 // Shared sparse liveness/reaching definitions must prove the exact operand at
 // EVERY demanding throw; no per-slot CFG walk. Unsupported operand placement
 // or competing/missing state leaves that slot unproven, never silently staged.
+// When a checked read has distinct spill names at its two raw throw ports,
+// reuse proved dominating snapshots for the write and its original consumers.
 // This proves the raw state schedule only. Native expression ownership, result
 // availability at other uses and source execution counts need their own proof.
 ExceptionResultStages BuildExceptionResultStages(const analysis::ValueProgram&,
