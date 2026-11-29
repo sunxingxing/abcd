@@ -124,6 +124,14 @@ struct SelectionRegion {
   // Each leaf executes its original parallel bundle and reads the selected
   // destination. Sibling phi destinations stay live after this expression.
   bool copy_arms = false;
+  // Standalone expression roots executed before the selected edge value.
+  // A single ordered list keeps both original arms disjoint.
+  std::vector<analysis::OpId> arm_effects;
+  std::size_t consequent_effects = 0;
+  [[nodiscard]] std::span<const analysis::OpId> ArmEffects(bool consequent) const {
+    const std::span<const analysis::OpId> effects = arm_effects;
+    return consequent ? effects.first(consequent_effects) : effects.subspan(consequent_effects);
+  }
 };
 [[nodiscard]] std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>&,
     TreeCheckBudget&);

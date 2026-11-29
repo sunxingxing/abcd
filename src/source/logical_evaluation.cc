@@ -67,8 +67,10 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
           const auto& placement = plan.operations[at.value];
           // Follow the assignment occurrence in the candidate expression.
           // Other snapshot uses read its binding and own no evaluation event.
-          const auto consumer = view == SelectionRoots::kCandidateExpression && placement.kind == EvaluationKind::kPredicateSnapshot
+          auto consumer = view == SelectionRoots::kCandidateExpression && placement.kind == EvaluationKind::kPredicateSnapshot
               ? placement.consumer : original.kind == EvaluationKind::kInline ? original.consumer : std::nullopt;
+          if (view == SelectionRoots::kCandidateExpression && plan.argument_prefixes.Owns(at))
+            consumer = plan.argument_prefixes.owners[at.value];
           if (consumer && consumer->value < graph.uses.size())
             if (const auto* reader = std::get_if<OpId>(&graph.uses[consumer->value].owner)) owner = *reader;
         }

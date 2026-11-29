@@ -856,7 +856,8 @@ std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, T
     budget.Step();
     retained += VectorBytes(region.conditions) + VectorBytes(region.condition_blocks) + VectorBytes(region.pending_references) +
         VectorBytes(region.prefix_regions) + VectorBytes(region.arm_prefixes) + VectorBytes(region.condition_phases) +
-        VectorBytes(region.original_condition_prefixes) + VectorBytes(region.tests) + VectorBytes(region.constructions);
+        VectorBytes(region.original_condition_prefixes) + VectorBytes(region.tests) + VectorBytes(region.constructions) +
+        VectorBytes(region.arm_effects);
     if (region.original_prefix) retained += VectorBytes(*region.original_prefix);
     if (region.logical) retained += VectorBytes(region.logical->truths) + VectorBytes(region.logical->shared_branches);
   }

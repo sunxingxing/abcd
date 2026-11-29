@@ -5,6 +5,71 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 3 轮跟进 · 条件实参中丢弃结果的表达式（2026-11-29）
+
+在 `e3224359` 的 1,709 条 C04 定向集合中，714 条报成员调用
+`kCrossRegionValue`。这个诊断出现时，数组暂存已经恢复，实际拒绝
+来自后续成员读取的源码归属。本轮让有独立事件证明的条件实参复用
+现有成员调用的读取、实参、接收者和调用顺序验证。
+
+同一集合复验新增 187 条完整，现为 1,057 完整、652 拒绝。
+原有 870 份源码逐字节一致，新增 187 份 `.mjs` 均通过 Node 模块解析。
+峰值单进程 RSS 159,498,240 字节。剩余 526 条仍报成员调用
+`kCrossRegionValue`，114 条仍报派生操作数证明，11 条仍报字面量
+嵌套，1 条推进至逻辑事件覆盖。
+
+- **首个失败与共享机制。** 接收者的成员已经读取，条件臂中仍可能在
+  产出 Phi 值前执行抛弃结果的 getter 或调用。旧的单根证明无法给这些
+  事件分配表达式所有者。使用同一 `SelectionArmCoverage` 的事件统计
+  和所有权区间，先检查各表达式的事件集合互斥且完整，再沿原边验证
+  事件与源码顺序一致。原 Phi 使用仍是该臂的输出。短路谓词里的内层
+  调用也继续使用既有 `ArgumentPrefixes`，选择发现沿精确的实参使用
+  确认这些事件归属同一个标量测试。复用正常图、操作和边 ID，无新增
+  图类型或邻接表。已有构造证明保留优先权。
+- **适用范围与反例。** 现有成员 Reference 的唯一实参域可以吸收
+  单入口、直线的条件臂。每个附加根必须能表示为独立表达式，根间
+  顺序和原 Phi 边必须一致。多入口、未拥有的控制转移和需要保存的
+  跨域结果继续走原路径。树校验独立检查逗号表达式左侧对应原操作，
+  右侧对应选定产物。两种结构变体的 O0/O2 共 188 组对照覆盖真假分支、
+  两臂均有效果、多项顺序、短路谓词内层实参、异常身份和中途替换
+  外层成员。200、201、400 项规模夹具逐项验证调用一次及原顺序。
+- **下一失败。** `f1142/41572` 的首个失败从方法 `42114` PC 185
+  推进到方法 `42335` PC 132。后者在第二个短路谓词中从 PC 95 读取
+  并丢弃 getter 结果，随后才在 PC 100 比较。该效果属于标量测试本身，
+  没有内层实参使用可归属。现有 `ConditionPrefix` 已表达分相标量
+  测试的前缀。普通路径仍需证明这个前缀和比较操作的原顺序、范围及
+  异常行为。独立 O0/O2 的丢弃结果变体复现此拒绝。直接使用 getter
+  结果比较和无额外读取的对照均完整。
+  `f1504/976563` 则推进至 `kLogicalCoverage::kConsumedEvent`，
+  见方法 `977442` PC 622。此处已登记逻辑值，但原事件未被校验消费。
+
+Release 定向 CTest 六项通过。`selection_sequence_coverage_test` 和
+`retained_decision_prefix_test` 在本轮和 `e3224359` 均失败于各自的
+同一断言。ISA 语句决策夹具的 CTest 入口仍引用已迁移的
+`build/regression`。直接运行当前引擎与两份检入夹具，648 组
+Node 行为对照通过。
+
+`big.abc` 的最终 Release 构建以 8 worker 调试导出，13,964 条
+完整、1 条部分、9 条仅结构，13,965 份源码逐字节一致。墙钟 192.77 秒，
+峰值 RSS 504,758,272 字节。投影构图、初始化、关闭入口、关闭求解和
+完成端口求解仍是 737,092、734,317、8,515、6,235、488 次。
+`DIYMerger.startMerge` 触发 1 秒慢方法告警，完整源码仍成功发布。
+本次墙钟来自共享主机单次运行。
+
+[逐 record 对照](../../../artifacts/build/corpus-follow/r6-call-arms/verified-cohort.log)
+· [模块解析](../../../artifacts/build/corpus-follow/r6-call-arms/verified-syntax.log)
+· [O0/O2 行为对照](../../../artifacts/build/corpus-follow/r6-call-arms/oracle.log)
+· [规模夹具](../../../artifacts/build/corpus-follow/r6-call-arms/scale.log)
+· [最终 CTest](../../../artifacts/build/corpus-follow/r6-call-arms/priority-ctest.log)
+· [基线 CTest](../../../artifacts/build/corpus-follow/r6-call-arms/baseline-ctest.log)
+· [相邻 CTest](../../../artifacts/build/corpus-follow/r6-call-arms/adjacent-ctest.log)
+· [保留决策基线](../../../artifacts/build/corpus-follow/r6-call-arms/baseline-retained-ctest.log)
+· [语句决策行为对照](../../../artifacts/build/corpus-follow/r6-call-arms/statement-decisions.log)
+· [短路谓词归属](../../../artifacts/build/corpus-follow/r6-call-arms/decision-trace.log)
+· [下一方法指令](../../../artifacts/build/corpus-follow/r6-call-arms/f1142-42335.log)
+· [下一谓词变体](../../../artifacts/build/corpus-follow/r6-call-arms/predicate-next.log)
+· [整包对照](../../../artifacts/build/corpus-follow/r6-call-arms/verified-big-compare.log)
+
 ## 语料回路 第 3 轮跟进 · C04 数组元素的共享结果（2026-11-29）
 
 按原来的 16 个动态 ABC、1,709 条 `kOperand` 记录重放。在 `f5d66abc`

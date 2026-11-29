@@ -144,6 +144,53 @@ export function render(owner, key) {
 `;
 }
 
+function runDiscardedArm(run, first, second, replace, fault) {
+  const events = [];
+  const marker = {};
+  const result = {};
+  const touch = (label, value) => {
+    events.push(label);
+    if (events.length === fault) throw marker;
+    return value;
+  };
+  const receiver = {
+    get invoke() {
+      return touch("lookup", function (selected, last) {
+        assert.equal(this, receiver);
+        assert.equal(last, result);
+        return touch("invoke", selected === result ? "selected" : selected);
+      });
+    },
+  };
+  let reads = 0;
+  const inner = {
+    probe(seed, value) {
+      assert.equal(this, inner);
+      assert.equal(seed, "seed");
+      return value === null ? touch("first", first) : touch("second", second);
+    },
+    get tail() {
+      ++reads;
+      if (replace) Object.defineProperty(receiver, "invoke", {
+        value() { return touch("wrong callee"); }, configurable: true,
+      });
+      return touch(`tail ${reads}`, result);
+    },
+    discard() {
+      assert.equal(this, inner);
+      return touch("discard", result);
+    },
+    next(seed) { return touch("next", seed); },
+  };
+  const dictionary = {get seed() { return touch("computed read", result); }};
+  try {
+    return {events, value: run(receiver, inner, "seed", dictionary)};
+  } catch (error) {
+    if (error !== marker) throw error;
+    return {events, error: "marker"};
+  }
+}
+
 function loadArmFixture(text) {
   // Bind the same test dependency at the module boundary of both programs.
   assert.match(text, /^import (?:lazy )?\{ skin \} from "demo-skin";/m);
@@ -218,7 +265,7 @@ try {
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`,
         "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
-      execFileSync(decompiler, [abc, output, "--value-source"]);
+      execFileSync(decompiler, [abc, output, "--value-source", "--debug-artifacts"]);
       const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_complete);
       assert.ok(record, JSON.stringify(records));
@@ -249,7 +296,7 @@ try {
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
         `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(decompiler, [abc, output, "--value-source"]);
+      execFileSync(decompiler, [abc, output, "--value-source", "--debug-artifacts"]);
       const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
@@ -262,6 +309,41 @@ try {
       }
     }
   }
+  let discardedComparisons = 0;
+  for (const [name, secondArgument, consequent, alternate] of [
+    ["discard_one", "undefined", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
+    ["discard_both", "(inner.tail, undefined)", "(inner.tail, inner.discard(), undefined)",
+      "(inner.discard(), dictionary[inner.next(seed)])"],
+  ]) {
+    const source = `export function run(receiver, inner, seed, dictionary) {
+      return receiver.invoke((inner.probe(seed, null) || inner.probe(seed, ${secondArgument}))
+        ? ${consequent} : ${alternate}, inner.tail);
+    }`;
+    const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, `${name}_${opt}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+        "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const [first, second] of [[true, false], [false, true], [false, false]])
+        for (const replace of [false, true]) {
+          const success = runDiscardedArm(original, first, second, replace, 0);
+          for (let fault = 0; fault <= success.events.length; ++fault) {
+            assert.deepEqual(runDiscardedArm(actual, first, second, replace, fault),
+              runDiscardedArm(original, first, second, replace, fault), `${output}/${first}/${second}/${fault}`);
+            ++discardedComparisons;
+          }
+        }
+    }
+  }
+  console.log(`${discardedComparisons} discarded-arm reference behavior comparisons`);
   let armComparisons = 0;
   for (const [fields, lazy] of [
     [["selected", "unselected"], true],
@@ -277,7 +359,7 @@ try {
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts",
         `--target-api-version=${api}`, ...(api === 12 ? ["--target-api-sub-version=beta3"] : []),
         `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(decompiler, [abc, output, "--value-source"]);
+      execFileSync(decompiler, [abc, output, "--value-source", "--debug-artifacts"]);
       const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);

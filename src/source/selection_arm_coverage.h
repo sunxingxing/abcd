@@ -29,6 +29,7 @@ class SelectionArmCoverage {
   // O(roots log roots), using the same precomputed ownership forest as Covers().
   [[nodiscard]] bool CoversSequence(analysis::EdgeId entry,
       std::span<const analysis::OpId> roots) const;
+  [[nodiscard]] bool Owns(analysis::OpId root, analysis::OpId operation) const;
  private:
   [[nodiscard]] bool CoversRegion(analysis::WorkBlockId,
       std::span<const analysis::OpId>) const;

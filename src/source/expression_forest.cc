@@ -282,11 +282,15 @@ class ForestBuilder {
       Require(call.condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
       prefixes += call.condition_prefixes.size();
     }
-    for (const auto& region : logicals_) if (region.original_prefix) {
-      Step(); Require(region.original_prefix->size() <= kMaxId - prefixes, Error::kResourceLimit);
-      prefixes += region.original_prefix->size();
-      Require(region.original_condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
-      prefixes += region.original_condition_prefixes.size();
+    for (const auto& region : logicals_) {
+      Step(); Require(region.arm_effects.size() <= kMaxId - prefixes, Error::kResourceLimit);
+      prefixes += region.arm_effects.size();
+      if (region.original_prefix) {
+        Require(region.original_prefix->size() <= kMaxId - prefixes, Error::kResourceLimit);
+        prefixes += region.original_prefix->size();
+        Require(region.original_condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
+        prefixes += region.original_condition_prefixes.size();
+      }
     }
     Require(evaluation_.literal_fields.prefixes.size() <= kMaxId-prefixes, Error::kResourceLimit);
     prefixes += evaluation_.literal_fields.prefixes.size();
@@ -788,13 +792,24 @@ class ForestBuilder {
       }
       return value;
     };
+    const auto arm = [&](ExprId result, bool consequent) {
+      const auto effects = region.ArmEffects(consequent);
+      for (std::size_t i = effects.size(); i != 0;) {
+        Step(); const auto effect = effects[--i];
+        Require(forest_.operations[effect.value].has_value(), Error::kOwnership);
+        result = Add(SequenceExpr{*forest_.operations[effect.value], result}, branch_origin);
+      }
+      return result;
+    };
+    Require(region.arm_effects.empty() || (region.consequent && !region.logical && !region.copy_arms), Error::kOwnership);
     const auto right = region.copy_arms ? copy_arm(region.evaluate_input) :
         operand(region.logical && region.logical->shared_right ? *region.logical->shared_right :
             region.logical && !region.logical->keep_consequent ? *region.consequent : region.right);
     const auto expression = region.logical
         ? Add(LogicalExpr{region.logical->operation, left, right}, branch_origin)
         : region.consequent ? Add(ConditionalExpr{left,
-              region.copy_arms ? copy_arm(region.keep_input) : operand(*region.consequent), right}, branch_origin)
+              region.copy_arms ? copy_arm(region.keep_input) : arm(operand(*region.consequent), true),
+              arm(right, false)}, branch_origin)
         : Combine(Add(LogicalExpr{region.operation, left, right}, boolean_origin), branch_origin);
     if (region.logical) {
       for (const auto truth : region.logical->truths) {

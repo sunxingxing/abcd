@@ -96,6 +96,8 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
           break;
         default: break;
       }
+      const OpId id{static_cast<std::uint32_t>(i)};
+      if (plan.argument_prefixes.Owns(id)) attach(id, *plan.argument_prefixes.owners[i]);
     }
     if (plan.literals) for (const auto& object : plan.literals->objects) {
       budget.Step(); const auto allocation = object.allocation;
@@ -156,6 +158,10 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
     for (std::size_t i = 0; i < selections.size(); ++i) {
       budget.Step(); if (!native[i]) continue; const auto& region = selections[i];
       parents[region.branch.value] = region.merged;
+      for (const auto effect : region.arm_effects) {
+        budget.Step(); RequireTree(!parents[effect.value], TreeStructureError::kOwnership);
+        parents[effect.value] = region.merged;
+      }
       for (const auto& condition : region.conditions) {
         budget.Step(); parents[condition.branch.value] = region.merged;
       }
@@ -231,6 +237,12 @@ bool SelectionArmCoverage::CoversSequence(EdgeId entry, std::span<const OpId> ro
   if (entry.value >= graph_.edges.size() || roots.empty() ||
       graph_.edges[entry.value].kind == FlowEdgeKind::kException) return false;
   return CoversRegion(graph_.edges[entry.value].target, roots);
+}
+bool SelectionArmCoverage::Owns(OpId root, OpId operation) const {
+  budget_.Step();
+  const auto& owner = events_[root.value];
+  const auto child = events_[operation.value].ownership_begin;
+  return owner.ownership_begin <= child && child < owner.ownership_end;
 }
 bool SelectionArmCoverage::CoversRegion(WorkBlockId start, std::span<const OpId> roots) const {
   if (start.value >= graph_.blocks.size()) return false;

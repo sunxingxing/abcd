@@ -198,6 +198,9 @@ class FlowCheck {
           for (const auto& prefix : logicals_[i].original_condition_prefixes) {
             budget.Step(); Require(!original_prefixes_[prefix.operation.value], Error::kPlacement); original_prefixes_[prefix.operation.value] = 1;
           }
+          for (const auto effect : logicals_[i].arm_effects) {
+            budget.Step(); Require(!original_prefixes_[effect.value], Error::kPlacement); original_prefixes_[effect.value] = 1;
+          }
         }
       }
     }
@@ -1162,6 +1165,18 @@ class FlowCheck {
         }
       } else {
         consequent = conditional->consequent; alternate = conditional->alternate;
+        const auto tail = [&](ExprId expression, bool keep) {
+          for (const auto effect : current.ArmEffects(keep)) {
+            budget_.Step(); const auto& node = tree_.expressions[expression.value];
+            const auto* sequence = std::get_if<SequenceExpr>(&node.expression);
+            Require(sequence && node.origin.value == graph_.ops[current.branch.value].origin.value, Error::kPlacement);
+            RootExpression(effect, sequence->left);
+            expression = sequence->right;
+          }
+          return expression;
+        };
+        consequent = tail(consequent, true);
+        alternate = tail(alternate, false);
       }
       if (!current.logical && current.conditions.empty()) {
         Require(flow_.expressions[current.boolean.value] == selected_condition, Error::kPlacement);
