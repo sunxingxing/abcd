@@ -93,6 +93,9 @@ struct ResultSavedEvaluation {
   // Original placements remain independently checked; publication also proves
   // exact agreement between each declared replacement and the actual plan.
   std::vector<OpEvaluation> original;
+  // Selection corridors may borrow these independently verified subtrees
+  // only after the joint schedule has passed evaluation verification.
+  bool selection_prefixes = false;
 };
 // Conditional child-body/capture/write obligation, not a validated child.
 // Sorted creation OpIds; distinct child owners are checked by AST ownership.
