@@ -47,6 +47,8 @@ std::optional<InternalInputEvidence> DiagnoseMixedInput(
         return UnprovedModuleInput{i, load->space, load->slot, load->loading, load->domain};
       if (const auto* load = std::get_if<LexicalLoad>(&op))
         return UnprovedLexicalInput{i, load->address};
+      if (const auto* load = std::get_if<SendableLoad>(&op))
+        return UnprovedSendableInput{i, load->address};
     }
     if (!detail::RegisterTransport(op)) return {};
     const auto reads = method.ssa.Reads(i);

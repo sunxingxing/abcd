@@ -28,7 +28,7 @@ constexpr InternalValueReason InternalReason(std::optional<ValueKinds> kinds) {
 // The origin reached by exact register transports. The value's original
 // producer and the rejected observer remain separate evidence.
 enum class InternalValueInput : std::uint8_t {
-  kEntryAccumulator, kUnprovedModuleRead, kUnprovedLexicalRead
+  kEntryAccumulator, kUnprovedModuleRead, kUnprovedLexicalRead, kUnprovedSendableRead
 };
 struct EntryAccumulatorInput {};
 struct UnprovedModuleInput {
@@ -42,11 +42,17 @@ struct UnprovedLexicalInput {
   InstructionId instruction;
   LexicalAddress address;
 };
-using InternalInputEvidence = std::variant<EntryAccumulatorInput, UnprovedModuleInput, UnprovedLexicalInput>;
+struct UnprovedSendableInput {
+  InstructionId instruction;
+  SendableAddress address;
+};
+using InternalInputEvidence = std::variant<EntryAccumulatorInput, UnprovedModuleInput,
+    UnprovedLexicalInput, UnprovedSendableInput>;
 inline InternalValueInput InternalInputKind(const InternalInputEvidence& input) {
   if (std::holds_alternative<EntryAccumulatorInput>(input)) return InternalValueInput::kEntryAccumulator;
   if (std::holds_alternative<UnprovedModuleInput>(input)) return InternalValueInput::kUnprovedModuleRead;
-  return InternalValueInput::kUnprovedLexicalRead;
+  if (std::holds_alternative<UnprovedLexicalInput>(input)) return InternalValueInput::kUnprovedLexicalRead;
+  return InternalValueInput::kUnprovedSendableRead;
 }
 struct InternalValueEvidence {
   InternalValueReason reason;
