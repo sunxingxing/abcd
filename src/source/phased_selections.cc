@@ -23,6 +23,41 @@
 
 namespace abcd::source {
 namespace {
+enum class DiscardedEvent { kOther, kOperand, kRoot, kInterleaved };
+// A comma prefix executes only complete eager forests before the first
+// ordered event of the selected value or predicate. The ordinary phased
+// schedule has already checked each forest's inputs. The selection proof
+// still checks the original catch dispatch at the new source owner.
+struct DiscardedPhaseOrder {
+  std::optional<analysis::OpId> open;
+  bool value_started = false;
+
+  DiscardedEvent Observe(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+      analysis::OpId id, analysis::OpId root) {
+    const auto& parent = graph.ops[root.value];
+    const auto placement = BeforeLogicalFusion(graph, plan, root.value);
+    const bool ordered = HasOrderedEffect(graph.ops[id.value]);
+    const bool discarded = placement.kind == EvaluationKind::kRoot &&
+        !plan.argument_prefixes.Owns(root) && NormalDiscardedExpression(parent, placement) &&
+        graph.values[parent.result->value].domain.IsLanguage();
+    if (!discarded) {
+      if (!ordered) return DiscardedEvent::kOther;
+      if (open) return DiscardedEvent::kInterleaved;
+      value_started = true;
+      return DiscardedEvent::kOther;
+    }
+    if (!ordered && id != root) return DiscardedEvent::kOperand;
+    if (value_started || (open && open != root) ||
+        (EvaluationMayThrow(graph, plan, id) && !EvaluationMayThrow(graph, plan, root)))
+      return DiscardedEvent::kInterleaved;
+    if (id != root) {
+      open = root;
+      return DiscardedEvent::kOperand;
+    }
+    open.reset();
+    return DiscardedEvent::kRoot;
+  }
+};
 // A staged field or enclosing argument selection can consume a value through
 // a phi even when its other uses are tests of that selection. Follow original
 // dependencies once. Discovery does not grant ownership or movement; the
@@ -265,8 +300,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool from_join = false;
     bool pure = true;
     const auto first_effect = arm_effects.size();
-    std::optional<OpId> open_effect;
-    bool ordered_value_started = false;
+    DiscardedPhaseOrder discard_order;
     pending.clear();
     phi_roots.clear();
     // Optimized code may leave an arm as only the branch edge into the join
@@ -282,7 +316,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           graph.phases[at.value].phase == ExceptionPhase::kCatch) return {};
       from_join = false;
       if (nest && header_regions[at.value]) {
-        if (open_effect || arm_effects.size() != first_effect) return {};
+        if (discard_order.open || arm_effects.size() != first_effect) return {};
         // Everything before the nested selection is that selection's
         // predicate prefix (its tested value), executed exactly once here.
         const auto index = header_regions[at.value] - 1; const auto& inner = result[index];
@@ -362,35 +396,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         }
         const auto root = roots[id.value];
         if (expanded_prefix) {
-          const auto& effect = graph.ops[root.value];
-          const auto placement = BeforeLogicalFusion(graph, evaluation, root.value);
-          const bool discarded = placement.kind == EvaluationKind::kRoot &&
-              !evaluation.argument_prefixes.Owns(root) && NormalDiscardedExpression(effect, placement) &&
-              graph.values[effect.result->value].domain.IsLanguage();
-          const bool ordered = HasOrderedEffect(op);
-          // Each discarded expression is already an eager forest with its
-          // own ordered operands. Only a complete forest before any ordered
-          // value event can become a comma prefix of the original phi input.
-          if (discarded && (ordered || id == root)) {
-            if (ordered_value_started || !pending.empty() || expected_predicate || expected_producer ||
-                (open_effect && open_effect != root)) return {};
-            // A throwing operand must have the ordinary phased expression's
-            // checked dispatch through this root, which ArmScope can compare
-            // to the selected expression's eventual execution site.
-            if (EvaluationMayThrow(graph, evaluation, id) &&
-                !EvaluationMayThrow(graph, evaluation, root)) return {};
-            open_effect = root;
-            if (id == root) {
+          switch (discard_order.Observe(graph, evaluation, id, root)) {
+            case DiscardedEvent::kOther: break;
+            case DiscardedEvent::kInterleaved: return {};
+            case DiscardedEvent::kRoot:
+              if (!pending.empty() || expected_predicate || expected_producer) return {};
               arm_effects.push_back(root);
-              open_effect.reset();
-            }
-            continue;
+              continue;
+            case DiscardedEvent::kOperand: continue;
           }
-          if (ordered) {
-            if (open_effect) return {};
-            ordered_value_started = true;
-          }
-          if (discarded) continue;
         }
         if (literal_events && literal_events->events[id.value]) {
           const auto root = roots[literal_events->events[id.value]->allocation.value];
@@ -431,7 +445,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       const auto edge = *normal;
       if (graph.edges[edge.value].kind == FlowEdgeKind::kException) return {};
       if (copies[edge.value]) {
-        if (!inputs[edge.value] || open_effect || expected_predicate ||
+        if (!inputs[edge.value] || discard_order.open || expected_predicate ||
             (expected_producer && producer != expected_producer)) return {};
         if (expected_producer) {
           const auto callee = MemberProperty(graph, evaluation, *expected_producer);
@@ -487,6 +501,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool shared_on_taken = false, next_shared_on_taken = false;
     std::vector<WorkBlockId> path;
     std::vector<std::size_t> prefixes;
+    std::uint32_t first_effect = 0, effect_count = 0;
   };
   std::vector<std::optional<ConditionLink>> links;
   std::vector<std::uint8_t> parent;
@@ -515,16 +530,28 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   std::vector<std::size_t> pending_prefixes;
   std::vector<OpId> pending_immediates;
+  std::pmr::vector<ConditionPrefix> pending_effects(&arm_scratch);
+  std::pmr::vector<ConditionPrefix> condition_effects(&arm_scratch);
+  const auto record_effects = [&](ConditionLink& link) {
+    if (pending_effects.empty()) return;
+    RequireTree(condition_effects.size() + pending_effects.size() <= UINT32_MAX, TreeStructureError::kResourceLimit);
+    link.first_effect = static_cast<std::uint32_t>(condition_effects.size());
+    link.effect_count = static_cast<std::uint32_t>(pending_effects.size());
+    budget.Step(pending_effects.size());
+    condition_effects.insert(condition_effects.end(), pending_effects.begin(), pending_effects.end());
+  };
   std::size_t immediate_count = 0;
   const auto next_condition = [&](EdgeId entry, bool composed = false) -> std::optional<ConditionLink> {
     immediate_count = 0;
     if (copies[entry.value]) return {};
     auto at = graph.edges[entry.value].target; std::size_t count = 0, checked = 0;
     pending_prefixes.clear();
+    pending_effects.clear();
     if (composed) ++prefix_epoch;
     bool joined = false;
     std::optional<OpId> expected;
     const auto owned = [&](OpId branch) {
+      DiscardedPhaseOrder discard_order;
       for (; checked < count; ++checked) {
         const auto& path = graph.blocks[scratch[checked].value];
         for (std::uint32_t i = 0; i < path.op_count; ++i) {
@@ -544,6 +571,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               root = roots[read.op.value];
             }
           }
+          if (expanded_prefix) {
+            switch (discard_order.Observe(graph, evaluation, id, root)) {
+              case DiscardedEvent::kOther: break;
+              case DiscardedEvent::kInterleaved: return false;
+              case DiscardedEvent::kRoot:
+                pending_effects.push_back({root, branch});
+                continue;
+              case DiscardedEvent::kOperand: continue;
+            }
+          }
           if (root == branch || (composed && predicate_roots[id.value] == branch) ||
               owns_condition(root, branch) ||
               (composed && !prefix_owner.empty() && prefix_owner[root.value] == branch)) continue;
@@ -556,7 +593,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           pending_immediates[immediate_count++] = id;
         }
       }
-      return true;
+      return !discard_order.open;
     };
     for (; count < graph.blocks.size();) {
       budget.Step();
@@ -573,7 +610,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (prefix_visits[index] == prefix_epoch) return {};
           prefix_visits[index] = prefix_epoch;
           const auto& inner = result[index];
-          if (!inner.complete_phi || inner.parent || inner.prefix_parent || !owned(inner.branch)) return {};
+          if (!inner.complete_phi || inner.parent || inner.prefix_parent || !owned(inner.branch) ||
+              !pending_effects.empty()) return {};
           // An operand of the next test can still be a retained snapshot.
           // The same ownership check below proves its original interval.
           const auto target = predicate_consumer(inner.merged);
@@ -622,6 +660,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       const bool other = graph.edges[next.first_edge.value + 1].target == shared;
       if (taken == other || parent[link->next.value]) continue;
       link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
+      record_effects(*link);
       parent[link->next.value] = 1; links[b] = std::move(link); break;
     }
   }
@@ -644,10 +683,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (header.edge_count != 2) return;
     std::vector<SelectionCondition> conditions;
     std::vector<WorkBlockId> phases;
-    std::size_t condition_count = 1, phase_count = 0;
+    std::size_t condition_count = 1, phase_count = 0, effect_count = 0;
     auto last = header_id;
     for (std::size_t visited = 0; links[last.value] && visited < graph.blocks.size(); ++visited) {
-      budget.Step(); ++condition_count; phase_count += links[last.value]->path.size(); last = links[last.value]->next;
+      budget.Step(); const auto& link = *links[last.value];
+      ++condition_count; phase_count += link.path.size(); effect_count += link.effect_count; last = link.next;
     }
     if (condition_count > graph.blocks.size()) return;
     budget.Array(conditions, condition_count); budget.Array(phases, phase_count);
@@ -712,8 +752,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     region.copy_arms = copies[yes->edge.value] > 1 || copies[no->edge.value] > 1;
     if (region.copy_arms && (nest || !yes->pure || !no->pure || yes->child || no->child ||
         leaves != uses[yes->merged.value] || yes_leaves != yes->leaves)) return;
+    if ((!arm_effects.empty() || effect_count) &&
+        (region.copy_arms || uses[yes->merged.value] != leaves || !blocked_argument(region.merged))) return;
     if (!arm_effects.empty()) {
-      if (region.copy_arms || uses[yes->merged.value] != leaves || !blocked_argument(region.merged)) return;
       budget.Array(region.arm_effects, arm_effects.size());
       std::copy(arm_effects.begin(), arm_effects.end(), region.arm_effects.begin());
       region.consequent_effects = consequent_effects;
@@ -728,6 +769,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // A link of `a?.b?.c` covers only part of the shared join; it stands only
     // as a nested child of the selection that covers the rest.
     region.complete_phi = uses[yes->merged.value] == leaves;
+    if (effect_count) {
+      budget.Array(region.condition_effect_candidates, effect_count);
+      std::size_t written = 0;
+      for (auto at = header_id; links[at.value]; at = links[at.value]->next) {
+        const auto& link = *links[at.value];
+        for (const auto effect : std::span(condition_effects).subspan(link.first_effect, link.effect_count)) {
+          budget.Step(); region.condition_effect_candidates[written++] = effect;
+        }
+      }
+    }
     if (!arm_prefixes.empty()) {
       budget.Array(region.arm_prefixes, arm_prefixes.size());
       for (std::size_t p = 0; p < arm_prefixes.size(); ++p) {
@@ -812,6 +863,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           const bool other = graph.edges[next.first_edge.value + 1].target == shared;
           if (taken == other || parent[link->next.value]) continue;
           link->shared_on_taken = side == 0; link->next_shared_on_taken = taken;
+          record_effects(*link);
           links[b] = std::move(link);
           const bool with_immediates = immediate_count != 0;
           consider(b, false, with_immediates);
@@ -907,7 +959,8 @@ std::size_t SelectionRegionsBytes(const std::vector<SelectionRegion>& regions, T
     budget.Step();
     retained += VectorBytes(region.conditions) + VectorBytes(region.condition_blocks) + VectorBytes(region.pending_references) +
         VectorBytes(region.prefix_regions) + VectorBytes(region.arm_prefixes) + VectorBytes(region.condition_phases) +
-        VectorBytes(region.original_condition_prefixes) + VectorBytes(region.tests) + VectorBytes(region.constructions) +
+        VectorBytes(region.original_condition_prefixes) + VectorBytes(region.condition_effect_candidates) +
+        VectorBytes(region.tests) + VectorBytes(region.constructions) +
         VectorBytes(region.arm_effects);
     if (region.original_prefix) retained += VectorBytes(*region.original_prefix);
     if (region.logical) retained += VectorBytes(region.logical->truths) + VectorBytes(region.logical->shared_branches);
