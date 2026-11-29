@@ -56,7 +56,7 @@ class ScopedPhasedEvaluationCheck {
  private:
   friend std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget, EvaluationFlow,
-      const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
+      const ForOfEvaluationInput*, const analysis::ExceptionRegions*, ExceptionCopyEmission*);
   void Publish() { owner_.verified_ = true; }
   inline static thread_local ScopedPhasedEvaluationCheck* active_ = nullptr;
   const CheckedPhasedEvaluation& owner_;

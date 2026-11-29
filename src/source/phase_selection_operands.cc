@@ -12,6 +12,7 @@
 #include "checked_read_event.h"
 #include "derived_native_protocol.h"
 #include "evaluation_aliases.h"
+#include "evaluation_flow.h"
 #include "evaluation_liveness.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
@@ -2675,9 +2676,14 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   budget.Release(budget.ActiveBytes() - retained);
   SelectionPublication publication(plan, budget, saved_count);
   ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
-  const auto verified = VerifyPhasedEvaluationPlan(graph, plan, budget.Remaining(), for_of, exception_regions);
+  ExceptionCopyEmission emission;
+  const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
+      EvaluationFlow::kPhased, for_of, exception_regions, &emission);
   if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
     budget.Step(*work);
+    budget.Admit(emission.AllocatedBytes(), 1);
+    plan.allocated_bytes -= plan.exception_emission.AllocatedBytes();
+    plan.exception_emission = std::move(emission);
     publication.Accept();
     plan.allocated_bytes += budget.ActiveBytes();
     return true;

@@ -54,17 +54,18 @@ enum class EvaluationVisit : std::uint8_t { kUnseen, kActive, kDone };
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::SemanticBudget budget, EvaluationFlow flow, const ForOfEvaluationInput* for_of,
-    const analysis::ExceptionRegions* exception_regions) {
+    const analysis::ExceptionRegions* exception_regions, ExceptionCopyEmission* pending_emission) {
   if (flow == EvaluationFlow::kNormal && !exception_regions && !for_of &&
       ScopedNormalPlans::Matches(graph, plan)) {
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
-  if (flow == EvaluationFlow::kPhased && !exception_regions && for_of && for_of->MatchesTreeEvaluation(graph, plan)) {
+  if (flow == EvaluationFlow::kPhased && !exception_regions && !pending_emission &&
+      for_of && for_of->MatchesTreeEvaluation(graph, plan)) {
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
-  auto* shared_check = flow == EvaluationFlow::kPhased && !for_of && !exception_regions
+  auto* shared_check = flow == EvaluationFlow::kPhased && !for_of && !exception_regions && !pending_emission
       ? ScopedPhasedEvaluationCheck::Find(graph, plan) : nullptr;
   if (shared_check && shared_check->Verified()) {
     if (!budget.work) return Error::kWorkLimit;
@@ -74,6 +75,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   try {
     Require(plan.flow == flow, Error::kUnsupportedOperation);
+    Require(!pending_emission || (flow == EvaluationFlow::kPhased && plan.result_saved &&
+        plan.result_saved->selection_prefixes), Error::kOwnership);
     Require(plan.phase_prefix_domain == PhasePrefixDomain::kPredicate ||
         (flow == EvaluationFlow::kPhased && plan.phase_prefix_domain == PhasePrefixDomain::kSelection),
         Error::kOwnership);
@@ -529,9 +532,16 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     step(std::get<std::uint64_t>(module_copies));
     { TreeCheckBudget numeric({bytes,work});VerifyNumericUpdates(graph,plan,numeric);step(numeric.Work()); }
     { TreeCheckBudget members({bytes,work});VerifyMemberUpdates(graph,plan,members);step(members.Work()); }
+    ExceptionCopyEmission rebuilt_emission;
     {
       TreeCheckBudget stages({bytes, work});
-      VerifyExceptionCopyEmission(graph, plan, stages);
+      if (pending_emission) {
+        // An unpublished placement changes which expression owns a save.
+        // Derive and check the replacement here with the same exception
+        // proof used for published plans. It stays live through replay.
+        rebuilt_emission = BuildExceptionCopyEmission(graph, plan, stages);
+        admit(rebuilt_emission.AllocatedBytes(), 1);
+      } else VerifyExceptionCopyEmission(graph, plan, stages);
       step(stages.Work());
     }
     // Cross-block events are not erased: the independent corridor certificate
@@ -1006,6 +1016,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(graph.ops[i].life != analysis::ValueLife::kLive || visits[i] == EvaluationVisit::kDone,
               Error::kOwnership);
     }
+    if (pending_emission) *pending_emission = std::move(rebuilt_emission);
     if (shared_check) shared_check->Publish();
     return budget.work - work;
   } catch (TreeStructureError error) {
