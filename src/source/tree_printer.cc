@@ -75,6 +75,15 @@ void WriteSendablePrimitiveTypes(abc::SendableTypeMask mask, bool first, Append&
     append(name);
   }
 }
+// A class type reference is the erased ESObject: the literal keeps only the
+// storage mask, and `ESObject` with the same primitive members recompiles to it.
+template<class Append>
+void WriteSendableReferenceType(abc::SendableTypeMask mask, bool& first, Append&& append) {
+  if (!(mask.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference))) return;
+  if (!first) append(" | ");
+  first = false;
+  append("ESObject");
+}
 template<class Append>
 void WriteSendableStorageNamespace(std::size_t suffix, Append&& append) {
   std::array<char, std::numeric_limits<std::size_t>::digits10 + 1> digits;
@@ -1317,12 +1326,15 @@ class TreePrinter {
       const auto* key = static_field_types_->FieldName(next_static_field_);
       if (!key || *key != name) throw Error::kUnsupportedContext;
       const auto& field = static_field_types_->fields.fields[next_static_field_++];
-      if (field.placement != abc::SendableFieldPlacement::kStatic || !PrimitiveSendableType(field.type))
+      if (field.placement != abc::SendableFieldPlacement::kStatic ||
+          (!PrimitiveSendableType(field.type) && !ReferenceSendableType(field.type)))
         throw Error::kUnsupportedContext;
       if (ClassifyMemberKey(name) == MemberKeySyntax::kIdentifier) Identifier(name);
       else Quoted(name);
       Append(": ");
-      WriteSendablePrimitiveTypes(field.type, true, [&](auto text) { Append(text); });
+      bool first = true;
+      WriteSendableReferenceType(field.type, first, [&](auto text) { Append(text); });
+      WriteSendablePrimitiveTypes(field.type, first, [&](auto text) { Append(text); });
     } else if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier && name != u"prototype" && name != u"constructor") {
       Identifier(name);
     } else {
@@ -3475,6 +3487,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           }
           first=false;
         }
+        WriteSendableReferenceType(field.type, first, append);
         WriteSendablePrimitiveTypes(field.type, first, append);
         append(";\n");
       }

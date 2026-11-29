@@ -1,0 +1,67 @@
+// A Sendable class field typed with a local class name, such as a static field
+// of the class's own type, is stored as the field type mask TYPE_REF (8): the
+// class literal keeps the storage mask, not the type's name. The recovered
+// ArkTS spells such a field `ESObject`, and the pinned compiler maps
+// `ESObject`, with the same primitive union members, to the same mask.
+//
+// usage: node sendable_type_reference.mjs ABC_STRUCTURE ES2ABC FIXTURE_ABC PROBE
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
+
+const [structure, compiler, input, probe] = process.argv.slice(2);
+const dir = mkdtempSync(join(tmpdir(), 'abcd-sendable-type-reference-'));
+const run = (exe, args) => {
+  const result = spawnSync(exe, args, {encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024});
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout;
+};
+// The field declarations are storage-only descriptions. Node runs the class as
+// ordinary JS; the shared heap and the field type checks are the VM's.
+const erase = text => text
+  .replace(/^\s*"use (?:shared|sendable)";\s*$/gm, '')
+  .replace(/^(\s*(?:static )?\w+)\s*:\s*[\w.]+(?:\s*\|\s*\w+)*(\s*=[^;]*)?;/gm, '$1$2;');
+try {
+  const out = join(dir, 'out');
+  run(structure, [input, out, '--debug-artifacts']);
+  const record = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records
+    .find(item => item.source_status !== 2);
+  assert.equal(record.source_complete, true, JSON.stringify(record));
+  assert.equal(record.source_language, 'arkts');
+  assert.match(record.source, /\.ets$/);
+  const text = readFileSync(join(out, record.source), 'utf8');
+  assert.match(text, /"use shared";/);
+  // Both placements: the instance field and the static one.
+  assert.match(text, /^\s*tail: ESObject;/m);
+  assert.match(text, /^\s*static head: ESObject;/m);
+  assert.match(text, /^\s*weight: number;/m);
+  assert.doesNotMatch(text, /\bChain\s*;/);
+
+  // The spelling must recompile to the same storage: masks, placements, members.
+  const emitted = join(dir, 'emitted.ets');
+  const recompiled = join(dir, 'recompiled.abc');
+  writeFileSync(emitted, text);
+  run(compiler, ['--module', '--merge-abc', '--extension=ts', '--opt-level=0', '--record-name=chain',
+    `--output=${recompiled}`, emitted]);
+  assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [input])));
+
+  const module = join(dir, 'chain.mjs');
+  writeFileSync(module, erase(text));
+  const {Chain} = await import(pathToFileURL(module));
+  assert.equal(Chain.name, 'Chain');
+  assert.equal(Chain.length, 0);
+  const head = Chain.start();
+  const next = new Chain();
+  assert.equal(head.link(next), next);
+  // [the static field keeps the class's own instance, the instance field its
+  //  argument, the declared initializer ran once per instance, no static
+  //  initializer ran twice]
+  assert.deepEqual([head === Chain.head, head.tail === next, head.weight, next.weight, next.tail],
+    [true, true, 1, 1, undefined]);
+} finally {
+  rmSync(dir, {recursive: true, force: true});
+}

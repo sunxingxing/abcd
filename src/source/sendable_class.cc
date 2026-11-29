@@ -12,6 +12,10 @@ bool GenericSendableType(abc::SendableTypeMask type) {
   return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric)) &&
       !(type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference));
 }
+bool ReferenceSendableType(abc::SendableTypeMask type) {
+  return (type.bits & static_cast<unsigned>(abc::SendableFieldType::kTypeReference)) &&
+      !(type.bits & static_cast<unsigned>(abc::SendableFieldType::kGeneric));
+}
 std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool finished,analysis::SemanticBudget budget,std::uint64_t* work) {
   struct Cost {std::uint64_t initial;const analysis::SemanticBudget& budget;std::uint64_t* out;
     ~Cost(){if(out)*out=initial-budget.work;}} cost{budget.work,budget,work};
@@ -60,7 +64,10 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     const auto placement=i<source.fields.instance_count
         ? abc::SendableFieldPlacement::kInstance : abc::SendableFieldPlacement::kStatic;
     if(source.fields.fields[i].placement!=placement)return fail(SendableError::kCorrespondence);
+    // Both placements spell primitives and an erased class reference; only an
+    // instance field spells a generic type.
     if(!PrimitiveSendableType(source.fields.fields[i].type) &&
+        !ReferenceSendableType(source.fields.fields[i].type) &&
         (placement==abc::SendableFieldPlacement::kStatic ||
          !GenericSendableType(source.fields.fields[i].type)))
       return fail(SendableError::kTypeSpelling);
