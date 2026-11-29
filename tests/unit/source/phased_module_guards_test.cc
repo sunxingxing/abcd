@@ -4,6 +4,7 @@
 #include "analysis/ssa_fixture.h"
 #include "source/action_regions.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/exception_result_stages.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/family_print.h"
 #include "../../../src/source/tree_flow.h"
@@ -198,24 +199,38 @@ void Run(std::uint32_t count, bool caught, bool wide, bool external, abc::Profil
     test::Check(rejected.reads.empty() && rejected.loads.empty());
   }
 }
-void Snapshots(abc::ProfileId profile, std::ostream* output) {
+void Snapshots(abc::ProfileId profile, std::ostream* output, bool recopy = false) {
   constexpr auto kGuard = abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16;
   constexpr unsigned kByteBits = 8;
   const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
-  const auto body_bytes = std::vector<std::uint8_t>{
-      op(abc::Opcode::kLDA_V8), 1, op(abc::Opcode::kSTA_V8), 0,
-      op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0,
-      op(kGuard), static_cast<std::uint16_t>(kGuard) >> kByteBits, 0, 0,
-      op(abc::Opcode::kSTA_V8), 0,
+  std::vector<std::uint8_t> body_bytes;
+  if (recopy) {
+    // A branch selects the value in v1. The spill into v0 is materialized
+    // before the checked read, and again between its two raw throw ports.
+    body_bytes = {op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kJEQZ_IMM8), 6,
+        op(abc::Opcode::kMOV_V4_V4), 0x31, op(abc::Opcode::kJMP_IMM8), 4,
+        op(abc::Opcode::kMOV_V4_V4), 0x41, op(abc::Opcode::kMOV_V4_V4), 0x10};
+  } else {
+    body_bytes = {op(abc::Opcode::kLDA_V8), 1, op(abc::Opcode::kSTA_V8), 0};
+  }
+  const auto protected_pc = static_cast<std::uint32_t>(body_bytes.size());
+  body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
+  if (recopy) body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kMOV_V4_V4), 0x10});
+  body_bytes.insert(body_bytes.end(), {
+      op(kGuard), static_cast<std::uint16_t>(kGuard) >> kByteBits, 0, 0});
+  if (recopy) body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 2, 0});
+  body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kSTA_V8), 0,
       op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 1,
       op(kGuard), static_cast<std::uint16_t>(kGuard) >> kByteBits, 1, 0,
-      op(abc::Opcode::kRETURN), op(abc::Opcode::kLDA_V8), 0, op(abc::Opcode::kRETURN)};
+      op(abc::Opcode::kRETURN)});
+  const auto handler_pc = static_cast<std::uint32_t>(body_bytes.size());
+  body_bytes.insert(body_bytes.end(), {op(abc::Opcode::kLDA_V8), 0, op(abc::Opcode::kRETURN)});
   auto body = test::Body(body_bytes);
-  constexpr std::uint32_t kProtectedPc = 4, kProtectedBytes = 15, kHandlerPc = 19, kHandlerBytes = 3;
-  abc::TryRegion region; region.offset = {kProtectedPc}; region.length = kProtectedBytes; region.handler_count = 1;
-  abc::CatchHandler handler; handler.offset = {kHandlerPc}; handler.length = kHandlerBytes;
+  abc::TryRegion region; region.offset = {protected_pc}; region.length = handler_pc - protected_pc; region.handler_count = 1;
+  abc::CatchHandler handler; handler.offset = {handler_pc};
+  handler.length = static_cast<std::uint32_t>(body_bytes.size()) - handler_pc;
   body.tries.push_back(region); body.handlers.push_back(handler);
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1, 1, {}));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(recopy ? 2 : 1, recopy ? 3 : 1, {}));
   const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
   IdfQuota work{kDefaultSemanticWork};
   const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, work));
@@ -254,12 +269,14 @@ void Snapshots(abc::ProfileId profile, std::ostream* output) {
   test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, mutable_alias)) == EvaluationError::kOwnership);
   // A producer used by catch staging cannot be elided even if its normal
   // consumers disappear. Preserve the old value when the next module read throws.
-  auto discarded_snapshot = evaluation;
-  constexpr std::size_t kInitialStore = 1;
-  discarded_snapshot.operations[kInitialStore] = {EvaluationKind::kElidedPure};
-  discarded_snapshot.aliases[graph.ops[kInitialStore].result->value] = *graph.ops[kInitialStore].result;
-  test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, discarded_snapshot)) ==
-      EvaluationError::kOwnership);
+  if (!recopy) {
+    auto discarded_snapshot = evaluation;
+    constexpr std::size_t kInitialStore = 1;
+    discarded_snapshot.operations[kInitialStore] = {EvaluationKind::kElidedPure};
+    discarded_snapshot.aliases[graph.ops[kInitialStore].result->value] = *graph.ops[kInitialStore].result;
+    test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, discarded_snapshot)) ==
+        EvaluationError::kOwnership);
+  }
   auto changed = graph;
   bool mutated = false;
   for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
@@ -278,14 +295,51 @@ void Snapshots(abc::ProfileId profile, std::ostream* output) {
   const auto control = std::get<ExceptionControl>(BuildExceptionControl(body, graph, input, regions));
   FunctionSyntax syntax{};
   syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
-  syntax.parameters.resize(1); syntax.names = {u"firstModule", u"secondModule"};
+  syntax.parameters.resize(frame.parameters); syntax.names = {u"firstModule", u"secondModule"};
   syntax.modules = {{{{1}, {0}}, {0}, ModuleAccess::kReadOnly, NameEvidence::kSynthesized},
       {{{1}, {1}}, {1}, ModuleAccess::kReadOnly, NameEvidence::kSynthesized}};
   std::vector<ExpressionConstant> constants(graph.ops.size());
+  ExceptionTreeInput context{body, input, regions, control};
+  ExceptionResultStages stages;
+  if (recopy) {
+    const auto first = guards.pairs.front().read;
+    const auto repeated = OpId{first.value + 1};
+    test::Check(std::holds_alternative<ValueCopy>(graph.ops[repeated.value].operation));
+    const auto property = guards.pairs.front().guard->value + 1;
+    constants[property] = NameId{2};
+    syntax.names.push_back(u"snapshot");
+    TreeCheckBudget budget({});
+    stages = BuildExceptionResultStages(graph, evaluation, WorkBlockId{0}, budget);
+    const auto index = IndexExceptionResultStages(graph, evaluation, WorkBlockId{0}, stages, budget);
+    test::Check(index.producers[first.value - 1].count == 1);
+    test::Check(index.producers[repeated.value].count == 0);
+    const auto guard = *guards.pairs.front().guard;
+    for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {
+      const auto* placement = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[b]);
+      if (!placement || (placement->operation != first && placement->operation != guard)) continue;
+      const auto& bundle = evaluation.phis->bundles[b];
+      test::Check(bundle.count == 1 && index.copies[bundle.first] &&
+          index.copies[bundle.first]->value == index.producers[first.value - 1].first);
+    }
+    auto late = stages;
+    const auto repeated_value = *graph.ops[repeated.value].result;
+    const auto commit = *std::get<OpResult>(graph.values[repeated_value.value].origin).commit;
+    for (auto& write : late.writes)
+      if (write.producer.value == first.value - 1) write = {write.slot, repeated_value, repeated, commit};
+    bool rejected = false;
+    try { VerifyExceptionResultStages(graph, evaluation, WorkBlockId{0}, late, budget); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected);
+    context.result_stages.emplace(ResultStageTreeInput{stages, WorkBlockId{0}});
+  }
   const auto draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(graph,
-      {body, input, regions, control}, evaluation, syntax, {constants, syntax.names.size()}));
+      context, evaluation, syntax, {constants, syntax.names.size()}));
   test::Check(draft.flow&&draft.flow->original);
-  test::CheckActionRegions(draft.tree,*draft.flow->original);
+  if (recopy) {
+    const auto sem = VerifyExceptionTreeSemantics(graph, context, evaluation, draft.tree,
+        {constants, syntax.names.size()});
+    test::Check(std::holds_alternative<TreeSemantics>(sem));
+  } else test::CheckActionRegions(draft.tree,*draft.flow->original);
   const auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{draft.tree, *draft.flow, {}}}, draft.tree.owner));
   std::ostringstream source;
   test::Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, source)));
@@ -308,6 +362,10 @@ int main(int argc, char** argv) {
   if (emit) std::cout << "export const snapshots = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                        abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr);
+  if (emit) std::cout << "];\n";
+  if (emit) std::cout << "export const recopiedSnapshots = [\n";
+  for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                       abc::ProfileId::kDynamic1301}) Snapshots(profile, emit ? &std::cout : nullptr, true);
   if (emit) std::cout << "];\n";
   if (emit) std::cout << "export const properties = [\n";
   for (auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
