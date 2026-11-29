@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · 捕获参数与独立局部初始化（2026-11-29）
+
+- **首个失败与共性。** `f1505/643167` 的 `CipherHelper.createKey`（方法
+  643872）在 PC 12 保存参数，PC 15 写入另一个局部单元的 `undefined`，
+  PC 22 开始判断参数是否缺省。旧的入口证明只接受把调用入参写入
+  其他局部单元。快路径识别出了布尔默认值，却在前缀验证中退出。
+  独立编译的 O0/O2 样本在基线同样拒绝于独立局部单元的首次写入。
+- **共用证明与适用范围。** 捕获参数的联合证明继续使用同一份单元访问、
+  复制身份与正常控制流事实。首次写入必须命中本次调用中已分配的单元，
+  无异常、无外部效果且不在缺省或提供值分支内。来源可为已知入口值，
+  或已经支持的纯字面量。独立写入留在残余函数体，其后读取和闭包引用
+  仍由原有证明核对。字面值快路径通过时直接复用其结果。快路径只识别
+  出候选但未证明时，才调用已有联合恢复路径，未增加图类型或邻接表。
+- **近邻与反例。** 单元回归保留 `undefined`、`false` 的独立写入，覆盖
+  复制、分块和双默认参数。重复写入及仅在缺省分支写入仍被拒绝。
+  O0/O2 端到端对照检查原生 `.length`、省略实参、显式
+  `undefined`、`false`、`null`、`0` 以及两次调用的闭包状态。
+  若编译器还把函数声明提升到默认判定之前，独立近邻仍在创建事件处
+  被拒绝。其创建和捕获可见性需要独立证明。
+- **匹配验证。** 13 个外部文件的 650 条定向记录中，9 条
+  `CipherHelper.mjs` 从拒绝转为完整，400 份已有源码逐字节相同，
+  241 条仍拒绝。9 份新增源码均通过模块语法检查。本批逐进程最高 RSS
+  为 312,868,864 字节。定向 CTest 先有 14 项通过，补建成员表达式
+  探针后单位及源码测试均通过。ISA 入口测试固定了旧构建路径，用
+  同一夹具、相同断言和实际 Release 构建路径运行通过。未重扫
+  `samples/abc`。定向集合中同文件下一条是 `f1505/644170`，
+  方法 645374 在 PC 1814 拒绝于调用引用的跨区域值证明。
+
+[真实记录回执](../../../artifacts/build/corpus-follow/r29-captured-default/probe-routed.json)
+· [定向对比](../../../artifacts/build/corpus-follow/r29-captured-default/compare.log)
+· [独立编译对照](../../../artifacts/build/corpus-follow/r29-captured-default/independent-arrow.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r29-captured-default/tests.log)
+· [成员表达式测试](../../../artifacts/build/corpus-follow/r29-captured-default/member-tests.log)
+· [ISA 入口测试](../../../artifacts/build/corpus-follow/r29-captured-default/entry-tests.log)
+
 ## 语料回路 第 7 轮跟进 · C03 首次谓词读取保存选择结果（2026-11-29）
 
 - **首个失败与共性。** `f1505/640665` 的 `setData` 方法 641291

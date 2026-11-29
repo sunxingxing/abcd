@@ -294,10 +294,17 @@ class Analysis {
       if(std::holds_alternative<ValueLexicalStore>(op.operation)) {
         const auto cell=c_.operations[i];Require(cell.has_value(),Error::kLocalCell);
         const auto& storage=c_.cells[cell->value];const auto* local=std::get_if<AllocatedCell>(&storage.storage);
-        const auto value=Operand(id,OperandRole::kStoredValue);const auto* v=std::get_if<ValueId>(&value);
+        const auto input=FindOperand(id,OperandRole::kStoredValue);
+        const auto value=Canon(g_.uses[input.value].operand);const auto* v=std::get_if<ValueId>(&value);
         const auto* entry=v?std::get_if<EntryDefinition>(&g_.values[v->value].origin):nullptr;
-        Require(local&&Before(local->allocation,id)&&storage.count&&c_.accesses[storage.first].operation==id&&entry&&
-            !std::holds_alternative<UnknownEntry>(*entry),Error::kPrefixObservation);
+        // This write stays in the residual and must not become unconditional
+        // when the default arms are projected away. Its input is independent
+        // of native parameter evaluation.
+        Require(!region_[op.block.value]&&local&&Before(local->allocation,id)&&
+            storage.count&&c_.accesses[storage.first].operation==id&&
+            op.normal==(LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead)&&
+            op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible&&
+            ((entry&&!std::holds_alternative<UnknownEntry>(*entry))||Literal(input)),Error::kPrefixObservation);
         continue;
       }
       Require(Pure(op),Error::kPrefixObservation);

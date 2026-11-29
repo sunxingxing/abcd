@@ -48,12 +48,12 @@ struct Builder {
   ValueId Result(OpId id){return *g.ops[id.value].result;}
   ValueOperand Copy(ValueOperand v,bool copies){return copies?ValueOperand{Result(Op(ValueCopy{},{{OperandRole::kInput,v}},true))}:v;}
 };
-enum class Adverse { kNone, kDuplicateGuard, kDoubleRead, kProvidedRead, kPrefixObservation, kMissingGuard, kBypass, kInitializerObservation };
+enum class Adverse { kNone, kDuplicateGuard, kDoubleRead, kProvidedRead, kPrefixObservation, kMissingGuard, kBypass, kInitializerObservation, kRepeatedStore, kMissingArmStore };
 using TestLiteral = std::variant<ValueOperand, abc::PoolIndex>;
 ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Adverse adverse=Adverse::kNone,bool provided_split=false,bool function=false,bool mixed=false,
-    std::optional<TestLiteral> literal={}) {
+    std::optional<TestLiteral> literal={}, std::optional<ValueOperand> local_initializer={}) {
   Builder b;for(std::uint32_t i=0;i<count;++i)b.g.values.push_back({EntryDefinition{ParameterEntry{i}},ValueKinds::Language()});
-  b.Block();const auto environment=b.Op(ValueEnvironmentPush{static_cast<std::uint16_t>(count),{}},{},true,LanguageEffect::kEnvironmentWrite);
+  b.Block();const auto environment=b.Op(ValueEnvironmentPush{static_cast<std::uint16_t>(count+local_initializer.has_value()),{}},{},true,LanguageEffect::kEnvironmentWrite);
   b.g.values[b.Result(environment).value].domain=ValueKinds::Environment();
   std::optional<std::size_t> bypass;
   if(adverse==Adverse::kBypass){
@@ -61,6 +61,13 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     b.Edge({b.block.value+1},FlowEdgeKind::kTaken);bypass=b.g.edges.size();b.Edge({0},FlowEdgeKind::kFallthrough);b.Block();
   }
   if(adverse==Adverse::kPrefixObservation)b.Op(ValueDebugger{},{},false,LanguageEffect::kGuard);
+  const LexicalAddress body_local{{0},{static_cast<std::uint16_t>(count)}};
+  if (local_initializer && adverse!=Adverse::kMissingArmStore) {
+    const auto value=b.Copy(*local_initializer,copies);
+    b.Op(ValueLexicalStore{body_local},{{OperandRole::kStoredValue,value}},false,LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead);
+    if (adverse==Adverse::kRepeatedStore)
+      b.Op(ValueLexicalStore{body_local},{{OperandRole::kStoredValue,SpecialValue::kNull}},false,LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead);
+  }
   for(std::uint32_t i=0;i<count;++i){
     if(adverse==Adverse::kProvidedRead)b.Op(ValueLexicalLoad{{{1},{0}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead);
     const LexicalAddress local{{0},{static_cast<std::uint16_t>(i)}};
@@ -74,6 +81,8 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     b.Edge({header+(provided_split?2U:1U)},FlowEdgeKind::kTaken);b.Edge({provided_split?header+1:join},FlowEdgeKind::kFallthrough);
     if(provided_split){b.Block();b.Op(ValueNop{});b.Edge({join},FlowEdgeKind::kFallthrough);}
     b.Block();
+    if (local_initializer && adverse==Adverse::kMissingArmStore)
+      b.Op(ValueLexicalStore{body_local},{{OperandRole::kStoredValue,*local_initializer}},false,LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead);
     const bool function_source=function&&(!mixed||i%2==0);
     const auto creation_effects=LanguageEffect::kEnvironmentRead|LanguageEffect::kModuleRead|LanguageEffect::kHeapRead|LanguageEffect::kAllocation;
     ValueOperand read;
@@ -99,6 +108,7 @@ ValueProgram Chain(std::uint32_t count,bool copies=false,bool split=false,Advers
     b.Edge({join},FlowEdgeKind::kFallthrough);b.Block();
   }
   if(bypass)b.g.edges[*bypass].target=b.block;
+  if(local_initializer)b.Op(ValueLexicalLoad{body_local},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead);
   for(std::uint32_t i=0;i<count;++i)b.Op(ValueLexicalLoad{{{0},{static_cast<std::uint16_t>(i)}}},{},true,LanguageEffect::kLexicalRead|LanguageEffect::kEnvironmentRead);
   b.Op(ValueReturn{},{{OperandRole::kReturnValue,SpecialValue::kUndefined}});Relink(b.g);return b.g;
 }
@@ -145,6 +155,29 @@ void Variants() {
   for(auto mode:{Adverse::kDuplicateGuard,Adverse::kDoubleRead,Adverse::kProvidedRead,Adverse::kPrefixObservation,Adverse::kMissingGuard,Adverse::kBypass}) {
     auto g=Chain(1,false,true,mode);Input in(g,1);
     Check(std::holds_alternative<CellParameterDefaultFailure>(CellParameterDefaultProof::Build(g,in.environments,in.cells,in.parameters,0)));
+  }
+}
+void RetainedLocalInitializers() {
+  for (const auto value : {SpecialValue::kUndefined, SpecialValue::kFalse}) {
+    for (const bool copies : {false, true}) {
+      auto graph=Chain(2,copies,true,Adverse::kNone,true,false,false,{},ValueOperand{value});
+      Input input(graph,2);
+      const auto body=DefaultBody::BuildCellParameter(graph,input.environments,input.cells,input.parameters,0);
+      const auto* residual=std::get_if<DefaultBody>(&body);
+      Check(residual && std::holds_alternative<CellParameterDefaultCost>(residual->VerifyCellParameterSource({})));
+      const auto store=std::find_if(residual->Graph().ops.begin(),residual->Graph().ops.end(),[](const auto& op) {
+        const auto* write=std::get_if<ValueLexicalStore>(&op.operation);
+        return write && write->address.slot.value==2;
+      });
+      Check(store!=residual->Graph().ops.end() && store->life==ValueLife::kLive);
+    }
+  }
+  for (const auto adverse : {Adverse::kRepeatedStore, Adverse::kMissingArmStore}) {
+    auto graph=Chain(1,true,true,adverse,false,false,false,{},ValueOperand{SpecialValue::kUndefined});
+    Input input(graph,1);
+    const auto proof=CellParameterDefaultProof::Build(graph,input.environments,input.cells,input.parameters,0);
+    const auto* failure=std::get_if<CellParameterDefaultFailure>(&proof);
+    Check(failure && failure->kind==CellParameterDefaultError::kPrefixObservation);
   }
 }
 void FunctionDefaults() {
@@ -679,4 +712,5 @@ int main(){
   FunctionSignature(2, false, DefaultCapture::kBodyLocal);
   AggregateDefaults();
   LiteralDefaults();
+  RetainedLocalInitializers();
 static_assert(!std::is_default_constructible_v<CellParameterDefaultProof>);Scale();Variants();FunctionDefaults();CreationResidualMutations();Mutations();Residual();Signature();for(unsigned n:{200U,201U,400U,800U})Signature(n);Json();}
