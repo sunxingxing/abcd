@@ -176,6 +176,7 @@ function runDiscardedArm(run, first, second, replace, fault) {
       });
       return touch(`tail ${reads}`, result);
     },
+    get test() { return touch("test read", second); },
     discard() {
       assert.equal(this, inner);
       return touch("discard", result);
@@ -184,7 +185,7 @@ function runDiscardedArm(run, first, second, replace, fault) {
   };
   const dictionary = {get seed() { return touch("computed read", result); }};
   try {
-    return {events, value: run(receiver, inner, "seed", dictionary)};
+    return {events, value: run(receiver, inner, "seed", dictionary, second)};
   } catch (error) {
     if (error !== marker) throw error;
     return {events, error: "marker"};
@@ -310,13 +311,19 @@ try {
     }
   }
   let discardedComparisons = 0;
-  for (const [name, secondArgument, consequent, alternate] of [
-    ["discard_one", "undefined", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
-    ["discard_both", "(inner.tail, undefined)", "(inner.tail, inner.discard(), undefined)",
+  for (const [name, rightTest, consequent, alternate, mayRefuse] of [
+    ["discard_one", "inner.probe(seed, undefined)", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
+    ["discard_both", "inner.probe(seed, (inner.tail, undefined))", "(inner.tail, inner.discard(), undefined)",
       "(inner.discard(), dictionary[inner.next(seed)])"],
+    ["discard_predicate", "(inner.tail, selected === true)", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
+    ["discard_before_read", "(inner.tail, inner.discard(), inner.test === true)",
+      "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
+    ["retain_predicate_read", "inner.test === true", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
+    ["interleaved_predicate", "inner.test === (inner.discard(), true)",
+      "(inner.tail, undefined)", "dictionary[inner.next(seed)]", true],
   ]) {
-    const source = `export function run(receiver, inner, seed, dictionary) {
-      return receiver.invoke((inner.probe(seed, null) || inner.probe(seed, ${secondArgument}))
+    const source = `export function run(receiver, inner, seed, dictionary, selected) {
+      return receiver.invoke((inner.probe(seed, null) || ${rightTest})
         ? ${consequent} : ${alternate}, inner.tail);
     }`;
     const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
@@ -330,6 +337,10 @@ try {
       execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
       const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_status !== 2);
+      if (mayRefuse && record?.source_failure?.call_reference) {
+        assert.equal(record.source_failure.class, "unproved");
+        continue;
+      }
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
       const {run: actual} = await import(pathToFileURL(join(output, record.source)));
       for (const [first, second] of [[true, false], [false, true], [false, false]])
