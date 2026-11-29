@@ -181,6 +181,31 @@ void Run(const std::filesystem::path& path,
       }
       const auto placement_work = budget.Work();
       VerifyObjectPropertyConstants(graph, evaluation, input, flow, constants, budget);
+      if (!scale && limit.work == analysis::SemanticBudget{}.work && name == "create") {
+        // At this boundary TreeFlow has already mapped the trailing data
+        // definition. The descriptor check must still account for its prefix.
+        auto mixed = input;
+        auto& aggregate = std::get<ObjectExpr>(mixed.expressions[forest.operations[allocation.value]->value].expression);
+        test::Check(aggregate.properties.first + aggregate.properties.count == mixed.properties.size());
+        auto field = mixed.properties[aggregate.properties.first];
+        field.origin = {graph.ops[plan.sites.front().definition.value].origin.value};
+        mixed.properties.push_back(field);
+        ++aggregate.properties.count;
+        auto combined = flow;
+        combined.defined_properties.push_back(1);
+        const auto accepts = [&] {
+          TreeCheckBudget check({});
+          try { VerifyObjectPropertyConstants(graph, evaluation, mixed, combined, constants, check); }
+          catch (TreeSemanticError) { return false; }
+          return true;
+        };
+        test::Check(accepts());
+        combined.defined_properties.back() = 0;
+        test::Check(!accepts());
+        combined.defined_properties.back() = 1;
+        std::swap(mixed.properties[aggregate.properties.first], mixed.properties.back());
+        test::Check(!accepts());
+      }
       if (scale && limit.work == analysis::SemanticBudget{}.work)
         std::cout << "constant_work=" << budget.Work() - placement_work << '\n';
       return analysis::SemanticBudget{budget.Bytes(), budget.Work()};

@@ -170,10 +170,17 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
   for (std::size_t i = 0; i < seen.size(); ++i) {
     budget.Step();
     if (!seen[i]) continue;
-    Require(cursors[i] ==
-            std::get<ObjectExpr>(
-                tree.expressions[flow.expressions[i]->value].expression)
-                .properties.count);
+    const auto& object = std::get<ObjectExpr>(
+        tree.expressions[flow.expressions[i]->value].expression);
+    // The exact descriptor event prefix was consumed above. Every trailing
+    // property must have an independently mapped ordinary definition.
+    for (auto j = cursors[i]; j < object.properties.count; ++j) {
+      budget.Step();
+      const auto property = object.properties.first + j;
+      Require(property < flow.defined_properties.size() &&
+          flow.defined_properties[property] &&
+          tree.properties[property].kind == ObjectPropertyKind::kData);
+    }
   }
 }
 }  // namespace abcd::source

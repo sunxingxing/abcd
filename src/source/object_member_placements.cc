@@ -89,6 +89,9 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
                 Error::kPlacement);
         continue;
       }
+      // The ordinary initializer binding already owns this property. Its
+      // literal range, original origin and operands are checked separately.
+      if (property.kind == ObjectPropertyKind::kData && flow.defined_properties[p]) continue;
       const auto* function = std::get_if<FunctionExpr>(&value.expression);
       Require(function && function->child != tree.owner, Error::kPlacement);
       const auto found =
