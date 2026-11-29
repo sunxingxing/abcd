@@ -64,7 +64,7 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
-    FlowUse use) {
+    FlowUse use, ExceptionDispatch* retained_dispatch = nullptr) {
   if (frame && frame->registers != frame_size)
     return SemanticFailure{SemanticError::kMalformedInstruction, {}};
   auto normal = BuildNormalFlow(body, {budget.bytes});
@@ -73,9 +73,9 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
   const auto normal_bytes = graph.blocks.capacity() * sizeof(FlowBlock);
   if (normal_bytes > budget.bytes) return Resource();
   auto available = budget.bytes - normal_bytes;
-  const auto selected = BuildExceptionDispatch(body, profile, {available});
+  auto selected = BuildExceptionDispatch(body, profile, {available});
   if (const auto* failure = std::get_if<DispatchFailure>(&selected)) return *failure;
-  const auto& dispatch = std::get<ExceptionDispatch>(selected);
+  auto& dispatch = std::get<ExceptionDispatch>(selected);
   const auto dispatch_bytes = dispatch.spans.capacity() * sizeof(DispatchSpan);
   if (dispatch_bytes > available) return Resource();
   available -= dispatch_bytes;
@@ -195,6 +195,7 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
         result.awaits.capacity() * sizeof(AwaitSite) + result.yields.capacity() * sizeof(YieldSite) +
         result.patterns.capacity() * sizeof(PatternSite);
     result.work_units = budget.graph_work - work;
+    if (retained_dispatch) *retained_dispatch = std::move(dispatch);
     return result;
   } catch (const WorkLimit&) {
     return SemanticFailure{SemanticError::kSsa, {}, SsaError::kWorkLimit};
@@ -213,8 +214,8 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
-    const abc::FrameLayout* frame) {
+    const abc::FrameLayout* frame, ExceptionDispatch* retained_dispatch) {
   return Build(body, profile, frame_size, budget, {}, frame, {}, {},
-               FlowUse::kCapture);
+               FlowUse::kCapture, retained_dispatch);
 }
 }  // namespace abcd::analysis
