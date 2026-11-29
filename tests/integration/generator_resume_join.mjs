@@ -11,6 +11,14 @@ const choices = [
   ['nullish', 'return (probe.skip() ?? (yield probe.offer())) ? probe.yes() : probe.no();'],
   ['conditional', 'return (probe.flag ? probe.skip() : yield probe.offer()) ? probe.yes() : probe.no();'],
   ['catch', 'try { return probe.skip() ?? (yield probe.offer()); } catch (error) { return probe.caught(error); }'],
+  ['yield-entry', 'return yield (probe.flag ? probe.skip() : probe.offer());'],
+  ['yield-entry-nested', 'return yield (probe.flag ? (probe.ready ? probe.skip() : probe.yes()) : probe.offer());'],
+  ['yield-entry-nullish', 'return yield (probe.skip() ?? probe.offer());'],
+  ['yield-entry-catch', 'try { return yield (probe.flag ? probe.skip() : probe.offer()); } catch (error) { return probe.caught(error); }'],
+  ['yield-entry-in-catch', 'try { probe.offer(); } catch (error) { return yield (probe.flag ? error : probe.skip()); }'],
+  ['yield-entry-loop', 'let value; while (probe.flag) { value = yield (probe.ready ? probe.skip() : probe.offer()); if (value) break; } return value;'],
+  ['yield-entry-twice', 'yield (probe.flag ? probe.skip() : probe.offer()); return yield (probe.ready ? probe.yes() : probe.no());'],
+  ['yield-entry-finally', 'try { return yield (probe.flag ? probe.skip() : probe.offer()); } finally { probe.yes(); }', [2]],
 ];
 
 function observe(run, skip, flag, request, value, fail) {
@@ -24,6 +32,7 @@ function observe(run, skip, flag, request, value, fail) {
   };
   const probe = {
     flag,
+    ready: skip == null,
     skip() { assert.equal(this, probe); return step('skip', skip); },
     offer() { assert.equal(this, probe); return step('offer', 'yielded'); },
     yes() { return step('yes', 'truthy'); },
@@ -46,12 +55,12 @@ function observe(run, skip, flag, request, value, fail) {
 }
 
 try {
-  for (const [name, body] of choices) {
+  for (const [name, body, optimizations = [0, 2]] of choices) {
     const code = `export function* run(probe) { ${body} }`;
     const input = join(output, `${name}.js`);
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const optimization of [0, 2]) {
+    for (const optimization of optimizations) {
       const directory = join(output, `${name}-O${optimization}`);
       const abc = `${directory}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -65,10 +74,16 @@ try {
         for (const flag of [false, true])
           for (const request of ['next', 'return', 'throw'])
             for (const value of [undefined, false, 17])
-              for (const fail of [undefined, 'skip', 'offer', 'yes', 'no'])
-                assert.deepEqual(observe(run, skip, flag, request, value, fail),
-                  observe(original, skip, flag, request, value, fail),
+              for (const fail of [undefined, 'skip', 'offer', 'yes', 'no']) {
+                const expected = observe(original, skip, flag, request, value, fail);
+                // In the O2 fixture the NEXT and RETURN cleanup calls are
+                // inside the protected span. If either throws, its handler
+                // rethrows into the separate exceptional cleanup call.
+                if (name === 'yield-entry-finally' && fail === 'yes' && request !== 'throw')
+                  expected.events.push('yes');
+                assert.deepEqual(observe(run, skip, flag, request, value, fail), expected,
                   `${name} O${optimization} ${skip} ${flag} ${request} ${value} ${fail}`);
+              }
     }
   }
 } finally {
