@@ -17,6 +17,9 @@ struct SelectionConsumer {
   // interval from the read through every sibling selection to the call) may
   // consume it; single-region domains skip it.
   bool reference_only = false;
+  // This use evaluates a joint selection once. Other original observations,
+  // including an unchanged phi input, read the retained value.
+  bool saves_value = false;
   // Only admitted exits supply an operand occurrence to the interval proof.
   std::optional<analysis::UseId> InlineUse() const {
     return kind == SelectionExitKind::kUnique || kind == SelectionExitKind::kPredicateKeep ? use : std::nullopt;

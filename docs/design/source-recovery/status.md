@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C03 条件保留值的首次读取（2026-11-29）
+
+- **首个失败与共性。** `f1505/893260` 的 `CusCenterOneKeyDialog`
+  在方法 893993 的 PC 209 取得成员，PC 475 才发起调用。两者之间的
+  条件在 PC 424 检查 `null`。检查通过后，PC 434 执行 getter，PC 439
+  再检查 `undefined`。原逻辑折叠正确地保留此副作用边界，但调用域
+  只接纳可折叠的保留值或已有快照。成员读取因此未进入调用域。
+- **共用证明与适用范围。** `IndexSelections` 消费
+  `VerifyJointSelectionUses` 核对过的测试及保留边。后继显式条件须有
+  同一完整 Phi，首次测试须位于已有 `SelectionCorridors` 证明的
+  等执行次数走廊上，且此前不能转出保留边。选择在首次测试处求值
+  并保存一次，独立求值校验重证放置和 `saved_selections`，后续读取
+  复用该值。纯条件沿用原逻辑折叠。无新增图、邻接表或求解。
+- **近邻与反例。** 命名及计算成员的 20 个独立 O0/O2 夹具中，16 个
+  恢复，4 个已有源码逐字节一致。1,420 组行为对照核验 getter 的执行
+  条件、callee 替换和接收者、异常身份与先后顺序、嵌套和多次保留。
+  两个不同回退值保留为显式条件，删除已证明的保存会被验证器拒绝；
+  改变比较域或中断控制路径仍保留原拒绝。11 项定向 CTest 通过。
+- **匹配验证与性能。** 13 个文件的 650 条定向记录中，7 条拒绝转完整，
+  499 份已有源码逐字节一致，144 条仍拒绝。7 份新增源码通过语法
+  检查，最高单进程 RSS 312,541,184 字节。单 worker 匹配采样中，
+  方法 893993 均为 7 次效果顺序查询和 7 次实际求解，线程 CPU
+  中位数 1.395→1.276 毫秒。纯条件对照均为 0 次查询和求解。
+- **下一证明边界。** `f1505/899856` 的 `CusCenterSeekCheckDialog`
+  已单条复现，方法 900649、PC 1815 的调用引用在前缀事件 603 拒绝。
+  尚未证明该前缀与已恢复范围能共用同一机制。
+
+[首次读取证据](../../../artifacts/build/corpus-follow/r37-joint-use/uses.trace)
+· [定向记录对比](../../../artifacts/build/corpus-follow/r37-joint-use/compare-final.log)
+· [夹具字节对比](../../../artifacts/build/corpus-follow/r37-joint-use/fixture-compare.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r37-joint-use/ctest-verified.log)
+· [匹配性能采样](../../../artifacts/build/corpus-follow/r37-joint-use/perf-verified.log)
+· [下一条复现](../../../artifacts/build/corpus-follow/r38-seek-check/900649-record-source.json)
+
 ## 语料回路 第 7 轮跟进 · C03 选择发布与异常保存点的重放（2026-11-29）
 
 - **首个失败与共性。** `f1505/893260` 的 `CusCenterOneKeyDialog`
