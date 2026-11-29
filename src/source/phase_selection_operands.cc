@@ -580,7 +580,9 @@ class OperandSelections {
         budget_.Step(); const auto& region = regions[operands[i].region];
         if (i != first && operands[i - 1].input == operands[i].input) { complete = false; break; }
         const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
-        auto entry = Check(region, operands[i], previous, *execution, previous_input);
+        const auto argument = i == first && !calls.empty() && !calls[execution->value]
+            ? AssignedArgument(operands[i].consumer, *execution, calls, branches) : std::nullopt;
+        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument);
         if (!entry) { complete = false; break; }
         entry->saved = operands[i].saved;
         if (entry->saved && entry->transport) {
@@ -622,8 +624,13 @@ class OperandSelections {
       }
       else {
         group.execution = execution;
-        if (const auto* reference = std::get_if<PhaseCallReference>(&selected[base].owner)) {
-          Ancestors(selected[base]);
+        auto& first_operand = selected[base];
+        const auto* direct = std::get_if<PhaseCallReference>(&first_operand.owner);
+        const auto reference = direct ? std::optional{*direct} :
+            first_operand.ancestors.empty() ? std::nullopt : std::optional{first_operand.ancestors.front()};
+        if (reference) {
+          if (!direct) calls[reference->call.value] = group_index;
+          Ancestors(first_operand, *reference);
           if (!calls.empty() && calls[reference->call.value]) {
             if (prefix_calls_.empty()) budget_.Array(prefix_calls_, graph_.ops.size());
             Require(!prefix_calls_[reference->callee.value] ||
@@ -831,13 +838,82 @@ class OperandSelections {
     }
     return committed;
   }
+  std::optional<UseId> AssignedArgument(OpId store, OpId execution,
+      std::span<const std::optional<std::size_t>> calls,
+      std::span<const std::optional<std::size_t>> branches) {
+    if (store.value >= plan_.assignment_consumers.size() || !plan_.assignment_consumers[store.value]) return {};
+    const auto input = *plan_.assignment_consumers[store.value];
+    const auto placement = BeforeLogicalFusion(graph_, plan_, store.value);
+    if (placement.kind != EvaluationKind::kInline || placement.consumer != input) return {};
+    const auto& use = graph_.uses[input.value];
+    if (use.role != OperandRole::kArgument || use.owner != decltype(use.owner){execution} ||
+        !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
+    // The standalone assignment already has an execution owner. Prove the
+    // full Reference here only when another selection needs its completion.
+    const auto result = graph_.ops[execution.value].result;
+    if (!result || uses_[result->value].multiple || !uses_[result->value].first) return {};
+    const auto& observation = graph_.uses[uses_[result->value].first->value];
+    const auto* reader = std::get_if<OpId>(&observation.owner);
+    if (!reader) return {};
+    const auto root = roots_[reader->value];
+    return calls[root.value] || branches[root.value] ||
+        (!predicate_owners_.empty() && predicate_owners_[root.value] &&
+         branches[predicate_owners_[root.value]->value]) ? std::optional{input} : std::nullopt;
+  }
+  struct CallPrefixProof {
+    PhaseCallReference reference;
+    std::size_t count;
+    bool separate_stages;
+  };
+  std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
+      std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
+      bool allow_separate_stages) {
+    const auto& invoke = graph_.ops[consumer.value];
+    const auto& operation = std::get<ValueInvoke>(invoke.operation);
+    // `g(a || b)`: a plain call's callee is a read evaluated before its
+    // arguments, exactly like a member Reference without a receiver.
+    const bool plain = operation.receiver != InvokeReceiver::kExplicit;
+    const auto callee_value = ResolveEvaluationOperand(plan_, graph_.uses[invoke.first_use.value].operand);
+    const auto* value = std::get_if<ValueId>(&callee_value);
+    const auto* result = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+    if (!result || !result->commit || uses_[value->value].multiple || uses_[value->value].first != invoke.first_use) {
+      Refuse(consumer, CallRouteGate::kCalleeShape); return {};
+    }
+    const auto callee = result->op; const auto& property = graph_.ops[callee.value];
+    if (plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) {
+      Refuse(consumer, CallRouteGate::kCalleeShape); return {};
+    }
+    if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
+      Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
+    }
+    const bool local_stage = corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer);
+    // An initialized binding read still precedes every argument, but has
+    // no exceptional exit to compare with the invocation's dispatch.
+    const bool split_catch = EvaluationMayThrow(graph_, plan_, callee) && !corridors_.SameCatch(callee, consumer);
+    bool separate_stages = false;
+    if (local_stage || split_catch) {
+      separate_stages = allow_separate_stages && execution == consumer &&
+          StagedReference(region, consumer, input, callee, *result->commit);
+      if (!separate_stages) {
+        Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
+        return {};
+      }
+    }
+    // Reference evaluation precedes all operands. Existing prefix ownership
+    // keeps those snapshots in their original order and catch dispatch.
+    operand_count_ = 0;
+    std::size_t prefix_count = 0;
+    if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
+        prefix_count, previous.has_value(), input, previous_input)) return {};
+    return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages};
+  }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
-      std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input) {
+      std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
+      std::optional<UseId> assignment) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
-    const auto& invoke = graph_.ops[consumer.value];
-    const auto* operation = std::get_if<ValueInvoke>(&invoke.operation);
+    const bool invoke = std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation);
     const auto consumer_kind = BeforeLogicalFusion(graph_, plan_, consumer.value).kind;
     // A phi-input consumer is its own execution root: it owns the sole
     // executable incoming-copy RHS, whose original availability, effects and
@@ -846,65 +922,43 @@ class OperandSelections {
         consumer_kind != EvaluationKind::kPhiInput &&
         !((consumer_kind == EvaluationKind::kInitializer || consumer_kind == EvaluationKind::kNestedLiteral) &&
           SelectedArrayInput(plan_, input) == region.merged)) return {};
+    if (!invoke && corridors_.NeedsLocalStage(consumer)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
+    std::optional<CallPrefixProof> reference;
+    if (invoke) {
+      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true);
+      if (!reference) return {};
+      owner = reference->reference;
+    } else if (assignment && !region.copy_arms) {
+      reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false);
+    }
     std::size_t prefix_count = 0;
-    bool separate_stages = false;
-    if (operation) {
-      // `g(a || b)`: a plain call's callee is a read evaluated before its
-      // arguments, exactly like a member Reference without a receiver.
-      const bool plain = operation->receiver != InvokeReceiver::kExplicit;
-      const auto callee_value = ResolveEvaluationOperand(plan_, graph_.uses[invoke.first_use.value].operand);
-      const auto* value = std::get_if<ValueId>(&callee_value);
-      const auto* result = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-      if (!result || !result->commit || uses_[value->value].multiple || uses_[value->value].first != invoke.first_use) {
-        Refuse(consumer, CallRouteGate::kCalleeShape); return {};
-      }
-      const auto callee = result->op; const auto& property = graph_.ops[callee.value];
-      if (plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) {
-        Refuse(consumer, CallRouteGate::kCalleeShape); return {};
-      }
-      if (BeforeLogicalFusion(graph_, plan_, callee.value).kind != EvaluationKind::kRoot) {
-        Refuse(consumer, CallRouteGate::kCalleeNotRoot, callee); return {};
-      }
-      const bool local_stage = corridors_.NeedsLocalStage(callee) || corridors_.NeedsLocalStage(consumer);
-      // An initialized binding read still precedes every argument, but has
-      // no exceptional exit to compare with the invocation's dispatch.
-      const bool split_catch = EvaluationMayThrow(graph_, plan_, callee) && !corridors_.SameCatch(callee, consumer);
-      if (local_stage || split_catch) {
-        separate_stages = execution == consumer &&
-            StagedReference(region, consumer, input, callee, *result->commit);
-        if (!separate_stages) {
-          Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
-          return {};
-        }
-      }
-      // Reference evaluation precedes all operands. Existing prefix ownership
-      // keeps those snapshots in their original order and catch dispatch.
-      operand_count_ = 0;
-      if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
-          prefix_count, previous.has_value(), input, previous_input)) return {};
-      owner = PhaseCallReference{callee, consumer};
-    } else {
+    if (!reference) {
       // Eager consumers need no synthetic callee. Canonical single use and
       // inert intervals keep evaluation count and order; observable operands
       // outside the selection retain their original snapshots. Reference/key
       // and repeated-input obligations were checked by the shared shape.
-      if (corridors_.NeedsLocalStage(consumer)) return {};
       const auto count = PredicatePrefix(region, execution);
       if (!count || (previous && !Inert(*previous, region.header, true) &&
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)))) return {};
       prefix_count = *count;
-    }
+    } else prefix_count = reference->count;
     if (!ArmScope(region, execution)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
     selected.copy_arms = region.copy_arms;
-    selected.separate_stages = separate_stages;
+    selected.separate_stages = reference && reference->separate_stages;
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
-    if (operation) {
+    if (reference) {
       budget_.Array(selected.operands, operand_count_);
       std::copy_n(operands_.begin(), operand_count_, selected.operands.begin());
+      if (!invoke) {
+        // The RHS is still consumed by the write. Publish the independently
+        // checked Reference at the assignment's enclosing argument.
+        budget_.Array(selected.ancestors, 1);
+        selected.ancestors.front() = reference->reference;
+      }
     }
     if (!ConditionPrefixes(region, selected, Placement::kConsumer)) return {};
     return selected;
@@ -1396,8 +1450,7 @@ class OperandSelections {
     return finish.root == callee && finish.run_start <= begin.effects &&
         !reference_bad_catches_[callee.value] && corridors_.SameCatch(callee, call);
   }
-  void Ancestors(PhaseSelectionOperand& selected) {
-    const auto reference = std::get<PhaseCallReference>(selected.owner);
+  void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference) {
     auto child_call = reference.call, child_callee = reference.callee;
     // The actual consumer chain fixes each ancestor relation. Memoize that
     // relation once; selected records only partition storage of its union,
