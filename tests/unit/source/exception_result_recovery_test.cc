@@ -212,6 +212,34 @@ void InitializedGuardExclusion() {
     test::Check(accepted == (change == Change::kNone));
   }
 }
+void IteratorCloseResult() {
+  enum class Change { kNone, kMissingPort, kWrongHandler, kBeforeWrite, kOrdinaryStep };
+  for (const auto change : {Change::kNone, Change::kMissingPort, Change::kWrongHandler,
+                            Change::kBeforeWrite, Change::kOrdinaryStep}) {
+    Fixture fixture(1, false);
+    auto& flow = fixture.flow;
+    auto& original = fixture.original;
+    TreeCheckBudget setup({});
+    original.iterations.Emplace(setup);
+    const auto handler = original.exception_stages.front().handler;
+    original.exceptional_exits.front().handler = analysis::ValueHandler{{}, handler};
+    flow.original_actions[1].reset();
+    flow.original_exceptions.front() = FlowIterationException{
+        IteratorProtocolId{0}, 0, FlowPoint{3}, flow.terminal, FlowIterationFailureKind::kPrivate};
+    auto& route = std::get<FlowIterationException>(*flow.original_exceptions.front());
+    switch (change) {
+      case Change::kNone: break;
+      case Change::kMissingPort: route.before.reset(); break;
+      case Change::kWrongHandler: route.thrown = FlowPoint{5}; break;
+      case Change::kBeforeWrite: route.before = FlowPoint{1}; break;
+      case Change::kOrdinaryStep: route.kind = FlowIterationFailureKind::kStep; break;
+    }
+    bool recovered = false;
+    try { TreeCheckBudget budget({}); Verify(fixture, budget); recovered = true; }
+    catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(recovered == (change == Change::kNone));
+  }
+}
 void Refusals() {
   for (unsigned mutation = 0; mutation < 9; ++mutation) {
     Fixture fixture(1, false);
@@ -247,6 +275,7 @@ int main() {
   EquivalentResultReads();
   RetainedWrites();
   InitializedGuardExclusion();
+  IteratorCloseResult();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
     std::uint64_t previous = 0;
     for (auto count : {1U, 200U, 201U, 400U, 800U}) {

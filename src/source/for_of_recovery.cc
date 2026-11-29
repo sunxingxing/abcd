@@ -591,6 +591,40 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     }
   }
   Need(native.view.throw_routes.empty() || native.view.throw_routes.size() == native.events.ports.size());
+  const auto record_close_rethrow = [&](const ForOfClosePort& port, const FlowIterationClose* close) {
+    if (port.outcome.pending.kind != PendingCompletionKind::kThrow) return;
+    const auto* edge = std::get_if<CompletionEdge>(&port.outcome.exit);
+    if (!edge || edge->source.value >= raw_blocks.size() || !raw_blocks[edge->source.value]) return;
+    const auto block = *raw_blocks[edge->source.value];
+    const auto member = native.close_members[block.value];
+    const auto operation = raw.phases[block.value].operation;
+    if (!member || member->protocol != port.protocol || member->role != CloseMemberRole::kCompletion ||
+        !operation || operation->value >= exits.size() || !exits[operation->value]) return;
+    const auto id = *exits[operation->value];
+    const auto& original = raw.exceptional_exits[id];
+    if (!original.handler) return;
+    const auto target = FindOriginalPhase(f, original.handler->entry, ExceptionPhase::kCatch);
+    if (!target) return;
+    const auto& source = raw.blocks[block.value];
+    for (std::uint32_t i = 0; i < source.edge_count; ++i) {
+      budget.Step();
+      const auto& arc = raw.edges[source.first_edge.value + i];
+      if (arc.successor != edge->successor || arc.kind != FlowEdgeKind::kException ||
+          arc.target != original.handler->entry) continue;
+      // The checked close events cannot write a private source slot. The
+      // snapshot at this rethrow can use the close entry's reaching values.
+      // Every outcome sharing the raw edge must supply the same entry.
+      // A non-preserving or relayed outcome cannot supply that snapshot.
+      const auto before = close && close->target == *target ? std::optional{close->entry} : std::nullopt;
+      auto& route = f.original_exceptions[id];
+      if (!route)
+        route = FlowIterationException{port.protocol, id, before, *target, FlowIterationFailureKind::kPrivate};
+      else if (auto* known = std::get_if<FlowIterationException>(&*route);
+          known && known->kind == FlowIterationFailureKind::kPrivate && known->before != before)
+        known->before.reset();
+      return;
+    }
+  };
   for (std::size_t i = 0; i < native.events.ports.size(); ++i) {
     const auto& port = native.events.ports[i];
     budget.Step();Need(port.protocol.value<native.loops.size()&&port.unit.value<native.view.closes.size()&&native.view.closes[port.unit.value]);
@@ -607,7 +641,10 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     Need(!ClosePriorityMismatch(port.pending,out,ark?CloseActivationProof::kArkInline:CloseActivationProof::kStandalone));
     if(ark && out.outcome.BypassesGuard()) {
       Need(out.pending==port.pending);
-      if(port.pending.kind==PendingCompletionKind::kThrow)Need(terminal(out.pending)==ark->target);
+      if(port.pending.kind==PendingCompletionKind::kThrow) {
+        Need(terminal(out.pending)==ark->target);
+        record_close_rethrow(port, ark);
+      }
       continue;
     }
     const bool verified_chain = certificate && has_ark_close && bound_closes[port.unit.value] &&
@@ -633,6 +670,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
             [&](const auto& item,auto value){budget.Step();const auto close=item.CloseExit();Need(close);return *close<value;});
         if(transition==last_transition || transition->CloseExit()!=exit_id) {
           Need(out.outcome.BypassesGuard());
+          record_close_rethrow(port, nullptr);
           continue; // The already-closed arm has no read/call/check event.
         }
         const auto target=transition->next?routes[*transition->next]:std::optional{terminal(out.pending)};
@@ -652,8 +690,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       Need(out.pending==port.pending);
       const auto statement=native.statements[port.protocol.value];const auto& c=f.iteration_closes[f.iterations[statement.value]->throw_close];
       for(const auto& outcome:c.outcomes){budget.Step();Need(outcome.completion==PendingCompletionKind::kThrow&&outcome.payload==FlowClosePayload{FlowPendingPayload{c.entry}});}
-    }
-    else switch(out.outcome.kind){
+      record_close_rethrow(port, ark ? ark : &c);
+    } else {
+      switch(out.outcome.kind){
       case CloseOutcomeKind::kSuccessObject:case CloseOutcomeKind::kMissingOrNullish:Need(out.pending==port.pending);break;
       case CloseOutcomeKind::kGetterThrow:case CloseOutcomeKind::kCallThrow:Need(out.outcome.exception&&out.pending.kind==PendingCompletionKind::kThrow&&out.pending.payload==*out.outcome.exception);break;
       case CloseOutcomeKind::kAwaitReject:
@@ -662,6 +701,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       case CloseOutcomeKind::kPrimitiveResult:Need(out.pending.kind==PendingCompletionKind::kThrow);break;
       case CloseOutcomeKind::kGuardBypass:case CloseOutcomeKind::kUncheckedReturn:
       case CloseOutcomeKind::kUnproved:Need(false);
+      }
+      record_close_rethrow(port, nullptr);
     }
   }
   for(std::uint32_t i=0;i<ark_claimed.size();++i) {
