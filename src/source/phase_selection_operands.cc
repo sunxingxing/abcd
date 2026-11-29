@@ -550,10 +550,10 @@ class OperandSelections {
         }
       }
       const auto consumer = operands[first].consumer;
-      if (std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation)) {
-        if (calls.empty()) budget_.Array(calls, graph_.ops.size());
-        calls[consumer.value] = groups.size();
-      }
+      const bool invoke = std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation);
+      if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value])))
+        budget_.Array(calls, graph_.ops.size());
+      if (invoke) calls[consumer.value] = groups.size();
       groups.push_back({first, end}); first = end;
     }
     // A nested arm shares the selection's execution root. Index its scalar
@@ -625,7 +625,7 @@ class OperandSelections {
         if (i != first && operands[i - 1].input == operands[i].input) { complete = false; break; }
         const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
         const auto argument = i == first && !calls.empty() && !calls[execution->value]
-            ? AssignedArgument(operands[i].consumer, *execution, calls, branches) : std::nullopt;
+            ? AssignedArgument(operands[i].consumer, *execution) : std::nullopt;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument);
         if (!entry) { complete = false; break; }
         entry->saved = operands[i].saved;
@@ -882,9 +882,7 @@ class OperandSelections {
     }
     return committed;
   }
-  std::optional<UseId> AssignedArgument(OpId store, OpId execution,
-      std::span<const std::optional<std::size_t>> calls,
-      std::span<const std::optional<std::size_t>> branches) {
+  std::optional<UseId> AssignedArgument(OpId store, OpId execution) {
     if (store.value >= plan_.assignment_consumers.size() || !plan_.assignment_consumers[store.value]) return {};
     const auto input = *plan_.assignment_consumers[store.value];
     const auto placement = BeforeLogicalFusion(graph_, plan_, store.value);
@@ -892,17 +890,10 @@ class OperandSelections {
     const auto& use = graph_.uses[input.value];
     if (use.role != OperandRole::kArgument || use.owner != decltype(use.owner){execution} ||
         !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
-    // The standalone assignment already has an execution owner. Prove the
-    // full Reference here only when another selection needs its completion.
-    const auto result = graph_.ops[execution.value].result;
-    if (!result || uses_[result->value].multiple || !uses_[result->value].first) return {};
-    const auto& observation = graph_.uses[uses_[result->value].first->value];
-    const auto* reader = std::get_if<OpId>(&observation.owner);
-    if (!reader) return {};
-    const auto root = roots_[reader->value];
-    return calls[root.value] || branches[root.value] ||
-        (!predicate_owners_.empty() && predicate_owners_[root.value] &&
-         branches[predicate_owners_[root.value]->value]) ? std::optional{input} : std::nullopt;
+    // The assignment is an operand of this call whether or not another
+    // selection consumes the call's result. CallPrefix independently proves
+    // the enclosing Reference interval, including order and dispatch.
+    return input;
   }
   struct CallPrefixProof {
     PhaseCallReference reference;

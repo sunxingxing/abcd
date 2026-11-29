@@ -8,6 +8,7 @@
 
 #include "../../../src/analysis/phased_value_import.h"
 #include "analysis/ssa_fixture.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstdio>
 #include <source_location>
@@ -177,7 +178,7 @@ void MultipleArguments(bool reversed) {
     Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph,forged)));
   }
 }
-void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = false) {
+void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = false, bool branch = false) {
   using namespace abcd;
   const auto op=[](abc::Opcode c){return static_cast<std::uint8_t>(c);};
   constexpr std::uint8_t callee=0, argument=1, receiver=6, rhs=5;
@@ -194,7 +195,11 @@ void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = fals
   else bytes.insert(bytes.end(),{op(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8),0,1,0,receiver});
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8),argument});
   if(split) bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),2});
-  bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),callee,op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8),0,receiver,argument,op(abc::Opcode::kRETURN)});
+  bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),callee,op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8),0,receiver,argument});
+  if (branch) bytes.insert(bytes.end(), {op(abc::Opcode::kISTRUE),
+      op(abc::Opcode::kJEQZ_IMM8), 4, op(abc::Opcode::kLDTRUE), op(abc::Opcode::kRETURN),
+      op(abc::Opcode::kLDFALSE)});
+  bytes.push_back(op(abc::Opcode::kRETURN));
   const auto handler_pc=static_cast<std::uint32_t>(bytes.size());
   if(snapshot) bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),argument});
   bytes.push_back(op(abc::Opcode::kRETURN));
@@ -224,7 +229,17 @@ void Phased(bool snapshot, bool split, std::uint32_t copies, bool lexical = fals
   else {
     Check(std::holds_alternative<CallPlan>(calls));
     Check(!plan.assignment_values.empty());
-    if (lexical) Check(!plan.phase_compositions.empty());
+    if (lexical) {
+      const auto store = std::find_if(plan.assignment_consumers.begin(), plan.assignment_consumers.end(),
+          [](const auto& use) { return use.has_value(); });
+      Check(store != plan.assignment_consumers.end());
+      const auto id = AssignmentProducer(plan, **store);
+      Check(id.has_value());
+      const auto value = graph.ops[id->value].first_use;
+      const auto rhs = EvaluationProducer(graph, plan, value);
+      Check(rhs && std::holds_alternative<ValueInvoke>(graph.ops[rhs->value].operation));
+      Check(plan.operations[rhs->value] == OpEvaluation{EvaluationKind::kInline, value, {}});
+    }
     auto forged=plan;
     for(std::size_t i=0;i<forged.assignment_consumers.size();++i) if(forged.assignment_consumers[i]){
       forged.operations[i]={EvaluationKind::kRoot,{}, {}};break;}
@@ -433,6 +448,7 @@ int main(int argc,char** argv) {
   }
   MultipleArguments(false); MultipleArguments(true);
   for (const auto copies : {0U, 4U, 200U, 201U, 400U, 800U}) Phased(false, false, copies, true);
+  for (const auto copies : {0U, 201U}) Phased(false, false, copies, true, true);
   Phased(true, false, 4, true); Phased(false, true, 4, true);
   ExternalEvent(); Phased(false,false,0); Phased(false,false,4);
   Phased(false,true,0); Phased(true,false,0);

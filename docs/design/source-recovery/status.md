@@ -5,6 +5,48 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C03 赋值实参与调用引用（2026-11-29）
+
+- **首个失败与共性。** `f1505/832839` 的 `SpanTextView` 在方法
+  833500、PC 202 失去计算成员调用引用。PC 195 的词法写入已证明
+  把 RHS 的值交给调用实参。旧阶段调度仍要求写入自身能代表 RHS
+  的异常出口。开放的选择计划还把另一候选选择当作赋值实参引用的
+  前提。该候选未发布，导致发现期与重放期对同一分支给出不同证明，
+  扩展计划整体退回不带赋值候选的版本。
+- **共用证明与适用范围。** 复用已核准的赋值结果 UseId 确定实际
+  使用者。无异常出口的写入可转发 RHS 的异常签名要求，独立验证
+  继续检查整个表达式的每个异常点。赋值本身可能抛出的情况沿用
+  它本身的签名。发现、重放和独立验证使用同一个调用前缀证明，
+  校验单一使用、求值顺序、作用域和异常分派。现有调用索引也按
+  赋值实参的实际使用建立。未增加图或独立求解。
+- **近邻与反例。** 阶段单测验证词法赋值的 RHS 内联到写入，
+  覆盖返回、真假分支、0/201 个寄存器搬运。现有异常快照不同和
+  不能闭合求值通路的样本仍拒绝。32 个独立 O0/O2 夹具覆盖
+  命名/计算成员、词法/属性写入、同步生成器/异步函数及调用结果
+  后接分支。已有源码逐字节一致，640 组行为对照一致，包括原始
+  getter、setter、调用和 catch 的顺序与抛出行为。
+- **定向验证。** 13 个文件的 650 条匹配记录中，13 条转完整，
+  449 份已有源码逐字节一致，188 条仍拒绝。13 份新增源码通过
+  模块语法检查，最高单进程 RSS 为 314,048,512 字节。两条
+  `FloatingWindowView` 的恢复覆盖了仅有赋值实参候选的情况。
+  9 项定向 CTest 通过。旧 ISA 脚本原始入口依赖
+  已清理的构建路径和调试 manifest；定向接入实际构建后，
+  `phased_selections` 通过，`phased_member_calls` 在基线
+  和当前都因 `phased_member_calls_guarded` 已能输出、夹具
+  仍预期拒绝而失败。
+- **同一记录的下一项。** PC 202 已闭合，方法 833500 继续在
+  PC 282 拒绝。调用 87 的实参是 Phi 22，两条入边都已有单值
+  拷贝及表达式证据。PC 234 的 getter 仍是独立表达式根，
+  紧接着的值搬运从 PC 239 提供其中一条 Phi 输入。嵌套控制
+  遍历在 getter 处中断，未能闭合这两条入边。
+
+[验证重放差异](../../../artifacts/build/corpus-follow/r33-ancestry/ancestry.trace)
+· [定向记录对比](../../../artifacts/build/corpus-follow/r33-ancestry/compare-sealed.log)
+· [行为对照](../../../artifacts/build/corpus-follow/r33-ancestry/assignment-behavior.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r33-ancestry/ctest-final.log)
+· [后续 Phi 入边](../../../artifacts/build/corpus-follow/r33-ancestry/pc282-phi.trace)
+· [路径拒绝位置](../../../artifacts/build/corpus-follow/r33-ancestry/pc282-paths.trace)
+
 ## 语料回路 第 7 轮跟进 · C03 在短路条件内保存读取（2026-11-29）
 
 - **首个失败与共性。** `f1505/832839` 的方法 834627 在 PC 630
