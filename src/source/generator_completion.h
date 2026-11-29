@@ -4,6 +4,7 @@
 #include "abcd/analysis/yield_region.h"
 #include "generator_delegate.h"
 #include "abcd/source/async_completion.h"
+#include "abcd/source/generator_failure.h"
 
 namespace abcd::source {
 enum class GeneratorExecution : std::uint8_t { kSynchronous, kAsynchronous };
@@ -43,7 +44,7 @@ struct GeneratorBody {
 // B branches, H handlers, Y yields, R dispatch spans: normalization/rebasing
 // O(I+(Y+B+H) log(I+1)), shared catch analysis O((I+Y+H) log(Y+1)+I log(R+1))
 // after dispatch construction; O(I+Y+R) storage.
-[[nodiscard]] std::variant<GeneratorBody, FunctionEmitError, abc::MetadataError> NormalizeGenerator(
+[[nodiscard]] std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names = nullptr,
     GeneratorExecution execution = GeneratorExecution::kSynchronous);

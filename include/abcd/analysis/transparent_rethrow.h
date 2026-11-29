@@ -1,9 +1,19 @@
 #ifndef ABCD_ANALYSIS_TRANSPARENT_RETHROW_H_
 #define ABCD_ANALYSIS_TRANSPARENT_RETHROW_H_
 
+#include <span>
+
 #include "abcd/abc/method_body.h"
 
 namespace abcd::analysis {
+enum class RethrowProofError { kIdentity, kResourceLimit };
+// Catch initializes acc to the pending exception. Prove how many consecutive
+// pure copies and the final THROW form an identity rethrow. The caller owns
+// single entry, dispatch leaving the method, and removal of local writes.
+[[nodiscard]] std::variant<std::size_t, RethrowProofError> ProveTransparentRethrow(
+    std::span<const abc::BodyInstruction>, std::uint64_t registers,
+    std::uint64_t locals, std::size_t bytes);
+
 // Exception-transparent catch regions (semantic, not layout, normalization).
 //
 // A handler whose first instruction is THROW rethrows the caught exception

@@ -71,6 +71,9 @@ bool Sign(TreeUnary op) { return op == TreeUnary::kPlus || op == TreeUnary::kNeg
 }
 bool TreeOperandGrouping(const TreeExpression& child, const TreeOperatorContext& context) {
   if (std::holds_alternative<std::monostate>(context.parent)) return false;
+  // YieldExpression has assignment precedence and is printed without its own
+  // parentheses. Use the same grammar for direct and delegated suspension.
+  if (std::holds_alternative<YieldExpr>(child)) return ReadableOperandGrouping(child, context);
   const auto child_precedence = Precedence(child);
   return std::visit([&](const auto& parent) -> bool {
     using T = std::decay_t<decltype(parent)>;

@@ -9,6 +9,7 @@
 #include "guarded_stores.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/source/async_completion.h"
+#include "abcd/source/generator_failure.h"
 #include "module_capture_prefix.h"
 
 namespace abcd::source {
@@ -17,7 +18,7 @@ enum class PhasedFileError : std::uint8_t {
   kIdentity, kMethod, kFrame, kChanged, kResourceLimit, kWorkLimit
 };
 using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
-    abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError>;
+    abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError, GeneratorCompletionFailure>;
 // Family-owned premise for one native module's Sendable environment. Ordinary
 // functions and verified Sendable creations share the original head reference.
 // A single entry allocation and the write census bound cells to Hole or a

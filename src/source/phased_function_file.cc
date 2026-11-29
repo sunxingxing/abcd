@@ -191,7 +191,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       auto normalization = NormalizeGenerator(body, frame, header.profile,
           kSourceResourceFailures, left.bytes, &names,
           context.Callable() == CallableKind::kAsyncGenerator ? GeneratorExecution::kAsynchronous : GeneratorExecution::kSynchronous);
-      if (const auto* error = std::get_if<FunctionEmitError>(&normalization)) throw PhasedFileFailure{*error};
+      if (const auto* error = std::get_if<GeneratorCompletionFailure>(&normalization)) throw PhasedFileFailure{*error};
       if (const auto* error = std::get_if<abc::MetadataError>(&normalization)) throw PhasedFileFailure{*error};
       auto normalized = std::get<GeneratorBody>(std::move(normalization));
       arena(normalized.body.instructions); arena(normalized.source_pcs); arena(normalized.yields); arena(normalized.awaits);
