@@ -621,18 +621,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!owner) return {};
     const auto predicate = candidate_roots[owner->value];
     if (!predicate) return {};
-    const auto source = graph.ops[predicate->value].block;
-    const auto& block = graph.blocks[source.value];
-    if (block.edge_count != kMaxNormalSuccessors || block.first_edge.value >= control.edges.size()) return {};
-    const auto& edge = control.edges[block.first_edge.value];
-    if (edge.edge != block.first_edge || edge.owner.value >= control.nodes.size()) return {};
-    const auto& branch = control.nodes[edge.owner.value];
-    if (branch.block != source || !branch.arms) return {};
-    auto join = branch.next;
-    if (!join && branch.decision) join = branch.decision->join;
-    if (!join || join->value >= control.nodes.size()) return {};
-    const auto target = control.nodes[join->value].block;
-    return multiple[target.value] ? std::nullopt : phis[target.value];
+    const auto join = SelectionDecisionJoin(graph, control, *predicate);
+    return join && !multiple[join->value] ? phis[join->value] : std::nullopt;
   };
   // A predicate's input can belong to a member argument through its result
   // phi. Reuse the original control continuation and sole-use census to
@@ -1356,6 +1346,23 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
   return regions;
 }
 }  // namespace
+std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::ValueProgram& graph,
+    const ControlPlan& control, analysis::OpId predicate,
+    std::span<const std::optional<ControlId>> shared_joins) {
+  const auto source = graph.ops[predicate.value].block;
+  const auto& block = graph.blocks[source.value];
+  if (block.edge_count != analysis::kMaxNormalSuccessors || block.first_edge.value >= control.edges.size()) return {};
+  const auto& edge = control.edges[block.first_edge.value];
+  if (edge.edge != block.first_edge || edge.owner.value >= control.nodes.size()) return {};
+  const auto& branch = control.nodes[edge.owner.value];
+  if (branch.block != source || !branch.arms) return {};
+  auto join = branch.next;
+  if (!join && branch.decision) join = branch.decision->join;
+  if (!join && !shared_joins.empty()) join = shared_joins[edge.owner.value];
+  if (!join || join->value >= control.nodes.size()) return {};
+  return control.nodes[join->value].block;
+}
+
 std::vector<SelectionRegion> FindSelectionExpressions(const ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, TreeCheckBudget& budget, const ExceptionControl* projection,
     std::span<const JointSelectionUse> joints, bool committed_joints, ConstructionArmDiscovery constructions) {

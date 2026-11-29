@@ -4,6 +4,7 @@
 namespace abcd::source {
 class TreeCheckBudget;
 struct EvaluationPlan;
+struct ControlPlan;
 struct SelectionRegion;
 struct JointReferenceOwner { analysis::OpId call; bool operator==(const JointReferenceOwner&) const = default; };
 struct JointLiteralOwner { analysis::OpId allocation; bool operator==(const JointLiteralOwner&) const = default; };
@@ -24,7 +25,7 @@ struct JointSelectionUse {
   bool operator==(const JointSelectionUse&) const = default;
 };
 std::vector<JointSelectionUse> FindJointSelectionUses(const analysis::ValueProgram&,
-    const EvaluationPlan&, TreeCheckBudget&);
+    const EvaluationPlan&, const ControlPlan&, TreeCheckBudget&);
 // Replays the original observations. Logical interval verification separately
 // reconstructs the published owner; discovery anchors do not enter replay.
 void VerifyJointSelectionUses(const analysis::ValueProgram&, const EvaluationPlan&,

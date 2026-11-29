@@ -79,7 +79,7 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
 }
 }  // namespace
 static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget,
+    const EvaluationPlan& plan, const ControlPlan* control, TreeCheckBudget& budget,
     std::optional<std::span<const JointSelectionUse>> published = {}) {
   using namespace analysis;
   struct Uses {
@@ -269,25 +269,36 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
         }
       }
     }
-    if(!deciders.empty()) {
-      auto built=BuildControlPlan(graph,budget.Remaining());
-      if(const auto* control=std::get_if<ControlPlan>(&built)) {
-        budget.Admit(control->allocated_bytes,1);budget.Step(control->work);
-        std::vector<std::optional<ValueId>> decided;budget.Array(decided,graph.ops.size());
-        // This is use ancestry discovery, not published expression ownership.
-        // A condition selecting a construction may still await its inner domain.
-        for(const auto& region:FindSelectionExpressions(graph,*control,plan,budget,nullptr,{},false,ConstructionArmDiscovery::kCandidates)) {
-          budget.Step();if(!region.complete_phi)continue;
-          decided[region.branch.value]=region.merged;
-          // All scalar tests of a verified shared-arm decision can lead to
-          // its selected value. The RHS tests retain their conditional prefix.
-          for(const auto& condition:region.conditions) {
-            budget.Step();decided[condition.branch.value]=region.merged;
-          }
-        }
-        for(std::size_t i=0;i<deciders.size();++i) {
-          budget.Step();if(deciders[i] && !parents[i])parents[i]=decided[deciders[i]->value];
-        }
+    if (!deciders.empty()) {
+      RequireTree(control, TreeStructureError::kOwnership);
+      // Use the verified continuation to propose ancestry before either arm
+      // has an expression. Requiring completed arm ownership here would
+      // prevent an earlier selection from joining an otherwise valid route.
+      std::vector<std::optional<ControlId>> shared_joins;
+      for (const auto& node : control->nodes) {
+        budget.Step();
+        if (!node.decision) continue;
+        if (shared_joins.empty()) budget.Array(shared_joins, control->nodes.size());
+        const auto& decision = *node.decision;
+        shared_joins[decision.predicate.value_or(decision.evaluate).value] = decision.join;
+      }
+      std::vector<std::optional<ValueId>> phis;
+      std::vector<std::uint8_t> multiple;
+      budget.Array(phis, graph.blocks.size());
+      budget.Array(multiple, graph.blocks.size());
+      for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
+        budget.Step();
+        const auto& value = graph.values[i];
+        const auto* phi = std::get_if<PhiDefinition>(&value.origin);
+        if (!phi || value.life != ValueLife::kLive) continue;
+        if (phis[phi->block.value]) multiple[phi->block.value] = 1;
+        else phis[phi->block.value] = ValueId{i};
+      }
+      for (std::size_t i = 0; i < deciders.size(); ++i) {
+        budget.Step();
+        if (!deciders[i] || parents[i]) continue;
+        const auto join = SelectionDecisionJoin(graph, *control, *deciders[i], shared_joins);
+        if (join && !multiple[join->value]) parents[i] = phis[join->value];
       }
     }
     // Compress the value-use forest, including phi keep edges. A completed
@@ -356,8 +367,8 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
   return result;
 }
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  return DeriveJointSelectionUses(graph, plan, budget);
+    const EvaluationPlan& plan, const ControlPlan& control, TreeCheckBudget& budget) {
+  return DeriveJointSelectionUses(graph, plan, &control, budget);
 }
 void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const EvaluationPlan& plan,
     std::span<const JointSelectionUse> proofs,TreeCheckBudget& budget) {
@@ -379,7 +390,7 @@ void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const Evaluati
         plan.operations[branch->value].logical_observations == LogicalObservations::kJoint, TreeStructureError::kOwnership);
     previous = proof.value;
   }
-  const auto fresh=DeriveJointSelectionUses(graph,plan,budget,proofs);
+  const auto fresh=DeriveJointSelectionUses(graph,plan,nullptr,budget,proofs);
   RequireTree(fresh.size() == proofs.size(), TreeStructureError::kOwnership);
   for(std::size_t i=0;i<proofs.size();++i) {
     const auto& proof = proofs[i];
