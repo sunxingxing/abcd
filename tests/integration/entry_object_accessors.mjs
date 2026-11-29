@@ -25,6 +25,15 @@ export const replacement = {
   set value(next) { this.head = next; },
   get value() { return this.head; }
 };
+export function mixed(read, select) {
+  const box = {
+    get value() { return this.head; },
+    set value(next) { this.head = next; },
+    head: select ? read(1) : read(2)
+  };
+  read(box);
+  return box;
+}
 `;
 const scriptSource = `
 "use strict";
@@ -50,7 +59,7 @@ function descriptors(box, hasReadonly) {
   return value;
 }
 
-function verifyModule({ box, initialized, replacement }) {
+function verifyModule({ box, initialized, replacement, mixed }) {
   assert.equal(initialized, 12);
   const value = descriptors(box, true);
   const other = { head: 7 };
@@ -65,6 +74,31 @@ function verifyModule({ box, initialized, replacement }) {
   assert.equal(replacement.value, 2);
   replacement.value = 9;
   assert.equal(replacement.value, 9);
+
+  for (const select of [true, false]) {
+    const log = [];
+    const result = mixed(input => {
+      if (typeof input === "number") {
+        log.push(input);
+        return input * 10;
+      }
+      log.push(input.value);
+      return undefined;
+    }, select);
+    assert.deepEqual(log, select ? [1, 10] : [2, 20]);
+    assert.deepEqual(Object.keys(result), ["value", "head"]);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(result, "head"), {
+      configurable: true, enumerable: true, writable: true, value: select ? 10 : 20
+    });
+    assert.equal(Object.getOwnPropertyDescriptor(result, "value").set.name, "set value");
+    result.value = 31;
+    assert.equal(result.head, 31);
+    assert.equal(result.value, 31);
+    let calls = 0;
+    const failure = new Error("head initializer");
+    assert.throws(() => mixed(() => { ++calls; throw failure; }, select), error => error === failure);
+    assert.equal(calls, 1);
+  }
 }
 
 function verifyScript(source) {
