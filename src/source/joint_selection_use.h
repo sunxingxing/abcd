@@ -18,8 +18,8 @@ struct JointSelectionUse {
   std::variant<JointReferenceOwner, JointLiteralOwner, JointLocalOwner> owner;
   std::vector<analysis::UseId> predicates;
   // No keep edge: the first eager source use saves the selection. `keep`
-  // names that occurrence; subsequent reads use the saved value. Empty
-  // predicates require an independently checked member Reference.
+  // names that occurrence; subsequent reads use the saved value. An empty
+  // predicate list uses the independently checked eager evaluation interval.
   bool snapshot = false;
   bool operator==(const JointSelectionUse&) const = default;
 };
