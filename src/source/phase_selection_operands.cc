@@ -315,6 +315,42 @@ class OperandSelections {
     const auto& control = plan_.phase_selection_controls[region.header.value];
     return control && (control->join == region.join || (region.parent && !control->join));
   }
+  std::optional<OperandSelection> SaveSelectionAtArgument(const SelectionRegion& region, std::size_t index) {
+    if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || region.copy_arms) return {};
+    struct SaveSite { UseId input; OpId call; WorkBlockId commit; };
+    std::optional<SaveSite> first;
+    // A later argument to another call is also an observation. In the
+    // dominator order, only the earliest candidate can precede all of them.
+    for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
+      budget_.Step();
+      const auto& use = graph_.uses[at->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner || use.role != OperandRole::kArgument ||
+          !NeedsMemberReference(graph_, plan_, *owner)) continue;
+      const auto& op = graph_.ops[owner->value];
+      const auto* result = op.result ? std::get_if<OpResult>(&graph_.values[op.result->value].origin) : nullptr;
+      if (!result || !result->commit || result->op != *owner) continue;
+      if (first && Availability().nodes[graph_.ops[first->call.value].block.value].begin <=
+          Availability().nodes[op.block.value].begin) continue;
+      first = SaveSite{*at, *owner, *result->commit};
+    }
+    if (!first) return {};
+    const auto& availability = Availability();
+    for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
+      budget_.Step();
+      if (*at == first->input) continue;
+      const auto& use = graph_.uses[at->value];
+      std::optional<WorkBlockId> read;
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) read = graph_.ops[owner->value].block;
+      else if (use.incoming) {
+        if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) read = graph_.edges[edge->value].source;
+      }
+      // A handler or an earlier operand may bypass the save. Such a read
+      // cannot inherit this occurrence's source binding.
+      if (!read || !availability.Dominates(BlockId{first->commit.value}, BlockId{read->value})) return {};
+    }
+    return OperandSelection{index, first->call, first->input, {}, true};
+  }
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index,
       const std::optional<ReferenceArguments>& arguments) {
     if (region.parent || !region.complete_phi || !ControlOwns(region)) return {};
@@ -325,6 +361,7 @@ class OperandSelections {
     bool saved = false;
     if (users.multiple) {
       if (auto guarded = Guarded(region, index, region.merged)) return guarded;
+      if (auto argument = SaveSelectionAtArgument(region, index)) return argument;
     } else if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
       // `sta v` keeps the joined value in a register first (-O0); the copy
       // carries it to the tests and the guarded reads.
@@ -446,7 +483,11 @@ class OperandSelections {
         // operand at its original join. Its expression owner can be reached
         // through any already owned eager operand, including a comparison.
         const auto root = OperandOwner(*input);
-        if (input->saved || (root != regions[i].branch && selection_branches_[root.value])) {
+        // An argument save is owned by its full Reference interval. Only
+        // a saved test has a selection join that another prefix can cross.
+        const bool saved_test = input->saved &&
+            !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation);
+        if (saved_test || (root != regions[i].branch && selection_branches_[root.value])) {
           chained_join_[regions[i].branch.value] = regions[i].join;
           if (root != regions[i].branch && selection_branches_[root.value] &&
               !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation)) {
