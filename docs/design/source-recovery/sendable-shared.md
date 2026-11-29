@@ -226,3 +226,34 @@ or full-suite run was performed.
 `RuntimeLdSendableClass` 和 `RuntimeCreateSharedClass`，以及
 `class_info_extractor.cpp` 的 `SFunctionEnv` 初始化。
 真实记录、SDK 宽编码和运行样例见 `build/review/ordered-9704/`。
+
+## Type references spelled as ESObject (2026-11-30)
+
+The first non-complete record of the corpus in file order (`f0519` record 1660,
+`UmmdcConfig`) stopped at `SendableError::kTypeSpelling` for a field with mask
+`TYPE_REF`. The pinned frontend's `ClassDefinition::AddFieldTypeForTypeReference`
+maps a type name bound in the class's own scope (a static field of the class's
+own type, a nested or ambient class) to `TS_TYPE_REF`; a module-level, imported
+or qualified name becomes GENERIC and an enum becomes STRING|NUMBER. Compiled
+with the same es2abc, `ESObject` also maps to `TS_TYPE_REF`, and
+`ESObject | undefined`, `ESObject | null` and `ESObject | number` give the same
+masks as the self-typed unions (136, 72, 9).
+
+The literal keeps only the mask, so which class the annotation named cannot be
+recovered. `ESObject` is the erased spelling the accepted output policy allows:
+it recompiles to the same mask, it accepts whatever the runtime stores in the
+field, and it permits member access on the value. `VerifySendableClass` admits
+a mask with `kTypeReference` and without `kGeneric` for both placements, beside
+primitives and (instance only) GENERIC. NONE and GENERIC combined with a
+reference still have no spelling. The printer writes `ESObject` before the
+primitive members at the field declaration and at a static field's own
+definition; nothing else changes.
+
+Evidence: `tests/integration/fixtures/sendable_type_reference/chain.ts`
+(self-typed static and instance fields) recovers as ArkTS, recompiles to the
+same class literal and runs equal to the original class under Node;
+`tests/unit/source/sendable_class_test.cc` pins that a forged mask 8 is admitted
+and 40 is not. Not verified: ArkTS type checking of the output by the full
+DevEco toolchain (the engine recompiles with es2abc only), and what a consumer
+of such a field sees when the original annotation named another class.
+
