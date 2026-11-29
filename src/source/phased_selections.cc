@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "../analysis/value_edits.h"
+#include "checked_read_event.h"
 #include "derived_native_protocol.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
@@ -16,6 +17,7 @@
 #include <bit>
 #include <type_traits>
 #include "phased_selection_paths.h"
+#include "recovery_scratch.h"
 #include "reference_arguments.h"
 #include "tree_checks.h"
 
@@ -252,6 +254,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return Arm{tail, edge, SelectionSnapshot{*retained}, *merged};
   };
   std::vector<OpId> phi_roots;
+  RecoveryScratch arm_scratch(budget);
+  std::pmr::vector<OpId> arm_effects(&arm_scratch);
+  const bool expanded_prefix = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection;
   const auto arm = [&](EdgeId entry, std::size_t first_incoming, bool nest,
                        std::vector<std::size_t>& prefixes) -> std::optional<Arm> {
     auto at = graph.edges[entry.value].target;
@@ -259,6 +264,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     std::optional<OpId> expected_predicate, expected_producer;
     bool from_join = false;
     bool pure = true;
+    const auto first_effect = arm_effects.size();
+    std::optional<OpId> open_effect;
+    bool ordered_value_started = false;
     pending.clear();
     phi_roots.clear();
     // Optimized code may leave an arm as only the branch edge into the join
@@ -274,6 +282,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           graph.phases[at.value].phase == ExceptionPhase::kCatch) return {};
       from_join = false;
       if (nest && header_regions[at.value]) {
+        if (open_effect || arm_effects.size() != first_effect) return {};
         // Everything before the nested selection is that selection's
         // predicate prefix (its tested value), executed exactly once here.
         const auto index = header_regions[at.value] - 1; const auto& inner = result[index];
@@ -351,6 +360,38 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               op.exceptional != ExceptionalCompletion::kImpossible) return {};
           continue;
         }
+        const auto root = roots[id.value];
+        if (expanded_prefix) {
+          const auto& effect = graph.ops[root.value];
+          const auto placement = BeforeLogicalFusion(graph, evaluation, root.value);
+          const bool discarded = placement.kind == EvaluationKind::kRoot &&
+              !evaluation.argument_prefixes.Owns(root) && NormalDiscardedExpression(effect, placement) &&
+              graph.values[effect.result->value].domain.IsLanguage();
+          const bool ordered = HasOrderedEffect(op);
+          // Each discarded expression is already an eager forest with its
+          // own ordered operands. Only a complete forest before any ordered
+          // value event can become a comma prefix of the original phi input.
+          if (discarded && (ordered || id == root)) {
+            if (ordered_value_started || !pending.empty() || expected_predicate || expected_producer ||
+                (open_effect && open_effect != root)) return {};
+            // A throwing operand must have the ordinary phased expression's
+            // checked dispatch through this root, which ArmScope can compare
+            // to the selected expression's eventual execution site.
+            if (EvaluationMayThrow(graph, evaluation, id) &&
+                !EvaluationMayThrow(graph, evaluation, root)) return {};
+            open_effect = root;
+            if (id == root) {
+              arm_effects.push_back(root);
+              open_effect.reset();
+            }
+            continue;
+          }
+          if (ordered) {
+            if (open_effect) return {};
+            ordered_value_started = true;
+          }
+          if (discarded) continue;
+        }
         if (literal_events && literal_events->events[id.value]) {
           const auto root = roots[literal_events->events[id.value]->allocation.value];
           if (evaluation.operations[root.value].kind == EvaluationKind::kPhiInput) {
@@ -359,6 +400,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             continue;
           }
         }
+        if (evaluation.argument_prefixes.Owns(id) &&
+            evaluation.operations[root.value].kind == EvaluationKind::kPhiInput) continue;
         const bool guarded = kind == EvaluationKind::kGuardedCellRead &&
             !GuardedInput(evaluation,id) && GuardedPeer(evaluation,id) &&
             evaluation.operations[GuardedPeer(evaluation,id)->value].kind == EvaluationKind::kInline;
@@ -367,7 +410,6 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (!nest || pending.size() >= graph.ops.size()) return {};
           pending.push_back(id); continue;
         }
-        const auto root = roots[id.value];
         if (nest && evaluation.operations[root.value].kind != EvaluationKind::kPhiInput) {
           if (pending.size() >= graph.ops.size()) return {};
           pending.push_back(root); continue;
@@ -389,7 +431,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       const auto edge = *normal;
       if (graph.edges[edge.value].kind == FlowEdgeKind::kException) return {};
       if (copies[edge.value]) {
-        if (!inputs[edge.value] || expected_predicate ||
+        if (!inputs[edge.value] || open_effect || expected_predicate ||
             (expected_producer && producer != expected_producer)) return {};
         if (expected_producer) {
           const auto callee = MemberProperty(graph, evaluation, *expected_producer);
@@ -402,6 +444,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* value = std::get_if<ValueId>(&use.operand);
         const auto* merged = std::get_if<ValueId>(&use.owner);
         if (!value || !merged) return {};
+        if (arm_effects.size() != first_effect && !producer) return {};
         if (copies[edge.value] > 1) {
           if (!pure || !pending.empty()) return {};
           // Every operation from this path has a placement in the existing
@@ -619,8 +662,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const EdgeId shared{header.first_edge.value + (conditions.front().shared_on_taken ? 0U : 1U)};
     const EdgeId fallback{graph.blocks[last.value].first_edge.value + (conditions.back().shared_on_taken ? 1U : 0U)};
     arm_prefixes.clear();
+    arm_effects.clear();
     if (nest) ++prefix_epoch;
     const auto yes = arm(shared, condition_count, nest, arm_prefixes);
+    const auto consequent_effects = arm_effects.size();
     const auto no = arm(fallback, 1, nest, arm_prefixes);
     if (!yes || !no || yes->edge == no->edge || yes->merged != no->merged ||
         (nest && !yes->child && !no->child && arm_prefixes.empty())) return;
@@ -667,6 +712,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     region.copy_arms = copies[yes->edge.value] > 1 || copies[no->edge.value] > 1;
     if (region.copy_arms && (nest || !yes->pure || !no->pure || yes->child || no->child ||
         leaves != uses[yes->merged.value] || yes_leaves != yes->leaves)) return;
+    if (!arm_effects.empty()) {
+      if (region.copy_arms || uses[yes->merged.value] != leaves || !blocked_argument(region.merged)) return;
+      budget.Array(region.arm_effects, arm_effects.size());
+      std::copy(arm_effects.begin(), arm_effects.end(), region.arm_effects.begin());
+      region.consequent_effects = consequent_effects;
+    }
     // Retain the original branch predicate (including VM boolean-vs-zero
     // semantics), rather than assuming JavaScript truthiness from source style.
     region.conditions = std::move(conditions); region.condition_phases = std::move(phases);
@@ -1023,7 +1074,7 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         condition_effects |= op.life == ValueLife::kLive && HasOrderedEffect(op);
       }
     }
-    if (condition_effects && !binding_indices[region.branch.value] &&
+    if ((condition_effects || !region.arm_effects.empty()) && !binding_indices[region.branch.value] &&
         !FindPhaseSelectionOperand(graph, evaluation, region.branch)) continue;
     const auto& node = control.nodes[headers[region.header.value]->value];
     if (region.parent) {

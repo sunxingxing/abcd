@@ -25,6 +25,17 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
   budget.Array(stack, graph.ops.size()); budget.Array(color, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
+    const OpId id{static_cast<std::uint32_t>(i)};
+    if (plan.argument_prefixes.Owns(id)) {
+      // This effect is already part of the exact argument's expression.
+      // Inherit that execution owner without inventing an SSA result use.
+      const auto use = *plan.argument_prefixes.owners[i];
+      Require(use.value < graph.uses.size());
+      const auto* owner = std::get_if<OpId>(&graph.uses[use.value].owner);
+      Require(owner && owner->value < graph.ops.size());
+      parents[i] = *owner;
+      continue;
+    }
     if (placement.kind != EvaluationKind::kInline || !placement.consumer) continue;
     Require(placement.consumer->value < graph.uses.size());
     const auto& use = graph.uses[placement.consumer->value];
