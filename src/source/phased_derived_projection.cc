@@ -359,11 +359,19 @@ class ReceiverProof {
       equations.push_back({registers.size() + arm.value.value, registers.size() + arm.phi.value});
     }
     SolveDerivedValueStates(states_, equations, budget_);
-    if (locals) IndexLexicalReceiver(*locals, equations);
-
-    if (!locals || locals->captures.empty()) return;
+    if (!locals) return;
+    const auto receiver_cell = IndexLexicalReceiver(*locals, equations);
+    if (locals->captures.empty()) return;
     Reserve(captures_, locals->captures.size(), budget_);
     for (const auto& read : locals->captures) {
+      // The binding protocol proves this cell agrees with the native receiver.
+      // ProvePaths tracks the successful edges of guards and still requires
+      // the receiver to be initialized at creation with no later replacement.
+      budget_.Step();
+      if (receiver_cell && receiver_cell->value == read.cell.value) {
+        captures_.push_back(read);
+        continue;
+      }
       budget_.Step(1 + std::bit_width(locals->ssa.AllReads().size()));
       const auto value = locals->ssa.Reads(read.site);
       Require(value.size() == 1 && value.front().value.value < cells.size(), Error::kOrigin);
@@ -520,7 +528,8 @@ class ReceiverProof {
     std::uint32_t order = 0;
   };
 
-  void IndexLexicalReceiver(const LocalValueIndex& locals, std::span<const DerivedValueEdge> equations) {
+  std::optional<LocalCellId> IndexLexicalReceiver(const LocalValueIndex& locals,
+      std::span<const DerivedValueEdge> equations) {
     const auto& flow = input_.flow;
     bool needed = false;
     std::size_t calls = 0;
@@ -534,7 +543,7 @@ class ReceiverProof {
         if (reads.size() == 1 && states_[reads[0].value.value] != State::kUndefined) needed = true;
       }
     }
-    if (!needed || !calls) return;
+    if (!needed || !calls) return {};
 
     const auto values = input_.ssa.Values();
     std::vector<std::optional<SsaValueId>> copies, roots;
@@ -732,6 +741,7 @@ class ReceiverProof {
         at = *target;
       }
     }
+    return LocalCellId{carrier->value};
   }
 
   bool CurrentLexicalReceiver(SsaValueId value, ExceptionNodeId reader) const {

@@ -29,13 +29,15 @@ const fixtures = {
     "catch (e) { outer(e); throw e; }",
 };
 
-async function observe(source, fail, alternate, replace, steps) {
+async function observe(source, fail, alternate, replace, steps, capture) {
   const trace = [];
   const sentinel = Object.freeze({});
   const actualArg = Object.freeze({});
   const replacement = {};
   let actual;
   let calls = 0;
+  let branch = 0;
+  const saved = [];
   const event = (name, detail) => {
     trace.push(detail === undefined ? name : [name, detail]);
     if (name === fail) throw sentinel;
@@ -51,6 +53,19 @@ async function observe(source, fail, alternate, replace, steps) {
     } },
   };
   function Target() {}
+  const receiver = {get send() {
+    event("get method");
+    return function (value, tail) {
+      assert.equal(this, receiver);
+      assert.equal(value, actualArg);
+      assert.equal(tail, null);
+      event("call member");
+    };
+  }};
+  const invoke = load => {
+    const result = load();
+    if (capture?.nested) result();
+  };
   const context = vm.createContext({
     Base: class {
       constructor(argument) {
@@ -59,6 +74,13 @@ async function observe(source, fail, alternate, replace, steps) {
         event(++calls === 1 ? "base" : "base again");
         actual = replace ? replacement : this;
         Object.defineProperties(actual, stores);
+        if (capture) Object.defineProperty(actual, "payload", {configurable: true, get() {
+          event("read payload");
+          Object.defineProperty(receiver, "send", {configurable: true, value() {
+            event("replacement method");
+          }});
+          return actualArg;
+        }});
         if (replace) return actual;
       }
     },
@@ -87,6 +109,11 @@ async function observe(source, fail, alternate, replace, steps) {
     readField() { event("field"); return actualArg; },
     assemble() { event("assemble"); return 42; },
     observe(load) { assert.equal(load(), actual); event("observe"); },
+    keep(load) { event("keep"); saved.push(load); if (capture?.immediate) invoke(load); },
+    initialize() { event("initialize"); return capture.branches[branch++]; },
+    receiver,
+    methodKey() { event("method key"); return "send"; },
+    payloadKey() { event("payload key"); return "payload"; },
     outer(error) { event("outer", errorKind(error)); },
     finish() { event("finally"); },
   });
@@ -100,7 +127,12 @@ async function observe(source, fail, alternate, replace, steps) {
     outcome = errorKind(error);
     assert.ok(outcome === "sentinel" || outcome === "ReferenceError", error?.stack);
   }
-  return { trace, outcome };
+  const delayed = [];
+  if (capture && !capture.immediate) for (const load of saved) {
+    try { invoke(load); delayed.push("complete"); }
+    catch (error) { delayed.push(errorKind(error)); }
+  }
+  return { trace, outcome, delayed };
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "abcd-phased-receiver-joins-"));
@@ -143,6 +175,55 @@ try {
           }
     }
   }
+  const captures = [
+    ["named", "receiver.send(this.payload, null)", true],
+    ["computed", "receiver[methodKey()](this[payloadKey()], null)", true],
+    ["nested", "() => receiver.send(this.payload, null)", true],
+    ["beforeCheck", "receiver.send(this.payload, null)", false],
+  ];
+  let captureComparisons = 0;
+  for (const [name, expression, check] of captures) {
+    const original = `export class Derived extends Base { constructor() {
+      while (again()) {
+        if (initialize()) super(baseArg());
+        else {
+          ${check ? "read(this);" : ""}
+          const call = () => ${expression};
+          keep(call);
+        }
+      }
+    } }`;
+    const input = join(scratch, `capture-${name}.js`);
+    writeFileSync(input, original);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, `capture-${name}-${opt}`), abc = output + ".abc";
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      if (!check && record?.source_status === 3) {
+        assert.ok(record.source_failure.causes.some(cause =>
+          cause.domain.endsWith("::CallReferenceError") && cause.value === 1));
+        continue;
+      }
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const source = readFileSync(join(output, record.source), "utf8");
+      for (const branches of [[false, true], [true, false], [true, false, false], [true, false, true]]) {
+        for (const immediate of [false, true]) for (const replace of [false, true]) {
+          const capture = {branches, immediate, nested: name === "nested"};
+          for (const fail of ["", "base", "read", "keep", "get method", "method key", "payload key", "read payload", "call member"]) {
+            assert.deepEqual(
+              await observe(source, fail, false, replace, branches.length, capture),
+              await observe(original, fail, false, replace, branches.length, capture),
+              `${name}/O${opt}/${branches}/${immediate}/${replace}/${fail}`);
+            ++captureComparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${captureComparisons} capture comparisons after a receiver guard`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
