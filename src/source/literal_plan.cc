@@ -839,10 +839,22 @@ void VerifyStagedActivations(const analysis::ValueProgram& graph,
         (a == f ? 0 : allocation_targets), Error::kFlow);
   }
 }
+// Object member installation has an independently verified private interval.
+// Its receiver and home-object operands only carry the allocation identity;
+// an ordinary value operand at the same operation still observes the object.
+bool IsPrivateLiteralUse(const analysis::ValueProgram& graph, std::size_t use,
+    analysis::OpId user, analysis::OpId allocation, Guards owners,
+    Guards projected) {
+  if (owners[user.value] == allocation && graph.ops[user.value].first_use.value == use)
+    return true;
+  if (projected.empty() || projected[user.value] != allocation) return false;
+  const auto role = graph.uses[use].role;
+  return role == analysis::OperandRole::kBase || role == analysis::OperandRole::kHomeObject;
+}
 // Staged writes retain their CFG sites. The historical DAG proof is unchanged;
 // cyclic methods additionally prove activation-local coverage before use checks.
 void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
-    std::span<const std::optional<analysis::OpId>> owners, LiteralBudget& budget, const LiteralPath& path, EvaluationInputSite* failure) {
+    Guards owners, Guards projected, LiteralBudget& budget, const LiteralPath& path, EvaluationInputSite* failure) {
   if (plan.staged.empty()) return;
   std::vector<std::size_t> incoming, order, rank;
   budget.Size(incoming, graph.blocks.size()); budget.Size(order, graph.blocks.size()); budget.Size(rank, graph.blocks.size());
@@ -938,7 +950,7 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     if (user) {
       const auto& op = graph.ops[user->value];
       if (op.life != analysis::ValueLife::kLive || path.Alias(*user) || path.Elided(*user)) continue;
-      if (owners[user->value] == allocations[value->value] && i == op.first_use.value) continue;
+      if (IsPrivateLiteralUse(graph, i, *user, *allocations[value->value], owners, projected)) continue;
       block = op.block; position = op.order;
     } else {
       Require(use.incoming && std::holds_alternative<analysis::EdgeId>(*use.incoming), Error::kObserved);
@@ -1133,7 +1145,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           IsLiteralDefinition(graph.ops[i].operation);
       Require(owners[i].has_value() == own && (!IsStagedLiteral(&plan, {static_cast<std::uint32_t>(i)}) || own), Error::kCoverage);
     }
-    VerifyStaged(graph, plan, owners, budget, path, failure);
+    VerifyStaged(graph, plan, owners, projected, budget, path, failure);
     const auto initialized_receivers = InitializedReceiverChecks(graph, receiver_guards, budget, evaluation);
     VerifyNesting(graph, plan, owners, budget, guards, projected, path, evaluation,
         initialized_receivers, failure, contract, staging, check_key_order, late_computed_keys);
@@ -1158,7 +1170,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         if (object.form == LiteralForm::kStatements) continue;
         if (const auto* op = std::get_if<analysis::OpId>(&use.owner)) {
           if (graph.ops[op->value].life != analysis::ValueLife::kLive || path.Alias(*op) || path.Elided(*op)) continue;
-          if (owners[op->value] == object.allocation && graph.ops[op->value].first_use.value == i) continue;
+          if (IsPrivateLiteralUse(graph, i, *op, object.allocation, owners, projected)) continue;
         }
         if (path.IdentityPhi(use)) continue;
         const auto last = plan.definitions[object.first + std::size_t(object.count) - 1];
