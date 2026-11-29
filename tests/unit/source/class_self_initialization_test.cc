@@ -164,7 +164,26 @@ void OriginalMutations(const ClassSelfInitializationInput& input,
   store.address = address;
   const auto& read = proof.Evidence().reads.front();
   test::Check(read.family == 0 && read.member < initializer.members.size());
-  auto& graph = initializer.members[read.member].function.Normal().values.graph;
+  auto& function = initializer.members[read.member].function;
+  auto& graph = function.Normal().values.graph;
+  const auto site = graph.origins[graph.ops[read.read.value].origin.value].site;
+  const auto accesses = function.Capture().OriginalInput().CaptureAccesses();
+  const auto access = std::ranges::find_if(accesses, [&](const auto& item) {
+    return item.instruction.value == site.value;
+  });
+  test::Check(access != accesses.end() && function.Cells());
+  const auto captures = function.Capture().Input().Captures();
+  std::optional<CaptureStorage> original_storage;
+  if (function.Storage()) original_storage = *function.Storage();
+  CaptureStorage strengthened{*function.Cells(), {captures.begin(), captures.end()}};
+  auto& requirement = strengthened.uses[access - accesses.begin()];
+  test::Check(requirement.domain == analysis::CaptureDomain::kGuarded);
+  // Family aggregation can strengthen a binding without changing this read's
+  // original guard. Keep the same proof and retain the guard counterexamples.
+  requirement.domain = analysis::CaptureDomain::kSourceAccess;
+  function.SetStorage(std::move(strengthened));
+  test::Check(std::holds_alternative<ClassSelfInitializationCost>(
+      VerifyClassSelfInitialization(input, proof.Evidence())));
   auto& guard = graph.ops[read.guard.value];
   const auto original = guard.operation;
   guard.operation = analysis::ValueNop{};
@@ -174,6 +193,8 @@ void OriginalMutations(const ClassSelfInitializationInput& input,
   guard.exceptional = analysis::ExceptionalCompletion::kImpossible;
   reject();
   guard.exceptional = exceptional;
+  if (original_storage) function.SetStorage(std::move(*original_storage));
+  else function.ClearStorage();
   auto& self_store = parent.values.graph.ops[proof.Evidence().store.value];
   auto& call = parent.values.graph.ops[input.call.call.value];
   std::swap(self_store.order, call.order);

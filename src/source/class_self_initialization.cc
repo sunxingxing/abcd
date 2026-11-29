@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "abcd/abc/profile_capabilities.h"
 #include "class_self_resource.h"
 #include "class_tree.h"
 #include "creator_classes.h"
@@ -457,13 +458,17 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                           {q.left.bytes});
           auto parsed = ReadObjectBuffer(
               *object, instruction.origin.value_or(instruction.pc), constants,
-              {q.left.bytes, q.left.work}, ObjectBufferMode::kMethods);
+              {q.left.bytes, q.left.work}, ObjectBufferMode::kDescriptors);
           const auto* buffer = q.Get<ObjectBuffer>(parsed, Error::kWrite);
           q.Admit(buffer->allocated_bytes);
           q.Step(buffer->work);
-          // Each literal method is a child function created at this site.
+          // Empty accessor descriptors hide no closure under the pinned
+          // runtime. Actual installed methods still owe their own child edge.
           for (std::size_t key = 0; key < buffer->keys.size(); ++key) {
             q.Step();
+            q.Require(!IsBufferAccessor(*buffer, key) ||
+                          abc::HasPinnedRuntimeSemantics(parent.Identity().profile),
+                      Error::kWrite);
             if (IsBufferMethod(*buffer, key))
               q.Append(required_children, ChildKey{static_cast<std::uint32_t>(m), site.value});
           }
@@ -655,20 +660,9 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                                    pair->read, pair->guard, pair->value, pair->handler});
             continue;
           }
-          const auto instruction = g.origins[read.origin.value].site;
-          const auto reads = source_input.CaptureAccesses();
-          const auto uses = source_input.Captures();
-          const auto original =
-              std::lower_bound(reads.begin(), reads.end(), instruction.value,
-                               [&](const auto& use, auto id) {
-                                 q.Step();
-                                 return use.instruction.value < id;
-                               });
-          q.Require(original != reads.end() &&
-                        original->instruction.value == instruction.value &&
-                        uses[original - reads.begin()].domain ==
-                            CaptureDomain::kGuarded,
-                    Error::kGuard);
+          // VerifyFunctionCaptures established the exact original load. The
+          // input domain is the caller's requirement, while the SSA use and
+          // effect order below establish the actual guard for this load.
           std::optional<OpId> guard;
           for (auto u = g.values[read.result->value].first_use; u;
                u = g.uses[u->value].next) {
@@ -715,9 +709,10 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                         exception->before_throw == guard_op.before_throw,
                     Error::kCatchState);
           const auto guard_site = g.origins[guard_op.origin.value].site.value;
-          q.Require(guard_site < source_input.Instructions().size() &&
-                        std::holds_alternative<HoleGuard>(
-                            source_input.Instructions()[guard_site].operation),
+          q.Require(guard_site < source_input.Instructions().size(), Error::kGuard);
+          const auto* named =
+              std::get_if<HoleGuard>(&source_input.Instructions()[guard_site].operation);
+          q.Require(named && std::holds_alternative<HoleNameSlot>(named->name),
                     Error::kGuard);
           q.Append(
               result.reads,

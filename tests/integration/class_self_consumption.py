@@ -87,6 +87,46 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
         assert not record["source_complete"] and not record["executable"]
         print(name, "kRecoveryGate", refused[name], flush=True)
 
+    # Both source forms create an accessor object inside a class-self family.
+    # The seed carries no function, while the installed getter has a real edge.
+    accessor_fields = {
+        "class_self_arrow_descriptor":
+            "static holder = (() => ({ get value() { return 3; } }))();",
+        "class_self_getter_descriptor":
+            "static holder = C.icon; static get icon() { return { get value() { return 3; } }; }",
+    }
+    accessor_runner = r'''
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {C} = await import(pathToFileURL(process.argv[1]));
+assert(C.x instanceof C);
+const descriptor = Object.getOwnPropertyDescriptor(C.holder, 'value');
+assert.equal(typeof descriptor.get, 'function');
+assert.equal(descriptor.set, undefined);
+assert.equal(descriptor.enumerable, true);
+assert.equal(descriptor.configurable, true);
+assert.equal(C.holder.value, 3);
+'''
+    for name, fields in accessor_fields.items():
+        original = Path(scratch) / f"{name}.mjs"
+        original.write_text(f"export class C {{ static x = new C(); {fields} }}\n")
+        js = original.with_suffix(".js")
+        js.write_text(original.read_text())
+        subprocess.run(["node", "--input-type=module", "-e", accessor_runner, str(original)], check=True)
+        for level in (0, 2):
+            abc = Path(scratch) / f"{name}_O{level}.abc"
+            subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
+                            "--extension=js", f"--record-name={name}", f"--output={abc}", str(js)], check=True)
+            destination = abc.with_suffix("")
+            subprocess.run([engine, str(abc), str(destination), "--debug-artifacts"],
+                           check=True, capture_output=True)
+            manifest = json.loads((destination / "manifest.json").read_text())
+            record, = [entry for entry in manifest["records"] if entry["source_status"] in (0, 3)]
+            assert record["source_complete"], (name, level, record.get("source_failure"))
+            printed = destination / record["source"]
+            subprocess.run(["node", "--input-type=module", "-e", accessor_runner, str(printed)], check=True)
+            print(name, f"O{level}", "published with verified accessor descriptor", flush=True)
+
     member_source = Path(scratch) / "member_iterator.mjs"
     member_source.write_text((fixtures / "member_iterator.js").read_text())
     member_runner = r'''
