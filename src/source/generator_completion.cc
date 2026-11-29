@@ -528,7 +528,24 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     // VM-only environment allocation and frame copies. Retain them in shared
     // IR. Delaying this unobservable prefix until first next is allowed only
     // with allocation failure excluded; no user effects/default evaluation.
-    const auto lexical = analysis::LiftLexicalInstruction(code.front().decoded, frame.registers);
+    // Entry markers may precede the fresh environment. Keep their original
+    // positions and exclude any operation that can observe or change the frame.
+    while (enter < code.size()) {
+      MethodTiming::Poll();
+      const auto& site = code[enter];
+      const auto lifted = analysis::LiftSemanticInstruction(site, profile, frame.registers, &frame);
+      const auto* marker = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!marker || !std::holds_alternative<analysis::NoOperation>(marker->operation) ||
+          marker->effects.normal != analysis::LanguageEffect::kNone ||
+          marker->effects.before_throw != analysis::LanguageEffect::kNone ||
+          marker->effects.exceptional != analysis::ExceptionalCompletion::kImpossible ||
+          marker->effects.normal_registers.read_count || marker->effects.normal_registers.range ||
+          marker->effects.normal_registers.write || site.branch_target ||
+          abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough) break;
+      ++enter;
+    }
+    Require(enter < code.size());
+    const auto lexical = analysis::LiftLexicalInstruction(code[enter].decoded, frame.registers);
     const auto* environment = std::get_if<analysis::PushEnvironment>(&lexical);
     if (environment) ++enter;
     const auto copy_begin = enter;
