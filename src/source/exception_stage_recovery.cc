@@ -130,11 +130,14 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       (enumeration ? enumeration->plan.demands.size() : 0);
   budget.Array(state_queries, demand + step_demands);
   std::vector<std::optional<std::uint32_t>> iteration_failures;
-  if (!flow.original->close_exception_stages.empty() || !flow.original->forwarded_exception_stages.empty() || enumeration) {
+  if (!flow.original->close_exception_stages.empty() || !flow.original->forwarded_exception_stages.empty() ||
+      enumeration || (has_result_stages && flow.original->iterations)) {
     budget.Array(iteration_failures, flow.original->operations.size());
     for (std::uint32_t i = 0; i < flow.original->exceptional_exits.size(); ++i) {
       budget.Step();
-      iteration_failures[flow.original->exceptional_exits[i].op.value] = i;
+      const auto op = flow.original->exceptional_exits[i].op;
+      need(op.value < iteration_failures.size() && !iteration_failures[op.value]);
+      iteration_failures[op.value] = i;
     }
   }
   std::size_t state_count = 0;
@@ -249,18 +252,37 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       need(FindFlowOriginalGuard(flow, stage.operation).has_value());
       action = flow.original_actions[guard->load.value];
     }
-    need(action.has_value());
-    need(order.Dominates(definition.point, action->before));
+    const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
+    need(handler.has_value());
+    FlowPoint before;
+    if (action) {
+      need(action->exceptions.thrown == *handler && !action->exceptions.finalizer);
+      before = action->before;
+    } else {
+      // A result saved at its Commit can be read by an outer handler after a
+      // private close rethrow. Consume the checked close entry instead of
+      // assigning the rethrow an independent source action.
+      need(normal && stage.operation.value < iteration_failures.size() && iteration_failures[stage.operation.value]);
+      const auto exit = *iteration_failures[stage.operation.value];
+      const auto& route = flow.original_exceptions[exit];
+      const auto* close = route ? std::get_if<FlowIterationException>(&*route) : nullptr;
+      need(close && close->kind == FlowIterationFailureKind::kPrivate && close->original_exit == exit &&
+          close->before && close->thrown == *handler &&
+          flow.original->exceptional_exits[exit].handler &&
+          flow.original->exceptional_exits[exit].handler->entry == stage.handler);
+      before = *close->before;
+    }
+    need(order.Dominates(definition.point, before));
     if (!normal) {
       need(stage.root.value < flow.expression_owners.size());
       const auto owner = flow.expression_owners[stage.root.value]; need(owner.has_value());
-      need(flow.events[action->before.value].owner == owner);
+      need(flow.events[before.value].owner == owner);
       need(stage.root.value < flow.expressions.size());
       // A certified invocation tail commits after the selected argument's
       // edge schedule. Count it against the original invocation's Before
       // event. A save at expression entry still precedes every operand.
       if (stage.after_operands) need(stage.entry == stage.operation);
-      const auto entry = stage.after_operands ? action->before : flow.expressions[stage.root.value];
+      const auto entry = stage.after_operands ? before : flow.expressions[stage.root.value];
       need(order.Dominates(definition.point, entry));
       boundary(definition.point, stage.root, BoundaryKind::kStage);
       boundary(entry, stage.root, BoundaryKind::kExpression);
@@ -268,11 +290,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     // Current statement ownership may contain several sequential saves after
     // snapshot forwarding. Query the exact incoming definition at each throw,
     // rather than assuming one write per enclosing expression statement.
-    const LiveBinding query{action->before, definition.binding};
+    const LiveBinding query{before, definition.binding};
     state_queries[state_count] = query;
     expected_states[state_count++] = {query, *id};
-    const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
-    need(handler && action->exceptions.thrown == *handler && !action->exceptions.finalizer);
   }
   for (const auto& row : flow.original->forwarded_exception_stages) {
     budget.Step(); const auto& stage = row.placement;
