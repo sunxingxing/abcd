@@ -261,7 +261,7 @@ function runAssignedSelection(factory, first, input, fault, nested) {
   return {value: run(value), events, saved: describe(read())};
 }
 
-function runSavedArgument(run, first, second, accept, mode, fault) {
+function runSavedArgument(run, first, second, accept, mode, fault, computeShared) {
   const events = [];
   const marker = {};
   const touch = (label, value) => {
@@ -276,7 +276,11 @@ function runSavedArgument(run, first, second, accept, mode, fault) {
       return touch("wrap", "wrapped");
     },
   };
-  const argument = {get picked() { return touch("computed arm", item); }};
+  const shared = {get picked() { return touch("computed arm", item); }};
+  const argument = {
+    get picked() { return shared.picked; },
+    get shared() { return touch("computed shared value", shared); },
+  };
   const ops = {
     get outer() {
       return touch("lookup", mode === "noncallable" ? null : function (value, last) {
@@ -288,7 +292,7 @@ function runSavedArgument(run, first, second, accept, mode, fault) {
     },
     same(value, tag) {
       assert.equal(this, ops);
-      assert.equal(value, argument);
+      assert.equal(value, computeShared ? shared : argument);
       if (mode === "replace") Object.defineProperty(ops, "outer", {
         value() { return touch("wrong replacement"); }, configurable: true,
       });
@@ -298,6 +302,7 @@ function runSavedArgument(run, first, second, accept, mode, fault) {
     get arm() { return touch("discarded getter"); },
     get a() { return touch("arm a", item); },
     get b() { return touch("arm b"); },
+    key() { return touch("shared key", "shared"); },
     getKey() { return touch("key", "picked"); },
     replace(value) { return touch("read selected", value === item ? "item" : value); },
     other(value) { return touch("compare", value === undefined); },
@@ -573,18 +578,23 @@ try {
   const directSelection = "flag ? ops.a : ops.b";
   const sharedSelection = `(ops.same(object, null) || ops.same(object, (ops.test, undefined)))
     ? (ops.arm, undefined) : object[ops.getKey()]`;
-  for (const [name, selection, last, after, caught, canSave] of [
+  const computedSelection = `(ops.same((cached = object[ops.key()]), null) ||
+    ops.same(cached, (ops.test, undefined))) ? (ops.arm, undefined) : cached[ops.getKey()]`;
+  const observeAfter = `if (result ? selected === undefined : ops.other(selected)) return ops.replace(selected);
+      return selected.wrap(result);`;
+  for (const [name, selection, last, after, caught, canSave, computeShared = false] of [
     ["saved_argument_return", directSelection, "null", "return selected;", "ops.failed(error)", true],
-    ["saved_argument_members", sharedSelection, "null",
-      `if (result ? selected === undefined : ops.other(selected)) return ops.replace(selected);
-      return selected.wrap(result);`, "ops.failed(error)", true],
+    ["saved_argument_members", sharedSelection, "null", observeAfter, "ops.failed(error)", true],
+    ["computed_shared_argument", computedSelection, "null", observeAfter, "ops.failed(error)", true, true],
     ["saved_argument_catch_observation", sharedSelection, "null",
       "return ops.replace(selected);", "ops.failed(error, selected)", false],
     ["saved_argument_later_operand", sharedSelection, "(ops.replace(selected), null)",
       "return selected;", "ops.failed(error)", false],
+    ["computed_shared_argument_catch_observation", computedSelection, "null", observeAfter,
+      "ops.failed(error, selected)", false, true],
   ]) {
     const source = `export function run(ops, object, flag) {
-      let selected;
+      let ${computeShared ? "cached = object, " : ""}selected;
       try {
         const result = ops.outer(selected = ${selection}, ${last});
         ${after}
@@ -609,10 +619,10 @@ try {
     const {run: actual} = await import(pathToFileURL(join(output, record.source)));
     for (const [first, second] of [[true, false], [false, true], [false, false]]) {
       for (const accept of [false, true]) for (const mode of ["normal", "replace", "noncallable"]) {
-        const success = runSavedArgument(expected, first, second, accept, mode, 0);
+        const success = runSavedArgument(expected, first, second, accept, mode, 0, computeShared);
         for (let fault = 0; fault <= success.events.length; ++fault) {
-          assert.deepEqual(runSavedArgument(actual, first, second, accept, mode, fault),
-            runSavedArgument(expected, first, second, accept, mode, fault),
+          assert.deepEqual(runSavedArgument(actual, first, second, accept, mode, fault, computeShared),
+            runSavedArgument(expected, first, second, accept, mode, fault, computeShared),
             `${name}/${first}/${second}/${accept}/${mode}/${fault}`);
           ++savedArgumentComparisons;
         }

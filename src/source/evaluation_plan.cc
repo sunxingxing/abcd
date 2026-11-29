@@ -1454,14 +1454,22 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
   if (plan.work > allowance.work) return Error::kWorkLimit;
   if (plan.allocated_bytes > allowance.bytes) return Error::kResourceLimit;
   const auto base_bytes = plan.allocated_bytes;
-  bool unmet = false;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    if (plan.work == allowance.work) return Error::kWorkLimit;
-    ++plan.work; const analysis::OpId call{static_cast<std::uint32_t>(i)};
-    if (NeedsMemberReference(graph, plan, call))
-      if (const auto property = MemberProperty(graph, plan, call)) unmet |= !MemberReferenceInline(graph, plan, call, *property);
-  }
-  if (!unmet) return plan;
+  const auto pending_reference = [&](auto step) {
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      step();
+      const analysis::OpId call{static_cast<std::uint32_t>(i)};
+      if (NeedsMemberReference(graph, plan, call))
+        if (const auto property = MemberProperty(graph, plan, call);
+            property && !MemberReferenceInline(graph, plan, call, *property)) return true;
+    }
+    return false;
+  };
+  try {
+    if (!pending_reference([&] {
+      if (plan.work == allowance.work) throw Error::kWorkLimit;
+      ++plan.work;
+    })) return plan;
+  } catch (Error error) { return error; }
   // Keep a downstream grant if a rejected sub-proof cannot report partial work.
   // No completed schedule is retried; source publication still runs fresh flow.
   const auto grant = (allowance.work - plan.work) / 2;
@@ -1485,9 +1493,33 @@ std::variant<EvaluationPlan, EvaluationFailure> FinishResultSavedEvaluation(
       // The published plan retains only its checked schedule. The proposal
       // and its proof scratch have gone out of scope before full replay.
       checked.Release(checked.ActiveBytes() - (plan.allocated_bytes - base_bytes));
-      const auto verified = VerifyPhasedEvaluationPlan(graph, plan, checked.Remaining(), for_of, exception_regions);
-      if (const auto* failure = std::get_if<EvaluationFailure>(&verified)) throw *failure;
-      checked.Step(std::get<std::uint64_t>(verified));
+      bool adopted = false;
+      if (plan.phase_selection_placement != PhaseSelectionPlacement::kStatements &&
+          pending_reference([&] { checked.Step(); })) {
+        // A completed inner Reference can unlock an outer one. Reserve work
+        // to keep the original result composition if the joint proof refuses.
+        auto grant = checked.Remaining();
+        grant.work /= 2;
+        TreeCheckBudget trial(grant);
+        plan.result_saved->selection_prefixes = true;
+        try {
+          adopted = TryResultSavedSelections(graph, plan, trial, for_of, exception_regions);
+        } catch (const EvaluationFailure&) {
+          trial.Step(trial.Remaining().work);
+        } catch (Error) {
+          trial.Step(trial.Remaining().work);
+        } catch (TreeStructureError) {
+          trial.Step(trial.Remaining().work);
+        }
+        plan.result_saved->selection_prefixes = adopted;
+        checked.Step(trial.Work());
+        if (adopted) checked.Admit(trial.ActiveBytes(), 1);
+      }
+      if (!adopted) {
+        const auto verified = VerifyPhasedEvaluationPlan(graph, plan, checked.Remaining(), for_of, exception_regions);
+        if (const auto* failure = std::get_if<EvaluationFailure>(&verified)) throw *failure;
+        checked.Step(std::get<std::uint64_t>(verified));
+      }
     }
     plan.work += checked.Work() * 2;
     return plan;

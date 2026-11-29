@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <tuple>
+#include <type_traits>
 
 #include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_edits.h"
@@ -1787,6 +1788,9 @@ class OperandSelections {
     std::optional<OpId> prefix_guard;
     std::optional<OpId> earlier_result;
     std::optional<OpId> chained_consumer;
+    std::optional<OpId> saved_root;
+    const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
+        ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
     const auto record = [&](OpId id, UseId input, bool checked) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
@@ -1800,7 +1804,7 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && !prefix_guard && !earlier_result && (!checked_operand || ordered)) ||
+      if (at == end) return (!literal && !prefix_guard && !earlier_result && !saved_root && (!checked_operand || ordered)) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
@@ -1888,6 +1892,22 @@ class OperandSelections {
           continue;
         }
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
+        if (saved_root == id) saved_root.reset();
+        else if (!saved_roots.empty()) {
+          const auto root = roots_[id.value];
+          if (saved_root && root != *saved_root && !Pure(op))
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          if (root != id && !Pure(op)) {
+            budget_.Step(std::bit_width(saved_roots.size()));
+            if (std::binary_search(saved_roots.begin(), saved_roots.end(), root)) {
+              // The saved subtree already proves the exact first read and
+              // internal event order. This corridor still has to reach its
+              // root and match every original event's exception dispatch.
+              saved_root = root;
+              continue;
+            }
+          }
+        }
         // The proved pair has one source evaluation. Its raw guard must be
         // visited on this same corridor, with the enclosing call's dispatch.
         if (prefix_guard == id) { prefix_guard.reset(); continue; }
@@ -2259,8 +2279,68 @@ std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram
   OperandSelections proof(graph, plan, budget, regions);
   auto bindings = proof.Bindings(regions); proof.Account(); return bindings;
 }
+namespace {
+// Result composition and selection own separate parts of the evaluation
+// plan. Until their joint replay succeeds, journal only the touched slots.
+class SelectionPublication {
+ public:
+  SelectionPublication(EvaluationPlan& plan, TreeCheckBudget& budget, std::size_t saved_count)
+      : plan_(plan), budget_(budget), first_(plan.phase_selections.empty()) {
+    std::vector<ValueId> saved;
+    budget_.Admit(saved_count, sizeof(ValueId)); saved.reserve(saved_count);
+    budget_.Admit(saved.capacity() - saved_count, sizeof(ValueId));
+    budget_.Step(plan_.saved_selections.size());
+    saved.assign(plan_.saved_selections.begin(), plan_.saved_selections.end());
+    saved.swap(plan_.saved_selections); previous_saved_ = std::move(saved);
+  }
+  ~SelectionPublication() {
+    if (accepted_) return;
+    for (auto at = undo_.rbegin(); at != undo_.rend(); ++at)
+      std::visit([](const auto& edit) { *edit.slot = edit.original; }, *at);
+    if (previous_rows_) plan_.phase_selections = std::move(*previous_rows_);
+    plan_.saved_selections = std::move(previous_saved_);
+    if (first_) {
+      plan_.logical_values = decltype(plan_.logical_values){};
+      plan_.phase_transports = decltype(plan_.phase_transports){};
+      plan_.phase_prefixes = decltype(plan_.phase_prefixes){};
+      plan_.phase_references = decltype(plan_.phase_references){};
+      plan_.phase_children = decltype(plan_.phase_children){};
+    }
+  }
+  template <class Slot> void Assign(Slot& slot, Slot value) {
+    if (slot == value) return;
+    if (undo_.size() == undo_.capacity()) {
+      const auto capacity = undo_.empty() ? 1 : undo_.capacity() * 2;
+      Require(capacity > undo_.size());
+      budget_.Admit(capacity, sizeof(Undo)); undo_.reserve(capacity);
+      budget_.Admit(undo_.capacity() - capacity, sizeof(Undo));
+      budget_.Release(undo_.size() * sizeof(Undo));
+    }
+    undo_.emplace_back(Edit<Slot>{&slot, slot});
+    slot = value;
+  }
+  void Rows(std::vector<PhaseSelectionOperand>&& rows) {
+    previous_rows_.emplace(std::move(plan_.phase_selections));
+    plan_.phase_selections = std::move(rows);
+  }
+  void Accept() {
+    budget_.Release(undo_.capacity() * sizeof(Undo)); accepted_ = true;
+  }
+ private:
+  template <class Slot> struct Edit { Slot* slot; Slot original; };
+  using Undo = std::variant<Edit<OpEvaluation>, Edit<std::optional<OpId>>, Edit<std::optional<UseId>>>;
+  EvaluationPlan& plan_;
+  TreeCheckBudget& budget_;
+  bool first_, accepted_ = false;
+  std::vector<Undo> undo_;
+  std::vector<ValueId> previous_saved_;
+  std::optional<std::vector<PhaseSelectionOperand>> previous_rows_;
+};
+}
+
 static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan,
-    std::vector<PhaseSelectionOperand> operands, TreeCheckBudget& budget) {
+    std::vector<PhaseSelectionOperand> operands, TreeCheckBudget& budget,
+    SelectionPublication* publication = nullptr) {
   if (operands.empty()) return;
   if (plan.phase_selections.empty()) {
     budget.Array(plan.logical_values, graph.values.size());
@@ -2269,6 +2349,19 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
     budget.Array(plan.phase_references, graph.ops.size());
     budget.Array(plan.phase_children, graph.ops.size());
   }
+  const auto assign = [&]<class T>(T& slot, std::type_identity_t<T> value) {
+    if (publication) publication->Assign(slot, value);
+    else slot = value;
+  };
+  const auto place = [&](OpId op, OpEvaluation placement) {
+    if (publication) {
+      auto& original = plan.result_saved->original[op.value];
+      // A slot already replaced by result composition retains that owner.
+      Require(original == plan.operations[op.value]);
+      assign(original, placement);
+    }
+    assign(plan.operations[op.value], placement);
+  };
   auto existing = plan.phase_selections.begin();
   for (std::size_t i = 0; i < operands.size(); ++i) {
     budget.Step(); const auto& selected = operands[i];
@@ -2278,60 +2371,69 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
       continue;
     }
     if (selected.saved) {
-      budget.Admit(1, sizeof(ValueId)); plan.saved_selections.push_back(selected.value);
+      if (!publication) budget.Admit(1, sizeof(ValueId));
+      plan.saved_selections.push_back(selected.value);
     }
     if (const auto* reference = std::get_if<PhaseCallReference>(&selected.owner)) {
       const auto callee = reference->callee.value;
       const auto input = graph.ops[reference->call.value].first_use;
       Require(!plan.phase_prefixes[callee]);
       Require(!plan.phase_references[callee] || plan.phase_references[callee] == input);
-      plan.phase_references[callee] = input;
-      plan.operations[callee] = {EvaluationKind::kInline, input, {}};
+      assign(plan.phase_references[callee], input);
+      place(reference->callee, {EvaluationKind::kInline, input, {}});
     }
     for (const auto& operand : selected.operands) {
       budget.Step();
       const auto id = operand.producer.value;
       Require(!plan.phase_references[id] && !plan.phase_prefixes[id]);
-      plan.phase_references[id] = operand.argument;
-      plan.operations[id] = {EvaluationKind::kInline, operand.argument, {}};
+      assign(plan.phase_references[id], operand.argument);
+      place(operand.producer, {EvaluationKind::kInline, operand.argument, {}});
     }
     for (const auto& ancestor : selected.ancestors) {
       budget.Step(); Require(!plan.phase_references[ancestor.callee.value] ||
           plan.phase_references[ancestor.callee.value] == graph.ops[ancestor.call.value].first_use);
-      plan.phase_references[ancestor.callee.value] = graph.ops[ancestor.call.value].first_use;
-      plan.operations[ancestor.callee.value] = {EvaluationKind::kInline, graph.ops[ancestor.call.value].first_use, {}};
+      const auto input = graph.ops[ancestor.call.value].first_use;
+      assign(plan.phase_references[ancestor.callee.value], input);
+      place(ancestor.callee, {EvaluationKind::kInline, input, {}});
     }
     for (const auto prefix : selected.prefix) {
       budget.Step(); Require(!plan.phase_prefixes[prefix.value] && plan.operations[prefix.value].kind == EvaluationKind::kRoot);
-      plan.phase_prefixes[prefix.value] = selected.branch;
+      assign(plan.phase_prefixes[prefix.value], selected.branch);
     }
     for (const auto tail : selected.trailing) {
       budget.Step(); Require(!plan.phase_prefixes[tail.value] && plan.operations[tail.value].kind == EvaluationKind::kRoot);
-      plan.phase_prefixes[tail.value] = selected.branch;
+      assign(plan.phase_prefixes[tail.value], selected.branch);
     }
     for (const auto& prefix : selected.condition_prefixes) {
       budget.Step(); const auto id = prefix.operation.value;
       Require(!plan.phase_prefixes[id] && plan.operations[id].kind == EvaluationKind::kRoot);
-      plan.phase_prefixes[id] = prefix.branch;
+      assign(plan.phase_prefixes[id], prefix.branch);
     }
     if (const auto* arm = std::get_if<PhaseSelectionArm>(&selected.owner)) {
       Require(!selected.input && !selected.transport && !plan.phase_children[selected.branch.value]);
-      plan.phase_children[selected.branch.value] = arm->parent;
+      assign(plan.phase_children[selected.branch.value], arm->parent);
       continue;
     }
     Require(selected.input && !plan.logical_values[selected.value.value]);
-    plan.logical_values[selected.value.value] = selected.branch;
+    assign(plan.logical_values[selected.value.value], selected.branch);
     const auto input = selected.transport ? graph.ops[selected.transport->value].first_use : selected.input;
-    plan.operations[selected.branch.value] = {EvaluationKind::kLogicalValue, input, {}};
+    place(selected.branch, {EvaluationKind::kLogicalValue, input, {}});
     if (selected.transport) {
       Require(!plan.phase_transports[selected.transport->value]);
-      plan.phase_transports[selected.transport->value] = selected.input;
-      plan.operations[selected.transport->value] = {EvaluationKind::kInline, selected.input, {}};
+      assign(plan.phase_transports[selected.transport->value], selected.input);
+      place(*selected.transport, {EvaluationKind::kInline, selected.input, {}});
     }
   }
   budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
   std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
-  plan.phase_selections = std::move(operands);
+  if (publication) publication->Rows(std::move(operands));
+  else plan.phase_selections = std::move(operands);
+}
+static std::size_t SelectionOperandBytes(const PhaseSelectionOperand& row) {
+  return (row.prefix.capacity() + row.trailing.capacity()) * sizeof(OpId) +
+      row.condition_prefixes.capacity() * sizeof(ConditionPrefix) +
+      row.ancestors.capacity() * sizeof(PhaseCallReference) +
+      row.operands.capacity() * sizeof(PhaseArgumentOperand);
 }
 void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   // Forward labels own the transfers and their edge copies. Retain them
@@ -2385,10 +2487,7 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
   retained += operands.capacity() * sizeof(PhaseSelectionOperand);
   for (const auto& row : operands) {
     budget.Step();
-    retained += (row.prefix.capacity() + row.trailing.capacity()) * sizeof(OpId) +
-        row.condition_prefixes.capacity() * sizeof(ConditionPrefix) +
-        row.ancestors.capacity() * sizeof(PhaseCallReference) +
-        row.operands.capacity() * sizeof(PhaseArgumentOperand);
+    retained += SelectionOperandBytes(row);
   }
   budget.Release(budget.ActiveBytes() - before - retained);
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
@@ -2534,6 +2633,65 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   if (!keeps_sealed(operands)) return false;
   refresh_sealed(operands);
   return true;
+}
+bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+  Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
+  std::vector<PhaseSelectionOperand> operands;
+  {
+    std::optional<ReferenceArguments> arguments;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    if (regions.empty()) return false;
+    std::vector<std::optional<WorkBlockId>> joins;
+    for (const auto& row : plan.phase_selections) {
+      budget.Step();
+      if (!row.composed_join) continue;
+      budget.Array(joins, graph.uses.size());
+      IncludeSealedJoins(plan, joins, budget);
+      break;
+    }
+    OperandSelections proof(graph, plan, budget, regions);
+    operands = proof.CheckAll(regions, arguments, joins);
+    proof.Account();
+  }
+  if (operands.size() <= plan.phase_selections.size()) return false;
+  const auto& roots = plan.result_saved->composition.roots;
+  const auto borrowed = [&](OpId op) {
+    budget.Step(std::bit_width(roots.size()));
+    return std::binary_search(roots.begin(), roots.end(), op);
+  };
+  auto sealed = plan.phase_selections.begin();
+  auto saved_count = plan.saved_selections.size();
+  bool uses_saved_root = false;
+  auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
+  for (const auto& row : operands) {
+    budget.Step(row.prefix.size() + row.trailing.size() + row.condition_prefixes.size() +
+        row.ancestors.size() + row.operands.size() + 1);
+    retained += SelectionOperandBytes(row);
+    if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
+      if (*sealed != row) return false;
+      ++sealed;
+      continue;
+    }
+    saved_count += row.saved;
+    uses_saved_root |= std::any_of(row.prefix.begin(), row.prefix.end(), borrowed) ||
+        std::any_of(row.operands.begin(), row.operands.end(), [&](const auto& operand) { return borrowed(operand.producer); });
+  }
+  if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
+  budget.Release(budget.ActiveBytes() - retained);
+  SelectionPublication publication(plan, budget, saved_count);
+  ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
+  const auto verified = VerifyPhasedEvaluationPlan(graph, plan, budget.Remaining(), for_of, exception_regions);
+  if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
+    budget.Step(*work);
+    publication.Accept();
+    plan.allocated_bytes += budget.ActiveBytes();
+    return true;
+  }
+  // A rejected complete replay does not report partial work.
+  budget.Step(budget.Remaining().work);
+  return false;
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements || plan.phase_selections.empty());

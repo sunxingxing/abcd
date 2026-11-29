@@ -65,6 +65,17 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
          CheckedReadPlacement(plan, pair.read) == CheckedReadOwner::kRoot))
       checked_read(pair.guard, pair.read);
   }
+  if (plan.result_saved && plan.result_saved->selection_prefixes)
+    for (const auto& operand : plan.result_saved->composition.operands) {
+      budget.Step();
+      const auto input = operand.placement.consumer;
+      Require(operand.producer.value < parents.size() && input && input->value < graph.uses.size());
+      const auto* owner = std::get_if<OpId>(&graph.uses[input->value].owner);
+      Require(owner && owner->value < parents.size() && !parents[operand.producer.value]);
+      // The first read owns even a retained value's assignment. Later
+      // observations still read its binding and do not acquire another owner.
+      parents[operand.producer.value] = *owner;
+    }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (color[i] != Visit::kUnseen) continue;
     std::size_t depth = 0, at = i;
