@@ -16,14 +16,20 @@ const fixtures = {
   finalizer: `try { ${attempt} } finally { finish(); }`,
   retry: "try { try { super(baseArg()); } catch (e) { caught(e); } read(this); } " +
     "catch (e) { if (alternate) throw e; super(baseArg()); }",
+  repeatedBinding: "while (again()) { super(baseArg()); try { observe(() => this); } catch (e) { caught(e); } }",
+  repeatedAlternatives: "while (again()) { if (alternate) super(baseArg()); else super(baseArg()); " +
+    "try { observe(() => this); } catch (e) { caught(e); } }",
+  protectedBinding: "while (again()) { try { super(baseArg()); } catch (e) { caught(e); } } " +
+    "const receiver = this; observe(() => this); return receiver;",
 };
 
-async function observe(source, fail, alternate, replace) {
+async function observe(source, fail, alternate, replace, steps) {
   const trace = [];
   const sentinel = Object.freeze({});
   const actualArg = Object.freeze({});
   const replacement = Object.freeze({});
   let actual;
+  let calls = 0;
   const event = (name, detail) => {
     trace.push(detail === undefined ? name : [name, detail]);
     if (name === fail) throw sentinel;
@@ -35,15 +41,17 @@ async function observe(source, fail, alternate, replace) {
       constructor(argument) {
         assert.equal(new.target, Target);
         assert.equal(argument, actualArg);
-        event("base");
+        event(++calls === 1 ? "base" : "base again");
         actual = replace ? replacement : this;
         if (replace) return actual;
       }
     },
     baseArg() { event("argument"); return actualArg; },
+    again() { event("test"); return steps-- > 0; },
     after() { event("after"); },
     caught(error) { event("catch", errorKind(error)); },
     read(receiver) { assert.equal(receiver, actual); event("read"); },
+    observe(load) { assert.equal(load(), actual); event("observe"); },
     outer(error) { event("outer", errorKind(error)); },
     finish() { event("finally"); },
   });
@@ -64,6 +72,7 @@ const scratch = mkdtempSync(join(tmpdir(), "abcd-phased-receiver-joins-"));
 let comparisons = 0;
 try {
   for (const [name, body] of Object.entries(fixtures)) {
+    const repetition = name === "repeatedBinding" || name === "repeatedAlternatives" || name === "protectedBinding";
     const original = `export class Derived extends Base { constructor(alternate) { ${body} } }\n`;
     const input = join(scratch, name + ".js");
     writeFileSync(input, original);
@@ -75,20 +84,24 @@ try {
       execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
       const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_status !== 2);
-      // A new successful super can make the earlier receiver snapshot stale.
-      // Accept future recovery only if its traces pass the same oracle.
-      if (name === "retry" && record?.source_status === 3) {
+      // A new super can make an old snapshot stale. A caught binding failure
+      // also requires the exact catch snapshot, independently of call order.
+      if ((name === "retry" || name === "protectedBinding") && record?.source_status === 3) {
         assert.equal(record.source_failure.class, "unproved");
         continue;
       }
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
       const source = readFileSync(join(output, record.source), "utf8");
-      for (const fail of ["", "argument", "base", "after", "catch", "read", "outer", "finally"])
-        for (const alternate of [false, true]) for (const replace of [false, true]) {
-          assert.deepEqual(await observe(source, fail, alternate, replace),
-            await observe(original, fail, alternate, replace), `${name}/O${opt}/${fail}/${alternate}/${replace}`);
-          ++comparisons;
-        }
+      const failures = repetition ? ["", "argument", "base", "base again", "test", "observe", "catch"] :
+        ["", "argument", "base", "after", "catch", "read", "outer", "finally"];
+      for (const steps of repetition ? [0, 1, 2, 3] : [0])
+        for (const fail of failures)
+          for (const alternate of [false, true]) for (const replace of [false, true]) {
+            assert.deepEqual(await observe(source, fail, alternate, replace, steps),
+              await observe(original, fail, alternate, replace, steps),
+              `${name}/O${opt}/${steps}/${fail}/${alternate}/${replace}`);
+            ++comparisons;
+          }
     }
   }
 } finally {
