@@ -5,6 +5,46 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C03 选择实参及嵌套引用的归属（2026-11-29）
+
+- **首个失败与共性。** `f1505/899856` 的方法 900649 在 PC 2152
+  调用成员。该次调用的选择值 28 在调用之后仍有读取，只有唯一消费者的
+  实参归属会漏掉它，间接馈入该实参的选择值 27 因而丢失带副作用的条件臂。
+  发现条件臂后，内层已证明的调用 717 同时被登记为直接条件 719 和外层
+  条件 751 的前缀。解除重复后，PC 2872 的拼接实参还缺调用实参到其
+  谓词前缀的区间归属。三个首失败均有定向追踪。
+- **共用证明。** 候选发现沿既有 `SelectionDependencies` 索引传播
+  暂存实参的依赖，区分普通实参或字段的可达事实。由 `SaveSelectionAtArgument`
+  继续校验原始首次实参与后续读取。`Prefix` 跨越已证明内层调用时继承原前缀
+  归属，避免重复登记。`Composition::SelectionSpan` 沿已发布操作和精确实参
+  使用复用该区间，仍核对事件顺序、抛出位置及处理器。未新增拓扑或求解器。
+- **近邻与反例。** 名称和计算成员、普通与留存实参、纯测试与嵌套调用、
+  拼接前置求值及有无丢弃读取的 32 个 O0/O2 夹具中，7 个恢复，9 份
+  已有源码逐字节一致，16 个 O0 仍有更早的调用引用拒绝。9 项定向 CTest
+  通过，行为对照核对原成员、接收者、getter、先前实参的转值顺序和异常身份。
+- **定向语料。** 13 个文件的 650 条记录中，509 份已有源码逐字节一致，
+  141 条仍拒绝，其中 8 条推进到后续失败点。最高单进程 RSS 为
+  312,344,576 字节。早期把普通实参和暂存实参依赖混用的方案导致 9 条
+  回退，最终方案为两类候选保留独立标记，原先完成的记录均保留。
+- **匹配性能。** 交替执行各 7 次单 worker 逐记录采样。已完整对照
+  方法 893993 保持 7 次效果顺序查询、7 次实际求解，线程 CPU 中位数
+  1.508→1.370 毫秒。方法 900649 进入此前未执行的完整树校验，查询
+  64→153 次、求解 48→122 次，线程 CPU 26.034→49.992 毫秒。
+- **下一证明边界。** `CusCenterSeekCheckDialog` 已越过方法 900649 的
+  PC 2152 和 PC 2872，record 仍停在方法 900705 的 PC 974。新方法的
+  PC 839 先取得成员，PC 860 对捕获值执行 TDZ 守卫，后续条件选择在
+  原实参与回退实参之间选择。下一步核对守卫和条件消费归属，尚未证实
+  属于本轮已解决的同一条件。
+
+[留存实参的候选证据](../../../artifacts/build/corpus-follow/r39-seek-discard/dependency.trace)
+· [重复归属证据](../../../artifacts/build/corpus-follow/r39-seek-discard/duplicate.trace)
+· [拼接区间证据](../../../artifacts/build/corpus-follow/r39-seek-discard/compose.trace)
+· [夹具字节对比](../../../artifacts/build/corpus-follow/r39-seek-discard/fixture-compare.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r39-seek-discard/ctest-verified.log)
+· [定向语料对比](../../../artifacts/build/corpus-follow/r39-seek-discard/cohort-verified.log)
+· [交替性能采样](../../../artifacts/build/corpus-follow/r39-seek-discard/perf-interleaved.log)
+· [新首失败](../../../artifacts/build/corpus-follow/r39-seek-discard/verified.json)
+
 ## 语料回路 第 7 轮跟进 · C03 相位选择值的后续观测（2026-11-29）
 
 - **首个失败与共性。** `f1505/899856` 的 `CusCenterSeekCheckDialog`

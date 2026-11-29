@@ -1916,7 +1916,9 @@ class OperandSelections {
           // exact earlier operand and the same order check as other roots.
           if (const auto input = EarlierOperand(inner->call, call, limit, true)) {
             record(inner->call, *input, true);
-          } else {
+          } else if (!chain_prefix_[inner->call.value]) {
+            // Jumping over a proved call still uses the prefix ownership
+            // that would apply if this walk reached the call itself.
             if (count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
             prefix_[count++] = inner->call;
           }

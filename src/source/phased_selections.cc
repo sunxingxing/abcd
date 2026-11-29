@@ -65,6 +65,7 @@ struct DiscardedPhaseOrder {
 // a phi even when its other uses are tests of that selection. Follow original
 // dependencies once. Discovery does not grant ownership or movement; the
 // phase schedule must still prove every use, effect and exceptional exit.
+enum SelectionDependency : std::uint8_t { kArgumentOrField = 1, kRetainedArgument = 2 };
 std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const ReferenceArguments& arguments, TreeCheckBudget& budget) {
   using namespace analysis;
@@ -74,11 +75,6 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
   const auto argument_phi = [&](std::size_t i) {
     budget.Step(); return arguments.value_roots[i] && std::holds_alternative<PhiDefinition>(graph.values[i].origin);
   };
-  if (!fields) {
-    std::size_t i = 0;
-    while (i < graph.values.size() && !argument_phi(i)) ++i;
-    if (i == graph.values.size()) return seen;
-  }
   budget.Array(seen, graph.values.size());
   const auto retained = budget.ActiveBytes();
   {
@@ -86,24 +82,39 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
     std::vector<ValueId> queue;
     budget.Array(first, graph.values.size()); budget.Array(next, graph.uses.size());
     budget.Array(queue, graph.values.size());
-    for (std::size_t i = 0; i < graph.uses.size(); ++i) {
-      budget.Step(); const auto& use = graph.uses[i];
-      if (use.life != ValueLife::kLive || use.role != OperandRole::kPhiInput) continue;
-      if (const auto* owner = std::get_if<ValueId>(&use.owner)) {
-        next[i] = first[owner->value];
-        first[owner->value] = UseId{static_cast<std::uint32_t>(i)};
-      }
-    }
     std::size_t size = 0;
+    bool has_retained_arguments = false;
+    auto domain = kArgumentOrField;
     const auto mark = [&](ValueId value) {
-      if (seen[value.value]) return;
-      seen[value.value] = 1;
+      if (seen[value.value] & domain) return;
+      seen[value.value] |= domain;
       queue[size++] = value;
     };
     const auto add = [&](const OperandUse& use) {
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
       if (const auto* value = std::get_if<ValueId>(&operand)) mark(*value);
     };
+    for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+      budget.Step(); const auto& use = graph.uses[i];
+      if (use.life != ValueLife::kLive) continue;
+      if (use.role == OperandRole::kPhiInput) {
+        if (const auto* owner = std::get_if<ValueId>(&use.owner)) {
+          next[i] = first[owner->value];
+          first[owner->value] = UseId{static_cast<std::uint32_t>(i)};
+        }
+      } else if (use.role == OperandRole::kArgument) {
+        const auto operand = ResolveEvaluationOperand(plan, use.operand);
+        const auto* value = std::get_if<ValueId>(&operand);
+        // An eligible first argument can save a phi with later reads. It
+        // has a real argument occurrence even when it has no unique owner.
+        if (value && !arguments.value_roots[value->value] &&
+            std::holds_alternative<PhiDefinition>(graph.values[value->value].origin) &&
+            arguments.NeedsMemberArgument(graph, plan, use)) {
+          seen[value->value] |= kRetainedArgument;
+          has_retained_arguments = true;
+        }
+      }
+    }
     for (std::size_t i = 0; i < graph.values.size(); ++i)
       if (argument_phi(i)) mark(ValueId{static_cast<std::uint32_t>(i)});
     if (fields) for (const auto& object : plan.literals->objects) {
@@ -115,22 +126,33 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
         }
       }
     }
-    for (std::size_t i = 0; i < size; ++i) {
-      budget.Step();
-      const auto value = queue[i];
-      const auto& definition = graph.values[value.value];
-      if (const auto* result = std::get_if<OpResult>(&definition.origin)) {
-        const auto& op = graph.ops[result->op.value];
-        if (definition.domain.IsLanguage() && PhaseCorridors::ConsumesOperands(op.operation)) {
-          for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
-            budget.Step();
-            if (use.life == ValueLife::kLive && use.purpose == ReadPurpose::kOperand) add(use);
+    const auto propagate = [&] {
+      for (std::size_t i = 0; i < size; ++i) {
+        budget.Step();
+        const auto value = queue[i];
+        const auto& definition = graph.values[value.value];
+        if (const auto* result = std::get_if<OpResult>(&definition.origin)) {
+          const auto& op = graph.ops[result->op.value];
+          if (definition.domain.IsLanguage() && PhaseCorridors::ConsumesOperands(op.operation)) {
+            for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) {
+              budget.Step();
+              if (use.life == ValueLife::kLive && use.purpose == ReadPurpose::kOperand) add(use);
+            }
           }
         }
+        for (auto input = first[value.value]; input; input = next[input->value]) {
+          budget.Step(); add(graph.uses[input->value]);
+        }
       }
-      for (auto input = first[value.value]; input; input = next[input->value]) {
-        budget.Step(); add(graph.uses[input->value]);
+    };
+    propagate();
+    if (has_retained_arguments) {
+      size = 0;
+      domain = kRetainedArgument;
+      for (std::uint32_t i = 0; i < seen.size(); ++i) {
+        budget.Step(); if (seen[i] & kRetainedArgument) queue[size++] = ValueId{i};
       }
+      propagate();
     }
   }
   budget.Release(budget.ActiveBytes() - retained);
@@ -278,6 +300,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       if (use.life == ValueLife::kLive && ancestry.NeedsMemberArgument(graph, evaluation, use)) return true;
     }
     return false;
+  };
+  const auto argument_dependency = [&](ValueId value, SelectionDependency demand) {
+    if (!selection_dependencies)
+      selection_dependencies = SelectionDependencies(graph, evaluation, references(), budget);
+    return ((*selection_dependencies)[value.value] & demand) != 0;
   };
   // An inert arm forwards an original available binding. Resolve verified
   // copy aliases once; preserve the first phi/catch materialization and
@@ -741,11 +768,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (nest && arm_prefixes.empty() && !(yes->child ? Undefined(no->value) : Undefined(yes->value))) {
       if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
       const auto& ancestry = references();
-      if (!ancestry.value_roots[yes->merged.value]) {
-        if (!selection_dependencies)
-          selection_dependencies = SelectionDependencies(graph, evaluation, ancestry, budget);
-        if (selection_dependencies->empty() || !(*selection_dependencies)[yes->merged.value]) return;
-      }
+      if (!ancestry.value_roots[yes->merged.value] && !argument_dependency(yes->merged, kArgumentOrField)) return;
     }
     const auto join = graph.edges[yes->edge.value].target;
     const auto* merged = std::get_if<PhiDefinition>(&graph.values[yes->merged.value].origin);
@@ -756,8 +779,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     region.copy_arms = copies[yes->edge.value] > 1 || copies[no->edge.value] > 1;
     if (region.copy_arms && (nest || !yes->pure || !no->pure || yes->child || no->child ||
         leaves != uses[yes->merged.value] || yes_leaves != yes->leaves)) return;
+    // A saved argument's own dependency closure can contain a candidate
+    // selection with discarded effects. General field/argument reachability
+    // does not identify this first-use route or justify changing its placement.
     if ((!arm_effects.empty() || effect_count) &&
-        (region.copy_arms || uses[yes->merged.value] != leaves || !blocked_argument(region.merged))) return;
+        (region.copy_arms || uses[yes->merged.value] != leaves ||
+         (!blocked_argument(region.merged) && !argument_dependency(region.merged, kRetainedArgument)))) return;
     if (!arm_effects.empty()) {
       budget.Array(region.arm_effects, arm_effects.size());
       std::copy(arm_effects.begin(), arm_effects.end(), region.arm_effects.begin());
