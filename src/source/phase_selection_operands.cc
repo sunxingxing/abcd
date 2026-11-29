@@ -115,6 +115,13 @@ class OperandSelections {
       budget.Step(); const auto& use = graph.uses[i];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
           IsArrayCursorInput(graph, plan, use)) continue;
+      if (i < plan.assignment_values.size() && plan.assignment_values[i]) {
+        const auto placement = BeforeLogicalFusion(graph, plan, plan.assignment_values[i]->value);
+        // An already placed assignment produces this occurrence. Its RHS
+        // remains the selected value's observation in the original graph.
+        if (placement.kind == EvaluationKind::kInline &&
+            placement.consumer == UseId{static_cast<std::uint32_t>(i)}) continue;
+      }
       if (const auto* op = std::get_if<OpId>(&use.owner)) {
         const auto kind = BeforeLogicalFusion(graph, plan, op->value).kind;
         if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure) continue;
@@ -1265,6 +1272,7 @@ class OperandSelections {
       budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
     }
     budget_.Array(selected.condition_prefixes, count); count = 0;
+    std::size_t covered_effects = 0;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
       budget_.Step(); const auto branch = region.conditions[c].branch;
       const auto range = predicates_.ranges[branch.value];
@@ -1278,11 +1286,14 @@ class OperandSelections {
             corridors_.NeedsLocalStage(id) ||
             (EvaluationMayThrow(graph_, plan_, id) &&
              !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : selected.execution))) return false;
-        selected.condition_prefixes[count++] = {id, branch};
+        const ConditionPrefix prefix{id, branch};
+        selected.condition_prefixes[count++] = prefix;
+        if (covered_effects < region.condition_effect_candidates.size() &&
+            region.condition_effect_candidates[covered_effects] == prefix) ++covered_effects;
       }
     }
     selected.condition_prefixes.resize(count);
-    return true;
+    return covered_effects == region.condition_effect_candidates.size();
   }
   void Account() {
     budget_.Step(phase_budget_.Cost().work - accounted_work_);

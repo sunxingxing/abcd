@@ -199,6 +199,47 @@ function runDiscardedArm(run, first, second, mode, fault) {
   }
 }
 
+function runAssignedSelection(factory, first, input, fault) {
+  const events = [];
+  const marker = {};
+  const token = {};
+  const initial = {};
+  const describe = value => value === initial ? "initial" : value === token ? "token" : value;
+  const touch = (label, value) => {
+    events.push([label, describe(read())]);
+    if (events.length === fault) throw marker;
+    return value;
+  };
+  const ops = {
+    get outer() {
+      return touch("get outer", function (value, last) {
+        assert.equal(this, ops);
+        assert.equal(last, null);
+        assert.equal(value, read());
+        return touch("invoke", describe(value));
+      });
+    },
+    same(_value, nil) {
+      assert.equal(this, ops);
+      assert.equal(nil, null);
+      return touch("test first", first);
+    },
+    get test() { return touch("test second"); },
+    get arm() { return touch("read selected arm"); },
+    key() { return touch("key", "selected"); },
+    failed(error) {
+      assert.equal(error, marker);
+      events.push(["catch", describe(read())]);
+      return "caught";
+    },
+  };
+  const [run, read] = factory(ops, initial);
+  const value = input === "undefined" ? undefined : {
+    get selected() { return touch("read value", token); },
+  };
+  return {value: run(value), events, saved: describe(read())};
+}
+
 function loadArmFixture(text) {
   // Bind the same test dependency at the module boundary of both programs.
   assert.match(text, /^import (?:lazy )?\{ skin \} from "demo-skin";/m);
@@ -366,6 +407,10 @@ try {
       "dictionary[inner.next(seed)]", false, null, 1, true],
     ["protected_both_prefixes", "inner.probe(seed, (inner.tail, undefined))", "(inner.tail, undefined)",
       "dictionary[inner.next(seed)]", false, null, 1, true],
+    ["protected_scalar_prefix", "(inner.tail, selected === true)", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", false, null, 1, true],
+    ["protected_interleaved_scalar", "inner.test === (inner.discard(), true)", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", true, null, 1, true],
   ]) {
     let argument = `(inner.probe(seed, null) || ${rightTest}) ? ${consequent} : ${alternate}`;
     const member = enclosing ? "receiver[inner.key]" : "receiver.invoke";
@@ -404,6 +449,36 @@ try {
     }
   }
   console.log(`${discardedComparisons} discarded-arm reference behavior comparisons`);
+  const assignmentSource = `export function factory(ops, saved) {
+    return [function run(x) {
+      try {
+        return ops.outer(saved = ((ops.same(x, null) || (ops.test, x === undefined))
+          ? (ops.arm, undefined) : x[ops.key()]), null);
+      } catch (error) { return ops.failed(error); }
+    }, () => saved];
+  }`;
+  const assignmentInput = join(scratch, "selected_assignment.js");
+  const assignmentOutput = join(scratch, "selected_assignment");
+  const assignmentAbc = `${assignmentOutput}.abc`;
+  writeFileSync(assignmentInput, assignmentSource);
+  execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+    "--target-api-version=18", "--opt-level=2", `--output=${assignmentAbc}`, assignmentInput]);
+  execFileSync(decompiler, [assignmentAbc, assignmentOutput, "--debug-artifacts"]);
+  const assignmentRecord = JSON.parse(readFileSync(join(assignmentOutput, "manifest.json"), "utf8"))
+    .records.find(row => row.source_status !== 2);
+  assert.ok(assignmentRecord?.source_complete, JSON.stringify(assignmentRecord?.source_failure));
+  const {factory: expectedAssignment} = await import(`data:text/javascript,${encodeURIComponent(assignmentSource)}`);
+  const {factory: actualAssignment} = await import(pathToFileURL(join(assignmentOutput, assignmentRecord.source)));
+  let assignmentComparisons = 0;
+  for (const [first, input] of [[true, "object"], [false, "undefined"], [false, "object"]]) {
+    const success = runAssignedSelection(expectedAssignment, first, input, 0);
+    for (let fault = 0; fault <= success.events.length; ++fault) {
+      assert.deepEqual(runAssignedSelection(actualAssignment, first, input, fault),
+        runAssignedSelection(expectedAssignment, first, input, fault), `selected assignment/${first}/${input}/${fault}`);
+      ++assignmentComparisons;
+    }
+  }
+  console.log(`${assignmentComparisons} selected-assignment behavior comparisons`);
   let armComparisons = 0;
   for (const [fields, lazy] of [
     [["selected", "unselected"], true],

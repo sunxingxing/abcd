@@ -211,6 +211,18 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   }
   std::optional<SelectionScopeMeet> scopes;
   if (!regions.empty()) scopes.emplace(graph.ops.size(), regions, budget);
+  for (const auto& region : regions) {
+    for (const auto& effect : region.condition_effect_candidates) {
+      budget.Step(); const auto site = effect.operation.value;
+      // A discarded root has no outward value-use edge. Its unique linear
+      // test path supplies the proposed destination instead. The same order
+      // and scope checks below still govern every published prefix.
+      Require(!foreign[site] && !pending[site] && roots[site] == effect.operation &&
+          (!destinations[site] || destinations[site] == effect.branch));
+      candidates[site] = 1;
+      destinations[site] = effect.branch;
+    }
+  }
   // Reverse-use Kahn equations: every external consumer must resolve to the
   // same terminal enclosure, joining nested consumers at their common owner.
   // Multiple observations inside that owner are allowed;
@@ -219,7 +231,10 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
     if (roots[i] != id) continue;
-    if (!candidates[i] || foreign[i] || !pending[i]) { destinations[i] = id; queue[end++] = id; }
+    if (!candidates[i] || foreign[i] || !pending[i]) {
+      if (!destinations[i]) destinations[i] = id;
+      queue[end++] = id;
+    }
   }
   while (begin < end) {
     budget.Step(); const auto target = queue[begin++];

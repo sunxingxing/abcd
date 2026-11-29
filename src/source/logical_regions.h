@@ -117,6 +117,9 @@ struct SelectionRegion {
   // source control. Empty on the root; child prefixes stay in selected arms.
   std::optional<std::vector<analysis::OpId>> original_prefix;
   std::vector<ConditionPrefix> original_condition_prefixes;
+  // Discarded roots found on the original path to a short-circuit test.
+  // The phased prefix index must still prove their placement and dispatch.
+  std::vector<ConditionPrefix> condition_effect_candidates;
   // Semantic components survive either existing selection representation.
   // Source verification publishes them once; recovery never re-reads opcodes.
   std::vector<SelectionPureTest> tests;

@@ -1,4 +1,5 @@
 #include "assignment_values.h"
+#include "../analysis/value_edits.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 namespace abcd::source {
@@ -25,6 +26,7 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       }
     }
     const auto* arrays = ArrayInitializations(plan);
+    bool copied_stores = false;
     for (std::size_t u = 0; u < graph.uses.size(); ++u) {
       budget.Step(); const auto& use = graph.uses[u];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
@@ -63,14 +65,30 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       }
       const bool stored = !declaration && shape && shape->assignment_result == use.role && !op.result &&
           use.purpose == ReadPurpose::kOperand;
+      const bool copy = plan.flow == EvaluationFlow::kPhased &&
+          std::holds_alternative<PhiDefinition>(graph.values[value->value].origin) &&
+          std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op) &&
+          op.result && op.use_count == 1 && use.purpose == ReadPurpose::kOperand;
       if (stored) item.store = UseId{static_cast<std::uint32_t>(u)};
-      else if (shape && use.purpose == ReadPurpose::kOperand && u >= op.first_use.value &&
+      else if (shape && (!copy || !item.consumer) && use.purpose == ReadPurpose::kOperand && u >= op.first_use.value &&
           u - op.first_use.value < op.use_count &&
           !CheckEvaluationUse(graph, use, *shape, static_cast<std::uint32_t>(u - op.first_use.value)))
         // A stored value may feed any ordinary expression operand. Candidate
         // identity is independent of its composition (e.g. arithmetic, a key or
         // a call argument); fresh scheduling still proves write-before-consumer.
         item.consumer = UseId{static_cast<std::uint32_t>(u)};
+      if (copy && !item.store) item.store = UseId{static_cast<std::uint32_t>(u)};
+      copied_stores |= copy;
+    }
+    if (copied_stores) for (auto& item : counts) {
+      budget.Step();
+      if (item.count != kStoreAndConsumerUses || !item.consumer || !item.store) continue;
+      const auto& store = graph.ops[std::get<OpId>(graph.uses[item.store->value].owner).value];
+      if (!std::holds_alternative<ValueCopy>(store.operation)) continue;
+      // The copy remains the original read in the RHS. Relate the two
+      // observations only when no other effective use of its value exists.
+      const auto& copy = counts[ResolveEvaluationValue(plan, *store.result).value];
+      item.store = item.consumer != item.store && copy.count == 1 ? copy.store : std::nullopt;
     }
   }
   budget.Release(budget.ActiveBytes() - retained);
