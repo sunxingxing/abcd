@@ -317,6 +317,43 @@ function runSavedArgument(run, first, second, accept, mode, fault, computeShared
   return {events, result: result === item ? "item" : result};
 }
 
+function observeRetainedArgument(run, picked, hasSection, fault) {
+  const events = [];
+  const marker = {};
+  const touch = (event, value) => {
+    events.push(event);
+    if (event === fault) throw marker;
+    return value;
+  };
+  const section = {
+    get get() {
+      return touch("optional getter", function (key) {
+        assert.equal(this, section);
+        return touch("optional call", key);
+      });
+    },
+  };
+  const ops = {
+    config() { return touch("select", picked); },
+    method() { return touch("method key", "outer"); },
+    get outer() {
+      picked = "changed by getter";
+      return touch("lookup", function (saved, last) {
+        assert.equal(this, ops);
+        return touch("invoke", [saved, last]);
+      });
+    },
+    section() { return touch("section", hasSection ? section : undefined); },
+    finish(result, saved) { return touch("finish", [result, saved]); },
+    failed(error, saved) {
+      assert.equal(error, marker);
+      return ["caught", saved];
+    },
+  };
+  const result = run(ops, hasSection, "choice", "fallback");
+  return {events, result};
+}
+
 function loadArmFixture(text) {
   // Bind the same test dependency at the module boundary of both programs.
   assert.match(text, /^import (?:lazy )?\{ skin \} from "demo-skin";/m);
@@ -731,6 +768,43 @@ try {
     }
   }
   console.log(`${savedArgumentComparisons} saved-argument behavior comparisons`);
+  let retainedComparisons = 0;
+  for (const [name, select] of [
+    ["nullish", "ops.config() ?? initial"],
+    ["conditional", "flag ? ops.config() : initial"],
+  ]) for (const computed of [false, true]) {
+    const source = `export function run(ops, flag, item, initial) {
+      let selected;
+      try {
+        selected = ${select};
+        const result = ${computed ? "ops[ops.method()]" : "ops.outer"}(selected, ops.section()?.get(item));
+        return ops.finish(result, selected);
+      } catch (error) { return ops.failed(error, selected); }
+    }`;
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const label = `retained-${name}-${computed}`;
+    const input = join(scratch, label + ".js");
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, `${label}-O${opt}`), abc = output + ".abc";
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+        "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const picked of [undefined, null, false, 0, "selected"])
+        for (const hasSection of [false, true])
+          for (const fault of [null, "select", "method key", "lookup", "section", "optional getter", "optional call", "invoke", "finish"]) {
+            assert.deepEqual(observeRetainedArgument(actual, picked, hasSection, fault),
+              observeRetainedArgument(expected, picked, hasSection, fault),
+              `${label}/O${opt}/${picked}/${hasSection}/${fault}`);
+            ++retainedComparisons;
+          }
+    }
+  }
+  console.log(`${retainedComparisons} retained-argument behavior comparisons`);
   let armComparisons = 0;
   for (const [fields, lazy] of [
     [["selected", "unselected"], true],

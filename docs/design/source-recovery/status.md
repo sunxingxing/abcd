@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮 · C03 保留 getter 之前已完成的选择（2026-11-29）
+
+- **首个失败与共性。** `f1574/18248456` 的方法 18248847 在 PC 2075
+  执行第一实参的选择分支，随后在 PC 2096 读取 `resolveLevels`。
+  第二实参计算涉及 PC 2127 的可选调用分支。`d898d4bf` 的多用途
+  保存候选只用正常 Commit 支配后续读取，因而把已在 getter 之前可用的
+  第一实参也放入调用区间。前缀在第二实参的分支拒绝。独立二分定位
+  到 `d898d4bf`，主仓在 `06cb2bc4` 复现同一位置和原因。
+- **适用范围与证明所有者。** `SaveSelectionAtArgument` 复用普通实参
+  已使用的 `RetainedBeforeReference`。已有绑定在成员读取处可用时，
+  保留原选择位置。确实在实参内产生的值继续由正常 Commit 支配所有
+  后续观察，完整引用区间仍各自验证顺序、接收者和异常条件。没有新增
+  构图、邻接复制或求解。
+- **近邻和反例。** 720 组 O0/O2 行为对照覆盖条件和空值合并、命名和
+  计算成员、可选调用、getter 更新候选值及 catch 读取。112 个匹配
+  编译变体中 104 个既有完整结果逐字节一致，8 个 O0 实参内保存变体
+  保持原拒绝。实际语料验证了原先加入的实参内保存路径，`f1505/547837`
+  和 `f1505/552097` 仍完整，源码逐字节一致。
+- **匹配验证。** 抖音的 `i790.ets` 恢复为完整，28,128 字节，SHA-256
+  与独立第 8 轮基线相同，ArkTS 源码通过现有语法检查。另回放 40 个文件、
+  3,052 条记录，652 份既有源码逐字节一致，未发现其他状态或失败原因
+  变化。其中最高单进程单 worker RSS 为 366,985,216 字节。20 项定向
+  CTest 中 19 项通过，`phase_reference_test` 在修复前重建时同样触发
+  第 191 行断言。全量语料和整包资源数据留到统一验收。
+- **性能。** 三次单 worker 交替采样中，目标方法的效果顺序查询
+  277 → 270，实际求解 216 → 210，最长方法帧线程 CPU 中位数
+  41.075 → 40.363 毫秒。完整对照方法 548945 保持 81 次查询和 2 次
+  求解。
+
+[抖音记录](../../../artifacts/build/corpus-follow/r27-selection-regression/target-export.log)
+· [匹配回放](../../../artifacts/build/corpus-follow/r27-selection-regression/compare.log)
+· [守卫命中位置](../../../artifacts/build/corpus-follow/r27-selection-regression/site-probe.log)
+· [运行时对照](../../../artifacts/build/corpus-follow/r27-selection-regression/retained-behavior.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r27-selection-regression/regression.log)
+· [旧单测基线](../../../artifacts/build/corpus-follow/r27-selection-regression/phase-reference-baseline.log)
+· [性能采样](../../../artifacts/build/corpus-follow/r27-selection-regression/perf.log)
+
 ## 语料回路 第 6 轮跟进 · C03 复用派生接收者初始化证明（2026-11-29）
 
 - **首个失败与共性。** `f1505/640665` 的父构造器 641940 在 PC 504
