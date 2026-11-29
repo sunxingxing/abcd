@@ -33,6 +33,7 @@ struct TreePrintFailure {
   std::optional<TreeBudgetEvidence> budget;
   std::variant<std::monostate,TreeStructureError> cause;
   TreePrintSite site = TreePrintSite::kPublication;
+  std::optional<TreeObligation> obligation;
   std::size_t written_bytes=0;
   TreeLocation location;
   // Owner is the family's stable FunctionOwnerId (not a loop index).

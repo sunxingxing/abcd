@@ -120,8 +120,12 @@ class NamePlan {
       }
       for (const auto& node : tree.expressions) {
         budget_.Step(); VisitExpressionChildren(tree, node.expression, [&](ExprId child) {
-          budget_.Step(); RequireTree(child.value < tree.expressions.size(), Error::kRange);
-          RequireTree(!incoming_[view.expressions + child.value], Error::kOwnership);
+          budget_.Step();
+          if (child.value >= tree.expressions.size() || incoming_[view.expressions + child.value]) {
+            PrintObligation(TreeObligation::kExpressionOwnership,
+                {.method = tree.method, .expression = child}, tree.owner);
+            throw child.value >= tree.expressions.size() ? Error::kRange : Error::kOwnership;
+          }
           incoming_[view.expressions + child.value] = 1;
         });
       }

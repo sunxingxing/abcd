@@ -26,7 +26,10 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     RequireTree(nullish_storage<=result.nullish.allocated_bytes,TreeStructureError::kOwnership);
     budget.Release(result.nullish.allocated_bytes-nullish_storage);
     result.loops=consume(PlanLoopSyntax(tree,budget.Remaining(),&result.nullish));
-    result.bindings=consume(PlanBindingInitializers(tree,result.loops,result.nullish,budget.Remaining(),original));
+    auto bindings=PlanBindingInitializers(tree,result.loops,result.nullish,budget.Remaining(),original);
+    if(std::holds_alternative<TreeStructureError>(bindings) && !trace.failure.obligation)
+      trace.failure.obligation=TreeObligation::kBindings;
+    result.bindings=consume(std::move(bindings));
     // The binding planner and its revision facts have been destroyed. Keep
     // its peak admission in Bytes(), but do not retain that scratch for every
     // subsequent family member. Syntax storage remains conservatively charged.

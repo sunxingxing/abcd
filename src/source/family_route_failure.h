@@ -30,6 +30,8 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
     if constexpr (requires { error.cause; }) CollectFailureCauses(error.cause, out);
     else if constexpr (requires { error.error; }) CollectFailureCauses(error.error, out);
     else if constexpr (requires { error.reason; }) CollectFailureCauses(error.reason, out);
+    if constexpr (std::is_same_v<T, TreePrintFailure>)
+      if (error.obligation) CollectFailureCauses(*error.obligation, out);
     if constexpr (std::is_same_v<T,FunctionTreeFailure>) if (error.placement) CollectFailureCauses(*error.placement,out);
     if constexpr (requires { error.census; }) if (error.census) CollectFailureCauses(*error.census, out);
     if constexpr (requires { error.single_pass; }) if(error.single_pass) CollectFailureCauses(*error.single_pass,out);
