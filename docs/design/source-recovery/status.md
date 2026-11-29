@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C05 同步生成器的共享恢复汇合（2026-11-29）
+
+- **首个失败与共性。** `f1505/651892` 的 `FingerManager`（方法
+  652514）在 PC 604 从未挂起的分支跳到 PC 724。该处读取分支已经
+  写入的局部值，也是 `yield` 正常恢复后读取恢复值的位置。旧投影
+  把这条读取误归入恢复协议内部，拒绝重新定位原有边。独立 O2 编译的
+  空值合并变体在同一投影约束复现。给分支与处理器的投影失败补了原始 PC。
+- **共用证明与适用范围。** 同步挂起协议的内部范围在第一个普通 NEXT
+  指令前结束。规范化保留原读取及双方输入，现有控制流和寄存器 SSA
+  处理汇合。入口协议继续擦除私有值。真实的结果与模式写入仍受协议
+  保护；若该读取位于外层 RETURN 清理，仍继承外层进入约束。
+  复用现有掩码、源偏移映射及异常验证，无新增构图或求解。
+- **近邻与反例。** 20 个同步生成器 O0/O2 样本中 1 个恢复，18 份已
+  有输出逐字节一致。双 `yield` 的 O2 近邻仍在 `kResumeDispatch`
+  拒绝。另测异步函数及异步生成器各类 O0/O2 共 6 个，输出或拒绝链
+  均相同。异步生成器样本分别停在完成 catch 和恢复前缀，尚未到达
+  本次投影。新 O0/O2 端到端回归覆盖空值合并、条件和 catch 的
+  2,700 组行为对照。已有反例继续拒绝绕过挂起直跳结果写入。
+- **匹配验证。** 13 个文件的 650 条定向记录中，7 条
+  `FingerManager.mjs` 转完整，415 份已有源码逐字节一致，
+  228 条仍拒绝。7 份新增源码通过模块语法检查。18 条拒绝补齐位置，
+  2 条推进到调用引用。最高单进程 RSS 为 312,442,880 字节。
+  16 项生成器 CTest 通过 15 项。旧 `file_generator_return_source_test`
+  在 200 个挂起点的打印预算处失败，用改动前的生成器投影重新链接后，
+  完整错误报告逐字段一致。下一条是 `f1505/832839` 的
+  `SpanTextView`，方法 834627 在 PC 741 拒绝于调用引用。
+
+[首失败跟踪](../../../artifacts/build/corpus-follow/r31-generator/probe.trace)
+· [定向记录对比](../../../artifacts/build/corpus-follow/r31-generator/compare.log)
+· [同步夹具对照](../../../artifacts/build/corpus-follow/r31-generator/fixture-compare.log)
+· [异步近邻](../../../artifacts/build/corpus-follow/r31-generator/async-fixtures.log)
+· [生成器测试](../../../artifacts/build/corpus-follow/r31-generator/tests.log)
+· [旧测试基线](../../../artifacts/build/corpus-follow/r31-generator/return-baseline.log)
+
 ## 语料回路 第 7 轮跟进 · C03 用控制汇合连接实参中的条件链（2026-11-29）
 
 - **首个失败与共性。** `f1505/644170` 的方法 645374 在 PC 1568

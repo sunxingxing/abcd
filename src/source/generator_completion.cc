@@ -56,7 +56,10 @@ enum AsyncCatchStep : std::size_t {
 enum class ProtocolPart : std::uint8_t { kSource, kResume, kYieldPrefix };
 struct ResumeRegion {
   analysis::YieldRegion origin;
-  std::size_t return_body, cleanup, size;
+  // resume ends at the first ordinary NEXT instruction. A result reload
+  // there may also receive a source predecessor that never suspended.
+  std::size_t return_body, cleanup, protocol_size;
+  std::optional<std::size_t> continuation_reload;
   // Equality reads whose integer operand must be proved in original SSA.
   std::optional<std::size_t> return_test, throw_test;
   // If NEXT has no payload reload, this removed accumulator definition
@@ -197,7 +200,8 @@ ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
   if (cleanup) region.return_route = analysis::YieldReturnRoute{code[returns.branch].offset,
       code[returns.branch + 1].offset, code[throw_begin - kPreservingTailSize].offset, code[throw_begin - 1].offset};
   const bool reload = Op(code[continuation], Opcode::kLDA_V8) && Reg(code[continuation]) == slots.result;
-  return {region, returns.branch + 1 - begin, cleanup, continuation - begin + reload,
+  return {region, returns.branch + 1 - begin, cleanup, continuation - begin,
+      reload ? std::optional{continuation} : std::nullopt,
       returns.value_proof, throws.value_proof, reload ? std::nullopt : std::optional{throws.branch - 1}};
 }
 struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
@@ -323,7 +327,7 @@ analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const
   erase(state_store);
   erase(entry.suspend + kStoreResult);
   erase(entry.suspend + kStoreMode);
-  if (!entry.resume.discarded_accumulator) erase(entry.suspend + entry.resume.size - 1, true);
+  if (entry.resume.continuation_reload) erase(*entry.resume.continuation_reload, true);
   const auto state = entry.resume.origin.state;
   const auto state_definition = ssa->Write(node(state_store, ExceptionPhase::kCommit));
   Require(state_definition.has_value());
@@ -682,7 +686,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     } else {
       entry_resume = Resume(body, enter + kEntryPrefix, state, frame, failure);
       Require(!entry_resume->cleanup);
-      first = enter + kEntryPrefix + entry_resume->size;
+      first = enter + kEntryPrefix + entry_resume->protocol_size + entry_resume->continuation_reload.has_value();
       initial = {entry_resume->origin.result, entry_resume->origin.resume_mode};
     }
     Require(first < code.size() - 1);
@@ -907,8 +911,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       const auto suspend = i + kYieldPrefix + 1;
       Require(suspend < handler);
       auto resume = Resume(body, suspend, state, frame, failure);
-      Require(resume.size <= handler - suspend);
-      Require(i >= cleanup_end || (!resume.cleanup && suspend + resume.size <= cleanup_end));
+      const auto occupied = resume.protocol_size + resume.continuation_reload.has_value();
+      Require(occupied <= handler - suspend);
+      Require(i >= cleanup_end || (!resume.cleanup && suspend + occupied <= cleanup_end));
       if (resume.cleanup) cleanup_end = suspend + resume.return_body + resume.cleanup;
       auto& region = resume.origin;
       region.create = code[i + kYieldPrefix].offset; region.value = value;
@@ -917,7 +922,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       std::fill(protocol.begin() + i + 1, protocol.begin() + suspend, ProtocolPart::kYieldPrefix);
       std::fill(protocol.begin() + suspend, protocol.begin() + suspend + resume.return_body, ProtocolPart::kResume);
       std::fill(protocol.begin() + suspend + resume.return_body + resume.cleanup,
-          protocol.begin() + suspend + resume.size, ProtocolPart::kResume);
+          protocol.begin() + suspend + resume.protocol_size, ProtocolPart::kResume);
       yields.push_back({i, suspend, std::move(resume)});
     }
     std::fill(retained.begin() + enter, retained.begin() + first, 0);
@@ -933,10 +938,17 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       failure = {Error::kKind, Check::kReturnCleanup, resume.origin.suspend};
       const auto cleanup = ValidateCleanup(body, suspend, resume, frame, protocol, bytes);
       const bool reachable = retained[i];
-      std::fill(interior.begin() + i + 1, interior.begin() + suspend + resume.size, 1);
+      const auto protocol_end = suspend + resume.protocol_size;
+      // Leave the ordinary continuation to its enclosing region. In nested
+      // RETURN cleanup it still inherits the outer protocol's entry boundary.
+      std::fill(interior.begin() + i + 1, interior.begin() + protocol_end, 1);
       // Strip protocol, leaving ordinary cleanup instructions in the shared IR.
-      std::fill(retained.begin() + suspend, retained.begin() + suspend + resume.size, 0);
-      if (!reachable) { std::fill(retained.begin() + i, retained.begin() + suspend, 0); continue; }
+      std::fill(retained.begin() + suspend, retained.begin() + protocol_end, 0);
+      if (!reachable) {
+        std::fill(retained.begin() + i, retained.begin() + suspend, 0);
+        if (resume.continuation_reload) retained[*resume.continuation_reload] = 0;
+        continue;
+      }
       for (auto step : {kStoreResult, kMode, kStoreMode}) retained[suspend + step] = 1;
       if (resume.cleanup) {
         for (std::size_t step = kDispatch; step < resume.return_body + resume.cleanup + kPreservingTailSize; ++step) {
@@ -944,7 +956,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
           retained[suspend + step] = 1;
         }
       }
-      if (!resume.discarded_accumulator) retained[suspend + resume.size - 1] = 1;
+      if (resume.continuation_reload) retained[*resume.continuation_reload] = 1;
       const auto& region = resume.origin;
       result.yields.push_back({region.create, region.mode, region});
     }
@@ -1096,6 +1108,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     }
     for (std::size_t i = 0; i + 1 < handler_input->handlers.size(); ++i) {
       const auto target = handler_input->handlers[i].offset;
+      failure.pc = target;
       const auto site = std::lower_bound(code.begin(), code.end(), target,
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
       Require(site != code.end() && site->offset == target && !interior[site - code.begin()]);
@@ -1120,6 +1133,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       auto& site = result.body.instructions[s];
       if (!site.branch_target) continue;
       const auto source = result.source_pcs[s];
+      failure.pc = source;
       // Cleanup routes are disjoint. Inner yields have no route and cannot
       // steal the outer corridor's branch/tail ownership. One monotone cursor
       // visits each yield once, including arbitrarily many leaf suspensions.
