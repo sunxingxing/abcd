@@ -1354,7 +1354,10 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     test::Check(report.at("failed_method") == (missing == MissingCell::kRead ? kGetter : kSetter));
     return {};
   }
-  if (!report.value("draft_prepared", false)) std::cerr << report << '\n';
+  if (!report.value("draft_prepared", false)) {
+    if (generator) std::cerr << "Generator suspension sites requested: " << yield_count << '\n';
+    std::cerr << report << '\n';
+  }
   test::Check(report.value("draft_prepared", false));
   test::Check(!report.value("draft_incomplete", true));
   const auto located =
