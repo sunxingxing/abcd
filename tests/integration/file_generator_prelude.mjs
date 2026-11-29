@@ -5,9 +5,9 @@ import {execFileSync} from 'node:child_process';
 // its parent corrupts payloads, nested reader lifetimes or sibling iterators.
 for (const mode of ['copy', 'copy4', 'copy16', 'copy-many', 'lexical', 'closure', 'closure4', 'closure16',
   'frame-copy', 'frame-copy4', 'frame-copy16', 'parameter-cell',
-  'parameter-frame-cell', 'parameter-frame-cell4', 'parameter-frame-cell16', 'padded-parameter-cell']) {
+  'parameter-frame-cell', 'parameter-frame-cell4', 'parameter-frame-cell16', 'padded-parameter-cell', 'late-parameter-cell']) {
   const kind = mode.startsWith('frame-copy') ? 'frame-copy' : mode.startsWith('copy') ? 'copy' :
-    mode.startsWith('closure') || mode.startsWith('parameter-') || mode === 'padded-parameter-cell' ? 'closure' : 'lexical';
+    mode.startsWith('closure') || mode.includes('parameter-') ? 'closure' : 'lexical';
   const source = execFileSync(process.argv[2], [`--yield-${mode}`], {encoding: 'utf8', timeout: 60_000});
   assert.ok(!source.includes('INCOMPLETE'));
   const {functions} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);

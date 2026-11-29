@@ -78,6 +78,7 @@ struct ResumeEncoding {
   bool reuse_final_state = false;
   bool branched_catch = false;
   std::uint8_t entry_markers = 0;
+  bool late_environment = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -97,7 +98,8 @@ enum class ChildShape {
 enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitState,
                          kYieldState, kYieldDone, kYieldReturn, kYieldEntry, kYieldCleanup,
                          kYieldCatchResult, kYieldCatchMode, kYieldCatchBoundary, kYieldCatchEntry,
-                         kYieldPreludeCall, kYieldPreludeEarlyCall, kYieldPreludeState, kYieldPreludeLocal, kYieldPreludeEntry,
+                         kYieldPreludeCall, kYieldPreludeEarlyCall, kYieldPreludeBypassEnvironment,
+                         kYieldPreludeState, kYieldPreludeLocal, kYieldPreludeEntry,
                          kYieldPreludeResult, kYieldPreludeMode, kYieldPreludeCallee,
                          kYieldPreludeCellDepth, kYieldPreludeCellSlot, kYieldPreludeCellLocal, kYieldPreludeCellNoEnv,
                          kYieldReturnBranch, kYieldThrowBranch, kYieldReturnTarget, kYieldThrowTarget,
@@ -465,6 +467,15 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     code.insert(code.end(), resume_encoding.entry_markers, Op(abc::Opcode::kNOP));
     if (missing == MissingCell::kYieldPreludeEarlyCall)
       code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), parameter, Op(abc::Opcode::kCALLARG0_IMM8), 0});
+    if (resume_encoding.late_environment) {
+      // Both entries meet at the same allocation. The negative branch lands
+      // after it, so the cell copy would address the inherited environment.
+      constexpr std::uint8_t kEnvironmentEntry = 3, kSkipEnvironment = 5;
+      code.insert(code.end(), {Op(abc::Opcode::kLDAI_IMM32), 0, 0, 0, 0,
+          Op(abc::Opcode::kSTA_V8), done, Op(abc::Opcode::kLDA_V8), parameter,
+          Op(abc::Opcode::kJEQZ_IMM8), missing == MissingCell::kYieldPreludeBypassEnvironment
+              ? kSkipEnvironment : kEnvironmentEntry, Op(abc::Opcode::kNOP)});
+    }
     if (yield_lexical && missing != MissingCell::kYieldPreludeCellNoEnv) code.insert(code.end(), {Op(abc::Opcode::kNEWLEXENV_IMM8), 1});
     const bool private_copy = missing == MissingCell::kYieldPreludeResult || missing == MissingCell::kYieldPreludeMode;
     const std::uint8_t private_slot = missing == MissingCell::kYieldPreludeResult ? 2 : 1;
@@ -1859,7 +1870,8 @@ int main(int argc, char** argv) {
       Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldParameterCell, missing);
     return 0;
   }
-  if (argc == 2 && std::string_view(argv[1]) == "--yield-padded-parameter-cell") {
+  if (argc == 2 && (std::string_view(argv[1]) == "--yield-padded-parameter-cell" ||
+                    std::string_view(argv[1]) == "--yield-late-parameter-cell")) {
     std::cout << "export const functions = [\n";
     constexpr std::uint8_t kShortPrefix = 1, kLongPrefix = 3;
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
@@ -1868,9 +1880,12 @@ int main(int argc, char** argv) {
         const auto encoding = short_prefix ? CopyEncoding::kV4 : CopyEncoding::kV16;
         ResumeEncoding resume;
         resume.entry_markers = short_prefix ? kShortPrefix : kLongPrefix;
-        std::cout << Emit(profile, shape, ChildShape::kYieldParameterFrameCell, MissingCell::kNone,
+        resume.late_environment = std::string_view(argv[1]) == "--yield-late-parameter-cell";
+        const auto child = resume.late_environment ? ChildShape::kYieldParameterCell : ChildShape::kYieldParameterFrameCell;
+        const auto negative = resume.late_environment ? MissingCell::kYieldPreludeBypassEnvironment : MissingCell::kYieldPreludeEarlyCall;
+        std::cout << Emit(profile, shape, child, MissingCell::kNone,
             false, 1, encoding, 1, YieldFinalizer::kPreserve, resume) << ",\n";
-        Emit(profile, shape, ChildShape::kYieldParameterFrameCell, MissingCell::kYieldPreludeEarlyCall,
+        Emit(profile, shape, child, negative,
             false, 1, encoding, 1, YieldFinalizer::kPreserve, resume);
       }
     std::cout << "];\n";

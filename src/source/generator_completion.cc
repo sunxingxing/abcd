@@ -569,6 +569,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     }
     const auto frame_copy_end = enter;
     failure = {Error::kKind, Check::kPrelude, {}};
+    std::optional<std::size_t> environment_site;
+    std::optional<analysis::PushEnvironment> deferred_environment;
+    std::optional<analysis::LexicalSlot> highest_private_slot;
     // A source parameter prologue may contain nonthrowing decisions before
     // Prepare. Delay only a closed, acyclic private-state region: no callback,
     // capture escape, observable write or language exception can see its timing.
@@ -579,22 +582,43 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       const auto* semantic = std::get_if<analysis::SemanticInstruction>(&lifted); Require(semantic);
       const auto* store = std::get_if<analysis::LexicalStore>(&semantic->operation);
       const auto* load = std::get_if<analysis::LexicalLoad>(&semantic->operation);
-      const bool private_store = environment && store && store->address.depth.value == 0 && store->address.slot.value < environment->slots;
-      const bool private_load = environment && load && load->address.depth.value == 0 && load->address.slot.value < environment->slots;
-      Require(private_store || private_load || (semantic->effects.normal == analysis::LanguageEffect::kNone &&
-          semantic->effects.before_throw == analysis::LanguageEffect::kNone &&
-          semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible));
+      const auto* address = store ? &store->address : load ? &load->address : nullptr;
+      if (const auto* fresh = std::get_if<analysis::PushEnvironment>(&semantic->operation)) {
+        // This is the same private allocation as the direct entry form. It
+        // takes effect only on paths that execute it; prove that below.
+        Require(!environment && !deferred_environment);
+        environment_site = enter;
+        deferred_environment = *fresh;
+      } else if (address) {
+        Require(address->depth.value == 0);
+        if (environment) Require(address->slot.value < environment->slots);
+        else if (!highest_private_slot || highest_private_slot->value < address->slot.value)
+          highest_private_slot = address->slot;
+      } else {
+        Require(semantic->effects.normal == analysis::LanguageEffect::kNone &&
+            semantic->effects.before_throw == analysis::LanguageEffect::kNone &&
+            semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
+      }
       const auto transfer = abc::GetControlTransfer(code[enter].decoded.opcode);
       Require(transfer && (*transfer == abc::ControlTransfer::kFallthrough ||
           *transfer == abc::ControlTransfer::kJump || *transfer == abc::ControlTransfer::kBranch));
       ++enter;
     }
+    Require(!highest_private_slot || (deferred_environment && highest_private_slot->value < deferred_environment->slots));
     if (enter != frame_copy_end) {
       // Topological removal proves termination for all decisions, including
       // unreachable arms. Keep the original CFG's edges, independent of layout.
-      if (code.size() > bytes / (sizeof(std::uint32_t) * 2)) throw Error::kResourceLimit;
-      std::vector<std::uint32_t> indegree(enter - frame_copy_end), queue;
+      enum class EnvironmentEntry : std::uint8_t { kUnreachable, kAbsent, kPresent, kMixed };
+      const auto nodes = enter - frame_copy_end;
+      const auto per_node = sizeof(std::uint32_t) * 2 + (environment_site ? sizeof(EnvironmentEntry) : 0);
+      if (nodes > bytes / per_node) throw Error::kResourceLimit;
+      std::vector<std::uint32_t> indegree(nodes), queue;
       queue.reserve(indegree.size());
+      std::vector<EnvironmentEntry> environment_entry;
+      if (environment_site) {
+        environment_entry.resize(nodes);
+        environment_entry.front() = EnvironmentEntry::kAbsent;
+      }
       const auto index = [&](abc::CodeOffset pc) {
         const auto found = std::lower_bound(code.begin(), code.end(), pc, [](const auto& s, auto p) { return s.offset < p; });
         Require(found != code.end() && found->offset == pc); return static_cast<std::size_t>(found - code.begin());
@@ -609,9 +633,36 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         if (target < enter) ++indegree[target - frame_copy_end];
       });
       for (std::uint32_t i = 0; i < indegree.size(); ++i) if (!indegree[i]) queue.push_back(i);
-      for (std::size_t head = 0; head < queue.size(); ++head) successors(queue[head] + frame_copy_end, [&](std::size_t target) {
-        if (target < enter && --indegree[target - frame_copy_end] == 0) queue.push_back(target - frame_copy_end);
-      });
+      for (std::size_t head = 0; head < queue.size(); ++head) {
+        MethodTiming::Poll();
+        const auto site = queue[head] + frame_copy_end;
+        auto state = EnvironmentEntry::kUnreachable;
+        if (environment_site) {
+          state = environment_entry[queue[head]];
+          failure.pc = code[site].offset;
+          if (state != EnvironmentEntry::kUnreachable && site == *environment_site) {
+            Require(state == EnvironmentEntry::kAbsent);
+            state = EnvironmentEntry::kPresent;
+          } else if (state == EnvironmentEntry::kAbsent || state == EnvironmentEntry::kMixed) {
+            const auto access = analysis::LiftLexicalInstruction(code[site].decoded, frame.registers);
+            Require(!std::holds_alternative<analysis::LexicalLoad>(access) &&
+                !std::holds_alternative<analysis::LexicalStore>(access));
+          }
+        }
+        successors(site, [&](std::size_t target) {
+          if (state != EnvironmentEntry::kUnreachable) {
+            // Native entry owns this frame on every path to Prepare. A
+            // bypassed allocation cannot establish that premise at a join.
+            if (target == enter) Require(state == EnvironmentEntry::kPresent);
+            else {
+              auto& target_entry = environment_entry[target - frame_copy_end];
+              if (target_entry == EnvironmentEntry::kUnreachable) target_entry = state;
+              else if (target_entry != state) target_entry = EnvironmentEntry::kMixed;
+            }
+          }
+          if (target < enter && --indegree[target - frame_copy_end] == 0) queue.push_back(target - frame_copy_end);
+        });
+      }
       Require(queue.size() == indegree.size());
       for (std::size_t i = enter; i < code.size(); ++i)
         if (code[i].branch_target) Require(*code[i].branch_target >= code[enter].offset);
