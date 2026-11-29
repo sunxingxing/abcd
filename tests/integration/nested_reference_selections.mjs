@@ -199,7 +199,7 @@ function runDiscardedArm(run, first, second, mode, fault) {
   }
 }
 
-function runAssignedSelection(factory, first, input, fault) {
+function runAssignedSelection(factory, first, input, fault, nested) {
   const events = [];
   const marker = {};
   const token = {};
@@ -212,13 +212,30 @@ function runAssignedSelection(factory, first, input, fault) {
   };
   const ops = {
     get outer() {
-      return touch("get outer", function (value, last) {
+      if (nested?.replace) Object.defineProperty(ops, "second", {
+        value() { return touch("replaced outer"); },
+      });
+      return touch("get outer", nested?.noncallable ? null : function (value, last) {
         assert.equal(this, ops);
         assert.equal(last, null);
         assert.equal(value, read());
-        return touch("invoke", describe(value));
+        return touch("invoke", nested?.accept ?? describe(value));
       });
     },
+    get second() {
+      return touch("get second", function (...values) {
+        assert.equal(this, ops);
+        return touch("invoke second", values.map(describe));
+      });
+    },
+    first() { return touch("earlier argument", "first"); },
+    present(value, missing) {
+      assert.equal(this, ops);
+      assert.equal(value, read());
+      assert.equal(missing, undefined);
+      return touch("additional predicate", nested.present);
+    },
+    fallback() { return touch("fallback arm", token); },
     same(_value, nil) {
       assert.equal(this, ops);
       assert.equal(nil, null);
@@ -228,6 +245,10 @@ function runAssignedSelection(factory, first, input, fault) {
     get arm() { return touch("read selected arm"); },
     key() { return touch("key", "selected"); },
     failed(error) {
+      if (nested?.noncallable && error instanceof TypeError) {
+        events.push(["type error", describe(read())]);
+        return "noncallable";
+      }
       assert.equal(error, marker);
       events.push(["catch", describe(read())]);
       return "caught";
@@ -449,33 +470,51 @@ try {
     }
   }
   console.log(`${discardedComparisons} discarded-arm reference behavior comparisons`);
-  const assignmentSource = `export function factory(ops, saved) {
-    return [function run(x) {
-      try {
-        return ops.outer(saved = ((ops.same(x, null) || (ops.test, x === undefined))
-          ? (ops.arm, undefined) : x[ops.key()]), null);
-      } catch (error) { return ops.failed(error); }
-    }, () => saved];
-  }`;
-  const assignmentInput = join(scratch, "selected_assignment.js");
-  const assignmentOutput = join(scratch, "selected_assignment");
-  const assignmentAbc = `${assignmentOutput}.abc`;
-  writeFileSync(assignmentInput, assignmentSource);
-  execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
-    "--target-api-version=18", "--opt-level=2", `--output=${assignmentAbc}`, assignmentInput]);
-  execFileSync(decompiler, [assignmentAbc, assignmentOutput, "--debug-artifacts"]);
-  const assignmentRecord = JSON.parse(readFileSync(join(assignmentOutput, "manifest.json"), "utf8"))
-    .records.find(row => row.source_status !== 2);
-  assert.ok(assignmentRecord?.source_complete, JSON.stringify(assignmentRecord?.source_failure));
-  const {factory: expectedAssignment} = await import(`data:text/javascript,${encodeURIComponent(assignmentSource)}`);
-  const {factory: actualAssignment} = await import(pathToFileURL(join(assignmentOutput, assignmentRecord.source)));
+  const assigned = `ops.outer(saved = ((ops.same(x, null) || (ops.test, x === undefined))
+    ? (ops.arm, undefined) : x[ops.key()]), null)`;
   let assignmentComparisons = 0;
-  for (const [first, input] of [[true, "object"], [false, "undefined"], [false, "object"]]) {
-    const success = runAssignedSelection(expectedAssignment, first, input, 0);
-    for (let fault = 0; fault <= success.events.length; ++fault) {
-      assert.deepEqual(runAssignedSelection(actualAssignment, first, input, fault),
-        runAssignedSelection(expectedAssignment, first, input, fault), `selected assignment/${first}/${input}/${fault}`);
-      ++assignmentComparisons;
+  for (const [name, value] of [
+    ["selected_assignment", assigned],
+    ["assignment_predicate", `ops.second(${assigned} ? saved : ops.fallback(x))`],
+    ["assignment_shared_predicate", `ops.second(${assigned} && ops.present(saved, (ops.test, undefined))
+      ? saved : ops.fallback(x))`],
+    ["assignment_earlier_argument", `ops.second(ops.first(x), ${assigned},
+      x != null ? ops.fallback(x) : (ops.arm, null))`],
+    ["assignment_multiple_earlier_arguments", `ops.second(${assigned}, ${assigned}, ${assigned},
+      x != null ? ops.fallback(x) : (ops.arm, null))`],
+  ]) {
+    const source = `export function factory(ops, saved) {
+      return [function run(x) {
+        try { return ${value}; } catch (error) { return ops.failed(error); }
+      }, () => saved];
+    }`;
+    const inputFile = join(scratch, `${name}.js`);
+    const output = join(scratch, name);
+    const abc = `${output}.abc`;
+    writeFileSync(inputFile, source);
+    execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+      "--target-api-version=18", "--opt-level=2", `--output=${abc}`, inputFile]);
+    execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+    const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+      .records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const {factory: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const {factory: actual} = await import(pathToFileURL(join(output, record.source)));
+    const outcomes = name === "selected_assignment" ? [undefined] : [
+      {accept: true, present: true, replace: true},
+      {accept: true, present: false},
+      {accept: false, present: true},
+      {noncallable: true},
+    ];
+    for (const [first, input] of [[true, "object"], [false, "undefined"], [false, "object"]]) {
+      for (const nested of outcomes) {
+        const success = runAssignedSelection(expected, first, input, 0, nested);
+        for (let fault = 0; fault <= success.events.length; ++fault) {
+          assert.deepEqual(runAssignedSelection(actual, first, input, fault, nested),
+            runAssignedSelection(expected, first, input, fault, nested), `${name}/${first}/${input}/${fault}`);
+          ++assignmentComparisons;
+        }
+      }
     }
   }
   console.log(`${assignmentComparisons} selected-assignment behavior comparisons`);
