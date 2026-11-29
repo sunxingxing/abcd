@@ -42,6 +42,9 @@ enum ResumeStep : std::size_t {
   kSuspend, kStateForValue, kResume, kStoreResult, kStateForMode, kMode, kStoreMode,
   kDispatch
 };
+enum YieldPrefixStep : std::size_t {
+  kSaveYieldValue, kLoadYieldDone, kSaveYieldDone, kCreateYieldResult
+};
 constexpr std::size_t kPreservingTailSize = 2; // Load payload, then complete.
 // Pinned AsyncGeneratorFunctionBuilder::{ImplicitReturn,DirectReturn,CleanUp}:
 // instruction positions, not encoded byte widths or guessed source returns.
@@ -525,7 +528,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     const auto& code = body.instructions;
     Require(execution == GeneratorExecution::kSynchronous || execution == GeneratorExecution::kAsynchronous);
     const bool asynchronous = execution == GeneratorExecution::kAsynchronous;
-    constexpr std::size_t kEntryPrefix = 3, kYieldPrefix = 3;
+    constexpr std::size_t kEntryPrefix = 3;
     Require(!code.empty());
     std::size_t enter = 0;
     // OH7 PandaGen::{InitializeLexEnv,CopyFunctionArguments} prepend fresh
@@ -901,14 +904,15 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       delegates.push_back(std::move(delegate)); i = delegates.back().end - 1;
     }
     std::size_t cleanup_end = 0;
-    if (!asynchronous) for (std::size_t i = first; i + kYieldPrefix < handler; ++i) {
-      if (protocol[i] == ProtocolPart::kResume || !Op(code[i + kYieldPrefix], Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
-      failure = {Error::kKind, Check::kYield, code[i + kYieldPrefix].offset};
-      Require(Op(code[i], Opcode::kSTA_V8) && Op(code[i + 1], Opcode::kLDFALSE) && Op(code[i + 2], Opcode::kSTA_V8));
-      const auto value = Reg(code[i]), done = Reg(code[i + 2]);
+    if (!asynchronous) for (std::size_t i = first; i + kCreateYieldResult < handler; ++i) {
+      if (protocol[i] == ProtocolPart::kResume || !Op(code[i + kCreateYieldResult], Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
+      failure = {Error::kKind, Check::kYield, code[i + kCreateYieldResult].offset};
+      Require(Op(code[i + kSaveYieldValue], Opcode::kSTA_V8) && Op(code[i + kLoadYieldDone], Opcode::kLDFALSE) &&
+          Op(code[i + kSaveYieldDone], Opcode::kSTA_V8));
+      const auto value = Reg(code[i + kSaveYieldValue]), done = Reg(code[i + kSaveYieldDone]);
       Require(value != done && value != state && done != state && value.value < frame.locals && done.value < frame.locals &&
-          Reg(code[i + kYieldPrefix]) == value && Reg(code[i + kYieldPrefix], 1) == done);
-      const auto suspend = i + kYieldPrefix + 1;
+          Reg(code[i + kCreateYieldResult]) == value && Reg(code[i + kCreateYieldResult], 1) == done);
+      const auto suspend = i + kCreateYieldResult + 1;
       Require(suspend < handler);
       auto resume = Resume(body, suspend, state, frame, failure);
       const auto occupied = resume.protocol_size + resume.continuation_reload.has_value();
@@ -916,10 +920,10 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       Require(i >= cleanup_end || (!resume.cleanup && suspend + occupied <= cleanup_end));
       if (resume.cleanup) cleanup_end = suspend + resume.return_body + resume.cleanup;
       auto& region = resume.origin;
-      region.create = code[i + kYieldPrefix].offset; region.value = value;
+      region.create = code[i + kCreateYieldResult].offset; region.value = value;
       // Only validated VM protocol operations may access the state register.
       // An inner result/mode may never alias an outer pending completion.
-      std::fill(protocol.begin() + i + 1, protocol.begin() + suspend, ProtocolPart::kYieldPrefix);
+      std::fill(protocol.begin() + i + kLoadYieldDone, protocol.begin() + suspend, ProtocolPart::kYieldPrefix);
       std::fill(protocol.begin() + suspend, protocol.begin() + suspend + resume.return_body, ProtocolPart::kResume);
       std::fill(protocol.begin() + suspend + resume.return_body + resume.cleanup,
           protocol.begin() + suspend + resume.protocol_size, ProtocolPart::kResume);
@@ -941,7 +945,12 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       const auto protocol_end = suspend + resume.protocol_size;
       // Leave the ordinary continuation to its enclosing region. In nested
       // RETURN cleanup it still inherits the outer protocol's entry boundary.
-      std::fill(interior.begin() + i + 1, interior.begin() + protocol_end, 1);
+      // Predecessors may already have written the yielded value to its
+      // register. Keep the original edge to the retained done initializer:
+      // projected SSA merges the value there, and this load always starts
+      // the complete false-done protocol. Later entry could bypass that
+      // definition. An outer RETURN cleanup still owns its interior.
+      std::fill(interior.begin() + i + kSaveYieldDone, interior.begin() + protocol_end, 1);
       // Strip protocol, leaving ordinary cleanup instructions in the shared IR.
       std::fill(retained.begin() + suspend, retained.begin() + protocol_end, 0);
       if (!reachable) {

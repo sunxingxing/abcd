@@ -96,7 +96,7 @@ enum class ChildShape {
   kAsyncGeneratorYieldAwait, kAsyncGeneratorYieldAwaitCatch
 };
 enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitState,
-                         kYieldState, kYieldDone, kYieldReturn, kYieldEntry, kYieldCleanup,
+                         kYieldState, kYieldDone, kYieldReturn, kYieldEntry, kYieldDoneStoreEntry, kYieldCreateEntry, kYieldCleanup,
                          kYieldCatchResult, kYieldCatchMode, kYieldCatchBoundary, kYieldCatchEntry,
                          kYieldPreludeCall, kYieldPreludeEarlyCall, kYieldPreludeBypassEnvironment,
                          kYieldPreludeState, kYieldPreludeLocal, kYieldPreludeEntry,
@@ -774,8 +774,9 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     std::uint32_t first_yield_pc = 0, first_mode_pc = 0;
     const auto yield = [&] {
       code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), value,
-          Op(missing == MissingCell::kYieldDone ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE),
-          Op(abc::Opcode::kSTA_V8), done});
+          Op(missing == MissingCell::kYieldDone ? abc::Opcode::kLDTRUE : abc::Opcode::kLDFALSE)});
+      const auto done_store = code.size();
+      code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), done});
       generator_yield_pc = static_cast<std::uint32_t>(code.size());
       code.insert(code.end(), {Op(abc::Opcode::kCREATEITERRESULTOBJ_V8_V8), value, done});
       if (!first_yield_pc) {
@@ -785,6 +786,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         first_mode_pc = static_cast<std::uint32_t>(code.size()) + kModeFromSuspend;
       }
       resume(true);
+      return done_store;
     };
     if (yield_finally) {
       // Both corridors preserve v5 across cleanup's suspended v1/v2 result.
@@ -866,12 +868,19 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       code.insert(code.end(), {Op(child_shape == ChildShape::kYieldLexical || yield_parameter_cell ? abc::Opcode::kLDLEXVAR_IMM4_IMM4 : abc::Opcode::kLDA_V8),
           static_cast<std::uint8_t>(yield_parameter_cell ? 0 : child_shape == ChildShape::kYieldLexical ? 1 : yield_copy ? 3 : parameter)});
       if (child_shape == ChildShape::kYieldCall || yield_catch) code.insert(code.end(), {Op(abc::Opcode::kCALLARG0_IMM8), 0});
-      yield();
+      const auto yield_done_store = yield();
       if (missing == MissingCell::kYieldEntry) {
         // Enter the retained resume-result store, bypassing the suspension.
         constexpr std::size_t kResultStoreFromSuspend = 5;
         code[body_pc] = Op(abc::Opcode::kJMP_IMM8);
         code[body_pc + 1] = static_cast<std::uint8_t>(generator_yield_pc + 3 + kResultStoreFromSuspend - body_pc);
+      }
+      if (missing == MissingCell::kYieldDoneStoreEntry || missing == MissingCell::kYieldCreateEntry) {
+        // Both entries skip the false initializer required by a native yield.
+        const auto target = missing == MissingCell::kYieldDoneStoreEntry
+            ? yield_done_store : generator_yield_pc;
+        code[body_pc] = Op(abc::Opcode::kJMP_IMM8);
+        code[body_pc + 1] = static_cast<std::uint8_t>(target - body_pc);
       }
       if (child_shape == ChildShape::kYieldLoop || child_shape == ChildShape::kYieldCatchLoop) {
         const auto delta = static_cast<std::int32_t>(body_pc) - static_cast<std::int32_t>(code.size() + 2);
@@ -1951,7 +1960,8 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-negative") {
     for (const auto missing : {MissingCell::kYieldState, MissingCell::kYieldDone,
-                              MissingCell::kYieldReturn, MissingCell::kYieldEntry, MissingCell::kYieldCleanup})
+                              MissingCell::kYieldReturn, MissingCell::kYieldEntry, MissingCell::kYieldDoneStoreEntry,
+                              MissingCell::kYieldCreateEntry, MissingCell::kYieldCleanup})
       Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldCapture, missing);
     for (const auto missing : {MissingCell::kYieldCatchResult, MissingCell::kYieldCatchMode,
                               MissingCell::kYieldCatchBoundary, MissingCell::kYieldCatchEntry})

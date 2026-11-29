@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C05 同步生成器的共享产出入口（2026-11-29）
+
+- **首个失败与共性。** `f1505/842777` 的 `VerificationCode3View`
+  在方法 843503 从 PC 200 跳到 PC 324。两条路径都已写入产出值
+  寄存器，在 `LDFALSE` 汇合，由此初始化迭代结果的 `done`。
+  旧投影将产出值写入后的整段都标成不可进入的协议内部。独立 O2
+  编译的条件、空值合并、循环及 catch 变体复现同一投影拒绝。
+- **共用证明与适用范围。** 在已识别的同步产出协议上，将完整
+  `done` 初始化的第一条指令作为普通控制边可抵达的入口。保留
+  两条原始边、寄存器写入以及原异常位置，由现有寄存器 SSA 合并
+  产出值。紧随其后的写入、创建结果和恢复协议继续拒绝外部进入，
+  外层 RETURN 清理仍保留自己的边界。复用现有指令掩码、PC 投影
+  和验证，无新增图、边复制或求解。先前恢复的 NEXT 共享汇合也
+  通过同一批回归。
+- **近邻与反例。** 26 个独立 O0/O2 夹具中，10 个恢复，10 个旧
+  输出互相逐字节一致。6 个仍在原检查拒绝，包括外层 RETURN 清理
+  内的嵌套产出。定向回归增加了 6,750 组 Node 行为对照，覆盖
+  多个前驱、循环、重复挂起、catch 和 `next`、`throw`、`return`。
+  补充反例验证跳过 `done` 初始化、直入写入或创建指令仍拒绝。
+  O2 的 `finally` 夹具以原字节码异常边补充行为期望。正常和
+  RETURN 清理抛错会经同一个转发处理器进入第二处清理，在 Node
+  中直接执行原源码只调用一次。此次未在 Ark VM 上执行夹具。
+- **匹配验证。** 13 个文件的 650 条定向记录中，18 条转为完整，
+  473 份已有源码逐字节一致，剩 159 条拒绝。新增源码全部通过
+  模块语法检查，最高单进程 RSS 为 312,164,352 字节。15 项定向
+  CTest 通过。目标记录输出 44,948 字节。定向顺序下一条
+  `f1505/893260` 的 `CusCenterOneKeyDialog` 在方法 893881
+  的 PC 819 拒绝于调用引用。
+
+[原指令与跳转](../../../artifacts/build/corpus-follow/r35-verification-code/method-843503.jsonl)
+· [编译夹具对比](../../../artifacts/build/corpus-follow/r35-verification-code/fixture-compare.log)
+· [finally 异常边](../../../artifacts/build/corpus-follow/r35-verification-code/finally-raw.jsonl)
+· [定向记录对比](../../../artifacts/build/corpus-follow/r35-verification-code/compare.log)
+· [共享入口回归](../../../artifacts/build/corpus-follow/r35-verification-code/join-test.log)
+· [生成器回归](../../../artifacts/build/corpus-follow/r35-verification-code/gen-tests.log)
+
 ## 语料回路 第 7 轮跟进 · C03 短路条件的保存读取与丢弃表达式（2026-11-29）
 
 - **首个失败与共性。** `f1505/832839` 的 `SpanTextView` 在方法
