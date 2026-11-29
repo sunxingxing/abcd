@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0519` Sendable 类字段的类型引用（2026-11-30）
+
+- **处理原则。** 从本轮起按 ABC 文件顺序、文件内记录顺序逐个修复失败，
+  不再按失败类别的大小挑选。已有基线里第一个含非完整记录的文件是
+  `f0519`（`ummdc.hsp`），第一条失败记录是 1660
+  `&@umap/ummdc/src/main/ets/config/UmmdcConfig&;`。先同步到主仓 `2af6572f`
+  重建复现，再修复。
+- **首个失败事实。** `FamilyFileError::kCreation >
+  FamilyCreationCheck::kClassPreparationInput > SendableError::kTypeSpelling`，
+  Sendable 类字段 1 的类型掩码是 8（`TYPE_REF`）。同一文件的记录 4307
+  `FileUtilSingleton` 相同。pinned 前端的
+  `ClassDefinition::AddFieldTypeForTypeReference` 把类自身作用域里绑定的类型名
+  （自身类型的静态字段、嵌套或环境声明的类）映射为 `TS_TYPE_REF`；用同一个
+  es2abc 编译，`ESObject` 也是 8，`ESObject | undefined`、`ESObject | null`、
+  `ESObject | number` 分别是 136、72、9，与自身类型的联合一致。
+  详见 [sendable-shared.md](sendable-shared.md)。
+- **实现。** 类字面量只保留掩码，原注解指向哪个类无法恢复。按已接受的输出
+  策略采用擦除拼写：`VerifySendableClass` 对两种放置都接纳含 `kTypeReference`
+  且不含 `kGeneric` 的掩码；打印在字段声明和静态字段自身定义处写
+  `ESObject`，再写原始类型成员。NONE 与 GENERIC 和引用的组合仍无拼写。
+- **通用性自审。** 规则来自 pinned 前端的字段类型映射，不依赖样本名或布局。
+  等价类：实例字段与静态字段、自身类型与环境声明的类类型；反例：伪造
+  掩码 40（GENERIC 与引用的组合）仍拒绝。同机制的既有消费者
+  （GENERIC 的导入构造证据、原始类型的拼写）不受影响。
+- **测试与验证。** `sendable_type_reference_cli_test`：`chain.ts`（自身类型的
+  静态字段和实例字段）恢复为 ArkTS，两个字段拼作 `ESObject`，输出经 es2abc
+  重编译后类字面量与原始一致，并在 Node 下与原类行为一致。
+  `sendable_class_test` 改为伪造掩码 8 通过、40 拒绝。基于主仓 `2af6572f`：
+  `cmake --build --preset source-regression` 通过，固定回归 67 项中 61 项通过；
+  失败的仍是 `binding_interference_test`、`snapshot_optional_test`、
+  `nullish_selection_test` 及依赖它们的三个 `_source_test`，这三项在 `9b0fa47a`
+  上不带我的任何改动重建同样失败，在 `2af6572f` 上未单独复核。`f0519` 的 7 条
+  原本完整的记录源码字节不变。
+- **结果与下一条。** `f0519` 的两条记录通过该事实后停在下一个事实，其
+  证据链目前丢失：类准备里一个成员的输入验证返回
+  `SemanticProofFailure::kInternalValue > kMixed > kUnprovedSendableRead`
+  （pc 3），`descendant_classes.cc` 的 `Error()` 回退分支只抛出不带原因的
+  `kClassPreparationInput`，工具再用元数据位置合成 `SendableError::kPreparationGate`。
+  这是顺序上的下一条：先让这条链保留真实原因，再处理 Sendable 槽读取的证明。
+
+
 ## 语料回路 第 7 轮跟进 · C03 选择实参及嵌套引用的归属（2026-11-29）
 
 - **首个失败与共性。** `f1505/899856` 的方法 900649 在 PC 2152
