@@ -137,6 +137,10 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
         !Inputs(op, plan.operations[i])) continue;
     const auto shape = DescribeEvaluation(op.operation);
     Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
+    const OpId* assignment_owner = nullptr;
+    if (!op.result && i < plan.assignment_consumers.size() && plan.assignment_consumers[i] &&
+        !catches.MayThrow(id))
+      assignment_owner = std::get_if<OpId>(&graph.uses[plan.assignment_consumers[i]->value].owner);
     // Consume an effect suffix in reverse syntax order. Failed choices keep
     // their original snapshots, never substitute .call or reorder arguments.
     const auto own_operand = [&](UseId use) {
@@ -146,27 +150,28 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
           occurrence.role == OperandRole::kReceiver || PredicateSnapshot(graph, op, occurrence.operand)) return;
       if (retry && retry->roots[producer->value] != retry->roots[i]) return;
       const auto child = intervals[producer->value];
-      // A resultless consumer is the final execution owner. Its catch contract
-      // must already admit an effect subtree; a later ancestor cannot repair
-      // that obligation. Retain the existing snapshot when evidence is absent.
+      // A resultless consumer normally owns its whole execution. A certified
+      // assignment result carries the store and its RHS to the consumer of
+      // that occurrence, where the complete forest's catch is checked.
       const bool branch = std::holds_alternative<ValueBranch>(op.operation);
       // The first pass proposes a forest, not a publishable schedule. Include
       // a control consumer so rejection can partition the entire owned tree:
       // retain throwing producers, then compose its pure comparison suffix.
       // Otherwise an early getter/comparison choice hides that legal suffix.
-      if (!op.result && child.count && (retry || !branch) && !corridors.SameCatch(*producer, id)) return;
+      if (!op.result && !assignment_owner && child.count && (retry || !branch) &&
+          !corridors.SameCatch(*producer, id)) return;
       // Normal control has no throw dispatch. The partitioned final forest
       // still admits only pure children; provisional effects are rejected below.
       if (retry && branch && child.count) return;
       if (plan.operations[producer->value].kind != EvaluationKind::kRoot ||
           (child.count && child.end != expected) ||
           !corridors.CanFuse(*producer, id, use)) return;
-      // Retry only inside a rejected tree. Every retained effect subtree has
-      // its root's catch signature by induction; require the same signature at
-      // each new parent. Pure roots lacking dispatch evidence keep snapshots.
-      // Single-use producers bound these comparisons by original copy volume.
+      // Retry inside the original rejected tree. A result-forwarding
+      // assignment borrows its certified consumer's catch signature, since
+      // the store itself may have no throw edge. The final forest still
+      // verifies dispatch for every throwing occurrence.
       if (retry && child.count && catches.MayThrow(*producer) &&
-          !catches.SameCatch(*producer, id)) return;
+          !catches.SameCatch(*producer, assignment_owner ? *assignment_owner : id)) return;
       Require(child.count <= expected, Error::kInvalidGraph);
       expected -= child.count; intervals[i].count += child.count;
       plan.operations[producer->value] = {EvaluationKind::kInline, use, {}};
