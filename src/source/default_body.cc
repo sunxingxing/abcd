@@ -291,6 +291,32 @@ template<class Proof> ProjectedDefault Project(const ValueProgram& original,
 }
 }  // namespace
 
+void DefaultBody::InstallWorkingGraph(analysis::ValueProgram& original, bool retain_input_values) {
+  if (retain_input_values && graph_.input.values.empty() && !original_)
+    retained_input_values_ = std::move(original.input.values);
+  original = graph_;
+}
+
+bool DefaultBody::MatchesRetainedValue(const analysis::ValueProgram& working,
+    analysis::UseId use, analysis::SsaValueId input) const {
+  using namespace analysis;
+  const auto& values = original_ ? original_->input.values : retained_input_values_;
+  if (working.revision != graph_.revision || working.cfg_revision != graph_.cfg_revision ||
+      input.value >= values.size() || use.value >= graph_.uses.size() || use.value >= working.uses.size())
+    return false;
+  const auto expected = values[input.value];
+  const auto& retained = graph_.uses[use.value];
+  const auto& current = working.uses[use.value];
+  const auto* retained_value = std::get_if<ValueId>(&retained.operand);
+  const auto* current_value = std::get_if<ValueId>(&current.operand);
+  // The residual may rebind a default-parameter Phi to an initialized formal.
+  // Only an unchanged live operand corresponds to an original SSA root here.
+  return expected.value < graph_.values.size() && expected.value < working.values.size() &&
+      graph_.values[expected.value].life == ValueLife::kLive && working.values[expected.value].life == ValueLife::kLive &&
+      retained.life == ValueLife::kLive && current.life == ValueLife::kLive && retained.owner == current.owner &&
+      retained_value && *retained_value == expected && current_value && *current_value == expected;
+}
+
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::Build(
     const analysis::ValueProgram& original, const ParameterPlan& parameters,
     const DefaultCandidates& candidates, std::uint32_t length,

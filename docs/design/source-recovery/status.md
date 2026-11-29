@@ -5,6 +5,56 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 3 轮跟进 · C04 默认参数后的派生构造器（2026-11-29）
+
+按 R4 的 `DerivedProjectionError::kOperand` 重放 16 个动态 ABC、1,709
+条记录。修复前主仓仍是 1,709 条 `kOperand`。修复后 5 条完整，1,579
+条推进至 `kLiteralStagedStorage`，11 条推进至 `kLiteralNesting`，114
+条保留原错误。新增完整项为 `f1546/3147783`、`f1546/3152053`、
+`f1547/7823768`、`f1552/1669657`、`f1552/1670111`。三份 `.mjs`
+通过 Node 模块语法检查。两份 `.ets` 含 ArkTS 的 `import lazy`，此处
+记录反编译发布状态。语料定向重放的最高单进程 RSS 为 147,259,392 字节。
+
+- **首个失败与共用所有者。** 默认参数残余图只保留幸存操作位置，旧派生
+  构造器投影读取空的原始 SSA 值映射。`DefaultBody` 为需要此检查的
+  正常派生路径保留原映射。已有原始图的情形借用其映射，其余情形移动
+  原来已经分配的缓冲。残余图仍无完整的原始输入证书。树构建和语义
+  校验以同一 `DefaultBody` 核对原 SSA 读取位置、序号及纯复制根，并
+  检查封存残余和现行图的实际操作数确为同一个存活值。查询为常数时间，
+  使用原有根索引，无新增构图、求解或图复制。
+- **适用范围与反例。** 同一机制用于原生接收者检查和带范围证明的
+  spread 操作数。被默认参数重绑定的 Phi、换成其他值的操作数、失效
+  的图修订继续拒绝，定向单测检验这些反例。独立编译的 O0/O2 共六份
+  样本，覆盖分支 `super`、接收者复制及提前读取 `this`。六份均由
+  拒绝转完整，252 组 Node 对照检查构造结果、函数长度和异常路径。
+- **下一失败。** `f1142/41572` 的 PC 86 getter 既供应 PC 80 创建的
+  数组首元素，又通过回边供应 PC 75 所用的 Phi。`f1504/411272`
+  出现同一共享值关系。数组嵌套计划因第二次观察转为暂存，当前发布仍
+  要求索引写的原生字面量对应。独立 O0/O2 的直线和循环数组夹具也
+  报 `kLiteralStagedStorage`。需要在现有事件归属中证明一次 getter
+  求值、每条边的保存值和索引写原有顺序。114 条 `kOperand` 有待分因。
+
+Release 定向 CTest 7 项通过。另有两个旧测试入口固定读取已迁移的
+`build/regression`，改用当前二进制和调试清单直接验证相同的三份
+夹具，183 组 Node 对照通过。`big.abc` 8 worker 的 13,965 份源码
+逐字节一致，峰值 RSS 506,609,664 字节。五项计数仍是 737,092 次
+投影构图、734,317 次初始化、8,515 次关闭入口、6,235 次关闭求解和
+488 次完成端口求解。共享负载下墙钟 273.10 秒，上一轮为 156.27
+秒。两次运行负载不同，吞吐量仍需同条件复测。
+
+另重扫 `samples/abc` 的实际内容。177 个有效动态文件已分在
+`dynamic/`，`static/` 当前为空。根目录另有 1 个校验和错误文件，
+保留原位。外部只读目录实查为 1,063 个动态和 511 个静态文件。
+
+[语料逐条对照](../../../artifacts/build/corpus-follow/r4-c04/cohort.log)
+· [完整记录摘要](../../../artifacts/build/corpus-follow/r4-c04/record-details.log)
+· [构造器行为对照](../../../artifacts/build/corpus-follow/r4-c04/oracle.log)
+· [下一失败的 Phi](../../../artifacts/build/corpus-follow/r4-c04/literal-phi-f1142.log)
+· [独立数组变体](../../../artifacts/build/corpus-follow/r4-c04/staged-fixtures-status.log)
+· [定向 CTest](../../../artifacts/build/corpus-follow/r4-c04/focused-ctest.log)
+· [整包对照](../../../artifacts/build/corpus-follow/r4-c04/big-compare.log)
+· [本地分类扫描](../../../artifacts/build/corpus-follow/r4-c04/local-scan.log)
+
 ## 语料回路 第 3 轮 · 打印义务和全量复验回执（2026-11-29）
 
 独立验证方在 `51fc86bb` 检查 1,063 个动态 ABC、1,025,636 条记录，

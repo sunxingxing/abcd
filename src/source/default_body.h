@@ -124,6 +124,11 @@ class DefaultBody {
   const SignatureCapture* CaptureParameter(std::uint32_t) const;
   std::variant<CellParameterDefaultCost, CellParameterDefaultFailure> VerifyCellParameterSource(analysis::SemanticBudget) const;
   [[nodiscard]] const analysis::ValueProgram& Graph() const { return graph_; }
+  // The caller supplies the same original graph used to build this owner.
+  // Keep the already admitted input map only for consumers of retained values.
+  void InstallWorkingGraph(analysis::ValueProgram&, bool retain_input_values);
+  [[nodiscard]] bool MatchesRetainedValue(const analysis::ValueProgram&, analysis::UseId,
+                                          analysis::SsaValueId) const;
   [[nodiscard]] DefaultSignatureView Signature() const {
     if (CellParameters()) return {initializers_, joint_operations_};
     return {initializers_, std::visit([](const auto& proof) -> std::span<const DefaultOpPlacement> {
@@ -159,6 +164,7 @@ class DefaultBody {
   std::vector<SignatureString> strings_;
   // Original input remains immutable for independent signature verification.
   std::shared_ptr<const analysis::ValueProgram> original_;
+  std::vector<analysis::ValueId> retained_input_values_;
   std::shared_ptr<const ParameterExpressionInput> expression_input_;
   std::vector<DefaultOpPlacement> joint_operations_;
   std::vector<SignatureCapture> captures_;

@@ -302,6 +302,7 @@ void SnapshotDefault() {
   original.origins.push_back({{4}, {4}, {}});
   ++original.blocks[2].op_count;
   original.input.sites = {OpId{0}, OpId{1}, OpId{2}, OpId{3}, OpId{4}};
+  original.input.values = {ValueId{0}, ValueId{1}, ValueId{2}, ValueId{3}, ValueId{4}};
   Relink(original);
   const auto parameters = std::get<ParameterPlan>(BuildParameterPlan(original, 1));
   const auto candidates = Find(original);
@@ -314,6 +315,18 @@ void SnapshotDefault() {
   Check(std::get<ValueId>(residual.uses[5].operand) == ValueId{0});
   Check(residual.uses[5].purpose == ReadPurpose::kProtocol && residual.ops[3].normal == effects);
   Check(std::holds_alternative<ValueEnvironments>(BuildValueEnvironments(residual)));
+  auto working = original;
+  auto& owner = std::get<DefaultBody>(built);
+  owner.InstallWorkingGraph(working, true);
+  Check(working.input.values.empty());
+  Check(owner.MatchesRetainedValue(working, UseId{7}, SsaValueId{4}));
+  // The default's old Phi has been rebound to the initialized formal.
+  Check(!owner.MatchesRetainedValue(working, UseId{5}, SsaValueId{2}));
+  working.uses[7].operand = ValueId{0};
+  Check(!owner.MatchesRetainedValue(working, UseId{7}, SsaValueId{4}));
+  working.uses[7].operand = ValueId{4};
+  ++working.cfg_revision.value;
+  Check(!owner.MatchesRetainedValue(working, UseId{7}, SsaValueId{4}));
   const auto refuses = [&](const ValueProgram& changed) {
     Check(std::get<DefaultProofError>(DefaultValueProof::Build(changed, parameters, candidates, 0)) ==
         DefaultProofError::kEscapedValue);

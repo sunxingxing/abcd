@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_DERIVED_PROJECTION_H_
 #include "function_file.h"
 namespace abcd::source {
+class DefaultBody;
 // Caller-admitted same immutable file/index/lookup used to resolve the owner.
 // Never a source sidecar or caller-supplied preservation certificate.
 struct DerivedCaptureInput {
@@ -54,12 +55,13 @@ enum class DerivedProjectionError : std::uint8_t {
 // passes with disjoint scratch and the supplied per-pass work limit.
 [[nodiscard]] std::variant<DerivedProjection, DerivedProjectionError> ProjectDerivedConstructor(
     const FileFunction&, const FunctionContext&, analysis::SemanticBudget = {},
-    const DerivedCaptureInput* captures = nullptr);
+    const DerivedCaptureInput* captures = nullptr, const DefaultBody* defaults = nullptr);
 // Recheck against the current same-owner body/working graph before consuming a
 // cached projection. Revision equality alone is insufficient: IDs and complete
 // guard coverage must match a fresh protocol proof.
 [[nodiscard]] std::optional<DerivedProjectionError> VerifyDerivedProjection(
     const FileFunction&, const FunctionContext&, const DerivedProjection&,
-    analysis::SemanticBudget = {}, const DerivedCaptureInput* captures = nullptr);
+    analysis::SemanticBudget = {}, const DerivedCaptureInput* captures = nullptr,
+    const DefaultBody* defaults = nullptr);
 }
 #endif

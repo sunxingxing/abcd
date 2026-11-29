@@ -9,6 +9,7 @@
 #include "abcd/source/method_context.h"
 #include "call_plan.h"
 #include "constructor_forwarding.h"
+#include "default_body.h"
 #include "derived_value_states.h"
 #include "implicit_constructor.h"
 namespace abcd::source {
@@ -50,7 +51,7 @@ void SelectReferenceGuards(const analysis::ValueProgram& graph,
 }
 std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     const FileFunction& function, const FunctionContext& owner, analysis::SemanticBudget budget,
-    const DerivedCaptureInput* captures) {
+    const DerivedCaptureInput* captures, const DefaultBody* defaults) {
   using namespace analysis;
   const auto initial = budget;
   try {
@@ -414,9 +415,14 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         }
       }
     }
-    const auto same_operand = [&](const SsaRead& read, const OperandUse& use) {
+    const auto same_operand = [&](const SsaRead& read, UseId id) {
       if (read.value.value >= original_roots.size()) return false;
       const auto root = original_roots[read.value.value];
+      const auto& use = graph.uses[id.value];
+      if (defaults && graph.input.values.empty()) {
+        return use.input && use.input->site.value == read.instruction.value &&
+            use.input->ordinal == read.ordinal && defaults->MatchesRetainedValue(graph, id, root);
+      }
       const auto* actual = std::get_if<ValueId>(&use.operand);
       return actual && root.value < graph.input.values.size() && *actual == graph.input.values[root.value];
     };
@@ -473,7 +479,8 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
             classify(constructor.operand) == State::kConstructor, Error::kOperand);
         if (range_proof) {
           const auto reads = input.ssa.Reads({static_cast<std::uint32_t>(i)});
-          Require(reads.size() == 2 && same_operand(reads[0], constructor) && same_operand(reads[1], array),
+          Require(reads.size() == 2 && same_operand(reads[0], op.first_use) &&
+                  same_operand(reads[1], UseId{op.first_use.value + 1}),
               Error::kOperand);
         }
       } else {
@@ -488,7 +495,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           // The path proof alone is never authority for a mutated work graph.
           const auto reads =
               input.ssa.Reads(InstructionId{static_cast<std::uint32_t>(i)});
-          Require(reads.size() == 1 && same_operand(reads[0], use), Error::kOperand);
+          Require(reads.size() == 1 && same_operand(reads[0], op.first_use), Error::kOperand);
           if (std::binary_search(result.native->reads.begin(),
                                  result.native->reads.end(), id))
             continue;
@@ -513,10 +520,10 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
 }
 std::optional<DerivedProjectionError> VerifyDerivedProjection(
     const FileFunction& function, const FunctionContext& owner, const DerivedProjection& projection,
-    analysis::SemanticBudget budget, const DerivedCaptureInput* captures) {
+    analysis::SemanticBudget budget, const DerivedCaptureInput* captures, const DefaultBody* defaults) {
   if (projection.revision != function.values.graph.revision ||
       projection.cfg_revision != function.values.graph.cfg_revision) return Error::kRevision;
-  const auto checked = ProjectDerivedConstructor(function, owner, budget, captures);
+  const auto checked = ProjectDerivedConstructor(function, owner, budget, captures, defaults);
   if (const auto* error = std::get_if<Error>(&checked)) return *error;
   const auto& expected = std::get<DerivedProjection>(checked);
   if (expected.form != projection.form ||
