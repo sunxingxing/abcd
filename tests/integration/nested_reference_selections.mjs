@@ -354,6 +354,43 @@ function observeRetainedArgument(run, picked, hasSection, fault) {
   return {events, result};
 }
 
+function observeSavedPredicate(run, value, fault) {
+  const events = [];
+  const marker = {};
+  const record = (event, result) => {
+    events.push(event);
+    if (event === fault) throw marker;
+    return result;
+  };
+  const saved = {get label() { return record("label getter", "label"); }};
+  const choices = {object: saved, undefined, null: null, false: false, zero: 0};
+  const item = value === "missing" ? null : {get entry() { return record("entry getter", choices[value]); }};
+  const receiver = {
+    get send() {
+      return record("lookup", function (input) {
+        assert.equal(this, receiver);
+        return record("invoke", input);
+      });
+    },
+  };
+  let iterations = 0;
+  const helper = {
+    method() { return record("method key", "send"); },
+    get discard() { record("discard"); },
+    key(input) { return record(input + " key", input); },
+    same(a, b) { return record(b === null ? "null test" : "undefined test", a === b); },
+    again() { return record("loop test", ++iterations <= 2); },
+    ready() { return record("ready", iterations === 2); },
+    skip() { record("skip"); },
+  };
+  const tag = {[Symbol.toPrimitive]() {
+    Object.defineProperty(receiver, "send", {value() { return record("replacement", "incorrect"); }});
+    return record("prefix conversion", "tag");
+  }};
+  try { return {events, result: run(receiver, helper, item, tag)}; }
+  catch (error) { assert.equal(error, marker); return {events, error: "marker"}; }
+}
+
 function loadArmFixture(text) {
   // Bind the same test dependency at the module boundary of both programs.
   assert.match(text, /^import (?:lazy )?\{ skin \} from "demo-skin";/m);
@@ -805,6 +842,42 @@ try {
     }
   }
   console.log(`${retainedComparisons} retained-argument behavior comparisons`);
+  let savedPredicateComparisons = 0;
+  for (const loop of [false, true]) for (const computed of [false, true]) {
+    const selected = "helper.same(item, null) || helper.same(item, (helper.discard, void 0))"
+      + " ? (helper.discard, void 0) : item[helper.key('entry')]";
+    const second = `(cached = (${selected})) === null || helper.same(cached, (helper.discard, void 0))
+      ? (helper.discard, void 0) : cached[helper.key('label')]`;
+    const statement = `return ${computed ? "receiver[helper.method()]" : "receiver.send"}(
+      'prefix:' + tag + ', list:' + (${second}));`;
+    const source = `export function run(receiver, helper, item, tag) {
+      let cached;
+      ${loop ? `while (helper.again()) { if (helper.ready()) { ${statement} } helper.skip(); }` : statement}
+    }`;
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const label = `saved_test_${loop}_${computed}`;
+    const input = join(scratch, label + ".js");
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, `${label}_${opt}`), abc = output + ".abc";
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+        "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+        .records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const value of ["missing", "object", "null", "undefined", "false", "zero"]) {
+        const events = observeSavedPredicate(expected, value, null).events;
+        for (const fault of [null, ...new Set(events)]) {
+          assert.deepEqual(observeSavedPredicate(actual, value, fault), observeSavedPredicate(expected, value, fault),
+            `${label}/O${opt}/${value}/${fault}`);
+          ++savedPredicateComparisons;
+        }
+      }
+    }
+  }
+  console.log(`${savedPredicateComparisons} saved-predicate behavior comparisons`);
   let armComparisons = 0;
   for (const [fields, lazy] of [
     [["selected", "unselected"], true],
