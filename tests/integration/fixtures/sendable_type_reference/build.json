@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "cwd": "the fixture directory; commands use paths relative to it",
+  "compiler": {
+    "path": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+    "bc_version": "24.0.0.0"
+  },
+  "commands": [
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--extension=ts",
+      "--opt-level=0",
+      "--record-name=chain",
+      "--output=chain.abc",
+      "chain.ts"
+    ]
+  ]
+}
