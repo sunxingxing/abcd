@@ -2916,6 +2916,7 @@ class TreeBuilder {
           if (const auto* error=std::get_if<TreeSemanticError>(&checked)) {
             if (*error==TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
             if (*error==TreeSemanticError::kWorkLimit) throw Error::kWorkLimit;
+            if (detail.location.operation) witness_.location = detail.location;
             Fail(Error::kSemantics,detail,TreeObligation::kSemantics);
           }
           auto verified=std::get<TreeSemantics>(std::move(checked));

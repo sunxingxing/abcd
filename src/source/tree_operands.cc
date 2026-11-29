@@ -867,14 +867,7 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
           const auto& member = Node<MemberExpr>(expression);
           RequireMeaning(member.lookup == operation.lookup, Error::kOperator);
-          if (operation.lookup == analysis::PropertyLookup::kSuper) {
-            // Pinned RuntimeLdSuperByValue rejects a null super base before
-            // ToPropertyKey; native GetValue rejects it after key conversion.
-            // Primitive keys make that ordering unobservable. Unknown object
-            // coercion needs an independent non-null-base proof, not admission.
-            const auto key_operand = ResolveEvaluationOperand(evaluation_, input(1));
-            RequireMeaning(CoercionPrimitive(graph_, key_operand), Error::kSuperKeyDomain);
-          }
+          if (operation.lookup == analysis::PropertyLookup::kSuper) CheckSuperKey(input(1), expression);
           const auto* key = std::get_if<ComputedKey>(&member.key);
           RequireMeaning(key != nullptr, Error::kOperator);
           PropertyReceiver(operation.lookup, expression, member.base); InputAt(1, key->expression);
@@ -896,8 +889,7 @@ class OperandCheck {
           RequireMeaning(assignment.lookup == operation.lookup, Error::kOperator);
           if (operation.lookup == analysis::PropertyLookup::kSuper) {
             CheckSuperStore(assignment.value, super_rhs);
-            const auto operand = ResolveEvaluationOperand(evaluation_, input(1));
-            RequireMeaning(CoercionPrimitive(graph_, operand), Error::kSuperKeyDomain);
+            CheckSuperKey(input(1), expression);
           }
           PropertyReceiver(operation.lookup, expression, member->base); InputAt(1, key->expression);
           InputAt(2, assignment.value);
@@ -1418,6 +1410,15 @@ class OperandCheck {
   void CheckSuperStore(ExprId rhs, std::span<const std::uint8_t> safety) {
     RequireMeaning(tree_.strictness == Strictness::kStrict, Error::kSuperHomeObject);
     RequireMeaning(rhs.value<safety.size() && safety[rhs.value],Error::kSuperStoreOrder);
+  }
+  void CheckSuperKey(const analysis::ValueOperand& input, ExprId access) const {
+    // The pinned Ark read and write stubs reject a null super base before
+    // ToPropertyKey. Native GetValue/PutValue can convert the key first.
+    // An already proved primitive key makes this difference unobservable.
+    if (CoercionPrimitive(graph_, ResolveEvaluationOperand(evaluation_, input))) return;
+    auto location = OperationLocation(graph_, current_, tree_.method);
+    location.expression = access;
+    throw TreeSemanticFailure{Error::kSuperKeyDomain, {}, location};
   }
 
   // This store's cell when it is that cell's deferred TDZ initialization.

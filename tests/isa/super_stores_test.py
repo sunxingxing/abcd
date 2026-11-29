@@ -33,7 +33,14 @@ class SuperStores(unittest.TestCase):
      if not e['complete']:
       self.assertNotEqual(r['source_status'],0,r)
       expected={'key':('abcd::source::TreeSemanticError',11),'object':('abcd::source::FamilyCreationCheck',21)}[source.stem]
-      self.assertIn(expected,[(c['domain'],c['value']) for c in r['source_failure']['causes']]);continue
+      failure=r['source_failure']
+      self.assertIn(expected,[(c['domain'],c['value']) for c in failure['causes']])
+      if source.stem=='key':
+       location=failure['tree']['location']
+       stores={catalog()[kind]['opcode'] for kind in ['STSUPERBYVALUE_IMM8_V8_V8','STSUPERBYVALUE_IMM16_V8_V8']}
+       self.assertTrue(any(row['encoding']['opcode'] in stores and
+                           (row['method'],row['pc'])==(location['method'],location['pc']) for row in rows),location)
+      continue
      self.assertEqual(r['source_status'],0,r);seen|={r['encoding']['opcode'] for r in rows};emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_super_stores.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],BUILD/'abc_structure')
   for kind in ['STSUPERBYNAME_IMM8_ID16_V8','STSUPERBYNAME_IMM16_ID16_V8','STSUPERBYVALUE_IMM8_V8_V8','STSUPERBYVALUE_IMM16_V8_V8']:self.assertIn(catalog()[kind]['opcode'],seen,kind)

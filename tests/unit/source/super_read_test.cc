@@ -71,7 +71,13 @@ void Computed(std::uint32_t n, bool split) {
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(g,control,evaluation,wrong,resolved)));
   // Domain mutation is checked against immutable graph input, not a printer flag.
   auto unknown=g;unknown.values[1].domain=ValueKinds::Language();
-  Check(std::get<TreeSemanticError>(VerifyTreeSemantics(unknown,control,evaluation,good.tree,resolved))==TreeSemanticError::kSuperKeyDomain);
+  unknown.origins[1].original = abc::CodeOffset{25};
+  TreeSemanticFailure failure;
+  Check(std::get<TreeSemanticError>(VerifyTreeSemantics(unknown,control,evaluation,good.tree,resolved,{},&failure))==TreeSemanticError::kSuperKeyDomain);
+  Check(failure.kind == TreeSemanticError::kSuperKeyDomain && failure.location.operation == OpId{1} &&
+      failure.location.pc == abc::CodeOffset{25} && failure.location.working_pc == abc::CodeOffset{1} &&
+      failure.location.expression &&
+      std::holds_alternative<MemberExpr>(good.tree.expressions[failure.location.expression->value].expression));
   SemanticBudget budget;budget.work=good.work;Check(std::holds_alternative<ConstructedFunction>(run(budget)));--budget.work;
   Check(std::get<FunctionTreeFailure>(run(budget)).kind==FunctionTreeError::kWorkLimit);
   std::size_t lo=0,hi=SemanticBudget{}.bytes;
