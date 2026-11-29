@@ -126,6 +126,32 @@ void MixedInputs() {
   const auto load = std::get<UnprovedModuleInput>(*module.internal_value->input);
   Check(load.instruction.value == 0 && load.space == ModuleSpace::kExternal && load.slot.value == 2);
   Check(std::holds_alternative<SemanticProof>(prove({external, 2, 0xfe, 0x09, 0, 0, W(abc::Opcode::kRETURN)})));
+  constexpr auto narrow = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4);
+  constexpr auto wide = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_WIDELDSENDABLEVAR_PREF_IMM16_IMM16);
+  const auto sendable = [&](std::initializer_list<std::uint8_t> bytes, abc::CodeOffset pc,
+                            unsigned depth, unsigned slot) {
+    const auto failure = std::get<SemanticProofFailure>(prove(bytes));
+    Check(failure.pc == pc && failure.internal_value && failure.internal_value->reason == InternalValueReason::kMixed);
+    const auto encoded = InternalValueJson(*failure.internal_value);
+    Check(encoded.contains("input"));
+    constexpr auto kind = InternalValueInput::kUnprovedSendableRead;
+    Check(encoded["input"] == (nlohmann::json{{"kind", static_cast<unsigned>(kind)},
+        {"instruction", 0U}, {"depth", depth}, {"slot", slot}}));
+    const auto decoded = ParseInternalValue(encoded);
+    Check(decoded && decoded->input && std::holds_alternative<UnprovedSendableInput>(*decoded->input) &&
+        InternalValueJson(*decoded) == encoded);
+    auto malformed = encoded;
+    malformed["input"]["depth"] = 65536U;
+    Check(!ParseInternalValue(malformed));
+    const auto route = FamilyRouteFailure(FamilyPrepareFailure{
+        FamilyFileFailure{FunctionFileFailure{FunctionInputFailure{failure}}}});
+    Check(route.causes.count == 3 && route.causes.View().back().domain == FailureDomain<InternalValueInput>() &&
+        route.causes.View().back().value == static_cast<unsigned>(kind));
+  };
+  sendable({static_cast<std::uint8_t>(narrow), static_cast<std::uint8_t>(narrow >> 8), 0x10,
+      W(abc::Opcode::kSTA_V8), 0, 0xfe, 0x09, 0, 0, W(abc::Opcode::kRETURN)}, {3}, 0, 1);
+  sendable({static_cast<std::uint8_t>(wide), static_cast<std::uint8_t>(wide >> 8), 0x02, 0x01, 0x04, 0x03,
+      W(abc::Opcode::kRETURN)}, {6}, 0x0102, 0x0304);
   for (const auto* failure : {&entry, &module}) {
     const auto encoded = InternalValueJson(*failure->internal_value);
     const auto decoded = ParseInternalValue(encoded);

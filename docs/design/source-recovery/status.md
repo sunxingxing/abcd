@@ -5,6 +5,60 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 2 轮跟进 · 四条 kMixed 散例（2026-11-29）
+
+对照两轮只读 SQLite 基线与类回退证据，分离出四条独立于类回退的
+`kMixed` 记录。当前实现重放确认四条仍拒绝，分为以下两类。
+
+- **Sendable 槽读。** `f1571/7479397` 的方法 `7479632` 在 PC 3，
+  `f1573/14924267` 的方法 `14924724` 在 PC 29，均在 `SendableLoad`
+  之后第一次保存累加器时拒绝。两处槽地址都是深度 0、槽 1，随后还有
+  TDZ 守卫。普通语义验证未获得该 Sendable 槽的绑定及语言值证明。
+  已拒绝路径沿原 SSA 读取补出 `kUnprovedSendableRead`、装载指令和槽地址，
+  直接生产者与观察点继续单列。不同编码宽度共用语义指令和证据序列化。
+  Sendable 环境、普通词法环境与外部模块各有独立槽身份。下一步应检验
+  现有 Sendable 类槽归属和守卫配对能否向这些读取传递绑定证明。
+- **入口值参与合流。** 两份独立安装包中的 `_equalByTag`，
+  `f1364/1000975` 与 `f1560/3581611`，均在 PC 493 读取 `r12` 的
+  SSA Phi。PC 151 到 PC 478 的边携带未写过的入口 `r12`，另一条边来自
+  PC 469 装载、PC 472 检查及 PC 476 保存的惰性导入。先前交管的入口
+  寄存器证据也涉及同一义务。锁定运行时的解释器以 `Undefined` 填充
+  局部寄存器，优化路径的活跃入口槽仍需核对 `Hole` 及其执行契约。
+  目前保留 Phi 的边与值域证据。恢复前应证明入口槽取值，或证明这条边
+  不可达，并覆盖优化、解释及恢复入口。
+
+实现复用现有 SSA 单源复制溯源。新增输入类型仅追加到既有原因链，
+不改变准入或各值域规则，也没有新增图、路径分析或求解。
+四个输入逐记录对照 13 条，状态均一致，其中三份既有源码逐字节一致。
+同一诊断还覆盖 `f1573/14928454` 的类回退内部，实际成员为 `14929158`
+PC 31，Sendable 槽地址为深度 0、槽 0。保留外层与回退内部各自的证据。
+Release 构建及 10 项定向 CTest 通过，包含窄和宽槽地址诊断、模块守卫、
+Sendable 源码与类自初始化规模回归。
+定向重放确认 `TransferAttr` 与交管 `f1430/1134962` 的完整源码分别与
+已发布对照逐字节一致。交管 C03 对照 `387625` 保留原失败链。
+`big.abc` 的 8 worker 调试导出保持 13,964 条完整、1 条部分、9 条仅结构。
+13,965 份源码逐字节一致，峰值 RSS 504,184,832 字节，共享负载墙钟
+251.03 秒。投影构图、初始化、关闭入口、关闭求解和完成端口求解次数
+依次为 737,092、734,317、8,515、6,235、488，与前一提交一致。
+
+另对微信 §3.1 的旧整包导出逐条核对模块表。10,056 条首个失败都通过
+导入槽 2 指向同一文件内 `Support` 的 `perfTracers` 本地导出。导出者
+入口 `13619399` 在 PC 135 和 PC 139 把新数组存到 `perfTracers` 及
+`perfTargetClasses`。该模块还带本地 ABC 外的 `libperfsupport.so` 请求，
+并执行惰性模块读取。后续可复用槽初始化分析核对所有成功路径。确认这些
+请求的实际求值和重入行为仍需要证据，文件内无环的条件不足以批准恢复。
+
+[Sendable 反汇编](../../../artifacts/build/corpus-follow/r2-scatter/f1571-disasm.log)
+· [另一条 Sendable 反汇编](../../../artifacts/build/corpus-follow/r2-scatter/f1573-disasm.log)
+· [合流边追踪](../../../artifacts/build/corpus-follow/r2-scatter/f1364-phi.log)
+· [第二份合流边追踪](../../../artifacts/build/corpus-follow/r2-scatter/f1560-phi.log)
+· [13 条对照](../../../artifacts/build/corpus-follow/r2-scatter/compare.log)
+· [TransferAttr 与交管对照](../../../artifacts/build/corpus-follow/r2-scatter/controls-compare.log)
+· [定向 CTest](../../../artifacts/build/corpus-follow/r2-scatter/ctest-final.log)
+· [整包对照](../../../artifacts/build/corpus-follow/r2-scatter/big-compare.log)
+· [微信导入绑定清单](../../../artifacts/build/corpus-follow/r2-scatter/f1568-import-inventory.log)
+· [导出者入口反汇编](../../../artifacts/build/corpus-follow/r2-scatter/f1568-support-entry.log)
+
 ## 语料回路 第 3 轮跟进 · C03 混合字面量的调用实参（2026-11-29）
 
 七条访问器字面量跟进记录全部输出完整源码，包括四条直线调用实参、两条

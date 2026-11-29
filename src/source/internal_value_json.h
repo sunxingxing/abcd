@@ -13,17 +13,21 @@ inline nlohmann::json InternalValueJson(const analysis::InternalValueEvidence& e
   if (e.store) j["store"] = e.store->value;
   if (e.input) {
     nlohmann::json input{{"kind", static_cast<unsigned>(analysis::InternalInputKind(*e.input))}};
-    if (const auto* load = std::get_if<analysis::UnprovedModuleInput>(&*e.input)) {
-      input["instruction"] = load->instruction.value;
-      input["space"] = static_cast<unsigned>(load->space);
-      input["slot"] = load->slot.value;
-      input["loading"] = static_cast<unsigned>(load->loading);
-      input["domain"] = static_cast<unsigned>(load->domain);
-    } else if (const auto* load = std::get_if<analysis::UnprovedLexicalInput>(&*e.input)) {
-      input["instruction"] = load->instruction.value;
-      input["depth"] = load->address.depth.value;
-      input["slot"] = load->address.slot.value;
-    }
+    std::visit([&](const auto& origin) {
+      using Origin = std::decay_t<decltype(origin)>;
+      if constexpr (!std::is_same_v<Origin, analysis::EntryAccumulatorInput>) {
+        input["instruction"] = origin.instruction.value;
+        if constexpr (std::is_same_v<Origin, analysis::UnprovedModuleInput>) {
+          input["space"] = static_cast<unsigned>(origin.space);
+          input["slot"] = origin.slot.value;
+          input["loading"] = static_cast<unsigned>(origin.loading);
+          input["domain"] = static_cast<unsigned>(origin.domain);
+        } else {
+          input["depth"] = origin.address.depth.value;
+          input["slot"] = origin.address.slot.value;
+        }
+      }
+    }, *e.input);
     j["input"] = std::move(input);
   }
   if (e.producer) {
@@ -49,9 +53,10 @@ inline std::optional<analysis::InternalInputEvidence> ParseInternalInput(const n
     if (it == j.end() || !it->is_number_unsigned() || it->get<std::uint64_t>() > max) return {};
     return it->get<std::uint32_t>();
   };
-  const auto kind = number("kind", static_cast<unsigned>(InternalValueInput::kUnprovedLexicalRead));
+  const auto kind = number("kind", static_cast<unsigned>(InternalValueInput::kUnprovedSendableRead));
   if (!kind) return {};
-  if (static_cast<InternalValueInput>(*kind) == InternalValueInput::kEntryAccumulator) {
+  const auto source = static_cast<InternalValueInput>(*kind);
+  if (source == InternalValueInput::kEntryAccumulator) {
     if (j.size() != 1) return {};
     return EntryAccumulatorInput{};
   }
@@ -59,10 +64,13 @@ inline std::optional<analysis::InternalInputEvidence> ParseInternalInput(const n
   const auto slot = number("slot", UINT16_MAX);
   if (!instruction || !slot) return {};
   const auto index = static_cast<std::uint16_t>(*slot);
-  if (static_cast<InternalValueInput>(*kind) == InternalValueInput::kUnprovedLexicalRead) {
+  if (source == InternalValueInput::kUnprovedLexicalRead || source == InternalValueInput::kUnprovedSendableRead) {
     const auto depth = number("depth", UINT16_MAX);
     if (!depth || j.size() != 4) return {};
-    return UnprovedLexicalInput{{*instruction}, {{static_cast<std::uint16_t>(*depth)}, {index}}};
+    const LexicalDepth lexical_depth{static_cast<std::uint16_t>(*depth)};
+    if (source == InternalValueInput::kUnprovedSendableRead)
+      return UnprovedSendableInput{{*instruction}, {lexical_depth, {index}}};
+    return UnprovedLexicalInput{{*instruction}, {lexical_depth, {index}}};
   }
   const auto space = number("space", static_cast<unsigned>(ModuleSpace::kExternal));
   const auto loading = number("loading", static_cast<unsigned>(ModuleLoading::kLazy));
