@@ -313,32 +313,21 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
           NestedLiteralUse(plan, id) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
       const auto shape = DescribeEvaluation(op.operation);
       Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
-      std::optional<EffectInterval> children;
-      const auto append = [&](EffectInterval child) {
-        Require(child.count <= child.end, Error::kOrder);
-        if (!child.count) return;
-        if (!children) { children = child; return; }
-        Require(children->end == child.end - child.count, Error::kOrder);
-        children->count += child.count; children->end = child.end;
-      };
+      EffectInterval children;
       // Independent forward equations: proposed ordered child intervals must
       // concatenate without gaps/overlap, then end immediately before this op.
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
         budget.Step(); const UseId use{op.first_use.value + ordinal};
         const auto prefixes = plan.argument_prefixes.For(use);
         if (!prefixes.empty()) {
-          auto before = MemberProperty(graph, plan, id);
-          Require(before && EagerCallArgument(op, graph.uses[use.value]), Error::kOwnership);
+          auto before = corridors.ArgumentPrefixStart(id, use);
+          Require(before.has_value(), Error::kOwnership);
           for (const auto prefix : prefixes) {
             budget.Step();
-            Require(prefix.value < i && plan.argument_prefixes.Owns(prefix) &&
-                plan.argument_prefixes.owners[prefix.value] == use && !consumed[prefix.value] &&
-                NormalDiscardedExpression(graph.ops[prefix.value], plan.operations[prefix.value]) &&
-                corridors.BeforeInSequence(*before, prefix) && corridors.BeforeInSequence(prefix, id) &&
-                !corridors.NeedsLocalStage(prefix) &&
+            Require(corridors.MatchesArgumentPrefix(*before, prefix, id, use) && !consumed[prefix.value] &&
                 (!catches.MayThrow(prefix) || catches.SameCatch(prefix, id)) && intervals[prefix.value].count,
                 Error::kOrder);
-            append(intervals[prefix.value]);
+            Require(children.Append(intervals[prefix.value]), Error::kOrder);
             consumed[prefix.value] = 1; before = prefix;
           }
         }
@@ -354,11 +343,11 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
             !PredicateSnapshot(graph, op, occurrence.operand) &&
             corridors.CanFuse(*producer, id, use), Error::kOrder);
         consumed[producer->value] = 1;
-        append(child);
+        Require(children.Append(child), Error::kOrder);
       }
-      if (children) {
-        Require(children->end == end, Error::kOrder);
-        intervals[i].count += children->count;
+      if (children.count) {
+        Require(children.end == end, Error::kOrder);
+        intervals[i].count += children.count;
       }
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -366,7 +355,11 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
       if (!(plan.operations[i].kind != EvaluationKind::kInline || consumed[i] || in_composition(i) ||
           CrossLogicalInline(graph, plan, id)))
         throw EvaluationFailure{Error::kOwnership, EvaluationAt(graph, plan, id, EvaluationObligation::kPhaseConsumption)};
-      if (plan.argument_prefixes.Owns(id)) Require(consumed[i], Error::kOwnership);
+      if (plan.argument_prefixes.Owns(id)) {
+        // A reached literal's replay checked the very same prefix occurrence.
+        const bool literal_member = i < plan.literal_fields.members.size() && plan.literal_fields.members[i];
+        Require(consumed[i] || (in_composition(i) && literal_member), Error::kOwnership);
+      }
       if ((plan.operations[i].kind == EvaluationKind::kInline || plan.argument_prefixes.Owns(id)) && !in_composition(i) &&
           !CrossLogicalInline(graph, plan, id) &&
           PhaseCorridors::Event(graph.ops[i], plan.operations[i]) && catches.MayThrow(id))

@@ -35,7 +35,17 @@ struct PhasePosition {
   std::size_t effect_base = 0;
 };
 struct PhaseUse { std::optional<analysis::UseId> first; bool multiple = false; };
-struct PhaseEffectInterval { std::size_t count = 0, end = 0; };
+struct PhaseEffectInterval {
+  std::size_t count = 0, end = 0;
+  bool Append(PhaseEffectInterval next) {
+    if (next.count > next.end) return false;
+    if (!next.count) return true;
+    if (count && end != next.end - next.count) return false;
+    count += next.count;
+    end = next.end;
+    return true;
+  }
+};
 enum class CheckedReadFusion : std::uint8_t { kStandalone, kCompose };
 enum class PhaseLiteralIntervals : std::uint8_t { kExclude, kInclude };
 // O(B+E+I+V+U+P+S) indexing. Slot comparisons are charged to uniquely consumed
@@ -94,6 +104,11 @@ class PhaseCorridors {
     return position.head ? std::optional{position.effect_base} : std::nullopt;
   }
   bool BeforeInSequence(analysis::OpId producer, analysis::OpId consumer) const;
+  // Check original argument-prefix ownership and corridor positions. The
+  // caller still verifies effect intervals and the throwing subtree's scope.
+  std::optional<analysis::OpId> ArgumentPrefixStart(analysis::OpId call, analysis::UseId input) const;
+  bool MatchesArgumentPrefix(analysis::OpId prior, analysis::OpId prefix,
+      analysis::OpId call, analysis::UseId input) const;
   std::size_t EffectCount(analysis::OpId op) const;
   PhaseEffectInterval Interval(analysis::OpId op) const;
   static bool Aggregate(const analysis::ValueOperation& operation);
