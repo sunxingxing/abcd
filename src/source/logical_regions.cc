@@ -799,6 +799,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     return NormalDiscardedExpression(op, evaluation.operations[id.value]) &&
         graph.values[op.result->value].domain.IsLanguage() && ordered_event(id);
   };
+  const auto condition_root = [&](OpId id) {
+    const auto& op = graph.ops[id.value];
+    // The scalar condition emits a retained root as an assignment before
+    // its next effect. Arm coverage checks the complete original event order.
+    return NormalExpressionRoot(op, evaluation.operations[id.value]) &&
+        graph.values[op.result->value].domain.IsLanguage() && ordered_event(id);
+  };
   const auto arm_sequence = [&](const Path& arm, UseId input, std::pmr::vector<OpId>& roots) {
     if (arm.child || !arm.block || !arm.incoming) return false;
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
@@ -925,7 +932,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             if (kind == EvaluationKind::kInline || kind == EvaluationKind::kAlias ||
                 kind == EvaluationKind::kElidedPure || OwnedGuard(graph, evaluation, modules, id) ||
                 argument_prefix || pending_callee(OpId{id})) continue;
-            if (!test_root || evaluation.argument_prefixes.Owns(OpId{id}) || !discarded(OpId{id}) ||
+            if (!test_root || evaluation.argument_prefixes.Owns(OpId{id}) || !condition_root(OpId{id}) ||
                 !has_member_arguments()) {
               decision_closed = false;
               break;

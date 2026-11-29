@@ -663,11 +663,14 @@ void VerifyLiteralFieldForests(const ValueProgram& graph,
   Require(expected == plan.literal_fields);
 }
 
-bool NormalDiscardedExpression(const ValueOp& op, const OpEvaluation& placement) {
+bool NormalExpressionRoot(const ValueOp& op, const OpEvaluation& placement) {
   const auto shape = DescribeEvaluation(op.operation);
   return op.life == ValueLife::kLive && op.result && placement.kind == EvaluationKind::kRoot &&
-      !placement.temporary && !placement.consumer && shape && shape->expression &&
+      !placement.consumer && shape && shape->expression &&
       shape->control == ControlEvaluation::kNone && shape->source != SourceEvaluation::kUnsupported;
+}
+bool NormalDiscardedExpression(const ValueOp& op, const OpEvaluation& placement) {
+  return !placement.temporary && NormalExpressionRoot(op, placement);
 }
 bool NormalLiteralPrefixField(const ValueOp& op) {
   // Computed property coercion and inferred function naming have their own

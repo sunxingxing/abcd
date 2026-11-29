@@ -20,6 +20,7 @@ void VerifyLiteralFieldForests(const analysis::ValueProgram&,
 // syntax; an assignment statement cannot reproduce their effect.
 bool RequiresNativeObjectLiteral(const analysis::ValueProgram&,
     const LiteralPlan&, const ObjectInit&, TreeCheckBudget&);
+bool NormalExpressionRoot(const analysis::ValueOp&, const OpEvaluation&);
 bool NormalDiscardedExpression(const analysis::ValueOp&, const OpEvaluation&);
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
