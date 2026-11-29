@@ -254,7 +254,84 @@ async function checkSelectionChain() {
   }
 }
 
+function observeSavedPredicate(make, initial, replacement, fault) {
+  const events = [];
+  const abrupt = new Error('original');
+  const step = event => {
+    events.push(event);
+    if (event === fault) throw abrupt;
+  };
+  let current = initial;
+  const {run, set} = make(initial);
+  const target = {};
+  const probe = {
+    name() { step('name'); return 'emit'; },
+    key() { step('key'); return 'key'; },
+    same(left, right) { assert.equal(this, probe); step('test'); return left === right; },
+    get value() { step('read'); return current; },
+    get missing() { step('missing'); },
+    get mutate() {
+      step('mutate');
+      current = replacement;
+      set(replacement);
+      Object.defineProperty(target, 'emit', {value() { step('replacement'); }});
+    },
+  };
+  Object.defineProperty(target, 'emit', {configurable: true, get() {
+    step('callee');
+    if (fault === 'noncallable') return 7;
+    return function (value) {
+      assert.equal(this, target);
+      step('call');
+      return value;
+    };
+  }});
+  try { return {value: run(target, probe), events}; }
+  catch (error) {
+    if (error !== abrupt && !(error instanceof TypeError)) throw error;
+    return {error: error === abrupt ? 'original' : error.name, events};
+  }
+}
+
+async function checkSavedPredicateOperands() {
+  for (const [read, sourceName] of [['current', 'capture'], ['probe.value', 'property']]) {
+    for (const [callee, keyName] of [['target.emit', 'named'], ['target[probe.name()]', 'computed']]) {
+      const name = `predicate-save-${sourceName}-${keyName}`;
+      const code = `export function make(initial) {
+        let current = initial;
+        function run(target, probe) {
+          let snapshot;
+          return ${callee}(probe.same(${read}, null) ||
+            (snapshot = ${read}, probe.mutate, snapshot === undefined)
+              ? (probe.missing, undefined) : ${read}[probe.key()]);
+        }
+        return {run, set(value) { current = value; }};
+      }`;
+      const input = join(root, `${name}.js`);
+      writeFileSync(input, code);
+      const {make: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+      for (const level of [0, 2]) {
+        const output = join(root, `${name}-O${level}`);
+        const abc = `${output}.abc`;
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+          '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, input]);
+        execFileSync(structure, [abc, output, '--value-source']);
+        const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+        const record = records.find(entry => entry.source_status !== 2);
+        assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+        const {make} = await import(pathToFileURL(join(output, record.source)));
+        for (const initial of [null, undefined, false, {key: 'before'}])
+          for (const replacement of [null, undefined, {key: 'after'}])
+            for (const fault of [undefined, 'name', 'callee', 'test', 'read', 'mutate', 'missing', 'key', 'noncallable', 'call'])
+              assert.deepEqual(observeSavedPredicate(make, initial, replacement, fault),
+                observeSavedPredicate(original, initial, replacement, fault), `${output} ${fault}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkSavedPredicateOperands();
   await checkSelectionChain();
   await checkImportArguments();
   for (const {name, predicate, callee = 'widget.render', deferred} of cases) {
