@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Owner-bound frame reads; constructed ABCs are independent of JS oracles."""
-import json, re, subprocess, sys, tempfile, unittest
+import json, os, re, subprocess, sys, tempfile, unittest
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/'tests/support/abc'),str(ROOT/'tests/support/isa')]
 from builder import Module,FunctionCode,FunctionKind,Instruction,Profile,build,BuildError
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/native_frame'
+BUILD=Path(os.environ.get('ABCD_ISA_BUILD',ROOT/'build/regression'));FIX=ROOT/'tests/fixtures/isa/native_frame'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
 COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
 @lru_cache(maxsize=1)

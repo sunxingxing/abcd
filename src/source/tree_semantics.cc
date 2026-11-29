@@ -236,6 +236,9 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     flow->allocated_bytes=checked.Bytes();
     flow->released_bytes=checked.Bytes()-checked.ActiveBytes();
     return TreeSemantics{graph.revision, graph.cfg_revision, checked.Bytes(), checked.Work(), std::move(*flow)};
+  } catch (const TreeSemanticFailure& detail) {
+    if (failure) *failure = detail;
+    return detail.kind;
   } catch (Error error) { return error;
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit       ? Error::kWorkLimit
