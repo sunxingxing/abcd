@@ -98,16 +98,82 @@ function run(make, count, fail, inheritedSetter, replacePush) {
   return { trace, result, error };
 }
 
+const sharedInputs = {
+  shared: `export function read(source, selector) {
+    let saved;
+    const result = [saved = source.first, source.second][selector];
+    return result === saved;
+  }`,
+  loop: `export function read(source, selector, count) {
+    let saved, result;
+    do {
+      result = [saved = source.first, source.second][selector];
+    } while (saved !== result && --count > 0);
+    return result;
+  }`,
+  middle: `export function read(source, selector) {
+    let saved;
+    const result = [source.leading, saved = source.first, source.second][selector];
+    return result === saved;
+  }`,
+};
+const buffered = `export function read(source, selector) {
+  let saved;
+  const result = [9, saved = source.first, source.second][selector];
+  return result === saved;
+}`;
+
+function observeShared(read, index, count, failure, inheritedSetter) {
+  const marker = new RangeError("shared element");
+  const first = Symbol("first"), second = Symbol("second");
+  let trace = "", iteration = 0;
+  const event = name => {
+    trace += `${name};`;
+    if (name === failure) throw marker;
+  };
+  const source = {
+    get leading() { event("leading"); return 9; },
+    get first() { event(`first-${++iteration}`); return first; },
+    get second() { event(`second-${iteration}`); return second; },
+  };
+  const selector = { [Symbol.toPrimitive]() { event(`key-${iteration}`); return index; } };
+  const previous = Object.getOwnPropertyDescriptor(Array.prototype, "1");
+  if (inheritedSetter) Object.defineProperty(Array.prototype, "1", {
+    configurable: true,
+    set() { event("inherited setter"); },
+  });
+  let value, error;
+  try {
+    const result = read(source, selector, count);
+    value = result === first ? "first" : result === second ? "second" : result;
+  } catch (caught) {
+    error = caught === marker ? "marker" : caught.name;
+  } finally {
+    if (inheritedSetter) {
+      if (previous) Object.defineProperty(Array.prototype, "1", previous);
+      else delete Array.prototype[1];
+    }
+  }
+  return { trace, value, error };
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-retained-array-"));
-async function decompile(source, name, opt) {
+async function decompile(source, name, opt, throwingAllocation = false) {
   const input = join(scratch, `${name}.js`);
   const output = join(scratch, `${name}_${opt}`);
   const abc = `${output}.abc`;
   writeFileSync(input, source);
   execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`,
     "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
-  execFileSync(decompiler, [abc, output, "--value-source"]);
+  execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
   const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+  if (throwingAllocation) {
+    // A buffered allocation may throw before either getter. Delaying it to
+    // completion would move that exception across observable operations.
+    const refused = records.find(row => row.source_status === 3);
+    assert.equal(refused?.source_failure?.evaluation?.input_check, 8, JSON.stringify(records));
+    return;
+  }
   const record = records.find(row => row.source_complete);
   assert.ok(record, JSON.stringify(records));
   return import(pathToFileURL(join(output, record.source)));
@@ -145,6 +211,34 @@ try {
     assert.equal(make(out, { map: { key: "test", value: 42 } }), out);
     assert.deepEqual(out, Array.from({ length: count }, () => ["test", 42, "test"]));
   }
+  let sharedCases = 0;
+  for (const [name, source] of Object.entries(sharedInputs)) {
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).read;
+    for (const opt of [0, 2]) {
+      const { read } = await decompile(source, name, opt);
+      for (const index of [0, 1, 2]) for (const count of [1, 3]) {
+        for (const failure of [undefined, "leading", "first-1", "second-1", "key-1", "first-2"]) {
+          for (const inheritedSetter of [false, true]) {
+            const expected = observeShared(original, index, count, failure, inheritedSetter);
+            assert.ok(!expected.trace.includes("inherited setter"));
+            assert.deepEqual(observeShared(read, index, count, failure, inheritedSetter), expected,
+              `${name} O${opt} index=${index} count=${count} failure=${failure}`);
+            ++sharedCases;
+          }
+        }
+      }
+    }
+  }
+  for (const opt of [0, 2]) await decompile(buffered, "buffered", opt, true);
+  for (const count of [200, 201, 400]) {
+    const statements = "result = [saved = source.first, source.second][selector]; total += +(result === saved);\n";
+    const source = `export function read(source, selector) { let saved, result, total = 0;\n${statements.repeat(count)}return total; }`;
+    const { read } = await decompile(source, `shared_scale_${count}`, 2);
+    let first = 0, second = 0;
+    assert.equal(read({ get first() { return ++first; }, get second() { return -(++second); } }, 0), count);
+    assert.deepEqual([first, second], [count, count]);
+  }
+  console.log(`${sharedCases} shared array-input comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

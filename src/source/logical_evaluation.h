@@ -31,6 +31,8 @@ std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram&,
 // eligible use. Current interval proofs are local; reference/RHS and repeated
 // input boundaries retain snapshots. No consumer opcode or predicate shape gate.
 void BuildPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
+void RestoreSnapshotEvaluations(const analysis::ValueProgram&, EvaluationPlan&,
+    std::span<const analysis::OpId>, TreeCheckBudget&, const ClassKeyOperands*);
 // Phased `o.cb?.(v)`: the read is a corridor predicate snapshot whose uses are
 // the guard's null/undefined tests and this call's callee (through moves).
 bool PhasedGuardedCallee(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId property, analysis::OpId call);
@@ -45,7 +47,8 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&);
 void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr);
+    std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
+    const ClassKeyOperands* = nullptr);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
     const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr);
 void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);

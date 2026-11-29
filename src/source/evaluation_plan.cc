@@ -1169,7 +1169,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
       TreeCheckBudget arrays_budget({bytes, work});
-      BuildRetainedArrayCommits(graph, plan, arrays_budget, visible);
+      BuildRetainedArrayCommits(graph, plan, arrays_budget, visible, nullptr, &class_keys);
       admit(arrays_budget.Bytes(), 1); step(arrays_budget.Work());
     }
     if (plan.literals) {

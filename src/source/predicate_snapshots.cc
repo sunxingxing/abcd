@@ -534,8 +534,11 @@ std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
   }
   rejected.resize(count); return rejected;
 }
-void RetainSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan,
-    std::span<const OpId> rejected, TreeCheckBudget& budget, const ClassKeyOperands* class_keys) {
+}  // namespace
+
+void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationPlan& plan,
+    std::span<const analysis::OpId> rejected, TreeCheckBudget& budget, const ClassKeyOperands* class_keys) {
+  using namespace analysis;
   // Restoring a definition can execute its inputs earlier. Retain every
   // affected assignment dependency at its original point as well, using one
   // bounded reverse ownership walk rather than repeated whole-forest retries.
@@ -592,6 +595,7 @@ void RetainSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan,
     plan.snapshot_operands[i] = 0;
   }
 }
+namespace {
 std::size_t Events(const ValueOp& op, OpEvaluation placement) {
   // Domain proofs discharge guards and fold literal/class operations before
   // forest planning. Count the same projected events as the main planner;
@@ -693,7 +697,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, Tr
       plan.operations[i] = {EvaluationKind::kPredicateSnapshot, candidates[i].consumer, TemporaryReason::kMultipleUses};
   }
   const auto rejected = UninitializedSnapshots(graph, plan, budget, class_keys);
-  if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, class_keys);
+  if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, class_keys);
 }
 void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ClassKeyOperands* class_keys) {
@@ -712,7 +716,7 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, T
       rejected[count++] = OpId{static_cast<std::uint32_t>(i)};
   }
   rejected.resize(count);
-  if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, class_keys);
+  if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, class_keys);
 }
 void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ClassKeyOperands& class_keys, std::span<const SelectionRegion> regions) {
@@ -724,7 +728,7 @@ void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& pl
     // snapshot assignment in its test. Restore the original definition and
     // affected inputs before independent verification of the final forest.
     const auto rejected = UninitializedSnapshots(graph, plan, budget, &class_keys, regions);
-    if (!rejected.empty()) RetainSnapshotInputs(graph, plan, rejected, budget, &class_keys);
+    if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, &class_keys);
     return;
   }
 }
