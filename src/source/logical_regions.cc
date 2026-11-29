@@ -281,7 +281,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::vector<std::uint8_t> multiple;
   std::vector<std::size_t> inputs;
   std::vector<std::optional<UseId>> edge_inputs;
-  struct UniqueUse { std::optional<UseId> use; bool multiple = false; };
+  enum class ArgumentScope : std::uint8_t { kUnknown, kVisiting, kArgument, kOutside };
+  struct UniqueUse {
+    std::optional<UseId> use;
+    bool multiple = false;
+    ArgumentScope argument = ArgumentScope::kUnknown;
+  };
   std::vector<UniqueUse> value_uses;
   budget.Array(phis, graph.blocks.size()); budget.Array(multiple, graph.blocks.size());
   budget.Array(inputs, graph.values.size()); budget.Array(edge_inputs, graph.edges.size());
@@ -610,6 +615,60 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!argument_paths) argument_paths = std::any_of(references.calls.begin(), references.calls.end(),
         [&](bool call) { budget.Step(); return call; });
     return *argument_paths;
+  };
+  const auto predicate_output = [&](const OperandUse& use) -> std::optional<ValueId> {
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner) return {};
+    const auto predicate = candidate_roots[owner->value];
+    if (!predicate) return {};
+    const auto source = graph.ops[predicate->value].block;
+    const auto& block = graph.blocks[source.value];
+    if (block.edge_count != kMaxNormalSuccessors || block.first_edge.value >= control.edges.size()) return {};
+    const auto& edge = control.edges[block.first_edge.value];
+    if (edge.edge != block.first_edge || edge.owner.value >= control.nodes.size()) return {};
+    const auto& branch = control.nodes[edge.owner.value];
+    if (branch.block != source || !branch.arms) return {};
+    auto join = branch.next;
+    if (!join && branch.decision) join = branch.decision->join;
+    if (!join || join->value >= control.nodes.size()) return {};
+    const auto target = control.nodes[join->value].block;
+    return multiple[target.value] ? std::nullopt : phis[target.value];
+  };
+  // A predicate's input can belong to a member argument through its result
+  // phi. Reuse the original control continuation and sole-use census to
+  // propose that scope. Only the complete interval may commit its effects.
+  const auto nested_argument = [&](ValueId input) {
+    if (!has_member_arguments()) return false;
+    const auto observation = [&](ValueId value) -> const OperandUse* {
+      const auto& row = value_uses[value.value];
+      return !row.multiple && row.use ? &graph.uses[row.use->value] : nullptr;
+    };
+    auto value = input;
+    while (value_uses[value.value].argument == ArgumentScope::kUnknown) {
+      budget.Step();
+      auto& scope = value_uses[value.value].argument;
+      const auto* use = observation(value);
+      if (use && references.ArgumentCall(*use)) {
+        scope = ArgumentScope::kArgument;
+        break;
+      }
+      const auto next = use ? predicate_output(*use) : std::nullopt;
+      if (!next) {
+        scope = ArgumentScope::kOutside;
+        break;
+      }
+      scope = ArgumentScope::kVisiting;
+      value = *next;
+    }
+    // Memoize both outcomes. A cycle or a predicate with no argument
+    // observation contributes no candidate; each chain link is read twice.
+    const bool reaches_argument = value_uses[value.value].argument == ArgumentScope::kArgument;
+    for (value = input; value_uses[value.value].argument == ArgumentScope::kVisiting;) {
+      budget.Step();
+      value_uses[value.value].argument = reaches_argument ? ArgumentScope::kArgument : ArgumentScope::kOutside;
+      value = *predicate_output(*observation(value));
+    }
+    return reaches_argument;
   };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
     const auto original_entry = entry;
@@ -949,7 +1008,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const bool proposed = DiscoversCandidates(construction_mode) ||
         (!evaluation.logical_values.empty() && evaluation.logical_values[merged.value]);
     if (!condition_prefixes.empty()) {
-      if (!proposed || !argument || !references.ArgumentCall(graph.uses[argument->value])) continue;
+      if (!proposed || !argument ||
+          (!references.ArgumentCall(graph.uses[argument->value]) && !nested_argument(merged))) continue;
       // A comma prefix precedes the complete scalar test. Reuse the arm
       // ownership census on the existing condition blocks only after an
       // eager argument needs this selection. Never reorder a test operand.
@@ -1004,8 +1064,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto input = *edge_inputs[arm.incoming->value];
       if (arm.effect_path || !closed(arm.block, value, input, arm.entry)) {
         // Preserve existing statement ownership unless the eager reference
-        // route actually proposes or has published this value selection.
-        if (!proposed || !argument || !references.Contains(graph.uses[argument->value]) ||
+        // route can consume this value, directly or through another region.
+        if (!proposed || !argument ||
+            (!references.Contains(graph.uses[argument->value]) && !nested_argument(merged)) ||
             !arm_sequence(arm, input, arm_effects)) return {};
       }
       if (AssignmentProducer(evaluation, input)) return SelectionAssignment{input};
