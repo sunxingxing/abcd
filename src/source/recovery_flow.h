@@ -548,6 +548,9 @@ struct FlowEvent {
   // Exact private carry intrinsic checked in this projection. Effects are
   // already split at the corresponding raw read, write and throw boundaries.
   bool carried_intrinsic=false;
+  // A successful read of this invocation's receiver dominates this exact
+  // native GetThisBinding. Projection edits must establish the fact anew.
+  bool initialized_receiver_read=false;
   FlowProvenance provenance=FlowProvenance::kUnmodeled;
   // Current-projection must-initialization at this lexical GetValue only.
   // It says nothing about a subsequent conversion, call or successful store.

@@ -9,6 +9,7 @@
 #include "exception_copy_emission.h"
 #include "forwarded_exclusion.h"
 #include "flow_read_versions.h"
+#include "recovery_scratch.h"
 #include "tree_print_trace.h"
 
 namespace abcd::source {
@@ -132,6 +133,25 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   if (const auto* error = std::get_if<Error>(&built)) throw *error;
   const auto& order = std::get<FlowDominance>(built);
   budget.Admit(order.allocated_bytes, 1); budget.Step(order.work);
+  const auto saved_receiver_read = [&](const FlowDefinition& definition) -> std::optional<FlowPoint> {
+    if (!tree || tree->callable != CallableKind::kDerivedConstructor || !definition.original ||
+        !std::holds_alternative<OriginalSavedDefinition>(definition.original->origin)) return {};
+    const auto input = definition.original->input;
+    if (definition.value != input || input.value >= tree->expressions.size() ||
+        input.value >= flow.actions.size() || !flow.actions[input.value]) return {};
+    const auto* receiver = std::get_if<ThisExpr>(&tree->expressions[input.value].expression);
+    const auto& action = *flow.actions[input.value];
+    const auto& event = flow.events[action.before.value];
+    if (!receiver || receiver->owner != tree->owner || event.kind != FlowEventKind::kEvaluation ||
+        event.expression != input || event.definition || event.carried_intrinsic ||
+        !order.Dominates(action.normal, definition.point)) return {};
+    const auto incoming = flow.events[action.normal.value].incoming;
+    if (!incoming) return {};
+    const auto& edge = flow.edges[*incoming];
+    if (edge.incoming || edge.from != action.before || !edge.active ||
+        edge.completion != FlowCompletion::kNormal) return {};
+    return action.before;
+  };
   std::vector<std::optional<FlowDefinitionId>> definitions;
   budget.Array(definitions, flow.expressions.size());
   bool has_result_stages = false;
@@ -173,6 +193,38 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (definition.write) {
       need(!definitions[definition.write->value]);
       definitions[definition.write->value] = FlowDefinitionId{static_cast<std::uint32_t>(d)};
+    }
+  }
+  if (tree && tree->callable == CallableKind::kDerivedConstructor) {
+    struct ReceiverPoint { FlowPoint point; bool commit; };
+    RecoveryScratch scratch(budget);
+    std::pmr::vector<ReceiverPoint> points(&scratch);
+    for (const auto& row : saved) {
+      budget.Step();
+      const auto& definition = flow.definitions[row.definition.value];
+      if (const auto read = saved_receiver_read(definition)) {
+        points.push_back({*read, false});
+        points.push_back({definition.point, true});
+      }
+    }
+    const auto position = [&](FlowPoint point) -> const analysis::DominatorNode& {
+      return order.tree.nodes[point.value];
+    };
+    std::sort(points.begin(), points.end(), [&](const auto& left, const auto& right) {
+      budget.Step(); return position(left.point).begin < position(right.point).begin;
+    });
+    // BindThisValue cannot replace an initialized receiver. After a saved
+    // read succeeded, subsequent direct reads in its dominance interval
+    // cannot throw. A failing construction or first read contributes no
+    // commit on its exceptional path. Keep the original topology and let the
+    // existing completion solver retire these infeasible throw edges.
+    std::uint32_t end = 0;
+    for (const auto& point : points) {
+      budget.Step();
+      const auto& node = position(point.point);
+      if (!node.begin) continue;
+      if (point.commit) end = std::max(end, node.end);
+      else if (node.begin < end) flow.events[point.point.value].initialized_receiver_read = true;
     }
   }
   const auto saved_key = [](const Saved& row) { return std::pair{row.input, row.binding}; };
@@ -560,6 +612,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (!left.original || !right.original) return false;
     const auto* x = std::get_if<OriginalSavedDefinition>(&left.original->origin);
     const auto* y = std::get_if<OriginalSavedDefinition>(&right.original->origin);
+    if (x && y && saved_receiver_read(left) && saved_receiver_read(right)) return true;
     const bool saved = x && y && (!flow.original->close_exception_stages.empty() ||
         !flow.original->forwarded_exception_stages.empty());
     // Prefix saves already have a raw operand correspondence. Distinct

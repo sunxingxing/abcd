@@ -150,6 +150,71 @@ void EquivalentResultReads() {
     test::Check(accepted == (!changed && direct));
   }
 }
+void EquivalentReceiverSnapshots() {
+  enum class Change { kNone, kMissingTree, kForeignOwner, kOtherEvaluation,
+                      kBypassNormalRead, kExceptionToLaterRead };
+  const auto verify = [](std::uint32_t count, Change change) {
+    Fixture fixture(count, false);
+    auto& flow = fixture.flow;
+    const FunctionOwnerId owner{1};
+    FunctionTree tree{};
+    tree.owner = owner;
+    tree.callable = CallableKind::kDerivedConstructor;
+    const SymbolId slot{0};
+    const StmtId statement{1};
+    const FlowPoint shared_before{(count - 1) * 6 + 3};
+    const ExprId shared_root{count};
+    flow.actions.resize(flow.expressions.size());
+    flow.expression_owners.resize(flow.expressions.size());
+    flow.expression_owners[shared_root.value] = statement;
+    flow.events[shared_before.value].owner = statement;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const ExprId input{i};
+      const FlowPoint read{i * 6 + 1}, normal{read.value + 1};
+      tree.expressions.push_back({ThisExpr{i == 1 && change == Change::kForeignOwner ?
+          FunctionOwnerId{2} : owner}, {}});
+      auto& stage = fixture.original.exception_stages[i];
+      stage.root = shared_root;
+      stage.entry = stage.operation;
+      stage.after_operands = true;
+      flow.original_actions[stage.operation.value]->before = shared_before;
+      auto& origin = *fixture.original.definitions[stage.assignment.value];
+      origin = OriginalSourceDefinition{OriginalSavedDefinition{analysis::ValueId{i}, stage.entry}, slot, input};
+      flow.definitions[i].binding = slot;
+      flow.events[read.value].kind = FlowEventKind::kEvaluation;
+      flow.events[read.value].expression = i == 1 && change == Change::kOtherEvaluation ? ExprId{0} : input;
+      flow.actions[i] = FlowAction{read, normal, {flow.terminal, {}}};
+      fixture.Link(read.value, flow.terminal.value, FlowCompletion::kThrow);
+    }
+    if (change == Change::kBypassNormalRead) fixture.Link(0, 2);
+    if (change == Change::kExceptionToLaterRead) {
+      // The second save supplies the shared action. Its own read must still
+      // be checked if control reaches it after the first read threw.
+      fixture.Link(1, 7, FlowCompletion::kThrow);
+      fixture.original.exception_stages.erase(fixture.original.exception_stages.begin());
+    }
+    TreeCheckBudget budget({});
+    bool accepted = false;
+    try {
+      const auto* source = change == Change::kMissingTree ? nullptr : &tree;
+      test::Check(!VerifyExceptionStageRecovery(flow, budget, source).empty());
+      accepted = true;
+    } catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+    test::Check(accepted == (change == Change::kNone || change == Change::kExceptionToLaterRead));
+    for (std::uint32_t i = 0; i < count; ++i)
+      test::Check(flow.events[i * 6 + 1].initialized_receiver_read == (i > 0 && change == Change::kNone));
+    return budget.Work();
+  };
+  for (const auto change : {Change::kMissingTree, Change::kForeignOwner, Change::kOtherEvaluation,
+                            Change::kBypassNormalRead, Change::kExceptionToLaterRead})
+    verify(2, change);
+  std::uint64_t previous = 0;
+  for (auto count : {2U, 200U, 201U, 400U, 800U}) {
+    const auto work = verify(count, Change::kNone);
+    if (count >= 400) test::Check(work < previous * 3);
+    previous = work;
+  }
+}
 void RetainedWrites() {
   Fixture fixture(2, false);
   FlowDemand demand; demand.definitions.resize(2);
@@ -273,6 +338,7 @@ int main() {
   ConservativeCompletion();
   SharedResult();
   EquivalentResultReads();
+  EquivalentReceiverSnapshots();
   RetainedWrites();
   InitializedGuardExclusion();
   IteratorCloseResult();
