@@ -1074,13 +1074,14 @@ class ForestBuilder {
         [&](const auto& buffer, auto id) { Step(); return buffer.allocation < id; });
     return found != plan->buffers.end() && found->allocation == allocation ? &*found : nullptr;
   }
-  ExprId DescriptorObject(analysis::OpId allocation, TreeOriginId origin) {
+  ExprId DescriptorObject(analysis::OpId allocation, TreeOriginId origin,
+      std::span<const analysis::OpId> definitions = {}) {
     const auto& plan = *constants_.object_descriptors;
     const auto& state = plan.state;
     const auto& order = plan.property_order.events;
     const auto first = std::lower_bound(order.begin(), order.end(), allocation,
         [&](auto id, auto sought) { Step(); return state.properties[state.events[id.value].property.value].allocation < sought; });
-    const PropertyRange range{static_cast<std::uint32_t>(forest_.properties.size()), 0};
+    const auto start = static_cast<std::uint32_t>(forest_.properties.size());
     for (auto at = first; at != order.end(); ++at) {
       Step(); const auto& event = state.events[at->value];
       const auto& descriptor = state.properties[event.property.value];
@@ -1124,10 +1125,15 @@ class ForestBuilder {
         forest_.properties.push_back(std::move(property));
       }
     }
-    const auto count = static_cast<std::uint32_t>(forest_.properties.size()) - range.first;
-    // Descriptor events are represented explicitly. The old buffered-prefix
-    // verifier cannot certify this mapping; operand correspondence stays gated.
-    return Add(ObjectExpr{{range.first, count}, AggregateKind::kObject, 0}, origin);
+    // The verified member corridor starts at allocation, before ordinary
+    // field definitions. Retain the full descriptor prefix and append the
+    // original data definitions in LiteralPlan order, including overwrites.
+    for (const auto definition : definitions) {
+      Step();
+      AppendObjectDefinition(definition);
+    }
+    return Add(ObjectExpr{{start, static_cast<std::uint32_t>(forest_.properties.size()) - start},
+        AggregateKind::kObject, 0}, origin);
   }
   // A buffered key's value: its literal, or the FunctionExpr of the verified
   // child bound to this allocation and key ordinal (object-literal method).
@@ -1163,8 +1169,53 @@ class ForestBuilder {
     }
     return properties;
   }
+  void AppendObjectDefinition(analysis::OpId id) {
+    const auto& op = graph_.ops[id.value];
+    const auto* copy = std::get_if<analysis::ValueCopyProperties>(&op.operation);
+    const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
+    const auto name = copy || computed ? std::optional<NameId>{} :
+        std::optional{std::get<NameId>(constants_.operations[id.value])};
+    const TreeOriginId field_origin{op.origin.value};
+    // A literal key/value is an original operand occurrence, just like a
+    // call argument. Its assigned snapshot belongs to that exact use.
+    const auto computed_key = computed
+        ? std::optional{Use({op.first_use.value + 1}, field_origin)} : std::nullopt;
+    auto value = Use({op.first_use.value + (computed ? 2U : 1U)}, field_origin);
+    if (id.value < evaluation_.literal_fields.fields.size()) {
+      const auto range = evaluation_.literal_fields.fields[id.value];
+      for (std::size_t p = range.count; p; --p) {
+        Step();
+        const auto root = evaluation_.literal_fields.prefixes[range.first + p - 1];
+        Require(forest_.operations[root.value].has_value(), Error::kOwnership);
+        auto prefix = *forest_.operations[root.value];
+        const auto& operation = graph_.ops[root.value];
+        if (evaluation_.operations[root.value].temporary) {
+          Require(operation.result.has_value(), Error::kBinding);
+          const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[operation.result->value]);
+          Require(symbol, Error::kBinding);
+          prefix = Add(AssignmentExpr{SymbolTarget{*symbol}, prefix}, {operation.origin.value});
+        }
+        value = Add(SequenceExpr{prefix, value}, field_origin);
+      }
+    }
+    Require(forest_.properties.size() < forest_.properties.capacity(), Error::kResourceLimit);
+    const PropertyId property{static_cast<std::uint32_t>(forest_.properties.size())};
+    const auto* own = std::get_if<analysis::ValueOwnWrite>(&op.operation);
+    const bool late_key = HasLateComputedKey(&*evaluation_.literals, id);
+    Require(!late_key || constants_.ark_recompile, Error::kUnsupportedOperation);
+    const auto effect = copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype ?
+        ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine;
+    forest_.properties.push_back({name, value, field_origin,
+        own ? own->name_setting : computed ? computed->name_setting : analysis::PropertyNameSetting::kNone,
+        effect, computed_key, ObjectPropertyKind::kData,
+        late_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kBeforeValue});
+    forest_.initializers[id.value] = property;
+    forest_.operations[id.value] = value;
+  }
   ExprId Object(const ObjectInit& object, TreeOriginId origin) {
-    if (DescriptorBuffer(object.allocation)) return DescriptorObject(object.allocation, origin);
+    if (DescriptorBuffer(object.allocation))
+      return DescriptorObject(object.allocation, origin,
+          std::span(evaluation_.literals->definitions).subspan(object.first, object.count));
     const auto* allocation = std::get_if<analysis::ValueObjectAllocation>(&graph_.ops[object.allocation.value].operation);
     const auto kind = allocation ? AggregateKind::kObject : AggregateKind::kArray;
     const AggregateConstant* buffer = nullptr;
@@ -1235,43 +1286,7 @@ class ForestBuilder {
       // A later own definition replacing a buffered method would drop that
       // method child from the literal; keep the original refusal instead.
       Require(i >= prefix || std::holds_alternative<TreeLiteral>(constants_.properties[buffer->first + i].value), Error::kOwnership);
-      const auto id = *writes[i]; const auto& op = graph_.ops[id.value];
-      const bool spread=std::holds_alternative<analysis::ValueCopyProperties>(op.operation);
-      const bool computed=std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation);
-      const auto name = (spread || computed)?std::optional<NameId>{}:std::optional{std::get<NameId>(constants_.operations[id.value])};
-      const TreeOriginId field_origin{op.origin.value};
-      // A literal key/value is an original operand occurrence, just like a
-      // call argument. Its assigned snapshot belongs to that exact use.
-      const auto computed_key = computed
-          ? std::optional{Use({op.first_use.value + 1}, field_origin)} : std::nullopt;
-      auto value = Use({op.first_use.value + (computed ? 2U : 1U)}, field_origin);
-      if(id.value<evaluation_.literal_fields.fields.size()) {
-        const auto range=evaluation_.literal_fields.fields[id.value];
-        for(std::size_t p=range.count;p;--p){
-          Step();const auto root=evaluation_.literal_fields.prefixes[range.first+p-1];
-          Require(forest_.operations[root.value].has_value(),Error::kOwnership);
-          auto prefix=*forest_.operations[root.value];const auto& operation=graph_.ops[root.value];
-          if(evaluation_.operations[root.value].temporary){
-            Require(operation.result.has_value(),Error::kBinding);
-            const auto* symbol=std::get_if<SymbolId>(&forest_.bindings.values[operation.result->value]);Require(symbol,Error::kBinding);
-            prefix=Add(AssignmentExpr{SymbolTarget{*symbol},prefix},TreeOriginId{operation.origin.value});
-          }
-          value=Add(SequenceExpr{prefix,value},field_origin);
-        }
-      }
-      Require(forest_.properties.size() < forest_.properties.capacity(), Error::kResourceLimit);
-      const PropertyId property{static_cast<std::uint32_t>(forest_.properties.size())};
-      const auto* own = std::get_if<analysis::ValueOwnWrite>(&op.operation);
-      const bool late_key = HasLateComputedKey(&*evaluation_.literals, id);
-      Require(!late_key || constants_.ark_recompile, Error::kUnsupportedOperation);
-      forest_.properties.push_back({name, value, field_origin,
-          own ? own->name_setting : computed ? std::get<analysis::ValueComputedOwnWrite>(op.operation).name_setting : analysis::PropertyNameSetting::kNone,
-          std::get_if<analysis::ValueCopyProperties>(&op.operation) &&
-          std::get<analysis::ValueCopyProperties>(op.operation).kind == analysis::ObjectMutationKind::kSetPrototype ?
-          ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine, computed_key,
-          ObjectPropertyKind::kData,
-          late_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kBeforeValue});
-      forest_.initializers[id.value] = property; forest_.operations[id.value] = value;
+      AppendObjectDefinition(*writes[i]);
     }
     return Add(ObjectExpr{range, kind, prefix}, origin);
   }

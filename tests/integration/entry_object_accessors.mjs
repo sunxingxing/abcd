@@ -34,6 +34,14 @@ export function mixed(read, select) {
   read(box);
   return box;
 }
+export function inlineMixed(input, holder) {
+  return [holder.read({
+    get id() { return this.type; },
+    type: -1,
+    params: [input],
+    tail: 7
+  })];
+}
 `;
 const scriptSource = `
 "use strict";
@@ -59,7 +67,7 @@ function descriptors(box, hasReadonly) {
   return value;
 }
 
-function verifyModule({ box, initialized, replacement, mixed }) {
+function verifyModule({ box, initialized, replacement, mixed, inlineMixed }) {
   assert.equal(initialized, 12);
   const value = descriptors(box, true);
   const other = { head: 7 };
@@ -99,6 +107,24 @@ function verifyModule({ box, initialized, replacement, mixed }) {
     assert.throws(() => mixed(() => { ++calls; throw failure; }, select), error => error === failure);
     assert.equal(calls, 1);
   }
+
+  const input = {};
+  const events = [];
+  const holder = { get read() {
+    events.push("load");
+    return function (value) {
+      assert.equal(this, holder);
+      events.push("invoke");
+      return value;
+    };
+  }};
+  const [inline] = inlineMixed(input, holder);
+  assert.deepEqual(events, ["load", "invoke"]);
+  assert.deepEqual(Object.keys(inline), ["id", "type", "params", "tail"]);
+  assert.equal(Object.getOwnPropertyDescriptor(inline, "id").get.name, "get id");
+  assert.equal(inline.id, -1);
+  assert.equal(inline.params[0], input);
+  assert.equal(inline.tail, 7);
 }
 
 function verifyScript(source) {
