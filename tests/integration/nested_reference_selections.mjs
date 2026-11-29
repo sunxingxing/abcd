@@ -261,6 +261,57 @@ function runAssignedSelection(factory, first, input, fault, nested) {
   return {value: run(value), events, saved: describe(read())};
 }
 
+function runSavedArgument(run, first, second, accept, mode, fault) {
+  const events = [];
+  const marker = {};
+  const touch = (label, value) => {
+    events.push(label);
+    if (events.length === fault) throw marker;
+    return value;
+  };
+  const item = {
+    wrap(result) {
+      assert.equal(this, item);
+      assert.equal(result, accept);
+      return touch("wrap", "wrapped");
+    },
+  };
+  const argument = {get picked() { return touch("computed arm", item); }};
+  const ops = {
+    get outer() {
+      return touch("lookup", mode === "noncallable" ? null : function (value, last) {
+        assert.equal(this, ops);
+        assert.equal(last, null);
+        assert.ok(value === item || value === undefined);
+        return touch("invoke", accept);
+      });
+    },
+    same(value, tag) {
+      assert.equal(this, ops);
+      assert.equal(value, argument);
+      if (mode === "replace") Object.defineProperty(ops, "outer", {
+        value() { return touch("wrong replacement"); }, configurable: true,
+      });
+      return touch(tag === null ? "test first" : "test second", tag === null ? first : second);
+    },
+    get test() { return touch("test getter"); },
+    get arm() { return touch("discarded getter"); },
+    get a() { return touch("arm a", item); },
+    get b() { return touch("arm b"); },
+    getKey() { return touch("key", "picked"); },
+    replace(value) { return touch("read selected", value === item ? "item" : value); },
+    other(value) { return touch("compare", value === undefined); },
+    failed(error) { return touchAfterFailure(error); },
+  };
+  function touchAfterFailure(error) {
+    if (error === marker) return "marker";
+    assert.ok(error instanceof TypeError);
+    return "TypeError";
+  }
+  const result = run(ops, argument, first);
+  return {events, result: result === item ? "item" : result};
+}
+
 function loadArmFixture(text) {
   // Bind the same test dependency at the module boundary of both programs.
   assert.match(text, /^import (?:lazy )?\{ skin \} from "demo-skin";/m);
@@ -518,6 +569,57 @@ try {
     }
   }
   console.log(`${assignmentComparisons} selected-assignment behavior comparisons`);
+  let savedArgumentComparisons = 0;
+  const directSelection = "flag ? ops.a : ops.b";
+  const sharedSelection = `(ops.same(object, null) || ops.same(object, (ops.test, undefined)))
+    ? (ops.arm, undefined) : object[ops.getKey()]`;
+  for (const [name, selection, last, after, caught, canSave] of [
+    ["saved_argument_return", directSelection, "null", "return selected;", "ops.failed(error)", true],
+    ["saved_argument_members", sharedSelection, "null",
+      `if (result ? selected === undefined : ops.other(selected)) return ops.replace(selected);
+      return selected.wrap(result);`, "ops.failed(error)", true],
+    ["saved_argument_catch_observation", sharedSelection, "null",
+      "return ops.replace(selected);", "ops.failed(error, selected)", false],
+    ["saved_argument_later_operand", sharedSelection, "(ops.replace(selected), null)",
+      "return selected;", "ops.failed(error)", false],
+  ]) {
+    const source = `export function run(ops, object, flag) {
+      let selected;
+      try {
+        const result = ops.outer(selected = ${selection}, ${last});
+        ${after}
+      } catch (error) { return ${caught}; }
+    };`;
+    const input = join(scratch, `${name}.js`);
+    const output = join(scratch, name);
+    const abc = `${output}.abc`;
+    writeFileSync(input, source);
+    execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+      "--target-api-version=18", "--opt-level=2", `--output=${abc}`, input]);
+    execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+    const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+      .records.find(row => row.source_status !== 2);
+    if (!canSave) {
+      assert.equal(record?.source_failure?.class, "unproved", name);
+      assert.ok(record?.source_failure?.call_reference, name);
+      continue;
+    }
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+    for (const [first, second] of [[true, false], [false, true], [false, false]]) {
+      for (const accept of [false, true]) for (const mode of ["normal", "replace", "noncallable"]) {
+        const success = runSavedArgument(expected, first, second, accept, mode, 0);
+        for (let fault = 0; fault <= success.events.length; ++fault) {
+          assert.deepEqual(runSavedArgument(actual, first, second, accept, mode, fault),
+            runSavedArgument(expected, first, second, accept, mode, fault),
+            `${name}/${first}/${second}/${accept}/${mode}/${fault}`);
+          ++savedArgumentComparisons;
+        }
+      }
+    }
+  }
+  console.log(`${savedArgumentComparisons} saved-argument behavior comparisons`);
   let armComparisons = 0;
   for (const [fields, lazy] of [
     [["selected", "unselected"], true],
