@@ -335,7 +335,9 @@ class OperandSelections {
           Availability().nodes[op.block.value].begin) continue;
       first = SaveSite{*at, *owner, *result->commit};
     }
-    if (!first) return {};
+    // Keep a selection that already supplies a binding before the callee
+    // lookup. Commit dominance only proves reads after the call.
+    if (!first || RetainedBeforeReference(region, first->call)) return {};
     const auto& availability = Availability();
     for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
       budget_.Step();
