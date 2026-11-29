@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 7 轮跟进 · C03 相位选择值的后续观测（2026-11-29）
+
+- **首个失败与共性。** `f1505/899856` 的 `CusCenterSeekCheckDialog`
+  在方法 900649、PC 1815 拒绝调用引用。PC 1648 开始的选择产生值 24，
+  PC 1728 先比较 `null`，PC 1759 的条件调用读取该值，PC 1807 又以它为
+  计算属性的基值。原证明只接纳测试与指定属性/接收者形状，没覆盖条件调用的
+  普通实参。独立 O2 的命名和计算成员 `try/catch` 夹具复现同一前缀拒绝。
+- **共用证明与适用范围。** `SaveSelectionAtTest` 沿已有相位走廊找到
+  下一选择的首次标量测试，借助内联根和 `Inert` 证明原求值次数、位置和
+  次序。测试与原调用实参保存共同使用 `ReadsAfterSave`，按同一份原始 SSA
+  可用性逐一核对后续操作和 Phi 来边。先于保存的读取，或从异常边绕开保存的
+  读取，不能复用该值。阶段区间与独立发布重放仍核对原引用、作用域和异常派发。
+  复用既有支配关系、使用索引和走廊，无新图或求解器。
+- **近邻与反例。** 20 个独立 O0/O2 夹具中，2 个 O2 `try/catch`
+  夹具恢复，12 份已有源码逐字节一致。带额外短路测试的四个变体与两个
+  `try/catch` O0 变体仍拒绝。新增行为对照检查 getter、异常对象身份、
+  成员替换和接收者。10 项定向 CTest 中 8 项通过，
+  `selection_sequence_coverage_test` 和 `logical_reference_routes_test`
+  在 `9b0fa47a` 和本轮构建均于相同断言失败。
+- **定向语料。** 13 个文件的 650 条定向记录中，3 条拒绝转完整，
+  506 份已有源码逐字节一致，141 条仍拒绝。3 份新增源码通过语法检查，
+  最高单进程 RSS 为 313,262,080 字节。按要求维持目录级全量复扫暂停。
+- **匹配性能。** 单 worker 各取三次，同一已完整方法 893993 的效果顺序查询
+  和求解保持 7/7 次，线程 CPU 中位数 1.446→1.429 毫秒。推进到下一拒绝的
+  方法 900649 保持 64/48 次，线程 CPU 25.768→27.632 毫秒，求值阶段
+  9.682→10.589 毫秒。两次均仅检查对应记录。
+- **下一证明边界。** 原记录推进到该方法 PC 2152，仍未完整。此处捕获
+  前缀事件 719 对应 PC 1963。PC 2000 的条件臂包含结果被丢弃的属性读取，
+  发现阶段已有完整 Phi 的两个分支，但实参筛选未承认间接读入后续选择的
+  值 27。单独扩大候选发现的依赖范围未解除引用拒绝。独立编译的
+  嵌套调用变体也仍拒绝，尚未证实为同一个首失败义务。
+
+[原拒绝和读取清单](../../../artifacts/build/corpus-follow/r38-seek-check/refusal.trace)
+· [夹具字节对比](../../../artifacts/build/corpus-follow/r38-seek-check/fixture-compare.log)
+· [定向测试](../../../artifacts/build/corpus-follow/r38-seek-check/regression.log)
+· [两个既有测试失败](../../../artifacts/build/corpus-follow/r38-seek-check/baseline-unit.log)
+· [定向语料对比](../../../artifacts/build/corpus-follow/r38-seek-check/cohort-final.log)
+· [匹配性能采样](../../../artifacts/build/corpus-follow/r38-seek-check/perf.log)
+· [后续选择发现](../../../artifacts/build/corpus-follow/r38-seek-check/trace-discovery.log)
+· [当前定向复现](../../../artifacts/build/corpus-follow/r38-seek-check/final.json)
+
 ## 语料回路 第 7 轮跟进 · C03 条件保留值的首次读取（2026-11-29）
 
 - **首个失败与共性。** `f1505/893260` 的 `CusCenterOneKeyDialog`

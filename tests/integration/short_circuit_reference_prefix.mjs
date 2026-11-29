@@ -178,10 +178,15 @@ function observeSelectionChain(run, missingAt, missing, fault) {
   const target = {};
   const probe = {
     method() { step('method'); return 'use'; },
-    same(left, right) {
+    same(left, right, ...rest) {
       assert.equal(this, probe);
+      if (rest.length) right = rest[0];
       step(right === null ? 'same null' : 'same undefined');
       return left === right;
+    },
+    get other() {
+      step('test read');
+      Object.defineProperty(target, 'use', {value() { step('replacement'); }});
     },
     first() { step('first key'); return 'value'; },
     second() { step('second key'); return 'value'; },
@@ -211,7 +216,8 @@ function observeSelectionChain(run, missingAt, missing, fault) {
     item = depth === missingAt ? missing : {get value() { step(`get ${depth}`); return inner; }};
   }
   try {
-    return {events, result: run(target, probe, item)};
+    const result = run(target, probe, item);
+    return {events, result: result === abrupt ? 'caught original' : result};
   } catch (error) {
     if (error !== abrupt && !(error instanceof TypeError)) throw error;
     return {events, error: error === abrupt ? 'original' : error.name};
@@ -250,6 +256,39 @@ async function checkSelectionChain() {
             observeSelectionChain(original, missingAt, missing, fault),
             `${output} ${missingAt} ${missing} ${fault}`);
       }
+    }
+  }
+}
+
+async function checkSelectionCallObservations() {
+  for (const [callee, label] of [['target.use', 'named'], ['target[probe.method()]', 'computed']]) {
+    const code = `export function run(target, probe, item) {
+      let snapshot;
+      try {
+        return ${callee}(
+          (snapshot = (probe.same(item, null) || !probe.same(item, probe.other, undefined)
+            ? undefined : item[probe.first()])) === null || !probe.same(snapshot, probe.other, undefined)
+              ? undefined : snapshot[probe.second()]);
+      } catch (error) { return error; }
+    }`;
+    const name = `selection-call-observations-${label}`;
+    const input = join(root, `${name}.js`);
+    const output = join(root, name);
+    const abc = `${output}.abc`;
+    writeFileSync(input, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(structure, [abc, output, '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+    const record = records.find(entry => entry.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const {run} = await import(pathToFileURL(join(output, record.source)));
+    for (const missingAt of [0, 1, 2, -1]) for (const missing of [null, undefined]) {
+      const expected = observeSelectionChain(original, missingAt, missing);
+      for (const fault of [undefined, 'noncallable', ...new Set(expected.events)])
+        assert.deepEqual(observeSelectionChain(run, missingAt, missing, fault),
+          observeSelectionChain(original, missingAt, missing, fault), `${name} ${missingAt} ${missing} ${fault}`);
     }
   }
 }
@@ -331,6 +370,7 @@ async function checkSavedPredicateOperands() {
 }
 
 try {
+  await checkSelectionCallObservations();
   await checkSavedPredicateOperands();
   await checkSelectionChain();
   await checkImportArguments();

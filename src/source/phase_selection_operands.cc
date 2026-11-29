@@ -201,10 +201,30 @@ class OperandSelections {
     }
     return identities->canonical[base->value] == identities->canonical[receiver.value];
   }
-  // `(a || b)?.c`: the value is read only by the pure tests of the selection
-  // starting at its join and by the member access on that selection's guarded
-  // arm. The first test, in the join itself, consumes the selection.
-  std::optional<OperandSelection> Guarded(const SelectionRegion& region, std::size_t index,
+  bool ReadsAfterSave(ValueId observed, UseId saved_at, ValueId completed) {
+    // A handler, incoming phi edge or earlier operand can bypass the save.
+    // Use the original SSA completion point for every retained observation.
+    const auto& availability = Availability();
+    for (auto at = heads_[observed.value]; at; at = next_[at->value]) {
+      budget_.Step();
+      if (*at == saved_at) continue;
+      const auto& use = graph_.uses[at->value];
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        const auto& op = graph_.ops[owner->value];
+        if (!ValueAvailableAt(graph_, availability, completed, op.block, op.order)) return false;
+      } else {
+        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+        if (!edge) return false;
+        const auto source = graph_.edges[edge->value].source;
+        if (!ValueAvailableAt(graph_, availability, completed, source, graph_.blocks[source.value].op_count))
+          return false;
+      }
+    }
+    return true;
+  }
+  // A pure first test can save the selection once. Every other use must
+  // follow that save, regardless of how the enclosing predicate or arm reads it.
+  std::optional<OperandSelection> SaveSelectionAtTest(const SelectionRegion& region, std::size_t index,
       ValueId observed, std::optional<OpId> transport = {}) {
     // Phase blocks between the join and the next header hold only pure
     // operations on one edge; the first test may sit on that path.
@@ -215,53 +235,41 @@ class OperandSelections {
         budget_.Step(); if (!regions_[i].parent) headers_[regions_[i].header.value] = static_cast<std::uint32_t>(i + 1);
       }
     }
-    std::vector<WorkBlockId> path{region.join};
     auto at_block = region.join;
-    while (!headers_[at_block.value]) {
+    for (std::size_t visited = 0; !headers_[at_block.value]; ++visited) {
       budget_.Step(); const auto& block = graph_.blocks[at_block.value];
-      if (block.edge_count != 1 || path.size() > graph_.blocks.size()) return {};
+      if (block.edge_count != 1 || visited == graph_.blocks.size()) return {};
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const auto& op = graph_.ops[block.first_op.value + i];
         if (op.life == ValueLife::kLive && !Pure(op)) return {};
       }
       const auto& edge = graph_.edges[block.first_edge.value];
       if (edge.kind == FlowEdgeKind::kException) return {};
-      at_block = edge.target; path.push_back(at_block);
+      at_block = edge.target;
     }
     const auto& guard = regions_[headers_[at_block.value] - 1];
     if (guard.branch == region.branch) return {};
-    std::vector<OpId> arms;
-    for (const auto* arm : {&guard.right, guard.consequent ? &*guard.consequent : nullptr}) {
-      const auto* input = arm ? std::get_if<ValueId>(arm) : nullptr;
-      if (const auto* producer = input ? std::get_if<OpResult>(&graph_.values[input->value].origin) : nullptr) arms.push_back(producer->op);
-    }
-    const auto decided = [&](OpId branch) {
-      if (branch == guard.branch) return true;
-      for (const auto& condition : guard.conditions) { budget_.Step(); if (condition.branch == branch) return true; }
-      return false;
+    const auto& availability = Availability();
+    const auto position = [&](UseId input) {
+      const auto& op = graph_.ops[std::get<OpId>(graph_.uses[input.value].owner).value];
+      return std::tuple{availability.nodes[op.block.value].begin, op.order, input};
     };
-    std::optional<UseId> first; bool read = false;
+    std::optional<UseId> first;
     for (auto at = heads_[observed.value]; at; at = next_[at->value]) {
       budget_.Step(); const auto& use = graph_.uses[at->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
-      if (!owner) return {};
+      if (!owner || roots_[owner->value] != guard.branch || !Test(*owner, use)) continue;
       const auto& op = graph_.ops[owner->value];
-      if (Test(*owner, use)) {
-        const auto placement = BeforeLogicalFusion(graph_, plan_, owner->value);
-        const auto* branch = placement.consumer ? std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner) : nullptr;
-        if (placement.kind != EvaluationKind::kInline || !branch || !decided(*branch)) return {};
-        if (std::find(path.begin(), path.end(), op.block) != path.end() && (!first || *at < *first)) first = *at;
+      if (!op.result || !availability.Dominates({region.join.value}, {op.block.value}) ||
+          !ValueAvailableAt(graph_, availability, *op.result, guard.header, 0))
         continue;
-      }
-      const bool member = (use.role == OperandRole::kBase && (std::holds_alternative<ValueNamedRead>(op.operation) ||
-          std::holds_alternative<ValuePropertyRead>(op.operation))) ||
-          (use.role == OperandRole::kReceiver && std::holds_alternative<ValueInvoke>(op.operation)) ||
-          (std::holds_alternative<ValueCopy>(op.operation) && Pure(op));  // the arm's register transport
-      if (!member || std::find(arms.begin(), arms.end(), roots_[owner->value]) == arms.end()) return {};
-      read = true;
+      if (!first || position(*at) < position(*first)) first = *at;
     }
-    if (!first || !read) return {};
-    return OperandSelection{index, std::get<OpId>(graph_.uses[first->value].owner), *first, transport, true};
+    if (!first) return {};
+    const auto owner = std::get<OpId>(graph_.uses[first->value].owner);
+    const auto& test = graph_.ops[owner.value];
+    if (!Inert(region.join, test.block, true) || !ReadsAfterSave(observed, *first, *test.result)) return {};
+    return OperandSelection{index, owner, *first, transport, true};
   }
   bool Test(OpId id, const OperandUse& use) const {
     const auto& op = graph_.ops[id.value];
@@ -319,7 +327,7 @@ class OperandSelections {
   }
   std::optional<OperandSelection> SaveSelectionAtArgument(const SelectionRegion& region, std::size_t index) {
     if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || region.copy_arms) return {};
-    struct SaveSite { UseId input; OpId call; WorkBlockId commit; };
+    struct SaveSite { UseId input; OpId call; ValueId completed; };
     std::optional<SaveSite> first;
     // A later argument to another call is also an observation. In the
     // dominator order, only the earliest candidate can precede all of them.
@@ -334,25 +342,12 @@ class OperandSelections {
       if (!result || !result->commit || result->op != *owner) continue;
       if (first && Availability().nodes[graph_.ops[first->call.value].block.value].begin <=
           Availability().nodes[op.block.value].begin) continue;
-      first = SaveSite{*at, *owner, *result->commit};
+      first = SaveSite{*at, *owner, *op.result};
     }
     // Keep a selection that already supplies a binding before the callee
     // lookup. Commit dominance only proves reads after the call.
-    if (!first || RetainedBeforeReference(region, first->call)) return {};
-    const auto& availability = Availability();
-    for (auto at = heads_[region.merged.value]; at; at = next_[at->value]) {
-      budget_.Step();
-      if (*at == first->input) continue;
-      const auto& use = graph_.uses[at->value];
-      std::optional<WorkBlockId> read;
-      if (const auto* owner = std::get_if<OpId>(&use.owner)) read = graph_.ops[owner->value].block;
-      else if (use.incoming) {
-        if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) read = graph_.edges[edge->value].source;
-      }
-      // A handler or an earlier operand may bypass the save. Such a read
-      // cannot inherit this occurrence's source binding.
-      if (!read || !availability.Dominates(BlockId{first->commit.value}, BlockId{read->value})) return {};
-    }
+    if (!first || RetainedBeforeReference(region, first->call) ||
+        !ReadsAfterSave(region.merged, first->input, first->completed)) return {};
     return OperandSelection{index, first->call, first->input, {}, true};
   }
   std::optional<OperandSelection> Operand(const SelectionRegion& region, std::size_t index,
@@ -364,7 +359,7 @@ class OperandSelections {
     std::optional<OpId> transport;
     bool saved = false;
     if (users.multiple) {
-      if (auto guarded = Guarded(region, index, region.merged)) return guarded;
+      if (auto saved = SaveSelectionAtTest(region, index, region.merged)) return saved;
       if (auto argument = SaveSelectionAtArgument(region, index)) return argument;
     } else if (const auto* owner = std::get_if<OpId>(&graph_.uses[input.value].owner)) {
       // `sta v` keeps the joined value in a register first (-O0); the copy
@@ -372,7 +367,7 @@ class OperandSelections {
       const auto& op = graph_.ops[owner->value];
       if (std::holds_alternative<ValueCopy>(op.operation) && Pure(op) && op.result && op.use_count == 1 &&
           op.first_use == input && uses_[op.result->value].multiple)
-        if (auto guarded = Guarded(region, index, *op.result, *owner)) return guarded;
+        if (auto saved = SaveSelectionAtTest(region, index, *op.result, *owner)) return saved;
     }
     if (users.multiple) {
       // `(a || b) || c`: read by the outer test (through a register copy) and
