@@ -119,7 +119,10 @@ void MixedInputs() {
   Check(entry.pc.value == 0 && entry.internal_value && entry.internal_value->input &&
       std::holds_alternative<EntryAccumulatorInput>(*entry.internal_value->input));
   const auto reg = std::get<SemanticProofFailure>(prove({W(abc::Opcode::kLDA_V8), 0, W(abc::Opcode::kRETURN)}));
-  Check(reg.internal_value && !reg.internal_value->input);
+  Check(reg.internal_value && reg.internal_value->input &&
+      std::get<UnprovedEntryRegisterInput>(*reg.internal_value->input).reg == abc::RegisterId{0});
+  Check(std::holds_alternative<SemanticProof>(prove({W(abc::Opcode::kLDUNDEFINED),
+      W(abc::Opcode::kSTA_V8), 0, W(abc::Opcode::kLDA_V8), 0, W(abc::Opcode::kRETURN)})));
   const auto external = W(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8);
   const auto module = std::get<SemanticProofFailure>(prove({external, 2, W(abc::Opcode::kRETURN)}));
   Check(module.pc.value == 2 && module.internal_value && module.internal_value->input);
@@ -152,7 +155,7 @@ void MixedInputs() {
       W(abc::Opcode::kSTA_V8), 0, 0xfe, 0x09, 0, 0, W(abc::Opcode::kRETURN)}, {3}, 0, 1);
   sendable({static_cast<std::uint8_t>(wide), static_cast<std::uint8_t>(wide >> 8), 0x02, 0x01, 0x04, 0x03,
       W(abc::Opcode::kRETURN)}, {6}, 0x0102, 0x0304);
-  for (const auto* failure : {&entry, &module}) {
+  for (const auto* failure : {&entry, &module, &reg}) {
     const auto encoded = InternalValueJson(*failure->internal_value);
     const auto decoded = ParseInternalValue(encoded);
     Check(decoded && InternalValueJson(*decoded) == encoded);

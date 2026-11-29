@@ -147,9 +147,16 @@ struct ClassMemberOmission {
         return IsOmittablePhasedControl(proof);
       } else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::ExceptionInputFailure>)
         return proof.kind == analysis::ExceptionInputError::kInternalValue && proof.node && proof.value;
-      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedFlowFailure>)
-        return !context.Constructor() && !later_body && proof.method == method &&
-            working_pc == proof.working_pc && IsOmittablePhasedFrame(proof);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedFlowFailure>) {
+        if (context.Constructor() || proof.method != method ||
+            working_pc != proof.working_pc || !IsOmittablePhasedFrame(proof)) return false;
+        if (!later_body) return true;
+        const auto* earlier = std::get_if<PhasedFlowFailure>(later_body->omission_refusal.get());
+        return earlier && earlier->method == method && earlier->pc == proof.pc &&
+            earlier->working_pc == proof.working_pc &&
+            earlier->renewal->frame_join->phase == proof.renewal->frame_join->phase &&
+            earlier->renewal->frame_join->frames == proof.renewal->frame_join->frames;
+      }
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return false;
       else return proof.kind == analysis::SemanticProofError::kInternalValue;
     }, failure);

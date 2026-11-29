@@ -21,6 +21,8 @@ const fixtures = {
     "try { observe(() => this); } catch (e) { caught(e); } }",
   protectedBinding: "while (again()) { try { super(baseArg()); } catch (e) { caught(e); } } " +
     "const receiver = this; observe(() => this); return receiver;",
+  repeatedSpread: "while (again()) { super(...spreadArgs()); }",
+  repeatedSpreadAlternatives: "while (again()) { if (alternate) super(...spreadArgs()); else super(baseArg()); }",
 };
 
 async function observe(source, fail, alternate, replace, steps) {
@@ -47,6 +49,23 @@ async function observe(source, fail, alternate, replace, steps) {
       }
     },
     baseArg() { event("argument"); return actualArg; },
+    spreadArgs() {
+      event("spread operand");
+      return {
+        [Symbol.iterator]() {
+          event("spread iterator");
+          let yielded = false;
+          return {
+            next() {
+              event(yielded ? "spread done" : "spread next");
+              if (yielded) return { done: true };
+              yielded = true;
+              return { value: actualArg, done: false };
+            },
+          };
+        },
+      };
+    },
     again() { event("test"); return steps-- > 0; },
     after() { event("after"); },
     caught(error) { event("catch", errorKind(error)); },
@@ -72,7 +91,8 @@ const scratch = mkdtempSync(join(tmpdir(), "abcd-phased-receiver-joins-"));
 let comparisons = 0;
 try {
   for (const [name, body] of Object.entries(fixtures)) {
-    const repetition = name === "repeatedBinding" || name === "repeatedAlternatives" || name === "protectedBinding";
+    const spread = name === "repeatedSpread" || name === "repeatedSpreadAlternatives";
+    const repetition = spread || name === "repeatedBinding" || name === "repeatedAlternatives" || name === "protectedBinding";
     const original = `export class Derived extends Base { constructor(alternate) { ${body} } }\n`;
     const input = join(scratch, name + ".js");
     writeFileSync(input, original);
@@ -94,6 +114,7 @@ try {
       const source = readFileSync(join(output, record.source), "utf8");
       const failures = repetition ? ["", "argument", "base", "base again", "test", "observe", "catch"] :
         ["", "argument", "base", "after", "catch", "read", "outer", "finally"];
+      if (spread) failures.push("spread operand", "spread iterator", "spread next", "spread done");
       for (const steps of repetition ? [0, 1, 2, 3] : [0])
         for (const fail of failures)
           for (const alternate of [false, true]) for (const replace of [false, true]) {

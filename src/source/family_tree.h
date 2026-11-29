@@ -33,7 +33,8 @@ struct FamilyTreeFailure {
     std::uint32_t declared, signature;
   };
   FamilyId member;
-  std::variant<FamilyTreeError, FamilyFileFailure, DerivedProjectionError, SyntaxResolutionFailure, ControlError, ControlFailure,
+  std::variant<FamilyTreeError, FamilyFileFailure, DerivedProjectionError, DerivedProtocolFailure,
+      SyntaxResolutionFailure, ControlError, ControlFailure,
       ConcurrentFailure, EvaluationFailure, FunctionTreeFailure, TreeFlowError, FunctionAbiError,
       ModuleAliasFailure, ModuleAliasTreeError, FamilyError,
       ParameterPlanError, CellDefaultError, CellDefaultProofError, DefaultBodyError,

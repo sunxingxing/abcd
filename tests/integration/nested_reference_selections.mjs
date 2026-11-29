@@ -253,6 +253,32 @@ function runArm(make, fields, remote, selected, fault, replace) {
   }
 }
 
+function runTolerance(tolerance, values, useFallback, fault) {
+  const events = [];
+  const marker = {};
+  const event = (name, value) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const a = {
+    get x() { return event("a.x", values[0]); },
+    get y() { return event("a.y", values[1]); },
+    get width() { return event("a.width", values[2]); },
+  };
+  const b = {
+    get x() { return event("b.x", 0); },
+    get y() { return event("b.y", null); },
+    get width() { return event("b.width", 1); },
+  };
+  const receiver = {
+    read() { return event("read", a); },
+    accept(input) { assert.equal(this, receiver); assert.equal(input, b); return event("accept", false); },
+  };
+  const result = tolerance(receiver, useFallback ? null : a, b);
+  return { events, result: result === marker ? "marker" : result };
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-reference-"));
 try {
   for (const count of [1, 2, 3, 6]) for (const construct of [true, false]) {
@@ -387,6 +413,42 @@ try {
     }
   }
   console.log(`${armComparisons} scoped reference behavior comparisons`);
+  const close = "Math.abs((a.x ?? 0) - (b.x ?? 0)) < 0.5 && Math.abs((a.y ?? 0) - (b.y ?? 0)) < 0.5";
+  let toleranceComparisons = 0;
+  for (const [name, body] of [
+    ["return_comparison", `return ${close};`],
+    ["branch_comparison", `a ??= receiver.read();
+      if (${close} && Math.abs(a.width - b.width) < 0.5) return;
+      return receiver.accept(b);`],
+  ]) {
+    const source = `export function tolerance(receiver, a, b) {
+      try { ${body} } catch (error) { return error; }
+    }`;
+    const {tolerance: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, `${name}_${opt}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {tolerance: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const values of [[null, undefined, 1], [1, 0, 1], [0, 1, 1], [false, false, 2]]) {
+        for (const fallback of name === "branch_comparison" ? [false, true] : [false]) {
+          for (const fault of [null, "a.x", "b.x", "a.y", "b.y", "a.width", "b.width", "read", "accept"]) {
+            assert.deepEqual(runTolerance(actual, values, fallback, fault),
+              runTolerance(original, values, fallback, fault), `${output}/${values}/${fallback}/${fault}`);
+            ++toleranceComparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`${toleranceComparisons} shared-test behavior comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

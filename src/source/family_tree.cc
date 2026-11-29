@@ -561,10 +561,13 @@ class FamilyTrees {
           Step(phased_derived->Work());
         } else {
           const auto& defaults = function.Defaults();
+          std::optional<analysis::DerivedConstructorError> protocol_failure;
           auto projection = ProjectDerivedConstructor(function.Normal(), context, left_, captures,
-              defaults ? &*defaults : nullptr);
-          if (const auto* error = std::get_if<DerivedProjectionError>(&projection))
+              defaults ? &*defaults : nullptr, &protocol_failure);
+          if (const auto* error = std::get_if<DerivedProjectionError>(&projection)) {
+            if (protocol_failure) throw FamilyTreeFailure{member_, DerivedProtocolFailure{*error, *protocol_failure}};
             throw FamilyTreeFailure{member_, *error};
+          }
           derived.emplace(std::get<DerivedProjection>(std::move(projection)));
           Admit(
             sizeof(DerivedProjection) +

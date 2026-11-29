@@ -68,6 +68,7 @@ bool IsOmittablePhasedFrame(const PhasedFlowFailure& failure) {
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal& refusal) {
   return std::visit([](const auto& f){
     if constexpr(std::is_same_v<std::decay_t<decltype(f)>,PhasedInputFailure>)return InternalInputGap(f);
+    else if constexpr(std::is_same_v<std::decay_t<decltype(f)>,PhasedFlowFailure>)return IsOmittablePhasedFrame(f);
     else return IsOmittablePhasedControl(f);
   },refusal);
 }
@@ -584,6 +585,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     auto ssa_owner = quota.Shared<const ExceptionSsa>(std::move(*ssa_value));
     const auto& ssa = *ssa_owner;
     std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
+    std::shared_ptr<const PhasedOmissionRefusal> frame_omission_refusal;
     auto environment_result = AnalyzeExceptionEnvironments(flow,
         {quota.Remaining().bytes}, ExceptionEnvironmentUse::kSource, entry_frames);
     if (const auto* failed =
@@ -692,6 +694,17 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           }
         }
         if (const auto* draft = std::get_if<EnvironmentFlow>(&environment_result)) {
+          if (conditional_binding_join && error->frame_join) {
+            failure.allocated_bytes = quota.Bytes() + physical.Bytes();
+            failure.work = quota.Work() + physical.Work();
+            if (IsOmittablePhasedFrame(failure)) {
+              // Preserve the already-checked frame omission for this member.
+              // The conditional import has no source lifetime proof yet.
+              const auto before = physical.Bytes();
+              frame_omission_refusal = physical.Shared<const PhasedOmissionRefusal>(std::move(failure));
+              quota.Admit(error->frame_join->allocated_bytes + physical.Bytes() - before);
+            }
+          }
           // Frame discovery ends here. The original flow/SSA and draft binding
           // tables survive; the unbound import and its scratch are released.
           quota.Step(physical.Work() - draft->instruction_visits);
@@ -1100,7 +1113,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             return PhaseError(failure,Error::kControl);
         } else return PhaseError(std::get<IteratorScanFailure>(scanned),Error::kControl);
       }
-      std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
+      auto omission_refusal = frame_omission_refusal;
       // Embeddings with exact raw-operation bindings can choose explicit
       // iteration. Ordinary publication proves the pinned Ark lowering.
       const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;

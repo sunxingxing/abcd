@@ -156,14 +156,6 @@ InitializationResult ProveInitialization(
     const auto graph_bytes = graph.blocks.capacity() * sizeof(FlowBlock);
     if (graph_bytes > budget.bytes) return Error::kResourceLimit;
     budget.bytes -= graph_bytes;
-    const auto dominators = BuildNormalDominators(graph, {}, {budget.bytes});
-    if (const auto* error = std::get_if<DominatorError>(&dominators))
-      return *error == DominatorError::kResourceLimit
-                 ? Error::kResourceLimit : Error::kControlFlow;
-    const auto& tree = std::get<DominatorTree>(dominators);
-    if (tree.work.allocated_bytes > budget.bytes)
-      return Error::kResourceLimit;
-    budget.bytes -= tree.work.allocated_bytes;
     if (body.instructions.size() > budget.bytes / sizeof(BlockId))
       return Error::kResourceLimit;
     std::vector<BlockId> blocks(body.instructions.size());
@@ -179,6 +171,14 @@ InitializationResult ProveInitialization(
     }
     if (const auto error = ProveSingleInvocation(graph, blocks[*super_index], budget))
       return *error;
+    const auto dominators = BuildNormalDominators(graph, {}, {budget.bytes});
+    if (const auto* error = std::get_if<DominatorError>(&dominators))
+      return *error == DominatorError::kResourceLimit
+                 ? Error::kResourceLimit : Error::kControlFlow;
+    const auto& tree = std::get<DominatorTree>(dominators);
+    if (tree.work.allocated_bytes > budget.bytes)
+      return Error::kResourceLimit;
+    budget.bytes -= tree.work.allocated_bytes;
     std::size_t returns = 0;
     for (std::size_t i = 0; i < body.instructions.size(); ++i) {
       const auto opcode = body.instructions[i].decoded.opcode;
