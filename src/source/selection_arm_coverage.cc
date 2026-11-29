@@ -165,6 +165,10 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
       for (const auto& condition : region.conditions) {
         budget.Step(); parents[condition.branch.value] = region.merged;
       }
+      for (const auto& prefix : region.original_condition_prefixes) {
+        budget.Step(); RequireTree(!parents[prefix.operation.value], TreeStructureError::kOwnership);
+        parents[prefix.operation.value] = prefix.branch;
+      }
       if (region.logical) for (const auto branch : region.logical->shared_branches) {
         budget.Step(); parents[branch.value] = region.merged;
       }

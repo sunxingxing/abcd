@@ -288,9 +288,9 @@ class ForestBuilder {
       if (region.original_prefix) {
         Require(region.original_prefix->size() <= kMaxId - prefixes, Error::kResourceLimit);
         prefixes += region.original_prefix->size();
-        Require(region.original_condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
-        prefixes += region.original_condition_prefixes.size();
       }
+      Require(region.original_condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
+      prefixes += region.original_condition_prefixes.size();
     }
     Require(evaluation_.literal_fields.prefixes.size() <= kMaxId-prefixes, Error::kResourceLimit);
     prefixes += evaluation_.literal_fields.prefixes.size();
