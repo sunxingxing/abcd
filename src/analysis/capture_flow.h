@@ -10,7 +10,8 @@ namespace abcd::analysis {
 [[nodiscard]] ExceptionFlowResult BuildCaptureFlow(
     const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, ExceptionFlowBudget budget,
-    const abc::FrameLayout* frame = nullptr);
+    const abc::FrameLayout* frame = nullptr,
+    ExceptionDispatch* retained_dispatch = nullptr);
 }  // namespace abcd::analysis
 
 #endif  // ABCD_ANALYSIS_CAPTURE_FLOW_H_

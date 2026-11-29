@@ -19,6 +19,7 @@
 #include "async_handlers.h"
 #include "generator_async_yield.h"
 #include "../analysis/capture_flow.h"
+#include "../analysis/yield_catch_graph.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "method_timing.h"
 
@@ -204,13 +205,14 @@ struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
 // observability before normalization, using the existing raw observation
 // graph and one exception SSA. The normalized source graph has already lost
 // the mode tests, register stores and private RETURN/THROW paths.
-void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
+analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, std::size_t state_store, const YieldProtocol& entry,
     std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
-    std::span<const std::uint8_t> retained, std::size_t bytes, GeneratorCompletionFailure& failure) {
+    std::span<const std::uint8_t> retained, std::size_t bytes, GeneratorCompletionFailure& failure,
+    analysis::ExceptionDispatch* dispatch) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
-  const auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame);
+  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, dispatch);
   if (const auto* error = std::get_if<SemanticFailure>(&built)) {
     failure.pc = error->pc;
     const auto* ssa_error = std::get_if<SsaError>(&error->ssa_cause);
@@ -221,10 +223,14 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     throw Error::kResourceLimit;
   if (const auto* error = std::get_if<DispatchFailure>(&built); error && error->kind == DispatchError::kResourceLimit)
     throw Error::kResourceLimit;
-  const auto* flow = std::get_if<ExceptionFlow>(&built);
+  auto* flow = std::get_if<ExceptionFlow>(&built);
   Require(flow != nullptr);
   if (flow->allocated_bytes > bytes) throw Error::kResourceLimit;
   bytes -= flow->allocated_bytes;
+  if (dispatch) {
+    if (dispatch->spans.capacity() > bytes / sizeof(DispatchSpan)) throw Error::kResourceLimit;
+    bytes -= dispatch->spans.capacity() * sizeof(DispatchSpan);
+  }
   IdfQuota quota{kDefaultSemanticWork};
   const auto renamed = ExceptionSsa::Build(*flow, frame.registers, quota, {bytes});
   const auto* ssa = std::get_if<ExceptionSsa>(&renamed);
@@ -374,6 +380,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     }
     for (const auto& incoming : ssa->Inputs(value)) queue(incoming.value, kRetainedUse);
   }
+  return std::move(*flow);
 }
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
@@ -899,8 +906,8 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     const bool initial_observed = asynchronous &&
         InitialSlotsObserved(body, first, handler, {initial.result, initial.mode}, frame, bytes);
     bool reused_state = false;
+    bool needs_original = false;
     if (entry_resume) {
-      bool needs_original = false;
       const auto collect = [&](const ResumeRegion& resume) {
         reused_state |= resume.origin.resume_mode == state;
         needs_original |= resume.return_test.has_value() || resume.throw_test.has_value() ||
@@ -908,9 +915,6 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       };
       collect(*entry_resume);
       for (const auto& item : yields) collect(item.resume);
-      if (needs_original || reused_state)
-        VerifyResumeRegisters(body, frame, profile, enter + 1, {enter, enter + kEntryPrefix, *entry_resume},
-            yields, delegates, retained, bytes, failure);
     }
     failure = {Error::kKind, Check::kProjection, {}};
     std::size_t next_protocol = 0;
@@ -956,10 +960,27 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     Require(!result.body.instructions.empty());
     // Selected catch must be identical at the native yield and VM THROW site;
     // result/mode writes lost on native THROW must be dead at handler entry.
-    failure = {Error::kKind, Check::kCatchInput, {}};
-    const auto catch_inputs = analysis::ProveYieldCatchInputs(
-        body, result.yields, profile, frame.registers, code[handler].offset, {bytes},
-        asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt, await_regions);
+    const auto catch_inputs = [&] {
+      if (entry_resume && (needs_original || reused_state)) {
+        // The direct handshakes already need raw SSA. Keep its graph and
+        // dispatch just through the catch-input proof, after releasing SSA.
+        // Delegation has additional private slots and different native routes.
+        const bool share_catch = delegates.empty() && body.handlers.size() > 1 && !result.yields.empty();
+        analysis::ExceptionDispatch dispatch;
+        const auto flow = VerifyResumeRegisters(body, frame, profile, enter + 1,
+            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, bytes, failure,
+            share_catch ? &dispatch : nullptr);
+        if (share_catch) {
+          failure = {Error::kKind, Check::kCatchInput, {}};
+          const auto remaining = bytes - flow.allocated_bytes - dispatch.spans.capacity() * sizeof(analysis::DispatchSpan);
+          return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
+              code[handler].offset, {flow, dispatch, retained, interior}, {remaining});
+        }
+      }
+      failure = {Error::kKind, Check::kCatchInput, {}};
+      return analysis::ProveYieldCatchInputs(body, result.yields, profile, frame.registers, code[handler].offset, {bytes},
+          asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt, await_regions);
+    }();
     if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs)) {
       failure.pc = error->pc;
       throw error->kind == analysis::AwaitCatchError::kResourceLimit ? Error::kResourceLimit : Error::kKind;

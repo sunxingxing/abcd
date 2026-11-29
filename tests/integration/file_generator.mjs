@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 
 execFileSync(process.argv[2], ['--yield-negative'], {timeout: 60_000});
 execFileSync(process.argv[2], ['--yield-transported-negative'], {timeout: 60_000});
+execFileSync(process.argv[2], ['--yield-catch-paths-negative'], {timeout: 60_000});
 const transportedSource = execFileSync(process.argv[2], ['--yield-transported-modes'], {encoding: 'utf8', timeout: 60_000});
 const {functions: transported} = await import(`data:text/javascript;base64,${Buffer.from(transportedSource).toString('base64')}`);
 assert.equal(transported.length, 6);
@@ -26,7 +27,7 @@ for (const parent of transported) {
 }
 // Dropping user tables, routing injected THROW outside the catch, or using
 // pre-suspend cells makes these actual emitted-code comparisons fail.
-for (const mode of ['catch', 'catch-capture', 'catch-yield', 'catch-overwrite', 'catch-loop']) {
+for (const mode of ['catch', 'catch-capture', 'catch-yield', 'catch-overwrite', 'catch-loop', 'catch-paths']) {
   const source = execFileSync(process.argv[2], [`--yield-${mode}`], {encoding: 'utf8', timeout: 60_000});
   assert.ok(!source.includes('INCOMPLETE'));
   const {functions} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);

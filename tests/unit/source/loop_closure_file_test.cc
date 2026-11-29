@@ -76,6 +76,7 @@ struct ResumeEncoding {
   BranchEncoding throw_mode = BranchEncoding::k8;
   bool transported_modes = false;
   bool reuse_final_state = false;
+  bool branched_catch = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -877,7 +878,16 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         static_cast<std::uint8_t>(missing == MissingCell::kYieldResumeScratch ? kModeScratch : child_shape == ChildShape::kYieldResult ? 2 : 0)});
     code.push_back(Op(abc::Opcode::kRETURN));
     const auto catch_begin = static_cast<std::uint32_t>(code.size());
-    if (yield_catch) {
+    if (yield_catch && resume_encoding.branched_catch) {
+      // One arm exits; the other reads the resume slot only after an ordinary
+      // catch write. Changing the destination exposes the incoming value.
+      const auto destination = missing == MissingCell::kYieldCatchResult ? done : result;
+      constexpr std::uint8_t kSkipReturnArm = 5;
+      code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), value, Op(abc::Opcode::kLDA_V8), value,
+          Op(abc::Opcode::kJEQZ_IMM8), kSkipReturnArm, Op(abc::Opcode::kLDA_V8), value, Op(abc::Opcode::kRETURN),
+          Op(abc::Opcode::kLDA_V8), value, Op(abc::Opcode::kSTA_V8), destination,
+          Op(abc::Opcode::kLDA_V8), result, Op(abc::Opcode::kRETURN)});
+    } else if (yield_catch) {
       const bool overwrite = child_shape == ChildShape::kYieldCatchOverwrite;
       code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), static_cast<std::uint8_t>(overwrite ? 2 : 3)});
       if (child_shape == ChildShape::kYieldCatchYield) {
@@ -1814,6 +1824,21 @@ int main(int argc, char** argv) {
       Emit(abc::ProfileId::kDynamic1301, ParentShape::kNormal, ChildShape::kYieldResult, missing, false, 1,
           CopyEncoding::kV8, 1, YieldFinalizer::kPreserve,
           {BranchEncoding::k16, BranchEncoding::k32, true, false});
+    return 0;
+  }
+  if (argc == 2 && (std::string_view(argv[1]) == "--yield-catch-paths" ||
+                    std::string_view(argv[1]) == "--yield-catch-paths-negative")) {
+    const bool negative = std::string_view(argv[1]) == "--yield-catch-paths-negative";
+    if (!negative) std::cout << "export const functions = [\n";
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (const auto shape : {ParentShape::kIteration, ParentShape::kCatch, ParentShape::kNormal}) {
+        const auto source = Emit(profile, shape, ChildShape::kYieldCatch,
+            negative ? MissingCell::kYieldCatchResult : MissingCell::kNone, false, 1,
+            CopyEncoding::kV8, 1, YieldFinalizer::kPreserve,
+            {BranchEncoding::k16, BranchEncoding::k32, true, false, true});
+        if (!negative) std::cout << source << ",\n";
+      }
+    if (!negative) std::cout << "];\n";
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-prelude-negative") {
