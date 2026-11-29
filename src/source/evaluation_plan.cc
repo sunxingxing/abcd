@@ -1540,7 +1540,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     PhaseSelectionDomain selection_placement, EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
     const analysis::ExceptionRegions* exception_regions,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
-    ClassStorageSource class_storage) {
+    ClassStorageSource class_storage, const DerivedNativeProtocol* derived) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   const analysis::PhasedAvailabilityScope availability(graph, budget);
   budget.bytes -= availability.Bytes();
@@ -1551,7 +1551,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     std::uint64_t original_work = 0;
     auto original = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
-        self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kPredicate,
+        self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, &original_work, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage);
     auto* plan = std::get_if<EvaluationPlan>(&original);
@@ -1586,7 +1586,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   }
   auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
       EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
-      self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
+      self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
       ExceptionStageDomain::kOriginal, nullptr, nullptr, {}, {}, cell_coverage, receiver_uses, exception_regions,
       &iterator_proof, sendable_environments, class_storage);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
@@ -1626,7 +1626,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       std::uint64_t* spent, bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
     return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
-        {}, self_order, {}, arrays, guarded, for_of, nullptr, PhasePrefixDomain::kSelection, selection_placement,
+        {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
         ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
         &iterator_proof, sendable_environments, class_storage, catch_bindings);
   };

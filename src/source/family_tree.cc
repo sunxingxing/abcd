@@ -785,7 +785,8 @@ class FamilyTrees {
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
                                           phase->Phases().ExceptionControlPlan(),
                                           cell_coverage, receiver_uses,
-                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage))
+                                          &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
+                                          phased_derived ? phased_derived->Native() : nullptr))
               : evaluation_result(CheckedNormalEvaluation::Build(
                     graph, left_,
                     i == 0 && !family.root_capture
@@ -887,7 +888,10 @@ class FamilyTrees {
         constants.forwarding_captures =
             derived_captures ? &*derived_captures : nullptr;
       }
-      if (phased_derived) constants.phased_derived = &*phased_derived;
+      if (phased_derived) {
+        constants.phased_derived = &*phased_derived;
+        constants.derived_protocol = phased_derived->Native();
+      }
       if (derived) {
         constants.derived_constructor = &function.Normal();
         if (const auto& defaults = function.Defaults()) constants.derived_defaults = &*defaults;
