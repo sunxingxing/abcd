@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 
 execFileSync(process.argv[2], ['--yield-negative'], {timeout: 60_000});
+execFileSync(process.argv[2], ['--yield-transported-negative'], {timeout: 60_000});
+const transportedSource = execFileSync(process.argv[2], ['--yield-transported-modes'], {encoding: 'utf8', timeout: 60_000});
+const {functions: transported} = await import(`data:text/javascript;base64,${Buffer.from(transportedSource).toString('base64')}`);
+assert.equal(transported.length, 6);
+for (const parent of transported) {
+  let entered = false, get;
+  parent(() => !entered && (entered = true), () => ({}), read => { get = read; });
+  const yielded = {}, payload = {};
+  const normal = get(yielded);
+  assert.deepEqual(normal.next(payload), {value: yielded, done: false});
+  assert.deepEqual(normal.next(payload), {value: payload, done: true});
+  for (const suspended of [false, true]) {
+    const returning = get(yielded), throwing = get(yielded);
+    if (suspended) {
+      assert.deepEqual(returning.next(), {value: yielded, done: false});
+      assert.deepEqual(throwing.next(), {value: yielded, done: false});
+    }
+    assert.deepEqual(returning.return(payload), {value: payload, done: true});
+    assert.throws(() => throwing.throw(payload), error => error === payload);
+    assert.deepEqual(throwing.next(), {value: undefined, done: true});
+  }
+}
 // Dropping user tables, routing injected THROW outside the catch, or using
 // pre-suspend cells makes these actual emitted-code comparisons fail.
 for (const mode of ['catch', 'catch-capture', 'catch-yield', 'catch-overwrite', 'catch-loop']) {

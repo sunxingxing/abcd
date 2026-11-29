@@ -4,10 +4,13 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
 #include "abcd/abc/control_transfer.h"
+#include "abcd/analysis/detail/idf_scratch.h"
+#include "abcd/analysis/scalar.h"
 
 namespace abcd::analysis {
 namespace {
@@ -26,6 +29,34 @@ bool FallsThrough(const abc::BodyInstruction& instruction) {
 }
 }  // namespace
 
+std::variant<std::size_t, RethrowProofError> ProveTransparentRethrow(
+    std::span<const abc::BodyInstruction> instructions, std::uint64_t registers,
+    std::uint64_t locals, std::size_t bytes) {
+  if (!instructions.empty() && instructions.front().decoded.opcode == abc::Opcode::kTHROW_PREF_NONE)
+    return std::size_t{1};
+  try {
+    detail::IdfScratch scratch(bytes);
+    std::pmr::set<abc::RegisterId> caught(&scratch);
+    for (std::size_t i = 0; i < instructions.size(); ++i) {
+      const auto& decoded = instructions[i].decoded;
+      if (decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) return i + 1;
+      const auto lifted = LiftScalarInstruction(decoded, registers);
+      const auto* assignment = std::get_if<ScalarAssignment>(&lifted);
+      const auto* input = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+      if (!input || assignment->completion != CompletionEffect::kNormal) return RethrowProofError::kIdentity;
+      if (const auto* read = std::get_if<abc::RegisterId>(input)) {
+        if (!caught.contains(*read)) return RethrowProofError::kIdentity;
+      } else if (!std::holds_alternative<Accumulator>(*input)) return RethrowProofError::kIdentity;
+      if (const auto* write = std::get_if<abc::RegisterId>(&assignment->destination)) {
+        if (write->value >= locals) return RethrowProofError::kIdentity;
+        caught.insert(*write);
+      }
+    }
+  } catch (const std::bad_alloc&) { return RethrowProofError::kResourceLimit; }
+  catch (const std::length_error&) { return RethrowProofError::kResourceLimit; }
+  return RethrowProofError::kIdentity;
+}
+
 // A rethrow sequence: optional `sta vR` / `lda vR` moves, then THROW, where
 // every `lda vR` reads a register this sequence stored from acc. acc thus still
 // holds the caught exception at THROW, and the written registers are dead
@@ -37,16 +68,19 @@ std::optional<std::pair<std::size_t, std::size_t>> RethrowSequence(
   const auto* entry = At(body, pc);
   if (!entry) return std::nullopt;
   const auto first = static_cast<std::size_t>(entry - body.instructions.data());
-  std::vector<std::uint64_t> stored;
-  for (std::size_t i = first; i < body.instructions.size() && i - first < 16; ++i) {
+  // Preserve this unframed caller's existing bounded admission. Generator
+  // normalization has the actual frame and prepays its whole handler proof.
+  constexpr std::size_t kLegacyPrefix = 16;
+  const auto end = first + std::min(kLegacyPrefix, body.instructions.size() - first);
+  for (auto i = first; i < end; ++i) {
     const auto& decoded = body.instructions[i].decoded;
-    if (decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) return std::pair{first, i};
-    const bool sta = decoded.opcode == abc::Opcode::kSTA_V8, lda = decoded.opcode == abc::Opcode::kLDA_V8;
-    if ((!sta && !lda) || decoded.operand_count != 1 ||
-        decoded.operands[0].kind != abc::OperandKind::kRegister) return std::nullopt;
-    const auto reg = decoded.operands[0].raw_bits;
-    if (sta) stored.push_back(reg);
-    else if (std::find(stored.begin(), stored.end(), reg) == stored.end()) return std::nullopt;
+    if (decoded.opcode == abc::Opcode::kTHROW_PREF_NONE) {
+      constexpr std::uint64_t kEncodedRegisterCount = std::uint64_t{UINT16_MAX} + 1;
+      const auto proof = ProveTransparentRethrow(std::span(body.instructions).subspan(first, i - first + 1),
+          kEncodedRegisterCount, kEncodedRegisterCount, SIZE_MAX);
+      return std::holds_alternative<std::size_t>(proof) ? std::optional{std::pair{first, i}} : std::nullopt;
+    }
+    if (decoded.opcode != abc::Opcode::kSTA_V8 && decoded.opcode != abc::Opcode::kLDA_V8) return std::nullopt;
   }
   return std::nullopt;
 }

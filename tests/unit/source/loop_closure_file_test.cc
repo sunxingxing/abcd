@@ -74,6 +74,8 @@ enum class BranchEncoding { k8, k16, k32 };
 struct ResumeEncoding {
   BranchEncoding return_mode = BranchEncoding::k8;
   BranchEncoding throw_mode = BranchEncoding::k8;
+  bool transported_modes = false;
+  bool reuse_final_state = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -97,6 +99,7 @@ enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitS
                          kYieldPreludeResult, kYieldPreludeMode, kYieldPreludeCallee,
                          kYieldPreludeCellDepth, kYieldPreludeCellSlot, kYieldPreludeCellLocal, kYieldPreludeCellNoEnv,
                          kYieldReturnBranch, kYieldThrowBranch, kYieldReturnTarget, kYieldThrowTarget,
+                         kYieldResumeConstant, kYieldResumeScratch, kYieldResumeStateReuse, kYieldResumeAccumulator, kYieldRethrowIdentity,
                          kYieldReturnReadResult, kYieldReturnWriteResult, kYieldReturnReadMode, kYieldReturnWriteMode,
                          kYieldReturnReadState, kYieldReturnWriteState, kYieldReturnReadAccumulator,
                          kYieldCleanupEscape, kYieldCleanupExternalEntry, kYieldCleanupDeadEntry, kYieldInnerState, kYieldInnerResult, kYieldInnerMode,
@@ -453,7 +456,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     // FunctionRegScope assigns mandatory/user parameters to v0..v3; the
     // physical ABI inputs follow locals. CopyFunctionArguments connects them.
     const bool shared_body_yield = yield_finally && yield_finalizer == YieldFinalizer::kSharedBodyYield;
-    const std::uint8_t locals = yield_delegate ? test::kDelegateLocals : suspended_return ? 11 : yield_frame_copy ? 9 : shared_body_yield ? 8 : yield_finally ? 6 : 5;
+    const std::uint8_t locals = yield_delegate ? test::kDelegateLocals : suspended_return ? 11 : yield_frame_copy ? 9 : shared_body_yield ? 8 : yield_finally ? 6 : resume_encoding.transported_modes ? 7 : 5;
     const std::uint8_t state = yield_frame_copy ? 4 : 0, mode = yield_frame_copy ? 5 : 1,
         result = yield_frame_copy ? 6 : 2, value = yield_frame_copy ? 7 : 3, done = yield_frame_copy ? 8 : 4;
     const std::uint8_t function = yield_frame_copy ? 0 : locals, parameter = locals + kImplicitArguments;
@@ -493,6 +496,11 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     if (child_shape == ChildShape::kYieldParameterFrameCell) copy(0, locals);
     if (missing == MissingCell::kYieldPreludeCall)
       code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), 8, Op(abc::Opcode::kCALLARG0_IMM8), 0});
+    constexpr std::uint8_t kReturnConstant = 5, kModeScratch = 6;
+    if (resume_encoding.transported_modes)
+      code.insert(code.end(), {Op(abc::Opcode::kLDAI_IMM32),
+          static_cast<std::uint8_t>(analysis::CoroutineResumeMode::kReturn), 0, 0, 0,
+          Op(abc::Opcode::kSTA_V8), kReturnConstant});
     const auto entry = static_cast<std::uint32_t>(code.size());
     code.insert(code.end(), {Op(abc::Opcode::kCREATEGENERATOROBJ_V8), function,
         Op(abc::Opcode::kSTA_V8), state, Op(abc::Opcode::kLDUNDEFINED)});
@@ -565,6 +573,8 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       return cleanup;
     }();
     const auto resume = [&](bool source_yield) {
+      const auto mode_register = (source_yield && resume_encoding.reuse_final_state) ||
+          (!source_yield && missing == MissingCell::kYieldResumeStateReuse) ? state : mode;
       const auto branch = [&](BranchEncoding encoding, bool returning) {
         // OH7 ISA jeqz op_imm_8/16/32. Displacements are from the opcode PC.
         const bool inverse = source_yield && missing == (returning ? MissingCell::kYieldReturnBranch : MissingCell::kYieldThrowBranch);
@@ -596,10 +606,11 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           static_cast<std::uint8_t>(source_yield && missing == MissingCell::kYieldState ? 1 : state),
           Op(abc::Opcode::kLDA_V8), state, Op(abc::Opcode::kRESUMEGENERATOR),
           Op(abc::Opcode::kSTA_V8), result, Op(abc::Opcode::kLDA_V8), state,
-          Op(abc::Opcode::kGETRESUMEMODE), Op(abc::Opcode::kSTA_V8), mode,
-          Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(source_yield && missing == MissingCell::kYieldReturn ?
-              analysis::CoroutineResumeMode::kThrow : analysis::CoroutineResumeMode::kReturn), 0, 0, 0,
-          Op(abc::Opcode::kEQ_IMM8_V8), 0, mode});
+          Op(abc::Opcode::kGETRESUMEMODE), Op(abc::Opcode::kSTA_V8), mode_register});
+      if (resume_encoding.transported_modes) code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), kReturnConstant});
+      else code.insert(code.end(), {Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(source_yield && missing == MissingCell::kYieldReturn ?
+              analysis::CoroutineResumeMode::kThrow : analysis::CoroutineResumeMode::kReturn), 0, 0, 0});
+      code.insert(code.end(), {Op(abc::Opcode::kEQ_IMM8_V8), 0, mode_register});
       branch(resume_encoding.return_mode, true);
       const auto loop_begin = static_cast<std::uint32_t>(code.size());
       if (source_yield && suspended_return) {
@@ -682,13 +693,15 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       code.insert(code.end(), {
           Op(source_yield && missing == MissingCell::kYieldCleanup ? abc::Opcode::kCALLARG0_IMM8 : abc::Opcode::kLDA_V8),
           result, Op(abc::Opcode::kRETURN),
-          Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(analysis::CoroutineResumeMode::kThrow), 0, 0, 0,
-          Op(abc::Opcode::kEQ_IMM8_V8), 0, mode});
+          Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(analysis::CoroutineResumeMode::kThrow), 0, 0, 0});
+      if (resume_encoding.transported_modes)
+        code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kModeScratch, Op(abc::Opcode::kLDA_V8), kModeScratch});
+      code.insert(code.end(), {Op(abc::Opcode::kEQ_IMM8_V8), 0, mode_register});
       branch(resume_encoding.throw_mode, false);
       code.insert(code.end(), {
           Op(abc::Opcode::kLDA_V8), result,
-          static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> kByteBits),
-          Op(abc::Opcode::kLDA_V8), result});
+          static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> kByteBits)});
+      if (!resume_encoding.transported_modes) code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), result});
     };
     resume(false);
     if (yield_delegate) {
@@ -832,6 +845,8 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     }
     for (std::uint32_t occurrence = 0; occurrence < yield_count; ++occurrence) {
       const auto body_pc = code.size();
+      if (missing == MissingCell::kYieldResumeConstant)
+        code.insert(code.end(), {Op(abc::Opcode::kLDTRUE), Op(abc::Opcode::kSTA_V8), kReturnConstant});
       code.insert(code.end(), {Op(child_shape == ChildShape::kYieldLexical || yield_parameter_cell ? abc::Opcode::kLDLEXVAR_IMM4_IMM4 : abc::Opcode::kLDA_V8),
           static_cast<std::uint8_t>(yield_parameter_cell ? 0 : child_shape == ChildShape::kYieldLexical ? 1 : yield_copy ? 3 : parameter)});
       if (child_shape == ChildShape::kYieldCall || yield_catch) code.insert(code.end(), {Op(abc::Opcode::kCALLARG0_IMM8), 0});
@@ -850,6 +865,8 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     }
     if (missing == MissingCell::kYieldPreludeEntry)
       code.insert(code.end(), {Op(abc::Opcode::kJMP_IMM8), static_cast<std::uint8_t>(-static_cast<std::int32_t>(code.size()))});
+    if (missing == MissingCell::kYieldResumeAccumulator)
+      code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kModeScratch});
     if (yield_closure) code.insert(code.end(), {Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0,
         Op(abc::Opcode::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 3, 0, 0});
     else if (yield_self || child_shape == ChildShape::kYieldThis)
@@ -857,7 +874,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     else if (child_shape == ChildShape::kYieldReceiver || yield_frame_copy)
       code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(yield_frame_copy ? 2 : 7)});
     else code.insert(code.end(), {Op(child_shape == ChildShape::kYieldResult ? abc::Opcode::kLDA_V8 : abc::Opcode::kLDLEXVAR_IMM4_IMM4),
-        static_cast<std::uint8_t>(child_shape == ChildShape::kYieldResult ? 2 : 0)});
+        static_cast<std::uint8_t>(missing == MissingCell::kYieldResumeScratch ? kModeScratch : child_shape == ChildShape::kYieldResult ? 2 : 0)});
     code.push_back(Op(abc::Opcode::kRETURN));
     const auto catch_begin = static_cast<std::uint32_t>(code.size());
     if (yield_catch) {
@@ -874,6 +891,9 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           static_cast<std::uint8_t>(capture ? 0 : catch_slot), Op(abc::Opcode::kRETURN)});
     }
     const auto handler = static_cast<std::uint32_t>(code.size());
+    if (resume_encoding.transported_modes)
+      code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kModeScratch, Op(abc::Opcode::kLDA_V8),
+          missing == MissingCell::kYieldRethrowIdentity ? kReturnConstant : kModeScratch});
     code.insert(code.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> kByteBits)});
     std::vector<std::uint8_t> table;
     if (yield_catch) {
@@ -881,7 +901,8 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       const auto catch_entry = missing == MissingCell::kYieldCatchEntry ? first_mode_pc : catch_begin;
       for (const auto value : {try_begin, try_end - try_begin, 1U, 0U, catch_entry, handler - catch_entry}) Uleb(table, value);
     }
-    for (const auto value : {entry, handler - entry, 1U, 0U, handler, 2U}) Uleb(table, value);
+    for (const auto value : {entry, handler - entry, 1U, 0U, handler,
+                              static_cast<std::uint32_t>(code.size()) - handler}) Uleb(table, value);
     return AppendEncodedCode(bytes, locals, getter_parameters, code, table, yield_catch ? 2 : 1);
   };
   const auto async_generator_getter = [&] {
@@ -1776,6 +1797,24 @@ int main(int argc, char** argv) {
       std::cout << Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldCopy,
           MissingCell::kNone, false, 1, CopyEncoding::kV16, count) << ",\n";
     std::cout << "];\n"; return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--yield-transported-modes") {
+    std::cout << "export const functions = [\n";
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (const bool reuse : {false, true})
+        std::cout << Emit(profile, ParentShape::kNormal, ChildShape::kYieldResult, MissingCell::kNone, false, 1,
+            CopyEncoding::kV8, 1, YieldFinalizer::kPreserve,
+            {BranchEncoding::k16, BranchEncoding::k32, true, reuse}) << ",\n";
+    std::cout << "];\n"; return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--yield-transported-negative") {
+    for (const auto missing : {MissingCell::kYieldResumeConstant, MissingCell::kYieldResumeScratch,
+                              MissingCell::kYieldResumeStateReuse, MissingCell::kYieldResumeAccumulator,
+                              MissingCell::kYieldRethrowIdentity})
+      Emit(abc::ProfileId::kDynamic1301, ParentShape::kNormal, ChildShape::kYieldResult, missing, false, 1,
+          CopyEncoding::kV8, 1, YieldFinalizer::kPreserve,
+          {BranchEncoding::k16, BranchEncoding::k32, true, false});
+    return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-prelude-negative") {
     for (const auto encoding : {CopyEncoding::kV4, CopyEncoding::kV8, CopyEncoding::kV16}) {

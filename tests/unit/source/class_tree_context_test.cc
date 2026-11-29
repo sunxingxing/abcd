@@ -810,7 +810,9 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const auto wrong_body = ReadFunctionFamily(file, header, changed, lookup, roles, functions,
           wrong_owner.Position(), identity, {}, nullptr, &wrong_owner);
       const auto& failure = std::get<FamilyFileFailure>(wrong_body);
-      Check(std::get<FunctionEmitError>(std::get<PhasedFileFailure>(failure.cause)) == FunctionEmitError::kKind);
+      const auto& protocol = std::get<GeneratorCompletionFailure>(std::get<PhasedFileFailure>(failure.cause));
+      Check(protocol.kind == FunctionEmitError::kKind && protocol.cause == GeneratorCompletionCheck::kPrelude &&
+          protocol.pc.has_value());
     }
     if (evidence) *evidence << nlohmann::json{{"source", output.str()}, {"static", static_member}, {"catch", generator_catch}}.dump() << '\n';
     Check(unlink(path) == 0);

@@ -25,6 +25,23 @@ enum class FlowUse { kSource, kCapture };
 
 std::optional<SemanticInstruction> ObserveCoroutine(
     const abc::BodyInstruction& site, std::uint64_t frame_size) {
+  if (site.decoded.opcode == abc::Opcode::kCREATEGENERATOROBJ_V8) {
+    // The pinned synchronous allocator reads the explicit function and
+    // commits a fresh object to acc. Observe it without publishing source IR.
+    const auto accesses = abc::GetRegisterAccesses(site.decoded, frame_size);
+    const auto* known = std::get_if<abc::RegisterAccesses>(&accesses);
+    if (!known || known->count != 1 || known->windows[0].count != 1 ||
+        known->windows[0].access != abc::OperandAccess::kRead ||
+        known->accumulator_read || !known->accumulator_write) return {};
+    RegisterEffect registers;
+    registers.reads[0] = known->windows[0].first;
+    registers.read_count = 1;
+    registers.write = Accumulator{};
+    SemanticEffects effects{registers};
+    effects.exceptional = ExceptionalCompletion::kMayThrow;
+    effects.normal = LanguageEffect::kAllocation;
+    return SemanticInstruction{site.offset, NoOperation{}, effects};
+  }
   const auto coroutine = LiftCoroutineInstruction(site.decoded, frame_size);
   if (std::holds_alternative<CoroutineError>(coroutine)) return {};
   const auto lifted = LiftRegisterEffect(site.decoded, frame_size);
@@ -195,8 +212,9 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
-    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget) {
-  return Build(body, profile, frame_size, budget, {}, nullptr, {}, {},
+    abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
+    const abc::FrameLayout* frame) {
+  return Build(body, profile, frame_size, budget, {}, frame, {}, {},
                FlowUse::kCapture);
 }
 }  // namespace abcd::analysis

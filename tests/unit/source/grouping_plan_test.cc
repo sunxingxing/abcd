@@ -59,6 +59,16 @@ void Operators() {
   Check(ReadableGrouping(AwaitExpr{a},{{PostfixContext::kMemberBase}}).Parenthesized());
   Check(ReadableGrouping(AwaitExpr{a},{{B::kExponent,OperandSide::kLeft}}).Parenthesized());
   Check(ReadableGrouping(AwaitExpr{a},{}).Parenthesized());
+  for (const auto form : {YieldForm::kDirect, YieldForm::kDelegate}) {
+    const YieldExpr yield{a,form};
+    Check(TreeOperandGrouping(yield,{TreeUnary::kNot}));
+    Check(TreeOperandGrouping(yield,{B::kAdd,OperandSide::kRight}));
+    Check(TreeOperandGrouping(yield,{TreeLogical::kAnd,OperandSide::kLeft}));
+    Check(TreeOperandGrouping(yield,{PostfixContext::kMemberBase}));
+    Check(TreeOperandGrouping(yield,{ExpressionGrammar::kConditionalTest}));
+    Check(!TreeOperandGrouping(yield,{ExpressionGrammar::kAssignmentValue}));
+    Check(!TreeOperandGrouping(yield,{ExpressionGrammar::kExpression}));
+  }
   Check(!ReadableGrouping(MemberExpr{a,NameId{0}},{{B::kAdd,OperandSide::kRight}}).Parenthesized());
   Check(ReadableGrouping(MemberExpr{a,NameId{0}},{{PostfixContext::kMemberBase},false,false,true,false,true}).Parenthesized());
   Check(ReadableOperandGrouping(BinaryExpr{B::kSubtract,a,b},{B::kSubtract,OperandSide::kRight}));
