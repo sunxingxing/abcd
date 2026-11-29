@@ -36,7 +36,7 @@ std::optional<InternalInputEvidence> DiagnoseMixedInput(
     const auto& value = values[input.value];
     if (std::holds_alternative<MethodEntry>(value.origin)) {
       if (std::holds_alternative<Accumulator>(value.slot)) return EntryAccumulatorInput{};
-      return {};
+      return UnprovedEntryRegisterInput{std::get<abc::RegisterId>(value.slot)};
     }
     const auto* producer = std::get_if<InstructionValue>(&value.origin);
     if (!producer) return {};

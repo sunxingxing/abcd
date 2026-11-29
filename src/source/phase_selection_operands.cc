@@ -765,12 +765,23 @@ class OperandSelections {
     auto owned = IndexCommittedBranches();
     for (std::size_t i = 0; i < regions.size(); ++i) {
       budget_.Step(); const auto& root = regions[i];
-      if (root.parent || !root.complete_phi || root.copy_arms || owned[root.branch.value]) continue;
+      if (root.parent || !root.complete_phi || root.copy_arms) continue;
+      const PhaseSelectionOperand* fused = nullptr;
+      if (owned[root.branch.value]) {
+        if (!std::holds_alternative<SelectionChild>(root.right) &&
+            !std::holds_alternative<SelectionChild>(*root.consequent)) continue;
+        budget_.Step(1 + std::bit_width(plan_.phase_selections.size()));
+        fused = FindPhaseSelectionOperand(graph_, plan_, root.branch);
+        if (!fused || !fused->input || fused->value != root.merged) continue;
+      }
+      const auto execution = fused ? fused->execution : root.branch;
       const auto base = selected.size();
-      if (!ArmScope(root, root.branch, Placement::kOriginal)) continue;
-      PhaseSelectionOperand binding{PhaseSelectionBinding{}, root.branch, root.merged, {}, {}, root.branch};
-      if (!ConditionPrefixes(root, binding, Placement::kOriginal)) continue;
-      selected.push_back(std::move(binding));
+      if (!fused) {
+        if (!ArmScope(root, execution, Placement::kOriginal)) continue;
+        PhaseSelectionOperand binding{PhaseSelectionBinding{}, root.branch, root.merged, {}, {}, execution};
+        if (!ConditionPrefixes(root, binding, Placement::kOriginal)) continue;
+        selected.push_back(std::move(binding));
+      }
       std::size_t child_begin = 0, child_end = 1; nested[0] = i; bool complete = true;
       while (child_begin < child_end && complete) {
         budget_.Step(); const auto& parent = regions[nested[child_begin++]];
@@ -779,12 +790,23 @@ class OperandSelections {
           Require(region_indices[child->branch.value].has_value());
           const auto index = *region_indices[child->branch.value];
           Require(regions[index].parent == parent.branch);
-          auto entry = Child(regions[index], root.branch, Placement::kOriginal);
-          if (!entry) { complete = false; break; }
-          nested[child_end++] = index; selected.push_back(std::move(*entry));
+          nested[child_end++] = index;
+          if (fused && owned[child->branch.value]) {
+            if (plan_.phase_children[child->branch.value] != parent.branch) { complete = false; break; }
+            continue;
+          }
+          auto entry = Child(regions[index], execution, fused ? Placement::kConsumer : Placement::kOriginal);
+          // Control can expose a scalar test as a nested arm of the same Phi.
+          // Reuse the sealed execution owner only when the arm needs no new
+          // prefix placement. Original edge coverage is checked by control
+          // binding and again by the expression/flow verifier.
+          if (!entry || (fused && (!entry->prefix.empty() || !entry->condition_prefixes.empty()))) {
+            complete = false; break;
+          }
+          selected.push_back(std::move(*entry));
         }
       }
-      if (complete) complete = ClosedScope(std::span(selected).subspan(base));
+      if (complete && !fused) complete = ClosedScope(std::span(selected).subspan(base));
       if (!complete) selected.resize(base);
       else for (auto at = base; at < selected.size(); ++at) {
         budget_.Step(); Require(!owned[selected[at].branch.value]); owned[selected[at].branch.value] = 1;
@@ -2115,7 +2137,9 @@ std::vector<PhaseSelectionOperand> FindPhaseSelectionBindings(const ValueProgram
     const EvaluationPlan& plan, std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
   bool needed = false;
   for (const auto& region : regions) {
-    budget.Step(); needed |= !region.parent && region.complete_phi &&
+    budget.Step();
+    needed |= region.parent ? (region.branch.value >= plan.phase_children.size() ||
+        plan.phase_children[region.branch.value] != region.parent) : region.complete_phi &&
         plan.operations[region.branch.value].kind != EvaluationKind::kLogicalValue;
   }
   if (!needed) return {};

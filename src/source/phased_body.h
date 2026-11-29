@@ -75,7 +75,7 @@ struct PhasedControlFailure {
 };
 // A genuine earlier refusal, retained only as an omission alternative. It
 // never supplies a graph, grants a body, or weakens a later proof.
-using PhasedOmissionRefusal = std::variant<PhasedInputFailure, PhasedControlFailure>;
+using PhasedOmissionRefusal = std::variant<PhasedInputFailure, PhasedControlFailure, PhasedFlowFailure>;
 bool IsOmittablePhasedControl(const PhasedControlFailure&);
 bool IsOmittablePhasedFrame(const PhasedFlowFailure&);
 bool IsOmittablePhasedRefusal(const PhasedOmissionRefusal&);

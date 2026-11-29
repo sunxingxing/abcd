@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_DERIVED_PROJECTION_H_
 #define ABCD_SOURCE_DERIVED_PROJECTION_H_
+#include "abcd/analysis/derived_constructor.h"
 #include "function_file.h"
 namespace abcd::source {
 class DefaultBody;
@@ -43,6 +44,10 @@ enum class DerivedProjectionError : std::uint8_t {
   kForwardingHandlers, kForwardingArguments, kForwardingNewTarget,
   kForwardingParameters, kForwardingRepeated, kForwardingMissing, kForwardingReturn
 };
+struct DerivedProtocolFailure {
+  DerivedProjectionError kind = DerivedProjectionError::kProtocol;
+  analysis::DerivedConstructorError cause;
+};
 // Same verified input/work pair, with a genuine derived creation owner. Reprove
 // original initialization and check actual working guard inputs before allowing
 // a source consumer to omit them. Range and spread share initialization; spread
@@ -55,7 +60,8 @@ enum class DerivedProjectionError : std::uint8_t {
 // passes with disjoint scratch and the supplied per-pass work limit.
 [[nodiscard]] std::variant<DerivedProjection, DerivedProjectionError> ProjectDerivedConstructor(
     const FileFunction&, const FunctionContext&, analysis::SemanticBudget = {},
-    const DerivedCaptureInput* captures = nullptr, const DefaultBody* defaults = nullptr);
+    const DerivedCaptureInput* captures = nullptr, const DefaultBody* defaults = nullptr,
+    std::optional<analysis::DerivedConstructorError>* protocol_failure = nullptr);
 // Recheck against the current same-owner body/working graph before consuming a
 // cached projection. Revision equality alone is insufficient: IDs and complete
 // guard coverage must match a fresh protocol proof.

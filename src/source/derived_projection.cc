@@ -51,8 +51,10 @@ void SelectReferenceGuards(const analysis::ValueProgram& graph,
 }
 std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     const FileFunction& function, const FunctionContext& owner, analysis::SemanticBudget budget,
-    const DerivedCaptureInput* captures, const DefaultBody* defaults) {
+    const DerivedCaptureInput* captures, const DefaultBody* defaults,
+    std::optional<analysis::DerivedConstructorError>* protocol_failure) {
   using namespace analysis;
+  if (protocol_failure) protocol_failure->reset();
   const auto initial = budget;
   try {
     Require(owner.Callable() == CallableKind::kDerivedConstructor && owner.ConstructorSite() &&
@@ -120,8 +122,9 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     }
     const auto* local = locals ? &*locals : nullptr;
     // Choose from the actual protocol. A unique spread can use the compact
-    // dominance proof while it establishes every return. Other return routes
-    // require the existing explicit receiver and edge-specific value proof.
+    // dominance proof while it establishes one invocation and every return.
+    // The common explicit protocol proves guards and returns per path when
+    // a back edge can reach the same spread call again.
     std::optional<RangeDerivedConstructor> range_proof;
     const auto proof = [&]() -> std::variant<abc::CodeOffset, DerivedConstructorError> {
       if (implicit || explicit_forward) {
@@ -136,7 +139,8 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         if (const auto* initialized = std::get_if<SpreadDerivedConstructor>(&checked))
           return initialized->super_pc;
         const auto error = std::get<DerivedConstructorError>(checked);
-        if (error != DerivedConstructorError::kReturn) return error;
+        if (error != DerivedConstructorError::kReturn &&
+            error != DerivedConstructorError::kControlFlow) return error;
       }
       auto checked = spread ? ProveExplicitConstructorProtocol(function.body, function.frame,
           input, {budget.bytes, budget.work}, local) : ProveRangeDerivedConstructor(
@@ -147,8 +151,11 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           std::get<RangeDerivedConstructor>(std::move(checked)));
       return range_proof->sites.front().pc;
     }();
-    if (const auto* error = std::get_if<DerivedConstructorError>(&proof))
-      throw *error == DerivedConstructorError::kResourceLimit ? Error::kResourceLimit : Error::kProtocol;
+    if (const auto* error = std::get_if<DerivedConstructorError>(&proof)) {
+      if (*error == DerivedConstructorError::kResourceLimit) throw Error::kResourceLimit;
+      if (protocol_failure) *protocol_failure = *error;
+      throw Error::kProtocol;
+    }
     Require(budget.bytes >= sizeof(DerivedProjection), Error::kResourceLimit);
     budget.bytes -= sizeof(DerivedProjection);
     const auto& graph = function.values.graph;

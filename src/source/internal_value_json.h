@@ -15,7 +15,9 @@ inline nlohmann::json InternalValueJson(const analysis::InternalValueEvidence& e
     nlohmann::json input{{"kind", static_cast<unsigned>(analysis::InternalInputKind(*e.input))}};
     std::visit([&](const auto& origin) {
       using Origin = std::decay_t<decltype(origin)>;
-      if constexpr (!std::is_same_v<Origin, analysis::EntryAccumulatorInput>) {
+      if constexpr (std::is_same_v<Origin, analysis::UnprovedEntryRegisterInput>) {
+        input["register"] = origin.reg.value;
+      } else if constexpr (!std::is_same_v<Origin, analysis::EntryAccumulatorInput>) {
         input["instruction"] = origin.instruction.value;
         if constexpr (std::is_same_v<Origin, analysis::UnprovedModuleInput>) {
           input["space"] = static_cast<unsigned>(origin.space);
@@ -53,12 +55,17 @@ inline std::optional<analysis::InternalInputEvidence> ParseInternalInput(const n
     if (it == j.end() || !it->is_number_unsigned() || it->get<std::uint64_t>() > max) return {};
     return it->get<std::uint32_t>();
   };
-  const auto kind = number("kind", static_cast<unsigned>(InternalValueInput::kUnprovedSendableRead));
+  const auto kind = number("kind", static_cast<unsigned>(InternalValueInput::kUnprovedEntryRegister));
   if (!kind) return {};
   const auto source = static_cast<InternalValueInput>(*kind);
   if (source == InternalValueInput::kEntryAccumulator) {
     if (j.size() != 1) return {};
     return EntryAccumulatorInput{};
+  }
+  if (source == InternalValueInput::kUnprovedEntryRegister) {
+    const auto reg = number("register", UINT32_MAX);
+    if (!reg || j.size() != 2) return {};
+    return UnprovedEntryRegisterInput{{*reg}};
   }
   const auto instruction = number("instruction", UINT32_MAX);
   const auto slot = number("slot", UINT16_MAX);
