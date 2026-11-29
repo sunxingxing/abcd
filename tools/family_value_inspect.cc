@@ -1,5 +1,6 @@
 #include "../src/source/class_self_initialization_json.h"
 #include "../src/source/cell_parameter_default_json.h"
+#include "../src/source/tree_print_failure_json.h"
 #include "family_value_inspect.h"
 #include "tree_position_json.h"
 
@@ -47,7 +48,10 @@ void Draft(nlohmann::json& report, const ConstructedFamily& family,
                               : PrintFamilyDraft(family, output, {kDraftBytes}, budget);
   const auto* draft = std::get_if<PrintedFamilyDraft>(&printed);
   if (!draft) {
-    report["draft_error"] = static_cast<unsigned>(std::get<TreePrintFailure>(printed)); return;
+    const auto& failure = std::get<TreePrintFailure>(printed);
+    report["draft_error"] = static_cast<unsigned>(failure);
+    report["draft_failure"] = TreePrintFailureJson(failure);
+    return;
   }
   report["draft_prepared"] = true;
   report["draft_incomplete"] = draft->members[family.root.value].incomplete;

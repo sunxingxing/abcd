@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 语料回路 第 6 轮 · 重点复验与生成器返回测试（2026-11-29）
+
+- 独立验证方以 `7690d63e` 回放 153 个文件、610,295 条记录。与
+  `0a122bca` 重叠的 42 个文件中，1,840 条拒绝转完整，原有完整
+  记录的状态和源码均保持一致。只读查询复核了 C05 的 3,871 条原集合，
+  其中 1,759 条完整、2,112 条拒绝。C04 独立报告为原 `kOperand`
+  集合 1,260 条完整、`kProtocol` 集合 1,410 条完整。
+- `file_generator_return_source_test` 仍有效。它验证每个挂起位置的
+  `.next()`、`.return()`、`.throw()` 和一次性清理，以及 201 到
+  402 个位置时的输出增长。在独立 Debug 树上，`--yield-return-negative`
+  已报告失败。主仓 Release 的负例单跑通过，完整测试首个失败在
+  `--yield-return-sites-json` 的 200 个位置。家族与函数树已构建；
+  `draft_error=3` 对应 `TreePrintError::kResourceLimit`。现复用标准
+  打印失败序列化报告子阶段、方法和资源额度，保留旧的数字字段和全部断言。
+- 失败发生于 [变量投影中的值域依赖构造](../../../artifacts/build/corpus-follow/r24-generator-return/lldb.log)。
+  这份输入有 17,044 个源码流事件、804 个绑定，建立了 1,456,242 个
+  值状态。把互不相干的清理分派拆开，再对可证明写入尚不可达的初值
+  复用绑定事实，实验中状态降至 23,029。之后常量分析又请求
+  49,280,256 字节，剩余 33,018,324 字节。实验未合并。下一步需让常量
+  等消费者复用经证明的稀疏状态，保留各自的作用域和异常检查。
+- 延续记录顺序，`f1505/595181` 方法 595601 的 PC 202 在挂起后调用。
+  独立编译的命名、计算和受保护成员实参复现跨 `yield` 的引用拒绝；
+  先恢复 `yield` 再取成员的 O0/O2 对照均完整。后续应继续验证三个
+  恢复模式的调用与清理顺序。首个问题仍跟踪于这个记录。
+- `86c82e23` 只定位计算 `super` 键域拒绝。当前证据不足以放宽键转换
+  顺序，详见本页对应条目。第 6 轮与后续主仓提交的全量源码和性能复验
+  仍留到统一验收。
+
+[生成器测试](../../../artifacts/build/corpus-follow/r24-generator-return/ctest.log)
+· [值域实验](../../../artifacts/build/corpus-follow/r24-generator-return/joint-stderr.log)
+· [常量分析调用栈](../../../artifacts/build/corpus-follow/r24-generator-return/joint-lldb.log)
+· [跨挂起独立复现](../../../artifacts/build/corpus-follow/r24-generator-return/cross.log)
+
 ## 语料回路 第 5 轮跟进 · C03 对象实参的字段与短路求值（2026-11-29）
 
 - **首个失败与共性。** `f1505/561822` 方法 562785 在 PC 171 读取外层
