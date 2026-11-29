@@ -1009,6 +1009,12 @@ class OperandSelections {
   }
   bool ArmScope(const SelectionRegion& region, OpId execution,
       Placement placement = Placement::kConsumer) {
+    for (const auto effect : region.arm_effects) {
+      budget_.Step();
+      if (corridors_.NeedsLocalStage(effect) ||
+          (placement == Placement::kConsumer && EvaluationMayThrow(graph_, plan_, effect) &&
+           !corridors_.SameCatch(effect, execution))) return false;
+    }
     for (const auto* arm : {&region.right, &*region.consequent}) {
       // Snapshot inputs have no producer owned by the selected arm. Discovery
       // preserves their inert path, original edge use and available binding.
@@ -1101,7 +1107,8 @@ class OperandSelections {
     std::size_t capacity = 0;
     for (const auto& entry : selected) {
       budget_.Step(); const auto& region = regions_[scope.indices[entry.branch.value] - 1];
-      capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.trailing.size() + entry.condition_prefixes.size();
+      capacity += 1 + region.conditions.size() + entry.prefix.size() + entry.trailing.size() +
+          entry.condition_prefixes.size() + region.arm_effects.size();
       capacity += arm_reference(entry, region).has_value();
       for (const auto* arm : {&region.right, &*region.consequent}) {
         budget_.Step(); if (std::holds_alternative<ValueId>(*arm)) ++capacity;
@@ -1118,6 +1125,7 @@ class OperandSelections {
       for (const auto op : entry.prefix) add(op);
       for (const auto op : entry.trailing) add(op);
       for (const auto& prefix : entry.condition_prefixes) add(prefix.operation);
+      for (const auto effect : region.arm_effects) add(effect);
       for (const auto* arm : {&region.right, &*region.consequent}) {
         if (const auto* value = std::get_if<ValueId>(arm)) {
           const auto* origin = std::get_if<OpResult>(&graph_.values[value->value].origin);

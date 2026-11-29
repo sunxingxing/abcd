@@ -185,8 +185,13 @@ function runDiscardedArm(run, first, second, mode, fault) {
     next(seed) { return touch("next", seed); },
   };
   const dictionary = {get seed() { return touch("computed read", result); }};
+  const caught = error => {
+    if (error === marker) return "caught marker";
+    if (mode === "noncallable" && error instanceof TypeError) return "caught TypeError";
+    throw error;
+  };
   try {
-    return {events, value: run(receiver, inner, "seed", dictionary, second)};
+    return {events, value: run(receiver, inner, "seed", dictionary, second, caught)};
   } catch (error) {
     if (mode === "noncallable" && error instanceof TypeError) return {events, error: error.name};
     if (error !== marker) throw error;
@@ -339,7 +344,7 @@ try {
     }
   }
   let discardedComparisons = 0;
-  for (const [name, rightTest, consequent, alternate, mayRefuse, enclosing, layers = 1] of [
+  for (const [name, rightTest, consequent, alternate, mayRefuse, enclosing, layers = 1, protectedArm] of [
     ["discard_one", "inner.probe(seed, undefined)", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
     ["discard_both", "inner.probe(seed, (inner.tail, undefined))", "(inner.tail, inner.discard(), undefined)",
       "(inner.discard(), dictionary[inner.next(seed)])"],
@@ -355,13 +360,20 @@ try {
       "dictionary[inner.next(seed)]", false, "inner.test ? (inner.tail, undefined) : dictionary[inner.next(seed)]"],
     ["discard_inner_arm_through_predicates", "inner.probe(seed, undefined)", "(inner.tail, undefined)",
       "dictionary[inner.next(seed)]", false, "inner.tail", 3],
+    ["protected_argument_prefix", "inner.probe(seed, (inner.tail, undefined))", "undefined",
+      "dictionary[inner.next(seed)]", false, null, 1, true],
+    ["protected_arm_prefix", "inner.probe(seed, undefined)", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", false, null, 1, true],
+    ["protected_both_prefixes", "inner.probe(seed, (inner.tail, undefined))", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", false, null, 1, true],
   ]) {
     let argument = `(inner.probe(seed, null) || ${rightTest}) ? ${consequent} : ${alternate}`;
     const member = enclosing ? "receiver[inner.key]" : "receiver.invoke";
     if (enclosing) for (let layer = 0; layer < layers; ++layer)
       argument = `(${argument}) ? (${enclosing}) : inner.discard()`;
-    const source = `export function run(receiver, inner, seed, dictionary, selected) {
-      return ${member}(${argument}, inner.tail);
+    const body = `return ${member}(${argument}, inner.tail);`;
+    const source = `export function run(receiver, inner, seed, dictionary, selected${protectedArm ? ", caught" : ""}) {
+      ${protectedArm ? `try { ${body} } catch (error) { return caught(error); }` : body}
     }`;
     const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(scratch, `${name}.js`);
