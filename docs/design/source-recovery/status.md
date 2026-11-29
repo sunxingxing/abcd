@@ -12,6 +12,16 @@
   记录的状态和源码均保持一致。只读查询复核了 C05 的 3,871 条原集合，
   其中 1,759 条完整、2,112 条拒绝。C04 独立报告为原 `kOperand`
   集合 1,260 条完整、`kProtocol` 集合 1,410 条完整。
+- 补充复验以 `84fbfba4` 对照 `7690d63e`，覆盖 19 个文件、163,331
+  条记录。独立报告中 178 条拒绝转完整，完整状态与既有源码均无回退。
+  `f1232/65698`、`f1232/71344` 完整，`f1505/507484` 在该版本仍
+  停于调用引用，后续主仓已在 `3a2f9576` 恢复。
+- 补充报告中未复现 `lexical_super_test.cc:105` 的编译失败。主仓
+  Release 用 Apple Clang 21 直接构建该目标复现，原因是夹具仍用指定
+  成员初始化已有构造函数的 `OperandUse`。改用现有构造函数并保留原
+  断言后，该目标编译和单项 CTest 均通过。
+  [构建记录](../../../artifacts/build/corpus-follow/r24-generator-return/lexical-super-build-fixed.log)
+  · [测试记录](../../../artifacts/build/corpus-follow/r24-generator-return/lexical-super-test.log)
 - `file_generator_return_source_test` 仍有效。它验证每个挂起位置的
   `.next()`、`.return()`、`.throw()` 和一次性清理，以及 201 到
   402 个位置时的输出增长。在独立 Debug 树上，`--yield-return-negative`
