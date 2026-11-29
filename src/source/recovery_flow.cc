@@ -2828,6 +2828,7 @@ void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) 
 }
 FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const FunctionTree& tree,
     const FlowEvent& event,FlowEffectInput input,FlowEventProof proof) {
+  if (event.initialized_receiver_read) return {ExpressionEvaluation::kInert, SourceEffects{}};
   if (event.carried_intrinsic) {
     RequireTree(event.effects.has_value() &&
         (!event.definition || event.definition->value < flow.definitions.size()), Error::kOwnership);

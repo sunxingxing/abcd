@@ -7,6 +7,7 @@ import vm from "node:vm";
 
 const [decompiler, compiler] = process.argv.slice(2);
 const attempt = "try { super(baseArg()); after(); } catch (e) { caught(e); }";
+const receiverStores = "this.one = readField(); this.two = { left: readField(), right: assemble() };";
 const fixtures = {
   swallowed: attempt,
   rethrown: "try { super(baseArg()); after(); } catch (e) { caught(e); throw e; }",
@@ -23,13 +24,16 @@ const fixtures = {
     "const receiver = this; observe(() => this); return receiver;",
   repeatedSpread: "while (again()) { super(...spreadArgs()); }",
   repeatedSpreadAlternatives: "while (again()) { if (alternate) super(...spreadArgs()); else super(baseArg()); }",
+  receiverStores: `try { super(baseArg()); ${receiverStores} } catch (e) { caught(e); }`,
+  receiverStoresAfterCatch: `try { try { super(baseArg()); } catch (e) { caught(e); } ${receiverStores} } ` +
+    "catch (e) { outer(e); throw e; }",
 };
 
 async function observe(source, fail, alternate, replace, steps) {
   const trace = [];
   const sentinel = Object.freeze({});
   const actualArg = Object.freeze({});
-  const replacement = Object.freeze({});
+  const replacement = {};
   let actual;
   let calls = 0;
   const event = (name, detail) => {
@@ -37,6 +41,15 @@ async function observe(source, fail, alternate, replace, steps) {
     if (name === fail) throw sentinel;
   };
   const errorKind = error => error === sentinel ? "sentinel" : error?.name;
+  const stores = {
+    one: { set(value) { assert.equal(this, actual); assert.equal(value, actualArg); event("set one"); } },
+    two: { set(value) {
+      assert.equal(this, actual);
+      assert.equal(value.left, actualArg);
+      assert.equal(value.right, 42);
+      event("set two");
+    } },
+  };
   function Target() {}
   const context = vm.createContext({
     Base: class {
@@ -45,6 +58,7 @@ async function observe(source, fail, alternate, replace, steps) {
         assert.equal(argument, actualArg);
         event(++calls === 1 ? "base" : "base again");
         actual = replace ? replacement : this;
+        Object.defineProperties(actual, stores);
         if (replace) return actual;
       }
     },
@@ -70,6 +84,8 @@ async function observe(source, fail, alternate, replace, steps) {
     after() { event("after"); },
     caught(error) { event("catch", errorKind(error)); },
     read(receiver) { assert.equal(receiver, actual); event("read"); },
+    readField() { event("field"); return actualArg; },
+    assemble() { event("assemble"); return 42; },
     observe(load) { assert.equal(load(), actual); event("observe"); },
     outer(error) { event("outer", errorKind(error)); },
     finish() { event("finally"); },
@@ -115,6 +131,8 @@ try {
       const failures = repetition ? ["", "argument", "base", "base again", "test", "observe", "catch"] :
         ["", "argument", "base", "after", "catch", "read", "outer", "finally"];
       if (spread) failures.push("spread operand", "spread iterator", "spread next", "spread done");
+      if (name === "receiverStores" || name === "receiverStoresAfterCatch")
+        failures.push("field", "assemble", "set one", "set two");
       for (const steps of repetition ? [0, 1, 2, 3] : [0])
         for (const fail of failures)
           for (const alternate of [false, true]) for (const replace of [false, true]) {
