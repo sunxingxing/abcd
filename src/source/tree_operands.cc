@@ -259,7 +259,7 @@ class OperandCheck {
           Error::kOperand);
       auto checked = ProjectDerivedConstructor(
           *constants_.derived_constructor, *constants_.forwarding_owner,
-          budget_.Remaining(), constants_.forwarding_captures);
+          budget_.Remaining(), constants_.forwarding_captures, constants_.derived_defaults);
       if (const auto* error = std::get_if<DerivedProjectionError>(&checked)) {
         if (*error == DerivedProjectionError::kResourceLimit)
           throw Error::kResourceLimit;

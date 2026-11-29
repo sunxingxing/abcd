@@ -12,6 +12,7 @@ struct FileFunction;
 struct ObjectDescriptorPlan;
 struct CarriedCapture;
 class FunctionContext;
+class DefaultBody;
 struct DerivedCaptureInput;
 // Constants are resolved by the ABC adapter before syntax construction. Pool
 // indices never become executable tree operands. Entries are indexed by OpId.
@@ -108,6 +109,7 @@ struct ExpressionConstants {
   bool ark_recompile = false;
   std::shared_ptr<const ClassInnerScopeProof> sendable_class_scope;
   std::u16string_view sendable_class_name;
+  const DefaultBody* derived_defaults = nullptr;
 };
 }  // namespace abcd::source
 #endif

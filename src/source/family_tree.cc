@@ -560,7 +560,9 @@ class FamilyTrees {
           Admit(phased_derived->AllocatedBytes(), 1);
           Step(phased_derived->Work());
         } else {
-          auto projection = ProjectDerivedConstructor(function.Normal(), context, left_, captures);
+          const auto& defaults = function.Defaults();
+          auto projection = ProjectDerivedConstructor(function.Normal(), context, left_, captures,
+              defaults ? &*defaults : nullptr);
           if (const auto* error = std::get_if<DerivedProjectionError>(&projection))
             throw FamilyTreeFailure{member_, *error};
           derived.emplace(std::get<DerivedProjection>(std::move(projection)));
@@ -886,7 +888,10 @@ class FamilyTrees {
             derived_captures ? &*derived_captures : nullptr;
       }
       if (phased_derived) constants.phased_derived = &*phased_derived;
-      if (derived) constants.derived_constructor = &function.Normal();
+      if (derived) {
+        constants.derived_constructor = &function.Normal();
+        if (const auto& defaults = function.Defaults()) constants.derived_defaults = &*defaults;
+      }
       if (derived && derived->form == DerivedConstructorForm::kImplicit) constants.implicit_constructor = &function.Normal();
       if (derived && derived->form == DerivedConstructorForm::kInvocationRest) {
         if (function.Defaults()) throw FamilyTreeFailure{member_, DerivedProjectionError::kForwardingParameters};
@@ -1872,7 +1877,8 @@ class FamilyTrees {
       Step(residual.blocks.size()); Step(residual.edges.size()); Step(residual.ops.size());
       Step(residual.values.size()); Step(residual.uses.size()); Step(residual.origins.size());
       Step(residual.exceptional_exits.size()); Step(residual.input.sites.size()); Step(residual.input.values.size());
-      values.graph = body.Graph();
+      const auto callable = i == 0 ? root->Callable() : member.context->Callable();
+      body.InstallWorkingGraph(values.graph, callable == CallableKind::kDerivedConstructor);
       family.members[i].function.Defaults().emplace(std::move(body));
       auto environments = Take<analysis::ValueEnvironments, analysis::ValueEnvironmentError>(
           analysis::BuildValueEnvironments(values.graph, left_));
