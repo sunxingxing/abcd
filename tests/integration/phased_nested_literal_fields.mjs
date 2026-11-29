@@ -103,6 +103,94 @@ async function observe(run, name, present, failing) {
   }
 }
 
+async function checkLiteralSnapshots(directory) {
+  const dependency = join(directory, 'snapshot-dependency.mjs');
+  writeFileSync(dependency, 'export let value; export function setValue(next) { value = next; }');
+  const dependencyUrl = pathToFileURL(dependency).href;
+  const { setValue } = await import(dependencyUrl);
+  // Node supplies the live binding and getter effects. The emitted ArkTS
+  // must independently retain the lazy import spelling when it was present.
+  const load = async text => {
+    const adapted = text.replace(/^import (?:lazy )?\{ value \} from ['"]\.\/snapshot-dependency\.mjs['"];$/m,
+      `import { value } from ${JSON.stringify(dependencyUrl)};`);
+    return (await import('data:text/javascript;base64,' + Buffer.from(adapted).toString('base64'))).read;
+  };
+  const observeSnapshot = async (read, failure) => {
+    const events = [];
+    const thrown = {};
+    const event = (name, value) => {
+      events.push(name);
+      if (name === failure) throw thrown;
+      return value;
+    };
+    const initial = {}, marker = {}, later = {};
+    let reads = 0;
+    setValue({ get inner() {
+      const suffix = reads++ ? 'Again' : '';
+      return event('read' + suffix, { get item() { return event('item' + suffix, 7); } });
+    } });
+    const input = {
+      get initial() { return event('initial', initial); },
+      async prepare() { return event('prepare'); },
+      get marker() { return event('marker', marker); },
+      get later() { return event('later', later); },
+      get tail() { return event('tail', 42); },
+    };
+    const result = await read(input);
+    if (result.error === undefined) return { result, events };
+    assert.equal(result.error, thrown);
+    const checkpoint = [initial, marker, later].indexOf(result.checkpoint);
+    assert.notEqual(checkpoint, -1);
+    return { checkpoint, events };
+  };
+
+  const variants = {
+    arrayInObject: [true, '{flag: 1, values: [value.inner.item], tail: input.tail}'],
+    objectInArray: [true, '[{flag: 1, item: value.inner.item}, input.tail]'],
+    multipleReads: [true, '{values: [value.inner.item, value.inner.item], tail: input.tail}'],
+    differentSnapshots: [true, '{flag: 1, values: [value.inner.item], tail: (checkpoint = input.later, input.tail)}'],
+    eager: [false, '{flag: 1, item: value.inner.item, tail: input.tail}'],
+  };
+  let cases = 0;
+  for (const [name, [lazy, literal]] of Object.entries(variants)) {
+    const source = `import ${lazy ? 'lazy ' : ''}{ value } from './snapshot-dependency.mjs';
+      export async function read(input) {
+        let checkpoint = input.initial;
+        try {
+          await input.prepare();
+          checkpoint = input.marker;
+          return { result: ${literal} };
+        } catch (error) {
+          return { checkpoint, error };
+        }
+      }`;
+    const input = join(directory, name + '.ts');
+    writeFileSync(input, source);
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const output = join(directory, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+      const record = records.find(record => record.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify({ name, level, failure: record.source_failure }));
+      const text = readFileSync(join(output, record.source), 'utf8');
+      assert.equal(text.includes('import lazy '), lazy);
+      const actual = await load(text);
+      const failures = [null, 'prepare', 'marker', 'read', 'item', 'tail'];
+      if (name === 'differentSnapshots') failures.push('later');
+      if (name === 'multipleReads') failures.push('readAgain', 'itemAgain');
+      for (const fail of failures) {
+        assert.deepEqual(await observeSnapshot(actual, fail), await observeSnapshot(original, fail));
+        ++cases;
+      }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   let cases = 0;
@@ -131,7 +219,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({ cases }));
+  console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

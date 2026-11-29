@@ -92,11 +92,13 @@ bool StagingBoundary(const ValueProgram& graph, const EvaluationPlan& plan, OpId
       shape->control != ControlEvaluation::kNone ||
       (shape->source != SourceEvaluation::kDirect && shape->source != SourceEvaluation::kPure);
 }
-// A nonthrowing native allocation has no original save point. When its
-// initializer absorbs a staged throw, carry that save to the expression entry.
-// Throwing allocations already have an exception port in the regular planner.
+// A nonthrowing allocation can host the existing initializer save. In the
+// uniform domain, a literal's checked read also needs a single source save:
+// its two raw ports have one GetValue inside the literal. A throwing allocation
+// can host that save only if its handler and snapshot cover the entire literal.
 std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) try {
+    const EvaluationPlan& plan, std::vector<std::optional<std::uint32_t>>& snapshots,
+    TreeCheckBudget& budget) try {
   std::vector<std::optional<OpId>> owners;
   if (!plan.literals || plan.exceptions->slots.empty()) return owners;
   const auto active = budget.ActiveBytes();
@@ -106,30 +108,54 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
       budget.Step(); native |= object.form == LiteralForm::kExpression;
     }
     if (!native) return owners;
-    const auto literals = BuildLiteralEventView(graph, *plan.literals, budget);
-    std::vector<std::uint8_t> needed;
+    const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
+    const auto literals = uniform ? BuildLiteralEventView(graph, plan, budget) :
+        BuildLiteralEventView(graph, *plan.literals, budget);
+    enum class Save : std::uint8_t { kNone, kInitializer, kShared };
+    std::vector<Save> needed;
+    std::size_t staged = 0;
+    bool shared = false;
     for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
       budget.Step();
       const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
       if (!stage) continue;
       const auto& event = literals.events[stage->operation.value];
-      if (!event || event->allocation == event->operation ||
-          graph.ops[event->allocation.value].exceptional != ExceptionalCompletion::kImpossible) continue;
+      if (!event || event->allocation == event->operation) continue;
+      const bool throwing = graph.ops[event->allocation.value].exceptional != ExceptionalCompletion::kImpossible;
+      if (throwing && (!uniform || event->role != LiteralEventRole::kGuard)) continue;
       budget.Step(plan.phis->bundles[b].count);
       if (!StagedCopyCount(*plan.exceptions, *plan.phis, b)) continue;
       if (needed.empty()) budget.Array(needed, graph.ops.size());
-      needed[event->allocation.value] = 1;
+      auto& save = needed[event->allocation.value];
+      staged += save == Save::kNone;
+      save = throwing ? Save::kShared : Save::kInitializer;
+      shared |= throwing;
     }
-    if (!needed.empty()) {
+    if (shared) {
+      snapshots = IndexExceptionSnapshots(graph, plan, budget);
+      for (const auto& event : literals.events) {
+        budget.Step();
+        if (!event || !event->exception_exit || needed[event->allocation.value] != Save::kShared) continue;
+        const auto& allocation = *literals.events[event->allocation.value];
+        if (!allocation.exception_exit || snapshots[allocation.operation.value] != snapshots[event->operation.value] ||
+            graph.exceptional_exits[*allocation.exception_exit].handler !=
+                graph.exceptional_exits[*event->exception_exit].handler) {
+          needed[allocation.operation.value] = Save::kNone;
+          --staged;
+        }
+      }
+    }
+    if (staged) {
       budget.Array(owners, graph.ops.size());
       for (const auto& event : literals.events) {
         budget.Step();
-        if (event && event->operation != event->allocation && needed[event->allocation.value])
+        if (event && event->operation != event->allocation && needed[event->allocation.value] != Save::kNone)
           owners[event->operation.value] = event->allocation;
       }
     }
   }
-  budget.Release(budget.ActiveBytes() - active - owners.capacity() * sizeof(std::optional<OpId>));
+  budget.Release(budget.ActiveBytes() - active - owners.capacity() * sizeof(std::optional<OpId>) -
+      snapshots.capacity() * sizeof(std::optional<std::uint32_t>));
   return owners;
 } catch (LiteralEventError) {
   throw EvaluationError::kOwnership;
@@ -342,7 +368,8 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   if (!plan.exceptions) return result;
   const bool uniform = plan.exception_stage_domain == ExceptionStageDomain::kUniform;
   const bool native = HasNativeSnapshot(plan, budget);
-  const auto literal_owners = LiteralStageOwners(graph, plan, budget);
+  std::vector<std::optional<std::uint32_t>> snapshots;
+  const auto literal_owners = LiteralStageOwners(graph, plan, snapshots, budget);
   if (!uniform && !native && literal_owners.empty()) return result;
   Require(plan.flow == EvaluationFlow::kPhased);
   std::vector<OpId> owners;
@@ -367,7 +394,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     budget.Array(owners, graph.ops.size());
     for (std::uint32_t i = 0; i < owners.size(); ++i) { budget.Step(); owners[i] = OpId{i}; }
   }
-  const auto snapshots = IndexExceptionSnapshots(graph, plan, budget);
+  if (snapshots.empty()) snapshots = IndexExceptionSnapshots(graph, plan, budget);
   if (uniform) for (const auto& module : plan.modules) {
     budget.Step(); if (!module.pair.guard) continue;
     const auto read = module.pair.read, guard = *module.pair.guard;
