@@ -381,12 +381,13 @@ class ReceiverProof {
                           std::vector<UseId>& property_receivers) {
     const auto& flow = input_.flow;
     DerivedProjection result{graph_.revision, graph_.cfg_revision, {}};
-    std::size_t calls = 0, guards = 0, properties = 0;
+    std::size_t calls = 0, guards = 0, returns = 0, properties = 0;
     for (const auto& instruction : flow.instructions) {
       budget_.Step();
       calls += std::holds_alternative<SuperRange>(instruction.operation) ||
           std::holds_alternative<SuperSpread>(instruction.operation);
       guards += std::holds_alternative<SuperCheck>(instruction.operation);
+      returns += std::holds_alternative<ReturnOperation>(instruction.operation);
       properties += IsSuperProperty(instruction.operation);
     }
     Require(calls != 0, Error::kForwardingMissing);
@@ -482,10 +483,8 @@ class ReceiverProof {
         Require(guard && guard->kind == check->kind && !work.result && work.use_count == 1 &&
             reads.size() == 1, Error::kOperand);
         operand(id, 0, reads[0].value, OperandRole::kGuardValue, ReadPurpose::kProtocol);
-        const auto state = states_[reads[0].value.value];
-        Require(check->kind == SuperCheckKind::kNoop ||
-            (check->kind == SuperCheckKind::kRequireInitialized && state == State::kSuper) ||
-            (check->kind == SuperCheckKind::kRequireUninitialized && state == State::kUndefined), Error::kOperand);
+        if (check->kind == SuperCheckKind::kRequireUninitialized)
+          Require(states_[reads[0].value.value] == State::kUndefined, Error::kOperand);
         result.guards.push_back(id);
       } else if (before_[site] && IsSuperProperty(op)) {
         const auto reads = Reads(site);
@@ -496,7 +495,7 @@ class ReceiverProof {
           property_receivers.push_back(graph_.ops[id->value].first_use);
       }
     }
-    ProvePaths(receiver_captures);
+    ProvePaths(result, receiver_captures, returns);
     std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
@@ -511,25 +510,43 @@ class ReceiverProof {
     return input_.ssa.Reads(*before_[site]);
   }
 
-  void ProvePaths(std::vector<ReceiverCapture>& receiver_captures) const {
+  void ProvePaths(DerivedProjection& result, std::vector<ReceiverCapture>& receiver_captures,
+                  std::size_t returns) const {
     constexpr auto before = static_cast<std::uint8_t>(ReceiverState::kUninitialized);
     constexpr auto after = static_cast<std::uint8_t>(ReceiverState::kInitialized);
     enum NewTargetState : std::uint8_t { kOriginal = 1, kReplaced = 2 };
     struct PathState {
       std::uint8_t receiver = 0;
       std::uint8_t new_target = 0;
+      bool past_join = false;
+      bool commit_after_join = false;
       bool operator==(const PathState&) const = default;
     };
     const auto& flow = input_.flow;
     std::vector<PathState> incoming;
     std::vector<ExceptionNodeId> pending;
     budget_.Array(incoming, flow.nodes.size());
-    // Each of the two facts can learn at most two incoming alternatives.
-    constexpr std::size_t kChanges = 4;
+    // Two alternatives per state, plus a mixed receiver and its later commit.
+    constexpr std::size_t kChanges = 6;
     Require(flow.nodes.size() <= SIZE_MAX / kChanges, Error::kResourceLimit);
     Reserve(pending, flow.nodes.size() * kChanges, budget_);
     incoming[0] = {before, kOriginal};
     pending.push_back({0});
+    const auto is_super = [](const auto& operation) {
+      return std::holds_alternative<SuperRange>(operation) || std::holds_alternative<SuperSpread>(operation);
+    };
+    const auto on_edge = [&](const ExceptionNode& node, const SemanticOperation& operation,
+                             std::uint8_t receiver, ExceptionArcKind edge) -> std::uint8_t {
+      if (node.phase == ExceptionPhase::kCommit && is_super(operation)) return after;
+      if (node.phase == ExceptionPhase::kBefore) {
+        if (const auto* check = std::get_if<SuperCheck>(&operation)) {
+          if (check->kind == SuperCheckKind::kRequireInitialized)
+            return receiver & (edge == ExceptionArcKind::kException ? before : after);
+          if (edge == ExceptionArcKind::kException) return 0;
+        }
+      }
+      return receiver;
+    };
     for (std::size_t i = 0; i < pending.size(); ++i) {
       budget_.Step();
       const auto id = pending[i];
@@ -537,11 +554,11 @@ class ReceiverProof {
       const auto& instruction = Instruction(flow, id);
       const auto& operation = instruction.operation;
       auto state = incoming[id.value];
-      if (node.phase != ExceptionPhase::kCatch &&
-          (std::holds_alternative<SuperRange>(operation) || std::holds_alternative<SuperSpread>(operation))) {
+      state.past_join |= state.receiver == (before | after);
+      if (node.phase != ExceptionPhase::kCatch && is_super(operation)) {
         Require(state.receiver == before, Error::kForwardingRepeated);
         Require(state.new_target == kOriginal, Error::kForwardingNewTarget);
-        if (node.phase == ExceptionPhase::kCommit) state.receiver = after;
+        if (node.phase == ExceptionPhase::kCommit) state.commit_after_join |= state.past_join;
       }
       // The runtime reads the physical new.target slot, even when it is absent
       // from the call's explicit operands. Only a completed write can change
@@ -554,31 +571,126 @@ class ReceiverProof {
         Require(value && value->value < states_.size(), Error::kOrigin);
         state.new_target = states_[value->value] == State::kNewTarget ? kOriginal : kReplaced;
       }
-      if (node.phase == ExceptionPhase::kBefore) {
-        if (const auto* check = std::get_if<SuperCheck>(&operation)) {
-          if (check->kind == SuperCheckKind::kRequireInitialized)
-            Require(state.receiver == after, Error::kOperand);
-        }
-        if (const auto* returned = std::get_if<ReturnOperation>(&operation)) {
-          Require(state.receiver == after, Error::kForwardingMissing);
-          const auto reads = Reads(node.instruction.value);
-          Require(RegisterOperand(returned->value) && reads.size() == 1 &&
-              states_[reads[0].value.value] == State::kSuper, Error::kForwardingReturn);
-        }
-      }
       for (std::uint8_t e = 0; e < node.successor_count; ++e) {
         budget_.Step();
         const auto& edge = node.successors[e];
-        if (node.phase == ExceptionPhase::kBefore && edge.kind == ExceptionArcKind::kException &&
-            std::holds_alternative<SuperCheck>(operation)) continue;
+        const auto receiver = on_edge(node, operation, state.receiver, edge.kind);
+        if (!receiver) continue;
         Require(edge.target.value < incoming.size(), Error::kOrigin);
         auto& target = incoming[edge.target.value];
-        const PathState joined{static_cast<std::uint8_t>(target.receiver | state.receiver),
-                               static_cast<std::uint8_t>(target.new_target | state.new_target)};
+        const PathState joined{static_cast<std::uint8_t>(target.receiver | receiver),
+                               static_cast<std::uint8_t>(target.new_target | state.new_target),
+                               target.past_join || state.past_join,
+                               target.commit_after_join || state.commit_after_join};
         if (joined == target) continue;
         target = joined;
         pending.push_back(edge.target);
       }
+    }
+    // The edge transfer above is conditional on the original guard observing
+    // the native receiver. Discharge that assumption on original SSA, using
+    // the exact predecessor of each Phi input rather than its merged type.
+    const auto values = input_.ssa.Values();
+    struct Demand { SsaValueId value; std::uint8_t receiver; };
+    std::vector<std::uint8_t> demanded;
+    std::vector<Demand> demands;
+    const auto require_value = [&](SsaValueId id, std::uint8_t receiver, bool newer_commit) {
+      if (!receiver) return;
+      if ((receiver == after && states_[id.value] == State::kSuper) ||
+          (receiver == before && states_[id.value] == State::kUndefined)) return;
+      Require(states_[id.value] == State::kOther, Error::kOperand);
+      // A mixed Phi can serve the successful arm of a check. If a later
+      // Commit can reach this use, the Phi's pre-Commit value may be stale.
+      Require(!(receiver & after) || !newer_commit, Error::kOperand);
+      if (demanded.empty()) {
+        budget_.Array(demanded, values.size());
+        Require(values.size() <= SIZE_MAX / 2, Error::kResourceLimit);
+        Reserve(demands, values.size() * 2, budget_);
+      }
+      if ((demanded[id.value] & receiver) == receiver) return;
+      demanded[id.value] |= receiver;
+      demands.push_back({id, receiver});
+    };
+    for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
+      budget_.Step();
+      if (!before_[site] || !incoming[before_[site]->value].receiver) continue;
+      const auto& reached = incoming[before_[site]->value];
+      const auto receiver = reached.receiver;
+      const auto& operation = flow.instructions[site].operation;
+      if (const auto* check = std::get_if<SuperCheck>(&operation);
+          check && check->kind == SuperCheckKind::kRequireInitialized) {
+        require_value(Reads(site).front().value, receiver, reached.commit_after_join);
+        if (receiver & before) {
+          if (!result.native) {
+            result.native.emplace();
+            Reserve(result.native->reads, result.guards.size(), budget_);
+          }
+          result.native->reads.push_back(*graph_.input.sites[site]);
+        }
+      } else if (const auto* returned = std::get_if<ReturnOperation>(&operation)) {
+        Require(receiver == after, Error::kForwardingMissing);
+        const auto reads = Reads(site);
+        Require(RegisterOperand(returned->value) && reads.size() == 1, Error::kForwardingReturn);
+        require_value(reads.front().value, after, reached.commit_after_join);
+      }
+    }
+    for (std::size_t i = 0; i < demands.size(); ++i) {
+      budget_.Step();
+      const auto [id, receiver] = demands[i];
+      const auto& origin = values[id.value].origin;
+      if (const auto* phi = std::get_if<PhiValue>(&origin)) {
+        const auto entry = incoming[phi->block.value].receiver;
+        Require((entry & receiver) == receiver, Error::kOperand);
+        for (const auto& input : input_.ssa.Inputs(id)) {
+          budget_.Step();
+          const auto* edge = std::get_if<SsaEdge>(&input.edge);
+          if (!edge) { require_value(input.value, before, false); continue; }
+          const auto source = edge->source.value;
+          const auto& node = flow.nodes[source];
+          const auto& reached = incoming[source];
+          if (!reached.receiver) continue;
+          const auto& operation = Instruction(flow, {source}).operation;
+          const bool newer_commit = reached.commit_after_join ||
+              (reached.past_join && node.phase == ExceptionPhase::kCommit && is_super(operation));
+          require_value(input.value, on_edge(node, operation, reached.receiver,
+              node.successors[edge->successor].kind), newer_commit);
+        }
+      } else {
+        const auto* def = std::get_if<InstructionValue>(&origin);
+        Require(def != nullptr, Error::kOperand);
+        const ExceptionNodeId node{def->instruction.value};
+        const auto& ins = Instruction(flow, node);
+        const auto* assignment = std::get_if<ScalarAssignment>(&ins.operation);
+        const auto* scalar = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+        Require(flow.nodes[node.value].phase == ExceptionPhase::kCommit && scalar &&
+            RegisterOperand(*scalar) && ins.effects.normal == LanguageEffect::kNone &&
+            ins.effects.exceptional == ExceptionalCompletion::kImpossible, Error::kOperand);
+        const auto reads = Reads(flow.nodes[node.value].instruction.value);
+        Require(reads.size() == 1, Error::kOperand);
+        // The demand already checked freshness at the actual reader.
+        // A pure transport cannot change either the value or that result.
+        require_value(reads.front().value, receiver, false);
+      }
+    }
+    if (result.native) {
+      auto& native = *result.native;
+      Reserve(native.calls, result.calls.size(), budget_);
+      native.calls.assign(result.calls.begin(), result.calls.end());
+      Reserve(native.returns, returns, budget_);
+      for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
+        budget_.Step(); const auto& op = graph_.ops[i];
+        if (op.life != ValueLife::kLive || !std::holds_alternative<ValueReturn>(op.operation)) continue;
+        Require(native.returns.size() < native.returns.capacity(), Error::kOrigin);
+        native.returns.push_back({i});
+      }
+      const auto by_id = [&](auto a, auto b) { budget_.Step(); return a < b; };
+      std::sort(native.calls.begin(), native.calls.end(), by_id);
+      std::sort(native.reads.begin(), native.reads.end(), by_id);
+      const auto end = std::remove_if(result.guards.begin(), result.guards.end(), [&](auto id) {
+        budget_.Step(1 + std::bit_width(native.reads.size()));
+        return std::ranges::binary_search(native.reads, id);
+      });
+      result.guards.erase(end, result.guards.end());
     }
     if (captures_.empty()) return;
     std::vector<std::uint8_t> changed;

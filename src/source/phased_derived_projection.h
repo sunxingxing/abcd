@@ -28,6 +28,7 @@ class PhasedDerivedProjection {
   bool Matches(const FilePhasedFunction&, const analysis::ValueProgram&) const;
   std::span<const analysis::OpId> Calls() const { return calls_; }
   std::span<const analysis::OpId> Guards() const { return guards_; }
+  const DerivedNativeProtocol* Native() const { return native_ ? &*native_ : nullptr; }
   // These original property-base occurrences read this invocation's receiver.
   // The working operand and phase SSA value were checked at the same site.
   std::span<const analysis::UseId> PropertyReceivers() const { return property_receivers_; }
@@ -39,6 +40,7 @@ class PhasedDerivedProjection {
   std::size_t AllocatedBytes() const {
     return sizeof(*this) + (calls_.capacity() + guards_.capacity()) * sizeof(analysis::OpId) +
         captures_.capacity() * sizeof(ReceiverCapture) +
+        (native_ ? native_->AllocatedBytes() : 0) +
         property_receivers_.capacity() * sizeof(analysis::UseId);
   }
   std::uint64_t Work() const { return work_; }
@@ -49,6 +51,7 @@ class PhasedDerivedProjection {
                          std::vector<analysis::UseId> property_receivers)
       : owner_(&owner), revision_(projection.revision), cfg_(projection.cfg_revision),
         calls_(std::move(projection.calls)), guards_(std::move(projection.guards)),
+        native_(std::move(projection.native)),
         captures_(std::move(captures)),
         property_receivers_(std::move(property_receivers)),
         work_(projection.work) {}
@@ -56,6 +59,7 @@ class PhasedDerivedProjection {
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
   std::vector<analysis::OpId> calls_, guards_;
+  std::optional<DerivedNativeProtocol> native_;
   std::vector<ReceiverCapture> captures_;
   std::vector<analysis::UseId> property_receivers_;
   std::uint64_t work_;

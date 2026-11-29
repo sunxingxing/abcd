@@ -251,7 +251,7 @@ class OperandCheck {
       RequireMeaning(proof.form == DerivedConstructorForm::kInvocationRest &&
           proof.guards == tree_.receiver_guards, Error::kOperand);
     }
-    if (tree_.derived_protocol) {
+    if (tree_.derived_protocol && graph_.phases.empty()) {
       RequireMeaning(
           constants_.derived_protocol &&
               *tree_.derived_protocol == *constants_.derived_protocol &&
@@ -283,7 +283,10 @@ class OperandCheck {
     if (!graph_.phases.empty() && tree_.callable == CallableKind::kDerivedConstructor) {
       RequireMeaning(phase && phased_derived && phased_derived->Matches(*phase, graph_) &&
           tree_.identity == phase->Phases().Identity() && tree_.method == phase->Phases().Target() &&
-          std::ranges::equal(phased_derived->Guards(), tree_.receiver_guards), Error::kOperand);
+          std::ranges::equal(phased_derived->Guards(), tree_.receiver_guards) &&
+          constants_.derived_protocol == phased_derived->Native() &&
+          tree_.derived_protocol.has_value() == (phased_derived->Native() != nullptr) &&
+          (!tree_.derived_protocol || *tree_.derived_protocol == *phased_derived->Native()), Error::kOperand);
       const auto count = phased_derived->PropertyReceivers().size();
       budget_.Admit(count, sizeof(OriginalSuperReceiver));
       original_.super_receivers.reserve(count);
