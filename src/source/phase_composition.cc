@@ -107,9 +107,11 @@ class Composition {
       }
     }
     for (const auto& selected : plan.phase_selections) {
-      budget.Step(); const auto* consumer = std::get_if<OpId>(&selected.owner);
-      if (!consumer || !region_of_[selected.branch.value]) continue;
-      auto root = roots[consumer->value];
+      budget.Step();
+      if (!selected.input || !region_of_[selected.branch.value]) continue;
+      // A selected argument inherits its checked call's predicate owner,
+      // just as a directly inlined comparison inherits its enclosing test.
+      auto root = roots[selected.Consumer().value];
       if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value])
         root = *plan.phase_prefixes[root.value];
       predicate_parent_[*region_of_[selected.branch.value]] = conditions[root.value];
@@ -155,6 +157,14 @@ class Composition {
       std::optional<OpId> owner;
       if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value]) owner = plan.phase_prefixes[root.value];
       else if (region_of_[root.value] && Committed(root)) owner = root;
+      else if (root.value < plan.phase_references.size() && plan.phase_references[root.value]) {
+        // Use the published callee/operand occurrence to include its events
+        // in the same interval as the call. SelectionSpan still checks catch
+        // dispatch and order of each event before absorbing the interval.
+        const auto& use = graph.uses[plan.phase_references[root.value]->value];
+        if (const auto* call = std::get_if<OpId>(&use.owner))
+          owner = plan.phase_prefixes[roots[call->value].value];
+      }
       if (!owner || !Event(OpId{static_cast<std::uint32_t>(i)})) continue;
       owner_[i] = owner; ++owned_count_[owner->value];
     }
@@ -1411,11 +1421,14 @@ void ComposeNativeLiteralFields(const ValueProgram& graph, EvaluationPlan& plan,
   }
 }
 bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  // A nested call kept as a predicate prefix is just as much an operand of
+  // the enclosing expression as an inline call. Replay its sealed interval.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements ||
       !std::any_of(plan.phase_selections.begin(), plan.phase_selections.end(), [&](const auto& selection) {
         budget.Step();
         const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
-        return reference && BeforeLogicalFusion(graph, plan, reference->call.value).kind == EvaluationKind::kInline;
+        return reference && (BeforeLogicalFusion(graph, plan, reference->call.value).kind == EvaluationKind::kInline ||
+            plan.phase_prefixes[reference->call.value]);
       }) || !HasUnmetReference(graph, plan, budget)) return false;
   return ComposePhasePass(graph, plan, budget, true, true);
 }

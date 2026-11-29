@@ -168,7 +168,7 @@ async function checkImportArguments() {
   }
 }
 
-function observeSelectionChain(run, missingAt, missing, fault) {
+function observeSelectionChain(run, missingAt, missing, fault, retained = false) {
   const events = [];
   const abrupt = new Error('original');
   const step = event => {
@@ -200,6 +200,16 @@ function observeSelectionChain(run, missingAt, missing, fault) {
     get discard1() { step('first arm prefix'); },
     get discard2() { step('second arm prefix'); },
     get discard3() { step('third arm prefix'); },
+    get after() { step('last test prefix'); },
+    leading() {
+      step('earlier operand');
+      return {[Symbol.toPrimitive]() { step('earlier coercion'); return 'prefix'; }};
+    },
+    finish(sent, saved) {
+      assert.equal(this, probe);
+      step('finish');
+      return [sent, saved];
+    },
   };
   Object.defineProperty(target, 'use', {configurable: true, get() {
     step('callee');
@@ -210,7 +220,7 @@ function observeSelectionChain(run, missingAt, missing, fault) {
       return [value, tail];
     };
   }});
-  let item = 17;
+  let item = retained ? function () { step('payload call'); return 17; } : 17;
   for (let depth = 2; depth >= 0; --depth) {
     const inner = item;
     item = depth === missingAt ? missing : {get value() { step(`get ${depth}`); return inner; }};
@@ -260,18 +270,27 @@ async function checkSelectionChain() {
   }
 }
 
-async function checkSelectionCallObservations() {
+async function checkSelectionCallObservations(form) {
+  const concat = form === 'concat';
+  const retained = form === 'retained' || form === 'retained-nested';
+  const nested = form === 'retained-nested' || concat;
   for (const [callee, label] of [['target.use', 'named'], ['target[probe.method()]', 'computed']]) {
+    const first = concat ? 'item === null' : 'probe.same(item, null)';
+    const saved = `(snapshot = (${first} || !probe.same(item, probe.other, undefined)
+      ? ${concat ? '(probe.discard1, undefined)' : 'undefined'} : item[probe.first()]))`;
+    const test = nested ? `probe.same(${saved}, null)` : `${saved} === null`;
+    const selection = `${test} || !probe.same(snapshot, probe.other, undefined)
+        ? ${retained || concat ? '(probe.discard2, undefined)' : 'undefined'} : snapshot[probe.second()]`;
+    let body = `return ${callee}(${selection});`;
+    if (retained) body = `const sent = ${callee}(last = ((next = (${selection})) === null ||
+      (probe.after, next === undefined) ? undefined : next[probe.third()]()), null);
+      return probe.finish(sent, last);`;
+    if (concat) body = `return ${callee}("first:" + probe.leading() + ", tail:" + (${selection}) + ":end");`;
     const code = `export function run(target, probe, item) {
-      let snapshot;
-      try {
-        return ${callee}(
-          (snapshot = (probe.same(item, null) || !probe.same(item, probe.other, undefined)
-            ? undefined : item[probe.first()])) === null || !probe.same(snapshot, probe.other, undefined)
-              ? undefined : snapshot[probe.second()]);
-      } catch (error) { return error; }
+      let snapshot, next, last;
+      try { ${body} } catch (error) { return error; }
     }`;
-    const name = `selection-call-observations-${label}`;
+    const name = `selection-call-observations-${label}-${form}`;
     const input = join(root, `${name}.js`);
     const output = join(root, name);
     const abc = `${output}.abc`;
@@ -285,10 +304,10 @@ async function checkSelectionCallObservations() {
     assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
     const {run} = await import(pathToFileURL(join(output, record.source)));
     for (const missingAt of [0, 1, 2, -1]) for (const missing of [null, undefined]) {
-      const expected = observeSelectionChain(original, missingAt, missing);
+      const expected = observeSelectionChain(original, missingAt, missing, undefined, retained);
       for (const fault of [undefined, 'noncallable', ...new Set(expected.events)])
-        assert.deepEqual(observeSelectionChain(run, missingAt, missing, fault),
-          observeSelectionChain(original, missingAt, missing, fault), `${name} ${missingAt} ${missing} ${fault}`);
+        assert.deepEqual(observeSelectionChain(run, missingAt, missing, fault, retained),
+          observeSelectionChain(original, missingAt, missing, fault, retained), `${name} ${missingAt} ${missing} ${fault}`);
     }
   }
 }
@@ -370,7 +389,8 @@ async function checkSavedPredicateOperands() {
 }
 
 try {
-  await checkSelectionCallObservations();
+  for (const form of ['retained-nested', 'retained', 'concat', 'direct'])
+    await checkSelectionCallObservations(form);
   await checkSavedPredicateOperands();
   await checkSelectionChain();
   await checkImportArguments();
