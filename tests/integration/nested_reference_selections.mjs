@@ -144,7 +144,7 @@ export function render(owner, key) {
 `;
 }
 
-function runDiscardedArm(run, first, second, replace, fault) {
+function runDiscardedArm(run, first, second, mode, fault) {
   const events = [];
   const marker = {};
   const result = {};
@@ -155,7 +155,7 @@ function runDiscardedArm(run, first, second, replace, fault) {
   };
   const receiver = {
     get invoke() {
-      return touch("lookup", function (selected, last) {
+      return touch("lookup", mode === "noncallable" ? 0 : function (selected, last) {
         assert.equal(this, receiver);
         assert.equal(last, result);
         return touch("invoke", selected === result ? "selected" : selected);
@@ -171,12 +171,13 @@ function runDiscardedArm(run, first, second, replace, fault) {
     },
     get tail() {
       ++reads;
-      if (replace) Object.defineProperty(receiver, "invoke", {
+      if (mode === "replace") Object.defineProperty(receiver, "invoke", {
         value() { return touch("wrong callee"); }, configurable: true,
       });
       return touch(`tail ${reads}`, result);
     },
     get test() { return touch("test read", second); },
+    get key() { return touch("key", "invoke"); },
     discard() {
       assert.equal(this, inner);
       return touch("discard", result);
@@ -187,6 +188,7 @@ function runDiscardedArm(run, first, second, replace, fault) {
   try {
     return {events, value: run(receiver, inner, "seed", dictionary, second)};
   } catch (error) {
+    if (mode === "noncallable" && error instanceof TypeError) return {events, error: error.name};
     if (error !== marker) throw error;
     return {events, error: "marker"};
   }
@@ -337,7 +339,7 @@ try {
     }
   }
   let discardedComparisons = 0;
-  for (const [name, rightTest, consequent, alternate, mayRefuse] of [
+  for (const [name, rightTest, consequent, alternate, mayRefuse, enclosing, layers = 1] of [
     ["discard_one", "inner.probe(seed, undefined)", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
     ["discard_both", "inner.probe(seed, (inner.tail, undefined))", "(inner.tail, inner.discard(), undefined)",
       "(inner.discard(), dictionary[inner.next(seed)])"],
@@ -347,10 +349,19 @@ try {
     ["retain_predicate_read", "inner.test === true", "(inner.tail, undefined)", "dictionary[inner.next(seed)]"],
     ["interleaved_predicate", "inner.test === (inner.discard(), true)",
       "(inner.tail, undefined)", "dictionary[inner.next(seed)]", true],
+    ["discard_inner_arm", "inner.probe(seed, undefined)", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", false, "inner.tail"],
+    ["discard_inner_arm_and_test", "(inner.tail, selected === true)", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", false, "inner.test ? (inner.tail, undefined) : dictionary[inner.next(seed)]"],
+    ["discard_inner_arm_through_predicates", "inner.probe(seed, undefined)", "(inner.tail, undefined)",
+      "dictionary[inner.next(seed)]", false, "inner.tail", 3],
   ]) {
+    let argument = `(inner.probe(seed, null) || ${rightTest}) ? ${consequent} : ${alternate}`;
+    const member = enclosing ? "receiver[inner.key]" : "receiver.invoke";
+    if (enclosing) for (let layer = 0; layer < layers; ++layer)
+      argument = `(${argument}) ? (${enclosing}) : inner.discard()`;
     const source = `export function run(receiver, inner, seed, dictionary, selected) {
-      return receiver.invoke((inner.probe(seed, null) || ${rightTest})
-        ? ${consequent} : ${alternate}, inner.tail);
+      return ${member}(${argument}, inner.tail);
     }`;
     const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(scratch, `${name}.js`);
@@ -370,11 +381,11 @@ try {
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
       const {run: actual} = await import(pathToFileURL(join(output, record.source)));
       for (const [first, second] of [[true, false], [false, true], [false, false]])
-        for (const replace of [false, true]) {
-          const success = runDiscardedArm(original, first, second, replace, 0);
+        for (const mode of ["normal", "replace", "noncallable"]) {
+          const success = runDiscardedArm(original, first, second, mode, 0);
           for (let fault = 0; fault <= success.events.length; ++fault) {
-            assert.deepEqual(runDiscardedArm(actual, first, second, replace, fault),
-              runDiscardedArm(original, first, second, replace, fault), `${output}/${first}/${second}/${fault}`);
+            assert.deepEqual(runDiscardedArm(actual, first, second, mode, fault),
+              runDiscardedArm(original, first, second, mode, fault), `${output}/${first}/${second}/${mode}/${fault}`);
             ++discardedComparisons;
           }
         }
