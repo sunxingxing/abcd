@@ -205,10 +205,11 @@ struct Check {
             port.exception = flow.terminal;
             port.exception_kind = ParameterExceptionPort::kCaller;
           } else {
-            // The source value-domain analysis may discharge a conservative
-            // VM conversion exit (e.g. NEG of an integer literal). It cannot
-            // discharge a getter/global/guard, whose own exit must be present.
-            Need(std::holds_alternative<ValueUnary>(op.operation) &&
+            // The matched source operator can discharge a conservative VM
+            // coercion exit when its operand domains prove evaluation inert.
+            // Getters, globals and guards still require their own exits.
+            Need((std::holds_alternative<ValueUnary>(op.operation) ||
+                  std::holds_alternative<ValueBinary>(op.operation)) &&
                  NormalValueEvaluation(
                      tree.expressions[expr->value].expression,
                      flow.normal_kinds,

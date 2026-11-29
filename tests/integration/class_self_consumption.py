@@ -127,6 +127,52 @@ assert.equal(C.holder.value, 3);
             subprocess.run(["node", "--input-type=module", "-e", accessor_runner, str(printed)], check=True)
             print(name, f"O{level}", "published with verified accessor descriptor", flush=True)
 
+    numeric_default = Path(scratch) / "parameter_numeric.js"
+    numeric_default.write_text("""\
+export function scale(delay = 1.5 * 60 * 1000) { return delay; }
+export class Timer {
+  constructor(limit = 24 * 60 * 60 * 1000) { this.limit = limit; }
+  scale(delay = 1.5 * 60 * 1000) { return delay; }
+  coerce(value, delay = value * 2) { return delay; }
+}
+""")
+    numeric_original = numeric_default.with_suffix(".mjs")
+    numeric_original.write_text(numeric_default.read_text())
+    numeric_runner = r'''
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {scale, Timer} = await import(pathToFileURL(process.argv[1]));
+const timer = new Timer();
+assert.deepEqual([scale.length, Timer.length, timer.scale.length, timer.coerce.length], [0, 0, 0, 1]);
+assert.deepEqual([timer.limit, new Timer(0).limit], [86400000, 0]);
+assert.deepEqual([scale(), scale(null), timer.scale(undefined), timer.scale(0)], [90000, null, 90000, 0]);
+const log = [];
+const failure = new RangeError('conversion');
+const operand = {valueOf() { log.push('convert'); throw failure; }};
+assert.equal(timer.coerce(operand, 17), 17);
+assert.deepEqual(log, []);
+assert.equal(timer.coerce({valueOf() { log.push('convert'); return 3; }}), 6);
+assert.throws(() => timer.coerce(operand), error => error === failure);
+assert.deepEqual(log, ['convert', 'convert']);
+assert.throws(() => timer.coerce(3n), TypeError);
+assert.throws(() => timer.coerce(Symbol()), TypeError);
+'''
+    subprocess.run(["node", "--input-type=module", "-e", numeric_runner, str(numeric_original)], check=True)
+    for level in (0, 2):
+        abc = Path(scratch) / f"parameter_numeric_O{level}.abc"
+        subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
+                        "--extension=js", "--record-name=parameter_numeric", f"--output={abc}",
+                        str(numeric_default)], check=True)
+        destination = abc.with_suffix("")
+        subprocess.run([engine, str(abc), str(destination), "--debug-artifacts"],
+                       check=True, capture_output=True, text=True)
+        manifest = json.loads((destination / "manifest.json").read_text())
+        record, = [entry for entry in manifest["records"] if entry["source_status"] in (0, 3)]
+        assert record["source_complete"], (level, record.get("source_printing"))
+        subprocess.run(["node", "--input-type=module", "-e", numeric_runner,
+                        str(destination / record["source"])], check=True)
+        print(f"numeric parameter defaults O{level}, value domains and coercion exits", flush=True)
+
     member_source = Path(scratch) / "member_iterator.mjs"
     member_source.write_text((fixtures / "member_iterator.js").read_text())
     member_runner = r'''
