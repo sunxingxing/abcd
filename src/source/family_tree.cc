@@ -1824,7 +1824,14 @@ class FamilyTrees {
           Account(candidates);
           default_candidates_ = candidates.candidates.size();
           Require(values.environments.has_value(), FamilyTreeError::kContext);
-          if (candidates.candidates.empty()) {
+          if (!candidates.candidates.empty()) {
+            attempt(DefaultBody::BuildCell(
+                values.graph, *values.environments, *values.cells,
+                parameters, candidates, length, left_));
+          }
+          // The literal fast path only recognizes candidates. Its prefix
+          // refusal does not rule out the joint cell initialization proof.
+          if (!projected) {
             auto joint = DefaultBody::BuildCellParameter(
                 values.graph, *values.environments, *values.cells, parameters,
                 length, left_);
@@ -1845,10 +1852,7 @@ class FamilyTrees {
               // parameter scope still rejects inaccessible body-local captures.
               projected.emplace(std::get<DefaultBody>(std::move(joint)));
             }
-          } else
-            attempt(DefaultBody::BuildCell(
-                    values.graph, *values.environments, *values.cells,
-                    parameters, candidates, length, left_));
+          }
           defaults_proved_ = true;
         }
       }
