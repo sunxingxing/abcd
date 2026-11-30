@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0942 记录 `49686/TkSwiperComponent`（2026-12-01）
+
+- **首个失败事实。** 方法 `50919` 在 PC 207 调用 `Swiper.height`，
+  后继 PC 609 调用 `Swiper.indicator`。两处均先取得原成员引用，再对实参
+  执行短路、可选读取和空值回退。保留值同时参与针对 null 和 undefined 的
+  纯测试与原 phi 输入。第一处在前缀归属时因两个测试的原始分支 ID 不同被拒，
+  引用补全在控制子区域拿不到已发现的实际汇合。第二处的局部条件只贡献
+  外层 phi 的一部分，已有首次读取保存路线也拒绝了它。
+- **共享证明。** 前缀发现复用同一选择的条件所有者聚合测试。原保留边必须属于
+  下一个有证明的选择。完整选择覆盖本 phi 的全部输入，部分选择仍要核对实际边。
+  联合引用补全复用初次选择发现的汇合，填入现有共享汇合索引。局部条件本身
+  沿既有单进单出连通与纯测试条件保存其输入，外层仍拥有其他入边。独立的
+  区间、原接收者和源码流检查继续核对作用域、效果及异常，无额外构图和求解。
+- **等价类与反例。** API 12/18 的 O2 在共享默认值及子条件保留值两种布局
+  复现旧拒绝，O0 原本完整。单独的可选读取、空值回退或短路探针照常发布。
+  三种编译夹具通过 2,376 组 Node 对照，包括值获取替换已保存的被调属性、
+  首次读取及分支副作用、真假分支、空值、后继实参和各阶段抛出。有效果的备用
+  值对照一直完整，保留任一分支的原观察。定向 CTest 9/12，通过完整的
+  短路引用回归和语义 CLI 的闭包拥有者对照。其余三项在同库替换回旧源码时
+  以相同断言失败（`selection_sequence_coverage_test:74`、
+  `logical_reference_routes_test:93`、`logical_regions_test:767`）。
+- **匹配验证。** 39→40 完整、9 仅结构、0 拒绝。39 份旧源码和相同记录的
+  23 个阶段调用与校验计数一致。40 份源码在调试 1/8 worker 与正式 8 worker
+  间逐字节一致。新增源码 21,351 B，通过 Node 语法检查。全文件
+  `projection_graph` 2,873→2,979，`evaluation` 1,519→1,535；
+  关闭入口、关闭及端口求解保持 64、47、4。单次匹配导出阶段 0.942→0.952 s
+  （1 worker）、0.668→0.658 s（8 worker），候选 8 worker 峰值 RSS
+  56,410,112 B。未重跑全量外部语料或做 Ark VM 差分。
+
+[原始前缀诊断](../../../artifacts/decompile/f0942-tk-swiper.mgxzFy35/route-trace.err) ·
+[匹配验证](../../../artifacts/decompile/f0942-tk-swiper.mgxzFy35/compare-final.log) ·
+[行为对照](../../../artifacts/decompile/f0942-tk-swiper.mgxzFy35/focused-oracles.log) ·
+[定向 CTest](../../../artifacts/decompile/f0942-tk-swiper.mgxzFy35/ctest-final.log)
+
 ## 仓库动态语料 · 异常相位 SSA 复用原图（2026-12-01）
 
 - **原图复用。** `ExceptionSsa::BuildRegisters` 和 `AnalyzeEnvironmentSlotWrites`

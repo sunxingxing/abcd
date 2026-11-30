@@ -617,7 +617,9 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     // cannot be folded, for example because a later test executes effects.
     // Put the save at the first observation on the original join corridor.
     // Its unique continuation makes all later uses read that saved value.
-    if (!later.complete_phi || !later.consequent) continue;
+    // The conditional can supply part of an enclosing phi; the original
+    // scope keeps those other incoming values and no edge gets reassigned.
+    if (!later.consequent) continue;
     std::optional<UseId> first_test;
     const auto& departure = graph.edges[edge->value];
     const auto position = [&](UseId use) {
@@ -2136,14 +2138,14 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
 }
 void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
-    std::span<const std::optional<OpId>> module_peers) {
+    std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered) {
   std::size_t unmet=0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
     if(const auto property=MemberProperty(graph,plan,call);property && !MemberReferenceInline(graph,plan,call,*property))++unmet;
   }
   if(!unmet)return;
-  const auto proposals = FindJointSelectionUses(graph, plan, control, budget);
+  const auto proposals = FindJointSelectionUses(graph, plan, control, budget, discovered);
   // A sealed local selection can close the predicate or arm of a containing
   // Reference argument even when no phi has a joint predicate/keep use.
   // Discover on the updated placements once, with either source of evidence.
@@ -2737,7 +2739,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   publish_nested_constructions();
   construction_dependencies.reset();
-  CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers);
+  CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.call < b.call;
   });
