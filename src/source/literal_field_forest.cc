@@ -1,5 +1,6 @@
 #include "literal_field_forest.h"
 
+#include "../analysis/phased_availability_scope.h"
 #include "assignment_values.h"
 #include "call_plan.h"
 #include "checked_read_event.h"
@@ -325,7 +326,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     // This interval ends at the last definition. Sibling arguments after it
     // are checked by the consumer's operand schedule.
     if (complete && previous == candidate.last &&
-        !phases.HasCatchCopies(candidate.allocation) &&
+        !phases.NeedsLocalStage(candidate.allocation) &&
         (allocation.exceptional != ExceptionalCompletion::kMayThrow ||
          phases.SameCatch(candidate.allocation, candidate.call))) {
       result.objects.push_back(candidate);
@@ -351,8 +352,10 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     if (!root || !field_allocations[root->value]) continue;
     result.members[i] = root;
     const OpId id{static_cast<std::uint32_t>(i)};
+    // Uniform staging may represent a shared snapshot for the whole call.
+    // Each original throwing member must still agree with that snapshot.
     if (PhaseCorridors::Event(graph.ops[i], plan.operations[i]) &&
-        (phases.HasCatchCopies(id) ||
+        (phases.NeedsLocalStage(id) ||
          (graph.ops[i].exceptional == ExceptionalCompletion::kMayThrow &&
           !phases.SameCatch(id, *candidates.executions[allocation->value]))))
       invalid[root->value] = 1;
@@ -583,6 +586,28 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
   result.objects.reserve(plan.literals->objects.size());
   budget.Admit(result.objects.capacity() - plan.literals->objects.size(),
                sizeof(LiteralFieldObject));
+  const auto* dominators = PhasedAvailabilityScope::Dominators(graph);
+  DominatorTree local_dominators;
+  const auto starts_inside = [&](OpId child, OpId parent) {
+    const auto& allocation = graph.ops[parent.value];
+    if (child == parent || !allocation.result) return false;
+    if (!dominators) {
+      auto checked = VerifyPhasedValueFlow(graph, budget.Remaining());
+      auto* proof = std::get_if<PhasedValueFlowProof>(&checked);
+      if (!proof) {
+        const auto error = std::get<ValueAvailabilityError>(checked);
+        if (error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
+        if (error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
+        throw EvaluationError::kInvalidGraph;
+      }
+      budget.Admit(proof->allocated_bytes, 1);
+      budget.Step(proof->work);
+      local_dominators = std::move(proof->dominators);
+      dominators = &local_dominators;
+    }
+    const auto& site = graph.ops[child.value];
+    return ValueAvailableAt(graph, *dominators, *allocation.result, site.block, site.order);
+  };
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto a = object.allocation;
@@ -592,10 +617,12 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto& occurrence = graph.uses[use.value];
     const auto* call = std::get_if<OpId>(&occurrence.owner);
     if (!call) continue;
-    // A private nested literal belongs to its exact stored RHS. Its retained
-    // binding becomes a field prefix only after the whole interval is proved.
+    // A nested construction starts after its parent's allocation succeeds.
+    // The same stored RHS can read a separately built object. Keep that read
+    // and let the effect replay check all events inside the parent interval.
     if (occurrence.role == OperandRole::kStoredValue && fields[call->value] &&
-        plan.operations[a.value].kind == EvaluationKind::kRoot && plan.operations[a.value].temporary) {
+        plan.operations[a.value].kind == EvaluationKind::kRoot && plan.operations[a.value].temporary &&
+        starts_inside(a, *fields[call->value])) {
       Require(!result.children[call->value]);
       result.children[call->value] = a;
     }

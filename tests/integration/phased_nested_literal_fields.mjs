@@ -481,6 +481,110 @@ function checkGuardedFieldSelections(directory) {
   return cases;
 }
 
+async function checkRetainedLiteralFields(directory) {
+  const build = (mode, fields, differentSnapshots = false) => `export ${mode === 'sync' ? '' : 'async '}function run(receiver, p, input) {
+      ${differentSnapshots ? 'let checkpoint = input.checkpoint;' : ''}
+      const timestamp = input.now, session = {id: input.session?.value ?? 0};
+      const eventInfo = {name: input.eventName || "none", note: input.note?.value, status: input.status ?? 0};
+      try {
+        ${mode === 'afterAwait' ? 'await input.ready;' : ''}
+        return ${mode === 'sync' ? '' : 'await '}receiver.finish(${fields});
+      } catch (error) {
+        return input.fail(error, eventInfo${differentSnapshots ? ', checkpoint' : ''});
+      }
+    }`;
+  const user = 'p.getInstance().tracker()?.getUserId()';
+  const nested = value => `{type: p.type, uploadInfo: {userId: ${value}, timestamp, flag: false, session},
+    eventInfo, time: timestamp, extra: {source: input.source ?? "fallback"}}`;
+  const inputCases = {
+    retainedBeforeCall: build('returnAwait', nested(user)),
+    retainedAfterAwait: build('afterAwait', nested('p.getInstance().tracker()?.[input.key]()')),
+    retainedInFlatArgument: build('sync', `{type: p.type, userId: ${user}, timestamp, flag: false, session,
+      eventInfo, time: timestamp, source: input.source ?? "fallback"}`),
+    differentCatchSnapshots: build('returnAwait', nested(user).replace('timestamp, flag',
+      'timestamp: (checkpoint = input.next, timestamp), flag'), true),
+  };
+  const observeLiteral = async (run, present, fault) => {
+    const events = [];
+    const thrown = {};
+    const token = {};
+    const mark = (name, value) => {
+      events.push(name);
+      if (name === fault) throw thrown;
+      return value;
+    };
+    const receiver = {get finish() {
+      return mark('callee', function (options) {
+        assert.equal(this, receiver);
+        mark('invoke');
+        assert.equal(options.eventInfo.note, present ? token : undefined);
+        return fault === 'reject' ? Promise.reject(thrown) : options;
+      });
+    }};
+    const tracker = {getUserId() { assert.equal(this, tracker); return mark('userId', 16); }};
+    const instance = {tracker() { assert.equal(this, instance); return mark('tracker', present ? tracker : null); }};
+    const p = {
+      get type() {
+        Object.defineProperty(receiver, 'finish', {value() { assert.fail('callee read again'); }});
+        return mark('type', 'report');
+      },
+      getInstance() { assert.equal(this, p); return mark('instance', instance); },
+    };
+    const input = {
+      get now() { return mark('now', 7); },
+      get session() { return mark('session', {get value() { return mark('sessionId', 'session'); }}); },
+      get eventName() { return mark('name', present ? 'name' : ''); },
+      get note() { return mark('note', present ? {get value() { return mark('note value', token); }} : null); },
+      get status() { return mark('status', 8); },
+      get key() { return mark('key', 'getUserId'); },
+      get source() { return mark('source', present ? 'origin' : undefined); },
+      get ready() { return mark('ready', Promise.resolve()); },
+      get checkpoint() { return mark('checkpoint', 'initial'); },
+      get next() { return mark('next', 'updated'); },
+      fail(error, eventInfo, checkpoint) {
+        assert.equal(error, thrown);
+        assert.equal(eventInfo.note, present ? token : undefined);
+        events.push('catch');
+        return {eventInfo, checkpoint};
+      },
+    };
+    try { return {events, result: await run(receiver, p, input)}; }
+    catch (error) { assert.equal(error, thrown); return {events, threw: true}; }
+  };
+  let cases = 0;
+  for (const [name, source] of Object.entries(inputCases)) {
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
+    for (const level of [0, 2]) {
+      const output = join(directory, `${name}-O${level}`), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      if (name === 'differentCatchSnapshots') {
+        assert.equal(record.source_status, 3);
+        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'));
+        assert.equal((await observeLiteral(original, true, 'userId')).result.checkpoint, 'initial');
+        assert.equal((await observeLiteral(original, true, 'source')).result.checkpoint, 'updated');
+        continue;
+      }
+      assert.equal(record.source_status, 0, JSON.stringify({name, level, failure: record.source_failure}));
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const present of [false, true]) {
+        const {events} = await observeLiteral(original, present, undefined);
+        for (const fault of [undefined, ...events, 'reject']) {
+          assert.deepEqual(await observeLiteral(actual, present, fault), await observeLiteral(original, present, fault),
+            `${name}/O${level}/${present}/${fault}`);
+          ++cases;
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   let cases = 0;
@@ -512,7 +616,8 @@ try {
   console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory),
     separateSaveCases: await checkSeparateFieldSaves(directory),
     completedArgumentCases: await checkCompletedArguments(directory),
-    guardedFieldCases: checkGuardedFieldSelections(directory) }));
+    guardedFieldCases: checkGuardedFieldSelections(directory),
+    retainedFields: await checkRetainedLiteralFields(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
