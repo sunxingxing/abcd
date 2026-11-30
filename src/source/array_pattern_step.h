@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_ARRAY_PATTERN_STEP_H_
 #define ABCD_SOURCE_ARRAY_PATTERN_STEP_H_
 
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -35,6 +36,22 @@ struct ArrayStepProof {
 [[nodiscard]] std::optional<ArrayStepProof> ProveArrayPatternStep(
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
     const analysis::ExceptionDispatch&, ArrayStepInput, std::size_t bytes);
+
+struct ArrayRestStepInput {
+  ArrayStepInput step;
+  abc::RegisterId array, index;
+  std::span<const abc::RegisterId> unit_values;
+  std::function<bool(abc::RegisterId)> is_unit;
+};
+struct ArrayRestStepProof {
+  ArrayStepProof step;
+  std::vector<abc::RegisterId> unexhausted_on_throw;
+  std::vector<ArrayPatternAlias> store_failure_aliases;
+  std::optional<std::size_t> result_store;
+};
+[[nodiscard]] std::optional<ArrayRestStepProof> ProveArrayPatternRestStep(
+    const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
+    const analysis::ExceptionDispatch&, ArrayRestStepInput, std::size_t bytes);
 
 }  // namespace abcd::source
 #endif

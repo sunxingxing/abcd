@@ -184,7 +184,7 @@ struct AwaitValue {
 // kStep = one IteratorStep on the record register with done tracking, the
 // element (value or undefined) in acc, an abrupt step marking done; kClose =
 // IteratorClose(normal) unless done. The record is internal, never a JS value.
-enum class PatternAction : std::uint8_t { kAcquire, kStep, kClose };
+enum class PatternAction : std::uint8_t { kAcquire, kStep, kClose, kCollectRest };
 struct ArrayPatternOperation {
   PatternAction action;
   ScalarSlot record;

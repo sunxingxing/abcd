@@ -162,6 +162,7 @@ struct BlockCursor { StmtId id; std::uint32_t index; std::size_t depth; BlockFor
 struct Indent { std::size_t depth; };
 struct PropertyKey { NameId id; bool optional = false; };
 struct SymbolName { SymbolId id; };
+struct ArrayRestCursor { const ArrayPatternSurface* pattern; };
 struct ObjectRestCursor { const ObjectRestSurface* pattern; std::uint32_t index; };
 struct TemplateChunk { ExprId object; std::uint32_t index; };
 struct TemplateStart { ExprId object; };
@@ -187,7 +188,7 @@ struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
     Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor, GuardedArguments,
-    ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
+    ObjectCursor, ObjectRestCursor, ArrayRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
@@ -2620,6 +2621,57 @@ class TreePrinter {
     if (!group) throw Error::kUnsupportedContext;
     Append(kDiscardedPatternElement); Numeric(*group); Append("_"); Numeric(index);
   }
+  void ArrayRestName(const ArrayPatternSurface& pattern, std::string_view role) {
+    DiscardedPatternElement(pattern.first_target);
+    Append("_rest");
+    Append(role);
+  }
+  void Run(ArrayRestCursor at) {
+    const auto& pattern = *at.pattern;
+    const auto targets = std::span(Variables().array_patterns.targets).subspan(pattern.first_target, pattern.target_count);
+    const auto prefix = targets.first(targets.size() - 1);
+    const auto line = [&](std::size_t indent) { Append("\n"); Run(Indent{depth_ + indent}); };
+    Append(") {");
+    if (!prefix.empty()) {
+      line(2);
+      Append("switch ("); ArrayRestName(pattern, "Prefix"); Append(") {");
+      for (std::uint32_t i = 0; i < prefix.size(); ++i) {
+        Step();
+        line(3);
+        Append("case "); Numeric(i); Append(":");
+        if (const auto binding = prefix[i].symbol) {
+          line(4);
+          Name(*binding); Append(" = "); ArrayRestName(pattern, "Item"); Append(";");
+        }
+        line(4);
+        ArrayRestName(pattern, "Prefix"); Append(" += 1;");
+        line(4);
+        Append("continue;");
+      }
+      line(2);
+      Append("}");
+    }
+    // Ark's rest loop performs a strict indexed Set, including inherited
+    // setters. Native rest syntax defines an own property on other runtimes.
+    line(2);
+    ArrayRestName(pattern, "Array"); Append("["); ArrayRestName(pattern, "Index"); Append("] = ");
+    ArrayRestName(pattern, "Item"); Append(";");
+    line(2);
+    ArrayRestName(pattern, "Index"); Append(" += 1;");
+    line(1);
+    Append("}");
+    for (std::uint32_t i = 0; i < prefix.size(); ++i) {
+      Step();
+      if (!prefix[i].symbol) continue;
+      line(1);
+      Append("if ("); ArrayRestName(pattern, "Prefix"); Append(" <= "); Numeric(i); Append(") ");
+      Name(*prefix[i].symbol); Append(" = void 0;");
+    }
+    line(1);
+    Name(*targets.back().symbol); Append(" = "); ArrayRestName(pattern, "Array"); Append(";");
+    line(0);
+    Append("}");
+  }
   void StatementNode(ExpressionStmt node, Statement at) {
     if (const auto* created = std::get_if<ClassExpr>(&Tree().expressions[node.expression.value].expression);
         created && created->definition && created->definition->sendable_module_declaration) {
@@ -2641,6 +2693,25 @@ class TreePrinter {
           first = false;
         }
         Append("; ");
+      }
+      if (pattern.strict_rest) {
+        BeginExpression(node.expression);
+        if (const auto* assignment = std::get_if<AssignmentExpr>(&Tree().expressions[node.expression.value].expression))
+          BeginExpression(assignment->value);
+        Append("{\n");
+        Run(Indent{depth_ + 1});
+        Append("const "); ArrayRestName(pattern, "Array"); Append(" = [];\n");
+        Run(Indent{depth_ + 1});
+        Append("let "); ArrayRestName(pattern, "Index"); Append(" = 0;\n");
+        if (pattern.target_count > 1) {
+          Run(Indent{depth_ + 1});
+          Append("let "); ArrayRestName(pattern, "Prefix"); Append(" = 0;\n");
+        }
+        Run(Indent{depth_ + 1});
+        Append("for (const "); ArrayRestName(pattern, "Item"); Append(" of ");
+        Push(ArrayRestCursor{&pattern});
+        Push(ExpressionOperand{pattern.iterable, {ExpressionGrammar::kAssignmentValue}});
+        return;
       }
       const bool local_discards = pattern.discard_count && !pattern.declaration;
       if (local_discards) {

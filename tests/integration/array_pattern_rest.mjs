@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler, disassembler] = process.argv.slice(2);
+const fixtures = {
+  only: ['const [...rest] = values; return rest;', 0, []],
+  one: ['const [first, ...rest] = values; return [first, rest];', 1, [0]],
+  elision: ['const [first, , third, ...rest] = values; return [first, third, rest];', 3, [0, 2]],
+  caught: ['try { const [first, ...rest] = values; return [first, rest]; } catch (error) { return error; }', 1, [0]],
+};
+const captured = `
+  const [first, ...rest] = {
+    [Symbol.iterator]() { capture(() => first); return values[Symbol.iterator](); },
+  };
+  return [first, rest];
+`;
+
+const failures = Object.fromEntries(['next', 'done', 'value', 'set', 'lookup', 'call'].map(
+  site => [site, new Error(site)]
+));
+
+function expected(values, prefix, selected) {
+  const fixed = Object.create(null);
+  const rest = [];
+  let seen = 0;
+  let index = 0;
+  for (const value of values) {
+    if (seen < prefix) fixed[seen++] = value;
+    else rest[index++] = value;
+  }
+  return prefix ? [...selected.map(k => fixed[k]), rest] : rest;
+}
+
+function observe(invoke, hasPrefix, {length, failure, index, close, access}) {
+  let trace = '';
+  const values = {
+    [Symbol.iterator]() {
+      trace += 'iterator;';
+      let cursor = 0;
+      const iterator = {
+        get next() {
+          trace += 'get next;';
+          return function() {
+            assert.equal(this, iterator);
+            const at = cursor++;
+            trace += `next:${at};`;
+            if (at === index && failure === 'next') throw failures.next;
+            if (at === index && failure === 'primitive') return 8;
+            return {
+              get done() {
+                trace += `done:${at};`;
+                if (at === index && failure === 'done') throw failures.done;
+                return at >= length ? 'exhausted' : 0;
+              },
+              get value() {
+                trace += `value:${at};`;
+                if (at === index && failure === 'value') throw failures.value;
+                return 10 + at;
+              },
+            };
+          };
+        },
+      };
+      if (close !== 'absent') Object.defineProperty(iterator, 'return', {
+        get() {
+          trace += 'get return;';
+          if (close === 'null') return null;
+          if (close === 'noncallable') return true;
+          if (close === 'lookup') throw failures.lookup;
+          return function() {
+            assert.equal(this, iterator);
+            assert.equal(arguments.length, 0);
+            trace += 'call return;';
+            if (close === 'call') throw failures.call;
+            return close === 'primitive' ? 8 : {};
+          };
+        },
+      });
+      return iterator;
+    },
+  };
+  let result;
+  let completion = 'return';
+  if (access !== 'ordinary') Object.defineProperty(Array.prototype, '0', {
+    configurable: true,
+    get() { return 99; },
+    set: access === 'readonly' ? undefined : function(value) {
+      trace += `set:${value};`;
+      if (access === 'throw') throw failures.set;
+    },
+  });
+  try {
+    result = invoke(values);
+  } catch (error) {
+    completion = 'throw';
+    result = error;
+  } finally {
+    if (access !== 'ordinary') delete Array.prototype[0];
+  }
+  if (result instanceof Error) {
+    const error = Object.keys(failures).find(key => result === failures[key]);
+    return {trace, completion, error: error ?? result.name};
+  }
+  const rest = hasPrefix ? result.at(-1) : result;
+  const slots = Array.from({length: rest.length}, (_, k) =>
+    Object.hasOwn(rest, k) ? rest[k] : 'missing');
+  return {trace, completion, slots, prefix: hasPrefix ? result.slice(0, -1) : null};
+}
+
+function recordAt(out) {
+  const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+  const [record] = manifest.records.filter(row => row.source_status !== 2);
+  return record;
+}
+
+function assertProtocolRefusal(record, label, reason) {
+  assert.equal(record.source_status, 3, label);
+  assert.deepEqual(record.source_failure.causes.at(-1),
+    {domain: 'abcd::source::CloseEntryError', value: reason}, label);
+}
+
+function checkWrongIndex(out) {
+  const assembly = `${out}.pa`;
+  execFileSync(disassembler, ['--verbose', `${out}.abc`, assembly]);
+  const text = readFileSync(assembly, 'utf8');
+  const original = readFileSync(`${out}.abc`);
+  for (const [value, replacement] of [[0, 1], [1, 2]]) {
+    const definitions = [...text.matchAll(new RegExp(`^\\s+ldai 0x${value}\\s+# offset: 0x([\\da-f]+)`, 'gm'))];
+    assert.equal(definitions.length, 1);
+    const bytes = Buffer.from(original);
+    const immediate = parseInt(definitions[0][1], 16) + 1;
+    assert.equal(bytes.readInt32LE(immediate), value);
+    bytes.writeInt32LE(replacement, immediate);
+    const checksumOffset = 8;
+    const versionOffset = 12;
+    const adlerModulus = 65521;
+    let low = 1;
+    let high = 0;
+    for (const byte of bytes.subarray(versionOffset)) {
+      low = (low + byte) % adlerModulus;
+      high = (high + low) % adlerModulus;
+    }
+    bytes.writeUInt32LE(high * 65536 + low, checksumOffset);
+    const mutated = `${out}-index-${value}`;
+    writeFileSync(`${mutated}.abc`, bytes);
+    execFileSync(engine, [`${mutated}.abc`, mutated, '--debug-artifacts', '--workers', '1']);
+    assertProtocolRefusal(recordAt(mutated), mutated, 1);
+  }
+}
+
+const scratch = mkdtempSync(join(process.cwd(), 'abcd-array-rest-'));
+let comparisons = 0;
+try {
+  for (const [name, body] of [...Object.entries(fixtures).map(([name, fixture]) => [name, fixture[0]]), ['captured', captured]]) {
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, `export function run(values, capture) { ${body} }\n`);
+    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+      const label = `${name}-api${api}-O${opt}`;
+      const out = join(scratch, label);
+      execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      const record = recordAt(out);
+      if (name === 'captured') {
+        assertProtocolRefusal(record, label, 2);
+        continue;
+      }
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure ?? record.print_failure)}`);
+      if (name === 'only' && api === 18 && opt === 2) checkWrongIndex(out);
+      const recovered = await import(pathToFileURL(join(out, record.source)).href);
+      const [, prefix, selected] = fixtures[name];
+      const baseline = values => {
+        if (name !== 'caught') return expected(values, prefix, selected);
+        try { return expected(values, prefix, selected); } catch (error) { return error; }
+      };
+      for (const length of [0, 1, 3, 6])
+        for (const failure of [undefined, 'next', 'primitive', 'done', 'value'])
+          for (const index of [0, prefix, prefix + 1])
+            for (const close of ['absent', 'null', 'noncallable', 'lookup', 'call', 'primitive', 'normal'])
+              for (const access of ['ordinary', 'ignore', 'readonly', 'throw']) {
+                const options = {length, failure, index, close, access};
+                assert.deepEqual(observe(recovered.run, !!prefix, options), observe(baseline, !!prefix, options),
+                  `${label}: ${JSON.stringify(options)}`);
+                ++comparisons;
+              }
+    }
+  }
+  const native = values => { const [...rest] = values; return rest; };
+  const ordinaryWrites = values => expected(values, 0, []);
+  const witness = {length: 2, index: 0, close: 'normal', access: 'throw'};
+  assert.notDeepEqual(observe(native, false, witness), observe(ordinaryWrites, false, witness));
+  console.log(`${comparisons} array rest behavior comparisons`);
+} finally {
+  rmSync(scratch, {recursive: true, force: true});
+}

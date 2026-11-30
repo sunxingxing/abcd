@@ -98,8 +98,8 @@ class CloseReplay {
  public:
   CloseReplay(const abc::MethodBody& body, const abc::FrameLayout& frame,
       const GeneratorNames& names, const ExceptionDispatch& dispatch,
-      ArrayCloseInput input, std::size_t bytes)
-      : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input),
+      ArrayCloseInput input, std::size_t bytes, std::optional<ArrayRestCloseInput> rest = {})
+      : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input), rest_(rest),
         memory_(bytes), slots_(&memory_), visited_(&memory_),
         writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
         regions_(&memory_), names_cache_(&memory_), exit_differences_(&memory_), restores_(&memory_) {}
@@ -119,7 +119,7 @@ class CloseReplay {
     Require(end_ && (!enclosing_ || !Inside(Site(enclosing_->handler_pc))));
     for (const auto route : {Route::kMissing, Route::kNull, Route::kObject, Route::kPrimitive,
              Route::kLookupError, Route::kCallError, Route::kNonCallable, Route::kStepError}) {
-      Replay(route);
+      Replay(route, rest_.has_value() && route != Route::kStepError);
     }
     CheckAccumulator();
     IndexRegions();
@@ -139,6 +139,13 @@ class CloseReplay {
   Value Initial(abc::RegisterId reg, Route route) const {
     if (reg == input_.iterator) return {Kind::kIterator};
     if (reg == input_.closed) return {Kind::kFalse};
+    if (rest_throw_) {
+      if (std::binary_search(rest_->unexhausted_on_throw.begin(), rest_->unexhausted_on_throw.end(), reg))
+        return {Kind::kFalsy};
+      const auto origin = ArrayPatternAliasOrigin(rest_->store_failure_aliases, reg);
+      if (origin != reg) return {Kind::kExternal, origin};
+      return {Kind::kExternal, input_.abrupt_incoming.Origin(reg)};
+    }
     if (route == Route::kStepError) {
       if (std::binary_search(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end(), reg))
         return {Kind::kTrue};
@@ -216,8 +223,13 @@ class CloseReplay {
   bool Inside(std::size_t site) const {
     return site >= input_.begin && (!end_ || site < *end_);
   }
+  Kind CompletionError() const { return rest_throw_ ? Kind::kStepError : ExpectedError(route_); }
+  Event CompletionEvent() const {
+    if (rest_throw_ && (route_ == Route::kPrimitive || route_ == Route::kObject)) return Event::kCheck;
+    return ExpectedEvent(route_);
+  }
   void AtExit(bool normal) {
-    const auto& incoming = route_ == Route::kStepError ? input_.abrupt_incoming : input_.normal_aliases;
+    const auto& incoming = (rest_throw_ || route_ == Route::kStepError) ? input_.abrupt_incoming : input_.normal_aliases;
     for (const auto reg : writes_) {
       MethodTiming::Poll();
       const auto before = Initial(reg, route_), after = Read(reg);
@@ -242,9 +254,9 @@ class CloseReplay {
       acc_ = {error};
       return Site(target->handler_pc);
     }
-    const auto expected = ExpectedError(route_);
+    const auto expected = CompletionError();
     Require(expected != Kind::kUnknown && target == enclosing_ && error == expected &&
-        event_ == ExpectedEvent(route_));
+        event_ == CompletionEvent());
     AtExit(false);
     return std::nullopt;
   }
@@ -302,25 +314,27 @@ class CloseReplay {
         exit_differences_.push_back({arrival, reg});
     }
   }
-  void Replay(Route route) {
+  void Replay(Route route, bool rest_throw = false) {
     route_ = route;
+    rest_throw_ = rest_throw;
+    const bool abrupt = rest_throw || route == Route::kStepError;
     event_ = Event::kLookup;
     raised_ = false;
     slots_.clear();
     writes_.clear();
     visited_.clear();
-    acc_ = {route == Route::kStepError ? Kind::kStepError : Kind::kUnknown};
-    for (auto i = route == Route::kStepError ? input_.abrupt : input_.begin;;) {
+    acc_ = {abrupt ? Kind::kStepError : Kind::kUnknown};
+    for (auto i = abrupt ? input_.abrupt : input_.begin;;) {
       MethodTiming::Poll();
       Require(i < body_.instructions.size());
       if (!end_ && i > input_.abrupt) end_ = i;
       if (end_ && i >= *end_) {
-        Require(!raised_ && ExpectedError(route) == Kind::kUnknown && event_ == ExpectedEvent(route));
+        Require(!raised_ && CompletionError() == Kind::kUnknown && event_ == CompletionEvent());
         if (i != *end_) VerifyRetainedContinuation(i);
         else AtExit(true);
         return;
       }
-      Require(Inside(i) && (i != input_.abrupt || route == Route::kStepError) && visited_.insert(i).second);
+      Require(Inside(i) && (i != input_.abrupt || abrupt) && visited_.insert(i).second);
       const auto& site = body_.instructions[i];
       const auto lifted = LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
       const auto* value = std::get_if<SemanticInstruction>(&lifted);
@@ -352,7 +366,7 @@ class CloseReplay {
       } else if (std::holds_alternative<LoadHole>(operation)) {
         acc_ = {Kind::kHole};
       } else if (const auto* read = std::get_if<NamedRead>(&operation)) {
-        Require(!raised_ && event_ == Event::kLookup && event_ != ExpectedEvent(route));
+        Require(!raised_ && event_ == Event::kLookup && event_ != CompletionEvent());
         Property(*read);
         event_ = Event::kCall;
         if (route == Route::kLookupError) next = Raise(site.offset, Kind::kLookupError);
@@ -361,7 +375,7 @@ class CloseReplay {
         else if (route == Route::kNonCallable) acc_ = {Kind::kNonCallable};
         else acc_ = {Kind::kCallable};
       } else if (const auto* call = std::get_if<ReceiverCall>(&operation)) {
-        Require(!raised_ && event_ == Event::kCall && event_ != ExpectedEvent(route) &&
+        Require(!raised_ && event_ == Event::kCall && event_ != CompletionEvent() &&
             call->form == CallArgumentForm::kRegisters && call->Count() == 0 &&
             Read(call->receiver).kind == Kind::kIterator);
         const auto method = Read(call->callee).kind;
@@ -371,7 +385,7 @@ class CloseReplay {
         else if (route == Route::kCallError) next = Raise(site.offset, Kind::kCallError);
         else acc_ = {route == Route::kPrimitive ? Kind::kPrimitive : Kind::kObject};
       } else if (const auto* check = std::get_if<ObjectCheck>(&operation)) {
-        Require(!raised_ && event_ == Event::kCheck && event_ != ExpectedEvent(route));
+        Require(!raised_ && event_ == Event::kCheck && event_ != CompletionEvent());
         const auto result = Read(check->value).kind;
         Require(result == Kind::kObject || result == Kind::kPrimitive);
         event_ = Event::kComplete;
@@ -438,6 +452,8 @@ class CloseReplay {
   const GeneratorNames& names_;
   const ExceptionDispatch& dispatch_;
   ArrayCloseInput input_;
+  std::optional<ArrayRestCloseInput> rest_;
+  bool rest_throw_ = false;
   detail::IdfScratch memory_;
   std::pmr::map<abc::RegisterId, Value> slots_;
   std::pmr::set<std::size_t> visited_;
@@ -465,4 +481,12 @@ std::optional<ArrayCloseProof> ProveArrayPatternClose(const abc::MethodBody& bod
     return {};
   }
 }
+std::optional<ArrayCloseProof> ProveArrayPatternRestClose(const abc::MethodBody& body,
+    const abc::FrameLayout& frame, const GeneratorNames& names,
+    const analysis::ExceptionDispatch& dispatch, ArrayRestCloseInput input, std::size_t bytes) {
+  try {
+    return CloseReplay(body, frame, names, dispatch, input.close, bytes, input).Prove();
+  } catch (const Unproved&) { return {}; }
+}
+
 }  // namespace abcd::source
