@@ -501,7 +501,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
         std::size_t retained = sizeof(FileFamily) + family.members.capacity() * sizeof(FileFamilyMember);
         for (const auto& member : family.members) {
           test::Check(!member.function.Phase() && !member.function.Storage());
-          retained += member.function.Normal().allocated_bytes;
+          retained += member.function.Normal().allocated_bytes - sizeof(FunctionInput);
           retained += member.children.capacity() * sizeof(FunctionBinding);
           for (const auto& binding : member.children)
             retained += binding.captures.capacity() * sizeof(CellId);

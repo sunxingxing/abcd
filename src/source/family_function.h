@@ -1,6 +1,8 @@
 #ifndef ABCD_SOURCE_FAMILY_FUNCTION_H_
 #define ABCD_SOURCE_FAMILY_FUNCTION_H_
 
+#include <memory>
+
 #include "function_file.h"
 #include "default_body.h"
 #include "phased_function_file.h"
@@ -55,8 +57,9 @@ class FamilyFunction {
     return Phase() ? CaptureChild{*Phase(), Storage()} : CaptureChild{NormalCapture()};
   }
   CaptureFunction NormalCapture() const { return {Normal().input, Normal().values, Storage(), Normal().module_capture_prefix ? &*Normal().module_capture_prefix : nullptr, defaults_ ? &*defaults_ : nullptr, Normal().self_order ? &*Normal().self_order : nullptr}; }
-  std::optional<DefaultBody>& Defaults() { return defaults_; }
-  const std::optional<DefaultBody>& Defaults() const { return defaults_; }
+  std::unique_ptr<DefaultBody>& Defaults() { return defaults_; }
+  const std::unique_ptr<DefaultBody>& Defaults() const { return defaults_; }
+  void SetDefaults(DefaultBody&& defaults) { defaults_ = std::make_unique<DefaultBody>(std::move(defaults)); }
   const CaptureStorage* Storage() const { return storage_ ? &*storage_ : nullptr; }
   const CellPlan* Cells() const { return Capture().Cells(); }
   MethodElapsed& Elapsed() { return elapsed_; }
@@ -75,7 +78,9 @@ class FamilyFunction {
   };
   std::variant<FileFunction, FilePhasedFunction, RetiredInput> input_;
   std::optional<CaptureStorage> storage_;
-  std::optional<DefaultBody> defaults_;
+  // The default proof already admits its owner. Methods without a signature
+  // projection have no retained default-body storage.
+  std::unique_ptr<DefaultBody> defaults_;
   MethodElapsed elapsed_;
 };
 }  // namespace abcd::source

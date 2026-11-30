@@ -178,7 +178,7 @@ void SignatureDemand(bool local,Access access) {
   auto& values=function.Normal().values;const auto parameters=std::get<ParameterPlan>(BuildParameterPlan(values.graph,1));
   auto projected=DefaultBody::BuildCellParameter(values.graph,*values.environments,*values.cells,parameters,0);
   test::Check(std::holds_alternative<DefaultBody>(projected));
-  function.Defaults().emplace(std::get<DefaultBody>(std::move(projected)));values.graph=function.Defaults()->Graph();
+  function.SetDefaults(std::get<DefaultBody>(std::move(projected)));values.graph=function.Defaults()->Graph();
   values.environments=std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
   values.cells=std::get<CellPlan>(BuildCellPlan(values.graph,*values.environments));
   const auto result=PlanFamilyCells(family);test::Check(std::holds_alternative<FamilyCellCost>(result));
@@ -224,7 +224,7 @@ void SignatureDemand(bool local,Access access) {
   --exact.work;test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family,exact))==CaptureCellError::kWorkLimit);
   auto saved=std::move(*function.Defaults());function.Defaults().reset();
   test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family))==CaptureCellError::kCreation);
-  function.Defaults().emplace(std::move(saved));test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+  function.SetDefaults(std::move(saved));test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
 }
 std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
   Fixture fixture(Access::kNone, Access::kNone, false, count,
@@ -392,7 +392,7 @@ void EntryDemand(Access own, Access initializer) {
   test::Check(candidates.capture && candidates.capture->guard.has_value() == guarded);
   auto projected = DefaultBody::BuildCaptured(values.graph, *values.environments, *values.cells, parameters, candidates, 0);
   test::Check(std::holds_alternative<DefaultBody>(projected));
-  function.Defaults().emplace(std::get<DefaultBody>(std::move(projected)));
+  function.SetDefaults(std::get<DefaultBody>(std::move(projected)));
   values.graph = function.Defaults()->Graph();
   values.environments = std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
   // Same residual reconstruction as family default projection. The signature

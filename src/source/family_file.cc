@@ -1040,6 +1040,10 @@ class FamilyReader {
       Admit(member.phase_creations->allocated_bytes, 1); Step(member.phase_creations->work);
     }
     result_.members.push_back(std::move(member));
+    // ReadFunctionValues includes the inline input envelope during analysis.
+    // After this move, its storage is already owned by the admitted member
+    // vector. The backing proofs and any separately allocated phase stay live.
+    if (!result_.members.back().function.Phase()) bytes_ += sizeof(FunctionInput);
     stack_.push_back({id, method});Step(2*(std::bit_width(active_.size())+1));active_.insert(method);
   }
   const corpus::AbcFile& file_;
