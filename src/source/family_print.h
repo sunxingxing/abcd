@@ -6,6 +6,7 @@
 
 namespace abcd::source {
 class ClassTreeContext;
+class ConcurrentReferenceProof;
 struct ClassNames;
 // A computed header belongs to the creator's expression tree. The member
 // printer lends an exact output position and the remaining shared budget.
@@ -55,10 +56,13 @@ std::variant<PrintedFamilyDraft, TreePrintFailure> PrintScriptFamilyDraft(
     const GlobalScope* = nullptr);
 // Root is an actual class-body member; descendants remain ordinary/arrow
 // expressions. This is not an object-literal method or standalone function.
+// The nearest concurrent proof is borrowed for this synchronous print. Only
+// emitted references are observed, after the ordinary destination checks.
 [[nodiscard]] std::variant<PrintedFamilyDraft, TreePrintFailure> PrintClassFamilyDraft(
     const ConstructedFamily& family, const ClassTreeContext& context, std::ostream& output,
     EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
     const GlobalScope* scope = nullptr, std::size_t indent = 0,
-    const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr);
+    const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
+    ConcurrentReferenceProof* concurrent = nullptr);
 }  // namespace abcd::source
 #endif

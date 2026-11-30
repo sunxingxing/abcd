@@ -7,6 +7,123 @@ const [structure,probe,fixture,compiler]=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-concurrent-functions-'));
 const run=(exe,args,status=0)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:180000,maxBuffer:64*1024*1024});assert.ifError(r.error);assert.equal(r.status,status,r.stdout+'\n'+r.stderr);return r.stdout;};
 const inspect=input=>JSON.parse(run(probe,[input]));
+
+function classRequests(record) {
+  return record.functions.map(fn => ({
+    owner: fn.name === 'f' ? 'outer' : 'nested',
+    requests: [...new Set(fn.requests)].sort(),
+    kind: fn.kind,
+    present: fn.annotation_present,
+  })).sort((a, b) => a.owner.localeCompare(b.owner));
+}
+
+function replaceRequest(path, element, replacement, output) {
+  const data = readFileSync(path);
+  // AnnotationDataAccessor holds (u16 class, u16 count, (u32 name, u32 value)[]).
+  const offset = element.annotation + 4 + (element.ordinal * 8) + 4;
+  assert.equal(data.readUInt32LE(offset), element.index);
+  data.writeUInt32LE(replacement, offset);
+  let a = 1, b = 0;
+  for (const byte of data.subarray(12)) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  data.writeUInt32LE(b * 65536 + a, 8);
+  writeFileSync(output, data);
+}
+
+function classCases() {
+  const cases = {
+    construction: [' extends Base',
+      'constructor(log) { super(log); ctor(log); } get value() { return getter(); }',
+      'return new Local(log).value;', ['./base.js', './ctor.js', './class-keys.js']],
+    nested: [' extends Base',
+      'method(log) { class Child { get value() { return getter(); } } return new Child().value + methodValue(log); }',
+      'return new Local(log).method(log);', ['./base.js', './class-keys.js', './method.js']],
+    override: [' extends Base',
+      'method(log) { function nestedConcurrent() { "use concurrent"; return inner(); } return nestedConcurrent() + methodValue(log); }',
+      'return new Local(log).method(log);', ['./base.js', './method.js']],
+    computed: ['', 'get [chooseKey()]() { return getter(); }',
+      'return new Local().chosen;', ['./class-keys.js']],
+    staticBlock: [' extends Base', 'static { staticRead(); } method(log) { return methodValue(log); }',
+      'return new Local(log).method(log);', ['./base.js', './method.js', './static.js']],
+    empty: ['', 'method(log) { log.push("ordinary"); return 17; }',
+      'return new Local().method(log);', []],
+  };
+  const dependencies = {
+    'base.js': 'export class Base { constructor(log) { log.push("construct base"); } }',
+    'ctor.js': 'export function ctor(log) { log.push("construct local"); }',
+    'method.js': 'export function methodValue(log) { log.push("method"); return 7; }',
+    'static.js': 'export function staticRead() { globalThis.classTrace.push("static"); }',
+    'class-keys.js': 'export function getter() { globalThis.classTrace.push("getter"); return 11; }' +
+      'export function chooseKey() { globalThis.classTrace.push("key"); return "chosen"; }',
+    'inner.js': 'export function inner() { globalThis.classTrace.push("nested concurrent"); return 5; }',
+  };
+  for (const [file, content] of Object.entries(dependencies)) writeFileSync(join(dir, file), content);
+  const imports = `import { Base } from './base.js';
+import { ctor } from './ctor.js';
+import { methodValue } from './method.js';
+import { staticRead } from './static.js';
+import { getter, chooseKey } from './class-keys.js';
+import { inner } from './inner.js';`;
+  const harness = join(dir, 'class-harness.mjs');
+  writeFileSync(harness, `const {f} = await import(process.argv[2]);
+    const log = globalThis.classTrace = []; console.log(JSON.stringify([f(log), log]));`);
+  const compile = (input, abc, api, level, name) => run(compiler,
+    ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`,
+      `--record-name=${name}`, `--output=${abc}`, input]);
+  const print = (abc, out) => {
+    run(structure, [abc, out, '--value-source', '--language-source']);
+    return JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(row => row.source_status !== 2);
+  };
+  let verified = 0;
+  for (const [name, [heritage, body, tail, expected]] of Object.entries(cases)) {
+    const input = join(dir, name + '-original.js');
+    writeFileSync(input, `${imports}
+export function f(log) {
+  "use concurrent";
+  class Local${heritage} { ${body} }
+  ${tail}
+}
+`);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const out = join(dir, name + '-' + api + '-' + level);
+      const abc = out + '.abc';
+      compile(input, abc, api, level, name);
+      const record = print(abc, out);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      const before = inspect(abc).find(row => row.functions.length);
+      const emitted = out + '.js';
+      writeFileSync(emitted, readFileSync(join(out, record.source)));
+      compile(emitted, out + '-recompiled.abc', api, level, name);
+      const after = inspect(out + '-recompiled.abc').find(row => row.functions.length);
+      const expectedRequests = [{owner: 'outer', requests: [...expected].sort(), kind: 7, present: true}];
+      if (name === 'override') expectedRequests.unshift({owner: 'nested', requests: ['./inner.js'], kind: 7, present: true});
+      assert.deepEqual(classRequests(before), expectedRequests);
+      assert.deepEqual(classRequests(after), expectedRequests);
+      assert.equal(run(process.execPath, [harness, emitted]), run(process.execPath, [harness, input]));
+      ++verified;
+      if (name !== 'construction' || api !== 18 || level !== 2) continue;
+      // The constructor is the only code referencing ctor.js. Keep the valid
+      // import and typed class body, but replace its existing request entry.
+      const method = before.functions.find(fn => fn.name === 'f');
+      const missing = before.requests.indexOf('./ctor.js');
+      const replacement = before.requests.indexOf('./inner.js');
+      const elements = method.request_elements.filter(element => element.index === missing);
+      assert.equal(elements.length, 1);
+      assert(replacement >= 0);
+      replaceRequest(abc, elements[0], replacement, out + '-changed.abc');
+      const changed = print(out + '-changed.abc', out + '-changed');
+      assert.equal(changed.source_status, 3);
+      const failure = changed.source_concurrent ?? changed.source_failure?.concurrent;
+      assert.equal(failure.kind, 9);
+      assert.equal(failure.method, method.method);
+      assert.equal(failure.request, missing);
+    }
+  }
+  console.log(verified + ' concurrent local-class request and behavior round trips');
+}
+
 try {
  const out=join(dir,'output');run(structure,[join(fixture,'functions.abc'),out,'--value-source','--language-source']);
  const manifest=JSON.parse(readFileSync(join(out,'manifest.json')));
@@ -42,5 +159,6 @@ try {
  const unicodeRecord=JSON.parse(readFileSync(join(unicode,'manifest.json'))).records.find(r=>r.source_status!==2);
  assert.equal(unicodeRecord.source_status,3);assert.equal(unicodeRecord.source_failure.concurrent.kind,18);
  assert.equal(unicodeRecord.source_failure.pc,undefined);assert.equal(unicodeRecord.source_failure.creation_pc,undefined);
+ classCases();
  console.log('6 concurrent functions: emitted directive; kind/sendable/ordered requests/module table round trip; completion proof on recompilation; normal/phased Node values/types/traces; result mutation detected. Taskpool/cross-thread not executed.');
 } finally {rmSync(dir,{recursive:true,force:true});}
