@@ -22,10 +22,28 @@ struct BoundPrivateFieldUse {
   analysis::LexicalAddress address;
   std::optional<analysis::PrivateFieldAction> action;
 };
-struct PrivateClassSignature {
-  abc::CodeOffset creation;
-  abc::MethodPosition constructor;
-  std::uint32_t parameters;
+// The original initializer-call proof is tied to the unchanged constructor.
+// Keep the result across the prefix cut without retaining a second method body.
+class PrivateClassSignature {
+ public:
+  abc::CodeOffset ClassSite() const { return class_site_; }
+  abc::MethodPosition Constructor() const { return constructor_; }
+  const abc::FrameLayout& Frame() const { return frame_; }
+  const analysis::ClassCreation& Creation() const { return creation_; }
+  std::size_t InitializerCall() const { return call_; }
+  bool Matches(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset constructor) const {
+    return identity_ == identity && creator_ == creator && target_ == constructor;
+  }
+ private:
+  friend struct PrivateClassSignatureAccess;
+  PrivateClassSignature() = default;
+  RouteInputIdentity identity_;
+  abc::EntityOffset creator_, target_;
+  abc::CodeOffset class_site_;
+  abc::MethodPosition constructor_;
+  analysis::ClassCreation creation_;
+  abc::FrameLayout frame_;
+  std::size_t call_;
 };
 struct RecordPrefixGap {
   abc::CodeOffset begin;

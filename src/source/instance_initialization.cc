@@ -466,10 +466,14 @@ std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitializa
     abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
     analysis::SemanticBudget budget) {
   const auto position = FindBaseInstanceInitialization(body, frame, slot, budget);
-  if (const auto* at = std::get_if<std::size_t>(&position)) {
-    Erase(body.instructions[*at - 1]);
-    Erase(body.instructions[*at]);
-  }
+  if (const auto* at = std::get_if<std::size_t>(&position); at && !ApplyBaseInstanceInitialization(body, *at))
+    return Error::kCall;
   return position;
+}
+bool ApplyBaseInstanceInitialization(abc::MethodBody& body, std::size_t call) {
+  if (!call || call >= body.instructions.size()) return false;
+  Erase(body.instructions[call - 1]);
+  Erase(body.instructions[call]);
+  return true;
 }
 }  // namespace abcd::source

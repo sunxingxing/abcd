@@ -13,6 +13,22 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+struct PrivateClassSignatureAccess {
+  static PrivateClassSignature Seal(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
+      const PrivateNamePreparation& site, abc::MethodPosition position, const abc::FrameLayout& frame,
+      std::size_t call) {
+    PrivateClassSignature result;
+    result.identity_ = identity;
+    result.creator_ = creator;
+    result.target_ = target;
+    result.class_site_ = site.class_site;
+    result.constructor_ = position;
+    result.creation_ = *site.base_class;
+    result.frame_ = frame;
+    result.call_ = call;
+    return result;
+  }
+};
 namespace {
 std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
@@ -99,7 +115,8 @@ struct PrivateInitializerCall {
 
 std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    const abc::MethodInfo& creator, const PrivateNamePreparation& site, analysis::SemanticBudget budget) {
+    const abc::MethodInfo& creator, const PrivateNamePreparation& site, RouteInputIdentity identity,
+    analysis::SemanticBudget budget) {
   if (!site.base_class || !site.retained_member) return {};
   const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, site.base_class->constructor, budget);
   if (!method || (method->kind != abc::FunctionKind::kBaseConstructor && method->kind != abc::FunctionKind::kNone))
@@ -110,7 +127,8 @@ std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::A
   if (!call) return {};
   PrivateInitializerCall result{method->body.instructions[*call].offset,{}};
   if (method->frame.parameters == site.base_class->length)
-    result.signature = PrivateClassSignature{site.class_site,method->position,method->frame.parameters};
+    result.signature = PrivateClassSignatureAccess::Seal(identity, creator.offset,
+        index.methods[method->position.value].offset, site, method->position, method->frame, *call);
   return result;
 }
 
@@ -462,9 +480,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               // The field proof already admitted this vector. Keep its live
               // storage charged while reading the constructor.
               call_budget.bytes -= declarations.capacity() * sizeof(PrivateFieldDeclaration);
-              if (const auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, *site, call_budget)) {
+              if (auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, *site, identity, call_budget)) {
                 prefix->verified_private_initializer_call = call->pc;
-                if (private_names_hidden) prefix->class_signature = call->signature;
+                if (private_names_hidden) prefix->class_signature = std::move(call->signature);
               }
               if (private_names_hidden && prefix->verified_private_initializer_call && !declarations.empty() &&
                   declarations.capacity() <= bytes / sizeof(PrivateFieldDeclaration)) {
