@@ -6,6 +6,7 @@
 #include <span>
 namespace abcd::source {
 class ClassSelfOrder;
+struct ClassInitializerCalls;
 // Preserve the class projection interface while sharing occurrence discovery
 // with ordinary object constructions. FindClassDefinitions selects class owners.
 using ClassAccessorDefinition = AccessorDefinition;
@@ -20,7 +21,8 @@ using ClassDefinitionSites = MemberDefinitionSites;
 // prototype names, descriptor semantics, class escape corridors, and actual
 // member bodies still need checking before projection into native class syntax.
 [[nodiscard]] std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
-    const analysis::ValueProgram&, analysis::SemanticBudget = {});
+    const analysis::ValueProgram&, analysis::SemanticBudget = {},
+    const ClassInitializerCalls* checked_initializers = nullptr);
 using ClassDefinitionProjection = MemberDefinitionProjection;
 // Conditional movement into the class creation. Rechecks occurrences and proves
 // the entire class-to-last-definition corridor unobserved. Prototype spellings,

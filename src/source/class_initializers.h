@@ -29,16 +29,30 @@ struct ClassInstanceInitializer {
         store == other.store && slot.depth.value == other.slot.depth.value && slot.slot.value == other.slot.slot.value;
   }
 };
+enum class ClassInitializerError : std::uint8_t { kInput, kFlow, kResourceLimit, kWorkLimit };
 struct ClassInitializerCalls {
-  analysis::IrRevision revision;
+  ClassInitializerCalls() = default;
+  // The vectors remain stable when the owning ValueProgram moves into
+  // FunctionValues. An edit or an independent arena requires a new result.
+  [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
   std::vector<ClassInitializerCall> calls;
   std::vector<ClassInstanceInitializer> instances;  // Sorted by (creation, method).
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+
+ private:
+  explicit ClassInitializerCalls(const analysis::ValueProgram&);
+  friend std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerCalls(
+      const analysis::ValueProgram&, analysis::SemanticBudget);
+  std::span<const analysis::ValueOp> operations_;
+  std::span<const analysis::ValueDefinition> values_;
+  std::span<const analysis::OperandUse> uses_;
+  analysis::IrRevision revision_{};
+  analysis::CfgRevision cfg_revision_{};
+  bool bound_ = false;
 };
 [[nodiscard]] std::span<const ClassInstanceInitializer> InstanceInitializersAt(
     std::span<const ClassInstanceInitializer>, analysis::OpId creation);
-enum class ClassInitializerError : std::uint8_t { kInput, kFlow, kResourceLimit, kWorkLimit };
 // Fresh simplified normal IR. Identify a nonescaping zero-argument method's
 // single call on its own class home object. Fresh common SSA availability proves
 // creation/home/callee order across arbitrary CFG splits; block layout cannot
@@ -80,6 +94,7 @@ enum class ClassStorageSource : std::uint8_t { kExplicit, kModulePrologue };
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
     std::span<const ClassDefinitionSite> = {}, const ClassSelfOrder* = nullptr,
     std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr,
-    ClassStorageSource storage = ClassStorageSource::kExplicit);
+    ClassStorageSource storage = ClassStorageSource::kExplicit,
+    const ClassInitializerCalls* checked_initializers = nullptr);
 }
 #endif

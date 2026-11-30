@@ -7,8 +7,9 @@
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
-std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions(
-    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget) {
+static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMemberDefinitions(
+    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget,
+    const ClassInitializerCalls* checked_initializers) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -27,14 +28,21 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
     // initializer's home object: that one extra use is not an escape.
     std::vector<OpId> instance_methods;
     if (receiver == DefinitionReceiver::kClass && graph.phases.empty()) {
-      auto found = FindClassInitializerCalls(graph, budget);
-      if (const auto* error = std::get_if<ClassInitializerError>(&found))
-        return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
-            *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
-      const auto& calls = std::get<ClassInitializerCalls>(found);
-      admit(calls.allocated_bytes, 1); step(calls.work);
-      admit(calls.instances.size(), sizeof(OpId)); instance_methods.reserve(calls.instances.size());
-      for (const auto& instance : calls.instances) { step(); instance_methods.push_back(instance.method); }
+      std::optional<ClassInitializerCalls> owned;
+      if (checked_initializers) {
+        require(checked_initializers->Matches(graph));
+      } else {
+        auto found = FindClassInitializerCalls(graph, budget);
+        if (const auto* error = std::get_if<ClassInitializerError>(&found))
+          return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
+              *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
+        owned.emplace(std::get<ClassInitializerCalls>(std::move(found)));
+        admit(owned->allocated_bytes, 1); step(owned->work);
+        checked_initializers = &*owned;
+      }
+      const auto& instances = checked_initializers->instances;
+      admit(instances.size(), sizeof(OpId)); instance_methods.reserve(instances.size());
+      for (const auto& instance : instances) { step(); instance_methods.push_back(instance.method); }
       std::sort(instance_methods.begin(), instance_methods.end(), [&](OpId a, OpId b) { step(); return a < b; });
     }
     const auto input = [&](OpId id, std::uint32_t ordinal, OperandRole role, ReadPurpose purpose = ReadPurpose::kOperand) -> const ValueOperand& {
@@ -207,9 +215,14 @@ std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
+std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions(
+    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget) {
+  return DiscoverMemberDefinitions(graph, receiver, budget, nullptr);
+}
 std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
-    const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
-  return FindMemberDefinitions(graph, DefinitionReceiver::kClass, budget);
+    const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
+    const ClassInitializerCalls* checked_initializers) {
+  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, budget, checked_initializers);
 }
 
 }

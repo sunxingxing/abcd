@@ -303,7 +303,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     q.Step();
     if (instance.creation == input.call.creation) covered[instance.method.value] = true;
   }
-  auto definitions_result = FindClassDefinitions(graph, q.left);
+  auto definitions_result = FindClassDefinitions(graph, q.left, parent.InitializerFacts());
   const auto* definitions =
       q.Get<ClassDefinitionSites>(definitions_result, Error::kCorrespondence);
   q.Admit(definitions->allocated_bytes);

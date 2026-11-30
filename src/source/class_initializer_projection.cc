@@ -153,7 +153,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
     analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
     std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable,
-    ClassStorageSource storage) {
+    ClassStorageSource storage, const ClassInitializerCalls* checked_initializers) {
   using namespace analysis;
   using Error = ClassInitializerError;
   const auto initial = budget;
@@ -173,15 +173,19 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       FindSendableClassStores(graph, *sendable, budget, result.sendable_stores, step, admit);
     // Stored instance initializers are discovered from this same graph, so
     // every projection consumer sees them; class syntax must then print them.
+    require(!checked_initializers || checked_initializers->Matches(graph));
     std::optional<ClassInitializerCalls> discovered;
-    if (graph.phases.empty()) {
+    const auto discover = [&] {
       auto scanned = FindClassInitializerCalls(graph, budget);
-      if (const auto* error = std::get_if<Error>(&scanned)) return *error;
+      if (const auto* error = std::get_if<Error>(&scanned)) throw *error;
       discovered.emplace(std::get<ClassInitializerCalls>(std::move(scanned)));
       admit(discovered->allocated_bytes, 1); step(discovered->work);
-    }
-    const std::span<const ClassInstanceInitializer> instances =
-        discovered ? std::span<const ClassInstanceInitializer>(discovered->instances) : std::span<const ClassInstanceInitializer>{};
+      checked_initializers = &*discovered;
+    };
+    if (graph.phases.empty() && !checked_initializers) discover();
+    const std::span<const ClassInstanceInitializer> instances = checked_initializers
+        ? std::span<const ClassInstanceInitializer>(checked_initializers->instances)
+        : std::span<const ClassInstanceInitializer>{};
     std::vector<OpId> home_consumers;
     admit(instances.size(), sizeof(OpId)); home_consumers.reserve(instances.size());
     for (const auto& instance : instances) { step(); home_consumers.push_back(instance.method); }
@@ -269,13 +273,8 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const auto& order = std::get<EffectOrder>(available);
     admit(order.allocated_bytes, 1); step(order.work);
     if (requested.empty() && instances.empty()) return finish(&order);
-    if (!discovered) {
-      auto found = FindClassInitializerCalls(graph, budget);
-      if (const auto* error = std::get_if<Error>(&found)) return *error;
-      discovered.emplace(std::get<ClassInitializerCalls>(std::move(found)));
-      admit(discovered->allocated_bytes, 1); step(discovered->work);
-    }
-    const auto& candidates = *discovered;
+    if (!checked_initializers) discover();
+    const auto& candidates = *checked_initializers;
     // The same effect-predecessor identities used by member definitions prove
     // one private creation-to-call chain. Pure CFG splits are transparent;
     // different histories, repeated calls and early escapes cannot be fused.
