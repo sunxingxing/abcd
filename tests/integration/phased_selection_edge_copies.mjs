@@ -138,6 +138,60 @@ async function checkOperandStages() {
   return comparisons;
 }
 
+async function checkSharedNestedArm() {
+  let comparisons = 0;
+  for (const [name, operator, use] of [
+    ['field-and', '&&', 'return {head: data.head, status: PICK, tail: data.tail};'],
+    ['field-or', '||', 'return {head: data.head, status: PICK, tail: data.tail};'],
+    ['array-result', '&&', 'const item = {head: data.head, status: PICK}; return [item, data.tail];'],
+    ['private-pick', '||', 'const status = PICK; return {head: data.head, status, tail: data.tail};'],
+  ]) {
+    const pick = `(data.first > threshold ${operator} data.second < threshold) ? "normal" :
+      data.third > threshold ? "success" : "failure"`;
+    const source = `export function run(data, threshold, recover) {
+      try { ${use.replace('PICK', pick)} }
+      catch (error) { return recover(error); }
+    }`;
+    const original = (await load(source)).run;
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const prefix = join(root, `${name}-O${opt}`);
+      compile(input, prefix + '.abc', 18, opt);
+      execFileSync(structure, [prefix + '.abc', prefix, '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(prefix, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await load(readFileSync(join(prefix, record.source), 'utf8'))).run;
+      const observe = (run, first, second, third, fault) => {
+        const events = [];
+        const step = (event, value) => {
+          events.push(event);
+          if (event === fault) throw reason;
+          return value;
+        };
+        const result = run({
+          get head() { return step('head', 7); },
+          get first() { return step('first', first); },
+          get second() { return step('second', second); },
+          get third() { return step('third', third); },
+          get tail() { return step('tail', 9); },
+        }, 0, error => { assert.equal(error, reason); events.push('caught'); return 'caught'; });
+        return {events, result};
+      };
+      for (const first of [-1, 1]) for (const second of [-1, 1]) for (const third of [-1, 1]) {
+        for (const fault of [null, 'head', 'first', 'second', 'third', 'tail']) {
+          const args = [first, second, third, fault];
+          assert.deepEqual(observe(recovered, ...args), observe(original, ...args),
+            JSON.stringify({name, opt, first, second, third, fault}));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = 0;
   for (const [name, selected, caught, suffix = ''] of cases) {
@@ -179,7 +233,8 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({comparisons, stagedOperandComparisons: await checkOperandStages()}));
+  console.log(JSON.stringify({comparisons, stagedOperandComparisons: await checkOperandStages(),
+    sharedNestedArmComparisons: await checkSharedNestedArm()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

@@ -21,8 +21,10 @@ bool InertSelectionOperation(const ValueOp& op) {
 }  // namespace
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const SelectionRegion> candidates,
-    std::span<const std::uint8_t> staged, const ReferenceArguments& references, TreeCheckBudget& budget) {
-  RequireTree(staged.size() == graph.ops.size(), TreeStructureError::kOwnership);
+    std::span<const std::uint32_t> normal_incoming, std::span<const std::uint8_t> staged,
+    const ReferenceArguments& references, TreeCheckBudget& budget) {
+  RequireTree(staged.size() == graph.ops.size() && normal_incoming.size() == graph.blocks.size(),
+      TreeStructureError::kOwnership);
   struct Path {
     ValueId value;
     std::optional<WorkBlockId> tail;  // absent for a bare branch edge into the join
@@ -91,6 +93,14 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     }
   }
   std::vector<SelectionRegion> regions;
+  const auto owned_path = [&](EdgeId edge) -> std::optional<Path> {
+    const auto target = graph.edges[edge.value].target;
+    // Covering all phi inputs proves the join's values, not execution of
+    // the deciding predicate. Another entry into an arm can bypass it.
+    // Shared-arm discovery accounts for those entries as a single decision.
+    if (normal_incoming[target.value] != 1) return {};
+    return paths[target.value];
+  };
   const auto accepts = [&](WorkBlockId block, const Path& path) {
     const auto& range = graph.blocks[block.value];
     const auto child = path.child ? std::optional{regions[*path.child].branch} : std::nullopt;
@@ -174,7 +184,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
             plan.operations[producer->op.value].consumer == inputs[first->value]) selected = *value;
         else if (!HasRetainedEvaluationValue(graph, plan, *value)) continue;
         path = Path{*merged, block_id, graph.edges[first->value].target, first, selected};
-      } else path = paths[graph.edges[first->value].target.value];
+      } else path = owned_path(*first);
       if (path && accepts(block_id, *path)) paths[block_id.value] = std::move(path);
       continue;
     }
@@ -187,7 +197,7 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     // A branch edge straight into the join owns no block; it can only forward
     // an already available value, carried by that edge's own phi input.
     const auto arm_path = [&](EdgeId edge) -> std::optional<Path> {
-      if (!inputs[edge.value]) return paths[graph.edges[edge.value].target.value];
+      if (!inputs[edge.value]) return owned_path(edge);
       const auto& use = graph.uses[inputs[edge.value]->value];
       const auto* merged = std::get_if<ValueId>(&use.owner);
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
