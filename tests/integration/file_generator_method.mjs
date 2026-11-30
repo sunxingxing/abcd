@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 
 const fixtures = execFileSync(process.argv[2], ['--generator-method-json'],
   {encoding: 'utf8', timeout: 60_000}).trim().split('\n').map(line => JSON.parse(line));
-assert.equal(fixtures.length, 36);
+assert.equal(fixtures.length, 54);
 for (const fixture of fixtures) {
   assert.ok(!fixture.source.includes('INCOMPLETE'));
   // The enclosure is supplied by the test; all member syntax and body text

@@ -52,6 +52,7 @@ void Check(bool condition, std::source_location at = std::source_location::curre
 enum class RestEncoding { kNone, kNarrow, kWide, kLeading, kUnused, kReassigned, kPhysicalRead, kRepeated, kSnapshot, kWrongIndex, kReordered, kGap, kRelocated, kLoop, kCaught, kCaughtReordered, kCaughtGap, kCaughtRelocated, kCaughtSplit, kCaughtLoop };
 enum class DefaultEncoding { kNone, kInteger, kNegation };
 enum class GeneratorEncoding { kTagged, kExplicitTagged, kExplicitOrdinary };
+enum class YieldValuePlacement { kAdjacentStore, kEarlierStore, kFrameArgument };
 enum class ExceptionShape {
   kNone, kBranch, kModule, kForwarder, kDeadCopies, kLiveCopies, kReceiver, kReceiverCatch,
   kReceiverArgument, kReceiverPair, kReceiverNumericPair, kReceiverTypeof, kLiteral, kLexical,
@@ -66,7 +67,8 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
          ExceptionShape exception = ExceptionShape::kNone,
          abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool static_member = false,
          GeneratorEncoding generator_encoding = GeneratorEncoding::kTagged,
-         RestEncoding rest = RestEncoding::kNone) {
+         RestEncoding rest = RestEncoding::kNone,
+         YieldValuePlacement yield_value = YieldValuePlacement::kAdjacentStore) {
   const bool rest_caught=rest==RestEncoding::kCaught||rest==RestEncoding::kCaughtReordered||
       rest==RestEncoding::kCaughtGap||rest==RestEncoding::kCaughtRelocated||rest==RestEncoding::kCaughtSplit||rest==RestEncoding::kCaughtLoop;
   const bool rest_loop=rest==RestEncoding::kLoop||rest==RestEncoding::kCaughtLoop;
@@ -577,10 +579,16 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
     };
     resume();
     const auto try_begin = static_cast<std::uint8_t>(code.size());
-    code.insert(code.end(), {kLoad, 8});
-    if (generator_catch) code.insert(code.end(), {op(abc::Opcode::kCALLARG0_IMM8), 0});
-    code.insert(code.end(), {kStore, 3, op(abc::Opcode::kLDFALSE), kStore, 4,
-        op(abc::Opcode::kCREATEITERRESULTOBJ_V8_V8), 3, 4});
+    std::uint8_t value = 8;
+    if (yield_value != YieldValuePlacement::kFrameArgument) {
+      code.insert(code.end(), {kLoad, value});
+      if (generator_catch) code.insert(code.end(), {op(abc::Opcode::kCALLARG0_IMM8), 0});
+      value = 3;
+      code.insert(code.end(), {kStore, value});
+      if (yield_value == YieldValuePlacement::kEarlierStore) code.push_back(op(abc::Opcode::kNOP));
+    } else Check(!generator_catch);
+    code.insert(code.end(), {op(abc::Opcode::kLDFALSE), kStore, 4,
+        op(abc::Opcode::kCREATEITERRESULTOBJ_V8_V8), value, 4});
     resume();
     code.insert(code.end(), {op(abc::Opcode::kLDTHIS), kReturn});
     const auto catch_begin = static_cast<std::uint8_t>(code.size());
@@ -1568,6 +1576,14 @@ int main(int argc, char** argv) {
         for (const auto encoding : {GeneratorEncoding::kTagged, GeneratorEncoding::kExplicitTagged, GeneratorEncoding::kExplicitOrdinary})
           for (const auto shape : {ExceptionShape::kGeneratorYield, ExceptionShape::kGeneratorCatch})
             Run(DefaultEncoding::kNone, false, false, false, &std::cout, shape, profile, placement, encoding);
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+      for (const bool placement : {false, true}) {
+        for (const auto shape : {ExceptionShape::kGeneratorYield, ExceptionShape::kGeneratorCatch})
+          Run(DefaultEncoding::kNone, false, false, false, &std::cout, shape, profile, placement,
+              GeneratorEncoding::kExplicitOrdinary, RestEncoding::kNone, YieldValuePlacement::kEarlierStore);
+        Run(DefaultEncoding::kNone, false, false, false, &std::cout, ExceptionShape::kGeneratorYield, profile, placement,
+            GeneratorEncoding::kExplicitOrdinary, RestEncoding::kNone, YieldValuePlacement::kFrameArgument);
+      }
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--async-method-json") {
