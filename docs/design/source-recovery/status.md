@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 已验证前缀（2026-12-01）
+
+- 记录 `98993` 由拒绝转为明确不完整的源码。普通发布与调试发布均保留
+  已验证的 `Node` 类。缺口从 PC 44 的分配到方法结尾，原拒绝仍标在
+  PC 135。没有生成 `Queue` 的声明、默认导出或替代实现。
+- 私有名输入拒绝时，复用清理处理器和类帧分配的原始证据，检查保留分支、
+  原始异常处理范围和真实 rethrow 均未跨越边界。截断后使用既有的源码准备、
+  类恢复、捕获和发布校验。最后的投影边界只关闭工作 CFG，不打印为原始返回。
+  模块只发布已验证完成的局部导出。没有重建原始异常图。
+- Release 6 项定向测试通过。独立 O0/O2 编译样本验证了完整前缀、保留导出
+  的 Node 行为和跨边界分支的拒绝。修复前实现不能发布正例。
+- 目标文件由 245 完整、11 仅结构、1 拒绝变为 245 完整、11 仅结构、
+  1 部分。1/8 worker 的 245 份旧源码逐字节一致。峰值 RSS 分别为
+  47,775,744 和 65,355,776 B。前缀带来 6 次投影、3 次求值及一次打印。
+  私有名、计算属性键与跨闭包效果仍需验证。
+
+[已恢复源码](../../../artifacts/decompile/repo-dynamic-097-private-record-prefix/one/sources/yocto-queue/index.mjs) ·
+[匹配对照](../../../artifacts/decompile/repo-dynamic-097-private-record-prefix/compare.txt)
+
 ## 外部动态语料 · f0954 PreciousMetalCard 的嵌套调用前缀（2026-12-01）
 
 - **共同原因。** `17788/PreciousMetalCard` 的方法 `23334` 在 PC 611
