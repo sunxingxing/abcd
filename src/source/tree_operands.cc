@@ -1344,6 +1344,7 @@ class OperandCheck {
         } else {
           static_assert(
               std::is_same_v<T, analysis::ValueEnumeration> ||
+              std::is_same_v<T, analysis::ValuePrivateField> ||
               std::is_same_v<T, analysis::ValueArraySpread> ||
               std::is_same_v<T, analysis::ValueSuperCall> ||
               std::is_same_v<T, analysis::ValueDefineAccessor> ||

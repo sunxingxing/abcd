@@ -121,6 +121,11 @@ struct ValueComputedOwnWrite { PropertyNameSetting name_setting = PropertyNameSe
 struct ValueArraySpread { bool operator==(const ValueArraySpread&) const = default; };
 struct ValueNamedRead { abc::PoolIndex name; PropertyLookup lookup = PropertyLookup::kObject; bool operator==(const ValueNamedRead&) const = default; };
 struct ValueNamedWrite { abc::PoolIndex name; PropertyLookup lookup = PropertyLookup::kObject; bool operator==(const ValueNamedWrite&) const = default; };
+struct ValuePrivateField {
+  PrivateFieldId field;
+  PrivateFieldAction action;
+  bool operator==(const ValuePrivateField&) const = default;
+};
 // Own definition is not [[Set]]. Keep the pinned operation family and IC slot
 // even when both forms target a named property; source equivalence needs an
 // allocation/descriptor proof, not just a syntactically valid assignment.
@@ -347,7 +352,7 @@ using ValueOperation = std::variant<ValueCopy, ValueUnary, ValueBinary, ValueHol
     ValueEnvironmentPush, ValueEnvironmentPop, ValueCurrentEnvironment, ValueModuleRead,
     ValueModuleWrite, ValuePropertyWrite, ValuePropertyDelete, ValueEnumeration, ValueIteratorAcquire, ValueArrayPattern, ValueObjectCheck, ValueDebugger, ValueFrameThis, ValueFrameFunction,
     ValueGlobalObject, ValueSymbolConstructor, ValueRestArguments, ValueArgumentSnapshot, ValueThrow, ValueSuperCall, ValueSuperSpread, ValueSuperCheck, ValueArraySpread, ValueComputedOwnWrite, ValueConcurrentNotification, ValueNewTarget, ValueThisProperty, ValueCopyProperties, ValueObjectRest, ValueGlobalWrite, ValueDynamicImport,
-    PushSendableEnvironment, SendableLoad, SendableStore, SendableClassLoad>;
+    PushSendableEnvironment, SendableLoad, SendableStore, SendableClassLoad, ValuePrivateField>;
 [[nodiscard]] inline bool IsSyncIteratorAcquire(const ValueOperation& operation) {
   const auto* acquisition = std::get_if<ValueIteratorAcquire>(&operation);
   return acquisition && acquisition->mode == IteratorMode::kSync;

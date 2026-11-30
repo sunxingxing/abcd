@@ -36,6 +36,13 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
     } else if constexpr (std::is_same_v<T, NamedRead> ||
                          std::is_same_v<T, AwaitValue> || std::is_same_v<T, YieldValue>) {
       return ValueRule{ValueRuleKind::kLanguageOperation, {}};
+    } else if constexpr (std::is_same_v<T, BoundPrivateField>) {
+      switch (operation.action) {
+        case PrivateFieldAction::kRead: return ValueRule{ValueRuleKind::kLanguageOperation, {}};
+        case PrivateFieldAction::kHas: return ValueRule{ValueRuleKind::kFixed, ValueKinds::Boolean()};
+        case PrivateFieldAction::kWrite: return ScalarError::kMalformedInstruction;
+      }
+      return ScalarError::kMalformedInstruction;
     } else if constexpr (std::is_same_v<T, AsyncEnter> ||
                          std::is_same_v<T, AsyncSettle> ||
                          std::is_same_v<T, PrivateNameOperation>) {

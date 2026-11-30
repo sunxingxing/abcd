@@ -218,7 +218,7 @@ using SemanticOperation = std::variant<NoOperation, ScalarAssignment,
                                        FrameThisLoad, FrameFunctionLoad, SymbolConstructorLoad,
                                        ArgumentSnapshot, AsyncEnter, AsyncSettle, ArraySpread, ComputedOwnWrite, PropertyDelete, PropertyIterator, NextPropertyName, AcquireIterator, ObjectCheck, ConcurrentNotification, NewTargetLoad, ThisProperty, CopyProperties, ObjectRest, DynamicImport,
                                        PushSendableEnvironment, SendableLoad,
-                                       SendableStore, SendableClassLoad, PrivateNameOperation>;
+                                       SendableStore, SendableClassLoad, PrivateNameOperation, BoundPrivateField>;
 // Exact VM-enumerator transport only. Does not prove acquisition identity,
 // closed use, loop advancement or source admission.
 [[nodiscard]] bool AcceptsPropertyEnumerator(const SemanticOperation& operation);
@@ -258,6 +258,7 @@ enum class SemanticError : std::uint8_t {
   kUnprovedPrivateNameObservers,
   kUnprovedPrivateNameMemberEffects,
   kUnprovedPrivateNameMemberLifetimes,
+  kPrivateFieldPremise,
 };
 struct SemanticFailure {
   SemanticError kind;
@@ -301,10 +302,13 @@ enum class PrivateNameUse : std::uint8_t { kRejectUnproved, kObserve };
 // operation and its normal register effects, preserving original region PCs.
 // Optional frame is borrowed only during construction. Argument snapshots own
 // a validated compact window, not a pointer to caller state or captured values.
+// Private field sites use the same unchanged body's working coordinates. The
+// lifter checks physical operands and action, not the caller's class proof.
 [[nodiscard]] SemanticResult BuildSemanticMethod(
     const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, SemanticBudget budget = {},
     std::span<const AwaitSite> awaits = {},
-    const abc::FrameLayout* frame = nullptr);
+    const abc::FrameLayout* frame = nullptr,
+    std::span<const PrivateFieldSite> private_fields = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_SEMANTIC_IR_H_
