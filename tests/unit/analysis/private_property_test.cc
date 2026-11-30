@@ -247,6 +247,42 @@ int main() {
 
   const auto class_creation = Decode(std::array<std::uint8_t, 9>{static_cast<std::uint8_t>(
       abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 1, 0, 2, 0, 0, 0, 0});
+  for (const bool joined : {false, true}) {
+    abc::MethodBody observed;
+    append(observed, push);
+    const auto owner = append(observed, class_creation);
+    const auto install = append(observed, create);
+    const auto normal = append(observed, pop);
+    const auto publication = append(observed, exit);
+    const auto exceptional = append(observed, pop);
+    append(observed, exit);
+    const auto handler = joined ? normal : exceptional;
+    observed.tries.push_back({install, create.size, 0, 1});
+    observed.handlers.push_back({{}, handler, static_cast<std::uint32_t>(pop.size + exit.size)});
+    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(observed, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(phases));
+    const auto creation = phase_at(phases, owner);
+    const auto class_commit = phases.nodes[creation.value].successors.front().target;
+    Check(phases.nodes[class_commit.value].phase == ExceptionPhase::kCommit);
+    const auto installing = phase_at(phases, install);
+    const auto published = phase_at(phases, publication);
+    const auto on_exception = phase_at(phases, handler);
+    const EnvironmentSlotCheck slots[]{{installing, {}, {0}}};
+    const PrivateNameInstallCheck checks[]{{installing, published}};
+    const PrivateNameClassObservation observers[]{{class_commit, published}, {class_commit, on_exception}};
+    const auto found = AnalyzeEnvironmentSlotWrites(phases, frames, {}, {}, {}, slots, checks, observers);
+    const auto& facts = std::get<EnvironmentSlotWrites>(found);
+    Check(facts.private_classes.size() == 1 && facts.private_classes.front().class_commit == class_commit);
+    Check(facts.private_installed.size() == (joined ? 0 : 1));
+    Check(facts.observed_installations.size() == (joined ? 0 : 1));
+    if (!joined) {
+      const auto& linked = facts.observed_installations.front();
+      Check(linked.observation.class_commit == class_commit && linked.observation.observer == published);
+      Check(linked.frame == facts.private_classes.front().frame &&
+            linked.commit == facts.private_installed.front().commit);
+    }
+  }
   const auto observed_class = [&](const abc::MethodBody& body, abc::CodeOffset installation,
                                   bool check_parent = false) -> std::optional<abc::CodeOffset> {
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301,

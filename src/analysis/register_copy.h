@@ -6,18 +6,10 @@
 #include <span>
 #include <vector>
 
-#include "abcd/analysis/semantic_ir.h"
+#include "abcd/analysis/detail/register_transport.h"
 #include "idf_scratch.h"
 
 namespace abcd::analysis::detail {
-inline bool RegisterTransport(const SemanticOperation& operation) {
-  const auto* copy = std::get_if<ScalarAssignment>(&operation);
-  if (!copy || copy->completion != CompletionEffect::kNormal) return false;
-  const auto* value = std::get_if<ScalarValue>(&copy->expression);
-  return value && (std::holds_alternative<Accumulator>(*value) ||
-                   std::holds_alternative<abc::RegisterId>(*value));
-}
-
 // Follow only SSA identity edges. All roots of a reachable copy/phi region
 // must be the invocation accumulator. No caller value or VM kind is assumed.
 // The verified SSA anchors cycles with at least one incoming definition.

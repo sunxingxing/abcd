@@ -43,16 +43,27 @@ struct PrivateNameInstalled {
   EnvironmentFrameId frame;
   ExceptionNodeId commit;
 };
+struct PrivateNameClassObservation {
+  ExceptionNodeId class_commit;
+  ExceptionNodeId observer;
+};
+struct PrivateNameClassInstallation {
+  PrivateNameClassObservation observation;
+  EnvironmentFrameId frame;
+  ExceptionNodeId commit;
+};
 struct EnvironmentSlotWrites {
   std::vector<EnvironmentSlotOverwrite> uses;
   std::vector<PrivateNameClassSite> private_classes;
   std::vector<PrivateNameInstalled> private_installed;
+  std::vector<PrivateNameClassInstallation> observed_installations;
   std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return uses.capacity() * sizeof(EnvironmentSlotOverwrite) +
         private_classes.capacity() * sizeof(PrivateNameClassSite) +
-        private_installed.capacity() * sizeof(PrivateNameInstalled);
+        private_installed.capacity() * sizeof(PrivateNameInstalled) +
+        observed_installations.capacity() * sizeof(PrivateNameClassInstallation);
   }
 };
 
@@ -75,11 +86,16 @@ struct EnvironmentSlotWrites {
 // refer to the installation's physical frame, even after a pop. The caller
 // proves the observer refers to the same dynamic class and covers aliasing,
 // earlier escapes, and all other observers.
+// Class observations select the frame of a known class Commit, before the
+// exact installation is known. Match the result with private_classes to
+// confirm which class that installation initialized. Both forms use the
+// same installation state and the same SSA solve.
 [[nodiscard]] std::variant<EnvironmentSlotWrites, EnvironmentFrameError>
 AnalyzeEnvironmentSlotWrites(const ExceptionFlow&, const EnvironmentFrames&,
     std::span<const EnvironmentCaptureSlot> = {}, SemanticBudget = {},
     std::optional<ExceptionNodeId> selected_write = {},
     std::span<const EnvironmentSlotCheck> checks = {},
-    std::span<const PrivateNameInstallCheck> install_checks = {});
+    std::span<const PrivateNameInstallCheck> install_checks = {},
+    std::span<const PrivateNameClassObservation> class_observations = {});
 }  // namespace abcd::analysis
 #endif

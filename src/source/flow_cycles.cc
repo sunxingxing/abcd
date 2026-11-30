@@ -1,5 +1,6 @@
 #include "flow_cycles.h"
 
+#include "abcd/analysis/exception_flow.h"
 #include "tree_checks.h"
 
 #include <algorithm>
@@ -21,7 +22,7 @@ struct RecoverySuccessors {
     const auto next = flow.edges[edge].outgoing;
     return next ? *next : kAbsent;
   }
-  std::uint32_t Target(std::uint32_t edge) const { return flow.edges[edge].to.value; }
+  std::uint32_t Target(std::uint32_t, std::uint32_t edge) const { return flow.edges[edge].to.value; }
 };
 struct IndexedSuccessors {
   std::span<const std::uint32_t> offsets, edges;
@@ -33,7 +34,7 @@ struct IndexedSuccessors {
   std::uint32_t Next(std::uint32_t node, std::uint32_t edge) const {
     return edge + 1 == offsets[node + 1] ? kAbsent : edge + 1;
   }
-  std::uint32_t Target(std::uint32_t edge) const { return connections[edges[edge]].to.value; }
+  std::uint32_t Target(std::uint32_t, std::uint32_t edge) const { return connections[edges[edge]].to.value; }
 };
 struct ValueSuccessors {
   const analysis::ValueProgram& graph;
@@ -46,7 +47,20 @@ struct ValueSuccessors {
     const auto& block = graph.blocks[node];
     return edge + 1 == block.first_edge.value + block.edge_count ? kAbsent : edge + 1;
   }
-  std::uint32_t Target(std::uint32_t edge) const { return graph.edges[edge].target.value; }
+  std::uint32_t Target(std::uint32_t, std::uint32_t edge) const { return graph.edges[edge].target.value; }
+};
+struct ExceptionSuccessors {
+  const analysis::ExceptionFlow& flow;
+  std::size_t Size() const { return flow.nodes.size(); }
+  std::uint32_t First(std::uint32_t node) const {
+    return flow.nodes[node].successor_count ? 0 : kAbsent;
+  }
+  std::uint32_t Next(std::uint32_t node, std::uint32_t edge) const {
+    return edge + 1 == flow.nodes[node].successor_count ? kAbsent : edge + 1;
+  }
+  std::uint32_t Target(std::uint32_t node, std::uint32_t edge) const {
+    return flow.nodes[node].successors[edge].target.value;
+  }
 };
 
 // Iterative Tarjan borrows outgoing rows. Reverse the component numbering:
@@ -86,7 +100,7 @@ FlowCycles SolveCycles(const Adjacency& graph, TreeCheckBudget& budget) {
       auto& frame = search[depth - 1];
       auto& node = nodes[frame.node];
       if (frame.edge != kAbsent) {
-        const auto target = graph.Target(frame.edge);
+        const auto target = graph.Target(frame.node, frame.edge);
         frame.edge = graph.Next(frame.node, frame.edge);
         node.self |= target == frame.node;
         const auto& other = nodes[target];
@@ -198,6 +212,23 @@ std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
   }
   RequireTree(next == graph.edges.size(), TreeStructureError::kTarget);
   return SolveCycles(ValueSuccessors{graph}, budget);
+} catch (TreeStructureError error) { return error; }
+  catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit; }
+  catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }
+
+std::variant<FlowCycles, TreeStructureError> AnalyzeFlowCycles(
+    const analysis::ExceptionFlow& flow, analysis::SemanticBudget allowance) try {
+  TreeCheckBudget budget(allowance);
+  RequireTree(flow.nodes.size() < kAbsent, TreeStructureError::kResourceLimit);
+  for (const auto& node : flow.nodes) {
+    budget.Step();
+    RequireTree(node.successor_count <= node.successors.size(), TreeStructureError::kTarget);
+    for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
+      budget.Step();
+      RequireTree(edge.target.value < flow.nodes.size(), TreeStructureError::kTarget);
+    }
+  }
+  return SolveCycles(ExceptionSuccessors{flow}, budget);
 } catch (TreeStructureError error) { return error; }
   catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit; }
   catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }

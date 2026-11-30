@@ -24,8 +24,11 @@ struct CommitWrite {
 };
 struct AmbiguousCommit {};
 using ReachingCommit = std::variant<std::monostate, ExceptionNodeId, AmbiguousCommit>;
+enum class InstallDemandKind { kInstallation, kClass };
 struct InstallRead {
-  PrivateNameInstallCheck check;
+  ExceptionNodeId observer;
+  ExceptionNodeId origin;
+  InstallDemandKind kind;
   EnvironmentFrameId frame;
   InstructionId site{};
 };
@@ -62,7 +65,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget,
     std::optional<ExceptionNodeId> selected_write, std::span<const EnvironmentSlotCheck> checks,
-    std::span<const PrivateNameInstallCheck> install_checks) {
+    std::span<const PrivateNameInstallCheck> install_checks,
+    std::span<const PrivateNameClassObservation> class_observations) {
   try {
     detail::IdfScratch memory{budget.bytes};
     auto work = budget.work;
@@ -134,25 +138,39 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       return allocation ? frames.After(*allocation) : std::nullopt;
     };
     std::pmr::vector<InstallRead> install_reads(&memory);
-    install_reads.reserve(install_checks.size());
-    for (const auto& check : install_checks) {
-      step();
-      const auto before = [&](ExceptionNodeId id) {
-        return id.value < flow.nodes.size() && flow.nodes[id.value].phase == ExceptionPhase::kBefore &&
-            flow.nodes[id.value].instruction.value < flow.instructions.size() && frames.Before(id);
-      };
-      if (!before(check.installation) || !before(check.observer) ||
-          !CreatesPrivateNames(flow.instructions[flow.nodes[check.installation.value].instruction.value]))
-        return Error::kInput;
-      if (const auto owner = local_frame(check.installation)) {
-        install_reads.push_back({check, *owner});
+    if (install_checks.size() > UINT32_MAX ||
+        class_observations.size() > UINT32_MAX - install_checks.size()) return Error::kResourceLimit;
+    install_reads.reserve(install_checks.size() + class_observations.size());
+    const auto valid_phase = [&](ExceptionNodeId id, ExceptionPhase phase) {
+      return id.value < flow.nodes.size() && flow.nodes[id.value].phase == phase &&
+          flow.nodes[id.value].instruction.value < flow.instructions.size() && frames.Before(id);
+    };
+    const auto add_install = [&](ExceptionNodeId observer, ExceptionNodeId origin, InstallDemandKind kind) {
+      if (const auto owner = local_frame(origin)) {
+        install_reads.push_back({observer, origin, kind, *owner});
         cells.push_back({*owner, 0, CellKind::kInstallation});
       }
+    };
+    for (const auto& check : install_checks) {
+      step();
+      if (!valid_phase(check.installation, ExceptionPhase::kBefore) ||
+          !valid_phase(check.observer, ExceptionPhase::kBefore) ||
+          !CreatesPrivateNames(flow.instructions[flow.nodes[check.installation.value].instruction.value]))
+        return Error::kInput;
+      add_install(check.observer, check.installation, InstallDemandKind::kInstallation);
+    }
+    for (const auto& observation : class_observations) {
+      step();
+      if (!valid_phase(observation.class_commit, ExceptionPhase::kCommit) ||
+          !valid_phase(observation.observer, ExceptionPhase::kBefore) ||
+          !std::holds_alternative<ClassCreation>(
+              flow.instructions[flow.nodes[observation.class_commit.value].instruction.value].operation))
+        return Error::kInput;
+      add_install(observation.observer, observation.class_commit, InstallDemandKind::kClass);
     }
     std::sort(install_reads.begin(), install_reads.end(), [&](const auto& a, const auto& b) {
       step();
-      return std::pair(a.check.observer, a.check.installation) <
-          std::pair(b.check.observer, b.check.installation);
+      return std::tuple(a.observer, a.origin, a.kind) < std::tuple(b.observer, b.origin, b.kind);
     });
     if (cells.empty()) return finish();
     std::size_t private_creations = 0, class_creations = 0;
@@ -274,7 +292,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           read.reads[read.read_count++] = *reg({use.frame, 0, CellKind::kClass});
         site(instruction.pc, read);
       }
-      while (next_install < install_reads.size() && install_reads[next_install].check.observer.value == n) {
+      while (next_install < install_reads.size() && install_reads[next_install].observer.value == n) {
         step();
         auto& demand = install_reads[next_install++];
         RegisterEffect read;
@@ -406,9 +424,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       memory.Retain(result.private_classes.capacity() * sizeof(PrivateNameClassSite));
     }
     if (!install_reads.empty() && !unresolved_private_write) {
-      if (install_reads.size() > memory.Available() / sizeof(PrivateNameInstalled)) return Error::kResourceLimit;
-      result.private_installed.reserve(install_reads.size());
+      if (install_checks.size() > memory.Available() / sizeof(PrivateNameInstalled)) return Error::kResourceLimit;
+      result.private_installed.reserve(install_checks.size());
       memory.Retain(result.private_installed.capacity() * sizeof(PrivateNameInstalled));
+      if (class_observations.size() > memory.Available() / sizeof(PrivateNameClassInstallation))
+        return Error::kResourceLimit;
+      result.observed_installations.reserve(class_observations.size());
+      memory.Retain(result.observed_installations.capacity() * sizeof(PrivateNameClassInstallation));
     }
     next_install = 0;
     const auto installations_before_next_slot = [&] {
@@ -420,9 +442,12 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         if (read.ordinal != 0) throw Error::kCorrespondence;
         if (unresolved_private_write || reaching[read.value.value] != kCommit) continue;
         const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[read.value.value]);
-        if (commit && flow.nodes[commit->value].instruction ==
-            flow.nodes[demand.check.installation.value].instruction)
-          result.private_installed.push_back({demand.check, demand.frame, *commit});
+        if (!commit) continue;
+        if (demand.kind == InstallDemandKind::kClass) {
+          result.observed_installations.push_back({{demand.origin, demand.observer}, demand.frame, *commit});
+        } else if (flow.nodes[commit->value].instruction == flow.nodes[demand.origin.value].instruction) {
+          result.private_installed.push_back({{demand.origin, demand.observer}, demand.frame, *commit});
+        }
       }
     };
     std::optional<ExceptionNodeId> current_installation;

@@ -175,10 +175,11 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
           cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
-        // This is a candidate from the original graph. Keep the refusal until
-        // aliasing, capture ownership and the first observer are established.
+        // Explicit module stores are only some of the uses of the class.
+        // Keep the refusal until aliases and earlier observers are covered.
         if (site && HasPrivateNameCandidate(file,header,index,method.offset,*site,{bytes,budget.work}))
-          failure->kind = analysis::SemanticError::kUnprovedPrivateNameLifetime;
+          failure->kind = site->module_stores.empty() ? analysis::SemanticError::kUnprovedPrivateNameLifetime
+                                                    : analysis::SemanticError::kUnprovedPrivateNameObservers;
       }
       return FunctionFileFailure{*error};
     }

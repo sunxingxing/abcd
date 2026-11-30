@@ -1,10 +1,15 @@
 #include "environment_cleanup.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
+
+#include "abcd/analysis/detail/register_identities.h"
+#include "abcd/analysis/detail/register_transport.h"
+#include "flow_cycles.h"
 
 namespace abcd::source {
 namespace {
@@ -30,7 +35,7 @@ class Quota {
   template<class T> void Reserve(std::vector<T>& values, std::size_t count) {
     Admit(count,sizeof(T)); values.reserve(count); Admit(values.capacity()-count,sizeof(T));
   }
-  template<class T> void Array(std::vector<T>& values, std::size_t count) {
+  template<class T> void Size(std::vector<T>& values, std::size_t count) {
     Reserve(values,count); Step(count); values.resize(count);
   }
   SemanticBudget Remaining() const { return left_; }
@@ -44,8 +49,85 @@ const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
   return names ? std::get_if<CreatePrivateNames>(names) : nullptr;
 }
 
+std::vector<PrivateNameClassObservation> FindClassModuleStores(
+    const ExceptionFlow& flow, std::size_t module_stores, Quota& owner) {
+  if (!module_stores) return {};
+  Quota quota(owner.Remaining());
+  Require(flow.frame.has_value(),Error::kOwnership);
+  IdfQuota ssa_work{quota.Remaining().work};
+  auto built = ExceptionSsa::Build(flow,flow.frame->registers,ssa_work,{quota.Remaining().bytes});
+  auto* ssa = std::get_if<ExceptionSsa>(&built);
+  if (!ssa) {
+    throw std::visit([](const auto& item) {
+      using T = std::decay_t<decltype(item)>;
+      if constexpr (requires { T::kResourceLimit; T::kWorkLimit; }) {
+        if (item == T::kResourceLimit) return Error::kResourceLimit;
+        if (item == T::kWorkLimit) return Error::kWorkLimit;
+      } else if constexpr (std::is_same_v<T,RegisterUseFailure>) {
+        if (item.kind == RegisterUseError::kResourceLimit) return Error::kResourceLimit;
+        if (item.kind == RegisterUseError::kWorkLimit) return Error::kWorkLimit;
+      }
+      return Error::kOwnership;
+    },built);
+  }
+  quota.Admit(ssa->AllocatedBytes(),1); quota.Step(ssa_work.Consumed());
+  const auto reads = ssa->AllReads();
+  const auto roots = analysis::detail::IndexRegisterIdentities(*ssa,quota,[&](const auto& add) {
+    const auto lookup_work = std::bit_width(ssa->Values().size()) + 1;
+    for (const auto& read : reads) {
+      quota.Step();
+      const auto& node = flow.nodes[read.instruction.value];
+      const auto& op = flow.instructions[node.instruction.value].operation;
+      if (read.ordinal || node.phase != ExceptionPhase::kBefore || !analysis::detail::RegisterTransport(op)) continue;
+      for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
+        quota.Step();
+        if (arc.kind != ExceptionArcKind::kNormal) continue;
+        const auto& commit = flow.nodes[arc.target.value];
+        Require(commit.phase == ExceptionPhase::kCommit && commit.instruction == node.instruction,Error::kOwnership);
+        quota.Step(lookup_work);
+        const auto write = ssa->Write(arc.target);
+        Require(write.has_value(),Error::kOwnership);
+        add(read.value,*write);
+      }
+    }
+  });
+  std::vector<PrivateNameClassObservation> result;
+  quota.Reserve(result,module_stores);
+  for (const auto& read : reads) {
+    quota.Step();
+    const auto& observer = flow.nodes[read.instruction.value];
+    if (read.ordinal || observer.phase != ExceptionPhase::kBefore ||
+        !std::holds_alternative<ModuleStore>(flow.instructions[observer.instruction.value].operation)) continue;
+    const auto root = roots.roots[read.value.value];
+    if (!root) continue;
+    const auto* defined = std::get_if<InstructionValue>(&ssa->Values()[root->value].origin);
+    if (!defined) continue;
+    const auto& node = flow.nodes[defined->instruction.value];
+    if (node.phase == ExceptionPhase::kCommit &&
+        std::holds_alternative<ClassCreation>(flow.instructions[node.instruction.value].operation))
+      result.push_back({{defined->instruction.value},{read.instruction.value}});
+  }
+  if (!result.empty()) {
+    // One static class definition can produce different objects on different
+    // loop visits. Acyclic class commits prove unique execution even if the
+    // rest of the method contains loops or other class creations.
+    auto analyzed = AnalyzeFlowCycles(flow,quota.Remaining());
+    const auto* cycles = std::get_if<FlowCycles>(&analyzed);
+    if (!cycles)
+      throw std::get<TreeStructureError>(analyzed) == TreeStructureError::kWorkLimit ?
+          Error::kWorkLimit : Error::kResourceLimit;
+    quota.Step(cycles->work);
+    quota.Step(result.size());
+    std::erase_if(result,[&](const auto& site) { return cycles->cyclic[site.class_commit.value]; });
+  }
+  owner.Step(quota.Work());
+  owner.Admit(result.capacity(),sizeof(PrivateNameClassObservation));
+  return result;
+}
+
 std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flow,
-    const EnvironmentFrames& frames, std::size_t creation_count, Quota& quota) {
+    const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
+    std::size_t creation_count, std::size_t module_stores, Quota& quota) {
   struct Site { ExceptionNodeId before; const PushEnvironment* frame; };
   std::vector<Site> sites;
   quota.Reserve(sites,creation_count);
@@ -72,14 +154,32 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   for (const auto& site : sites)
     for (std::uint16_t slot = 0; slot < site.frame->slots; ++slot)
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
-  auto writes = Take<EnvironmentSlotWrites>(AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks));
+  const auto class_observers = FindClassModuleStores(flow,module_stores,quota);
+  auto writes = Take<EnvironmentSlotWrites>(
+      AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_observers));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
+  std::vector<std::pair<ExceptionNodeId,abc::CodeOffset>> publications;
+  quota.Reserve(publications,writes.observed_installations.size());
+  for (const auto& event : writes.observed_installations) {
+    quota.Step();
+    const auto phase = before[flow.nodes[event.commit.value].instruction.value];
+    if (!phase) continue;
+    const auto origin = std::lower_bound(writes.private_classes.begin(),writes.private_classes.end(),*phase,
+        [&](const auto& site, ExceptionNodeId id) { quota.Step(); return site.installation < id; });
+    if (origin == writes.private_classes.end() || origin->installation != *phase ||
+        origin->frame != event.frame || origin->class_commit != event.observation.class_commit) continue;
+    publications.emplace_back(*phase,flow.instructions[flow.nodes[event.observation.observer.value].instruction.value].pc);
+  }
+  std::sort(publications.begin(),publications.end(),[&](const auto& a, const auto& b) {
+    quota.Step(); return a < b;
+  });
   std::vector<PrivateNamePreparation> result;
   quota.Reserve(result,sites.size());
   // The frame observations and the slot solver's results are in phase order.
   // Join them once for all installations, including multiple classes in a method.
   auto site = sites.begin();
   auto use = writes.uses.begin();
+  auto publication = publications.begin();
   for (const auto& candidate : writes.private_classes) {
     quota.Step();
     while (site != sites.end() && site->before < candidate.installation) {
@@ -91,7 +191,16 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     Require(creation != nullptr,Error::kOwnership);
     const auto& class_site = flow.instructions[flow.nodes[candidate.class_commit.value].instruction.value];
     auto& prepared = result.emplace_back(PrivateNamePreparation{
-        installation.pc,*creation,*site->frame,{},class_site.pc});
+        installation.pc,*creation,*site->frame,{},class_site.pc,{}});
+    const auto first_publication = publication;
+    while (publication != publications.end() && publication->first == candidate.installation) {
+      quota.Step(); ++publication;
+    }
+    quota.Reserve(prepared.module_stores,publication-first_publication);
+    for (auto item = first_publication; item != publication; ++item) {
+      quota.Step();
+      prepared.module_stores.push_back(item->second);
+    }
     quota.Reserve(prepared.direct_domains,site->frame->slots);
     quota.Step(site->frame->slots);
     // These domains describe direct effects only. Calling a closure that
@@ -133,15 +242,17 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     std::vector<std::optional<HandlerId>> owners;
     std::vector<std::optional<InstructionId>> allocations;
     std::vector<std::uint8_t> referenced;
-    quota.Array(before,flow.instructions.size()); quota.Array(owners,flow.instructions.size());
-    quota.Array(referenced,body.handlers.size());
-    std::size_t private_creations = 0;
+    quota.Size(before,flow.instructions.size()); quota.Size(owners,flow.instructions.size());
+    quota.Size(referenced,body.handlers.size());
+    std::size_t private_creations = 0, module_stores = 0;
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
       quota.Step(); const auto& node = flow.nodes[i];
       if (node.phase != ExceptionPhase::kBefore) continue;
       Require(node.instruction.value < before.size() && !before[node.instruction.value],Error::kHandler);
       before[node.instruction.value] = ExceptionNodeId{static_cast<std::uint32_t>(i)};
-      private_creations += PrivateCreation(flow.instructions[node.instruction.value].operation) != nullptr;
+      const auto& op = flow.instructions[node.instruction.value].operation;
+      private_creations += PrivateCreation(op) != nullptr;
+      module_stores += std::holds_alternative<ModuleStore>(op);
     }
     std::optional<EnvironmentFrames> frames;
     std::optional<EnvironmentFlow> environments;
@@ -154,7 +265,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       environments.emplace(Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(
           flow, {quota.Remaining().bytes}, ExceptionEnvironmentUse::kExact)));
       quota.Admit(environments->allocated_bytes,1); quota.Step(environments->instruction_visits);
-      quota.Array(allocations,environments->environments.Size());
+      quota.Size(allocations,environments->environments.Size());
       for (const auto& allocation : environments->allocations) {
         quota.Step();
         Require(allocation.environment.value < allocations.size() && allocation.instruction < flow.nodes.size(),Error::kOwnership);
@@ -268,10 +379,11 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     result.bytes_ = sizeof(EnvironmentCleanup) + result.handlers_.capacity()*sizeof(CleanupHandler) + result.pops_.capacity()*sizeof(CleanupPop) +
         result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     if (frames) {
-      result.private_names_ = PreparePrivateNames(flow,*frames,private_creations,quota);
+      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,quota);
       result.bytes_ += result.private_names_.capacity()*sizeof(PrivateNamePreparation);
       for (const auto& site : result.private_names_) {
         quota.Step(); result.bytes_ += site.direct_domains.capacity()*sizeof(ValueKinds);
+        result.bytes_ += site.module_stores.capacity()*sizeof(abc::CodeOffset);
       }
     }
     result.work_ = quota.Work(); return result;

@@ -17,5 +17,7 @@ struct FlowCycles {
     const RecoveryFlow&,analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
     const analysis::ValueProgram&,analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<FlowCycles,TreeStructureError> AnalyzeFlowCycles(
+    const analysis::ExceptionFlow&,analysis::SemanticBudget = {});
 }
 #endif
