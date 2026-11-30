@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -40,17 +40,104 @@ async function observe(fn, allowance, failAt) {
   return events;
 }
 
+function observeNested(fn, [outer, middle, inner, deep, skip], fault) {
+  const events = [];
+  const thrown = new Error(fault);
+  const selected = new Error('selected');
+  const event = (name, args, result) => {
+    events.push([name, ...args]);
+    assert.ok(events.length < 150);
+    if (name === fault) throw thrown;
+    return result;
+  };
+  const input = {
+    outer(i) { return event('outer', [i], i < outer); },
+    middle(i, j) { return event('middle', [i, j], j < middle); },
+    inner(i, j, k) { return event('inner', [i, j, k], k < inner); },
+    deep(i, j, k, n) { return event('deep', [i, j, k, n], n < deep); },
+    skip(i, j, k, n) { return event('skip', [i, j, k, n], n === skip); },
+    visit(...args) { event('visit', args); },
+    before(...args) { event('before', args); },
+    cleanup(...args) { event('cleanup', args); },
+    stop(...args) { return event('stop', args, selected); },
+    done() { return event('done', [], 'completed'); },
+  };
+  try {
+    const value = fn(input);
+    return {value: value === selected ? 'selected' : value, events};
+  } catch (error) {
+    assert.ok(error === selected || error === thrown);
+    return {thrown: error === selected ? 'selected' : fault, events};
+  }
+}
+
+async function compareNestedTerminals(directory) {
+  const variants = [
+    ['return', 'if (!x.inner(i,j,k)) return x.stop(i,j,k);', 'middle'],
+    ['throw', 'if (!x.inner(i,j,k)) throw x.stop(i,j,k);', 'middle'],
+    ['prefix', 'if (!x.inner(i,j,k)) { x.before(i,j,k); return x.stop(i,j,k); }', 'middle'],
+    ['outer', 'if (!x.inner(i,j,k)) return x.stop(i,j,k);', 'outer'],
+    ['finally', 'try { if (!x.inner(i,j,k)) return x.stop(i,j,k); } finally { x.cleanup(i,j,k); }', 'middle'],
+  ];
+  let comparisons = 0;
+  for (const [name, terminal, owner] of variants) {
+    const source = `export function run(x) {
+      outer: for (let i = 0; x.outer(i); i++) {
+        middle: for (let j = 0; x.middle(i,j); j++) {
+          for (let k = 0; ; k++) {
+            ${terminal}
+            for (let n = 0; x.deep(i,j,k,n); n++) {
+              if (x.skip(i,j,k,n)) continue ${owner};
+              x.visit(i,j,k,n);
+            }
+          }
+        }
+      }
+      return x.done();
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `private-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 24]) for (const level of [0, 2]) {
+      const label = `${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      if (name === 'finally' && !row?.source_complete) {
+        assert.ok(row?.source_failure?.causes.some(cause => cause.domain === 'abcd::source::ExceptionControlError'));
+        assert.equal(row.source, undefined, 'a protected terminal needs a proof of cleanup ownership');
+        continue;
+      }
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const limits of [[0, 2, 2, 3, 1], [2, 0, 1, 3, 1], [2, 2, 0, 3, 1],
+        [2, 2, 2, 3, 1], [2, 2, 2, 3, -1], [2, 2, 2, 0, -1]]) {
+        for (const fault of ['', 'outer', 'middle', 'inner', 'deep', 'skip', 'visit', 'before', 'cleanup', 'stop', 'done']) {
+          assert.deepEqual(observeNested(recovered, limits, fault), observeNested(original, limits, fault),
+            `${label} ${limits} ${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
   copyFileSync(fixture, source);
   const oracle = await import(pathToFileURL(source));
-  let comparisons = 0;
+  let comparisons = await compareNestedTerminals(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, fixture]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    execFileSync(engine, [abc, output, '--value-source', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));

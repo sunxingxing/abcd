@@ -307,6 +307,27 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       if (remaining[target.value] == 0) throw ControlError::kInvalidGraph;
       --remaining[target.value];
       if (remaining[target.value] != 0 || mixed[target.value]) continue;
+      const auto origin = loops.owners[edge.source.value];
+      if (derive_follow && graph.Kind() == ControlViewKind::kNormal &&
+          abrupt[target.value] && origin && *origin != loop) {
+        // An absorbed private return or throw has no continuation into the
+        // enclosing loop. Keep its complete single-entry chain in the
+        // source's own loop, so it cannot become an intermediate loop exit.
+        // Normal control proves direct completion. Projected abrupt ports
+        // need separate proof of any intervening cleanup or protected scope.
+        // The terminal index bounds this to nodes adopted by their only edge.
+        for (auto part = target;;) {
+          quota.Work();
+          if (!abrupt[part.value] || preserving[part.value] || !outside(*origin, loops.owners[part.value]))
+            throw ControlError::kLoopExits;
+          loops.owners[part.value] = origin;
+          const auto& step = graph.Node(part);
+          if (!step.arc_count) break;
+          part = graph.Arc(step.first_arc).target;
+        }
+        --destinations;
+        continue;
+      }
       loops.owners[target.value] = owner;
       if (derive_follow) --destinations;
       for (std::uint8_t e = 0; e < node.arc_count; ++e)
