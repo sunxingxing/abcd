@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 私有类初始化器的观察点（2026-12-01）
+
+- 隐藏实例初始化器的同一槽写入需要到达私有名安装和已验证的类观察点。
+  旧代码只对直接导出类的实参核对槽，遗漏了同一类在别的路径上直接构造，
+  或经已证明归属的原型和成员间接暴露。继续复用原始寄存器 SSA 的类及
+  原型身份，在原有槽 SSA 请求中查询所涉及的槽。直接导出仍单独记录，
+  同一类、同一安装的观察结果有分歧时撤回精确写入事实。
+- 将发布原型和实际构造分别放在独立分支。另一个分支保留原初始化器并导出类，
+  两个正例都保留槽身份，只在前一分支覆盖槽的反例撤回身份。原型发布的负例
+  在基线复现错误保留。200/201/402 类的已有扩展测试与两份 SDK 编译的
+  O0/O2 类观察见证保持通过。Release 9 项通过。
+- `yocto-queue` 保留类 PC 61、私有安装 PC 135、模块导出 PC 153 与隐藏槽 3
+  的关联。原始方法 `99407` 的三个私有定义位于 PC 1、10、19，分别写入槽 0、1、2。
+  探针通过原有异常 SSA 核对三处定义的对象均为入口 `this`，字段槽均选中捕获帧。
+  正式恢复仍需将这些定义接入同一类字段计划，核对间接闭包写入、发布后生命周期
+  和原始效果顺序。
+- 1/8 worker 定向复验中，257 条状态、246 份源码字节、23 阶段调用及校验次数
+  全部保持一致，峰值 RSS 为 47,661,056 和 65,896,448 B。`yocto-queue` 仍为部分恢复。
+
+[阶段回归](../../../tests/unit/source/environment_cleanup_test.cc) ·
+[真实字段探针](../../../artifacts/decompile/repo-dynamic-097-initializer-observers/field-receivers.log) ·
+[编译夹具和真实类观察](../../../artifacts/decompile/repo-dynamic-097-initializer-observers/direct-uses.log) ·
+[匹配对照](../../../artifacts/decompile/repo-dynamic-097-initializer-observers/compare.txt)
+
 ## 外部动态语料 · f0960 XXTEA 的独立求值候选回退（2026-12-01）
 
 - **共同原因。** `81761/XXTEA` 的 `utf8DecodeLongString`（82434）在原

@@ -504,8 +504,6 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   if (!stored_members.empty())
     for (auto& observation : class_uses.observations) {
       quota.Step();
-      if (!std::binary_search(class_uses.class_module_stores.begin(),class_uses.class_module_stores.end(),
-          observation.observer,ordered)) continue;
       const auto matches = std::ranges::equal_range(stored_members,observation.class_commit,ordered,&MemberStore::klass);
       // The existing constructor route consumes one hidden initializer slot.
       // Multiple candidate cells need a separate ownership decision first.
@@ -515,14 +513,14 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   auto writes = Take<EnvironmentSlotWrites>(
       AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
-  struct Publication {
+  struct ClassObservation {
     ExceptionNodeId installation;
     abc::CodeOffset pc;
     std::optional<LexicalSlot> retained_slot;
     std::optional<ExceptionNodeId> retained_write;
+    bool publishes_class;
   };
-  std::vector<Publication> publications;
-  quota.Reserve(publications,writes.observed_installations.size());
+  std::vector<ClassObservation> observations;
   std::vector<std::pair<abc::CodeOffset,abc::CodeOffset>> covered;
   quota.Reserve(covered,writes.observed_installations.size());
   for (const auto& event : writes.observed_installations) {
@@ -536,18 +534,21 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const auto& observer = flow.instructions[flow.nodes[event.observation.observer.value].instruction.value];
     const auto& klass = flow.instructions[flow.nodes[event.observation.class_commit.value].instruction.value];
     covered.emplace_back(klass.pc,observer.pc);
-    // A store can observe the prototype without publishing the class value.
-    if (std::holds_alternative<ModuleStore>(observer.operation) &&
+    const bool publishes_class = std::holds_alternative<ModuleStore>(observer.operation) &&
         std::binary_search(class_uses.class_module_stores.begin(),class_uses.class_module_stores.end(),
-            event.observation.observer,[&](auto a, auto b) { quota.Step(); return a < b; }))
-      publications.push_back({*phase,observer.pc,event.observation.retained_slot,event.retained_write});
+            event.observation.observer,ordered);
+    // A prototype or member can supply the class indirectly. Reuse the slot
+    // write at every covered observer, regardless of how it reaches the class.
+    if (publishes_class || event.observation.retained_slot)
+      quota.Append(observations,ClassObservation{*phase,observer.pc,event.observation.retained_slot,
+          event.retained_write,publishes_class});
   }
   std::sort(covered.begin(),covered.end(),[&](const auto& a, const auto& b) { quota.Step(); return a < b; });
   const auto is_covered = [&](abc::CodeOffset klass, abc::CodeOffset observer) {
     return std::binary_search(covered.begin(),covered.end(),std::pair(klass,observer),
         [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
   };
-  std::sort(publications.begin(),publications.end(),[&](const auto& a, const auto& b) {
+  std::sort(observations.begin(),observations.end(),[&](const auto& a, const auto& b) {
     quota.Step(); return std::pair(a.installation,a.pc) < std::pair(b.installation,b.pc);
   });
   std::vector<PrivateNamePreparation> result;
@@ -556,7 +557,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   // Join them once for all installations, including multiple classes in a method.
   auto site = sites.begin();
   auto use = writes.uses.begin();
-  auto publication = publications.begin();
+  auto observation = observations.begin();
   std::vector<ExceptionNodeId> installations;
   std::vector<MemberStore> reaching_stores;
   if (!stored_members.empty()) quota.Reserve(installations,writes.private_classes.size());
@@ -572,22 +573,17 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const auto& class_site = flow.instructions[flow.nodes[candidate.class_commit.value].instruction.value];
     auto& prepared = result.emplace_back(PrivateNamePreparation{
         installation.pc,*creation,*site->frame,{},class_site.pc,site->allocation,{},{}});
-    const auto first_publication = publication;
-    while (publication != publications.end() && publication->installation == candidate.installation) {
-      quota.Step(); ++publication;
+    std::optional<LexicalSlot> observed_slot;
+    std::optional<ExceptionNodeId> observed_write;
+    if (observation != observations.end() && observation->installation == candidate.installation) {
+      observed_slot = observation->retained_slot;
+      observed_write = observation->retained_write;
     }
-    quota.Reserve(prepared.module_stores,publication-first_publication);
-    std::optional<LexicalSlot> published_slot;
-    std::optional<ExceptionNodeId> published_write;
-    if (first_publication != publication) {
-      published_slot = first_publication->retained_slot;
-      published_write = first_publication->retained_write;
-    }
-    for (auto item = first_publication; item != publication; ++item) {
+    for (; observation != observations.end() && observation->installation == candidate.installation; ++observation) {
       quota.Step();
-      prepared.module_stores.push_back(item->pc);
-      Require(item->retained_slot==published_slot,Error::kOwnership);
-      if (item->retained_write!=published_write) published_write.reset();
+      if (observation->publishes_class) quota.Append(prepared.module_stores,observation->pc);
+      Require(observation->retained_slot==observed_slot,Error::kOwnership);
+      if (observation->retained_write!=observed_write) observed_write.reset();
     }
     quota.Reserve(prepared.direct_domains,site->frame->slots);
     quota.Step(site->frame->slots);
@@ -604,9 +600,9 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
         if (!stored_members.empty() && use->unique_write) {
           const MemberStore storage{candidate.class_commit,*use->unique_write,use->slot};
           if (std::binary_search(stored_members.begin(),stored_members.end(),storage,ordered) &&
-              (published_slot!=use->slot || published_write==use->unique_write)) {
+              (observed_slot!=use->slot || observed_write==use->unique_write)) {
             quota.Append(reaching_stores,storage);
-            if (published_slot==use->slot) prepared.retained_member_slot = use->slot;
+            if (observed_slot==use->slot && !prepared.module_stores.empty()) prepared.retained_member_slot = use->slot;
           }
         }
       }

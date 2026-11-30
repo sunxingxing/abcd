@@ -36,7 +36,9 @@ enum class ReceiverUse {
   kPrototypeMethod, kNestedCaptureHome, kRepeatedReadHome, kForeignHome, kPrototypeEscape,
   kMixedPrototypeEscape, kLatePrototypeEscape, kMemberEscape, kLateMemberEscape,
   kNestedMemberEscape, kMemberCall, kMixedMemberEscape, kAccessorResultEscape, kAccessorResultHome,
-  kLocalMemberStore, kLocalMemberRead, kMemberStoreToAncestor, kReplacedMemberStore, kMemberOverwrittenAfterInstall
+  kLocalMemberStore, kLocalMemberRead, kMemberStoreToAncestor, kReplacedMemberStore, kMemberOverwrittenAfterInstall,
+  kPrototypePublishedFirst, kPrototypePublishesReplacedInitializer,
+  kConstructorCalledFirst, kConstructorCallsReplacedInitializer
 };
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
@@ -55,7 +57,12 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
   const bool member_observed = use == ReceiverUse::kMemberEscape || use == ReceiverUse::kLateMemberEscape ||
       use == ReceiverUse::kNestedMemberEscape || use == ReceiverUse::kMemberCall ||
       use == ReceiverUse::kMixedMemberEscape;
-  const bool lexical_member = use == ReceiverUse::kLocalMemberStore || use == ReceiverUse::kLocalMemberRead ||
+  const bool prototype_published_first = use == ReceiverUse::kPrototypePublishedFirst ||
+      use == ReceiverUse::kPrototypePublishesReplacedInitializer;
+  const bool constructor_called_first = use == ReceiverUse::kConstructorCalledFirst ||
+      use == ReceiverUse::kConstructorCallsReplacedInitializer;
+  const bool early_observer = prototype_published_first || constructor_called_first;
+  const bool lexical_member = early_observer || use == ReceiverUse::kLocalMemberStore || use == ReceiverUse::kLocalMemberRead ||
       use == ReceiverUse::kMemberStoreToAncestor || use == ReceiverUse::kReplacedMemberStore ||
       use == ReceiverUse::kMemberOverwrittenAfterInstall;
   constexpr std::uint8_t kLocalMemberCell = 0x10, kAncestorMemberCell = 0x11;
@@ -153,6 +160,22 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
     }
     tries.push_back({{begin},static_cast<std::uint32_t>(bytes.size()-begin),i,1});
+    if (early_observer) {
+      // One arm exposes or invokes the constructor. The other publishes the
+      // class with its original initializer still stored.
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),0});
+      const auto skip = bytes.size();
+      bytes.insert(bytes.end(),{op(abc::Opcode::kJEQZ_IMM8),0});
+      if (use == ReceiverUse::kPrototypePublishesReplacedInitializer || use == ReceiverUse::kConstructorCallsReplacedInitializer)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),kLocalMemberCell});
+      if (prototype_published_first)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kSTMODULEVAR_IMM8),1});
+      else
+        bytes.insert(bytes.end(),{op(abc::Opcode::kNEWOBJRANGE_IMM8_IMM8_V8),0,1,1});
+      bytes.insert(bytes.end(),{op(abc::Opcode::kPOPLEXENV),op(abc::Opcode::kRETURNUNDEFINED)});
+      bytes[skip+1] = static_cast<std::uint8_t>(bytes.size()-skip);
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
+    }
     if (use == ReceiverUse::kMemberOverwrittenAfterInstall)
       bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),kLocalMemberCell,
           op(abc::Opcode::kLDA_V8),1});
@@ -463,6 +486,19 @@ int main(int argc, char** argv) {
       if (read.prototype_key) test::Check(read.prototype_receivers_closed==expected);
     test::Check(site->retained_member_slot ==
         (use==ReceiverUse::kLocalMemberStore ? std::optional{analysis::LexicalSlot{1}} : std::nullopt));
+  }
+  for (const auto use : {ReceiverUse::kPrototypePublishedFirst,ReceiverUse::kPrototypePublishesReplacedInitializer,
+      ReceiverUse::kConstructorCalledFirst,ReceiverUse::kConstructorCallsReplacedInitializer}) {
+    const auto body = Body(1,Mutation::kPrivateClass,Publication::kAfterPop,use);
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5,0,{false,false,false,false}));
+    const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+    const auto& proof = std::get<EnvironmentCleanup>(result);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site && site->module_stores.size()==1);
+    if (use == ReceiverUse::kPrototypePublishedFirst || use == ReceiverUse::kConstructorCalledFirst)
+      test::Check(site->retained_member_slot==analysis::LexicalSlot{1});
+    else
+      test::Check(!site->retained_member_slot);
   }
   {
     const auto body = Body(1,Mutation::kPrivateClass,Publication::kNone,ReceiverUse::kLatePrototypeEscape);
