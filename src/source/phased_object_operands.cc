@@ -214,9 +214,11 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
          plan.cells && IsInitializedCellGuard(graph, *plan.cells, id))) continue;
     auto& caught = catches[allocation->value];
     if (!caught) {
-      // A nonthrowing creation cannot emit catch staging. This is the same
-      // representation obligation as native late-expression initialization.
-      if (phases.HasCatchCopies(id)) rejected[allocation->value] = 1;
+      // A nonthrowing allocation has no original throw port to host a local
+      // save. Uniform staging can share the enclosing catch state. All
+      // throwing members must still agree, and publication checks the value
+      // reaching every original throw port after the individual field saves.
+      if (phases.NeedsLocalStage(id)) rejected[allocation->value] = 1;
       caught = id;
     }
     if (!phases.SameCatch(id, *caught)) rejected[allocation->value] = 1;
@@ -302,7 +304,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     if (rejected[child.value]) rejected[parent.value] = 1;
     if (const auto caught = catches[child.value]) {
       auto& enclosing = catches[parent.value];
-      if ((!enclosing && phases.HasCatchCopies(*caught)) ||
+      if ((!enclosing && phases.NeedsLocalStage(*caught)) ||
           (enclosing && !phases.SameCatch(*caught, *enclosing))) rejected[parent.value] = 1;
       if (!enclosing) enclosing = caught;
     }
@@ -336,7 +338,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
         enclosing[id.value] = enclosing[allocations[definition.value]->value];
       }
       if (result.arguments[id.value]) {
-        if (catches[id.value] && phases.HasCatchCopies(*catches[id.value])) result.arguments[id.value].reset();
+        if (catches[id.value] && phases.NeedsLocalStage(*catches[id.value])) result.arguments[id.value].reset();
         else {
           if (!enclosing[id.value]) enclosing[id.value] = id;
           result.throwers[id.value] = catches[id.value];

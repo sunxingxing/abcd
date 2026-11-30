@@ -564,9 +564,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   }
   const auto less = [&](const Expected& a, const Expected& b) { budget.Step(); return a.query < b.query; };
   std::sort(observed.begin(), observed.end(), less);
-  // Newly projected close stores can refresh an existing slot before a loop
-  // returns to an implicit step. A second definition is equivalent only when
-  // both saves captured the same value, including the same dynamic producer.
+  // A verified save inside an expression can refresh an enclosing snapshot,
+  // just as a projected close store can refresh a loop snapshot. A second
+  // definition is equivalent only when both capture the same runtime value.
   std::optional<FlowCycles> cycles;
   const auto input_read = [&](const FlowDefinition& definition) -> std::optional<LiveBinding> {
     if (!definition.original) return {};
@@ -615,8 +615,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto* x = std::get_if<OriginalSavedDefinition>(&left.original->origin);
     const auto* y = std::get_if<OriginalSavedDefinition>(&right.original->origin);
     if (x && y && saved_receiver_read(left) && saved_receiver_read(right)) return true;
-    const bool saved = x && y && (!flow.original->close_exception_stages.empty() ||
-        !flow.original->forwarded_exception_stages.empty());
+    const bool saved = x && y;
     // Prefix saves already have a raw operand correspondence. Distinct
     // verified normal-result saves can share the same runtime value only
     // through their exact reads and the binding-version proof below.
