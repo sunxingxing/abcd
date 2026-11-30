@@ -251,6 +251,7 @@ enum class SemanticError : std::uint8_t {
   kSsa,
   kResourceLimit,
   kNonExecutableInstruction,
+  kUnnormalizedGeneratorEntry,
 };
 struct SemanticFailure {
   SemanticError kind;
@@ -258,6 +259,9 @@ struct SemanticFailure {
   std::variant<std::monostate, RegisterUseFailure, IdfError,
                DominatorError, SsaError> ssa_cause;
   std::optional<NonExecutableEvidence> non_executable;
+  // Input refusals that can be retained as source gaps account for lifting.
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work_units = 0;
 };
 // Default source recovery has no configured work cutoff. Keep the machine
 // counter range for accounting and legacy callers that explicitly request a

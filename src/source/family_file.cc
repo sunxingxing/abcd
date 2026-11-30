@@ -824,8 +824,10 @@ class FamilyReader {
           failed->allocated_bytes += budget_.bytes - bytes_;
           failed->work += budget_.work - work_;
         }
-        if (auto* failed = std::get_if<PhasedFlowFailure>(error); failed && IsOmittablePhasedFrame(*failed)) {
-          if (occurrence) failed->frame_slot_range = FindCloseSlotRange(failed->close_capture_demands, *occurrence);
+        if (auto* failed = std::get_if<PhasedFlowFailure>(error);
+            failed && (IsOmittablePhasedFrame(*failed) || failed->UnnormalizedGeneratorEntry())) {
+          if (occurrence && !failed->UnnormalizedGeneratorEntry())
+            failed->frame_slot_range = FindCloseSlotRange(failed->close_capture_demands, *occurrence);
           failed->allocated_bytes += budget_.bytes - bytes_;
           failed->work += budget_.work - work_;
         }
@@ -867,7 +869,12 @@ class FamilyReader {
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();
-      if (auto* input = std::get_if<FunctionInputFailure>(error))
+      if (auto* input = std::get_if<FunctionInputFailure>(error)) {
+        if (auto* failed = std::get_if<analysis::SemanticFailure>(&input->cause);
+            failed && failed->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry) {
+          failed->allocated_bytes += budget_.bytes - bytes_;
+          failed->work_units += budget_.work - work_;
+        }
         if (auto* failed = std::get_if<analysis::SemanticProofFailure>(&input->cause)) {
           if (owner && failed->definite_named_tdz) {
             Step(failed->work_units);
@@ -882,6 +889,7 @@ class FamilyReader {
           failed->allocated_bytes += budget_.bytes - bytes_;
           failed->work_units += budget_.work - work_;
         }
+      }
       Fail(*error);
     }
     auto function = std::get<FileFunction>(std::move(read));

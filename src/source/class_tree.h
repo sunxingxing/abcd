@@ -97,7 +97,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput&,
 struct ClassMemberOmission {
   ClassTreeContext context;
   std::variant<analysis::SemanticProofFailure, analysis::ExceptionInputFailure,
-      PhasedControlFailure, PhasedFlowFailure, MethodTimeout> failure;
+      PhasedControlFailure, PhasedFlowFailure, MethodTimeout, analysis::SemanticFailure> failure;
   abc::EntityOffset root;
   abc::EntityOffset method;
   std::optional<abc::EntityOffset> parent;
@@ -158,6 +158,9 @@ struct ClassMemberOmission {
             earlier->renewal->frame_join->frames == proof.renewal->frame_join->frames;
       }
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return false;
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::SemanticFailure>)
+        return !context.Constructor() && !later_body && working_pc && (method != root) == parent.has_value() &&
+            proof.kind == analysis::SemanticError::kUnnormalizedGeneratorEntry;
       else return proof.kind == analysis::SemanticProofError::kInternalValue;
     }, failure);
   }

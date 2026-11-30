@@ -40,6 +40,10 @@ struct PhasedFlowFailure {
   std::shared_ptr<const analysis::ExceptionBindingView> frame_bindings;
   std::vector<CloseCaptureDemand> close_capture_demands;
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
+  [[nodiscard]] const analysis::SemanticFailure* UnnormalizedGeneratorEntry() const {
+    const auto* failure = std::get_if<analysis::SemanticFailure>(&cause);
+    return failure && failure->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry ? failure : nullptr;
+  }
 };
 struct PhasedInputFailure {
   analysis::ExceptionInputFailure cause;

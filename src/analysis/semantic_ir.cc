@@ -632,6 +632,15 @@ InstructionLift LiftSemanticInstruction(const abc::BodyInstruction& site,
                                         const abc::FrameLayout* frame) {
   if (!SupportsSemantics(profile))
     return Fail(SemanticError::kUnsupportedProfile, site.offset);
+  if (site.decoded.opcode == Opcode::kCREATEGENERATOROBJ_V8 ||
+      site.decoded.opcode == Opcode::kCREATEASYNCGENERATOROBJ_V8) {
+    // Generator creation is owned by the callable's normalization proof.
+    // Retain a typed gap without admitting the raw object as a source value.
+    const auto registers = abc::GetRegisterAccesses(site.decoded, frame_size);
+    if (!std::holds_alternative<abc::RegisterAccesses>(registers))
+      return Fail(SemanticError::kMalformedInstruction, site.offset);
+    return Fail(SemanticError::kUnnormalizedGeneratorEntry, site.offset);
+  }
   if (site.decoded.opcode == Opcode::kGETUNMAPPEDARGS) {
     if (site.decoded.operand_count != 0)
       return Fail(SemanticError::kMalformedInstruction, site.offset);
@@ -838,8 +847,13 @@ SemanticResult BuildSemanticMethod(const abc::MethodBody& body,
   detail::SemanticLifter lifter{profile, frame_size, awaits, frame};
   for (const auto& site : body.instructions) {
     auto lifted = lifter.Lift(site);
-    if (const auto* failure = std::get_if<SemanticFailure>(&lifted))
+    if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
+      if (failure->kind == SemanticError::kUnnormalizedGeneratorEntry) {
+        failure->allocated_bytes = graph_bytes + instructions.capacity() * sizeof(SemanticInstruction);
+        failure->work_units = instructions.size() + 1;
+      }
       return *failure;
+    }
     instructions.push_back(std::get<SemanticInstruction>(std::move(lifted)));
   }
   if (!lifter.Complete())
