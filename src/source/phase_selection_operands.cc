@@ -1050,13 +1050,16 @@ class OperandSelections {
     const auto dispatch = reference && reference->separate_stages ? reference->reference.callee : execution;
     std::size_t prefix_count = 0;
     if (!reference) {
-      // Eager consumers need no synthetic callee. Canonical single use and
-      // inert intervals keep evaluation count and order; observable operands
-      // outside the selection retain their original snapshots. Reference/key
-      // and repeated-input obligations were checked by the shared shape.
+      operand_count_ = 0;
+      // Eager consumers need no synthetic callee. Reuse the ordered prefix
+      // proof when a sibling gap includes earlier inputs or a nested test.
+      // Only this predicate's already proved prefix may move into the test.
       const auto count = PredicatePrefix(region, execution);
-      if (!count || (previous && !Inert(*previous, region.header, true) &&
-          !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)))) return {};
+      if (!count) return {};
+      if (previous && !Inert(*previous, region.header, true) &&
+          !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
+          !Prefix(*previous, region.header, consumer, region.branch, prefix_count, true, input,
+                  previous_input, execution, *count)) return {};
       prefix_count = *count;
     } else prefix_count = reference->count;
     if (!ArmScope(region, dispatch)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
@@ -1066,15 +1069,15 @@ class OperandSelections {
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
     budget_.Array(selected.prefix, prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
-    if (reference) {
+    if (operand_count_) {
       budget_.Array(selected.operands, operand_count_);
       std::copy_n(operands_.begin(), operand_count_, selected.operands.begin());
-      if (!invoke) {
-        // Publish the enclosing Reference without changing the selected
-        // value's actual operand owner.
-        budget_.Array(selected.ancestors, 1);
-        selected.ancestors.front() = reference->reference;
-      }
+    }
+    if (reference && !invoke) {
+      // Publish the enclosing Reference while retaining the selected
+      // value's actual operand owner.
+      budget_.Array(selected.ancestors, 1);
+      selected.ancestors.front() = reference->reference;
     }
     if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch)) return {};
     return selected;
@@ -1650,7 +1653,7 @@ class OperandSelections {
   }
   // A saved root has one original argument use. The surrounding Reference
   // interval must separately prove its order and exception correspondence.
-  std::optional<UseId> SavedArgument(OpId id, bool checked) {
+  std::optional<UseId> SavedArgument(OpId id, bool checked, std::optional<OpId> eager_consumer = {}) {
     const auto& op = graph_.ops[id.value];
     const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
     if (placement.kind != EvaluationKind::kRoot || (!checked && placement.temporary != TemporaryReason::kCrossRegionValue) ||
@@ -1666,13 +1669,18 @@ class OperandSelections {
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
-    return owner && use.role == OperandRole::kArgument &&
-        std::holds_alternative<ValueInvoke>(graph_.ops[owner->value].operation) ? input : std::nullopt;
+    if (!owner || use.role != OperandRole::kArgument) return {};
+    const auto& consumer = graph_.ops[owner->value];
+    if (std::holds_alternative<ValueInvoke>(consumer.operation)) return input;
+    if (eager_consumer != *owner || !PhaseCorridors::ConsumesOperands(consumer.operation)) return {};
+    const auto shape = DescribeEvaluation(consumer.operation);
+    return shape && !shape->NeedsSnapshot(plan_, *owner, use.role) &&
+        !PredicateSnapshot(graph_, consumer, use.operand) ? input : std::nullopt;
   }
   std::optional<UseId> EarlierOperand(OpId id, OpId call, std::optional<UseId> limit, bool checked = false,
-      std::optional<OpId> dispatch = {}) {
+      std::optional<OpId> dispatch = {}, bool eager_siblings = false) {
     if (!limit || operand_count_ >= operands_.size()) return {};
-    const auto argument = SavedArgument(id, checked);
+    const auto argument = SavedArgument(id, checked, eager_siblings ? std::optional{call} : std::nullopt);
     if (!argument || *argument >= *limit || graph_.uses[argument->value].owner != decltype(OperandUse::owner){call})
       return {};
     return graph_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow &&
@@ -1880,10 +1888,10 @@ class OperandSelections {
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
-      std::optional<OpId> exception_owner = {}) {
+      std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {}) {
     const auto dispatch = exception_owner.value_or(call);
     bool chain_entry = false;
-    bool ordered = true, checked_operand = false;
+    bool ordered = true, checked_operand = false, predicate_started = false;
     std::optional<LiteralPrefix> literal;
     std::optional<OpId> prefix_guard;
     std::optional<OpId> earlier_result;
@@ -1894,17 +1902,31 @@ class OperandSelections {
     const auto record = [&](OpId id, UseId input, bool checked) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
-      ordered &= (!previous_input || *previous_input < input) && count == 0;
+      ordered &= (!previous_input || *previous_input < input) && !predicate_started && count == 0;
       previous_input = input;
       checked_operand |= checked;
       operands_[operand_count_++] = {id, input};
+    };
+    const auto add_prefix = [&](OpId id) {
+      if (sibling_predicates) {
+        if (count >= *sibling_predicates || prefix_[count] != id) return false;
+      } else {
+        if (count >= prefix_.size()) return false;
+        prefix_[count] = id;
+      }
+      ++count;
+      return true;
+    };
+    const auto earlier = [&](OpId id, bool checked) {
+      return EarlierOperand(id, call, limit, checked, dispatch, sibling_predicates.has_value());
     };
     const auto checked_root = [&](OpId id) {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && !prefix_guard && !earlier_result && !saved_root && (!checked_operand || ordered)) ||
+      if (at == end) return (!literal && !prefix_guard && !earlier_result && !saved_root &&
+          (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
@@ -1954,7 +1976,7 @@ class OperandSelections {
         }
         if (!earlier_steps_.empty() && earlier_steps_[id.value]) {
           const auto& step = *earlier_steps_[id.value];
-          if (EarlierOperand(step.argument, call, limit, true, dispatch)) {
+          if (earlier(step.argument, true)) {
             if ((earlier_result && *earlier_result != step.argument) ||
                 corridors_.NeedsLocalStage(id) ||
                 (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch)))
@@ -1969,11 +1991,15 @@ class OperandSelections {
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (id == chained_consumer) chained_consumer.reset();
         if (chained_join_[id.value]) {
+          predicate_started |= sibling_predicates.has_value();
           chained = chained_join_[id.value];
           if (!chained_consumers_.empty() && chained_consumers_[id.value]) chained_consumer = chained_consumers_[id.value];
           continue;
         }
-        if (chain_prefix_[id.value]) continue;
+        if (chain_prefix_[id.value]) {
+          predicate_started |= sibling_predicates.has_value();
+          continue;
+        }
         // The dependency group checks these operations from the child join
         // to the exact operand use. They must stay after the child value,
         // rather than becoming an unconditional predicate prefix.
@@ -2015,7 +2041,7 @@ class OperandSelections {
           const auto read = GuardedInput(plan_, id) ? id : *peer;
           const auto root = roots_[read.value];
           if (checked_root(root)) {
-            if (const auto input = EarlierOperand(root, call, limit, true, dispatch)) {
+            if (const auto input = earlier(root, true)) {
               if (root == read && read != id) record(root, *input, true);
               continue;
             }
@@ -2025,13 +2051,12 @@ class OperandSelections {
           // A completed nested call may be an earlier argument, whose result
           // is already needed before this selection runs. It must use the
           // exact earlier operand and the same order check as other roots.
-          if (const auto input = EarlierOperand(inner->call, call, limit, true, dispatch)) {
+          if (const auto input = earlier(inner->call, true)) {
             record(inner->call, *input, true);
           } else if (!chain_prefix_[inner->call.value]) {
             // Jumping over a proved call still uses the prefix ownership
             // that would apply if this walk reached the call itself.
-            if (count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
-            prefix_[count++] = inner->call;
+            if (!add_prefix(inner->call)) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
           }
           completed_argument = inner->commit;
           break;
@@ -2041,20 +2066,19 @@ class OperandSelections {
         // Module loads, including the paired guard when present, must stay
         // among the earlier arguments in their original evaluation order.
         const bool checked = earlier_result == id || checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
-        if (const auto input = EarlierOperand(id, call, limit, checked, dispatch)) {
+        if (const auto input = earlier(id, checked)) {
           if (earlier_result && earlier_result != id) return Refuse(call, CallRouteGate::kPrefixEvent, id);
           earlier_result.reset();
           record(id, *input, checked); continue;
         }
         if (kind != EvaluationKind::kRoot || !op.result ||
             (!PhaseCorridors::Expression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
-            callees_[op.result->value] || count >= prefix_.size()) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            callees_[op.result->value] || !add_prefix(id)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (GuardedInput(plan_, id)) {
           if (prefix_guard || CheckedReadPlacement(plan_, id) != CheckedReadOwner::kRoot)
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
           prefix_guard = GuardedPeer(plan_, id);
         }
-        prefix_[count++] = id;
       }
       if (completed_argument) { at = *completed_argument; continue; }
       if (chained) { at = *chained; chain_entry = true; continue; }
