@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 记录 `76516` 的生成器返回清理（2026-11-30）
+
+- **首个失败事实。** 在只替换类生成器标签的诊断副本中，`entries`、
+  `rentries`、`keys`、`rkeys`、`values`、`rvalues` 的 `.return()` 清理
+  在分派之后复用恢复模式所在的寄存器。旧验证禁止该寄存器在整个清理中的
+  所有访问，因而连清理自己的赋值和读回都拒绝。
+- **共性与适用范围。** `NormalizeGenerator` 继续独立校验生成器状态、待
+  返回 payload、嵌套暂停的私有槽和清理边界。需要复用模式槽读取时，
+  `VerifyResumeRegisters` 用原始分相 SSA 核对实际到达定义及 Phi 输入，
+  拒绝依赖 VM 模式写入的清理。仅作为临时槽写入不需要追踪定义。复用原
+  图、读索引、访问位和待处理队列。按各清理指令和到达其读取的 SSA 边
+  线性扫描，每条到达定义最多访问一次。需要证明模式复用时才启用该检查。
+  原本已有原始 SSA 的方法不重复求解。
+- **等价类与反例。** 27 个等价变体覆盖三个 ABC 版本、三种位宽、只写、
+  写后读和两个定义在 Phi 合流。Node 核对两个暂停点的 `return/throw`、
+  清理调用次数、异常和值身份。绕过写入的 Phi 和直接读取旧模式继续
+  拒绝，待返回值与嵌套暂停保护保持。定向 Release 9/10。唯一失败是
+  `file_generator_return_source_test` 的 200 暂停点夹具。只换回
+  `1988d403` 的生成器正规化后，同样在打印成员的预算处失败，剩余 3,296
+  字节、需 4,068 字节。此轮没有调高预算。
+- **真实样本。** 六个诊断副本越过 `kReturnCleanup`，下一处是
+  `kProjection`，PC 267 或 322，均对应 `.return()` 清理内部的 catch
+  入口。该入口需要用原始异常边证明其受同一清理持有，并保留正常和异常
+  来路的定义。原始记录 `76516` 仍有八个方法缺口，另外两个副本仍停在
+  参数 `kPrelude`。该记录仍以部分源码发布。
+- **发布与成本。** 原始文件 212 完整、9 仅结构、1 部分的状态不变。
+  213 份原输出、调试 1/8 worker 和正式 8 worker 源码字节一致。整文件
+  投影、初始化、活跃性、关闭入口、关闭和端口求解分别保持 4,873、4,834、
+  7,125、114、83、6。单文件 1/8 worker 耗时约 1.478/0.701 秒，8 worker
+  峰值 RSS 55,246,848 字节。全量语料和 Ark VM 差分未复验。
+
+[改动前拒绝](../../../artifacts/build/repo-mixed-loop-stages/repo94-cleanup-red.log) ·
+[逐方法对照](../../../artifacts/build/repo-mixed-loop-stages/repo94-cleanup-role-transitions.log) ·
+[回归日志](../../../artifacts/build/repo-mixed-loop-stages/repo94-cleanup-variants.log) ·
+[冻结旧实现在 200 暂停点的结果](../../../artifacts/build/repo-mixed-loop-stages/repo94-cleanup-legacy-baseline.log) ·
+[实际文件与阶段计数](../../../artifacts/build/repo-mixed-loop-stages/repo94-cleanup-perf.log)
+
 ## 外部动态语料顺序修复 · `f0906 29158 CacheService`（2026-11-30）
 
 - **首个失败事实。** 方法 `d33`（29394）在 PC 1082 读取方法，在 PC 1259

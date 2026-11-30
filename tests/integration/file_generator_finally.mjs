@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 
+const scratchMethods = execFileSync(process.argv[2], ['--yield-return-mode-scratch-json'],
+  {encoding: 'utf8', timeout: 60_000}).trim().split('\n').map(line => JSON.parse(line));
+assert.equal(scratchMethods.length, 27);
+for (const {source} of scratchMethods) {
+  const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${source};`).toString('base64')}`);
+  let entered = false, get;
+  capture(() => !entered && (entered = true), () => false, child => { get = child; });
+  for (const stop of [1, 2]) for (const request of ['return', 'throw']) for (const throws of [false, true]) {
+    const yielded = {}, payload = {}, error = {};
+    let cleanups = 0;
+    const iterator = get(() => yielded, () => { ++cleanups; if (throws) throw error; });
+    for (let i = 0; i < stop; ++i) assert.deepEqual(iterator.next(yielded), {value: yielded, done: false});
+    if (request === 'throw') assert.throws(() => iterator.throw(payload), value => value === payload);
+    else if (throws) assert.throws(() => iterator.return(payload), value => value === error);
+    else assert.deepEqual(iterator.return(payload), {value: payload, done: true});
+    assert.equal(cleanups, Number(request === 'return'));
+    assert.deepEqual(iterator.next(), {value: undefined, done: true});
+  }
+}
+
 for (const mode of ['return', 'override-return', 'override-throw']) {
 const source = execFileSync(process.argv[2], [`--yield-finally-${mode}`], {encoding: 'utf8', timeout: 60_000});
 assert.ok(!source.includes('INCOMPLETE')); assert.ok(source.includes('finally'));
