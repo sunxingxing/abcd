@@ -153,6 +153,7 @@ struct PropertyInferredName { NameId key; };
 struct ComputedPropertyInferredName { analysis::PropertyNameSetting setting; };
 using NameContext = std::variant<NoInferredName, NameId, DefaultInferredName, PropertyInferredName, ComputedPropertyInferredName>;
 NameContext PropertyNameContext(const DataProperty& property, AggregateKind kind) {
+  if (property.key_coercion == PropertyKeyCoercion::kPortableAfterValue) return {};
   if (property.computed_key) return ComputedPropertyInferredName{property.name_setting};
   if (kind != AggregateKind::kObject || !property.key) return {};
   if (property.name_setting == analysis::PropertyNameSetting::kPropertyKey)
@@ -2074,6 +2075,19 @@ class TreePrinter {
       else { Append("["); Quoted(name); Append("]"); }
       const auto parent = current_; current_ = child->member;
       Push(BeginFunction{false, std::nullopt, true}); current_ = parent;
+      return;
+    }
+    if (property.key_coercion == PropertyKeyCoercion::kPortableAfterValue) {
+      // Evaluate the original operands in their own scope as arguments. The
+      // fresh single-data-property object is private and spreads without a
+      // user read, setter, or second key coercion. No ambient intrinsic is used.
+      Append("...(($key, $value) => ({[$key]: $value}))(");
+      Push(ObjectCursor{cursor.range, cursor.index + 1, cursor.kind, cursor.multiline});
+      Push(EndProperty{id});
+      Push(std::string_view(")"));
+      Push(ExpressionOperand{property.value, {ExpressionGrammar::kAssignmentValue}});
+      Push(std::string_view(", "));
+      Push(ExpressionOperand{*property.computed_key, {ExpressionGrammar::kAssignmentValue}});
       return;
     }
     if (property.key_coercion == PropertyKeyCoercion::kAfterValue) Result().arkts = true;

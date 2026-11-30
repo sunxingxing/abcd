@@ -308,7 +308,10 @@ struct ObjectExpr {
 // keys must equal positions including elisions and are implicit in array syntax.
 enum class ObjectPropertyEffect : std::uint8_t { kDefine, kSetPrototype };
 enum class ObjectPropertyKind : std::uint8_t { kData, kMethod, kGetter, kSetter };
-enum class PropertyKeyCoercion : std::uint8_t { kBeforeValue, kAfterValue };
+enum class PropertyKeyCoercion : std::uint8_t { kBeforeValue, kAfterValue, kPortableAfterValue };
+constexpr bool CoercesKeyAfterValue(PropertyKeyCoercion coercion) {
+  return coercion == PropertyKeyCoercion::kAfterValue || coercion == PropertyKeyCoercion::kPortableAfterValue;
+}
 struct DataProperty {
   std::optional<NameId> key; ExprId value; TreeOriginId origin;
   // An ordered own definition with native anonymous NamedEvaluation; verified

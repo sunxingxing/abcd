@@ -1221,13 +1221,15 @@ class ForestBuilder {
     const PropertyId property{static_cast<std::uint32_t>(forest_.properties.size())};
     const auto* own = std::get_if<analysis::ValueOwnWrite>(&op.operation);
     const bool late_key = HasLateComputedKey(&*evaluation_.literals, id);
-    Require(!late_key || constants_.ark_recompile, Error::kUnsupportedOperation);
+    Require(!late_key || constants_.ark_recompile || ObjectSpreads(evaluation_.call_spread_contract),
+        Error::kUnsupportedOperation);
+    const auto coercion = !late_key ? PropertyKeyCoercion::kBeforeValue :
+        constants_.ark_recompile ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
     const auto effect = copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype ?
         ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine;
     forest_.properties.push_back({name, value, field_origin,
         own ? own->name_setting : computed ? computed->name_setting : analysis::PropertyNameSetting::kNone,
-        effect, computed_key, ObjectPropertyKind::kData,
-        late_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kBeforeValue, elisions});
+        effect, computed_key, ObjectPropertyKind::kData, coercion, elisions});
     forest_.initializers[id.value] = property;
     forest_.operations[id.value] = value;
   }

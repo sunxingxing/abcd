@@ -1820,7 +1820,7 @@ class FlowBuilder {
         const auto define=action(prototype ? FlowEventKind::kObjectPrototype : spread ? FlowEventKind::kObjectSpread : FlowEventKind::kAggregateDefinition,next);
         // The pinned Ark definition converts the already evaluated key at
         // this action, after the value. Coercion may call user code or throw.
-        if(spread || tree_.properties[property].key_coercion == PropertyKeyCoercion::kAfterValue){
+        if (spread || CoercesKeyAfterValue(tree_.properties[property].key_coercion)) {
           events_[define.value].effects=CallbackEffects();events_[define.value].effect=ExpressionEvaluation::kRequired;
           if(!required)Link(define,context.thrown,FlowCompletion::kThrow);
         }
