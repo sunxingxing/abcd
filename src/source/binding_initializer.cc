@@ -2156,11 +2156,14 @@ class Initializers {
       std::reverse(pending.begin()+start,pending.begin()+count);
     }
     for(const auto& definition:flow.definitions) {
-      budget_.Step();if(definition.kind!=FlowDefinitionKind::kUndefined||!definition.declaration||
-          flow.bindings[definition.binding.value].exposure!=FlowBindingExposure::kPrivate)continue;
+      budget_.Step();
+      const auto binding=definition.binding;
+      if(flow.bindings[binding.value].exposure!=FlowBindingExposure::kPrivate)continue;
+      auto& use=plan_.scope_uses[binding.value];
+      use.private_temporary=tree_.symbols[binding.value].kind==BindingKind::kCompilerTemporary;
+      if(definition.kind!=FlowDefinitionKind::kUndefined||!definition.declaration)continue;
       const auto* declaration=std::get_if<DeclarationStmt>(&tree_.statements[definition.declaration->value].statement);
       if(!declaration||declaration->initializer)continue;
-      auto& use=plan_.scope_uses[definition.binding.value];
       if(use.declaration)use.unlocated=true;
       else use.declaration=definition.declaration;
     }

@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0933 记录 `27391/v1`（2026-12-01）
+
+- **首个失败事实。** `getTimestamps`（`27656`）的数组解构关闭路径在
+  PC 546 把记录中的寄存器值复制到显式形参工作槽。旧检查对所有非局部槽都要求
+  当场恒等，因而拒绝这个关闭区间。这几条正常关闭路径随后汇合，保留续段拥有
+  等价的寄存器布局。通过关闭检查后，第三组解构抵达打印器，因同时初始化私有
+  暂存和写入外层槽被拒。
+- **共享证明。** 关闭回放使用现有的原出口版本、保留续段以及原图活跃性。
+  显式形参与局部寄存器由同一套版本差分覆盖，隐藏调用槽仍要求恒等。源码投影
+  从现有绑定计划取得存储可见性和首次使用事实。仅当每个新增目标是私有暂存、
+  使用均可定位且首次使用恰是对应步骤，才在同一作用域先声明，再用原生赋值
+  按顺序写入各槽。迭代步、`IteratorValue`、关闭和异常仍沿现有原生解构路径。
+  没有新增图、邻接复制、独立求解或按样本分支。
+- **等价类与反例。** 用独立编译夹具分裂关闭后的保留续段。等值的活跃形参搬运
+  可折叠，写入不同的活跃值或修改隐藏函数槽仍拒绝。打印投影拒绝提前读取、
+  无法定位的使用和可观察存储。独立编译的同步和异步 `if`、`while` 在 O0/O2
+  上通过 672 组 Node 对照，包括 RHS 挂起、取值次序、迭代器及 close 的 getter、
+  接收者、耗尽、正常返回与各阶段抛出。近似的 `try/catch` 布局若在 acquisition
+  与 step 间保留独立语句，现有效果归属仍拒绝，独立于本轮的槽初始化证明。
+  12 项 Release 定向 CTest 通过，新增打印反例另重新构建和执行。
+- **匹配验证。** 134→135 完整、10 仅结构、0 拒绝。原 134 份源码逐字节相同，
+  单选旧记录时 23 个阶段的调用和校验计数一致。新增源码 7,110 B，通过 Node
+  语法检查。135 份源码在调试 1/8 worker 与正式 8 worker 之间逐字节相同。
+  全文件 `projection_graph` 2,140→2,177、`flow_initialization` 2,103→2,139、
+  `close_entries` 115→112、`close_solve` 79→77、`port_solve` 3→2。单次匹配
+  导出阶段为 1.061→1.103 s（1 worker）、0.498→0.510 s（8 worker），新版本
+  8 worker 峰值 RSS 47,349,760 B。未重跑全语料或做 Ark VM 差分。
+
+[关闭回放诊断](../../../artifacts/decompile/f0933-aidata.9UsTwtKj/close-params.err) ·
+[发布阶段诊断](../../../artifacts/decompile/f0933-aidata.9UsTwtKj/private-surface2.err) ·
+[匹配验证](../../../artifacts/decompile/f0933-aidata.9UsTwtKj/compare-final.log) ·
+[Node 对照](../../../artifacts/decompile/f0933-aidata.9UsTwtKj/node-surface-green.log) ·
+[定向 CTest](../../../artifacts/decompile/f0933-aidata.9UsTwtKj/final-ctest.log) ·
+[打印反例](../../../artifacts/decompile/f0933-aidata.9UsTwtKj/print-counterexamples.log)
+
 ## 外部动态语料 · f0932 记录 `57530/fflate`（2026-12-01）
 
 - **首个失败事实。** `61092` 的 PC 150 提前获取 `postMessage`，PC 169 写入

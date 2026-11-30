@@ -9,16 +9,19 @@ struct ArrayPatternTarget {
   StmtId statement;
   // Absent: the printer supplies private storage to preserve IteratorValue.
   std::optional<SymbolId> symbol;
+  bool introduces_binding = false;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of effective ExpressionStmts in one block (array-patterns.md). It prints as
 // native `[t_0, t_1, t_n] = e` or, when every bound target is a declaration
 // initializer, as one `let`/`const` pattern declaration at the acquire.
+// A mixed assignment can introduce only private temporary storage before it.
 struct ArrayPatternSurface {
   StmtId acquire, close;
   ExprId iterable;
   std::uint32_t first_target = 0, target_count = 0, discard_count = 0;
   std::optional<DeclarationKind> declaration;
+  bool initialize_private_targets = false;
 };
 struct ArrayPatternSurfaces {
   std::vector<ArrayPatternSurface> patterns;

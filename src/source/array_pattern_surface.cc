@@ -81,6 +81,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
+      bool private_initialization = true;
       std::uint32_t discard_count = 0;
       std::uint32_t j = i + 1;
       for (; j < block->child_count; ++j) {
@@ -109,10 +110,14 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             (current->declaration ? declared : assigned) = true;
             mutable_binding |= current->declaration == DeclarationKind::kLet;
             const auto storage = bindings.Storage(*current->target);
+            if (current->declaration) {
+              const auto use = At(bindings.scope_uses, storage.value);
+              private_initialization &= use.private_temporary && !use.unlocated && use.first == member;
+            }
             distinct &= !bound[storage.value];
             bound[storage.value] = 1;
           } else ++discard_count;
-          out.targets.push_back({member, current->target});
+          out.targets.push_back({member, current->target, current->declaration.has_value()});
           continue;
         }
         if (const auto* end = Pattern(tree, current->value, PatternAction::kClose);
@@ -123,15 +128,17 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         budget.Step();
         if (out.targets[k].symbol) bound[bindings.Storage(*out.targets[k].symbol).value] = 0;
       }
-      // Mixed forms would redeclare an outer binding; a declaration list
-      // cannot bind one storage twice. Both stay refused at their nodes.
-      if (!close || (declared && (assigned || !distinct))) {
+      // A declaration pattern cannot write an existing binding. Introduce
+      // private storage in the same block only if its first direct use is
+      // the original Step. Iterator effects cannot observe that storage.
+      const bool mixed = declared && assigned;
+      if (!close || (declared && !distinct) || (mixed && !private_initialization)) {
         out.targets.resize(first);
         continue;
       }
       ArrayPatternSurface surface{acquire, *close, acquisition->operand, first,
-          static_cast<std::uint32_t>(out.targets.size() - first), discard_count, {}};
-      if (declared) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
+          static_cast<std::uint32_t>(out.targets.size() - first), discard_count, {}, mixed};
+      if (declared && !mixed) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
       else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;
       out.needs_discard_bindings |= discard_count != 0;
       out.statements[acquire.value] = static_cast<std::uint32_t>(out.patterns.size());

@@ -340,9 +340,10 @@ class CloseReplay {
             value->effects.exceptional == ExceptionalCompletion::kImpossible);
         const auto result = scalar ? Read(*scalar) : unary ? Unary(*unary) : Compare(*binary);
         if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
-          // Compiler snapshots may restore a frame slot. Only discard writes
-          // outside the locals when replay proves they preserve the slot value.
-          if (reg->value >= frame_.locals) {
+          // Declared parameters are writable register storage. Compare their
+          // versions at the actual close exits, just as for locals. Hidden
+          // ABI slots still require an identity-preserving restore.
+          if (reg->value >= frame_.locals && reg->value < frame_.first_parameter.value) {
             Require(scalar && result.kind == Kind::kExternal && result == Read(*reg));
           }
           writes_.insert(*reg);

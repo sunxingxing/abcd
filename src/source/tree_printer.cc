@@ -2622,6 +2622,18 @@ class TreePrinter {
     if(!Variables().array_patterns.statements.empty()&&Variables().array_patterns.statements[at.id.value]) {
       const auto& patterns=Variables().array_patterns;
       const auto& pattern=patterns.patterns[*patterns.statements[at.id.value]];
+      if (pattern.initialize_private_targets) {
+        Append("let ");
+        bool first = true;
+        for (const auto& target : std::span(patterns.targets).subspan(pattern.first_target, pattern.target_count)) {
+          Step();
+          if (!target.introduces_binding) continue;
+          if (!first) Append(", ");
+          Name(*target.symbol);
+          first = false;
+        }
+        Append("; ");
+      }
       const bool local_discards = pattern.discard_count && !pattern.declaration;
       if (local_discards) {
         // Real assignment targets still refer to their outer bindings. Each

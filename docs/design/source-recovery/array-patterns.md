@@ -100,7 +100,9 @@ nonthrowing scalar operations and control. The original exit liveness must
 show that any differing slot is dead there. Accumulator differences use the
 same deadness walk as the retained entry. Abrupt routes keep their original
 dispatch and frame checks. This uses the existing liveness solution and
-preserves the original contiguous fold.
+preserves the original contiguous fold. Declared parameters participate in the
+same exit version comparison as local registers. Hidden invocation slots still
+require an identity-preserving copy within the removed close corridor.
 
 Exit liveness tracks normal and exceptional writes separately. An exceptional
 edge sees the frame before a potentially throwing instruction writes its
@@ -169,8 +171,14 @@ Each discarded step gets a private name through the existing family naming
 plan. ECMAScript elision skips `IteratorValue`, so printing a comma would lose
 the Ark getter and its exceptional completion. The targets print as one
 declaration when every bound target is a `let`/`const` initializer of distinct
-storage (`const` only if all are `const`). With existing assignment targets,
-a private block supplies initialized `let` bindings for discarded steps.
+storage (`const` only if all are `const`). A mixed run uses the committed
+binding plan's first-use and exposure facts. Each new target must be distinct
+private compiler storage whose first located occurrence is its own step and
+whose uses are all located. The same block introduces those names before the
+native assignment. The assignment then writes every target in step order,
+including across iterator effects and abrupt completion. Existing assignments
+continue to use their enclosing bindings. A private block supplies initialized
+`let` bindings for any discarded steps of an assignment.
 The name plan reserves the generated prefix against existing names in the
 family and its enclosure. Any other run leaves its nodes unprintable (typed
 refusal).
