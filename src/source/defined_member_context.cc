@@ -8,6 +8,42 @@
 #include <stdexcept>
 #include <type_traits>
 namespace abcd::source {
+std::optional<ClassContextError> ValidateClassAccessorSignature(
+    const CreationTreeContext& context, abc::ClassMethodKind kind) {
+  // Native accessor syntax has a synchronous callable and fixed arity.
+  if (const auto arity = ClassAccessorArity(kind)) {
+    if (context.Callable() != CallableKind::kMethod) return ClassContextError::kKind;
+    if (context.Frame().parameters != *arity || context.Site().creation.length.value != *arity)
+      return ClassContextError::kSignature;
+  }
+  return {};
+}
+
+bool IsDefinedClassMemberName(std::u16string_view name, const CreationTreeContext& context,
+    abc::ClassPlacement placement) {
+  // Named own stores preserve method names. Accessors refine the kind whose
+  // NameGetter adds get/set. Both require the method name to match the key.
+  return name == context.Name() && !IsElementName(name) && name != u"constructor" &&
+      (placement == abc::ClassPlacement::kPrototype ||
+       (name != u"prototype" && name != u"name" && name != u"length"));
+}
+
+std::variant<std::u16string, ClassContextFailure> ReadClassMemberKey(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, abc::EntityOffset creator,
+    abc::PoolIndex key, analysis::SemanticBudget& budget) {
+  const auto reference = abc::ResolvePoolReference(file,header,index,creator,key,abc::PoolEntityKind::kString);
+  if (const auto* error = std::get_if<abc::MetadataError>(&reference)) return ClassContextFailure{*error};
+  auto decoded = abc::ReadStringEntity(file,header,std::get<abc::PoolReference>(reference).offset,{budget.bytes});
+  if (const auto* error = std::get_if<abc::MetadataError>(&decoded)) return ClassContextFailure{*error};
+  auto& name = std::get<std::u16string>(decoded);
+  if (name.capacity() >= budget.bytes / sizeof(char16_t))
+    return ClassContextFailure{ClassContextError::kResourceLimit};
+  if (name.size() > budget.work) return ClassContextFailure{ClassContextError::kWorkLimit};
+  budget.bytes -= (name.capacity()+1) * sizeof(char16_t);
+  budget.work -= name.size();
+  return std::move(name);
+}
+
 std::variant<ClassTreeContext, ClassContextFailure>
 ClassTreeContext::ResolveDefinedMember(
     const corpus::AbcFile& file, const abc::Header& header,
@@ -82,48 +118,29 @@ ClassTreeContext::ResolveDefinedMember(
     }
     const auto& context = std::get<CreationTreeContext>(resolved);
     admit(context.AllocatedBytes(), 1); step(context.Work());
-    // Native get/set syntax cannot represent an async descriptor function.
-    // Ordinary definitions retain the factory's actual callable kind instead.
-    if (const auto arity = ClassAccessorArity(kind)) {
-      if (context.Callable() != CallableKind::kMethod) return fail(Error::kKind);
-      if (context.Frame().parameters != *arity || context.Site().creation.length.value != *arity)
-        return fail(Error::kSignature);
-    }
+    if (const auto error = ValidateClassAccessorSignature(context,kind)) return fail(*error);
     const auto read = [&](abc::PoolIndex key) -> std::u16string {
-      const auto reference =
-          abc::ResolvePoolReference(file, header, index, creator.Method(), key,
-                                    abc::PoolEntityKind::kString);
-      if (const auto* error = std::get_if<abc::MetadataError>(&reference))
-        throw ClassContextFailure{*error};
-      auto decoded = abc::ReadStringEntity(file, header, std::get<abc::PoolReference>(reference).offset, {budget.bytes});
-      if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
-        throw ClassContextFailure{*error};
-      auto name = std::get<std::u16string>(std::move(decoded));
-      admit(name.capacity() + 1, sizeof(char16_t));
-      step(name.size());
-      return name;
+      auto decoded = ReadClassMemberKey(file,header,index,creator.Method(),key,budget);
+      if (const auto* error = std::get_if<ClassContextFailure>(&decoded)) throw *error;
+      return std::get<std::u16string>(std::move(decoded));
     };
     if (found->prototype) {
       if (found->prototype->value >= graph.ops.size()) return fail(Error::kSite);
       const auto* prototype = std::get_if<analysis::ValueNamedRead>(&graph.ops[found->prototype->value].operation);
       if (!prototype || prototype->lookup != analysis::PropertyLookup::kObject || read(prototype->name) != u"prototype") return fail(Error::kName);
     }
+    const auto placement = found->prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic;
     std::u16string name;
     if (named_key) {
       name = read(*named_key);
-      // OH7 RuntimeStOwnByName preserves the function name/kind. Accessor
-      // installation instead sets the kind whose lazy NameGetter adds get/set.
-      // Both native forms require the actual method name to equal the key.
-      if (name != context.Name() || IsElementName(name) || name == u"constructor" ||
-          (!found->prototype && (name == u"prototype" || name == u"name" || name == u"length"))) return fail(Error::kName);
+      if (!IsDefinedClassMemberName(name,context,placement)) return fail(Error::kName);
     }
     if (file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     admit(1, sizeof(ClassTreeContext));
     ClassTreeContext result;
     result.identity_ = identity; result.position_ = context.Position(); result.frame_ = context.Frame();
     result.name_ = std::move(name); result.callable_ = context.Callable();
-    result.site_ = ClassDefinedMember{context.Site(), definition,
-        found->prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic, kind,
+    result.site_ = ClassDefinedMember{context.Site(), definition, placement, kind,
         computed_key ? std::optional{computed_key->use} : std::nullopt};
     result.work_ = initial.work - budget.work;
     return result;

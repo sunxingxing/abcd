@@ -31,6 +31,8 @@
 #include "function_context.h"
 #include "abcd/analysis/transparent_rethrow.h"
 #include "class_tree.h"
+#include "class_prototype.h"
+#include "creation_tree_context.h"
 #include "creator_classes.h"
 #include "descendant_classes.h"
 #include "family_route_failure.h"
@@ -53,7 +55,8 @@ namespace {
 void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignature& signature,
     const EnvironmentCleanup& cleanup, const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
-    const analysis::ClassMethodSites& sites, abc::EntityOffset creator, RouteInputIdentity identity,
+    const analysis::ClassMethodSites& sites, const analysis::FunctionCreationSites& functions,
+    abc::EntityOffset creator, RouteInputIdentity identity,
     FamilySourceDestination destination, std::size_t limit) {
   if (signature.constructor.value >= index.methods.size() ||
       roles.At(signature.constructor) != analysis::MethodRole::kConstructor || output.size() >= limit) return;
@@ -77,25 +80,8 @@ void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignatu
     output.resize(begin);
     return;
   }
-  analysis::SemanticBudget remaining{limit-output.size()};
-  for (const auto& member : cleanup.BufferedMembersAt(signature.creation)) {
-    if (remaining.work == 0 || output.size() >= limit) return;
-    --remaining.work;
-    if (member.method.value >= index.methods.size()) continue;
-    const auto& method = index.methods[member.method.value];
-    if (method.owner_offset != constructor.owner_offset) continue;
-    const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.creation,member.property);
-    if (!occurrence) continue;
-    remaining.bytes = limit-output.size();
-    const auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
-        identity,remaining,destination);
-    const auto* context = std::get_if<ClassTreeContext>(&selected);
-    if (!context) continue;
-    remaining.work -= context->Work();
-    // Metadata without the default/rest proof cannot recover a shorter
-    // runtime length as a source parameter list.
-    if (context->Frame().parameters != context->Length()) continue;
-    const auto key = context->Name();
+  const auto append_member = [&](std::u16string_view key, abc::ClassPlacement placement,
+                                 abc::ClassMethodKind kind, CallableKind callable, std::uint32_t count) {
     const auto line = output.size();
     const auto print_key = [&] {
       if (IsSourceIdentifier(key)) {
@@ -117,16 +103,67 @@ void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignatu
       return true;
     };
     const bool complete = append("  ") &&
-        (context->Placement() != abc::ClassPlacement::kStatic || append("static ")) &&
-        (!IsAsyncCallable(context->Callable()) || append("async ")) &&
-        (!IsGeneratorCallable(context->Callable()) || append("*")) &&
-        (context->MemberKind() != abc::ClassMethodKind::kGetter || append("get ")) &&
-        (context->MemberKind() != abc::ClassMethodKind::kSetter || append("set ")) &&
-        print_key() && parameters(context->Frame().parameters);
-    if (!complete) {
-      output.resize(line);
-      return;
+        (placement != abc::ClassPlacement::kStatic || append("static ")) &&
+        (!IsAsyncCallable(callable) || append("async ")) &&
+        (!IsGeneratorCallable(callable) || append("*")) &&
+        (kind != abc::ClassMethodKind::kGetter || append("get ")) &&
+        (kind != abc::ClassMethodKind::kSetter || append("set ")) &&
+        print_key() && parameters(count);
+    if (!complete) output.resize(line);
+    return complete;
+  };
+  analysis::SemanticBudget remaining{limit-output.size()};
+  for (const auto& member : cleanup.BufferedMembersAt(signature.creation)) {
+    if (remaining.work == 0 || output.size() >= limit) return;
+    --remaining.work;
+    if (member.method.value >= index.methods.size()) continue;
+    const auto& method = index.methods[member.method.value];
+    if (method.owner_offset != constructor.owner_offset) continue;
+    const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.creation,member.property);
+    if (!occurrence) continue;
+    remaining.bytes = limit-output.size();
+    const auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
+        identity,remaining,destination);
+    const auto* context = std::get_if<ClassTreeContext>(&selected);
+    if (!context) continue;
+    remaining.work -= context->Work();
+    // Metadata without the default/rest proof cannot recover a shorter
+    // runtime length as a source parameter list.
+    if (context->Frame().parameters != context->Length()) continue;
+    if (!append_member(context->Name(),context->Placement(),context->MemberKind(),context->Callable(),
+                       context->Frame().parameters)) return;
+  }
+  std::optional<abc::PoolIndex> checked_prototype;
+  bool is_prototype = false;
+  for (const auto& member : cleanup.PrivateMemberCreationsAt(signature.creation)) {
+    if (remaining.work == 0 || output.size() >= limit) return;
+    --remaining.work;
+    if (!member.member_key) continue;
+    remaining.bytes = limit-output.size();
+    if (checked_prototype != member.prototype_key) {
+      checked_prototype = member.prototype_key;
+      is_prototype = CheckPrototypeKey(file,header,index,creator,*checked_prototype,remaining);
     }
+    if (!is_prototype) continue;
+    const auto targets = cleanup.PrivateTargetsAt(member.creation);
+    if (targets.size() != 1 || targets.front().method.value >= index.methods.size()) continue;
+    const auto& method = index.methods[targets.front().method.value];
+    const auto occurrence = functions.FindOccurrence(method.offset,creator,member.creation);
+    if (!occurrence) continue;
+    const auto selected = CreationTreeContext::Resolve(file,header,index,lookup,roles,functions,*occurrence,
+        identity,remaining,CreationContextMode::kMethodBody);
+    const auto* context = std::get_if<CreationTreeContext>(&selected);
+    if (!context) continue;
+    remaining.work -= context->Work();
+    if (context->Frame().parameters != context->Site().creation.length.value ||
+        ValidateClassAccessorSignature(*context,member.kind)) continue;
+    if (context->AllocatedBytes() > remaining.bytes) continue;
+    remaining.bytes -= context->AllocatedBytes();
+    const auto decoded = ReadClassMemberKey(file,header,index,creator,*member.member_key,remaining);
+    const auto* key = std::get_if<std::u16string>(&decoded);
+    constexpr auto placement = abc::ClassPlacement::kPrototype;
+    if (!key || !IsDefinedClassMemberName(*key,*context,placement)) continue;
+    if (!append_member(*key,placement,member.kind,context->Callable(),context->Frame().parameters)) return;
   }
 }
 }  // namespace
@@ -343,9 +380,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
-      if (record_gap->class_signature && classes && function->cleanup)
+      if (record_gap->class_signature && classes && functions && function->cleanup)
         AppendPrivateClassSignatures(gap_notice,*record_gap->class_signature,function->cleanup->Proof(),
-            file,header,index,lookup,roles,*classes,entry_method.offset,identity,class_scope.family_destination,
+            file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
             std::min(budget.bytes,budget.output.bytes));
       gap_notice += " */\n";
       retain(gap_notice.capacity()+1);

@@ -165,6 +165,13 @@ PrivateClassUses FindClassUses(
   const auto instruction = [&](ExceptionNodeId phase) -> const SemanticInstruction& {
     return flow.instructions[flow.nodes[phase.value].instruction.value];
   };
+  const auto string_key = [&](SsaValueId value) -> std::optional<abc::PoolIndex> {
+    const auto root = roots.roots[value.value];
+    const auto producer = root ? defining_commit(*root) : std::nullopt;
+    if (!producer) return {};
+    const auto* text = std::get_if<StringLoad>(&instruction(*producer).operation);
+    return text && text->kind == PoolTextKind::kString ? std::optional{text->value} : std::nullopt;
+  };
   const auto class_commit = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
     const auto commit = defining_commit(value);
     return commit && std::holds_alternative<ClassCreation>(instruction(*commit).operation) ? commit : std::nullopt;
@@ -222,11 +229,7 @@ PrivateClassUses FindClassUses(
       quota.Step(std::bit_width(reads.size())+1);
       const auto operands = ssa->Reads(observer);
       if (operands.size()!=2) return {};
-      const auto key = roots.roots[operands[1].value.value];
-      const auto producer = key ? defining_commit(*key) : std::nullopt;
-      if (!producer) return {};
-      const auto* text = std::get_if<StringLoad>(&instruction(*producer).operation);
-      return text && text->kind == PoolTextKind::kString ? std::optional{text->value} : std::nullopt;
+      return string_key(operands[1].value);
     };
     quota.Append(result.observations,PrivateNameClassObservation{*commit,observer});
     if (std::holds_alternative<ModuleStore>(op))
@@ -407,8 +410,7 @@ PrivateClassUses FindClassUses(
         const auto args = ssa->Reads(observer);
         if (args.size()!=members->arity) return false;
         const auto slots = args.subspan(members->first,members->count);
-        if (home.kind==HomeKind::kPrototype) {
-          if (read.ordinal) return false;
+        const auto compatible_members = [&] {
           return std::ranges::all_of(slots,[&](const auto& member) {
             const auto id = roots.roots[member.value.value];
             if (!id) return false;
@@ -417,20 +419,31 @@ PrivateClassUses FindClassUses(
                     same_prototype(receiver,*prototypes[origin.seed.value])) ||
                    (members->allow_absent && absent_accessor(*id));
           });
-        }
+        };
+        if (home.kind==HomeKind::kPrototype) return !read.ordinal && compatible_members();
         if (home.kind!=HomeKind::kMethod || !home.capture || read.ordinal<members->first ||
             read.ordinal>=members->first+members->count) return false;
         const auto base = roots.roots[args.front().value.value];
         if (!base) return false;
         const auto origin = home_of(*base);
-        return origin.kind==HomeKind::kPrototype && same_prototype(receiver,*prototypes[origin.seed.value]);
+        if (origin.kind!=HomeKind::kPrototype || !same_prototype(receiver,*prototypes[origin.seed.value]))
+          return false;
+        const auto* named = std::get_if<OwnWrite>(&op);
+        const auto accessor = std::holds_alternative<DefineAccessor>(op);
+        const auto kind = !accessor ? abc::ClassMethodKind::kOrdinary :
+            read.ordinal == members->first ? abc::ClassMethodKind::kGetter : abc::ClassMethodKind::kSetter;
+        // Keep only a key established by the installation operand. A method's
+        // encoded name cannot stand in for an unknown computed key.
+        std::optional<abc::PoolIndex> key;
+        if (named) key = named->name;
+        else if (accessor && compatible_members()) key = string_key(args[1].value);
+        else if (std::holds_alternative<ComputedOwnWrite>(op)) key = string_key(args[1].value);
+        quota.Append(result.members,PrivateMemberCreation{instruction(receiver.klass).pc,
+            instruction(home.capture->creation).pc,home.capture->depth,receiver.key,
+            instruction(observer).pc,key,kind});
+        return true;
       };
-      if (installation()) {
-        if (home.kind == HomeKind::kMethod && home.capture)
-          quota.Append(result.members,PrivateMemberCreation{instruction(receiver.klass).pc,
-              instruction(home.capture->creation).pc,home.capture->depth,receiver.key});
-        continue;
-      }
+      if (installation()) continue;
       const auto storage = home.capture && std::holds_alternative<LexicalStore>(op)
           ? member_storage(receiver,observer) : std::nullopt;
       if (storage) {
@@ -740,7 +753,8 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   quota.Step(class_uses.unresolved.size());
   direct_uses.assign(class_uses.unresolved.begin(),class_uses.unresolved.end());
   const auto member_key = [](const auto& member) {
-    return std::tuple(member.class_site,member.prototype_key.value,member.creation,member.class_depth.value);
+    return std::tuple(member.class_site,member.prototype_key,member.creation,member.class_depth.value,
+        member.installation,member.kind);
   };
   std::ranges::sort(class_uses.members,ordered,member_key);
   const auto repeated_members = std::ranges::unique(class_uses.members,

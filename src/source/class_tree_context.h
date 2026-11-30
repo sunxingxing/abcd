@@ -11,6 +11,7 @@
 namespace abcd::source {
 struct FileFunction;
 class ClassCreator;
+class CreationTreeContext;
 enum class ClassContextError : std::uint8_t {
   kSite, kProfile, kRole, kKind, kName, kSignature, kResourceLimit, kWorkLimit,
   kComputedKey
@@ -40,6 +41,12 @@ inline std::optional<unsigned> ClassAccessorArity(abc::ClassMethodKind kind) {
   if (kind == abc::ClassMethodKind::kSetter) return 1;
   return std::nullopt;
 }
+[[nodiscard]] std::optional<ClassContextError> ValidateClassAccessorSignature(
+    const CreationTreeContext&, abc::ClassMethodKind);
+[[nodiscard]] bool IsDefinedClassMemberName(std::u16string_view, const CreationTreeContext&, abc::ClassPlacement);
+[[nodiscard]] std::variant<std::u16string, ClassContextFailure> ReadClassMemberKey(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, abc::EntityOffset,
+    abc::PoolIndex, analysis::SemanticBudget&);
 // A selected, actual creation occurrence. It does not claim that every use of
 // the same method has this owner, or that the containing class/record is ready.
 // Same-file identity/index/roles/sites are caller-owned immutable input facts.

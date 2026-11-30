@@ -75,6 +75,9 @@ struct PrivateMemberCreation {
   abc::CodeOffset creation;
   analysis::CapturedDepth class_depth;
   abc::PoolIndex prototype_key;
+  abc::CodeOffset installation;
+  std::optional<abc::PoolIndex> member_key;
+  abc::ClassMethodKind kind;
 };
 
 // Proves catch-all, local-environment-only cleanup followed by an unchanged

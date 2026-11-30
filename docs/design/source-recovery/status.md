@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 动态原型成员签名（2026-12-01）
+
+- **首个缺失的事实。** record 98993 已经证明 PC 96 和 121 的安装目标与
+  `Queue.prototype` 同一。私有成员创建记录先前只保留捕获位置，丢失了安装的
+  属性键和描述符种类。部分源码新增 `get size()` 与 `drain()` 的签名。
+- **共用证明。** 原始相位 SSA 已有类、home 和接收者身份。直接命名或由同一 SSA
+  查到字符串来源的键可复用这份结果，打印前核对同一文件中的创建点和原型键。
+  固定参数数量、访问器签名和名称沿用完整类的校验。没有增加控制流图或求解。
+- **适用范围。** API 24 O0/O2 编译夹具覆盖普通方法、单 getter、同键 getter 与
+  setter 及运行时计算键反例。未知键保留原缺口。两种优化级别的公开前缀均在 Node
+  与原模块对应行为一致。PC 108 的计算键仍需证明键求值及异常时序。构造器和
+  成员的私有读写仍待接入普通与相位源码生成，record 保留 `INCOMPLETE`。
+- **验证。** 重新构建的 Release 定向测试 7 项通过。扩展测试中的
+  `class_initializer_composition_source_test` 在历史冻结基线上已有同一计算键
+  诊断断言失败，本轮复现。目标 ABC 的 1/8 worker 均为 245 完整、11 仅结构、
+  1 部分。245 份完整源码逐字节一致，23 项阶段计数不变。单次导出 2.443/1.468
+  秒，峰值 RSS 47,792,128/67,010,560 字节。未重跑全量语料。
+
+[设计](private-names.md#模块入口的部分发布) ·
+[编译回归](../../../tests/integration/private_record_prefix.py) ·
+[部分源码](../../../artifacts/decompile/repo-dynamic-097-defined-signatures-1/sources/yocto-queue/index.mjs) ·
+[导出对照](../../../artifacts/decompile/repo-dynamic-097-defined-signatures-1/compare.txt)
+
 ## 外部动态语料 · f0975 空模块状态与读证据容量（2026-12-01）
 
 - **共性原因。** 未初始化任何模块槽、正文也没有模块 store 时，普通与分相

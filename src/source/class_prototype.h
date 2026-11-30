@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_CLASS_PROTOTYPE_H_
 #include <algorithm>
 #include <string_view>
+#include "abcd/abc/metadata_index.h"
 #include "abcd/analysis/value_ir.h"
 #include "expression_constants.h"
 namespace abcd::source {
@@ -31,5 +32,7 @@ enum class ClassPrototypeError : std::uint8_t { kFlow, kResourceLimit, kWorkLimi
     const analysis::ValueProgram&, analysis::SemanticBudget = {});
 [[nodiscard]] bool HasClassPrototypeKey(const ClassPrototypeRead&, ExpressionConstants,
     std::span<const std::u16string> names, std::span<const std::u16string> texts);
+[[nodiscard]] bool CheckPrototypeKey(const corpus::AbcFile&, const abc::Header&,
+    const abc::MetadataIndex&, abc::EntityOffset, abc::PoolIndex, analysis::SemanticBudget&);
 }
 #endif

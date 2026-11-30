@@ -1,10 +1,27 @@
 #include "class_prototype.h"
+#include "../abc/metadata_cursor.h"
 #include "../analysis/value_phi.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_edits.h"
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
+bool CheckPrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method, abc::PoolIndex key,
+    analysis::SemanticBudget& budget) {
+  const auto resolved = abc::ResolvePoolReference(file,header,index,method,key,abc::PoolEntityKind::kString);
+  const auto* pool = std::get_if<abc::PoolReference>(&resolved);
+  if (!pool) return false;
+  abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
+  std::uint32_t units = 0;
+  std::size_t spent = 0;
+  const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
+  const auto* spelling = std::get_if<std::string>(&text);
+  if (!spelling || spelling->size() > budget.work) return false;
+  budget.work -= spelling->size();
+  return IsClassPrototypeKey(std::string_view{*spelling});
+}
+
 bool HasClassPrototypeKey(const ClassPrototypeRead& site, ExpressionConstants constants,
     std::span<const std::u16string> names, std::span<const std::u16string> texts) {
   const auto id = site.key.value_or(site.read);
