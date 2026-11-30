@@ -289,6 +289,29 @@ int main() {
     std::ostringstream printed;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree,printed)));
     if(!split){if(count==400 || count==800)Check(plan.work<3*previous_program);previous_program=plan.work;}
   }
+  for (const bool split : {false, true}) {
+    Syntax syntax;
+    const auto first = syntax.Temporary(), second = syntax.Temporary();
+    const auto receiver = syntax.Temporary(), result = syntax.Temporary();
+    const auto set = syntax.Add(ExpressionStmt{syntax.Store(first, syntax.Undefined())});
+    const auto copy = syntax.Add(ExpressionStmt{syntax.Store(second, syntax.Read(first))});
+    const auto member = syntax.Add(MemberExpr{syntax.Read(receiver), NameId{2}});
+    const auto call = syntax.Add(CallExpr{member, {}, CallReference::kMember});
+    const auto store = syntax.Add(ExpressionStmt{syntax.Store(result, call)});
+    const auto prefix = split ? syntax.Block({set, copy}) : set;
+    const auto arms = split ? syntax.Block({prefix, store}) : syntax.Block({prefix, copy, store});
+    const auto nil = syntax.Block({syntax.Add(ExpressionStmt{syntax.Store(result, syntax.Undefined())})});
+    const auto root = syntax.Add(IfStmt{syntax.Guard(receiver, syntax.Store(receiver, syntax.Read({0}))), nil, arms});
+    syntax.Body({root, syntax.Add(ReturnStmt{syntax.Read(result)})});
+    const auto plan = Plan(syntax.tree);
+    Check(plan.statement_projections[root.value].has_value());
+    std::ostringstream source;
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree, source)));
+    if (source.str().find("t1") != std::string::npos || source.str().find("t2") != std::string::npos)
+      std::cerr << source.str() << '\n';
+    Check(source.str().find("t1") == std::string::npos && source.str().find("t2") == std::string::npos);
+    std::cout << nlohmann::json{{"mode", "discarded-guard-stores"}, {"source", source.str()}} << '\n';
+  }
   for(unsigned barrier=0;barrier<3;++barrier) {
     Syntax syntax;const auto root=syntax.ArgumentProgram(2,false,barrier==0,barrier==1,barrier==2);
     Check(!Plan(syntax.tree).statement_projections[root.value]);

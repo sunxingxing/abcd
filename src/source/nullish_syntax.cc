@@ -170,6 +170,7 @@ struct StatementResult {
   // Original completed store supplying the projected value's base. Its
   // removal is provisional until the final surviving-read census succeeds.
   std::optional<ExprId> transported_assignment;
+  std::optional<StmtId> owning_statement;
 };
 struct StatementMeaning {
   std::optional<Reference> reference;
@@ -406,11 +407,12 @@ std::optional<NullishEffectId> FollowEffects(NullishSyntax& plan,std::optional<N
 }
 NullishEffect ResultEffect(const StatementResult& value) {
   if(const auto* statement=std::get_if<ProjectedStatement>(&*value.expression))return statement->statement;
-  if(value.assignment)return *value.assignment;
-  return std::visit([](const auto& expression)->NullishEffect {
-    if constexpr(std::is_same_v<std::decay_t<decltype(expression)>,ExprId>)return expression;
-    else return expression.statement;
-  },*value.expression);
+  if (const auto* expression = std::get_if<ExprId>(&*value.expression)) {
+    const auto effect = value.assignment.value_or(*expression);
+    if (value.owning_statement) return NullishExpressionEffect{effect, *value.owning_statement};
+    return effect;
+  }
+  return std::get<StatementProgramValue>(*value.expression).statement;
 }
 void AppendResultEffect(StatementResult& result,NullishEffect effect,
     NullishSyntax& plan,TreeCheckBudget& budget) {
@@ -432,7 +434,8 @@ std::optional<StatementResult> FollowEvaluation(std::optional<StatementResult> f
     AppendResultEffect(*first,ResultEffect(*first),plan,budget);
   }
   FollowResultEffects(*first,*second,plan,budget);
-  if(second->expression){first->expression=second->expression;first->destination=second->destination;first->assignment=second->assignment;first->transported_assignment=second->transported_assignment;}
+  if(second->expression){first->expression=second->expression;first->destination=second->destination;first->assignment=second->assignment;first->transported_assignment=second->transported_assignment;
+    first->owning_statement=second->owning_statement;}
   return first;
 }
 StatementMeaning FollowStatements(StatementMeaning result,const StatementMeaning& next,
@@ -497,6 +500,7 @@ StatementMeaning FollowStatements(StatementMeaning result,const StatementMeaning
     if(value.expression) {
       current.expression=value.expression;current.destination=value.destination;current.assignment=value.assignment;
       current.transported_assignment=value.transported_assignment;
+      current.owning_statement=value.owning_statement;
     }
     current.completion=value.completion;current.transfer_statement=value.transfer_statement;
   }
@@ -547,12 +551,15 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
         // Preserve the original declarative binding and one final store on
         // every domain. Property targets have observable reference evaluation
         // and cannot be moved across the guards by this proof.
-        for (auto& value : result.results)
+        for (auto& value : result.results) {
           value = {assignment->value, {}, true, target->symbol, expression->expression};
+          value.owning_statement = id;
+        }
         result.evaluation=result.results[0];return result;
       }
     }
     result.evaluation=StatementResult{retained,{},true};
+    result.evaluation->owning_statement=id;
     const auto& meaning = expressions[retained.value];
     // A discarded expression in a continuation can form a pending predicate
     // only when that continuation actually interprets the same reference.
@@ -765,10 +772,15 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
   return StatementChoice{*syntax,continued_assignment ? continued_assignment : assignment,transfer,continuation};
 }
 
+std::optional<ExprId> EffectExpression(const NullishEffect& effect) {
+  if (const auto* expression = std::get_if<ExprId>(&effect)) return *expression;
+  if (const auto* owned = std::get_if<NullishExpressionEffect>(&effect)) return owned->expression;
+  return {};
+}
 bool SameTailEffect(const FunctionTree& tree, const std::vector<TextId>& texts,
                     const NullishEffect& a, const NullishEffect& b) {
-  const auto* x = std::get_if<ExprId>(&a);
-  const auto* y = std::get_if<ExprId>(&b);
+  const auto x = EffectExpression(a);
+  const auto y = EffectExpression(b);
   if (!x || !y) return false;
   if (SameResult(tree, texts, *x, *y)) return true;
   const auto* left = std::get_if<AssignmentExpr>(&tree.expressions[x->value].expression);
@@ -793,7 +805,7 @@ bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& t
     std::array<std::optional<std::size_t>, kDomains> definitions;
     for (std::size_t domain = 0; domain < rows.size(); ++domain) {
       budget.Step();
-      const auto* effect = std::get_if<ExprId>(&rows[domain][i]);
+      const auto effect = EffectExpression(rows[domain][i]);
       const auto* assignment = effect ? std::get_if<AssignmentExpr>(&tree.expressions[effect->value].expression) : nullptr;
       const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
       if (!target) return false;
@@ -875,11 +887,12 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
     if (!EquivalentTailCopies(tree, texts, nil, absent, tail, *reads, memory, budget)) return {};
   }
   const auto guarded = std::span(other).first(other.size() - tail.size());
-  const auto* access = std::get_if<ExprId>(&guarded.back());
+  const auto access = EffectExpression(guarded.back());
   if (!access) return {};
   auto prefix = meaning;
   for (auto& result : prefix.results) {
     result.expression.reset();
+    result.owning_statement.reset();
     result.effects.reset();
     result.last_effect.reset();
     result.earlier_effects.reset();
@@ -1434,6 +1447,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
               std::visit([&](const auto& part) {
                 using T=std::decay_t<decltype(part)>;
                 if constexpr(std::is_same_v<T,ExprId>)retain(part);
+                else if constexpr(std::is_same_v<T,NullishExpressionEffect>)retain(part.expression);
                 else if constexpr(std::is_same_v<T,StmtId>)push(part);
                 else {push(part.second);push(part.first);}
               },plan.effects[effect->value]);

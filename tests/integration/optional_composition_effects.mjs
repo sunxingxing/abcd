@@ -3,6 +3,20 @@ import {execFileSync} from 'node:child_process';
 const outputs=execFileSync(process.argv[2],{encoding:'utf8'}).trim().split('\n').map(JSON.parse);
 let cases=0;
 for(const {source,computed,mode,count} of outputs.filter(x=>x.source)){
+ if (mode === 'discarded-guard-stores') {
+  const generated = (0, eval)(source);
+  const observe = fn => {
+   const trace = [];
+   const input = {get m() {
+    trace.push('member');
+    return function () { trace.push(this === input ? 'receiver' : 'lost this'); };
+   }};
+   return [[fn(null), fn(undefined), fn(input)], trace];
+  };
+  assert.deepEqual(observe(generated), observe(input => { input?.m(); }));
+  cases += 3;
+  continue;
+ }
  if(mode==='forward-guard'||mode==='forward-guard-tail'){
   const generated=(0,eval)(source);
   const returnValue=mode==='forward-guard-tail'?21:undefined;

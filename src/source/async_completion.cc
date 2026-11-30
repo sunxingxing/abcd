@@ -873,29 +873,32 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
                                      ResourceFailureScope resources) {
-  // The normalizations below apply only to bodies that move the promise
-  // between registers or await; every other body takes the layout proof
-  // directly, with its exact original budget.
+  // Discover terminal copies in the same scan that checks promise-register
+  // transport. A copy after resolution can be dead without moving the promise.
   const auto& sites = body.instructions;
   const auto enter_at = std::find_if(sites.begin(), sites.end(), [](const auto& site) {
-    return site.decoded.opcode == abc::Opcode::kASYNCFUNCTIONENTER; });
+    return site.decoded.opcode == abc::Opcode::kASYNCFUNCTIONENTER;
+  });
   abc::RegisterId promise;
-  const bool moves = enter_at != sites.end() && enter_at + 1 != sites.end() &&
-      IsRegister(*(enter_at + 1), abc::Opcode::kSTA_V8, &promise) &&
-      std::any_of(enter_at + 2, sites.end(), [&](const auto& site) {
-        const auto move = RegisterMove(site, frame.registers);
-        if (move && move->second == promise) return true;
-        const auto coroutine = analysis::LiftCoroutineInstruction(site.decoded, frame.registers);
-        const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&coroutine);
-        const auto* state = transfer ? std::get_if<abc::RegisterId>(&transfer->state) : nullptr;
-        return state && *state != promise;
-      });
+  bool moves = false, resolve_spills = false;
+  if (enter_at != sites.end() && enter_at + 1 != sites.end() &&
+      IsRegister(*(enter_at + 1), abc::Opcode::kSTA_V8, &promise)) {
+    for (auto site = enter_at + 2; site != sites.end(); ++site) {
+      const auto move = RegisterMove(*site, frame.registers);
+      if (move && move->second == promise) { moves = true; break; }
+      resolve_spills |= move && (site - 1)->decoded.opcode == abc::Opcode::kASYNCFUNCTIONRESOLVE_V8;
+      const auto coroutine = analysis::LiftCoroutineInstruction(site->decoded, frame.registers);
+      const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&coroutine);
+      const auto* state = transfer ? std::get_if<abc::RegisterId>(&transfer->state) : nullptr;
+      if (state && *state != promise) { moves = true; break; }
+    }
+  }
   const bool waits = std::any_of(sites.begin(), sites.end(), [&](const auto& site) {
     const auto lifted = analysis::LiftCoroutineInstruction(site.decoded, frame.registers);
     const auto* transfer = std::get_if<analysis::CoroutineTransfer>(&lifted);
     return transfer && transfer->kind == analysis::CoroutineTransferKind::kAwait; });
   const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
-  if (!moves && !waits && !empty_try)
+  if (!moves && !resolve_spills && !waits && !empty_try)
     return ProveCompletionLayout(body, frame, bytes, source_pcs, awaits, profile, resources);
   // Normalization scratch: per-instruction state, work list, maps and the
   // normalized copy; per-range handler lists.
@@ -905,12 +908,12 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
       body.tries.size() * (sizeof(abc::TryRegion) + 4 * sizeof(std::size_t)) +
       body.handlers.size() * (sizeof(abc::CatchHandler) + sizeof(std::size_t));
   if (scratch > bytes) return FunctionEmitError::kResourceLimit;
-  // Two normalizations, each optional: promise registers, then far await
-  // joins (whose protocol is only recognizable once copies are gone).
+  // Compact only the applicable protocol changes. Each rebase composes with
+  // the already retained original offsets.
   std::optional<Normalized> compacted;
   try {
-    compacted = DropEmptyTries(body, profile);
-    if (moves)
+    if (empty_try) compacted = DropEmptyTries(body, profile);
+    if (moves || resolve_spills)
       if (auto tails = RemoveResolveSpills(compacted ? compacted->body : body, profile, frame.registers)) {
         if (compacted)
           for (auto& pc : tails->original) {
