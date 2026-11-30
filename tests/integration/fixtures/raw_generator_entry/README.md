@@ -16,6 +16,13 @@ first candidate for the private receiver's name. `home` reads through `super`.
 The raw form retains a typed omission until the private generator can preserve
 that home-object reference.
 
+Compile `queue` with both `LEVEL=0` and `LEVEL=2`. This fixture retains its
+original method kinds and bytecode. O2 uses the not-THROW edge to resume at the
+loop header in both the generator expression and the generator method. O0
+falls through to the loop transfer after the protocol. The exported source
+must agree byte-for-byte across the two builds and match the authored class's
+callback and completion traces.
+
 ```sh
 /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc \
   --module --merge-abc --extension=js --target-api-version=24 \
@@ -32,4 +39,6 @@ e1c5fb5defeea0bd10d2d6b6e9911481858ecc1727eb9e364f40e566178f036b  buffer-O0.abc
 425c7498e3933bc13263f30ed6aa54b96fc8cc954c130241cdfd4f30a56c232b  parameter-O2.abc
 9d33c124c291232558081a12b7d01616b20baa54119870bb14358e4c29fb75d6  frame-O0.abc
 a4e10a5ceb987c5588e9407d7dad5ccbdbc385abd977417271f53483ef54df1c  home-O0.abc
+ffbe38109077fdf9be6101582c89a02e6398f48b3c497df223d618cca7564796  queue-O0.abc
+9ad563274c88aa02f1756170378177a344270878d40e2aa19e8c9da43779cb5a  queue-O2.abc
 ```

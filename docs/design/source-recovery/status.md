@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 同步生成器的 NEXT 继续边（2026-12-01）
+
+- `yocto-queue` 的 `99271/drain` 在原 PC 110 判定不是 THROW 后回到 PC 53。
+  旧的 `NormalizeGenerator` 要求该边指向 THROW 尾后第一条指令。
+  生成器表达式和类方法都消费同一个证明。SDK O2 的 `queue` 夹具在这两种
+  成员上复现回边，旧版整个模块拒绝。该夹具的 O0 版用顺序继续后的单独跳转，
+  在旧版已完整。
+- 正规化把控制边的目的地与协议结束位置分开。已证的非顺序 NEXT 边在投影中变为
+  无条件跳转，只能到达保留的指令且仍受原协议区域的入口验证。原始异常图的 SSA
+  校验比较值不能被源码读取，边的目标和原始 PC 沿用同一投影，THROW 仍校验原
+  handler。图与求解均由既有原始流负责。顺序路径沿用常数时间检查，非顺序目标在原指令
+  序中查一次。初次生成器进入、async 和 `yield*` 使用各自的协议。
+- 现有分支套件增加 8/16/32 位的前向绕行和后向继续，以及在继续点观测已擦除比较值
+  的反例。Node 核对 `next`、`return`、`throw`、捕获及退出；独立 SDK 夹具的 O0/O2
+  源码逐字节一致，54 组接收者、回调异常、调用和恢复轨迹与原始 JS 一致。
+  Release 8 项定向测试通过。
+- 真实 `99109` 与 `99271` 各恢复一个 yield。257 条 record 保持 245 完整、11 仅结构、
+  1 部分。1/8 worker 的 246 份源码与基线逐字节一致，23 个阶段的调用和校验次数一致。
+  最终复测峰值 RSS 为 50,675,712 和 65,503,232 B。`Queue` 正文仍需实例初始化器、
+  私有字段绑定、成员首次可执行位置及计算键效果的独立证据。
+
+[分支回归](../../../tests/integration/file_generator_branches.mjs) ·
+[SDK 编译与行为验证](../../../tests/integration/fixtures/raw_generator_entry/README.md) ·
+[真实方法探针](../../../artifacts/decompile/repo-dynamic-097-generator-next-transfer/capture-probe.log) ·
+[匹配对照](../../../artifacts/decompile/repo-dynamic-097-generator-next-transfer/final-compare.txt)
+
 ## 仓库动态语料 · Queue 成员捕获与生成器原图（2026-12-01）
 
 - 复用 `EnvironmentFrames` 的祖先索引，按具体分配求成员创建到类帧的
