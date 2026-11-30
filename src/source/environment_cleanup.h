@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_ENVIRONMENT_CLEANUP_H_
 
 #include "abcd/analysis/exception_environment.h"
+#include "abcd/analysis/environment_slot_writes.h"
 
 namespace abcd::source {
 struct CleanupPop {
@@ -18,7 +19,18 @@ enum class CleanupError : std::uint8_t {
   kNoRegions, kHandler, kEntry, kOwnership, kRethrow, kResourceLimit, kWorkLimit
 };
 using CleanupFailure = std::variant<CleanupError, analysis::SemanticFailure,
-    analysis::FlowFailure, analysis::DispatchFailure, analysis::EnvironmentFlowFailure>;
+    analysis::FlowFailure, analysis::DispatchFailure, analysis::EnvironmentFlowFailure,
+    analysis::EnvironmentFrameError>;
+
+// Original CFG evidence for a private installation, before validating the
+// method buffer, dynamic aliases, or when the class can first be observed.
+struct PrivateNamePreparation {
+  abc::CodeOffset installation;
+  analysis::CreatePrivateNames creation;
+  analysis::PushEnvironment allocation;
+  std::vector<analysis::ValueKinds> direct_domains;
+  abc::CodeOffset class_site;
+};
 
 // Proves catch-all, local-environment-only cleanup followed by an unchanged
 // pending-exception throw to the caller. Builds original exception topology and
@@ -45,6 +57,7 @@ class EnvironmentCleanup {
   std::span<const CleanupPop> Pops() const { return pops_; }
   // Handler acc<->register moves around the pops (optimizer form).
   std::span<const analysis::InstructionId> Moves() const { return moves_; }
+  const PrivateNamePreparation* PrivateNamesAt(abc::CodeOffset) const;
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -56,6 +69,7 @@ class EnvironmentCleanup {
   std::vector<CleanupHandler> handlers_;
   std::vector<CleanupPop> pops_;
   std::vector<analysis::InstructionId> moves_;
+  std::vector<PrivateNamePreparation> private_names_;
   std::size_t bytes_ = 0;
   std::uint64_t work_ = 0;
 };

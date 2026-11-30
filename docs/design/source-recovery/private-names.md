@@ -87,6 +87,14 @@
 候选只说明输入事件的对应关系。类首次发布、成员何时执行以及私有槽的
 全生命周期仍需证明。
 
+具有环境清理处理器的入口现在把这些事实带到正常源码输入。遇到私有名创建时，
+`EnvironmentCleanup` 用同一份原始异常图和 `EnvironmentFrames` 证明处理器
+弹出的帧，并把各创建点的槽查询一次交给 `AnalyzeEnvironmentSlotWrites`。分配
+来源作为没有间接写入时的 Hole 前提，其他槽保留 Unknown。`ReadFunctionValues`
+按原始位置拿到同帧类候选、解码真实方法缓冲并调用 `ProvePrivateNameWindow`。
+候选成立时以 `kUnprovedPrivateNameLifetime` 保留拒绝，等待验证别名、捕获归属和
+类的首次观察。能证明槽位置的候选与能发布私有字段源码的证明分别保留。
+
 成员的私有操作通过已有环境帧索引解析 `(depth, slot)`。私有名读与普通词法值
 读在索引里有不同类型，旧词法布局投影会拒绝未经验证的私有观察。用已知的
 class-buffer 成员创建设置回接入口相对槽，`yocto-queue` 的四个公开成员共有

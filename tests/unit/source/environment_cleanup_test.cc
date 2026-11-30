@@ -22,7 +22,10 @@
 namespace {
 using namespace abcd;
 using namespace abcd::source;
-enum class Mutation { kNone, kOverwrite, kReturn, kEntry, kOuterPop, kDebugger, kTyped, kDoublePop, kPrivateCreate };
+enum class Mutation {
+  kNone, kOverwrite, kReturn, kEntry, kOuterPop, kDebugger, kTyped, kDoublePop,
+  kPrivateCreate, kPrivateClass, kPrivateOverwrite
+};
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
 abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
@@ -35,8 +38,14 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
   for (unsigned i = 0; i < count; ++i) {
     if (mutation != Mutation::kOuterPop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     if (mutation == Mutation::kDoublePop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
+    if (mutation == Mutation::kPrivateClass || mutation == Mutation::kPrivateOverwrite) {
+      bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,1,0,2,0,0,0,0});
+      if (mutation == Mutation::kPrivateOverwrite)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
+    }
     const auto begin = static_cast<std::uint32_t>(bytes.size());
-    if (mutation == Mutation::kPrivateCreate) {
+    if (mutation == Mutation::kPrivateCreate || mutation == Mutation::kPrivateClass ||
+        mutation == Mutation::kPrivateOverwrite) {
       constexpr auto create = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16);
       bytes.insert(bytes.end(), {static_cast<std::uint8_t>(create), static_cast<std::uint8_t>(create >> kByteBits),
           1, 0, 0, 0});
@@ -217,9 +226,39 @@ int main(int argc, char** argv) {
     const auto& proof = projection.Proof();
     test::Check(proof.Dispatch().Find(creation)->handler_pc == handler && proof.Matches(profile, frame));
     test::Check(!proof.Matches(abc::ProfileId::kDynamic1202, frame));
+    test::Check(!proof.PrivateNamesAt(creation));
     const auto admitted = analysis::BuildSemanticMethod(private_body, profile, frame.registers);
     const auto& refusal = std::get<analysis::SemanticFailure>(admitted);
     test::Check(refusal.kind == analysis::SemanticError::kUnprovedPrivateName && refusal.pc == creation);
+  }
+  for (const auto mutation : {Mutation::kPrivateClass, Mutation::kPrivateOverwrite}) {
+    auto body = Body(1,mutation);
+    const auto creation = body.tries.front().offset;
+    const auto class_site = body.instructions[1].offset;
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));
+    const auto projected = CleanupBody::Project(body,abc::ProfileId::kDynamic1301,padded_frame);
+    const auto& proof = std::get<CleanupBody>(projected).Proof();
+    const auto* site = proof.PrivateNamesAt(creation);
+    test::Check(site && site->class_site == class_site && site->allocation.slots == 1);
+    test::Check(site->direct_domains.size() == 1 && site->direct_domains.front() ==
+        (mutation == Mutation::kPrivateClass ? analysis::ValueKinds::Hole() : analysis::ValueKinds::Unknown()));
+    test::Check(!proof.PrivateNamesAt(class_site));
+  }
+  {
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));
+    std::uint64_t previous = 0;
+    for (const auto count : {200U, 201U, 402U}) {
+      const auto body = Body(count,Mutation::kPrivateClass);
+      const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+      const auto& proof = std::get<EnvironmentCleanup>(result);
+      for (const auto& region : body.tries) {
+        const auto* site = proof.PrivateNamesAt(region.offset);
+        test::Check(site && site->direct_domains.size() == 1 &&
+            site->direct_domains.front() == analysis::ValueKinds::Hole());
+      }
+      if (count == 402) test::Check(proof.Work() < 3*previous);
+      previous = proof.Work();
+    }
   }
   for (const auto profile : {abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301}) {
     std::uint64_t previous = 0;
