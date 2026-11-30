@@ -136,11 +136,27 @@ int main() {
   };
   const EnvironmentSlotCheck demand[]{{site, {}, {0}}, {phase_at(flow, exit_pc), {}, {0}},
       {phase_at(flow, catch_pc), {}, {0}}};
-  const auto writes = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, demand);
-  const auto& slot = std::get<EnvironmentSlotWrites>(writes).uses;
+  const PrivateNameInstallCheck publication[]{{site, site}, {site, phase_at(flow, exit_pc)},
+      {site, phase_at(flow, catch_pc)}};
+  const auto writes = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, demand, publication);
+  const auto& slot_facts = std::get<EnvironmentSlotWrites>(writes);
+  const auto& slot = slot_facts.uses;
+  Check(slot_facts.private_installed.size() == 1 &&
+        slot_facts.private_installed.front().check.observer == phase_at(flow, exit_pc));
+  Check(flow.nodes[slot_facts.private_installed.front().commit.value].phase == ExceptionPhase::kCommit);
   Check(slot.size() == 3 && slot[0].writer == EnvironmentSlotWriter::kAllocation);
   Check(slot[1].writer == EnvironmentSlotWriter::kUnproved &&
         slot[2].writer == EnvironmentSlotWriter::kUnproved);
+  {
+    auto merged = body;
+    merged.handlers[0].offset = exit_pc;
+    const auto merged_flow = std::get<ExceptionFlow>(BuildExceptionFlow(merged, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto merged_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(merged_flow));
+    const PrivateNameInstallCheck demand[]{{phase_at(merged_flow, creation_pc), phase_at(merged_flow, exit_pc)}};
+    const auto checked = AnalyzeEnvironmentSlotWrites(merged_flow, merged_frames, {}, {}, {}, {}, demand);
+    Check(std::get<EnvironmentSlotWrites>(checked).private_installed.empty());
+  }
   const auto layout = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   IdfQuota layout_work{kDefaultSemanticWork};
   const auto registers = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 2, layout_work));
@@ -160,6 +176,33 @@ int main() {
     body.instructions.push_back({before, instruction, target});
     return before;
   };
+  {
+    abc::MethodBody retry;
+    const auto larger_frame = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+        abc::Opcode::kNEWLEXENV_IMM8), 8});
+    append(retry, larger_frame);
+    const auto first = append(retry, create);
+    const auto second = append(retry, create);
+    append(retry, pop);
+    const auto published = append(retry, exit);
+    const auto caught = append(retry, pop);
+    append(retry, exit);
+    retry.tries.push_back({second, create.size, 0, 1});
+    retry.handlers.push_back({{}, caught, static_cast<std::uint32_t>(pop.size + exit.size)});
+    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(retry, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto layout = std::get<EnvironmentFrames>(EnvironmentFrames::Build(phases));
+    const auto a = phase_at(phases, first), b = phase_at(phases, second);
+    const auto normal_exit = phase_at(phases, published), exceptional_exit = phase_at(phases, caught);
+    const PrivateNameInstallCheck checks[]{{a, b}, {a, normal_exit}, {b, normal_exit},
+        {a, exceptional_exit}, {b, exceptional_exit}};
+    const auto found = AnalyzeEnvironmentSlotWrites(phases, layout, {}, {}, {}, {}, checks);
+    const auto& installed = std::get<EnvironmentSlotWrites>(found).private_installed;
+    Check(installed.size() == 2);
+    Check(installed[0].check.installation == a && installed[0].check.observer == b);
+    Check(installed[1].check.installation == b && installed[1].check.observer == normal_exit);
+    Check(!layout.AllocationBefore(normal_exit));
+  }
   abc::MethodBody nested;
   append(nested, push);
   append(nested, create);
