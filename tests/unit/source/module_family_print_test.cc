@@ -108,7 +108,19 @@ void PropertyNames() {
     std::ostringstream output;
     Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
     std::cout << nlohmann::json{{"source", output.str()}, {"key", key}}.dump() << '\n';
-    auto renamed = family; renamed.members[0].tree.names[1] = u"explicit";
+    auto renamed = family;
+    auto& child = renamed.members[0].tree;
+    child.names[1] = u"initialName";
+    std::ostringstream overwritten;
+    Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(renamed, overwritten)));
+    Check(overwritten.str() == output.str());
+    // A creation binding would still be observable in the child's body.
+    child.scopes.push_back({ScopeKind::kFunctionSelf, {}});
+    child.scopes[0].parent = ScopeId{2};
+    child.self = SymbolId{1};
+    child.self_form = SelfForm::kCreationBinding;
+    child.symbols.push_back({{2}, {1}, BindingKind::kFunctionSelf, DeclarationKind::kConst,
+        NameEvidence::kSynthesized, {}});
     std::ostringstream denied;
     Check(std::holds_alternative<TreePrintFailure>(PrintFamilyDraft(renamed, denied)));
     auto shared = family;
