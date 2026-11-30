@@ -537,6 +537,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           throw Error::kInput;
         } else {
           PhasedFlowFailure result{PhaseError(failure, Error::kInput), failure, context.Target(), {}, {}};
+          if (const auto* generator = result.UnnormalizedGeneratorEntry()) {
+            result.allocated_bytes = budget.bytes - quota.Remaining().bytes + generator->allocated_bytes;
+            result.work = budget.work - quota.Remaining().work + generator->work_units;
+          }
           // Quota/whole-input failures own no instruction, including PC zero.
           if (result.kind == Error::kResourceLimit || result.kind == Error::kWorkLimit) return result;
           abc::CodeOffset pc;

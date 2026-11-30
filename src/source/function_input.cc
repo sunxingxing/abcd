@@ -178,7 +178,11 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
         frame.registers, quota.Remaining(), {}, &frame);
     auto* input = std::get_if<analysis::SemanticMethod>(&lifted);
     if (!input) {
-      const auto failure = std::get<analysis::SemanticFailure>(lifted);
+      auto failure = std::get<analysis::SemanticFailure>(lifted);
+      if (failure.kind == analysis::SemanticError::kUnnormalizedGeneratorEntry) {
+        failure.allocated_bytes += budget.bytes - quota.Remaining().bytes;
+        failure.work_units += budget.work - quota.Remaining().work;
+      }
       return FunctionInputFailure{failure, method, failure.pc};
     }
     // Raw lifting preserves the Sendable VM event. Source admission is a

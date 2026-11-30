@@ -154,6 +154,11 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         failure->allocated_bytes += budget.bytes - bytes;
         failure->work_units += method.code->instruction_bytes;
       }
+      if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
+          failure && failure->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry) {
+        failure->allocated_bytes += budget.bytes - bytes;
+        failure->work_units += method.code->instruction_bytes;
+      }
       return FunctionFileFailure{*error};
     }
     auto input = std::get<FunctionInput>(std::move(proven));

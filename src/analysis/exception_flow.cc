@@ -121,9 +121,15 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
       charge();
       const auto& site = body.instructions[i];
       auto lifted = lifter.Lift(site);
-      if (const auto* failure = std::get_if<SemanticFailure>(&lifted)) {
+      if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
+        const bool generator = failure->kind == SemanticError::kUnnormalizedGeneratorEntry;
+        if (generator) {
+          failure->allocated_bytes = budget.bytes - available + entries.capacity() * sizeof(entries[0]) +
+              result.instructions.capacity() * sizeof(SemanticInstruction);
+          failure->work_units = budget.graph_work - work;
+        }
         if (use != FlowUse::kCapture ||
-            failure->kind != SemanticError::kUnsupportedInstruction)
+            (!generator && failure->kind != SemanticError::kUnsupportedInstruction))
           return *failure;
         const auto observation = ObserveCoroutine(site, frame_size);
         if (!observation) return *failure;

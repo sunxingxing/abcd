@@ -3767,7 +3767,9 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (const auto* timeout = std::get_if<MethodTimeout>(&omitted.failure)) {
         append("; timeout after "); number(timeout->elapsed.count()); append(" ms");
       } else if (const auto pc = omitted.Pc()) {
-        append(std::holds_alternative<PhasedControlFailure>(omitted.failure) ? "; control proof PC " : "; input proof PC ");
+        if (std::holds_alternative<analysis::SemanticFailure>(omitted.failure))
+          append("; unnormalized generator entry at PC ");
+        else append(std::holds_alternative<PhasedControlFailure>(omitted.failure) ? "; control proof PC " : "; input proof PC ");
         number(pc->value);
       }
       append("\n"); result.incomplete = true;

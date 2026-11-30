@@ -74,6 +74,58 @@ std::optional<FamilyTimeoutSite> FamilyTimeout(const FamilyPrepareFailure& failu
   }
   return {};
 }
+struct ClassInputOmission {
+  std::variant<const analysis::SemanticProofFailure*, const analysis::ExceptionInputFailure*,
+      const PhasedControlFailure*, const PhasedFlowFailure*, const analysis::SemanticFailure*> evidence;
+  std::size_t bytes;
+  std::uint64_t work;
+  std::optional<abc::CodeOffset> working_pc;
+  std::optional<abc::CodeOffset> original_pc;
+
+  auto Failure() const -> decltype(ClassMemberOmission::failure) {
+    return std::visit([&](const auto* proof) -> decltype(ClassMemberOmission::failure) {
+      if constexpr (std::is_same_v<std::decay_t<decltype(*proof)>, analysis::SemanticFailure>) {
+        auto located = *proof;
+        located.pc = original_pc.value_or(located.pc);
+        return located;
+      } else return *proof;
+    }, evidence);
+  }
+};
+
+std::optional<ClassInputOmission> FindClassInputOmission(const FamilyFileFailure& family) {
+  if (!family.root || !family.method ||
+      family.parent.has_value() != family.creation_pc.has_value()) return {};
+  if (const auto* phase = std::get_if<PhasedFileFailure>(&family.cause)) {
+    if (const auto* flow = std::get_if<PhasedFlowFailure>(phase)) {
+      if (const auto* generator = flow->UnnormalizedGeneratorEntry(); generator && flow->working_pc &&
+          flow->pc && flow->method == *family.method)
+        return ClassInputOmission{generator, flow->allocated_bytes, flow->work, flow->working_pc, flow->pc};
+      if (IsOmittablePhasedFrame(*flow))
+        return ClassInputOmission{flow, flow->allocated_bytes, flow->work, flow->working_pc};
+    }
+    if (const auto* control = std::get_if<PhasedControlFailure>(phase);
+        control && IsOmittablePhasedControl(*control)) {
+      const auto* input = control->input_gap ? &*control->input_gap : nullptr;
+      if (!control->allocated_bytes && input)
+        return ClassInputOmission{control, input->allocated_bytes, input->work, control->working_pc};
+      return ClassInputOmission{control, control->allocated_bytes, control->work, control->working_pc};
+    }
+    if (const auto* input = std::get_if<PhasedInputFailure>(phase); input &&
+        input->cause.kind == analysis::ExceptionInputError::kInternalValue && input->cause.node && input->cause.value)
+      return ClassInputOmission{&input->cause, input->allocated_bytes, input->work, input->working_site};
+  }
+  const auto* normal = std::get_if<FunctionFileFailure>(&family.cause);
+  const auto* input = normal ? std::get_if<FunctionInputFailure>(normal) : nullptr;
+  if (!input) return {};
+  if (const auto* proof = std::get_if<analysis::SemanticProofFailure>(&input->cause);
+      proof && proof->kind == analysis::SemanticProofError::kInternalValue)
+    return ClassInputOmission{proof, proof->allocated_bytes, proof->work_units, input->working_pc};
+  if (const auto* generator = std::get_if<analysis::SemanticFailure>(&input->cause);
+      generator && generator->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry && input->working_pc)
+    return ClassInputOmission{generator, generator->allocated_bytes, generator->work_units, input->working_pc};
+  return {};
+}
 SendableFailure LocateSendable(SendableFailure failure, ClassCreator creator,
                                analysis::OpId operation) {
   failure.record = creator.Record();
@@ -419,35 +471,13 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
           return;
         }
         const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
-        const auto* phase = family ? std::get_if<PhasedFileFailure>(&family->cause) : nullptr;
-        const auto* frame = phase ? std::get_if<PhasedFlowFailure>(phase) : nullptr;
-        const bool frame_omission = frame && IsOmittablePhasedFrame(*frame);
-        const auto* control_gap = phase ? std::get_if<PhasedControlFailure>(phase) : nullptr;
-        const bool control_omission = control_gap && IsOmittablePhasedControl(*control_gap);
-        const auto* input = control_omission && control_gap->input_gap ? &*control_gap->input_gap :
-            phase ? std::get_if<PhasedInputFailure>(phase) : nullptr;
-        const auto* normal = family ? std::get_if<FunctionFileFailure>(&family->cause) : nullptr;
-        const auto* normal_input = normal ? std::get_if<FunctionInputFailure>(normal) : nullptr;
-        const auto* proof = normal_input ? std::get_if<analysis::SemanticProofFailure>(&normal_input->cause) : nullptr;
-        const bool phased_gap = input && input->cause.kind == analysis::ExceptionInputError::kInternalValue &&
-            input->cause.node && input->cause.value;
-        const bool normal_gap = proof && proof->kind == analysis::SemanticProofError::kInternalValue;
-        if (!member || recovery != RecoveryMode::kAllowPartial || !family || !family->root || !family->method ||
-            family->parent.has_value() != family->creation_pc.has_value() ||
-            (!control_omission && !frame_omission && !phased_gap && !normal_gap))
+        const auto gap = family ? FindClassInputOmission(*family) : std::nullopt;
+        if (!member || recovery != RecoveryMode::kAllowPartial || !gap)
           throw ClassTreeFailure{failure};
         // A retained input gap consumed scratch/work too. Charge before reading
         // the next member; the finishing stage must not charge it a second time.
-        if (control_omission && control_gap->allocated_bytes) {
-          admit(control_gap->allocated_bytes, 1);
-          step(control_gap->work);
-        } else if (frame_omission) {
-          admit(frame->allocated_bytes, 1);
-          step(frame->work);
-        } else {
-          admit(phased_gap ? input->allocated_bytes : proof->allocated_bytes, 1);
-          step(phased_gap ? input->work : proof->work_units);
-        }
+        admit(gap->bytes, 1);
+        step(gap->work);
       }
       // Preserve failure ordering and the existing partial-member policy in the
       // finishing stage. A failed input never provides a deferred requirement.
@@ -680,22 +710,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         return gap;
       }
       const auto* family = std::get_if<FamilyFileFailure>(&failed->cause);
-      if (!family || !family->root || !family->method ||
-          family->parent.has_value() != family->creation_pc.has_value()) return {};
-      const auto* phase = std::get_if<PhasedFileFailure>(&family->cause);
-      const auto* frame = phase ? std::get_if<PhasedFlowFailure>(phase) : nullptr;
-      const bool frame_omission = frame && IsOmittablePhasedFrame(*frame);
-      const auto* control_gap = phase ? std::get_if<PhasedControlFailure>(phase) : nullptr;
-      const bool control_omission = control_gap && IsOmittablePhasedControl(*control_gap);
-      const auto* input = control_omission && control_gap->input_gap ? &*control_gap->input_gap :
-          phase ? std::get_if<PhasedInputFailure>(phase) : nullptr;
-      const auto* normal = std::get_if<FunctionFileFailure>(&family->cause);
-      const auto* normal_input = normal ? std::get_if<FunctionInputFailure>(normal) : nullptr;
-      const auto* proof = normal_input ? std::get_if<analysis::SemanticProofFailure>(&normal_input->cause) : nullptr;
-      const bool phased_gap = input && input->cause.kind == analysis::ExceptionInputError::kInternalValue &&
-          input->cause.node && input->cause.value;
-      const bool normal_gap = proof && proof->kind == analysis::SemanticProofError::kInternalValue;
-      if (!control_omission && !frame_omission && !phased_gap && !normal_gap) return {};
+      const auto input = family ? FindClassInputOmission(*family) : std::nullopt;
+      if (!input) return {};
       // The reader stamps the requested root before traversing validated
       // creation edges. Keep the entire member absent, never splice an unknown
       // child into a prepared family. Other failures cannot become omissions.
@@ -706,25 +722,13 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         }
         admit(family->later_body->allocated_bytes,1);step(family->later_body->work);
       } else if (!preparation) {
-        if (control_omission && control_gap->allocated_bytes) {
-          admit(control_gap->allocated_bytes, 1);
-          step(control_gap->work);
-        } else if (frame_omission) {
-          admit(frame->allocated_bytes, 1);
-          step(frame->work);
-        } else {
-          admit(phased_gap ? input->allocated_bytes : proof->allocated_bytes, 1);
-          step(phased_gap ? input->work : proof->work_units);
-        }
+        admit(input->bytes, 1);
+        step(input->work);
       }
       auto context = resolve();
       admit(context.AllocatedBytes(), 1); step(context.Work());
-      using Gap = decltype(ClassMemberOmission::failure);
-      ClassMemberOmission gap{std::move(context),
-          control_omission ? Gap{*control_gap} : frame_omission ? Gap{*frame} :
-          phased_gap ? Gap{input->cause} : Gap{*proof}, *family->root, *family->method,
-          family->parent, family->creation_pc, control_omission ? control_gap->working_pc :
-          frame_omission ? frame->working_pc : phased_gap ? input->working_site : normal_input->working_pc};
+      ClassMemberOmission gap{std::move(context), input->Failure(), *family->root, *family->method,
+          family->parent, family->creation_pc, input->working_pc};
       gap.later_body=family->later_body;
       if (!gap.InputGap()) throw ClassTreeFailure{Error::kMember};
       if(gap.later_body) {

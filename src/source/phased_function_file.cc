@@ -341,7 +341,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
     }
-    if (auto* failure = std::get_if<PhasedFlowFailure>(&analyzed); failure && IsOmittablePhasedFrame(*failure)) {
+    if (auto* failure = std::get_if<PhasedFlowFailure>(&analyzed);
+        failure && (IsOmittablePhasedFrame(*failure) || failure->UnnormalizedGeneratorEntry())) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
     }
