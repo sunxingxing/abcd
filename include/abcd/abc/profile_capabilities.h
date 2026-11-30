@@ -13,9 +13,9 @@ namespace abcd::abc {
 // - runtime_core isa/isa.yaml:109-120: current dynamic version 24.0.0.0
 //   (API 24+); API 18-23 map to 13.0.1.0, API 12-17 to 12.0.6.0;
 //   API 11 maps to 11.0.2.0; 11.0.0.0/11.0.1.0 are incompatible.
-// - OpenHarmony-v4.1-Release runtime_core ISA defines 11.0.2.0. All its
-//   public encodings retain their operands and formats in the pinned ISA.
-//   The instruction decoder rejects the later encodings for this profile.
+// - The OpenHarmony v3.2/v4.0 and v4.1 ISAs define 9.0.0.0 and 11.0.2.0
+//   respectively. Their encodings reuse the pinned operand table. The decoder
+//   rejects subsequent additions per profile. See historical-dynamic-isa.md.
 // - ets_runtime: the interpreter dispatches by opcode only. The file-version
 //   dependent behaviours are JSPandaFile::IsNewVersion (versions above
 //   0.0.0.2) and libpandafile ContainsLiteralArrayInHeader (file.h:546,
@@ -27,8 +27,8 @@ namespace abcd::abc {
 struct ProfileCapabilities {
   // Header, metadata, string/literal and method-body decoding (src/abc).
   bool container_decoding = false;
-  // Same per-opcode semantics as the pinned v7 interpreter; admits semantic
-  // lifting and value-tree source recovery.
+  // Verified encodings can use the pinned v7 interpreter semantics for lifting
+  // and value-tree source recovery.
   bool pinned_runtime_semantics = false;
   // Literal arrays referenced from the file header (<= 12.0.6.0).
   bool literal_arrays_in_header = false;
@@ -36,6 +36,7 @@ struct ProfileCapabilities {
 
 constexpr ProfileCapabilities CapabilitiesOf(ProfileId profile) {
   switch (profile) {
+    case ProfileId::kDynamic9:
     case ProfileId::kDynamic1102:
     case ProfileId::kDynamic1202:
     case ProfileId::kDynamic1206:
@@ -43,10 +44,6 @@ constexpr ProfileCapabilities CapabilitiesOf(ProfileId profile) {
     case ProfileId::kDynamic1301:
     case ProfileId::kDynamic2400:
       return {true, true, false};
-    // Decoded, but historical lowering is not evidenced against the pinned
-    // runtime: semantic recovery stays refused (typed kProfile failure).
-    case ProfileId::kDynamic9:
-      return {true, false, true};
     case ProfileId::kStatic0107:
     case ProfileId::kUnknown:
       return {};

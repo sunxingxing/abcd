@@ -105,7 +105,7 @@ int main() {
                                          abcd::abc::ProfileId::kStatic0107)) ==
         InstructionError::kUnsupportedProfile);
 
-  std::size_t api11_encodings = 0;
+  std::size_t version9_encodings = 0, api11_encodings = 0;
   for (const EncodingCase encoding : kEncodingCases) {
     std::array<std::uint8_t, abcd::abc::kMaxInstructionBytes> bytes{};
     bytes[0] = static_cast<std::uint8_t>(encoding.opcode);
@@ -119,7 +119,26 @@ int main() {
     Check(std::get<DecodedInstruction>(valid).size == encoding.size);
     const auto api11 = abcd::abc::DecodeInstruction(
         std::span(bytes).first(encoding.size), ProfileId::kDynamic1102);
+    const auto version9 = abcd::abc::DecodeInstruction(
+        std::span(bytes).first(encoding.size), ProfileId::kDynamic9);
     switch (static_cast<Opcode>(encoding.opcode)) {
+      case Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16:
+      case Opcode::kCALLRUNTIME_DEFINEFIELDBYVALUE_PREF_IMM8_V8_V8:
+      case Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8:
+        Check(std::holds_alternative<DecodedInstruction>(api11));
+        Check(std::get<InstructionError>(version9) ==
+              InstructionError::kInvalidOpcode);
+        break;
+      case Opcode::kPOPLEXENV: {
+        const auto& pop = std::get<DecodedInstruction>(version9);
+        Check(!pop.accumulator_read && !pop.accumulator_write);
+        break;
+      }
+      case Opcode::kTHROW_PREF_NONE: {
+        const auto& throws = std::get<DecodedInstruction>(version9);
+        Check(throws.accumulator_read && !throws.accumulator_write);
+        break;
+      }
       case Opcode::kCALLTHIS0WITHNAME_IMM8_ID16_V8:
       case Opcode::kWIDE_CALLTHISRANGEWITHNAME_PREF_IMM16_ID16_V8:
       case Opcode::kCALLRUNTIME_LDLAZYMODULEVAR_PREF_IMM8:
@@ -128,6 +147,15 @@ int main() {
         break;
       default:
         break;
+    }
+    if (const auto* decoded = std::get_if<DecodedInstruction>(&version9)) {
+      ++version9_encodings;
+      Check(std::holds_alternative<DecodedInstruction>(api11));
+      Check(decoded->opcode == static_cast<Opcode>(encoding.opcode));
+      Check(decoded->size == encoding.size);
+    } else {
+      Check(std::get<InstructionError>(version9) ==
+            InstructionError::kInvalidOpcode);
     }
     if (const auto* decoded = std::get_if<DecodedInstruction>(&api11)) {
       ++api11_encodings;
@@ -143,7 +171,8 @@ int main() {
             InstructionError::kTruncated);
     }
   }
-  // Complete public inventory in OpenHarmony-v4.1-Release isa/isa.yaml.
+  // Complete public inventories in the OpenHarmony v3.2/v4.0 and v4.1 ISAs.
+  Check(version9_encodings == 294);
   Check(api11_encodings == 306);
 
   std::array<bool, UINT16_MAX + 1> valid_opcodes{};

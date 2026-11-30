@@ -56,12 +56,24 @@ bool IsSupported(ProfileId profile) {
   return false;
 }
 
-// Compare the public encodings in OpenHarmony-v4.1-Release isa/isa.yaml
-// (runtime_core 0bd49e3846601fc9ed673b7ef9e4c40187aeb73e) with the pinned
-// ISA. Only these encodings were added. Reuse the same operand table for the
-// 306 shared encodings. See docs/reference/historical-dynamic-isa.md.
-constexpr bool IsApi11Encoding(Opcode opcode) {
+// The v3.2/v4.0 and v4.1 ISAs are subsets of the pinned operand table.
+// Reject later encodings at the decoder boundary before any semantic lift.
+// See docs/reference/historical-dynamic-isa.md for the encoding comparison.
+constexpr bool IsHistoricalEncoding(ProfileId profile, Opcode opcode) {
   switch (opcode) {
+    case Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16:
+    case Opcode::kSTPRIVATEPROPERTY_IMM8_IMM16_IMM16_V8:
+    case Opcode::kTESTIN_IMM8_IMM16_IMM16:
+    case Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8:
+    case Opcode::kCALLRUNTIME_DEFINEFIELDBYVALUE_PREF_IMM8_V8_V8:
+    case Opcode::kCALLRUNTIME_DEFINEFIELDBYINDEX_PREF_IMM8_IMM32_V8:
+    case Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE:
+    case Opcode::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16:
+    case Opcode::kCALLRUNTIME_DEFINEPRIVATEPROPERTY_PREF_IMM8_IMM16_IMM16_V8:
+    case Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8:
+    case Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8:
+    case Opcode::kCALLRUNTIME_LDSENDABLECLASS_PREF_IMM16:
+      return profile == ProfileId::kDynamic1102;
     case Opcode::kDEFINEPROPERTYBYNAME_IMM8_ID16_V8:
     case Opcode::kCALLTHIS0WITHNAME_IMM8_ID16_V8:
     case Opcode::kCALLTHIS1WITHNAME_IMM8_ID16_V8_V8:
@@ -130,7 +142,9 @@ InstructionResult DecodeInstruction(std::span<const std::uint8_t> remaining,
   if (ordinal == kInvalidInstructionOrdinal)
     return InstructionError::kInvalidOpcode;
   const InstructionSpec* spec = &kInstructionSpecs[ordinal];
-  if (profile == ProfileId::kDynamic1102 && !IsApi11Encoding(spec->opcode))
+  if ((profile == ProfileId::kDynamic9 ||
+       profile == ProfileId::kDynamic1102) &&
+      !IsHistoricalEncoding(profile, spec->opcode))
     return InstructionError::kInvalidOpcode;
   if (remaining.size() < spec->size) return InstructionError::kTruncated;
   if (spec->operand_count > kMaxInstructionOperands)
