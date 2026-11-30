@@ -1318,7 +1318,9 @@ class OperandSelections {
         for (auto at = heads_[value.value]; at; at = next_[at->value]) {
           budget_.Step(); const auto& use = graph_.uses[at->value];
           const auto* owner = std::get_if<OpId>(&use.owner);
-          if (owner && SelectionOwns(owned, roots_[owner->value], interval, budget_)) continue;
+          const auto execution = owner ? std::optional{
+              PhasePredicateExecutionRoot(graph_, plan_, roots_, roots_[owner->value])} : std::nullopt;
+          if (execution && SelectionOwns(owned, *execution, interval, budget_)) continue;
           // Only eager groups name the completed enclosing expression here.
           // Original-control bindings name an entry branch, not completion.
           if (!parents.empty()) {
@@ -1336,7 +1338,7 @@ class OperandSelections {
               continue;
             if (later_operand(entry, region.join, std::pair{*merged, *edge}, incoming.source)) continue;
           }
-          if (owner && later_operand(entry, region.join, roots_[owner->value], graph_.ops[owner->value].block))
+          if (execution && later_operand(entry, region.join, *execution, graph_.ops[owner->value].block))
             continue;
           if (failures.empty()) return false;
           failures[entry.branch.value] = 1; valid = false; break;

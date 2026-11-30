@@ -2,6 +2,7 @@
 #include "checked_read_event.h"
 #include "phase_predicate_prefix.h"
 #include "phase_corridor.h"
+#include "phase_composition.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "logical_regions.h"
@@ -97,6 +98,15 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     }
   }
   return roots;
+}
+OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const OpId> roots, OpId operation) {
+  const auto placement = BeforeResultComposition(plan, operation.value);
+  if (placement.kind == EvaluationKind::kPredicateSnapshot && placement.consumer) {
+    const auto* observer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+    if (observer) return roots[observer->value];
+  }
+  return operation;
 }
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
@@ -200,7 +210,8 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
           plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
       const auto root = roots[owner->value];
       if (root == source && GuardedInput(plan, root) && GuardedPeer(plan, root) == *owner) continue;
-      target = !conditional.empty() && conditional[source.value] ? root : enclosures[root.value].value_or(root);
+      const auto execution = regions.empty() ? root : PhasePredicateExecutionRoot(graph, plan, roots, root);
+      target = !conditional.empty() && conditional[source.value] ? execution : enclosures[execution.value].value_or(execution);
     } else if (use.role == OperandRole::kPhiInput && use.incoming) {
       if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
         const auto& owner = phi_owners[edge->value];

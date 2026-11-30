@@ -367,7 +367,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         };
         for (const auto id : pending) {
           budget.Step();
-          if (decides(id) || (eager && belongs_to_operand(id, *eager, callee))) continue;
+          // A predicate snapshot already executes at its original first
+          // observation. The child predicate owns that assignment along
+          // with the test. Replaying it as a separate prefix would read the
+          // member again for an optional invocation.
+          const auto decision = PhasePredicateExecutionRoot(graph, evaluation, roots, id);
+          if (decides(decision) || (eager && belongs_to_operand(id, *eager, callee))) continue;
           // The tested value (`a.b`) is retained: only the selection-domain
           // proof may own it, and every use is the inner tests or its arm.
           // The operand proof's own prefix index must place it before the
