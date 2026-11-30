@@ -365,10 +365,16 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
+    const auto& consumer = graph.ops[decider->value];
+    // An initializer field consumes its value as an expression, including a
+    // retained arm that reaches the join directly. The shared selection
+    // planner still proves the two original values, all effects and placement.
+    if (sole.role == OperandRole::kStoredValue && IsReceiverField(graph, consumer, evaluation.aliases))
+      return true;
     // A staged construction can supply an expression slot on a bare arm.
     // Its selection is provisional until the aggregate owns the complete
     // key/value/definition interval and both original incoming edges.
-    const auto& operation = graph.ops[decider->value].operation;
+    const auto& operation = consumer.operation;
     if (IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *decider) &&
         ((IsComputedDataDefinition(operation) &&
           (sole.role == OperandRole::kKey || sole.role == OperandRole::kStoredValue)) ||
@@ -1033,7 +1039,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!taken->block || !other->block) {
       // A bare arm has no block for a retained assignment statement. Admit it
       // only where one expression owns the selected value's single use: an
-      // member argument, a predicate, or the result of an enclosing arm.
+      // member argument, a field initializer, a predicate, or an enclosing arm.
       if ((joint_values.empty() || !joint_values[merged.value]) && !expression_owned(merged)) continue;
     }
     const auto yes = (node.decision || positive) ? *taken : *other, no = (node.decision || positive) ? *other : *taken;
