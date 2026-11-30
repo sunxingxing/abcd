@@ -21,6 +21,11 @@ struct PreparedRecordFamily {
   FamilyCellCost cost;
   std::size_t entry_class_bytes = 0;
 };
+// Ordinary script and module roots consume the same direct creation requests.
+// Keep their occurrence order for the independent capture diagnostics.
+[[nodiscard]] std::variant<std::vector<DeferredCellInitialization>, FamilyTreeError>
+CollectRecordEntryDeferredCells(const FileFamily*, const CreatorClasses&,
+                                analysis::SemanticBudget);
 [[nodiscard]] std::variant<PreparedRecordFamily, FamilyTreeFailure, CreatorClassFailure> PrepareRecordFamilyTrees(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, FileFamily&,
     analysis::SemanticBudget, const abc::MethodLookup&, const GlobalScope*,

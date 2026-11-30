@@ -5,6 +5,7 @@
 #include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/source_variables.h"
 #include "../../../src/source/class_tree.h"
+#include "../../../src/source/descendant_classes.h"
 #include "analysis/ssa_fixture.h"
 #include <iostream>
 #include <source_location>
@@ -189,7 +190,7 @@ void FilePreparation(const char* path) {
     return PrepareClassTree(*file,header,index,lookup,roles,functions,classes,creator,operation,
         identity,nullptr,budget,nullptr,{},FunctionOwnerId{37},RecoveryMode::kCompleteOnly);
   };
-  const auto prepared=Take<ClassPreparation>(prepare({}));
+  auto prepared=Take<ClassPreparation>(prepare({}));
   Check(prepared.next_owner>37 && prepared.bodies.size()==3);
   std::size_t retained = sizeof(ClassPreparation) + prepared.layout.allocated_bytes - sizeof(ClassTree) +
       prepared.bodies.capacity() * sizeof(ClassPreparation::Body);
@@ -208,12 +209,12 @@ void FilePreparation(const char* path) {
   Check(std::holds_alternative<ClassPreparation>(prepare({low,prepared.work})));
   Check(std::holds_alternative<ClassTreeFailure>(prepare({low-1,prepared.work})));
   Check(std::holds_alternative<ClassTreeFailure>(prepare({low,prepared.work-1})));
-  unsigned requests=0;
+  std::vector<DeferredCellInitialization> expected;
   for(const auto& body:prepared.bodies) {
     const auto& residual=std::get<FamilyPreparation>(body);
     const auto* cells=residual.RootCapture();
     if(!cells || cells->deferred.empty()) continue;
-    ++requests;
+    expected.insert(expected.end(), cells->deferred.begin(), cells->deferred.end());
     const auto& owner=residual.Context();
     auto family=Take<FileFamily>(ReadFunctionFamily(*file,header,index,lookup,roles,functions,
         owner.Position(),identity,{},nullptr,&owner,{},FamilyClassMode::kReject,nullptr,{37},&creator));
@@ -227,7 +228,17 @@ void FilePreparation(const char* path) {
     Check(std::holds_alternative<CaptureCellFailure>(VerifyClassRootCaptureCells(*file,header,index,lookup,
         creator,root,owner,forged)));
   }
-  Check(requests==2); // read and forwarded are distinct requests for one storage.
+  Check(expected.size()==2); // Read and forwarded are distinct requests for one storage.
+  CreatorClasses entry_classes{};
+  auto& task = entry_classes.tasks.emplace_back();
+  task.operation = operation;
+  task.preparation.emplace(std::move(prepared));
+  Check(Take<std::vector<DeferredCellInitialization>>(
+      CollectRecordEntryDeferredCells(&root_family, entry_classes, {})) == expected);
+  Check(std::get<FamilyTreeError>(CollectRecordEntryDeferredCells(&root_family, entry_classes,
+      {sizeof(DeferredCellInitialization) * expected.size() - 1})) == FamilyTreeError::kResourceLimit);
+  Check(std::get<FamilyTreeError>(CollectRecordEntryDeferredCells(&root_family, entry_classes,
+      {SemanticBudget{}.bytes, 0})) == FamilyTreeError::kWorkLimit);
 }
 }
 int main(int argc,char** argv) {

@@ -155,6 +155,15 @@ RecordSourceResult BuildScriptTree(
     const auto* cells = family.members.front().function.Cells();
     const auto demands = cells ? std::span<const CellDemand>(cells->demands)
                                : std::span<const CellDemand>{};
+    // A closure can capture the root cell before its first store. Preserve its
+    // declaration and normal commit in the same plan used by module entry.
+    auto requests = CollectRecordEntryDeferredCells(&family, creator, {budget.bytes});
+    if (const auto* error = std::get_if<FamilyTreeError>(&requests)) {
+      if (*error == FamilyTreeError::kResourceLimit) return script_fail(ScriptScopeError::kResourceLimit);
+      return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyTreeFailure{FileFamily::kRoot, *error}})};
+    }
+    auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
+    retain(deferred.capacity() * sizeof(DeferredCellInitialization));
     const auto host_operations = AvailableHostOperations(&globals);
     auto evaluated = BuildEvaluationPlan(
         graph, {budget.bytes}, IncomingCells::kReject,
@@ -165,7 +174,7 @@ RecordSourceResult BuildScriptTree(
             : analysis::ClosureWrites::kLanguage,
         function.values.definitions.sites, {}, {},
         function.self_order ? &*function.self_order : nullptr, prototypes.reads,
-        {identity.contract, constants.View(), constants.names}, nullptr, {},
+        {identity.contract, constants.View(), constants.names}, nullptr, deferred,
         object_descriptors ? std::span<const MemberDefinitionSite>(object_descriptors->sites)
                            : std::span<const MemberDefinitionSite>{},
         {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations));

@@ -751,28 +751,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const auto* cells = family ? family->members.front().function.Cells() : nullptr;
     const auto demands = cells ? std::span<const CellDemand>(cells->demands) : std::span<const CellDemand>{};
     auto& pending_classes=creator_classes.tasks;
-    std::vector<DeferredCellInitialization> deferred;
-    {
-      // Root cells that direct children capture before their first store
-      // (deferred TDZ initializations): this entry tree must declare them there.
-      std::size_t count = 0;
-      if (family) for (const auto& member : family->members)
-        if (member.incoming && member.incoming->parent == FileFamily::kRoot) count += member.incoming->cells.deferred.size();
-      for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->MemberBodies())
-        if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
-          if (const auto* captures = prepared->RootCapture()) count += captures->deferred.size();
-      if (count) {
-        retain(count * sizeof(DeferredCellInitialization));
-        deferred.reserve(count);
-        if (family) for (const auto& member : family->members)
-          if (member.incoming && member.incoming->parent == FileFamily::kRoot)
-            deferred.insert(deferred.end(), member.incoming->cells.deferred.begin(), member.incoming->cells.deferred.end());
-        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->MemberBodies())
-          if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
-            if (const auto* captures = prepared->RootCapture())
-              deferred.insert(deferred.end(), captures->deferred.begin(), captures->deferred.end());
-      }
+    auto requests = CollectRecordEntryDeferredCells(family ? &*family : nullptr, creator_classes, {budget.bytes});
+    if (const auto* error = std::get_if<FamilyTreeError>(&requests)) {
+      if (*error == FamilyTreeError::kResourceLimit) return fail(Error::kRecordBudget);
+      return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{FamilyTreeFailure{FileFamily::kRoot, *error}})};
     }
+    auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
+    retain(deferred.capacity() * sizeof(DeferredCellInitialization));
     const auto host_operations = AvailableHostOperations(&class_scope);
     auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,

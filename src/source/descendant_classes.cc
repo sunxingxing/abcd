@@ -6,6 +6,54 @@
 #include "class_family_inputs.h"
 #include "module_aliases.h"
 namespace abcd::source {
+std::variant<std::vector<DeferredCellInitialization>, FamilyTreeError>
+CollectRecordEntryDeferredCells(const FileFamily* family, const CreatorClasses& classes,
+                                analysis::SemanticBudget budget) try {
+  using E = FamilyTreeError;
+  const auto step = [&] {
+    if (!budget.work) throw E::kWorkLimit;
+    --budget.work;
+  };
+  const auto visit = [&](const auto& use) {
+    if (family && !family->members.empty()) for (const auto& child : family->members.front().children) {
+      step();
+      if (child.child.value <= family->first_owner.value) throw E::kContext;
+      const auto index = child.child.value - family->first_owner.value;
+      if (index >= family->members.size()) throw E::kContext;
+      const auto& incoming = family->members[index].incoming;
+      if (!incoming || incoming->parent != FileFamily::kRoot) throw E::kContext;
+      use(incoming->cells.deferred);
+    }
+    for (const auto& task : classes.tasks) {
+      step();
+      if (!task.preparation) throw E::kContext;
+      for (const auto& body : task.preparation->MemberBodies()) {
+        step();
+        if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
+          if (const auto* captures = prepared->RootCapture()) use(captures->deferred);
+      }
+    }
+  };
+  std::vector<DeferredCellInitialization> result;
+  const auto limit = budget.bytes / sizeof(DeferredCellInitialization);
+  std::size_t count = 0;
+  visit([&](std::span<const DeferredCellInitialization> rows) {
+    if (rows.size() > limit - count) throw E::kResourceLimit;
+    count += rows.size();
+  });
+  if (!count) return result;
+  result.reserve(count);
+  if (result.capacity() > limit) return E::kResourceLimit;
+  if (count > budget.work) return E::kWorkLimit;
+  budget.work -= count;
+  visit([&](std::span<const DeferredCellInitialization> rows) {
+    result.insert(result.end(), rows.begin(), rows.end());
+  });
+  return result;
+} catch (FamilyTreeError error) { return error;
+} catch (const std::bad_alloc&) { return FamilyTreeError::kResourceLimit;
+} catch (const std::length_error&) { return FamilyTreeError::kResourceLimit; }
+
 namespace {
 class Preparation {
  public:
