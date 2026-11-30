@@ -55,6 +55,10 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
     std::size_t initial_count=0;
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       budget.Step();const auto& definition=flow.definitions[i];
+      if(!staged.empty()&&staged[definition.binding.value]) {
+        if(const auto region=flow.events[definition.point.value].discarded)retained_regions[region->value]=1;
+        continue;
+      }
       if (definition.kind == FlowDefinitionKind::kInitializer && !demand.definitions[i] &&
           definition.effect == FlowWriteEffect::kInert && definition.declaration &&
           definition.binding.value < flow.bindings.size()) {
@@ -65,10 +69,6 @@ std::variant<DefinitionElisions,TreeStructureError> PlanDefinitionElisions(
           result.initial_values[initial_count++] = {*definition.declaration, definition.binding,
               demand.retained[region->value] ? definition.value : std::nullopt};
         }
-      }
-      if(!staged.empty()&&staged[definition.binding.value]) {
-        if(const auto region=flow.events[definition.point.value].discarded)retained_regions[region->value]=1;
-        continue;
       }
       if(demand.definitions[i] || definition.effect!=FlowWriteEffect::kInert)continue;
       switch(definition.kind) {
@@ -243,6 +243,7 @@ std::variant<BindingElisions,TreeStructureError> PlanBindingElisions(
       budget.Step();
       const auto& definition = flow.definitions[i];
       const auto elision = definition_elision(i);
+      if (demand.definitions[i] && elision == DefinitionElision::kNone) continue;
       if (!definition.declaration || retained[definition.binding.value] || elision == DefinitionElision::kRemoved) continue;
       if (definition.kind == FlowDefinitionKind::kUndefined || elision == DefinitionElision::kUndefined) {
         const auto region=flow.events[definition.point.value].discarded;

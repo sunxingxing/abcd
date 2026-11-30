@@ -3049,7 +3049,7 @@ class FlowCheck {
     flow_.snapshots[id.value] = target->symbol;
     if(graph_.ops[id.value].result)
       flow_.definitions[expression.value]=OriginalSourceDefinition{
-          OriginalResultDefinition{id,*graph_.ops[id.value].result},target->symbol,value};
+          OriginalResultDefinition{id,*graph_.ops[id.value].result,assignment->value},target->symbol,value};
   }
   void Arm(std::optional<ControlId> first, StmtId block, TreeOriginId origin,
       analysis::EdgeId edge, std::size_t& pending, bool copies = true) {

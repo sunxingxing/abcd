@@ -1440,8 +1440,11 @@ class FlowBuilder {
         const auto& fact=result_.original->declarations[declaration->value];
         if(fact)original=&*fact;
       }
-      if(original&&original->binding==binding&&value==original->input)
-        definitions_.back().original=original;
+      if (original && original->binding == binding) {
+        const auto* result = std::get_if<OriginalResultDefinition>(&original->origin);
+        if (value == (result ? result->operand : original->input))
+          definitions_.back().original = original;
+      }
     }
     if(write || kind==FlowDefinitionKind::kUndefinedStore ||
         kind==FlowDefinitionKind::kInitializer || kind==FlowDefinitionKind::kAssignment)

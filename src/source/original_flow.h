@@ -122,7 +122,12 @@ inline const OriginalCarriedSlot* FindCarriedSlot(
       [](const OriginalCarriedSlot& slot, CellId id) { return slot.cell < id; });
   return found != slots.end() && found->cell == cell ? &*found : nullptr;
 }
-struct OriginalResultDefinition {analysis::OpId operation;analysis::ValueId value;};
+struct OriginalResultDefinition {
+  analysis::OpId operation;
+  analysis::ValueId value;
+  // The checked write operand can enclose another commit of the same result.
+  ExprId operand;
+};
 struct OriginalPhiDefinition {analysis::ValueId value;analysis::IncomingKey incoming;};
 struct OriginalSavedDefinition {
   analysis::ValueOperand operand;

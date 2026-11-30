@@ -580,7 +580,7 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
       f.original.values.push_back({OpResult{operation},ValueKinds::Boolean()});
       OriginalOperation save{};save.life=ValueLife::kLive;save.result=value;save.expression=save.result_expression=condition;
       f.original.operations.push_back(save);f.original.declarations.resize(tree.statements.size());
-      f.original.declarations[declaration.value]=OriginalSourceDefinition{OriginalResultDefinition{operation,value},binding,condition};
+      f.original.declarations[declaration.value]=OriginalSourceDefinition{OriginalResultDefinition{operation,value,condition},binding,condition};
       condition=expr(SymbolExpr{binding},FlowBindingValue{binding});
     }
     const auto number=expr(UnaryExpr{TreeUnary::kPlus,expr(SymbolExpr{{0}},FlowBindingValue{{0}})});
@@ -632,7 +632,11 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     for(auto& value:f.equations)if(auto* expression=std::get_if<FlowExpressionValue>(&value))expression->expression=map(expression->expression);
     for(auto& value:f.order)value=map(value);
     for(auto& definition:f.original.definitions)if(definition)definition->input=map(definition->input);
-    for(auto& definition:f.original.declarations)if(definition)definition->input=map(definition->input);
+    for(auto& definition:f.original.declarations)if(definition) {
+      definition->input=map(definition->input);
+      if(auto* result=std::get_if<OriginalResultDefinition>(&definition->origin))
+        result->operand=map(result->operand);
+    }
     std::reverse(tree.expressions.begin(),tree.expressions.end());std::reverse(f.equations.begin(),f.equations.end());
     std::reverse(f.original.definitions.begin(),f.original.definitions.end());
     for(auto& id:conditions)id=map(id);for(auto& id:stores)id=map(id);for(auto& id:reads)id=map(id);

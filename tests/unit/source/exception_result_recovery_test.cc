@@ -44,7 +44,7 @@ struct Fixture {
       original.edges.push_back({invoke, handler, analysis::FlowEdgeKind::kException, 0});
       original.exceptional_exits.push_back({call, {}, analysis::LanguageEffect::kNone, {}});
       original.definitions[assignment.value] = OriginalSourceDefinition{
-          OriginalResultDefinition{producer, analysis::ValueId{i}}, SymbolId{i}, input};
+          OriginalResultDefinition{producer, analysis::ValueId{i}, input}, SymbolId{i}, input};
       original.exception_stages.push_back({assignment, input, producer, call, analysis::EdgeId{i}, handler});
       flow.expressions[input.value] = flow.expressions[assignment.value] = entry;
       flow.bindings[i].kind = BindingKind::kCompilerTemporary;
@@ -104,7 +104,7 @@ void SharedResult() {
   // The enclosing assignment's current RHS is the inner assignment, while
   // the original operand proof identifies their common result expression.
   fixture.original.definitions[3] = OriginalSourceDefinition{
-      OriginalResultDefinition{analysis::OpId{0}, analysis::ValueId{0}}, SymbolId{1}, ExprId{0}};
+      OriginalResultDefinition{analysis::OpId{0}, analysis::ValueId{0}, ExprId{2}}, SymbolId{1}, ExprId{0}};
   fixture.original.exception_stages[1].root = ExprId{0};
   fixture.original.exception_stages[1].entry = analysis::OpId{0};
   fixture.flow.events[7].definition.reset();
@@ -113,12 +113,25 @@ void SharedResult() {
   fixture.flow.definitions[1].value = ExprId{2};
   fixture.flow.expressions[3] = FlowPoint{0};
   TreeCheckBudget budget({}); Verify(fixture, budget);
+  const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(fixture.flow));
+  test::Check(demand.definitions[0] && demand.definitions[1]);
+  fixture.flow.definitions[1].value = ExprId{1};
+  bool rejected = false;
+  try { TreeCheckBudget changed({}); Verify(fixture, changed); }
+  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  test::Check(rejected);
+  fixture.flow.definitions[1].value = ExprId{2};
   // Declaration recovery may retain the same original result with a statement
   // write site. Resolve it by checked input/binding, not the old expression ID.
   fixture.flow.definitions[1].write.reset();
   fixture.flow.definitions[1].declaration = StmtId{0};
   fixture.flow.definitions[1].kind = FlowDefinitionKind::kInitializer;
+  fixture.flow.events[2].discarded = DiscardedId{0};
+  fixture.flow.discarded.push_back({StmtId{0}, ExpressionEvaluation::kInert, SymbolId{1}, ExprId{2}});
   TreeCheckBudget declaration({}); Verify(fixture, declaration);
+  const auto live = std::get<FlowDemand>(AnalyzeFlowDemand(fixture.flow));
+  test::Check(live.definitions[1] && live.retained[0]);
+  test::Check(std::get<BindingElisions>(FindUnusedBindings(fixture.flow, live)).declarations.empty());
 }
 void EquivalentResultReads() {
   for (const bool changed : {false, true}) for (const bool direct : {false, true}) {
