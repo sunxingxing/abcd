@@ -253,6 +253,9 @@ void InitializedGuardExclusion() {
     flow.original_actions[load.value] = FlowOriginalAction{read, success, {flow.terminal, {}}};
     flow.original_actions[guard.value].reset();
     flow.original_exceptions.front() = FlowExcludedGuardFailure{expression, read, flow.terminal};
+    flow.events[read.value].expression = expression;
+    flow.events[read.value].discarded = DiscardedId{0};
+    flow.discarded.push_back({StmtId{0}, ExpressionEvaluation::kInert});
     switch (change) {
       case Change::kNone: break;
       case Change::kMissingRoute: flow.original_exceptions.front().reset(); break;
@@ -275,6 +278,18 @@ void InitializedGuardExclusion() {
     try { TreeCheckBudget budget({}); Verify(fixture, budget); accepted = true; }
     catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
     test::Check(accepted == (change == Change::kNone));
+    if (accepted) {
+      const auto elides_read = [&] {
+        const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+        return !std::get<DefinitionElisions>(PlanDefinitionElisions(flow, demand)).statements.empty();
+      };
+      test::Check(!elides_read());
+      original.exception_stages.clear();
+      TreeCheckBudget next_projection({});
+      IndexOriginalEvaluationDemand(flow, next_projection);
+      Verify(fixture, next_projection);
+      test::Check(elides_read());
+    }
   }
 }
 void IteratorCloseResult() {

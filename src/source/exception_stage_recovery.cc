@@ -276,6 +276,11 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         need(guard->load.value < flow.original_actions.size());
         const auto& read = flow.original_actions[guard->load.value];
         need(read && read->exceptions.thrown == *handler && !read->exceptions.finalizer);
+        // The handler proof still names the physical GetValue after the
+        // guard's own throw is excluded. Cleanup must keep that occurrence.
+        const auto source = FindOriginalResult(*flow.original, guard->load);
+        need(source.has_value());
+        RetainOriginalEvaluation(flow, source->expression, budget);
       }
       // An erased guard has no independent source throw port. Its checked
       // read can occur before this save. Any real throw sharing the save still
@@ -329,7 +334,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     } else if (const auto& guard = flow.original->operations[stage.operation.value].initialized_guard) {
       // The existing guard correspondence locates its checked native GetValue;
       // neither a lexical anchor nor an initialized spelling supplies a port.
-      need(FindFlowOriginalGuard(flow, stage.operation).has_value());
+      const auto read = FindFlowOriginalGuard(flow, stage.operation);
+      need(read.has_value());
+      RetainOriginalEvaluation(flow, read->expression, budget);
       action = flow.original_actions[guard->load.value];
     }
     const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);

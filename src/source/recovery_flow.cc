@@ -487,6 +487,7 @@ class FlowBuilder {
     VerifyForInRecovery(tree_, result, budget_);
     VerifyForOfRecovery(tree_,result,budget_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
+    IndexOriginalEvaluationDemand(result,budget_);
     result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_);
     // The expression port builder already runs the same check and publishes
     // its result for this flow. The verifier remains available for edits.
@@ -497,7 +498,6 @@ class FlowBuilder {
     else
       VerifyParameterDefaultFlow(tree_, result, budget_);
     VerifyClassInitializationRecovery(tree_, result, budget_);
-    IndexOriginalEvaluationDemand(result,budget_);
     result.allocated_bytes=budget_.Bytes();
     // Published buffers own their actual capacities. Construction admission
     // includes old/new growth overlap, PMR traversal scratch and subordinate
@@ -2793,6 +2793,12 @@ std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
   try{return FlowBuilder(tree,projection,budget,std::move(storage)).Run();}
   catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
+}
+void RetainOriginalEvaluation(RecoveryFlow& flow, ExprId expression, TreeCheckBudget& budget) {
+  RequireTree(expression.value < flow.expressions.size(), TreeStructureError::kOwnership);
+  auto& expressions = flow.original_evaluation_demand;
+  if (expressions.empty()) budget.Array(expressions, flow.expressions.size());
+  expressions[expression.value] = 1;
 }
 void IndexOriginalEvaluationDemand(RecoveryFlow& flow, TreeCheckBudget& budget) {
   std::vector<std::uint8_t>{}.swap(flow.original_evaluation_demand);

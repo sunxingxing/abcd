@@ -811,8 +811,8 @@ struct RecoveryFlow {
   // Conditional exclusion alone does not require a retained evaluation; only
   // a proof that explicitly consumes its actual action publishes a root here.
   std::vector<std::optional<FlowPoint>> original_exception_evaluations;
-  // Source expressions that own those evaluation points or a verified
-  // iteration value read. Shared by expression and statement cleanup.
+  // Source expressions that own those evaluation points or a read required
+  // by a correspondence check. Shared by expression and statement cleanup.
   std::vector<std::uint8_t> original_evaluation_demand; // ExprId indexed.
   // Raw values whose syntax holds the private Hole-or-wrapper transport.
   // Their scalar bytecode domain cannot refine this source projection.
@@ -979,6 +979,7 @@ struct FlowBindingNames {
 [[nodiscard]] std::variant<RecoveryFlow, TreeStructureError> BuildRecoveryFlow(
     const FunctionTree&, LegacyFlowProjection, analysis::SemanticBudget = {},RecoveryFlow storage = {});
 void IndexOriginalEvaluationDemand(RecoveryFlow&, TreeCheckBudget&);
+void RetainOriginalEvaluation(RecoveryFlow&, ExprId, TreeCheckBudget&);
 // Edit structural presence in stable slots. Edits are unique and in slot order.
 // The operation changes only touched adjacency rows and commits after all
 // validation/admission. A failure leaves the graph and its revision intact.

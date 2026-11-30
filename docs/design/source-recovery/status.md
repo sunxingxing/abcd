@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0808/10034` 的 TDZ 读取与异常暂存（2026-11-30）
+
+- `KSOCookieManager.x6`（方法 10839）在 PC 704 的异常边 619 报
+  `kCatchStaging`。词法读取有已初始化的守卫证明，但其独立表达式
+  被源码清理省略。随后的投影仍需要这次读取来核对同一处理器及
+  原始读取位置，因找不到物理读取而拒绝。等价的异常暂存单测用
+  同一旧实现复现了惰性读取被错误列为可删。
+- `VerifyExceptionStageRecovery` 将自己实际消费的已验证读取交给
+  `RecoveryFlow::original_evaluation_demand`。表达式精化、活跃需求和
+  语句清理继续消费该表。直接暂存与已使用同一需求表的转发、迭代器
+  关闭对应关系共享保留机制。守卫失败边的可达性、处理器身份和暂存值
+  仍独立验证。只在直接暂存确实需要读取时记录需求，无新增图或求解。
+- 8 项定向 CTest 通过，覆盖可省略的无暂存需求读取、缺失的路由、
+  不同读取、不同处理器和真实抛出路径。API 18 独立编译的同步、异步 O0/O2
+  探针原先均可恢复，比对已有源码及 52 组 Node 行为，覆盖 getter、
+  setter、调用与异步拒绝顺序、异常对象身份及 catch 的暂存值。未做
+  真实应用的 Ark VM 行为比对。`exception_demand_test` 第 119 行的
+  工作量倍率断言在基线和修复后均失败。
+- `f0808` 现在是 34 完整、10 仅结构、2 拒绝。原先完整的 33 份源码
+  逐字节一致。单独复测这 33 条，其投影构图 751、初始化求解 750、
+  活跃求解 1,043、控制构建和校验 555/710、关闭入口与求解 3/2 次
+  保持一致。整文件单 worker 峰值 RSS 32,014,336 字节。新恢复的
+  31,117 字节正式源码与调试输出一致，经 es2abc O0/O2 重新编译成功。
+- 按顺序下一条 `15276` 的 `KSOAccJSHandler`（方法 15892）在 PC 60
+  仍有独立的字面量求值输入拒绝。
+
+[定向记录与性能对照](../../../artifacts/decompile/f0808-catch-staging.q0mhxh9u/comparison.log)
+· [修复前后单测](../../../artifacts/build/catch-guard-y9bjwrsk/red-green.log)
+· [相关 CTest](../../../artifacts/build/catch-guard-y9bjwrsk/ctest.log)
+
 ## 顺序修复 · `f0808/6473` 的类字面量访问器（2026-11-30）
 
 - `KSOAcctManager` 方法 6718 的 PC 6 创建 Sendable 类，成员字面量
