@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/environment_slot_writes.h"
+#include "abcd/source/capture_preservation.h"
 
 namespace abcd::abc { class MethodLookup; }
 namespace abcd::source {
@@ -69,6 +70,12 @@ struct PrivateNameDirectEffects {
   std::vector<PrivateSlotUse> accesses;
   std::vector<abc::CodeOffset> reinstalled_frames;
 };
+struct PrivateMemberCreation {
+  abc::CodeOffset class_site;
+  abc::CodeOffset creation;
+  analysis::CapturedDepth class_depth;
+  abc::PoolIndex prototype_key;
+};
 
 // Proves catch-all, local-environment-only cleanup followed by an unchanged
 // pending-exception throw to the caller. Builds original exception topology and
@@ -101,6 +108,9 @@ class EnvironmentCleanup {
   // and the first execution of class members have independent proofs.
   bool CapturesPreserve(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   bool EntryPreserves(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
+  std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
+  std::span<const PrivateCaptureTarget> PrivateTargetsAt(abc::CodeOffset creation) const;
+  std::span<const CapturedPrivateAccess> PrivateAccessesFor(abc::MethodPosition) const;
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -118,6 +128,9 @@ class EnvironmentCleanup {
       const analysis::EnvironmentFrames&, const CleanupCaptureContext&, analysis::SemanticBudget);
   PrivateNameDirectEffects direct_effects_;
   std::optional<std::vector<PrivateSlotUse>> captured_writes_;
+  std::vector<PrivateMemberCreation> private_members_;
+  std::vector<PrivateCaptureTarget> private_targets_;
+  std::vector<CapturedPrivateAccess> private_accesses_;
   std::size_t bytes_ = 0;
   std::uint64_t work_ = 0;
 };

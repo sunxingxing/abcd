@@ -14,6 +14,7 @@
 #include "abcd/abc/class_buffer.h"
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/method_target.h"
+#include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "../analysis/capture_flow.h"
 #include "object_buffer.h"
@@ -102,8 +103,8 @@ struct WriteOrder {
 class CaptureProof {
  public:
   CaptureProof(const MethodConstants& constants, const abc::MethodLookup* methods,
-               analysis::SemanticBudget budget)
-      : constants_(constants), methods_(methods), bytes_(budget.bytes),
+               analysis::SemanticBudget budget, CaptureDetail detail)
+      : constants_(constants), methods_(methods), detail_(detail), bytes_(budget.bytes),
         work_(budget.work), initial_work_(budget.work), state_memory_(bytes_),
         states_(CaptureTargetOrder{&work_}, &state_memory_),
         writes_(WriteOrder{&work_}, &state_memory_) {}
@@ -191,6 +192,13 @@ class CaptureProof {
     }
     PropagateUnknown();
     CapturePreservations result;
+    std::erase_if(private_accesses_, [&](const auto& access) {
+      Charge(); return states_.at(access.method) != State::kKnown;
+    });
+    std::ranges::sort(private_accesses_, [&](const auto& a, const auto& b) {
+      Charge(); return std::pair(a.method,a.pc) < std::pair(b.method,b.pc);
+    });
+    result.private_accesses = std::move(private_accesses_);
     Reserve(result.sites, roots_.size());
     for (const auto& root : roots_) {
       Charge();
@@ -203,6 +211,12 @@ class CaptureProof {
       analysis::CapturePreservation effect{root.pc, {}};
       for (auto i = root.begin; i < root.end; ++i) {
         const auto target = root_targets_[i];
+        if (!result.private_accesses.empty()) {
+          const auto found = std::ranges::lower_bound(result.private_accesses,target,
+              [&](auto a, auto b) { Charge(); return a < b; }, &CapturedPrivateAccess::method);
+          if (found != result.private_accesses.end() && found->method == target)
+            Append(result.private_targets,PrivateCaptureTarget{root.pc,target});
+        }
         for (auto at = writes_.lower_bound({target, {}});
              at != writes_.end() && at->method == target; ++at) {
           Charge();
@@ -217,6 +231,11 @@ class CaptureProof {
           [&](auto a, auto b) { Charge(); return Key(a) == Key(b); }), effect.writes.end());
       result.sites.push_back(std::move(effect));
     }
+    const auto target_key = [](const auto& site) { return std::pair(site.creation,site.method); };
+    std::ranges::sort(result.private_targets,[&](auto a, auto b) { Charge(); return a < b; },target_key);
+    const auto duplicates = std::ranges::unique(result.private_targets,
+        [&](auto a, auto b) { Charge(); return a == b; },target_key);
+    result.private_targets.erase(duplicates.begin(),duplicates.end());
     result.work_units = initial_work_ - work_;
     return result;
   }
@@ -609,6 +628,14 @@ class CaptureProof {
           // The runtime writes to the current frame starting at its first
           // Hole. An entry-relative frame has no proven write interval here.
           if (!chain->locals || !PrivateTargets(info.offset, *creation, bind)) return false;
+        } else if (detail_ == CaptureDetail::kPrivateAccesses) {
+          const auto observation = analysis::EnvironmentFrames::Observe(site.operation);
+          const auto& use = std::get<analysis::EnvironmentFrameCellAccess>(*observation);
+          Charge(1 + std::numeric_limits<decltype(analysis::CapturedDepth{}.value)>::digits);
+          const auto resolved = environments.environments.Resolve(*environments.before[i],use.address);
+          if (const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved))
+            if (const auto* depth = std::get_if<analysis::CapturedDepth>(&binding->environment))
+              Append(private_accesses_,CapturedPrivateAccess{target,site.pc,{*depth,binding->slot}});
         }
         // Other private operations use a lexical key but mutate only heap
         // state. Ordinary lexical stores were accounted for above.
@@ -630,6 +657,7 @@ class CaptureProof {
   }
   const MethodConstants& constants_;
   const abc::MethodLookup* methods_;
+  CaptureDetail detail_;
   std::size_t bytes_;
   std::uint64_t work_;
   std::uint64_t initial_work_;
@@ -641,15 +669,16 @@ class CaptureProof {
   std::vector<Dependency> edges_;
   std::vector<Root> roots_;
   std::vector<abc::MethodPosition> root_targets_;
+  std::vector<CapturedPrivateAccess> private_accesses_;
 };
 }  // namespace
 
 std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
     const abc::MethodBody& body, const MethodConstants& constants,
-    const abc::MethodLookup* methods, analysis::SemanticBudget budget) {
+    const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail detail) {
   try {
     if (constants.index.methods.size() > UINT32_MAX) return Resource();
-    return CaptureProof(constants, methods, budget).Build(body);
+    return CaptureProof(constants, methods, budget, detail).Build(body);
   } catch (const SourceFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

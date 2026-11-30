@@ -13,6 +13,12 @@
 
 namespace abcd::source {
 struct ClassSelfDeferred;
+struct BoundPrivateFieldUse {
+  abc::CodeOffset creation;
+  abc::EntityOffset method;
+  abc::CodeOffset pc;
+  std::uint16_t field;
+};
 struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;
@@ -22,6 +28,7 @@ struct RecordPrefixGap {
   std::vector<PrivateFieldDeclaration> private_field_declarations;
   bool private_slots_preserved_by_captures = false;
   bool private_slots_preserved_by_entry = false;
+  std::vector<BoundPrivateFieldUse> private_field_uses;
 };
 struct FileFunction {
   abc::MethodBody body;

@@ -20,7 +20,8 @@ void Check(bool value, const std::source_location& at = std::source_location::cu
   if (!value) { std::cerr << "check failed at " << at.line() << '\n'; std::abort(); }
 }
 enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
-  kPrivateReadOnly, kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
+  kPrivateReadOnly, kPrivateReadThroughLocal, kPrivateReadOwnLocal,
+  kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
@@ -178,8 +179,15 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   if (child == Child::kEscape) descendant.insert(descendant.begin(), {0xfc, 0x00});
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
-  if (child == Child::kPrivateReadOnly)
-    descendant.insert(descendant.begin(), {kLexLoad, 0, byte(Op::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16), 0, 0, 0, 0, 0});
+  const bool local_private_read = child == Child::kPrivateReadThroughLocal || child == Child::kPrivateReadOwnLocal;
+  if (child == Child::kPrivateReadOnly || local_private_read) {
+    const auto level = static_cast<std::uint8_t>(child == Child::kPrivateReadThroughLocal ? 1 : 0);
+    descendant.insert(descendant.begin(), {kLexLoad, 0, byte(Op::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16), 0, level, 0, 0, 0});
+    if (local_private_read) {
+      descendant.insert(descendant.begin() + 8, byte(Op::kPOPLEXENV));
+      descendant.insert(descendant.begin(), {byte(Op::kNEWLEXENV_IMM8), 1});
+    }
+  }
   if (child == Child::kPrivateStoreAndLexicalWrite)
     descendant.insert(descendant.begin(), {kUndefined, kLexStore, 0,
         byte(Op::kSTPRIVATEPROPERTY_IMM8_IMM16_IMM16_V8), 0, 0, 0, 0, 0, 0});
@@ -310,8 +318,8 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   if (buffered_capture) {
     MethodConstants constants(file, header, index, context.Target(), {});
     const auto proof = std::get<CapturePreservations>(
-        ProveCapturePreservation(function.body, constants, &lookup, {}));
-    if (child == Child::kPrivateReadOnly || child == Child::kPrivateStoreAndLexicalWrite ||
+        ProveCapturePreservation(function.body, constants, &lookup, {}, CaptureDetail::kPrivateAccesses));
+    if (child == Child::kPrivateReadOnly || local_private_read || child == Child::kPrivateStoreAndLexicalWrite ||
         child == Child::kPrivateInstallLocal || child == Child::kPrivateInstallCaptured) {
       if (child == Child::kPrivateInstallCaptured) {
         Check(proof.sites.empty());
@@ -323,6 +331,17 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
         } else {
           Check(writes.empty());
         }
+      }
+      const bool observes_name = child == Child::kPrivateReadOnly || child == Child::kPrivateReadThroughLocal ||
+          child == Child::kPrivateStoreAndLexicalWrite;
+      if (observes_name) {
+        Check(proof.private_accesses.size() == 1 && proof.private_targets.size() == 1);
+        const auto& use = proof.private_accesses.front();
+        const auto& creation = proof.private_targets.front();
+        Check(use.method == creation.method && creation.creation == proof.sites.front().pc);
+        Check(use.cell.depth.value == 0 && use.cell.slot.value == 0);
+      } else {
+        Check(proof.private_accesses.empty() && proof.private_targets.empty());
       }
       Check(!file.CheckUnchanged()); Check(unlink(path) == 0);
       return proof.work_units;
@@ -617,7 +636,8 @@ int main(int argc, char** argv) {
     Run(profile, 1, Child::kWrite, false); Run(profile, 1, Child::kEscape, false);
     Run(profile, 1, Child::kWriteOtherCell, false);
     if (profile == abc::ProfileId::kDynamic1301)
-      for (const auto child : {Child::kPrivateReadOnly, Child::kPrivateStoreAndLexicalWrite,
+      for (const auto child : {Child::kPrivateReadOnly, Child::kPrivateReadThroughLocal, Child::kPrivateReadOwnLocal,
+          Child::kPrivateStoreAndLexicalWrite,
           Child::kPrivateInstallLocal, Child::kPrivateInstallCaptured})
         Run(profile, 1, child, false, CellBranch::kNone, false, false, CaptureScenario::kBufferedMethod);
     for (const auto scenario : {CaptureScenario::kBufferedMethod, CaptureScenario::kBufferedDescendant})

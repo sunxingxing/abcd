@@ -7,11 +7,27 @@
 #include "abcd/source/printed_source.h"
 
 namespace abcd::source {
+struct CapturedPrivateAccess {
+  abc::MethodPosition method;
+  abc::CodeOffset pc;
+  analysis::CapturedSlot cell;
+};
+struct PrivateCaptureTarget {
+  abc::CodeOffset creation;
+  abc::MethodPosition method;
+};
+enum class CaptureDetail { kWrites, kPrivateAccesses };
 struct CapturePreservations {
   std::vector<analysis::CapturePreservation> sites;
+  // Only requested by the private-name owner. Separate template addresses
+  // from creation sites, so creating the same template twice shares its uses.
+  std::vector<CapturedPrivateAccess> private_accesses;
+  std::vector<PrivateCaptureTarget> private_targets;
   std::uint64_t work_units = 0;
   std::size_t AllocatedBytes() const {
-    auto bytes = sites.capacity() * sizeof(analysis::CapturePreservation);
+    auto bytes = sites.capacity() * sizeof(analysis::CapturePreservation) +
+        private_accesses.capacity() * sizeof(CapturedPrivateAccess) +
+        private_targets.capacity() * sizeof(PrivateCaptureTarget);
     for (const auto& site : sites)
       bytes += site.writes.capacity() * sizeof(analysis::CapturedSlot);
     return bytes;
@@ -24,6 +40,6 @@ struct CapturePreservations {
 // Unsupported children yield no certificate; resource exhaustion is explicit.
 std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
     const abc::MethodBody& body, const MethodConstants& constants,
-    const abc::MethodLookup* methods, analysis::SemanticBudget budget);
+    const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail = CaptureDetail::kWrites);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CAPTURE_PRESERVATION_H_

@@ -253,6 +253,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         gap_notice += ". Verified no captured writes to private name slots";
       if (record_gap->private_slots_preserved_by_entry)
         gap_notice += ". Verified private slots are preserved by the entry";
+      if (!record_gap->private_field_uses.empty())
+        gap_notice += ". Bound " + std::to_string(record_gap->private_field_uses.size()) + " private field references";
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
       gap_notice += " */\n";
