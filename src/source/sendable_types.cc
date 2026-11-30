@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <new>
+#include <span>
 #include <stdexcept>
 namespace abcd::source {
 namespace {
@@ -19,7 +20,11 @@ Result Derive(const ClassTree& tree,analysis::SemanticBudget budget) {
   };
   Result result;
   if(!tree.sendable)return result;
-  const auto& fields=tree.sendable->fields.fields;
+  const auto& metadata=tree.sendable->fields;
+  if(metadata.instance_count>metadata.fields.size())fail(SendableError::kCorrespondence);
+  // A constructor assignment writes the instance. A same-named static slot
+  // uses its own initializer and cannot borrow that assignment's witness.
+  const auto fields=std::span(metadata.fields).first(metadata.instance_count);
   std::size_t count=0;for(const auto& field:fields){step();count+=GenericSendableType(field.type);}
   if(!count){result.cost.work=initial.work-budget.work;return result;}
   if(!tree.constructor)fail(SendableError::kPreparationGate);

@@ -24,7 +24,8 @@ const run = (exe, args) => {
 // ordinary JS; the shared heap and the field type checks are the VM's.
 const erase = text => text
   .replace(/^\s*"use (?:shared|sendable)";\s*$/gm, '')
-  .replace(/^(\s*(?:static )?\w+)\s*:\s*[\w.]+(?:\s*\|\s*\w+)*(\s*=[^;]*)?;/gm, '$1$2;');
+  .replace(/^declare namespace [\w$]+ \{ .* \}\n/gm, '')
+  .replace(/^(\s*(?:static )?\w+)\s*:\s*[\w$.]+(?:\s*\|\s*\w+)*(\s*=[^;]*)?;/gm, '$1$2;');
 try {
   const out = join(dir, 'out');
   run(structure, [input, out, '--debug-artifacts']);
@@ -173,6 +174,91 @@ class Other {
         }
       }
     }
+  }
+
+  // Qualified names, module types and imports all produce the same GENERIC
+  // storage bit. A static own definition must keep its initializer and may
+  // share a key with a separate, import-backed instance field.
+  writeFileSync(join(dir, 'asset.mjs'), 'export class Asset {}\n');
+  const staticGenerics = [
+    ['qualified-static', `declare namespace Model { type Stored = unknown; }
+export const log = [];
+export class Slots {
+  static first: Model.Stored | number = log.push("first");
+  static second: Model.Stored | string = String(log.push("second"));
+  static absent: Model.Stored | undefined = undefined;
+  constructor() { "use sendable"; }
+}
+`, ({Slots, log}) => [Slots.first, Slots.second,
+      Object.getOwnPropertyDescriptor(Slots, 'absent'), log]],
+    ['module-static', `export class Stored { constructor() { "use sendable"; } }
+export class Slots {
+  static value: Stored = new Stored();
+  constructor() { "use sendable"; }
+}
+`, ({Slots, Stored}) => [Slots.value instanceof Stored, new Slots().value, Object.hasOwn(Slots, 'value')]],
+    ['imported-static', `import { Asset } from './asset.mjs';
+export class Slots {
+  static value: Asset | null = null;
+  value: Asset;
+  constructor() { "use sendable"; this.value = new Asset(); }
+}
+`, ({Slots}) => [Slots.value, new Slots().value.constructor.name,
+      Object.hasOwn(Slots, 'value'), Object.hasOwn(new Slots(), 'value')]],
+  ];
+  for (const opt of [0, 2]) {
+    for (const [name, source, observe] of staticGenerics) {
+      const label = `${name}-O${opt}`;
+      const file = join(dir, `${label}.ts`);
+      const abc = join(dir, `${label}.abc`);
+      const output = join(dir, label);
+      const compile = (input, target) =>
+        run(compiler, ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`,
+          `--record-name=${name}`, `--output=${target}`, input]);
+      writeFileSync(file, source);
+      compile(file, abc);
+      run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(item => item.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.equal(record.source_language, 'arkts');
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      const storage = /^declare namespace (\$ArkStorage\d+) \{/m.exec(recovered)?.[1];
+      assert.ok(storage, recovered);
+      assert.match(recovered, /original annotation is unavailable/);
+      assert.ok(recovered.includes(`: ${storage}.Generic`), recovered);
+      if (name === 'imported-static') {
+        assert.ok(recovered.includes(`static value: ${storage}.Generic | null = null;`), recovered);
+        assert.match(recovered, /^\s+value: Asset;/m);
+      }
+      writeFileSync(emitted, recovered);
+      compile(emitted, recompiled);
+      assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [abc])));
+      const outcomes = [];
+      for (const [kind, body] of [['original', source], ['recovered', recovered]]) {
+        const js = join(dir, `${label}-${kind}.mjs`);
+        writeFileSync(js, erase(body));
+        outcomes.push(observe(await import(pathToFileURL(js))));
+      }
+      assert.deepEqual(outcomes[1], outcomes[0], label);
+    }
+    const mixed = join(dir, `mixed-static-O${opt}.ts`);
+    const mixedAbc = join(dir, `mixed-static-O${opt}.abc`);
+    const rejected = join(dir, `mixed-static-O${opt}`);
+    writeFileSync(mixed, `declare namespace Model { type Stored = unknown; }
+export class Slots {
+  static value: Model.Stored | Slots;
+  constructor() { "use sendable"; }
+}
+`);
+    run(compiler, ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`,
+      '--record-name=mixed-static', `--output=${mixedAbc}`, mixed]);
+    run(structure, [mixedAbc, rejected, '--debug-artifacts', '--workers', '1']);
+    const mixedRecord = JSON.parse(readFileSync(join(rejected, 'manifest.json'), 'utf8')).records
+      .find(item => item.source_status !== 2);
+    // A combined GENERIC and TYPE_REF still requires its own spelling.
+    assert.equal(mixedRecord.source_status, 3, JSON.stringify(mixedRecord));
+    assert.equal(mixedRecord.source_sendable?.mask, 40, JSON.stringify(mixedRecord));
   }
   const accessors = `
 "use shared";
