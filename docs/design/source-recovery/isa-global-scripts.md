@@ -101,13 +101,18 @@ and real sinks use the same script draft and token stream.
 
 The script printer consumes the committed binding projection. A temporary
 with no surviving reference or declaration requires no scope in the output.
-Each retained temporary must have its actual declaration and every read and
-write within a consecutive range of root statements between global
-declarations. Source and escaping cells retain their original scope checks.
+Each retained temporary or local must have its actual declaration and every
+read and write within a consecutive range of root statements between global
+declarations. For an escaping cell, the same projection adds the creation
+site of every closure that captures it using the verified cell census and
+expression ownership. A closure created in that range retains the private
+cell after the block exits. An incomplete census or unresolved creation site
+prevents block placement.
 An empty private declaration may move into the earlier part of the range
 containing every use. Its original declaration must precede the range, and
 the checked binding projection must prove that its only initializer is
-implicit `undefined`. Other declarations keep their evaluation positions.
+implicit `undefined`. Source locals and initialized declarations keep their
+original positions, preserving TDZ and initializer order.
 
 The range adds an unlabelled block in the printer and retains all statement
 evaluation order. Global declaration instantiation stays at the script entry.

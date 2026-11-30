@@ -407,13 +407,13 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
         *tree.script_record != scope.record)
       return E::kOwner;
     // A script is not a function wrapper. Its original global declarations
-    // are explicit global references. Compiler temporaries may still be
-    // eliminated or confined by the final binding projection. A source cell
-    // needs its own proof before it can leave this scope.
+    // are explicit global references. Only locals and compiler temporaries
+    // are candidates for the printer's checks on private block placement.
     for (const auto& symbol : tree.symbols) {
       ledger.Step();
       if (symbol.scope == tree.parameter_scope ||
-          (symbol.scope == tree.body_scope && symbol.kind != BindingKind::kCompilerTemporary))
+          (symbol.scope == tree.body_scope && symbol.kind != BindingKind::kCompilerTemporary &&
+           symbol.kind != BindingKind::kLocal))
         return E::kPrivateScope;
     }
     ledger.Admit(graph.ops.size(), sizeof(std::optional<ExprId>));
@@ -471,7 +471,8 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
   for (const auto& symbol : tree.symbols) {
     budget.Step();
     if (symbol.scope != tree.body_scope) continue;
-    RequireTree(symbol.kind == BindingKind::kCompilerTemporary, Error::kScope);
+    RequireTree(symbol.kind == BindingKind::kCompilerTemporary || symbol.kind == BindingKind::kLocal,
+                Error::kScope);
     ++local_count;
   }
   ScriptPrivateBlocks result;
@@ -535,7 +536,8 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
         RequireTree(!use.first, Error::kScope);
         continue;
       }
-      RequireTree(use.private_temporary, Error::kScope);
+      const bool temporary = tree.symbols[i].kind == BindingKind::kCompilerTemporary;
+      RequireTree(!temporary || use.private_temporary, Error::kScope);
       const auto at = *owner[declaration->value];
       const auto first = use.first ? owner[use.first->value] : std::optional{at};
       const auto last = use.last ? owner[use.last->value] : std::optional{at};
@@ -545,7 +547,7 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       if (!stays) {
         // Only an empty, unobserved declaration can move. This mirrors the
         // class-element printer's relocation of a proven private declaration.
-        RequireTree(use.declaration == declaration && at < group && children[at] == *declaration,
+        RequireTree(temporary && use.declaration == declaration && at < group && children[at] == *declaration,
                     Error::kScope);
         if (result.declarations.empty()) {
           budget.Array(result.declarations, local_count);
