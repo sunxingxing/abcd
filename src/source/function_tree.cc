@@ -366,7 +366,6 @@ class TreeBuilder {
     tree_.origins = std::move(forest_.origins);
     tree_.origin_parts = std::move(forest_.origin_parts);
     Reserve();
-    EmbedSelectionStages();
     if (enumeration_) {
       const auto count = enumeration_->loops.size();
       Grow(enumeration_drafts_, count); enumeration_drafts_.resize(count);
@@ -395,6 +394,7 @@ class TreeBuilder {
     ReservedNames();
     Bindings();
     CarryBindings();
+    EmbedExpressionStages();
     RewriteCarriedAccesses();
     Require(control_.entry.value < control_.nodes.size(), Error::kControl);
     const auto root_origin = BodyOrigin();
@@ -767,6 +767,16 @@ class TreeBuilder {
     values.reserve(count);
     Admit(values.capacity() - count, sizeof(T));
   }
+  bool PlainFieldValue(PropertyId id) const {
+    const auto& property = tree_.properties[id.value];
+    return property.kind == ObjectPropertyKind::kData &&
+        property.name_setting == analysis::PropertyNameSetting::kNone;
+  }
+  bool FieldStagePrefix(PropertyId id) const {
+    // A computed key has its own evaluation corridor. The RHS alone cannot
+    // host a save whose entry is in that key's evaluation.
+    return PlainFieldValue(id) && !tree_.properties[id.value].computed_key;
+  }
   void Reserve() {
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     const auto capture_scopes =
@@ -812,10 +822,20 @@ class TreeBuilder {
     const auto synthetic = control_.nodes.size() - original_controls;
     const auto carried_bindings = carried_ ? carried_->loop_cells.size() : 0;
     const auto carried_seeds = carried_ ? carried_->seed_cells.size() : 0;
+    for (const auto& stage : forest_.throws) {
+      Step();
+      const auto property = forest_.initializers[stage.root.value];
+      if (!property) continue;
+      if (stage.placement.operation == stage.root) field_snapshots_ += PlainFieldValue(*property);
+      else field_prefixes_ += FieldStagePrefix(*property);
+    }
+    if (!field_prefixes_) field_snapshots_ = 0;
     Require(forest_.bindings.symbols.size() <= kMaxId &&
         syntax_.modules.size() <= kMaxId - forest_.bindings.symbols.size() &&
-        carried_bindings <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size(), Error::kResourceLimit);
-    const auto symbols = forest_.bindings.symbols.size() + syntax_.modules.size() + carried_bindings;
+        carried_bindings <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() &&
+        field_snapshots_ <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() - carried_bindings,
+        Error::kResourceLimit);
+    const auto symbols = forest_.bindings.symbols.size() + syntax_.modules.size() + carried_bindings + field_snapshots_;
     Require(symbols < kMaxId && graph_.ops.size() <= kMaxId - blocks &&
             symbols <= kMaxId - blocks - graph_.ops.size(), Error::kResourceLimit);
     const auto original_statements = graph_.ops.size() + blocks + symbols;
@@ -1659,37 +1679,38 @@ class TreeBuilder {
       tree_.operations.push_back({id, *expression});
     }
   }
-  // Native selected operands keep their own execution domain. Rewrite owned
-  // expression edges, not operation identities; common operand verification
-  // independently recovers the value beneath each certified save prefix.
-  void EmbedSelectionStages() {
-    if (!exceptions_ || forest_.throw_assignments.empty() || logicals_.empty()) return;
+  // Native operands keep their own execution domain. Rewrite owned expression
+  // edges, and leave original operation identities for independent verification.
+  void EmbedExpressionStages() {
+    if (!exceptions_ || forest_.throw_assignments.empty() || (logicals_.empty() && field_prefixes_ == 0)) return;
     const auto size = tree_.expressions.size();
     enum class Selection : std::uint8_t { kOutside, kSelected, kStaged };
     std::vector<Selection> selected;
-    std::vector<std::uint8_t> expanded;
-    std::vector<ExprId> pending;
-    Grow(selected, size); selected.resize(size);
-    Grow(expanded, size); expanded.resize(size);
-    Grow(pending, size);
-    const auto admit = [&](ExprId id) { Step(); Require(id.value < size, Error::kOwnership);
-      if (selected[id.value] == Selection::kOutside) {
-        selected[id.value] = Selection::kSelected;
-        pending.push_back(id);
-      } };
-    for (const auto& region : logicals_) {
-      Step(); if (const auto expression = forest_.operations[region.branch.value]; expression && !expanded[expression->value]) {
-        expanded[expression->value] = 1;
-        VisitExpressionChildren(tree_, tree_.expressions[expression->value].expression, admit);
-      }
-    }
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      Step(); const auto expression = pending[i]; if (expanded[expression.value]) continue;
-      expanded[expression.value] = 1;
-      VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, admit);
-    }
     std::vector<std::optional<ExprId>> replacements;
-    Grow(replacements, size); replacements.resize(size);
+    if (!logicals_.empty()) {
+      std::vector<std::uint8_t> expanded;
+      std::vector<ExprId> pending;
+      Grow(selected, size); selected.resize(size);
+      Grow(expanded, size); expanded.resize(size);
+      Grow(pending, size);
+      const auto admit = [&](ExprId id) { Step(); Require(id.value < size, Error::kOwnership);
+        if (selected[id.value] == Selection::kOutside) {
+          selected[id.value] = Selection::kSelected;
+          pending.push_back(id);
+        } };
+      for (const auto& region : logicals_) {
+        Step(); if (const auto expression = forest_.operations[region.branch.value]; expression && !expanded[expression->value]) {
+          expanded[expression->value] = 1;
+          VisitExpressionChildren(tree_, tree_.expressions[expression->value].expression, admit);
+        }
+      }
+      for (std::size_t i = 0; i < pending.size(); ++i) {
+        Step(); const auto expression = pending[i]; if (expanded[expression.value]) continue;
+        expanded[expression.value] = 1;
+        VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, admit);
+      }
+      Grow(replacements, size); replacements.resize(size);
+    }
     struct MemberStage { ExprId member, first, last; };
     std::vector<MemberStage> member_stages;
     std::vector<const PhaseSelectionOperand*> invocation_stages;
@@ -1719,8 +1740,11 @@ class TreeBuilder {
     };
     Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
     const auto added = forest_.throw_assignments.size() + trailing_nodes +
-        (invocation_stages.empty() ? 0 : 2 * forest_.throws.size());
+        (invocation_stages.empty() ? 0 : 2 * forest_.throws.size()) + 3 * field_snapshots_;
+    Require(added <= std::numeric_limits<std::uint32_t>::max() - size, Error::kResourceLimit);
     Grow(tree_.expressions, size + added);
+    std::vector<ExprId> field_prefixes;
+    if (field_snapshots_) Grow(field_prefixes, field_prefixes_);
     // The forest publishes only writes that require syntax. The exception
     // proof independently retains native-consumed and result-saved coverage.
     for (const auto& range : forest_.throws) {
@@ -1760,9 +1784,14 @@ class TreeBuilder {
         embedded_stage_entries_[entry.value] = 1;
         continue;
       }
-      if (!root || selected[root->value] == Selection::kOutside) continue;
-      Require(range.count != 0 && selected[root->value] == Selection::kSelected, Error::kOwnership);
-      selected[root->value] = Selection::kStaged;
+      const auto field = forest_.initializers[operation.value];
+      const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
+      if (!root || (!property && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
+      Require(range.count != 0, Error::kOwnership);
+      if (!selected.empty()) {
+        Require(selected[root->value] != Selection::kStaged, Error::kOwnership);
+        selected[root->value] = Selection::kStaged;
+      }
       const auto base = reference_base(operation, *root);
       auto expression = base.value_or(*root);
       const ExprId last{static_cast<std::uint32_t>(tree_.expressions.size())};
@@ -1771,13 +1800,19 @@ class TreeBuilder {
         tree_.expressions.push_back({SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
             TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
-      if (base) {
+      if (property) {
+        // The whole initializer may execute in an earlier allocation root.
+        // Retain the save at its actual field value, before that value's effects.
+        Require(tree_.properties[property->value].value == root, Error::kOwnership);
+        tree_.properties[property->value].value = expression;
+        if (field_snapshots_) field_prefixes.push_back(expression);
+      } else if (base) {
         if (member_stages.empty()) Grow(member_stages, forest_.throws.size());
         member_stages.push_back({*root, expression, last});
       } else replacements[root->value] = expression;
       embedded_stage_entries_[entry.value] = 1;
     }
-    for (std::size_t i = 0; i < size; ++i) {
+    for (std::size_t i = 0; i < replacements.size(); ++i) {
       Step(); VisitExpressionChildren(tree_, tree_.expressions[i].expression, [&](ExprId& child) {
         Step(); if (child.value < size && replacements[child.value]) child = *replacements[child.value];
       });
@@ -1789,6 +1824,79 @@ class TreeBuilder {
       auto& member = std::get<MemberExpr>(tree_.expressions[stage.member.value].expression);
       std::get<SequenceExpr>(tree_.expressions[stage.last.value].expression).right = member.base;
       member.base = stage.first;
+    }
+    EmbedFieldStageTails(field_prefixes);
+  }
+  void EmbedFieldStageTails(std::span<const ExprId> prefixes) {
+    if (prefixes.empty()) return;
+    // A moved save inside the RHS can replace the catch slot before the
+    // field itself executes. Keep the original standalone schedule when
+    // the RHS contains no such save. Walk existing syntax edges once and
+    // memoize subtrees shared by nested definitions.
+    enum class Save : std::uint8_t { kUnseen, kVisiting, kAbsent, kPresent };
+    std::vector<Save> contains;
+    Grow(contains, tree_.expressions.size()); contains.resize(tree_.expressions.size());
+    for (const auto prefix : prefixes) { Step(); contains[prefix.value] = Save::kPresent; }
+    std::vector<ExprId> work;
+    const auto has_save = [&](ExprId root) {
+      auto push = [&](ExprId id) {
+        if (work.size() == work.capacity()) Grow(work, std::max(std::size_t{1}, 2 * work.size()));
+        work.push_back(id);
+      };
+      push(root);
+      while (!work.empty()) {
+        Step(); const auto expression = work.back();
+        auto& state = contains[expression.value];
+        if (state == Save::kUnseen) {
+          state = Save::kVisiting;
+          VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, [&](ExprId child) {
+            Step(); Require(contains[child.value] != Save::kVisiting, Error::kOwnership);
+            if (contains[child.value] == Save::kUnseen) push(child);
+          });
+          continue;
+        }
+        if (state == Save::kVisiting) {
+          state = Save::kAbsent;
+          VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, [&](ExprId child) {
+            Step(); if (contains[child.value] == Save::kPresent) state = Save::kPresent;
+          });
+        }
+        work.pop_back();
+      }
+      return contains[root.value] == Save::kPresent;
+    };
+    std::vector<std::size_t> tails;
+    Grow(tails, field_snapshots_);
+    for (std::size_t i = 0; i < forest_.throws.size(); ++i) {
+      Step(); const auto& range = forest_.throws[i];
+      const auto operation = range.root;
+      if (range.placement.operation != operation || embedded_stage_entries_[operation.value]) continue;
+      const auto& groups = evaluation_.exception_emission.entries;
+      // A shared group's other throw ports still need their own position
+      // proof. This tail holds the copy for the definition's original port.
+      if (!groups.empty() && groups[operation.value]) continue;
+      if (const auto property = forest_.initializers[operation.value];
+          property && PlainFieldValue(*property) && has_save(tree_.properties[property->value].value))
+        tails.push_back(i);
+    }
+    for (const auto index : tails) {
+      Step(); const auto& range = forest_.throws[index];
+      const auto operation = range.root;
+      const auto origin = TreeOriginId{graph_.ops[operation.value].origin.value};
+      const auto property = *forest_.initializers[operation.value];
+      auto& field = tree_.properties[property.value];
+      const SymbolId symbol{static_cast<std::uint32_t>(tree_.symbols.size())};
+      tree_.symbols.push_back({kBodyScope, SyntheticName(u"$field", symbol.value),
+          BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+          NameEvidence::kSynthesized, TemporaryReason::kFieldSnapshot});
+      auto result = AddExpression(SymbolExpr{symbol}, origin);
+      for (auto i = range.count; i != 0; --i) {
+        Step();
+        result = AddExpression(SequenceExpr{forest_.throw_assignments[range.first + i - 1], result}, origin);
+      }
+      const auto saved = AddExpression(AssignmentExpr{SymbolTarget{symbol}, field.value}, origin);
+      field.value = AddExpression(SequenceExpr{saved, result}, origin);
+      embedded_stage_entries_[operation.value] = 1;
     }
   }
   void EmitAssignments(const std::vector<ExprId>& roots, std::uint32_t first,
@@ -2994,6 +3102,8 @@ class TreeBuilder {
   std::optional<ExceptionTreeInput> checked_exceptions_;
   std::vector<std::optional<SymbolId>> catch_symbols_;
   std::vector<std::uint8_t> embedded_stage_entries_;
+  std::size_t field_snapshots_ = 0;
+  std::size_t field_prefixes_ = 0;
   std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;
   RecoveryMode recovery_;
   const ClassInitializerTreeInput* class_input_ = nullptr;

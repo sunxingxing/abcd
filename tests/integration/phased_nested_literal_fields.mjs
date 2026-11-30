@@ -191,6 +191,83 @@ async function checkLiteralSnapshots(directory) {
   return cases;
 }
 
+async function checkSeparateFieldSaves(directory) {
+  const source = `import lazy { binding } from './binding.mjs';
+    import { service } from './service.mjs';
+    export class Runner {
+      static async run(input) {
+        let connection = null;
+        let row = input.data;
+        try {
+          const packet = { p: store.get(binding.v) ?? 0, nested: { row: row.v?.a ?? 1, final: row.last } };
+          connection = service.open();
+          const answer = await connection.run(JSON.stringify(packet));
+          return answer?.result ?? 0;
+        } catch (error) {
+          input.log(error);
+          return { checkpoint: undefined, error };
+        } finally {
+          input.finished(undefined);
+          connection?.close();
+        }
+      }
+    }`;
+  const load = text => new Function('binding', 'service', 'store',
+    text.replace(/^\s*import [^\n]+$/gm, '')
+      .replace('export class Runner', 'class Runner')
+      .replace(/^export \{ Runner as Runner \};$/m, '') + '\nreturn Runner;');
+  const original = load(source);
+  const observe = async (make, failure) => {
+    const events = [];
+    const thrown = {};
+    const mark = (name, value) => {
+      events.push(name);
+      if (name === failure) throw thrown;
+      return value;
+    };
+    const connection = {
+      async run(packet) {
+        assert.equal(this, connection);
+        assert.deepEqual(JSON.parse(packet), { p: 0, nested: { row: 7, final: 3 } });
+        return mark('run', { get result() { return mark('result', 5); } });
+      },
+      close() { assert.equal(this, connection); mark('close'); },
+    };
+    const input = {
+      get data() { return { v: { a: 7 }, get last() { return mark('last', 3); } }; },
+      finished(value) { assert.equal(value, undefined); mark('finished'); },
+      log(error) { assert.equal(error, thrown); mark('catch'); },
+    };
+    const result = await make({ v: 0 }, { open() { return mark('open', connection); } },
+      { get() { return mark('get', null); } }).run(input);
+    if (result?.error) {
+      assert.equal(result.error, thrown);
+      assert.equal(result.checkpoint, undefined);
+      return { events, caught: true };
+    }
+    return { events, result };
+  };
+  const input = join(directory, 'separate-field-saves.ts');
+  writeFileSync(input, source);
+  let cases = 0;
+  for (const level of [0, 2]) {
+    const output = join(directory, 'separate-field-saves-O' + level);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+    const record = records.find(record => record.source_status !== 2);
+    assert.equal(record.source_status, 0, JSON.stringify({ level, record }));
+    const actual = load(readFileSync(join(output, record.source), 'utf8'));
+    for (const failure of [null, 'get', 'last', 'open', 'run', 'result']) {
+      assert.deepEqual(await observe(actual, failure), await observe(original, failure));
+      ++cases;
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   let cases = 0;
@@ -219,7 +296,8 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory) }));
+  console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory),
+    separateSaveCases: await checkSeparateFieldSaves(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
