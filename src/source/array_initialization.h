@@ -3,8 +3,15 @@
 #include "expression_constants.h"
 #include "abcd/source/evaluation_plan_cause.h"
 #include "abcd/source/source_contract.h"
+#include <functional>
 namespace abcd::source {
 struct EvaluationPlan;
+struct LiteralPlan;
+// Lazily borrow the field plan when an array operand contains an object
+// construction. The caller owns the plan and shares the array's scratch quota.
+using PrepareLiteralFields = std::function<const LiteralPlan&(
+    std::span<const std::optional<analysis::OpId>>,
+    std::span<const std::optional<std::uint32_t>>, analysis::SemanticBudget)>;
 // A cursor is the end of a spread followed by a fixed number of own elements;
 // absent spread means an absolute index. It is not an executable source value.
 struct ArrayCursor {
@@ -83,7 +90,7 @@ struct ArrayInitializationPlan {
 BuildArrayInitializations(const analysis::ValueProgram&, SourceContract,
     ExpressionConstants, std::span<const std::u16string> names,
     analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr,
-    EvaluationInputSite* failure = nullptr);
+    EvaluationInputSite* failure = nullptr, const PrepareLiteralFields& fields = {});
 // Conditional pool facts only: final tree correspondence must additionally
 // call VerifyArrayInitializations with its independently resolved constants.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>

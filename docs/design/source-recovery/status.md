@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0777/19103` 的数组与对象字面量（2026-11-30）
+
+- **首个失败与共性。** `ConfirmDialog` 方法 23011 在数组展开后构造对象、
+  读取动态字段并定义自有属性，随后把该对象写进数组。数组归属检查曾把
+  字段的基值当作对象的第二个观察者。编译变体在展开前后、命名和计算字段、
+  对象内再嵌对象以及 `try/catch` 中复现同一原因。
+- **共用证明。** 数组操作数工作列表按需借用 `LiteralPlan` 已证明的原生
+  字段组与准确的 `UseId`。数组继续独立检查真实观察者，回放对象分配、
+  字段的键和右值、定义提交、数组展开和元素写入，核对全路径顺序、异常
+  目标与快照。异常事件清点只登记一次相同的 `UseId`，同一操作里的不同
+  `UseId` 仍会拒绝。没有新增工作图或邻接表。字段计划通常只构建一次，
+  如果最终数组归属移除了候选写入，字段投影的输入已变，需要重算字段
+  计划并由原发布校验复核数组回放。
+- **等价与反例。** 八种 API 18 的 O0/O2 夹具通过 176 组 Node 轨迹对照，
+  涵盖迭代器、动态键转换、对象展开、兄弟对象、挂起和原异常对象。两个
+  `catch` 仍可观察对象身份的变体保持拒绝。单测另篡改同一字段操作的
+  使用点，事件清点拒绝。1、2、200、201、400、800 个对象元素共十二个
+  编译产物均完整，各构建 2 次源码投影、执行 9 次效果顺序分析和 2 次
+  初始化分析。200/201 对象时 O0 效果顺序独占 CPU 均为约 162 微秒。
+  交替嵌套的对象字段如果自身含带写入的数组，仍缺能在字段计划中借用完整
+  数组区间的证明。两个变体分别包含索引写与展开，目前仍拒绝。
+- **结果。** 7 个文件、205 条记录中，143 份原有源码逐字节一致，6 个
+  已恢复文件的构图和求解计数不变。`ConfirmDialog_.js` 完整发布，153,814
+  字节。恢复后的 `f0777` 进入既有发布校验，源码投影构建 812 次，单
+  worker 峰值 RSS 49,381,376 字节。定向 CTest 9 项通过，另有
+  `phased_literal_test` 在修复前后均报 `std::bad_variant_access`。
+  本轮验证范围为定向样本和 Node 夹具。下一条为 `f0779/10657`
+  （`PasteboardSwitch`），方法 13719 在 PC 243 的成员调用引用尚未恢复。
+
+[真实记录与性能对照](../../../artifacts/build/sendable-type-review/f0777-array/verify-mixed-final.log)
+· [Node 行为回归](../../../tests/integration/mixed_literal_construction.mjs)
+· [规模探针](../../../artifacts/build/sendable-type-review/f0777-array/mixed-scale.log)
+· [定向测试](../../../artifacts/build/sendable-type-review/f0777-array/mixed-ctest.log)
+· [修复前测试对照](../../../artifacts/build/sendable-type-review/f0777-array/phased-literal-baseline-backtrace.log)
+· [待补的组合](../../../artifacts/build/sendable-type-review/f0777-array/probes-mixed-extra.log)
+· [顺序复验](../../../artifacts/build/sendable-type-review/f0777-array/next-mixed.log)
+
 ## 顺序修复 · `f0777/19103` 的数组元素字面量诊断（2026-11-30）
 
 - **首个失败与共性。** `ConfirmDialog` 方法 23011 在 PC 54 分配数组，
