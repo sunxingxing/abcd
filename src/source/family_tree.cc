@@ -648,7 +648,38 @@ class FamilyTrees {
       const auto guards = phased_derived ? phased_derived->Guards() :
           std::span<const analysis::OpId>(derived ? derived->guards : receiver_guards);
       std::optional<CheckedNormalControl> normal_control;
-      if (!phase) { auto built = CheckedNormalControl::Build(graph, left_);
+      if (!phase) {
+        auto built = [&] {
+          std::vector<ControlScopeDemand> scopes;
+          if (!deferred[i].empty() && (!graph.environment_renewal || !graph.environment_renewal->CarriedTopology())) {
+            Reserve(scopes, counts[i]);
+            const auto retain_scope = [&](const CaptureCells& capture) {
+              Step(1);
+              if (capture.parent != function.Method() || capture.parent_revision != graph.revision ||
+                  capture.parent_cfg != graph.cfg_revision) return;
+              for (const auto& declaration : capture.deferred) {
+                Step(1);
+                Require(capture.creation.value < graph.ops.size() && declaration.store.value < graph.ops.size(),
+                    FamilyTreeError::kContext);
+                const auto created = graph.ops[capture.creation.value].block;
+                const auto stored = graph.ops[declaration.store.value].block;
+                if (created != stored) scopes.push_back({stored, created});
+              }
+            };
+            for (const auto& child : member.children) {
+              Step(1);
+              Require(child.child.value >= family.first_owner.value, FamilyTreeError::kParent);
+              const auto index = child.child.value - family.first_owner.value;
+              Require(index < family.members.size(), FamilyTreeError::kParent);
+              const auto& incoming = family.members[index].incoming;
+              if (incoming && incoming->parent.value == i) retain_scope(incoming->cells);
+            }
+            class_captures(i, retain_scope);
+          }
+          auto checked = CheckedNormalControl::Build(graph, left_, scopes);
+          left_.bytes += scopes.capacity() * sizeof(ControlScopeDemand);
+          return checked;
+        }();
         if (const auto* failure = std::get_if<ControlFailure>(&built)) throw FamilyTreeFailure{member_, *failure};
         if (const auto* error = std::get_if<ControlError>(&built)) throw FamilyTreeFailure{member_, *error};
         normal_control.emplace(std::get<CheckedNormalControl>(std::move(built)));
