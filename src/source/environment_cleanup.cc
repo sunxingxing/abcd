@@ -63,6 +63,7 @@ const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
 
 struct PrivateClassUses {
   std::vector<PrivateNameClassObservation> observations;
+  std::vector<ExceptionNodeId> class_module_stores;
   std::vector<PrivateClassDirectUse> unresolved;
   struct PrototypeUse {
     abc::CodeOffset read;
@@ -184,6 +185,8 @@ PrivateClassUses FindClassUses(
       return text && text->kind == PoolTextKind::kString ? std::optional{text->value} : std::nullopt;
     };
     quota.Append(result.observations,PrivateNameClassObservation{*commit,observer});
+    if (std::holds_alternative<ModuleStore>(op))
+      quota.Append(result.class_module_stores,observer);
     const auto key = lookup();
     // File resolution still has to prove the candidate key is "prototype".
     quota.Append(result.unresolved,PrivateClassDirectUse{instruction(*commit).pc,instruction(observer).pc,key});
@@ -299,7 +302,10 @@ PrivateClassUses FindClassUses(
         quota.Step();
         return a.observer==b.observer && a.class_commit==b.class_commit;
       }),result.observations.end());
+  std::sort(result.class_module_stores.begin(),result.class_module_stores.end(),
+      [&](auto a, auto b) { quota.Step(); return a < b; });
   owner.Step(quota.Work());
+  owner.Admit(result.class_module_stores.capacity(),sizeof(ExceptionNodeId));
   owner.Admit(result.observations.capacity(),sizeof(PrivateNameClassObservation));
   owner.Admit(result.unresolved.capacity(),sizeof(PrivateClassDirectUse));
   owner.Admit(result.unresolved_prototype_uses.capacity(),sizeof(PrivateClassUses::PrototypeUse));
@@ -355,7 +361,11 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const auto& observer = flow.instructions[flow.nodes[event.observation.observer.value].instruction.value];
     const auto& klass = flow.instructions[flow.nodes[event.observation.class_commit.value].instruction.value];
     covered.emplace_back(klass.pc,observer.pc);
-    if (std::holds_alternative<ModuleStore>(observer.operation)) publications.emplace_back(*phase,observer.pc);
+    // A store can observe the prototype without publishing the class value.
+    if (std::holds_alternative<ModuleStore>(observer.operation) &&
+        std::binary_search(class_uses.class_module_stores.begin(),class_uses.class_module_stores.end(),
+            event.observation.observer,[&](auto a, auto b) { quota.Step(); return a < b; }))
+      publications.emplace_back(*phase,observer.pc);
   }
   std::sort(covered.begin(),covered.end(),[&](const auto& a, const auto& b) { quota.Step(); return a < b; });
   const auto is_covered = [&](abc::CodeOffset klass, abc::CodeOffset observer) {
