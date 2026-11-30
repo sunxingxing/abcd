@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {fixtureRequest} from './fixture_link.mjs';
 const [semantic,structure,input,probe,compiler]=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-concurrent-evidence-'));
 const run=(exe,args,status=0)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.ifError(r.error);assert.equal(r.status,status,r.stderr);return r.stdout;};
@@ -26,13 +27,24 @@ try {
     const name=owned.record.slice(1,-1);
     run(compiler,['--module','--merge-abc','--opt-level=0',`--record-name=${name}`,`--source-file=${name}.js`,`--output=${abc}`,file]);
     const after=JSON.parse(run(probe,[abc])).find(r=>r.record===owned.record);assert.ok(after);
-    for(const key of ['requests','request_phases','imports','namespace_imports','exports','indirect_exports','star_exports'])assert.deepEqual(after[key],owned[key],`${entity} ${key}`);
-    const summarize=f=>({name:f.name,kind:f.kind,sendable:f.sendable,annotation_present:f.annotation_present,requests:f.requests});
-    assert.deepEqual(after.functions.map(summarize).sort((a,b)=>a.name.localeCompare(b.name)),owned.functions.map(summarize).sort((a,b)=>a.name.localeCompare(b.name)));
+    // Recompilation reads source specifiers. Keep the ordered table and
+    // every import/export relation exact after projecting the SDK spelling.
+    const sourceRequest = row => ({...row, request: fixtureRequest(row.request)});
+    const expected = {
+      requests: owned.requests.map(fixtureRequest), request_phases: owned.request_phases,
+      imports: owned.imports.map(sourceRequest), namespace_imports: owned.namespace_imports.map(sourceRequest),
+      exports: owned.exports, indirect_exports: owned.indirect_exports.map(sourceRequest),
+      star_exports: owned.star_exports.map(fixtureRequest),
+    };
+    for (const [key, value] of Object.entries(expected)) assert.deepEqual(after[key], value, `${entity} ${key}`);
+    const summarize=(f,requests)=>({name:f.name,kind:f.kind,sendable:f.sendable,annotation_present:f.annotation_present,requests});
+    const order=(a,b)=>a.name.localeCompare(b.name);
+    assert.deepEqual(after.functions.map(f=>summarize(f,f.requests)).sort(order),
+      owned.functions.map(f=>summarize(f,f.requests.map(fixtureRequest))).sort(order));
     if(entity===10719) {
       const a=after.functions.find(f=>f.name==='updateBooks');
       assert.equal(a.async_protocol,true);assert.equal(a.completion_verified,true);assert.equal(a.async_owner_verified,true);
-      assert.equal(a.resolve_ports,1);assert.equal(a.reject_ports,1);assert.deepEqual(a.requests,owned.functions.find(f=>f.name==='updateBooks').requests);
+      assert.equal(a.resolve_ports,1);assert.equal(a.reject_ports,1);assert.deepEqual(a.requests,owned.functions.find(f=>f.name==='updateBooks').requests.map(fixtureRequest));
       assert.deepEqual(a.requests.map(q=>after.requests.indexOf(q)),[1]);
     }
     const reexport=join(dir,`${label}-${entity}-proof`);run(structure,[abc,reexport,'--value-source','--language-source']);

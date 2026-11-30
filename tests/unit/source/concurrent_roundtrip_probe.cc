@@ -146,7 +146,11 @@ int main(int argc,char**argv) {
    auto requests=Take<abc::ConcurrentRequests>(abc::ReadConcurrentRequests(*file,header,index,m,r.offset,module.requests));
    auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*m.code));
    nlohmann::json f{{"method",m.offset.value},{"name",source::RuntimeName(m).value_or("")},{"kind",unsigned(a.kind)},{"sendable",a.sendable},{"annotation_present",requests.present},{"requests",nlohmann::json::array()},{"notifications",0},{"returns",0},{"handlers",body.handlers.size()}};
-   for(const auto& q:requests.entries)f["requests"].push_back(text(q.specifier));
+   f["request_elements"]=nlohmann::json::array();
+   for(const auto& q:requests.entries) {
+    f["requests"].push_back(text(q.specifier));
+    f["request_elements"].push_back({{"annotation",q.annotation.value},{"ordinal",q.element},{"index",q.request.value}});
+   }
    bool asynchronous=false;
    for(const auto& instruction:body.instructions) {
     auto lifted=analysis::LiftSemanticInstruction(instruction,header.profile,std::uint64_t(m.code->registers)+m.code->arguments);

@@ -28,6 +28,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <new>
 #include <ostream>
 #include <stdexcept>
@@ -106,7 +107,7 @@ class TreePrinter;
 std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassPart(
     const ClassTree&, std::ostream&, EmitBudget, analysis::SemanticBudget,
     const GlobalScope*, std::size_t, ClassPrintForm, const ClassCaptureDestination* = nullptr,
-    const ClassNames* = nullptr, TreePrinter* = nullptr);
+    const ClassNames* = nullptr, TreePrinter* = nullptr, ConcurrentReferenceProof* = nullptr);
 struct DerivedClassBody { std::shared_ptr<const ClassTree> definition; ExprId expression; ClassPrintForm form; };
 struct EndExpression { ExprId id; };
 struct ProjectedExpression { ExprId id; std::uint64_t begin, end; GeneratedExtent extent = GeneratedExtent::kSpan; std::optional<ExprId> retained; };
@@ -183,17 +184,21 @@ struct OwnerTree { FunctionOwnerId owner; std::size_t member; };
 class TreePrinter {
  public:
   TreePrinter(const FunctionTree& tree, std::ostream& output,
-              EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope,const OriginalFlow* original=nullptr)
+              EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope,
+              const OriginalFlow* original = nullptr, ConcurrentReferenceProof* concurrent = nullptr)
       : tree_(&tree), original_(original), output_(output), limit_(limit.bytes), initial_(scratch),
-        remaining_(scratch), scope_(scope) {}
+        remaining_(scratch), scope_(scope), inherited_concurrent_(concurrent) {}
   TreePrinter(const VerifiedFunction& function, std::ostream& output,
               EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope)
       : function_(&function), tree_(&function.Tree()), output_(output),
         limit_(limit.bytes), initial_(scratch), remaining_(scratch), scope_(scope) {}
   TreePrinter(const ConstructedFamily& family, std::ostream& output,
               EmitBudget limit, analysis::SemanticBudget scratch, const ClassTreeContext* member,
-              const GlobalScope* scope, const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr)
-      : family_(&family), class_root_(member), class_key_(key), output_(output), limit_(limit.bytes), initial_(scratch), remaining_(scratch), scope_(scope), enclosing_names_(prepared) {}
+              const GlobalScope* scope, const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
+              ConcurrentReferenceProof* concurrent = nullptr)
+      : family_(&family), class_root_(member), class_key_(key), output_(output), limit_(limit.bytes),
+        initial_(scratch), remaining_(scratch), scope_(scope), inherited_concurrent_(concurrent),
+        enclosing_names_(prepared) {}
   ClassKeyOutput PrintClassKey(ExprId expression, std::size_t offset, EmitBudget emit, analysis::SemanticBudget budget) {
     const auto& key = std::get<UnaryExpr>(Tree().expressions[expression.value].expression);
     if (key.operation != TreeUnary::kClassKey || offset > limit_ - written_ ||
@@ -552,16 +557,26 @@ class TreePrinter {
     auto failure=TreePrintFailure{TreePrintError::kUnsupportedContext};failure.concurrent=detail;
     failure.location.method=detail.method;failure.written_bytes=written_;throw failure;
   }
-  struct ConcurrentFrame {
-    std::size_t owner;
-    std::optional<ConcurrentReferenceProof> proof;
-  };
-  std::vector<ConcurrentFrame> concurrent_frames_;
+  // Observations belong to the nearest lexical concurrent function. Class
+  // printers run synchronously and borrow that proof. Computed keys can
+  // reenter the creator, so owned proofs stay stable across stack growth.
+  std::vector<std::unique_ptr<ConcurrentReferenceProof>> concurrent_proofs_;
   std::vector<std::vector<std::optional<ModuleSymbol>>> concurrent_modules_;
   std::vector<std::optional<ModuleSymbol>> direct_concurrent_modules_;
   ConcurrentReferenceProof* ActiveConcurrentProof() {
-    if (concurrent_frames_.empty()) return nullptr;
-    return &*concurrent_frames_[concurrent_frames_.back().owner].proof;
+    return concurrent_proofs_.empty() ? inherited_concurrent_ : concurrent_proofs_.back().get();
+  }
+  const std::vector<std::optional<ModuleSymbol>>& ConcurrentModules() {
+    if (family_ && concurrent_modules_.empty()) Array(concurrent_modules_, family_->members.size());
+    auto& modules = family_ ? concurrent_modules_[current_] : direct_concurrent_modules_;
+    if (modules.empty()) {
+      Array(modules, Tree().symbols.size());
+      for (const auto& alias : Tree().modules) {
+        Step();
+        modules[alias.symbol.value] = alias.target;
+      }
+    }
+    return modules;
   }
   template <class Check> auto CheckConcurrentUses(Check check) {
     TreeCheckBudget budget(remaining_);
@@ -1045,8 +1060,8 @@ class TreePrinter {
     const auto stored=Initializers().Storage(id);
     if (NativeStaticReceiver(stored)) throw Error::kUnsupportedContext;
     if (StaticBody()) CheckStaticBinding(stored);
-    if (auto* proof = ActiveConcurrentProof()) {
-      const auto& modules = family_ ? concurrent_modules_[current_] : direct_concurrent_modules_;
+    if (auto* proof = ActiveConcurrentProof(); proof && !Tree().modules.empty()) {
+      const auto& modules = ConcurrentModules();
       if (stored.value < modules.size() && modules[stored.value]) {
         const auto failure = CheckConcurrentUses([&](auto& budget) {
           return proof->Observe(*modules[stored.value], budget);
@@ -1532,10 +1547,6 @@ class TreePrinter {
   }
   void Expression(EmptyObjectExpr, bool grouped = true) { Append(grouped ? "({})" : "{}"); }
   void Expression(const ClassExpr& node, ExprId expression, NameContext inferred_name, const ExpressionOperand& operand) {
-    if (ActiveConcurrentProof()) {
-      ConcurrentFailure e;e.kind=ConcurrentError::kRequestUses;e.method=Tree().method;ConcurrentRefusal(e);
-    }
-
     if (!node.definition) throw Error::kUnsupportedContext;
     // Identifier initialization/assignment performs NamedEvaluation without
     // adding an immutable inner class binding. Other naming contexts use the
@@ -1598,7 +1609,8 @@ class TreePrinter {
   void ClassPart(const ClassTree& definition, ClassPrintForm form, ExprId expression) {
     if (!ClassStackAvailable()) throw Error::kResourceLimit;
     const ClassCaptureDestination parent{Tree(), expression};
-    auto emitted = PrintClassPart(definition, output_, {limit_ - written_}, remaining_, scope_, depth_, form, &parent, &Names(), this);
+    auto emitted = PrintClassPart(definition, output_, {limit_ - written_}, remaining_, scope_, depth_,
+        form, &parent, &Names(), this, ActiveConcurrentProof());
     if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) throw *error;
     if (const auto* failure = std::get_if<FamilyPrepareFailure>(&emitted)) {
       const auto route = FamilyRouteFailure(*failure);
@@ -1678,34 +1690,27 @@ class TreePrinter {
         throw Error::kUnsupportedContext;
       Result().arkts=true;
     }
-    if(Tree().concurrent)ConcurrentPrint::Directive(*Tree().concurrent);
-    if (Tree().concurrent || !concurrent_frames_.empty()) {
-      if(concurrent_frames_.size()==concurrent_frames_.capacity()) {
-        const auto capacity=concurrent_frames_.capacity();const auto next=capacity?capacity*2:1;
-        if(next<=capacity)throw Error::kResourceLimit;
-        Admit(next,sizeof(ConcurrentFrame));concurrent_frames_.reserve(next);Admit(concurrent_frames_.capacity()-next,sizeof(ConcurrentFrame));
+    if (Tree().concurrent) {
+      const auto& directive = *Tree().concurrent;
+      ConcurrentPrint::Directive(directive);
+      if (!Tree().captures.empty() || (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
+        ConcurrentFailure failure;
+        failure.kind = ConcurrentError::kCaptures;
+        failure.method = Tree().method;
+        ConcurrentRefusal(failure);
       }
-      if (Tree().concurrent) {
-        if (!Tree().captures.empty() || (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
-          ConcurrentFailure e;e.kind=ConcurrentError::kCaptures;e.method=Tree().method;ConcurrentRefusal(e);
-        }
-        const auto& directive = *Tree().concurrent;
-        auto proof = CheckConcurrentUses([&](auto& budget) {
-          return ConcurrentReferenceProof{directive.Method(), {directive.Record().value},
-              directive.Requests(), directive.Bindings(), budget};
-        });
-        concurrent_frames_.push_back({concurrent_frames_.size(), std::move(proof)});
-      } else {
-        // The binder attributes references to the nearest concurrent owner.
-        // Share its observations by index across nested ordinary functions.
-        concurrent_frames_.push_back({concurrent_frames_.back().owner, std::nullopt});
+      if (concurrent_proofs_.size() == concurrent_proofs_.capacity()) {
+        const auto capacity = concurrent_proofs_.capacity(), next = capacity ? capacity * 2 : 1;
+        if (next <= capacity) throw Error::kResourceLimit;
+        Admit(next, sizeof(concurrent_proofs_.front()));
+        concurrent_proofs_.reserve(next);
+        Admit(concurrent_proofs_.capacity() - next, sizeof(concurrent_proofs_.front()));
       }
-      if(family_&&concurrent_modules_.empty())Array(concurrent_modules_,family_->members.size());
-      auto& modules=family_?concurrent_modules_[current_]:direct_concurrent_modules_;
-      if(modules.empty()) {
-        Array(modules,Tree().symbols.size());
-        for(const auto& alias:Tree().modules){Step();modules[alias.symbol.value]=alias.target;}
-      }
+      concurrent_proofs_.push_back(CheckConcurrentUses([&](auto& budget) {
+        budget.Admit(1, sizeof(ConcurrentReferenceProof));
+        return std::make_unique<ConcurrentReferenceProof>(directive.Method(),
+            ModuleOwnerId{directive.Record().value}, directive.Requests(), directive.Bindings(), budget);
+      }));
     }
 
     if (const auto* selection = CloseSelection())
@@ -1855,14 +1860,13 @@ class TreePrinter {
       Step(close_sites_.size());
       Result().incomplete |= !close_marker_declared_ || std::ranges::find(close_sites_, 0) != close_sites_.end();
     }
-    if (!concurrent_frames_.empty()) {
-      std::size_t released = 0;
-      if (auto& proof = concurrent_frames_.back().proof) {
-        const auto failure = CheckConcurrentUses([&](auto& budget) { return proof->Finish(budget); });
-        if (failure) ConcurrentRefusal(*failure);
-        released = proof->AllocatedBytes();
-      }
-      concurrent_frames_.pop_back();
+    if (Tree().concurrent) {
+      if (concurrent_proofs_.empty()) throw Error::kUnsupportedContext;
+      const auto& proof = *concurrent_proofs_.back();
+      const auto failure = CheckConcurrentUses([&](auto& budget) { return proof.Finish(budget); });
+      if (failure) ConcurrentRefusal(*failure);
+      const auto released = sizeof(ConcurrentReferenceProof) + proof.AllocatedBytes();
+      concurrent_proofs_.pop_back();
       remaining_.bytes += released;
     }
 
@@ -3363,6 +3367,7 @@ class TreePrinter {
   analysis::SemanticBudget remaining_;
   std::size_t peak_bytes_ = 0;
   const GlobalScope* scope_;
+  ConcurrentReferenceProof* inherited_concurrent_ = nullptr;
   // A selected class method is the root of its own member printer.
   std::vector<std::uint8_t> close_sites_;
   bool close_marker_declared_ = false;
@@ -3408,7 +3413,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const GlobalScope* scope, std::optional<abc::EntityOffset> record, const OriginalFlow* original, bool instance,
     const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner,
     const analysis::IndexedSendableLiteral* static_types = nullptr,
-    const ClassNames* static_type_names = nullptr) {
+    const ClassNames* static_type_names = nullptr, ConcurrentReferenceProof* concurrent = nullptr) {
   TreePrintTrace trace;
   TreePrintLocationScope location(tree);
   try {
@@ -3437,7 +3442,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
       return Error::kUnsupportedContext;
     }
     budget.work -= verified->work;
-    auto result = TreePrinter(tree, output, limit, budget, scope, original)
+    auto result = TreePrinter(tree, output, limit, budget, scope, original, concurrent)
         .Direct(false, true, indent, {}, instance, captures != nullptr, static_types, static_type_names);
     result.work += capture_work + verified->work;
     if (!tree.modules.empty()) result.module_binding = PrintedFunction::ModuleBinding{*record, scope->module_enclosure->Owner()};
@@ -3511,9 +3516,9 @@ std::variant<PrintedFamilyDraft, TreePrintFailure> PrintModuleFamilyDraft(const 
 }
 std::variant<PrintedFamilyDraft, TreePrintFailure> PrintClassFamilyDraft(const ConstructedFamily& family,
     const ClassTreeContext& context, std::ostream& output, EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope, std::size_t indent,
-    const ClassNames* prepared, const ClassKeyWriter* key) {
+    const ClassNames* prepared, const ClassKeyWriter* key, ConcurrentReferenceProof* concurrent) {
   TreePrintTrace trace;
-  try { return TreePrinter(family, output, limit, scratch, &context, scope, prepared, key).Draft(indent);
+  try { return TreePrinter(family, output, limit, scratch, &context, scope, prepared, key, concurrent).Draft(indent);
   } catch (const TreePrintFailure& failure) { return failure;
   } catch (Error error) { return trace.Capture(error);
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return trace.Capture(Error::kResourceLimit);
@@ -3564,7 +3569,8 @@ namespace {
 std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassPart(
     const ClassTree& tree, std::ostream& output, EmitBudget limit,
     analysis::SemanticBudget budget, const GlobalScope* globals, std::size_t indent, ClassPrintForm form,
-    const ClassCaptureDestination* parent, const ClassNames* prepared, TreePrinter* creator) {
+    const ClassCaptureDestination* parent, const ClassNames* prepared, TreePrinter* creator,
+    ConcurrentReferenceProof* concurrent) {
   using Failure = TreePrintError;
   const auto initial = budget;
   TreePrintTrace trace;
@@ -3643,7 +3649,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kClassMember, {}, nullptr, parent};
     if (tree.sendable_needs_name) destination.sendable_class = &tree;
     const auto member = [&](const PreparedFamily& family, const ClassKeyWriter* key = nullptr) {
-      auto printed = family.PrintDraft(destination, output, {limit.bytes - result.bytes}, budget, indent + 1, prepared, key);
+      auto printed = family.PrintDraft(destination, output, {limit.bytes - result.bytes}, budget,
+          indent + 1, prepared, key, concurrent);
       if (const auto* failure = std::get_if<FamilyPrepareFailure>(&printed)) throw *failure;
       if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) throw *failure;
       auto positions = std::get<PrintedFamilyDraft>(std::move(printed));
@@ -3860,7 +3867,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           budget.work -= std::get<std::uint64_t>(verified);
         }
         auto positions = TreePrinter(*family, output, {limit.bytes - result.bytes}, budget,
-            nullptr, globals, prepared).Draft(
+            nullptr, globals, prepared, nullptr, concurrent).Draft(
                 indent + 1, false, {}, false, true, instance, body.Captures() != nullptr, static_types);
         if (positions.allocated_bytes > budget.bytes) throw Failure::kResourceLimit;
         if (positions.work > budget.work) throw Failure::kWorkLimit;
@@ -3880,7 +3887,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         // field annotations use the enclosing module's type spelling.
         auto printed = PrintFields(single.tree, output, {limit.bytes - result.bytes}, budget,
             indent + 1, globals, single.record, single.flow.original.get(), instance,
-            body.Captures(), parent, &body.context, static_types, prepared);
+            body.Captures(), parent, &body.context, static_types, prepared, concurrent);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}
