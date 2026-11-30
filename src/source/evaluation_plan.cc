@@ -1123,6 +1123,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto& occurrence = graph.uses[use.value];
         const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
         if (!owner || graph.ops[owner->value].block == graph.ops[i].block) continue;
+        // A native initializer owns the nested operand tree. Its already
+        // available leaves remain bindings, outside the ordinary inline walk.
+        if (NestedLiteralUse(plan, *owner)) continue;
         const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
         if (!shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
             PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)) continue;
