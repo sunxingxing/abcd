@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <iterator>
 #include <limits>
@@ -777,6 +778,15 @@ class TreeBuilder {
     // host a save whose entry is in that key's evaluation.
     return PlainFieldValue(id) && !tree_.properties[id.value].computed_key;
   }
+  bool InlineLiteralStage(analysis::OpId id) const {
+    // The original allocation owns this prefix. A field can reuse the same
+    // RHS expression ID while its own throw port follows operand evaluation.
+    if (evaluation_.exception_stage_domain != ExceptionStageDomain::kUniform ||
+        evaluation_.phase_compositions.empty() || evaluation_.logical_objects.empty() ||
+        !evaluation_.logical_objects[id.value]) return false;
+    const auto kind = evaluation_.operations[id.value].kind;
+    return kind == EvaluationKind::kInline || kind == EvaluationKind::kNestedLiteral;
+  }
   void Reserve() {
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     const auto capture_scopes =
@@ -825,7 +835,13 @@ class TreeBuilder {
     for (const auto& stage : forest_.throws) {
       Step();
       const auto property = forest_.initializers[stage.root.value];
-      if (!property) continue;
+      if (!property) {
+        if (InlineLiteralStage(stage.root)) {
+          ++field_prefixes_;
+          has_inline_literal_stages_ = true;
+        }
+        continue;
+      }
       if (stage.placement.operation == stage.root) field_snapshots_ += PlainFieldValue(*property);
       else field_prefixes_ += FieldStagePrefix(*property);
     }
@@ -1709,7 +1725,36 @@ class TreeBuilder {
         expanded[expression.value] = 1;
         VisitExpressionChildren(tree_, tree_.expressions[expression.value].expression, admit);
       }
+    }
+    if (!logicals_.empty() || has_inline_literal_stages_) {
       Grow(replacements, size); replacements.resize(size);
+    }
+    std::vector<std::uint8_t> composed;
+    if (has_inline_literal_stages_) {
+      // Only an enclosed literal can put its standalone save between a
+      // shared prefix and the composed expression that prefix protects.
+      // Walk already published syntax once, borrowing its actual child edges.
+      std::vector<ExprId> pending;
+      Grow(composed, size); composed.resize(size);
+      Grow(pending, size);
+      const auto admit = [&](ExprId id) {
+        Step();
+        Require(id.value < size, Error::kOwnership);
+        if (composed[id.value]) return;
+        composed[id.value] = 1;
+        pending.push_back(id);
+      };
+      for (const auto& stage : forest_.throws) {
+        Step(1 + std::bit_width(evaluation_.phase_compositions.size()));
+        if (stage.placement.operation == stage.root ||
+            !std::binary_search(evaluation_.phase_compositions.begin(), evaluation_.phase_compositions.end(), stage.root))
+          continue;
+        const auto root = forest_.operations[stage.root.value];
+        Require(root.has_value(), Error::kOwnership);
+        VisitExpressionChildren(tree_, tree_.expressions[root->value].expression, admit);
+      }
+      for (std::size_t i = 0; i < pending.size(); ++i)
+        VisitExpressionChildren(tree_, tree_.expressions[pending[i].value].expression, admit);
     }
     struct MemberStage { ExprId member, first, last; };
     std::vector<MemberStage> member_stages;
@@ -1786,9 +1831,10 @@ class TreeBuilder {
       }
       const auto field = forest_.initializers[operation.value];
       const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
-      if (!root || (!property && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
+      const bool literal = root && !field && !composed.empty() && composed[root->value] && InlineLiteralStage(operation);
+      if (!root || (!property && !literal && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
       Require(range.count != 0, Error::kOwnership);
-      if (!selected.empty()) {
+      if (!selected.empty() && !literal) {
         Require(selected[root->value] != Selection::kStaged, Error::kOwnership);
         selected[root->value] = Selection::kStaged;
       }
@@ -1809,7 +1855,11 @@ class TreeBuilder {
       } else if (base) {
         if (member_stages.empty()) Grow(member_stages, forest_.throws.size());
         member_stages.push_back({*root, expression, last});
-      } else replacements[root->value] = expression;
+      } else {
+        Require(!replacements[root->value], Error::kOwnership);
+        replacements[root->value] = expression;
+        if (literal && field_snapshots_) field_prefixes.push_back(expression);
+      }
       embedded_stage_entries_[entry.value] = 1;
     }
     for (std::size_t i = 0; i < replacements.size(); ++i) {
@@ -3104,6 +3154,7 @@ class TreeBuilder {
   std::vector<std::uint8_t> embedded_stage_entries_;
   std::size_t field_snapshots_ = 0;
   std::size_t field_prefixes_ = 0;
+  bool has_inline_literal_stages_ = false;
   std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;
   RecoveryMode recovery_;
   const ClassInitializerTreeInput* class_input_ = nullptr;
