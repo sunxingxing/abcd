@@ -20,9 +20,10 @@ class ArrayPatterns(unittest.TestCase):
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];text=emitted.read_text()
     subprocess.run(['node','--check',emitted],check=True,capture_output=True)
-    self.assertIn('const [',text);self.assertIn(', , ',text);self.assertNotIn('Symbol.iterator',text)
+    self.assertIn('const [',text);self.assertIn('$discardedElement1_',text);self.assertNotIn('Symbol.iterator',text)
+    self.assertIn('{ let $discardedElement1_',text);self.assertNotIn(', ,',text)
     observed=json.loads(subprocess.check_output(['node',HARNESS,source,emitted],text=True))
-    self.assertGreaterEqual(observed['cases'],39)
+    self.assertGreaterEqual(observed['cases'],139)
     record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[HARNESS])
 
  def test_optimized_iterator_loop(self):

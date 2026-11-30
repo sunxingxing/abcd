@@ -48,4 +48,53 @@ await check((m, log) => {
   return m.looped({more: () => n < 4, next: () => { n++; return logged(log, [n % 2, n * 10, 'extra']); }});
 });
 await check((m, log) => m.awaited(Promise.resolve(logged(log, [3, 4, 5]))));
+
+// Ark emits Step/IteratorValue for omitted elements as well as bound ones.
+// The original JavaScript source skips those reads in Node, so use the
+// bytecode's behavior as the oracle when `value` is observable.
+const arkPatterns = {
+  holes(p) { const [first, unused, last] = p; return [first, last]; },
+  trailing(p) { const [first, unused] = p; return first; },
+  assignedHoles(p, repeat) {
+    let first = 1;
+    while (repeat()) { let unused; [first, unused] = p; }
+    return [first, 73];
+  },
+  discarded(p) { const [first, last] = p; return 73; },
+};
+const withValueGetter = (log, count, fail) => ({
+  [Symbol.iterator]() {
+    let n = 0;
+    return {
+      next() {
+        const at = n++;
+        log.push(`next ${at}`);
+        return {
+          get done() { log.push(`done ${at}`); return at >= count; },
+          get value() {
+            log.push(`value ${at}`);
+            if (at === fail) throw new Error(`value ${at}`);
+            return at;
+          },
+        };
+      },
+      return() { log.push('return'); return {}; },
+    };
+  },
+});
+const runPattern = async (entry, count, fail) => {
+  const log = [];
+  let iterations = 0;
+  const result = await outcome(() => entry(withValueGetter(log, count, fail), () => iterations++ < 2));
+  return [result, log];
+};
+assert.notDeepEqual(await runPattern(a.holes, 3, 1), await runPattern(arkPatterns.holes, 3, 1));
+for (const [name, original] of Object.entries(arkPatterns)) {
+  for (const count of [0, 1, 2, 3, 4]) {
+    for (const fail of [-1, 0, 1, 2, 3]) {
+      assert.deepEqual(await runPattern(b[name], count, fail), await runPattern(original, count, fail));
+      cases++;
+    }
+  }
+}
 console.log(JSON.stringify({cases}));

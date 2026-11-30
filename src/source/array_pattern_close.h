@@ -17,7 +17,7 @@ struct ArrayCloseInput {
   abc::RegisterId iterator, done, closed;
   // Sorted register identities proven true on every suppressed-step throw.
   std::span<const abc::RegisterId> exhausted_on_throw;
-  ArrayPatternAliases aliases;
+  ArrayPatternAliases normal_aliases, abrupt_incoming;
   // Additional facts present only on the shared step-error entry.
   std::span<const ArrayPatternAlias> abrupt_aliases;
 };
