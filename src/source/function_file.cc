@@ -34,6 +34,56 @@ std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::A
   return window ? std::optional{*window} : std::nullopt;
 }
 
+// The cleanup proof already owns the original handler topology. Keep a
+// prefix only when all of its outgoing branches and handlers are inside it
+// or reach the single gap. A synthetic exit closes the working module CFG;
+// it cannot become an executable return or a claim about the omitted tail.
+std::optional<RecordPrefixGap> ProjectRecordPrefix(abc::MethodBody& body,
+    const CleanupBody& cleanup, const PrivateNamePreparation& site,
+    analysis::SemanticBudget& budget) {
+  const auto& original = cleanup.Original();
+  if (site.allocation_site.value == 0 || site.allocation_site >= site.installation ||
+      original.instructions.size()!=body.instructions.size() || !body.tries.empty() || !body.handlers.empty())
+    return {};
+  TreeCheckBudget checked(budget);
+  const auto bound = std::ranges::lower_bound(body.instructions,site.allocation_site,{},&abc::BodyInstruction::offset);
+  if (bound==body.instructions.end() || bound->offset!=site.allocation_site) return {};
+  checked.Step(std::bit_width(body.instructions.size())+1);
+  for (auto instruction=body.instructions.begin(); instruction!=bound; ++instruction) {
+    checked.Step();
+    if (instruction->branch_target && *instruction->branch_target>site.allocation_site) return {};
+  }
+  const auto cut = site.allocation_site.value;
+  for (const auto& region : original.tries) {
+    checked.Step();
+    const bool retained = region.offset.value < cut;
+    if (retained && region.length > cut-region.offset.value) return {};
+    for (std::size_t i=0; i<region.handler_count; ++i) {
+      checked.Step();
+      const auto& handler = original.handlers[region.first_handler+i];
+      if ((handler.offset.value<cut)!=retained ||
+          (retained && handler.length>cut-handler.offset.value)) return {};
+    }
+  }
+  // Older files may encode a zero handler length. The verified rethrow,
+  // rather than the optional encoded extent, must still lie on the same side.
+  for (const auto& proof : cleanup.Proof().Handlers()) {
+    checked.Step();
+    const auto begin = original.handlers[proof.handler.value].offset.value;
+    const auto rethrow = original.instructions[proof.rethrow.value].offset.value;
+    if ((begin<cut)!=(rethrow<cut)) return {};
+  }
+  const auto& last = original.instructions.back();
+  if (last.decoded.size > UINT32_MAX-last.offset.value) return {};
+  const RecordPrefixGap gap{site.allocation_site,{last.offset.value+last.decoded.size},site.installation};
+  budget.work -= checked.Work();
+  const auto width = bound->decoded.size;
+  *bound = abc::BodyInstruction{.offset=site.allocation_site,
+      .decoded={.opcode=abc::Opcode::kRETURNUNDEFINED,.size=width}};
+  body.instructions.erase(std::next(bound),body.instructions.end());
+  return gap;
+}
+
 enum class ClassDirectUses { kUnproved, kPrototype, kMemberReceivers };
 ClassDirectUses CheckClassPrototypeReads(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
@@ -189,11 +239,16 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       cleanup.emplace(std::get<CleanupBody>(std::move(projected)));
       admit(cleanup->AllocatedBytes(),1);
     }
-    auto proven = FunctionInput::Build(identity, method.offset, method.owner_offset, body, frame, mode,
-        {bytes, budget.work}, owner, modules_input,
-        modules && modules->Attributes(file, method.owner_offset) &&
-            !modules->ForOwner(file, method.owner_offset) && GlobalScripts(identity.contract)
-          ? analysis::GlobalReadValues::kLanguage : analysis::GlobalReadValues::kUnknown, inherited);
+    analysis::SemanticBudget input_budget{bytes,budget.work};
+    const auto globals = modules && modules->Attributes(file, method.owner_offset) &&
+        !modules->ForOwner(file, method.owner_offset) && GlobalScripts(identity.contract)
+        ? analysis::GlobalReadValues::kLanguage : analysis::GlobalReadValues::kUnknown;
+    const auto verify_input = [&] {
+      return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,
+          input_budget,owner,modules_input,globals,inherited);
+    };
+    auto proven = verify_input();
+    std::optional<RecordPrefixGap> prefix;
     if (auto* error = std::get_if<FunctionInputFailure>(&proven)) {
       if (auto* failure = std::get_if<analysis::SemanticProofFailure>(&error->cause)) {
         failure->allocated_bytes += budget.bytes - bytes;
@@ -236,8 +291,15 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
             }
           }
         }
+        if (window) {
+          input_budget.work -= std::min<std::uint64_t>(input_budget.work,body.instructions.size());
+          prefix = ProjectRecordPrefix(body,*cleanup,*site,input_budget);
+        }
       }
-      return FunctionFileFailure{*error};
+      if (!prefix) return FunctionFileFailure{*error};
+      auto recovered = verify_input();
+      if (!std::holds_alternative<FunctionInput>(recovered)) return FunctionFileFailure{*error};
+      proven = std::move(recovered);
     }
     auto input = std::get<FunctionInput>(std::move(proven));
     admit(input.AllocatedBytes(), 1);
@@ -266,7 +328,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     }
     if (file.CheckUnchanged()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
-        budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup)};
+        budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup), {}, {}, prefix};
   } catch (TreeStructureError error) {
     return FunctionFileFailure{error == TreeStructureError::kWorkLimit
         ? FunctionInputFailure{FunctionInputError::kWorkLimit}

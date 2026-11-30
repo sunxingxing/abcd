@@ -454,7 +454,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
     std::size_t creation_count, std::size_t module_stores,
     std::vector<PrivateClassDirectUse>& direct_uses, Quota& quota) {
-  struct Site { ExceptionNodeId before; const PushEnvironment* frame; };
+  struct Site { ExceptionNodeId before; abc::CodeOffset allocation; const PushEnvironment* frame; };
   std::vector<Site> sites;
   quota.Reserve(sites,creation_count);
   std::size_t slot_count = 0;
@@ -471,7 +471,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     Require(frame->slots <= std::numeric_limits<std::size_t>::max() - slot_count,Error::kResourceLimit);
     slot_count += frame->slots;
     Require(sites.size() < creation_count,Error::kOwnership);
-    sites.push_back({observation.phase,frame});
+    sites.push_back({observation.phase,flow.instructions[push.instruction.value].pc,frame});
   }
   if (sites.empty()) return {};
   std::vector<EnvironmentSlotCheck> checks;
@@ -559,7 +559,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     Require(creation != nullptr,Error::kOwnership);
     const auto& class_site = flow.instructions[flow.nodes[candidate.class_commit.value].instruction.value];
     auto& prepared = result.emplace_back(PrivateNamePreparation{
-        installation.pc,*creation,*site->frame,{},class_site.pc,{},{}});
+        installation.pc,*creation,*site->frame,{},class_site.pc,site->allocation,{},{}});
     const auto first_publication = publication;
     while (publication != publications.end() && publication->installation == candidate.installation) {
       quota.Step(); ++publication;

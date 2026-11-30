@@ -13,6 +13,11 @@
 
 namespace abcd::source {
 struct ClassSelfDeferred;
+struct RecordPrefixGap {
+  abc::CodeOffset begin;
+  abc::CodeOffset end;
+  abc::CodeOffset failed_pc;
+};
 struct FileFunction {
   abc::MethodBody body;
   abc::FrameLayout frame;
@@ -26,6 +31,7 @@ struct FileFunction {
   // Owned occurrence preparation, consumed only with the real creator tree.
   // It grants no source publication or initialized outer capture.
   std::vector<std::shared_ptr<ClassSelfDeferred>> class_self;
+  std::optional<RecordPrefixGap> record_prefix_gap;
 };
 enum class FunctionFileError : std::uint8_t {
   kIdentity, kMethod, kChanged, kResourceLimit, kPhasedReceiver

@@ -169,10 +169,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     ConstructedFunction* result = nullptr;
     auto class_scope = RecordHostScope(host);
     bool needs_arkts = enclosure->Shared() || enclosure->HasLazy();
+    const RecordPrefixGap* record_gap = nullptr;
     std::vector<std::uint8_t> uninitialized;
     std::size_t uninitialized_count = 0;
     const auto retain_uninitialized = [&](std::size_t slot) {
-      if (identity.contract != SourceContract::kLanguageSourceV10)
+      if (!record_gap && identity.contract != SourceContract::kLanguageSourceV10)
         throw fail(Error::kInitializer);
       if (uninitialized.empty()) {
         retain(slots->slot_count());
@@ -181,7 +182,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       uninitialized[slot] = 1;
       ++uninitialized_count;
-      needs_arkts = true;
+      if (!record_gap) needs_arkts = true;
     };
     const auto is_uninitialized = [&](std::size_t slot) {
       return slot >= external && slot - external < uninitialized.size() && uninitialized[slot - external];
@@ -234,6 +235,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       standalone.emplace(std::move(*function)); function = &*standalone;
       retain(function->allocated_bytes);
+    }
+    if (function && function->record_prefix_gap) record_gap = &*function->record_prefix_gap;
+    std::string gap_notice;
+    if (record_gap) {
+      gap_notice = "/* INCOMPLETE record: omitted initializer PC " + std::to_string(record_gap->begin.value) +
+          ".." + std::to_string(record_gap->end.value) + ". Unproved private name at PC " +
+          std::to_string(record_gap->failed_pc.value) + " */\n";
+      retain(gap_notice.capacity()+1);
     }
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
@@ -303,6 +312,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       for (const auto move : cleanup.Proof().Moves())
         cleanup_sites.push_back({cleanup.Original().instructions[move.value].offset,
             CleanupInstructionKind::kMove,{}});
+      if (record_gap)
+        std::erase_if(cleanup_sites,[&](const auto& item) { return item.pc>=record_gap->begin; });
       std::sort(cleanup_sites.begin(),cleanup_sites.end(),[](const auto& a,const auto& b) { return a.pc < b.pc; });
     }
     auto controlled = BuildControlPlan(graph, {budget.bytes});
@@ -1159,9 +1170,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     auto scratch=memory.Reserve(memory.Remaining());
       const MethodPerformanceScope performance(MethodPhase::kPrint, true);
       ConcurrentPrint output_syntax;
-      const auto prelude = enclosure->WriteImports(file, header, output, budget.output,
+      auto prelude = enclosure->WriteImports(file, header, output, budget.output,
           {std::min(budget.strings.bytes, scratch.Bytes())});
-      const auto* prelude_bytes = std::get_if<std::size_t>(&prelude);
+      auto* prelude_bytes = std::get_if<std::size_t>(&prelude);
       if (!prelude_bytes) {
         const auto import_error = std::get<ModuleImportFailure>(prelude).kind;
         switch (import_error) {
@@ -1175,6 +1186,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           case ModuleImportError::kRequestIndex:
           case ModuleImportError::kString: throw fail_with(Error::kModule, import_error);
         }
+      }
+      if (record_gap) {
+        if (gap_notice.size()>budget.output.bytes-*prelude_bytes) throw fail(Error::kOutputLimit);
+        output << gap_notice;
+        *prelude_bytes += gap_notice.size();
       }
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
@@ -1206,7 +1222,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
               {budget.output.bytes - *prelude_bytes}, {scratch.Bytes(),remaining_work}, &class_scope, default_export,result->flow?result->flow->original.get():nullptr);
           if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
           const auto& positions = std::get<PrintedFunction>(emitted);
-          incomplete = positions.incomplete;
+          incomplete = record_gap || positions.incomplete;
           arkts |= positions.arkts;
           javascript_only |= positions.javascript_only;
           host_operations = positions.host_operations;
@@ -1219,7 +1235,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
         const auto& positions = std::get<PrintedFamilyDraft>(emitted);
         host_operations = positions.host_operations;
-        incomplete = positions.members[module_family->root.value].incomplete;
+        incomplete = record_gap || positions.members[module_family->root.value].incomplete;
         for (const auto& member : positions.members) {
           arkts |= member.arkts;
           javascript_only |= member.javascript_only;
@@ -1241,6 +1257,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{print_error})};
         }
       }
+      if (record_gap && !*body) throw fail(Error::kInitializer);
       if (arkts && javascript_only)
         throw fail_with(Error::kValue, TreePrintFailure{TreePrintError::kUnsupportedContext});
       if(enclosure->Shared()&&incomplete) {
@@ -1273,7 +1290,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       // The pinned Ark frontend retains an exported ambient binding in the
       // module table without emitting a store. The VM slot remains Hole.
       for (std::size_t slot = 0; slot < uninitialized.size(); ++slot) {
-        if (!uninitialized[slot]) continue;
+        if (record_gap || !uninitialized[slot]) continue;
         append("declare let ");
         for (const auto unit : names[external + slot]) {
           const char byte = static_cast<char>(unit);
@@ -1284,7 +1301,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const bool require_identifier_exports = output_syntax.Method().has_value() || arkts;
       const bool prefer_identifier_exports = require_identifier_exports || !host_operations.Empty();
       for (const auto& alias : aliases) {
-        if (default_export && &alias == default_alias) continue;
+        if ((default_export && &alias == default_alias) ||
+            (record_gap && is_uninitialized(external+alias.slot.value))) continue;
         append("export { ");
         for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
         append(" as ");
