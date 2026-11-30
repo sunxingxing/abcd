@@ -805,8 +805,8 @@ int main(int argc, char** argv) {
     const auto& proof = std::get<EnvironmentCleanup>(checked);
     const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
     test::Check(site && site->retained_member);
-    if (heritage == abc::Opcode::kLDHOLE) test::Check(site->base_constructor == abc::PoolIndex{1});
-    else test::Check(!site->base_constructor);
+    if (heritage == abc::Opcode::kLDHOLE) test::Check(site->base_class && site->base_class->constructor == abc::PoolIndex{1});
+    else test::Check(!site->base_class);
   }
   for (const auto use : {ReceiverUse::kNone,ReceiverUse::kLocalMemberStore}) {
     const bool has_member_store = use == ReceiverUse::kLocalMemberStore;

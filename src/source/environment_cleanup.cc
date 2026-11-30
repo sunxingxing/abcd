@@ -656,7 +656,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
         installation.pc,*creation,*site->frame,{},class_site.pc,site->allocation,{},{}});
     if (std::binary_search(class_uses.base_constructors.begin(),class_uses.base_constructors.end(),
             candidate.class_commit,ordered)) {
-      prepared.base_constructor = std::get<ClassCreation>(class_site.operation).constructor;
+      prepared.base_class = std::get<ClassCreation>(class_site.operation);
     }
     std::optional<LexicalSlot> observed_slot;
     std::optional<ExceptionNodeId> observed_write;
@@ -928,7 +928,8 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
           result.bytes_ += result.captured_writes_->capacity() * sizeof(PrivateSlotUse);
           result.bytes_ += result.captured_reads_.capacity() * sizeof(CapturedRead);
           result.bytes_ += result.private_targets_.capacity() * sizeof(PrivateCaptureTarget) +
-              result.private_accesses_.capacity() * sizeof(CapturedPrivateAccess);
+              result.private_accesses_.capacity() * sizeof(CapturedPrivateAccess) +
+              result.buffered_members_.capacity() * sizeof(BufferedMemberOccurrence);
         }
       }
     }
@@ -1001,6 +1002,7 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody&
     captured_reads_ = std::move(reads);
     private_targets_ = std::move(summary->private_targets);
     private_accesses_ = std::move(summary->private_accesses);
+    buffered_members_ = std::move(summary->buffered_members);
   } catch (Error) {
     // This evidence is optional for an incomplete prefix.
   }
@@ -1056,6 +1058,10 @@ std::span<const PrivateCaptureTarget> EnvironmentCleanup::PrivateTargetsAt(abc::
 
 std::span<const CapturedPrivateAccess> EnvironmentCleanup::PrivateAccessesFor(abc::MethodPosition target) const {
   return std::ranges::equal_range(private_accesses_,target,{},&CapturedPrivateAccess::method);
+}
+
+std::span<const BufferedMemberOccurrence> EnvironmentCleanup::BufferedMembersAt(abc::CodeOffset creation) const {
+  return std::ranges::equal_range(buffered_members_,creation,{},&BufferedMemberOccurrence::creation);
 }
 
 const PrivateNamePreparation* EnvironmentCleanup::PrivateNamesAt(abc::CodeOffset pc) const {

@@ -49,6 +49,88 @@
 #include "abcd/source/tree_printer.h"
 
 namespace abcd::source {
+namespace {
+void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignature& signature,
+    const EnvironmentCleanup& cleanup, const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
+    const analysis::ClassMethodSites& sites, abc::EntityOffset creator, RouteInputIdentity identity,
+    FamilySourceDestination destination, std::size_t limit) {
+  if (signature.constructor.value >= index.methods.size() ||
+      roles.At(signature.constructor) != analysis::MethodRole::kConstructor || output.size() >= limit) return;
+  const auto& constructor = index.methods[signature.constructor.value];
+  const auto name = RuntimeName(constructor);
+  if (!name || !IsSourceIdentifier(*name)) return;
+  const auto append = [&](std::string_view text) {
+    if (text.size() > limit-output.size()) return false;
+    output.append(text);
+    return true;
+  };
+  const auto parameters = [&](std::uint32_t count) {
+    if (!append("(")) return false;
+    for (std::uint32_t i = 0; i < count; ++i)
+      if ((i && !append(", ")) || !append("$arg") || !append(std::to_string(i))) return false;
+    return append(");\n");
+  };
+  const auto begin = output.size();
+  if (!append("\nRecovered class signatures for ") || !append(*name) ||
+      !append(" (bodies omitted, parameter names synthesized)\n  constructor") || !parameters(signature.parameters)) {
+    output.resize(begin);
+    return;
+  }
+  analysis::SemanticBudget remaining{limit-output.size()};
+  for (const auto& member : cleanup.BufferedMembersAt(signature.creation)) {
+    if (remaining.work == 0 || output.size() >= limit) return;
+    --remaining.work;
+    if (member.method.value >= index.methods.size()) continue;
+    const auto& method = index.methods[member.method.value];
+    if (method.owner_offset != constructor.owner_offset) continue;
+    const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.creation,member.property);
+    if (!occurrence) continue;
+    remaining.bytes = limit-output.size();
+    const auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
+        identity,remaining,destination);
+    const auto* context = std::get_if<ClassTreeContext>(&selected);
+    if (!context) continue;
+    remaining.work -= context->Work();
+    // Metadata without the default/rest proof cannot recover a shorter
+    // runtime length as a source parameter list.
+    if (context->Frame().parameters != context->Length()) continue;
+    const auto key = context->Name();
+    const auto line = output.size();
+    const auto print_key = [&] {
+      if (IsSourceIdentifier(key)) {
+        for (const auto unit : key) {
+          const char ascii = static_cast<char>(unit);
+          if (!append({&ascii,1})) return false;
+        }
+        return true;
+      }
+      std::ostringstream quoted;
+      if (!std::holds_alternative<std::size_t>(WriteStringLiteral(key,quoted,{limit-output.size()}))) return false;
+      const auto text = std::move(quoted).str();
+      // Preserve the exact property key without closing the enclosing comment.
+      for (std::size_t i=0; i<text.size(); ++i) {
+        const auto ch = text[i];
+        if (!append(ch == '/' && i && text[i-1] == '*' ? std::string_view{"\\u002f"} : std::string_view{&ch,1}))
+          return false;
+      }
+      return true;
+    };
+    const bool complete = append("  ") &&
+        (context->Placement() != abc::ClassPlacement::kStatic || append("static ")) &&
+        (!IsAsyncCallable(context->Callable()) || append("async ")) &&
+        (!IsGeneratorCallable(context->Callable()) || append("*")) &&
+        (context->MemberKind() != abc::ClassMethodKind::kGetter || append("get ")) &&
+        (context->MemberKind() != abc::ClassMethodKind::kSetter || append("set ")) &&
+        print_key() && parameters(context->Frame().parameters);
+    if (!complete) {
+      output.resize(line);
+      return;
+    }
+  }
+}
+}  // namespace
+
 static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
@@ -261,6 +343,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
+      if (record_gap->class_signature && classes && function->cleanup)
+        AppendPrivateClassSignatures(gap_notice,*record_gap->class_signature,function->cleanup->Proof(),
+            file,header,index,lookup,roles,*classes,entry_method.offset,identity,class_scope.family_destination,
+            std::min(budget.bytes,budget.output.bytes));
       gap_notice += " */\n";
       retain(gap_notice.capacity()+1);
     }

@@ -42,6 +42,7 @@ struct PrivateMethodBody {
   abc::FrameLayout frame;
   abc::FunctionKind kind;
   analysis::SemanticBudget remaining;
+  abc::MethodPosition position;
 };
 
 std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& file,
@@ -72,7 +73,7 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
     checked.Admit(body->instructions.capacity(), sizeof(abc::BodyInstruction));
     checked.Admit(body->tries.capacity(), sizeof(abc::TryRegion));
     checked.Admit(body->handlers.capacity(), sizeof(abc::CatchHandler));
-    return PrivateMethodBody{std::move(*body), *frame, flags->kind, checked.Remaining()};
+    return PrivateMethodBody{std::move(*body), *frame, flags->kind, checked.Remaining(), *position};
   } catch (const TreeStructureError&) {
     // Failure to retain optional field evidence cannot invalidate the prefix.
     return {};
@@ -92,17 +93,26 @@ std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const c
   return {};
 }
 
-std::optional<abc::CodeOffset> ReadPrivateInitializerCall(const corpus::AbcFile& file,
+struct PrivateInitializerCall {
+  abc::CodeOffset pc;
+  std::optional<PrivateClassSignature> signature;
+};
+
+std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::MethodInfo& creator, const PrivateNamePreparation& site, analysis::SemanticBudget budget) {
-  if (!site.base_constructor || !site.retained_member) return {};
-  const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, *site.base_constructor, budget);
+  if (!site.base_class || !site.retained_member) return {};
+  const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, site.base_class->constructor, budget);
   if (!method || (method->kind != abc::FunctionKind::kBaseConstructor && method->kind != abc::FunctionKind::kNone))
     return {};
   const auto matched = FindBaseInstanceInitialization(method->body, method->frame,
       site.retained_member->slot, method->remaining);
-  if (const auto* call = std::get_if<std::size_t>(&matched)) return method->body.instructions[*call].offset;
-  return {};
+  const auto* call = std::get_if<std::size_t>(&matched);
+  if (!call) return {};
+  PrivateInitializerCall result{method->body.instructions[*call].offset,{}};
+  if (method->frame.parameters == site.base_class->length)
+    result.signature = PrivateClassSignature{site.class_site,method->position,method->frame.parameters};
+  return result;
 }
 
 // The cleanup proof already owns the original handler topology. Keep a
@@ -464,8 +474,10 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               // The field proof already admitted this vector. Keep its live
               // storage charged while reading the constructor.
               call_budget.bytes -= declarations.capacity() * sizeof(PrivateFieldDeclaration);
-              prefix->verified_private_initializer_call = ReadPrivateInitializerCall(file, header, index, *lookup,
-                  method, *site, call_budget);
+              if (const auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, *site, call_budget)) {
+                prefix->verified_private_initializer_call = call->pc;
+                if (private_names_hidden) prefix->class_signature = call->signature;
+              }
               if (private_names_hidden && prefix->verified_private_initializer_call && !declarations.empty() &&
                   declarations.capacity() <= bytes / sizeof(PrivateFieldDeclaration)) {
                 arena(declarations);

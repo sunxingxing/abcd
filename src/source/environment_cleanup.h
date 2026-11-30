@@ -54,7 +54,7 @@ struct PrivateNamePreparation {
   std::optional<RetainedPrivateClassMember> retained_member;
   // The ordinary class creation receives the VM Hole heritage sentinel.
   // Its constructor captures the same frame as this private installation.
-  std::optional<abc::PoolIndex> base_constructor;
+  std::optional<analysis::ClassCreation> base_class;
 };
 // A direct use for which the original slot SSA cannot prove a completed
 // installation. A key candidate carries no proof of its file spelling.
@@ -114,6 +114,7 @@ class EnvironmentCleanup {
   std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
   std::span<const PrivateCaptureTarget> PrivateTargetsAt(abc::CodeOffset creation) const;
   std::span<const CapturedPrivateAccess> PrivateAccessesFor(abc::MethodPosition) const;
+  std::span<const BufferedMemberOccurrence> BufferedMembersAt(abc::CodeOffset creation) const;
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -136,6 +137,7 @@ class EnvironmentCleanup {
   std::vector<PrivateMemberCreation> private_members_;
   std::vector<PrivateCaptureTarget> private_targets_;
   std::vector<CapturedPrivateAccess> private_accesses_;
+  std::vector<BufferedMemberOccurrence> buffered_members_;
   std::size_t bytes_ = 0;
   std::uint64_t work_ = 0;
 };
