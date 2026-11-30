@@ -33,6 +33,9 @@ struct PrivateNamePreparation {
   // Explicit stores of this dynamic class preceded by this installation.
   // Does not cover earlier escapes, transitive observers, or indirect writes.
   std::vector<abc::CodeOffset> module_stores;
+  // A retained member's ordinary write reaches installation and every
+  // matched publication. The file must still establish the private window.
+  std::optional<analysis::LexicalSlot> retained_member_slot;
 };
 // A direct use for which the original slot SSA cannot prove a completed
 // installation. A key candidate carries no proof of its file spelling.

@@ -50,11 +50,16 @@ struct PrivateNameInstalled {
 struct PrivateNameClassObservation {
   ExceptionNodeId class_commit;
   ExceptionNodeId observer;
+  // Optionally observe a slot of the originating class frame after a pop.
+  std::optional<LexicalSlot> retained_slot;
 };
 struct PrivateNameClassInstallation {
   PrivateNameClassObservation observation;
   EnvironmentFrameId frame;
   ExceptionNodeId commit;
+  // Exact ordinary write at the observer. The caller independently proves
+  // that the decoded private-name installation does not write this slot.
+  std::optional<ExceptionNodeId> retained_write;
 };
 struct EnvironmentSlotWrites {
   std::vector<EnvironmentSlotOverwrite> uses;

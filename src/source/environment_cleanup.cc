@@ -69,7 +69,10 @@ struct PrivateClassUses {
   struct MemberStore {
     ExceptionNodeId klass;
     ExceptionNodeId commit;
-    auto operator<=>(const MemberStore&) const = default;
+    LexicalSlot slot;
+    auto operator<=>(const MemberStore& other) const {
+      return std::tuple(klass,slot.value,commit) <=> std::tuple(other.klass,other.slot.value,other.commit);
+    }
   };
   struct PrototypeUse {
     abc::CodeOffset read;
@@ -311,18 +314,18 @@ PrivateClassUses FindClassUses(
       const auto* push = std::get_if<EnvironmentFramePush>(&frames.Definition(ancestor.frame));
       return push ? std::optional{push->phase} : std::nullopt;
     };
-    const auto member_storage = [&](const Prototype& receiver, ExceptionNodeId phase) {
+    const auto member_storage = [&](const Prototype& receiver, ExceptionNodeId phase) -> std::optional<LexicalSlot> {
       const auto observations = frames.Observations();
       quota.Step(std::bit_width(observations.size())+1);
       const auto written = std::ranges::lower_bound(observations,phase,{},&EnvironmentFrameObservation::phase);
-      if (written==observations.end() || written->phase!=phase) return false;
+      if (written==observations.end() || written->phase!=phase) return {};
       const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&written->operation);
-      if (!cell || cell->kind!=EnvironmentFrameAccessKind::kWrite) return false;
+      if (!cell || cell->kind!=EnvironmentFrameAccessKind::kWrite) return {};
       const auto retained = local_allocation(written->ancestor);
       const auto created = before[flow.nodes[receiver.klass.value].instruction.value];
-      if (!retained || !created) return false;
+      if (!retained || !created) return {};
       quota.Step(std::numeric_limits<std::uint32_t>::digits);
-      if (frames.AllocationBefore(*created)!=retained) return false;
+      if (frames.AllocationBefore(*created)!=retained) return {};
       if (!cell_reads) {
         cell_reads.emplace();
         for (const auto& observation : observations) {
@@ -337,9 +340,10 @@ PrivateClassUses FindClassUses(
         std::sort(cell_reads->begin(),cell_reads->end(),by_cell);
       }
       const auto slot = cell->address.slot.value;
-      return !exposes_frame &&
-          !std::binary_search(cell_reads->begin(),cell_reads->end(),CellRead{slot,{}},by_cell) &&
-          !std::binary_search(cell_reads->begin(),cell_reads->end(),CellRead{slot,retained},by_cell);
+      if (exposes_frame ||
+          std::binary_search(cell_reads->begin(),cell_reads->end(),CellRead{slot,{}},by_cell) ||
+          std::binary_search(cell_reads->begin(),cell_reads->end(),CellRead{slot,retained},by_cell)) return {};
+      return cell->address.slot;
     };
     for (const auto& read : reads) {
       quota.Step();
@@ -378,11 +382,12 @@ PrivateClassUses FindClassUses(
         return origin.kind==HomeKind::kPrototype && same_prototype(receiver,*prototypes[origin.seed.value]);
       };
       if (installation()) continue;
-      if (home.kind!=HomeKind::kPrototype && std::holds_alternative<LexicalStore>(op) &&
-          member_storage(receiver,observer)) {
+      const auto storage = home.kind!=HomeKind::kPrototype && std::holds_alternative<LexicalStore>(op)
+          ? member_storage(receiver,observer) : std::nullopt;
+      if (storage) {
         const auto commit = commit_of(observer);
         Require(commit.has_value(),Error::kOwnership);
-        add_prototype_use(receiver,observer,PrivateClassUses::MemberStore{receiver.klass,*commit});
+        add_prototype_use(receiver,observer,PrivateClassUses::MemberStore{receiver.klass,*commit,*storage});
       } else {
         add_prototype_use(receiver,observer);
       }
@@ -476,10 +481,35 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     for (std::uint16_t slot = 0; slot < site.frame->slots; ++slot)
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
   auto class_uses = FindClassUses(flow,frames,before,module_stores,quota);
+  using MemberStore = PrivateClassUses::MemberStore;
+  std::vector<MemberStore> stored_members;
+  for (const auto& use : class_uses.unresolved_prototype_uses) {
+    quota.Step();
+    if (use.retained) quota.Append(stored_members,*use.retained);
+  }
+  const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
+  std::sort(stored_members.begin(),stored_members.end(),ordered);
+  if (!stored_members.empty())
+    for (auto& observation : class_uses.observations) {
+      quota.Step();
+      if (!std::binary_search(class_uses.class_module_stores.begin(),class_uses.class_module_stores.end(),
+          observation.observer,ordered)) continue;
+      const auto matches = std::ranges::equal_range(stored_members,observation.class_commit,ordered,&MemberStore::klass);
+      // The existing constructor route consumes one hidden initializer slot.
+      // Multiple candidate cells need a separate ownership decision first.
+      if (!matches.empty() && matches.front().slot==matches.back().slot)
+        observation.retained_slot = matches.front().slot;
+    }
   auto writes = Take<EnvironmentSlotWrites>(
       AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
-  std::vector<std::pair<ExceptionNodeId,abc::CodeOffset>> publications;
+  struct Publication {
+    ExceptionNodeId installation;
+    abc::CodeOffset pc;
+    std::optional<LexicalSlot> retained_slot;
+    std::optional<ExceptionNodeId> retained_write;
+  };
+  std::vector<Publication> publications;
   quota.Reserve(publications,writes.observed_installations.size());
   std::vector<std::pair<abc::CodeOffset,abc::CodeOffset>> covered;
   quota.Reserve(covered,writes.observed_installations.size());
@@ -498,7 +528,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (std::holds_alternative<ModuleStore>(observer.operation) &&
         std::binary_search(class_uses.class_module_stores.begin(),class_uses.class_module_stores.end(),
             event.observation.observer,[&](auto a, auto b) { quota.Step(); return a < b; }))
-      publications.emplace_back(*phase,observer.pc);
+      publications.push_back({*phase,observer.pc,event.observation.retained_slot,event.retained_write});
   }
   std::sort(covered.begin(),covered.end(),[&](const auto& a, const auto& b) { quota.Step(); return a < b; });
   const auto is_covered = [&](abc::CodeOffset klass, abc::CodeOffset observer) {
@@ -506,7 +536,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
         [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
   };
   std::sort(publications.begin(),publications.end(),[&](const auto& a, const auto& b) {
-    quota.Step(); return a < b;
+    quota.Step(); return std::pair(a.installation,a.pc) < std::pair(b.installation,b.pc);
   });
   std::vector<PrivateNamePreparation> result;
   quota.Reserve(result,sites.size());
@@ -515,13 +545,9 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   auto site = sites.begin();
   auto use = writes.uses.begin();
   auto publication = publications.begin();
-  const bool has_retained = std::ranges::any_of(class_uses.unresolved_prototype_uses,[&](const auto& use) {
-    quota.Step();
-    return use.retained.has_value();
-  });
   std::vector<ExceptionNodeId> installations;
-  std::vector<PrivateClassUses::MemberStore> reaching_stores;
-  if (has_retained) quota.Reserve(installations,writes.private_classes.size());
+  std::vector<MemberStore> reaching_stores;
+  if (!stored_members.empty()) quota.Reserve(installations,writes.private_classes.size());
   for (const auto& candidate : writes.private_classes) {
     quota.Step();
     while (site != sites.end() && site->before < candidate.installation) {
@@ -533,37 +559,50 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     Require(creation != nullptr,Error::kOwnership);
     const auto& class_site = flow.instructions[flow.nodes[candidate.class_commit.value].instruction.value];
     auto& prepared = result.emplace_back(PrivateNamePreparation{
-        installation.pc,*creation,*site->frame,{},class_site.pc,{}});
+        installation.pc,*creation,*site->frame,{},class_site.pc,{},{}});
     const auto first_publication = publication;
-    while (publication != publications.end() && publication->first == candidate.installation) {
+    while (publication != publications.end() && publication->installation == candidate.installation) {
       quota.Step(); ++publication;
     }
     quota.Reserve(prepared.module_stores,publication-first_publication);
+    std::optional<LexicalSlot> published_slot;
+    std::optional<ExceptionNodeId> published_write;
+    if (first_publication != publication) {
+      published_slot = first_publication->retained_slot;
+      published_write = first_publication->retained_write;
+    }
     for (auto item = first_publication; item != publication; ++item) {
       quota.Step();
-      prepared.module_stores.push_back(item->second);
+      prepared.module_stores.push_back(item->pc);
+      Require(item->retained_slot==published_slot,Error::kOwnership);
+      if (item->retained_write!=published_write) published_write.reset();
     }
     quota.Reserve(prepared.direct_domains,site->frame->slots);
     quota.Step(site->frame->slots);
     // These domains describe direct effects only. Calling a closure that
     // can write the frame would invalidate the installation premise.
     prepared.direct_domains.resize(site->frame->slots,ValueKinds::Unknown());
-    if (has_retained) installations.push_back(candidate.class_commit);
+    if (!stored_members.empty()) installations.push_back(candidate.class_commit);
     while (use != writes.uses.end() && use->phase <= candidate.installation) {
       quota.Step();
       if (use->phase == candidate.installation && use->frame == candidate.frame &&
           use->use == EnvironmentSlotUse::kCheck) {
         if (use->writer == EnvironmentSlotWriter::kAllocation)
           prepared.direct_domains[use->slot.value] = ValueKinds::Hole();
-        if (has_retained && use->unique_write)
-          quota.Append(reaching_stores,PrivateClassUses::MemberStore{candidate.class_commit,*use->unique_write});
+        if (!stored_members.empty() && use->unique_write) {
+          const MemberStore storage{candidate.class_commit,*use->unique_write,use->slot};
+          if (std::binary_search(stored_members.begin(),stored_members.end(),storage,ordered) &&
+              (published_slot!=use->slot || published_write==use->unique_write)) {
+            quota.Append(reaching_stores,storage);
+            if (published_slot==use->slot) prepared.retained_member_slot = use->slot;
+          }
+        }
       }
       ++use;
     }
   }
   // A retained member reaches every matched installation of this class.
   // The same numeric slot or a different write in that frame grants no fact.
-  const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
   std::sort(installations.begin(),installations.end(),ordered);
   std::sort(reaching_stores.begin(),reaching_stores.end(),ordered);
   const auto reaches_installations = [&](const PrivateClassUses::MemberStore& storage) {
