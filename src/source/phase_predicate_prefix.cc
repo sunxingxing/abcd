@@ -62,6 +62,7 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     // The standalone checked read can be a retained predicate input. Its
     // guard is part of that one source read even before it is composed.
     if (plan.operations[pair.read.value].kind == EvaluationKind::kInline ||
+        plan.operations[pair.read.value].kind == EvaluationKind::kPhiInput ||
         (plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
          CheckedReadPlacement(plan, pair.read) == CheckedReadOwner::kRoot))
       checked_read(pair.guard, pair.read);

@@ -220,8 +220,15 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
   };
   const auto member_owners = source ? EvaluationMemberOwners(*source) :
       std::span<const std::optional<OpId>>{};
-  // One census of original observations. Checked module guards and native
-  // literal definitions belong to their expression, not additional reads.
+  const auto paired_guard = [&](OpId id) -> std::optional<OpId> {
+    if (source && source->phase_prefix_domain == PhasePrefixDomain::kSelection && GuardedInput(*source, id))
+      return GuardedPeer(*source, id);
+    if (!module_guards.empty() && std::holds_alternative<ValueModuleRead>(graph.ops[id.value].operation))
+      return module_guards[id.value];
+    return {};
+  };
+  // The exact paired guards and native literal definitions belong to their
+  // source expressions. Other uses are independent observations.
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step();
     const auto& use = graph.uses[i];
@@ -247,10 +254,8 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     const auto assignment = source ? AssignmentProducer(*source, UseId{static_cast<std::uint32_t>(i)}) : std::nullopt;
     if (!producer && !assignment) continue;
     const auto id = assignment.value_or(producer ? producer->op : OpId{});
-    const auto guard =
-        module_guards.empty() ? std::nullopt : module_guards[id.value];
-    if (guard && i == graph.ops[guard->value].first_use.value &&
-        std::holds_alternative<ValueModuleRead>(graph.ops[id.value].operation))
+    const auto guard = paired_guard(id);
+    if (guard && i == graph.ops[guard->value].first_use.value)
       continue;
     const auto literal =
         literal_ends.empty() ? std::nullopt : literal_ends[id.value];
@@ -299,7 +304,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
           shape->inputs != InputEvaluation::kEager ||
           op.normal != LanguageEffect::kNone || op.before_throw != LanguageEffect::kNone ||
           op.exceptional != ExceptionalCompletion::kImpossible ||
-          (!module_guards.empty() && module_guards[id.value]) ||
+          paired_guard(id) ||
           (!literal_ends.empty() && literal_ends[id.value])) return;
       for (std::uint32_t i = 0; i < op.use_count; ++i) {
         budget.Step();
@@ -316,11 +321,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
             !HasRetainedEvaluationValue(graph, *source, *value)) return;
       }
     }
-    auto last = id;
-    if (!module_guards.empty() &&
-        std::holds_alternative<ValueModuleRead>(op.operation) &&
-        module_guards[id.value])
-      last = *module_guards[id.value];
+    auto last = paired_guard(id).value_or(id);
     if (!literal_ends.empty() && literal_ends[id.value])
       last = *literal_ends[id.value];
     if (tails.PreservesScope(id, last, edge) && tails.Reaches(last, edge))

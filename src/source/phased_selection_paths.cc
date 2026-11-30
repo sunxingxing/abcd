@@ -236,18 +236,33 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   // Flat discovery remains the compatibility path. Return closed nested
   // families, retaining partial children solely under their actual parent.
   if (regions.empty()) return regions;
-  std::vector<std::uint8_t> kept; budget.Array(kept, regions.size());
+  enum class Retention : std::uint8_t { kPending, kRetained, kCoveredCondition };
+  std::vector<Retention> retention; budget.Array(retention, regions.size());
   std::vector<std::optional<std::size_t>> branch_indices; budget.Array(branch_indices, graph.ops.size());
   for (std::size_t i = 0; i < regions.size(); ++i) { budget.Step(); branch_indices[regions[i].branch.value] = i; }
+  // Sharing a fallback can let a later test reach every phi edge, even
+  // though the proved outer selection has an earlier test that bypasses it.
+  // Keep that complete decision and its original evaluation order.
+  for (const auto& candidate : candidates) {
+    budget.Step(); if (!candidate.complete_phi) continue;
+    for (const auto& condition : candidate.conditions) {
+      budget.Step(); if (condition.branch == candidate.branch) continue;
+      const auto index = branch_indices[condition.branch.value];
+      if (index && !regions[*index].parent && regions[*index].merged == candidate.merged)
+        retention[*index] = Retention::kCoveredCondition;
+    }
+  }
   for (std::size_t i = regions.size(); i-- > 0;) {
     budget.Step(); const auto& region = regions[i];
-    if (region.parent) kept[i] = kept[*branch_indices[region.parent->value]];
-    else kept[i] = region.complete_phi && (std::holds_alternative<SelectionChild>(region.right) ||
-        std::holds_alternative<SelectionChild>(*region.consequent));
+    if (region.parent) retention[i] = retention[*branch_indices[region.parent->value]];
+    else if (retention[i] != Retention::kCoveredCondition && region.complete_phi &&
+        (std::holds_alternative<SelectionChild>(region.right) ||
+         std::holds_alternative<SelectionChild>(*region.consequent)))
+      retention[i] = Retention::kRetained;
   }
   std::size_t count = 0;
   for (std::size_t i = 0; i < regions.size(); ++i) {
-    budget.Step(); if (!kept[i]) continue;
+    budget.Step(); if (retention[i] != Retention::kRetained) continue;
     if (count != i) regions[count] = std::move(regions[i]);
     ++count;
   }

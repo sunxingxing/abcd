@@ -665,9 +665,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(placement.kind != EvaluationKind::kReceiverGuard, Error::kOwnership);
       const analysis::OpId id{static_cast<std::uint32_t>(i)};
       if (GuardedPeer(plan, id)) {
-        // Literal ownership and guard order have been verified above. The
-        // ordinary expression-root traversal must not consume either again.
-        if (!GuardedInput(plan, id) || CheckedReadPlacement(plan, id) == CheckedReadOwner::kLiteral)
+        // The checked read owns the paired guard. A Phi input must also match
+        // the exact independently indexed edge use.
+        const auto owner = CheckedReadPlacement(plan, id);
+        if (owner == CheckedReadOwner::kPhiInput)
+          Require(i < phi_inputs.size() && phi_inputs[i] && placement.consumer == phi_inputs[i], Error::kOwnership);
+        if (!GuardedInput(plan, id) || owner == CheckedReadOwner::kLiteral)
           visits[i] = EvaluationVisit::kDone;
         continue;
       }
