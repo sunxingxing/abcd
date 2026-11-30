@@ -7,7 +7,8 @@ const baseline = await load(baselinePath);
 const recovered = await load(recoveredPath);
 
 const errors = new Map(
-  ['lookup', 'call', 'step', 'done', 'value', 'consume', 'outer-close'].map((label) => [label, {label}])
+  ['lookup', 'call', 'step', 'done', 'value', 'consume', 'outer-close',
+    'project lookup', 'project key', 'project call'].map((label) => [label, {label}])
 );
 
 async function outcome(invoke, options) {
@@ -76,6 +77,26 @@ async function outcome(invoke, options) {
                 return iterator;
               },
             };
+            if (mode === '--projected') Object.defineProperties(source, {
+              key: {get() {
+                assert.equal(this, source);
+                observed.push('project key');
+                if (options.failure === 'project key') fail('project key');
+                return ',';
+              }},
+              split: {get() {
+                assert.equal(this, source);
+                observed.push('project lookup');
+                if (options.failure === 'project lookup') fail('project lookup');
+                return function (separator) {
+                  assert.equal(this, source);
+                  assert.equal(separator, ',');
+                  observed.push('project call');
+                  if (options.failure === 'project call') fail('project call');
+                  return source;
+                };
+              }},
+            });
             return {done:false, value:source};
           };
         },
@@ -111,6 +132,7 @@ async function outcome(invoke, options) {
 const closes = ['absent', 'undefined', 'null', 'noncallable', 'lookup', 'call', 'primitive','success'];
 const failures = [undefined, 'step', 'step primitive', 'done', 'value', 'consume'];
 if (mode === '--async') failures.push('await rejection');
+if (mode === '--projected') failures.push('project lookup', 'project key', 'project call');
 let cases = 0;
 for (const close of closes) {
   for (const failure of failures) {

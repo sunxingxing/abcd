@@ -35,6 +35,12 @@ class ArrayPatterns(unittest.TestCase):
    with self.subTest(fixture=fixture['path']):
     self.check_iterator_loop(fixture, 1344, '--async')
 
+ def test_projected_iterator_loop(self):
+  manifest=json.loads((FIX/'manifest.json').read_text())
+  for fixture in manifest['projected_loop']:
+   with self.subTest(fixture=fixture['path']):
+    self.check_iterator_loop(fixture, 1728, '--projected')
+
  def check_iterator_loop(self, fixture, cases, *options):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))
   self.assertEqual(sha(abc),fixture['sha256'])

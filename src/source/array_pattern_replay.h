@@ -2,11 +2,13 @@
 #define ABCD_SOURCE_ARRAY_PATTERN_REPLAY_H_
 
 #include <algorithm>
+#include <map>
 #include <memory_resource>
 #include <set>
 #include <span>
 
 #include "abcd/abc/frame_layout.h"
+#include "abcd/analysis/scalar.h"
 
 namespace abcd::source {
 
@@ -24,10 +26,64 @@ inline abc::RegisterId ArrayPatternAliasOrigin(
   return at != aliases.end() && at->slot == reg ? at->origin : reg;
 }
 
+// Register versions along a single-entry normal corridor. The original
+// register remains a usable identity only while it holds that same version.
+// Calls and reads can change acc or heap state without changing saved slots.
+class ArrayPatternIncomingAliases {
+ public:
+  explicit ArrayPatternIncomingAliases(std::pmr::memory_resource* memory) : registers_(memory) {}
+
+  void Clear() {
+    registers_.clear();
+    accumulator_.reset();
+  }
+
+  void Define(const analysis::ScalarSlot& target, std::size_t definition) {
+    if (const auto* reg = std::get_if<abc::RegisterId>(&target)) {
+      // A slot without any copy can acquire its identity on the first read.
+      const auto prior = registers_.find(*reg);
+      if (prior != registers_.end()) prior->second = Version{*reg, definition};
+    } else accumulator_.reset();
+  }
+
+  void Copy(const analysis::ScalarSlot& target, const analysis::ScalarSlot& source,
+            std::size_t definition) {
+    const auto* source_register = std::get_if<abc::RegisterId>(&source);
+    const auto version = source_register ? std::optional{Track(*source_register)} : accumulator_;
+    if (const auto* reg = std::get_if<abc::RegisterId>(&target)) {
+      const auto stored = version.value_or(Version{*reg, definition});
+      registers_.insert_or_assign(*reg, stored);
+      if (!source_register && !version) accumulator_ = stored;
+    } else accumulator_ = version;
+  }
+
+  abc::RegisterId Origin(abc::RegisterId slot) const {
+    const auto version = Read(slot);
+    return Read(version.origin) == version ? version.origin : slot;
+  }
+
+ private:
+  struct Version {
+    abc::RegisterId origin;
+    std::size_t definition;
+    bool operator==(const Version&) const = default;
+  };
+  Version Read(abc::RegisterId reg) const {
+    const auto at = registers_.find(reg);
+    return at == registers_.end() ? Version{reg, 0} : at->second;
+  }
+  Version Track(abc::RegisterId reg) {
+    return registers_.try_emplace(reg, Version{reg, 0}).first->second;
+  }
+
+  std::pmr::map<abc::RegisterId, Version> registers_;
+  std::optional<Version> accumulator_;
+};
+
 // Borrow the index derived before acquisition. A replay may use a fact only
 // while no earlier folded step or retained binding has replaced either slot.
 struct ArrayPatternAliases {
-  std::span<const ArrayPatternAlias> incoming;
+  const ArrayPatternIncomingAliases& incoming;
   std::span<const abc::RegisterId> protocol;
   const std::pmr::set<abc::RegisterId>& retained_writes;
 
@@ -36,7 +92,7 @@ struct ArrayPatternAliases {
         retained_writes.contains(reg);
   }
   abc::RegisterId Origin(abc::RegisterId slot) const {
-    const auto origin = ArrayPatternAliasOrigin(incoming, slot);
+    const auto origin = incoming.Origin(slot);
     return origin != slot && !Invalidated(slot) && !Invalidated(origin) ? origin : slot;
   }
 };

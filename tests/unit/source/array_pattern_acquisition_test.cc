@@ -103,8 +103,49 @@ void AsyncSnapshot(const char* path) {
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 
+void CallSnapshot(const char* path) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::find_if(index.methods.begin(), index.methods.end(),
+      [](const auto& candidate) { return candidate.name.ends_with("choose"); });
+  Check(method != index.methods.end() && method->code.has_value());
+  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(type.value)));
+  auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  const auto fold = [&] {
+    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+  };
+  const auto original = std::get<source::ArrayPatternBody>(fold());
+  Check(original.folds.size() == 1 && original.sites.size() == 4);
+
+  const auto save = std::find_if(body.instructions.begin(), body.instructions.end(), [](const auto& site) {
+    const auto& op = site.decoded;
+    return op.opcode == abc::Opcode::kMOV_V4_V4 && op.operands[0].raw_bits == 4 && op.operands[1].raw_bits == 0;
+  });
+  Check(body.instructions.end() - save > 2);
+  // The following member call preserves v0 but cannot make v4 equal to it
+  // if the original save copied another live value.
+  save->decoded.operands[1].raw_bits = 2;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  save->decoded.operands[1].raw_bits = 0;
+
+  // An overwrite of v0 after the save invalidates the version in v4. The
+  // replaced reload took its value from acc's unchanged v3 copy.
+  auto& reload = (save + 2)->decoded;
+  Check(reload.opcode == abc::Opcode::kLDA_V8 && reload.operands[0].raw_bits == 3);
+  const auto overwrite = test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4), 0x20});
+  Check(reload.size == overwrite.instructions.front().decoded.size);
+  reload = overwrite.instructions.front().decoded;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+}
+
 int main(int argc, char** argv) {
-  Check(argc == 3);
+  Check(argc == 4);
   Acquisition(argv[1]);
   AsyncSnapshot(argv[2]);
+  CallSnapshot(argv[3]);
 }
