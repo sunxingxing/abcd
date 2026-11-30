@@ -417,9 +417,12 @@ void TreeEdgeFlow::Stage(analysis::OpId operation, const BlockStmt& block,
     Bind(flow_.catch_slots[slot->value], std::get<SymbolTarget>(assignment.target).symbol,
         TemporaryReason::kExceptionSnapshot);
     flow_.copies[index].expressions[placed++] = expression;
-    flow_.definitions[expression.value]=OriginalSourceDefinition{
-        OriginalSavedDefinition{evaluation_.phis->copies[bundle.first+i].source,operation},
-        std::get<SymbolTarget>(assignment.target).symbol,assignment.value};
+    // Record the same resolved operand used by the emitted expression and
+    // shared stages. Operand correspondence still checks the raw phi copy.
+    const auto source = ResolveEvaluationOperand(evaluation_, evaluation_.phis->copies[bundle.first + i].source);
+    flow_.definitions[expression.value] = OriginalSourceDefinition{
+        OriginalSavedDefinition{source, operation},
+        std::get<SymbolTarget>(assignment.target).symbol, assignment.value};
   }
 }
 

@@ -65,6 +65,71 @@ async function observeStaged(collect, failure, value, absent, construct) {
   return { trace, elements, stage: outcome[0] };
 }
 
+const nestedSource = (wrapper, dynamic) => `export async function collect(service, report, data, fallback, wrap) {
+  let stage = 1;
+  try {
+    const item = await service.read();
+    stage = ${dynamic ? 'data.snapshot()' : '2'};
+    return report.send(fallback, 0, ${wrapper}[["type", data.name],
+      ["duration", item === null ? fallback : item.getDuration()]]${wrapper ? ')' : ''});
+  } catch (error) { return [stage, error]; }
+}`;
+
+async function observeNested(collect, wrapper, failure, absent, value) {
+  const token = {}, fallback = {}, captured = {}, done = {}, snapshot = {};
+  let trace = '', elements;
+  const event = (name, result) => {
+    trace += `${name};`;
+    if (name === failure) throw token;
+    return result;
+  };
+  const item = absent ? null : { get getDuration() {
+    return event('duration.get', function () {
+      assert.equal(this, item);
+      return event('duration.call', value);
+    });
+  } };
+  const service = { read() {
+    assert.equal(this, service);
+    return event('read', failure === 'await' ? Promise.reject(token) : Promise.resolve(item));
+  } };
+  const data = {
+    get name() { return event('name.get', 'name'); },
+    get snapshot() { return event('snapshot.get', function () {
+      assert.equal(this, data);
+      return event('snapshot.call', snapshot);
+    }); },
+  };
+  const read = array => {
+    assert.deepEqual(Reflect.ownKeys(array), ['0', '1', 'length']);
+    elements = array.map(entry => {
+      assert.deepEqual(Reflect.ownKeys(entry), ['0', '1', 'length']);
+      assert.deepEqual(Object.getOwnPropertyDescriptor(entry, '1'),
+        { value: entry[1], writable: true, enumerable: true, configurable: true });
+      return [entry[0], entry[1] === fallback ? 'fallback' : entry[1]];
+    });
+  };
+  function wrap(array) {
+    assert.equal(new.target, wrapper === 'new wrap(' ? wrap : undefined);
+    read(array);
+    return event('wrap', captured);
+  }
+  const report = { get send() {
+    return event('send.get', function (first, second, last) {
+      assert.equal(this, report);
+      assert.equal(first, fallback);
+      assert.equal(second, 0);
+      if (wrapper) assert.equal(last, captured);
+      else read(last);
+      return event('send.call', done);
+    });
+  } };
+  const outcome = await collect(service, report, data, fallback, wrap);
+  if (outcome === done) return { trace, elements };
+  assert.equal(outcome[1], token);
+  return { trace, elements, stage: outcome[0] === snapshot ? 'snapshot' : outcome[0] };
+}
+
 function observe(collect, flag, left, failure, hostile) {
   let trace = '', exposed, setterHits = 0;
   const token = {};
@@ -152,6 +217,26 @@ try {
     }
   }
   console.log(`${staged} buffered array comparisons preserve own writes and catch snapshots`);
+  let nested = 0;
+  for (const level of [0, 2]) for (const [name, wrapper] of [
+    ['direct', ''], ['call', 'wrap('], ['construct', 'new wrap('],
+  ]) for (const dynamic of [false, true]) {
+    const source = nestedSource(wrapper, dynamic);
+    const original = await load(source);
+    const recovered = await recover(`nested-${name}-${dynamic}`, source, 18, level);
+    const failures = [undefined, 'read', 'await', 'send.get', 'name.get',
+      'duration.get', 'duration.call', 'wrap', 'send.call'];
+    if (dynamic) failures.push('snapshot.get', 'snapshot.call');
+    for (const failure of failures) {
+      for (const absent of [false, true]) for (const value of [undefined, 0, 5]) {
+        assert.deepEqual(await observeNested(recovered, wrapper, failure, absent, value),
+          await observeNested(original, wrapper, failure, absent, value),
+          JSON.stringify({ name, level, dynamic, failure, absent, value }));
+        ++nested;
+      }
+    }
+  }
+  console.log(`${nested} nested argument comparisons preserve reference and invocation catch snapshots`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
