@@ -5,6 +5,16 @@ completes; Hypium passes initializer ordering but reaches a captured-iteration
 close obligation; the stored instance-initializer role is not implemented.
 No new source-language premise or contract version is introduced.
 
+## Captured static receiver
+
+The emitter can use the native receiver for an initializer slot with a single
+original store of its own `this`. The static element sequence locates that
+store, whether it is a separate initialization or part of the field's
+implicit receiver. At the exact capture occurrence, the existing family
+links carry this identity through native arrows. A captured write or a
+different receiver owner invalidates the substitution. References elsewhere
+continue to use the scope and binding checks already required for publication.
+
 ## Bytecode diagnosis
 
 | Record | Original input | Interpretation and result |
