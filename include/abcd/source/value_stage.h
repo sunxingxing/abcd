@@ -6,6 +6,7 @@
 #include "abcd/source/source_route.h"
 
 namespace abcd::source {
+class FunctionContext;
 struct ValueMethod {
   MethodRouteReceipt receipt;
   std::optional<analysis::ValueProgram> graph;
@@ -19,6 +20,7 @@ struct ValueMethod {
 [[nodiscard]] ValueMethod BuildValueStage(
     RouteInputIdentity identity, abc::EntityOffset method,
     abc::EntityOffset record, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, analysis::SemanticBudget budget = {});
+    const abc::FrameLayout& frame, analysis::SemanticBudget budget = {},
+    const FunctionContext* owner = nullptr, std::span<const analysis::PrivateFieldSite> private_fields = {});
 }  // namespace abcd::source
 #endif

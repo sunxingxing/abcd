@@ -17,6 +17,10 @@ void VisitExpressionChildren(Tree& tree, Expression& expression, Visit visit) {
     using T = std::decay_t<decltype(node)>;
     if constexpr (std::is_same_v<T, GlobalNameExpr>) { if (node.value) visit(*node.value); }
     else if constexpr (std::is_same_v<T, MemberExpr> || std::is_same_v<T, DeleteExpr>) { visit(node.base); key(node.key); }
+    else if constexpr (std::is_same_v<T, PrivateFieldExpr>) {
+      visit(node.receiver);
+      if (node.stored_value) visit(*node.stored_value);
+    }
     else if constexpr (std::is_same_v<T, UnaryExpr> || std::is_same_v<T, AwaitExpr> || std::is_same_v<T, YieldExpr>) visit(node.operand);
     else if constexpr (std::is_same_v<T, BinaryExpr> || std::is_same_v<T, LogicalExpr> || std::is_same_v<T, SequenceExpr>) {
       visit(node.left); visit(node.right);

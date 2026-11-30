@@ -209,7 +209,7 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
             check.Admit(bound.capacity()-next,sizeof(BoundPrivateFieldUse));
             check.Release(old*sizeof(BoundPrivateFieldUse));
           }
-          bound.push_back({pc,method.offset,use.pc,field,use.receiver});
+          bound.push_back({pc,method.offset,use.pc,field,use.receiver,use.address,use.action});
         }
       }
     };

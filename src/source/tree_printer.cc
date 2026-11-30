@@ -196,6 +196,7 @@ struct LoopBody { StmtId block; LoopConditionSyntax syntax; std::size_t depth; }
 struct BlockCursor { StmtId id; std::uint32_t index; std::size_t depth; BlockForm form = BlockForm::kBraced; };
 struct Indent { std::size_t depth; };
 struct PropertyKey { NameId id; bool optional = false; };
+struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
 struct ArrayRestCursor { const ArrayPatternSurface* pattern; };
 struct ObjectRestCursor { const ObjectRestSurface* pattern; std::uint32_t index; };
@@ -222,7 +223,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor, GuardedArguments,
+    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -238,9 +239,10 @@ class TreePrinter {
       : tree_(&tree), original_(original), output_(output), limit_(limit.bytes), initial_(scratch),
         remaining_(scratch), scope_(scope), inherited_concurrent_(concurrent) {}
   TreePrinter(const VerifiedFunction& function, std::ostream& output,
-              EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope)
+              EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope,
+              std::span<const std::uint16_t> private_fields = {})
       : function_(&function), tree_(&function.Tree()), output_(output),
-        limit_(limit.bytes), initial_(scratch), remaining_(scratch), scope_(scope) {}
+        limit_(limit.bytes), initial_(scratch), remaining_(scratch), scope_(scope), private_fields_(private_fields) {}
   TreePrinter(const ConstructedFamily& family, std::ostream& output,
               EmitBudget limit, analysis::SemanticBudget scratch, const ClassTreeContext* member,
               const GlobalScope* scope, const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
@@ -286,6 +288,14 @@ class TreePrinter {
     // writing the header, never leave a partial fake function body behind.
     for (const auto& expression : Tree().expressions) {
       Step();
+      if (const auto* field = std::get_if<PrivateFieldExpr>(&expression.expression)) {
+        const auto* klass = function_->ClassCreation();
+        if (private_fields_.empty() || klass->creator != field->field.creator || klass->pc != field->field.creation)
+          throw Error::kUnsupportedContext;
+        if (!std::ranges::binary_search(private_fields_, field->field.ordinal,
+            [&](auto left, auto right) { Step(); return left < right; }))
+          throw Error::kUnsupportedContext;
+      }
       if (std::holds_alternative<FunctionExpr>(expression.expression)) throw Error::kUnsupportedContext;
       if (std::holds_alternative<RealmObjectExpr>(expression.expression)) RecordRealm();
       if (std::holds_alternative<SymbolConstructorExpr>(expression.expression)) RecordSymbol();
@@ -347,6 +357,8 @@ class TreePrinter {
     }
     Append("\n");
     result_.bytes = written_;
+    Result().incomplete = !private_fields_.empty();
+    Result().arkts = !private_fields_.empty();
     Result().allocated_bytes = peak_bytes_;
     Result().work = initial_.work - remaining_.work;
     return std::move(result_);
@@ -1292,6 +1304,24 @@ class TreePrinter {
     if (node.lookup == analysis::PropertyLookup::kSuper) SuperMember(node);
     else Member(node.base, node.key);
   }
+  void Expression(const PrivateFieldExpr& node, PostfixContext postfix, bool statement_start) {
+    if (private_fields_.empty()) throw Error::kUnsupportedContext;
+    if (node.action == analysis::PrivateFieldAction::kHas) {
+      Append("(");
+      Run(PrivateFieldName{node.field.ordinal});
+      Append(" in ");
+      Push(std::string_view(")"));
+      Push(ExpressionOperand{node.receiver, {ExpressionPrecedence::kShift}});
+      return;
+    }
+    if (node.stored_value) {
+      Push(ExpressionOperand{*node.stored_value, {ExpressionGrammar::kAssignmentValue}});
+      Push(std::string_view(" = "));
+    }
+    Push(PrivateFieldName{node.field.ordinal});
+    Push(std::string_view("."));
+    Push(ExpressionOperand{node.receiver, {postfix}, {}, ExpressionObservation::kValue, false, statement_start});
+  }
   void Expression(const DeleteExpr& node) {
     if (Tree().strictness != Strictness::kStrict) throw Error::kUnsupportedContext;
     Append("(delete "); Push(std::string_view(")")); Member(node.base, node.key);
@@ -2161,6 +2191,10 @@ class TreePrinter {
   }
   void Run(std::string_view token) { Append(token); }
   void Run(SymbolName symbol) { Name(symbol.id); }
+  void Run(PrivateFieldName name) {
+    Append("#field");
+    WriteNumericText(name.ordinal, [&](std::string_view text) { Append(text); });
+  }
   void Run(PropertyKey key) {
     const auto& name = Tree().names[key.id.value];
     Step(name.size());
@@ -2456,6 +2490,11 @@ class TreePrinter {
             PostfixContext::kConstructor : PostfixContext::kMemberBase, false, operand.statement_start);
       }
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, FunctionExpr>) Expression(node, grouped);
+      else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, PrivateFieldExpr>) {
+        const auto* context = std::get_if<PostfixContext>(&operand.context.parent);
+        Expression(node, context && *context == PostfixContext::kConstructor ?
+            PostfixContext::kConstructor : PostfixContext::kMemberBase, operand.statement_start);
+      }
       else if constexpr (std::is_same_v<std::decay_t<decltype(node)>, BinaryExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, AssignmentExpr> ||
           std::is_same_v<std::decay_t<decltype(node)>, CallExpr>) Expression(node, operand.statement_start);
@@ -3570,6 +3609,7 @@ class TreePrinter {
   analysis::SemanticBudget remaining_;
   std::size_t peak_bytes_ = 0;
   const GlobalScope* scope_;
+  std::span<const std::uint16_t> private_fields_;
   ConcurrentReferenceProof* inherited_concurrent_ = nullptr;
   // A selected class method is the root of its own member printer.
   std::vector<std::uint8_t> close_sites_;
@@ -3774,9 +3814,10 @@ std::variant<PrintedFamilyDraft, TreePrintFailure> PrintClassFamilyDraft(const C
   } catch (const std::ios_base::failure&) { return Error::kWrite; }
 }
 
-std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
+static std::variant<PrintedFunction, TreePrintFailure> PrintVerifiedMember(
     const VerifiedFunction& function, std::ostream& output,
-    EmitBudget output_budget, analysis::SemanticBudget scratch, const GlobalScope* scope) {
+    EmitBudget output_budget, analysis::SemanticBudget scratch, const GlobalScope* scope,
+    std::span<const std::uint16_t> private_fields) {
   TreePrintTrace trace;
   TreePrintLocationScope location(function.Tree());
   try {
@@ -3800,7 +3841,7 @@ std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
       return Error::kUnsupportedContext;
     }
     scratch.work -= checked->work;
-    auto result = TreePrinter(function, output, output_budget, scratch, scope).Print();
+    auto result = TreePrinter(function, output, output_budget, scratch, scope, private_fields).Print();
     result.work += checked->work + modules->work;
     result.allocated_bytes = std::max(result.allocated_bytes, checked->allocated_bytes);
     return result;
@@ -3809,6 +3850,19 @@ std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return trace.Capture(Error::kResourceLimit);
   } catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); return trace.Capture(Error::kResourceLimit);
   } catch (const std::ios_base::failure&) { return Error::kWrite; }
+}
+
+std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
+    const VerifiedFunction& function, std::ostream& output,
+    EmitBudget output_budget, analysis::SemanticBudget scratch, const GlobalScope* scope) {
+  return PrintVerifiedMember(function, output, output_budget, scratch, scope, {});
+}
+
+std::variant<PrintedFunction, TreePrintFailure> PrintPrivateClassMember(
+    const VerifiedFunction& function, std::span<const std::uint16_t> fields, std::ostream& output,
+    EmitBudget output_budget, analysis::SemanticBudget scratch) {
+  if (fields.empty()) return Error::kUnsupportedContext;
+  return PrintVerifiedMember(function, output, output_budget, scratch, nullptr, fields);
 }
 }  // namespace abcd::source
 

@@ -456,6 +456,13 @@ class StructureCheck {
                   tree_.symbols[symbol.value].kind == BindingKind::kCapture,
               Error::kBinding);
         }
+      } else if constexpr (std::is_same_v<T, PrivateFieldExpr>) {
+        RequireTree(tree_.strictness == Strictness::kStrict &&
+            (expression.action == analysis::PrivateFieldAction::kRead ||
+             expression.action == analysis::PrivateFieldAction::kHas ||
+             expression.action == analysis::PrivateFieldAction::kWrite) &&
+            expression.stored_value.has_value() == (expression.action == analysis::PrivateFieldAction::kWrite),
+            Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) {
         RequireTree(expression.name.value < tree_.names.size(), Error::kName);
         // The receiver may be the original read's retained binding. Common
@@ -918,6 +925,9 @@ class StructureCheck {
           add(node.condition); add(node.consequent); add(node.alternate);
         } else if constexpr (std::is_same_v<T, ClassExpr>) {
           // The indexed block above visits and claims the class operands.
+        } else if constexpr (std::is_same_v<T, PrivateFieldExpr>) {
+          add(node.receiver);
+          if (node.stored_value) add(*node.stored_value);
         } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) {
           add(node.receiver); add(node.value);
         } else if constexpr (std::is_same_v<T, MemberMutationExpr>) {

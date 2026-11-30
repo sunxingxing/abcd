@@ -70,7 +70,7 @@ inline LexicalDependency IntrinsicLexicalDependency(const TreeExpression& expres
     else if constexpr(std::is_same_v<T,FunctionExpr> ||
         std::is_same_v<T,ClassExpr> || std::is_same_v<T,RealmObjectExpr> ||
         std::is_same_v<T,SymbolConstructorExpr> || std::is_same_v<T,ArgumentSnapshotExpr> ||
-        std::is_same_v<T,SuperCallExpr> || std::is_same_v<T,FieldDefinitionExpr> ||
+        std::is_same_v<T,SuperCallExpr> || std::is_same_v<T,FieldDefinitionExpr> || std::is_same_v<T,PrivateFieldExpr> ||
         std::is_same_v<T,HostIteratorExpr> || std::is_same_v<T,HostReceiverCallExpr>) return LexicalDependency::kEnclosingEnvironment;
     else {
       static_assert((std::is_same_v<T,RegExpExpr>||std::is_same_v<T,TemplateObjectExpr>) || std::is_same_v<T,ObjectRestExpr> || std::is_same_v<T,DynamicImportExpr> || std::is_same_v<T,ArrayPatternExpr> || std::is_same_v<T,PatternFailureExpr> || std::is_same_v<T,NamedTdzExpr> || std::is_same_v<T,BigIntExpr> || std::is_same_v<T,TreeLiteral> || std::is_same_v<T,SymbolExpr> ||
@@ -163,6 +163,9 @@ inline analysis::ValueKinds ReadNormalValueKinds(const TreeExpression& expressio
           return CoercionPrimitive(left)&&CoercionPrimitive(right)?K::Number():K::Language();
         }
       }
+    } else if constexpr(std::is_same_v<T,PrivateFieldExpr>) {
+      if (node.stored_value) return read(*node.stored_value);
+      return node.action == analysis::PrivateFieldAction::kHas ? K::Boolean() : K::Language();
     } else if constexpr(std::is_same_v<T,AssignmentExpr>)return read(node.value);
     else if constexpr(std::is_same_v<T,SequenceExpr>)return read(node.right);
     else if constexpr(std::is_same_v<T,ConditionalExpr>)return read(node.consequent).Join(read(node.alternate));
@@ -240,6 +243,8 @@ inline SourceEffects NormalValueEffects(const TreeExpression& expression,
     else if constexpr(std::is_same_v<T,NamedTdzExpr>)
       return {L::kNone, L::kGuard, X::kAlwaysThrow};
     else if constexpr(std::is_same_v<T,ObjectRestExpr>) return CallbackEffects();
+    else if constexpr(std::is_same_v<T,PrivateFieldExpr>)
+      return CallbackEffects(L::kEnvironmentRead | L::kLexicalRead);
     // GetIterator/IteratorStep/IteratorClose run user code and may throw.
     else if constexpr(std::is_same_v<T,ArrayPatternExpr>) return CallbackEffects();
     else if constexpr(std::is_same_v<T,HostIteratorExpr>) {

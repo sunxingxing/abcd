@@ -149,6 +149,20 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
   } catch (const std::length_error&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
 }
 
+std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PreparePrivateClassMember(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields,
+    analysis::SemanticBudget budget) {
+  try {
+    if (fields.empty() || !context.Occurrence() || context.Callable() != CallableKind::kMethod)
+      throw Error::kContext;
+    if (sizeof(Storage) > budget.bytes) throw Error::kResourceLimit;
+    return Prepare(file, header, index, std::make_unique<Storage>(Storage{
+        FunctionContext(std::move(context)), {}, {}, {}}), budget, nullptr, fields);
+  } catch (Error error) { return FunctionPrepareFailure{error, {}, {}};
+  } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
+}
+
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PrepareCreated(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -171,7 +185,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, std::unique_ptr<Storage> storage,
-    analysis::SemanticBudget allowance, const GlobalScope* scope) {
+    analysis::SemanticBudget allowance, const GlobalScope* scope,
+    std::span<const analysis::PrivateFieldSite> private_fields) {
   std::optional<MethodRouteReceipt> receipt;
   try {
     PreparationBudget budget(allowance);
@@ -201,6 +216,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     ValueMethod values;
     std::optional<PhasedMethod> phased;
     if (!body->tries.empty()) {
+      if (!private_fields.empty()) throw Error::kValues;
       receipt = MethodRouteReceipt{};
       receipt->identity = identity; receipt->method = method.offset; receipt->record = method.owner_offset;
       receipt->route = SourceRoute::kValueTree; receipt->stage = SourceStage::kDecoded;
@@ -236,7 +252,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       receipt->stage = SourceStage::kValuesVerified;
       receipt->coverage = Coverage::kIncomplete;
     } else {
-      values = BuildValueStage(identity, method.offset, method.owner_offset, *body, context->Frame(), budget.Remaining());
+      values = BuildValueStage(identity, method.offset, method.owner_offset, *body, context->Frame(),
+          budget.Remaining(), private_fields.empty() ? nullptr : context, private_fields);
       receipt = values.receipt;
       if (!values.graph || values.receipt.stage != SourceStage::kValuesVerified || values.receipt.failure)
         throw Error::kValues;
