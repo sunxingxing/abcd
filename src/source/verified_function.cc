@@ -42,6 +42,7 @@ const FunctionTree& VerifiedFunction::Tree() const { return storage_->tree; }
 const TreeFlow& VerifiedFunction::Flow() const { return storage_->flow; }
 std::u16string_view VerifiedFunction::Name() const { return storage_->context.Name(); }
 const analysis::ClassMethodSite* VerifiedFunction::ClassCreation() const { return storage_->context.ClassSite(); }
+const ClassTreeContext* VerifiedFunction::ClassContext() const { return storage_->context.ClassContext(); }
 const analysis::FunctionCreationSite* VerifiedFunction::FunctionCreation() const { return storage_->context.CreationSite(); }
 const MethodRouteReceipt& VerifiedFunction::Receipt() const { return storage_->receipt; }
 const abc::FrameLayout& VerifiedFunction::Frame() const { return storage_->context.Frame(); }
@@ -154,7 +155,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields,
     analysis::SemanticBudget budget) {
   try {
-    if (fields.empty() || !context.Occurrence() || context.Callable() != CallableKind::kMethod)
+    if (fields.empty() || !context.PrivateFieldOwner() || context.Callable() != CallableKind::kMethod)
       throw Error::kContext;
     if (sizeof(Storage) > budget.bytes) throw Error::kResourceLimit;
     return Prepare(file, header, index, std::make_unique<Storage>(Storage{

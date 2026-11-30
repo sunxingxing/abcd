@@ -94,7 +94,7 @@ def check_ordinary_observer(abc, output, record, slot):
     assert observe_module(target / recovered["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
 
 
-def check_member_fragments(source, original, work, level, actions):
+def check_member_fragments(source, original, work, level, variant):
     marker = "// Recovered Ark class member bodies\n"
     _, found, tail = source.partition(marker)
     assert found, source
@@ -110,9 +110,18 @@ def check_member_fragments(source, original, work, level, actions):
     runner = """import {pathToFileURL} from 'node:url';
 const Class = (await import(pathToFileURL(process.argv[1]))).default;
 const own = new Class();
-const trace = [own.read()];
-try { own.read.call({}); } catch (error) { trace.push(error.name); }
-if (process.argv[2] === 'true') {
+const variant = process.argv[2];
+const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, 'secret');
+const read = descriptor?.get ?? own.read;
+const trace = [read.call(own)];
+try { read.call({}); } catch (error) { trace.push(error.name); }
+if (variant === 'accessors') {
+  trace.push(descriptor.get.name, descriptor.set.name, descriptor.set.length);
+  own.secret = 11;
+  trace.push(own.secret);
+  try { descriptor.set.call({}, 2); } catch (error) { trace.push(error.name); }
+}
+if (variant === 'field_actions') {
   trace.push(own.has(own), own.has({}));
   own.write('*/');
   trace.push(own.read(), own.suffix());
@@ -120,7 +129,7 @@ if (process.argv[2] === 'true') {
 console.log(JSON.stringify(trace));
 """
     observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
-                                            str(actions).lower()], text=True, timeout=20)
+                                            variant], text=True, timeout=20)
                     for path in (original, fragment)]
     assert observations[0] == observations[1], observations
 
@@ -208,6 +217,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert "  set secret($arg0);" in contents, contents
             if name == "dynamic_key":
                 assert "  get " not in contents and "  [" not in contents, contents
+                assert "// Recovered Ark class member bodies" not in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:
                 expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
                 assert expected in contents, contents
@@ -223,9 +233,13 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             after = observe_module(partial)
             assert before["prior"] == after["prior"] == 6, (before, after)
             assert before["keys"] == ["default", "prior"] and after["keys"] == ["prior"], (before, after)
-            if name in {"closed", "field_actions"}:
+            if name in {"getter", "getter_only", "accessors"}:
+                assert "// get secret() {" in contents, contents
+            if name == "accessors":
+                assert "// set secret(" in contents, contents
+            if name in {"closed", "field_actions", "getter", "getter_only", "accessors"}:
                 assert "return this.#field0;" in contents, contents
-                check_member_fragments(contents, original, work, level, name == "field_actions")
+                check_member_fragments(contents, original, work, level, name)
             if name == "closed":
                 check_ordinary_observer(abc, output, record, 0)
             if name == "getter_only":

@@ -281,16 +281,18 @@ class TreePrinter {
   }
   PrintedFunction Print() {
     TreePrintCensusScope::Visit(Tree());
-    if (!function_->ClassCreation() || Tree().callable != CallableKind::kMethod ||
+    const auto* member = function_->ClassContext();
+    if (!member || (private_fields_.empty() ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
+        Tree().callable != CallableKind::kMethod ||
         Tree().strictness != Strictness::kStrict || Tree().self || Tree().capture_scope || !Tree().captures.empty())
       throw Error::kUnsupportedContext;
+    const auto private_owner = member->PrivateFieldOwner();
     // Standalone printing has no verified family/child lookup. Reject before
     // writing the header, never leave a partial fake function body behind.
     for (const auto& expression : Tree().expressions) {
       Step();
       if (const auto* field = std::get_if<PrivateFieldExpr>(&expression.expression)) {
-        const auto* klass = function_->ClassCreation();
-        if (private_fields_.empty() || klass->creator != field->field.creator || klass->pc != field->field.creation)
+        if (private_fields_.empty() || private_owner != std::pair{field->field.creator, field->field.creation})
           throw Error::kUnsupportedContext;
         if (!std::ranges::binary_search(private_fields_, field->field.ordinal,
             [&](auto left, auto right) { Step(); return left < right; }))
@@ -321,11 +323,12 @@ class TreePrinter {
     Array(Result().anchors, Tree().anchors.size());
     PrepareAnchors();
     if (Variables().array_patterns.needs_discard_bindings) PrepareClassNames();
-    switch (function_->ClassCreation()->placement) {
+    switch (member->Placement()) {
       case abc::ClassPlacement::kStatic: Append("static "); break;
       case abc::ClassPlacement::kPrototype: break;
       default: throw Error::kUnsupportedContext;
     }
+    AccessorPrefix(member->MemberKind());
     Key(function_->Name());
     Append("(");
     for (std::size_t i = 0; i < Tree().parameters.size(); ++i) {
@@ -1791,6 +1794,13 @@ class TreePrinter {
     const auto parent = current_; current_ = child->member;
     Push(BeginFunction{grouped,declaration}); current_ = parent;
   }
+  void AccessorPrefix(abc::ClassMethodKind kind) {
+    if (const auto arity = ClassAccessorArity(kind)) {
+      if (Tree().callable != CallableKind::kMethod || Tree().parameters.size() != *arity)
+        throw Error::kUnsupportedContext;
+      Append(kind == abc::ClassMethodKind::kGetter ? "get " : "set ");
+    }
+  }
   void Run(BeginFunction start) {
     if (static_fields_ && family_ && family_->parents[current_] &&
         family_->parents[current_]->function == family_->root) {
@@ -1893,12 +1903,7 @@ class TreePrinter {
       if (!class_root_->Constructor() && class_root_->Placement() == abc::ClassPlacement::kStatic) Append("static ");
       if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
       if (IsGeneratorCallable(Tree().callable)) Append("*");
-      const auto kind = class_root_->MemberKind();
-      if (const auto arity = ClassAccessorArity(kind)) {
-        if (Tree().callable != CallableKind::kMethod || Tree().parameters.size() != *arity)
-          throw Error::kUnsupportedContext;
-        Append(kind == abc::ClassMethodKind::kGetter ? "get " : "set ");
-      }
+      AccessorPrefix(class_root_->MemberKind());
       if (class_key_) {
         const auto rendered = class_key_->write(class_key_->context, written_, {limit_ - written_}, remaining_);
         Admit(rendered.allocated_bytes, 1);
@@ -4165,7 +4170,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       const auto emit_member = [&](const PreparedFamily& family, abc::ClassMethodKind kind) {
         const auto* site = family.DefinedMemberCreation();
         if (!site || family.Identity() != tree.identity || site->function.creator != tree.creation.creator ||
-            site->definition != accessor.site.definition || site->kind != kind ||
+            !site->AtOperation(accessor.site.definition) || site->kind != kind ||
             site->placement != (accessor.site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic))
           throw Failure::kUnsupportedContext;
         const auto* computed = std::get_if<ComputedMemberKey>(&accessor.site.key);

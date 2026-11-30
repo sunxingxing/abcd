@@ -162,11 +162,12 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     }
     InputBudget quota(budget); quota.Admit(1, sizeof(FunctionInput));
     if (!private_fields.empty()) {
-      const auto* klass = owner ? owner->ClassSite() : nullptr;
+      const auto* context = owner ? owner->ClassContext() : nullptr;
+      const auto klass = context ? context->PrivateFieldOwner() : std::nullopt;
       if (!klass) throw Error::kOwner;
       for (const auto& access : private_fields) {
         quota.Step();
-        if (access.field.creator != klass->creator || access.field.creation != klass->pc)
+        if (*klass != std::pair{access.field.creator, access.field.creation})
           throw Error::kOwner;
       }
     }

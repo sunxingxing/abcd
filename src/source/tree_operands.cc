@@ -161,7 +161,7 @@ class OperandCheck {
         const auto* method = std::get_if<analysis::ValueFunctionCreation>(&graph_.ops[method_id.value].operation);
         const auto* key = std::get_if<ComputedMemberKey>(&definition_site.key);
         RequireMeaning(site && method && identity == tree_.identity &&
-            site->function.creator == tree_.method && site->definition == definition_site.definition && site->kind == kind &&
+            site->function.creator == tree_.method && site->AtOperation(definition_site.definition) && site->kind == kind &&
             site->computed_key == (key ? std::optional{key->use} : std::nullopt) &&
             site->function.pc == graph_.origins[graph_.ops[method_id.value].origin.value].pc &&
             site->function.creation.method == method->method, Error::kConstant);

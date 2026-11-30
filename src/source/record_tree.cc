@@ -138,6 +138,51 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   };
   analysis::SemanticBudget remaining{limit-output.size()};
   std::vector<std::uint16_t> declared;
+  const auto append_body = [&](abc::CodeOffset creation, const abc::MethodInfo& method,
+                              ClassTreeContext&& context) {
+    if (!fields_published || context.Callable() != CallableKind::kMethod) return;
+    const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
+        [](const auto& use) { return std::pair{use.creation, use.method}; });
+    if (uses.empty()) return;
+    if (declared.empty()) {
+      // The declarations retain initializer order, so keep a separate small
+      // membership index only when a member body actually needs it.
+      if (gap.private_field_declarations.size() > scratch_bytes / sizeof(std::uint16_t)) return;
+      declared.reserve(gap.private_field_declarations.size());
+      if (declared.capacity() > scratch_bytes / sizeof(std::uint16_t)) return;
+      scratch_bytes -= declared.capacity()*sizeof(std::uint16_t);
+      for (const auto& field : gap.private_field_declarations) declared.push_back(field.ordinal);
+      std::ranges::sort(declared);
+    }
+    const auto room = limit-output.size()-bodies.size();
+    if (bodies.capacity() >= scratch_bytes || output.capacity() >= scratch_bytes-bodies.capacity()) return;
+    const auto available = scratch_bytes-bodies.capacity()-output.capacity();
+    if (static_cast<std::size_t>(uses.size()) > available / sizeof(analysis::PrivateFieldSite)) return;
+    std::vector<analysis::PrivateFieldSite> fields;
+    fields.reserve(uses.size());
+    if (fields.capacity() > available / sizeof(analysis::PrivateFieldSite)) return;
+    for (const auto& use : uses) if (use.action)
+      fields.push_back({use.pc, use.address, {creator, signature.creation, use.field}, *use.action});
+    if (fields.empty()) return;
+    try {
+      MethodElapsed elapsed;
+      MethodTiming timer(method.offset,elapsed);
+      const analysis::SemanticBudget method_budget{
+          std::min(analysis::SemanticBudget{}.bytes,available-fields.capacity()*sizeof(analysis::PrivateFieldSite)),
+          remaining.work};
+      auto prepared = VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(context),fields,method_budget);
+      const auto* verified = std::get_if<VerifiedFunction>(&prepared);
+      if (!verified || verified->AllocatedBytes() >= method_budget.bytes) return;
+      const auto print_room = method_budget.bytes - verified->AllocatedBytes();
+      std::ostringstream text;
+      const auto printed = PrintPrivateClassMember(*verified,declared,text,
+          {std::min(room,print_room/2)},{print_room/2,remaining.work});
+      timer.Finish();
+      if (std::holds_alternative<PrintedFunction>(printed)) AppendCommentedMember(bodies,text.view(),limit-output.size());
+    } catch (const MethodTimeout&) {
+      // A recoverable member gap cannot discard the verified module prefix.
+    }
+  };
   for (const auto& member : cleanup.BufferedMembersAt(signature.creation)) {
     if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
     --remaining.work;
@@ -157,49 +202,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     if (context->Frame().parameters != context->Length()) continue;
     if (!append_member(context->Name(),context->Placement(),context->MemberKind(),context->Callable(),
                        context->Frame().parameters)) return;
-    if (!fields_published || context->MemberKind() != abc::ClassMethodKind::kOrdinary ||
-        context->Callable() != CallableKind::kMethod) continue;
-    const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{signature.creation, method.offset}, {},
-        [](const auto& use) { return std::pair{use.creation, use.method}; });
-    if (uses.empty()) continue;
-    if (declared.empty()) {
-      // The declarations retain initializer order, so keep a separate small
-      // membership index only when a member body actually needs it.
-      if (gap.private_field_declarations.size() > scratch_bytes / sizeof(std::uint16_t)) continue;
-      declared.reserve(gap.private_field_declarations.size());
-      if (declared.capacity() > scratch_bytes / sizeof(std::uint16_t)) return;
-      scratch_bytes -= declared.capacity()*sizeof(std::uint16_t);
-      for (const auto& field : gap.private_field_declarations) declared.push_back(field.ordinal);
-      std::ranges::sort(declared);
-    }
-    const auto room = limit-output.size()-bodies.size();
-    if (bodies.capacity() >= scratch_bytes || output.capacity() >= scratch_bytes-bodies.capacity()) continue;
-    const auto available = scratch_bytes-bodies.capacity()-output.capacity();
-    if (static_cast<std::size_t>(uses.size()) > available / sizeof(analysis::PrivateFieldSite)) continue;
-    std::vector<analysis::PrivateFieldSite> fields;
-    fields.reserve(uses.size());
-    if (fields.capacity() > available / sizeof(analysis::PrivateFieldSite)) continue;
-    for (const auto& use : uses) if (use.action)
-      fields.push_back({use.pc, use.address, {creator, signature.creation, use.field}, *use.action});
-    if (fields.empty()) continue;
-    try {
-      MethodElapsed elapsed;
-      MethodTiming timer(method.offset,elapsed);
-      const analysis::SemanticBudget method_budget{
-          std::min(analysis::SemanticBudget{}.bytes,available-fields.capacity()*sizeof(analysis::PrivateFieldSite)),
-          remaining.work};
-      auto prepared = VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,method_budget);
-      const auto* verified = std::get_if<VerifiedFunction>(&prepared);
-      if (!verified || verified->AllocatedBytes() >= method_budget.bytes) continue;
-      const auto print_room = method_budget.bytes - verified->AllocatedBytes();
-      std::ostringstream text;
-      const auto printed = PrintPrivateClassMember(*verified,declared,text,
-          {std::min(room,print_room/2)},{print_room/2,remaining.work});
-      timer.Finish();
-      if (std::holds_alternative<PrintedFunction>(printed)) AppendCommentedMember(bodies,text.view(),limit-output.size());
-    } catch (const MethodTimeout&) {
-      // A recoverable member gap cannot discard the verified module prefix.
-    }
+    append_body(signature.creation,method,std::move(*context));
   }
   std::optional<abc::PoolIndex> checked_prototype;
   bool is_prototype = false;
@@ -218,20 +221,25 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     const auto& method = index.methods[targets.front().method.value];
     const auto occurrence = functions.FindOccurrence(method.offset,creator,member.creation);
     if (!occurrence) continue;
-    const auto selected = CreationTreeContext::Resolve(file,header,index,lookup,roles,functions,*occurrence,
-        identity,remaining,CreationContextMode::kMethodBody);
-    const auto* context = std::get_if<CreationTreeContext>(&selected);
-    if (!context) continue;
-    remaining.work -= context->Work();
-    if (context->Frame().parameters != context->Site().creation.length.value ||
-        ValidateClassAccessorSignature(*context,member.kind)) continue;
-    if (context->AllocatedBytes() > remaining.bytes) continue;
-    remaining.bytes -= context->AllocatedBytes();
-    const auto decoded = ReadClassMemberKey(file,header,index,creator,*member.member_key,remaining);
-    const auto* key = std::get_if<std::u16string>(&decoded);
-    constexpr auto placement = abc::ClassPlacement::kPrototype;
-    if (!key || !IsDefinedClassMemberName(*key,*context,placement)) continue;
-    if (!append_member(*key,placement,member.kind,context->Callable(),context->Frame().parameters)) return;
+    std::optional<ClassTreeContext> selected_member;
+    {
+      const auto selected = CreationTreeContext::Resolve(file,header,index,lookup,roles,functions,*occurrence,
+          identity,remaining,CreationContextMode::kMethodBody);
+      const auto* context = std::get_if<CreationTreeContext>(&selected);
+      if (!context) continue;
+      remaining.work -= context->Work();
+      if (context->Frame().parameters != context->Site().creation.length.value ||
+          context->AllocatedBytes() > remaining.bytes) continue;
+      remaining.bytes -= context->AllocatedBytes();
+      auto decoded = ReadClassMemberKey(file,header,index,creator,*member.member_key,remaining);
+      auto* key = std::get_if<std::u16string>(&decoded);
+      if (!key) continue;
+      selected_member = ClassTreeContext::ResolvePrivateMember(*context,member,std::move(*key));
+    }
+    if (!selected_member) continue;
+    if (!append_member(selected_member->Name(),selected_member->Placement(),selected_member->MemberKind(),
+        selected_member->Callable(),selected_member->Frame().parameters)) return;
+    append_body(member.creation,method,std::move(*selected_member));
   }
 }
 }  // namespace

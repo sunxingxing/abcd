@@ -2,6 +2,7 @@
 #include "creation_tree_context.h"
 #include "function_file.h"
 #include "element_name.h"
+#include "environment_cleanup.h"
 #include "abcd/abc/string_entity.h"
 #include <algorithm>
 #include <new>
@@ -26,6 +27,25 @@ bool IsDefinedClassMemberName(std::u16string_view name, const CreationTreeContex
   return name == context.Name() && !IsElementName(name) && name != u"constructor" &&
       (placement == abc::ClassPlacement::kPrototype ||
        (name != u"prototype" && name != u"name" && name != u"length"));
+}
+
+std::optional<ClassTreeContext> ClassTreeContext::ResolvePrivateMember(
+    const CreationTreeContext& context, const PrivateMemberCreation& member,
+    std::u16string name) {
+  constexpr auto placement = abc::ClassPlacement::kPrototype;
+  if (!member.member_key || context.Site().pc != member.creation ||
+      ValidateClassAccessorSignature(context, member.kind) ||
+      !IsDefinedClassMemberName(name, context, placement)) return std::nullopt;
+  ClassTreeContext result;
+  result.identity_ = context.Identity();
+  result.position_ = context.Position();
+  result.frame_ = context.Frame();
+  result.name_ = std::move(name);
+  result.callable_ = context.Callable();
+  result.site_ = ClassDefinedMember{context.Site(),
+      PrivateMemberInstallation{member.class_site}, placement, member.kind, {}};
+  result.work_ = context.Work();
+  return result;
 }
 
 std::variant<std::u16string, ClassContextFailure> ReadClassMemberKey(const corpus::AbcFile& file,
