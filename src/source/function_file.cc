@@ -9,7 +9,6 @@
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
 #include "abcd/source/method_context.h"
-#include "../abc/metadata_cursor.h"
 #include "class_prototype.h"
 #include "tree_checks.h"
 
@@ -166,22 +165,6 @@ std::optional<RecordPrefixGap> ProjectRecordPrefix(abc::MethodBody& body,
 }
 
 enum class ClassDirectUses { kUnproved, kPrototype, kMemberReceivers };
-bool CheckPrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, abc::EntityOffset method, abc::PoolIndex key,
-    analysis::SemanticBudget& budget) {
-  const auto resolved = abc::ResolvePoolReference(file,header,index,method,key,abc::PoolEntityKind::kString);
-  const auto* pool = std::get_if<abc::PoolReference>(&resolved);
-  if (!pool) return false;
-  abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
-  std::uint32_t units = 0;
-  std::size_t spent = 0;
-  const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
-  const auto* spelling = std::get_if<std::string>(&text);
-  if (!spelling || spelling->size() > budget.work) return false;
-  budget.work -= spelling->size();
-  return IsClassPrototypeKey(std::string_view{*spelling});
-}
-
 ClassDirectUses CheckClassPrototypeReads(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     std::span<const PrivateClassDirectUse> reads, analysis::SemanticBudget budget) {
@@ -234,10 +217,15 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
     add(site.installation,{});
     if (site.retained_member) add(site.retained_member->creation,site.retained_member->class_depth);
     const auto proved = cleanup.PrivateClassUsesAt(site.class_site);
+    using MemberCapture = std::tuple<abc::PoolIndex,abc::CodeOffset,analysis::CapturedDepth>;
+    std::optional<MemberCapture> previous;
     std::optional<abc::PoolIndex> last;
     bool prototype = false;
     for (const auto& member : cleanup.PrivateMemberCreationsAt(site.class_site)) {
       check.Step();
+      const auto capture = MemberCapture{member.prototype_key,member.creation,member.class_depth};
+      if (capture == previous) continue;
+      previous = capture;
       if (last != member.prototype_key) {
         check.Step(std::bit_width(proved.size())+1);
         prototype = std::ranges::binary_search(proved,std::optional{member.prototype_key},{},

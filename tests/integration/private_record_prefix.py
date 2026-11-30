@@ -29,6 +29,11 @@ sources = {
               "export { Hidden as default };\n",
     "getter_only": prefix + private_class.replace("read()", "get secret()") +
                    "export { Hidden as default };\n",
+    "accessors": prefix + private_class.replace("  read()", """  get secret() { return this.#secret; }
+  set secret(value) { this.#secret = value; }
+  read()""") + "export { Hidden as default };\n",
+    "dynamic_key": prefix + private_class.replace("read()", "get [globalThis.memberKey]()") +
+                   "export { Hidden as default };\n",
     "signatures": prefix + private_class.replace("  read()", """  static async fetch(value) { return value; }
   defaulted(value = 7) { return value; }
   variadic(...values) { return values.length; }
@@ -154,13 +159,19 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
             assert "Verified no captured writes to private name slots" in contents, contents
             assert "Verified private slots are preserved by the entry" in contents, contents
-            bound = 3 if name == "getter" else 2
+            bound = {"accessors": 4, "getter": 3}.get(name, 2)
             on_receiver = 1 if name == "mixed_receiver" else bound
             assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
             assert "Recovered instance field declarations" in contents, contents
             assert "Recovered class signatures for Hidden" in contents and "  constructor();" in contents, contents
-            if name in {"closed", "signatures"}:
+            if name in {"closed", "getter", "accessors", "signatures"}:
                 assert "  read();" in contents, contents
+            if name in {"getter", "getter_only", "accessors"}:
+                assert "  get secret();" in contents, contents
+            if name == "accessors":
+                assert "  set secret($arg0);" in contents, contents
+            if name == "dynamic_key":
+                assert "  get " not in contents and "  [" not in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:
                 expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
                 assert expected in contents, contents
