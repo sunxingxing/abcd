@@ -21,7 +21,7 @@ ExceptionNodeId Commit(std::size_t instruction) {
   return {static_cast<std::uint32_t>(instruction * kInstructionPhases + 1)};
 }
 SemanticFailure Resource() { return {SemanticError::kResourceLimit, {}}; }
-enum class FlowUse { kSource, kCapture };
+enum class FlowUse { kSource, kCapture, kPrivateNames };
 
 std::optional<SemanticInstruction> ObserveCoroutine(
     const abc::BodyInstruction& site, std::uint64_t frame_size) {
@@ -116,7 +116,9 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     if (result.nodes.capacity() > node_limit ||
         result.instructions.capacity() > count || entries.capacity() > count)
       return Resource();
-    detail::SemanticLifter lifter{profile, frame_size, awaits, frame, yields, patterns};
+    const auto private_names = use == FlowUse::kPrivateNames
+        ? PrivateNameUse::kObserve : PrivateNameUse::kRejectUnproved;
+    detail::SemanticLifter lifter{profile, frame_size, awaits, frame, yields, patterns, private_names};
     for (std::size_t i = 0; i < count; ++i) {
       charge();
       const auto& site = body.instructions[i];
@@ -213,9 +215,10 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
 ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
-    std::span<const YieldSite> yields, std::span<const PatternSite> patterns) {
+    std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
+    PrivateNameUse private_names) {
   return Build(body, profile, frame_size, budget, awaits, frame, yields,
-               patterns, FlowUse::kSource);
+               patterns, private_names == PrivateNameUse::kObserve ? FlowUse::kPrivateNames : FlowUse::kSource);
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,

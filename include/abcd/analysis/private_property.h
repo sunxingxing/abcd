@@ -9,6 +9,7 @@
 #include "abcd/abc/class_buffer.h"
 #include "abcd/abc/instruction.h"
 #include "abcd/abc/register_access.h"
+#include "abcd/analysis/define_instruction.h"
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/value_kinds.h"
 
@@ -35,6 +36,9 @@ enum class PrivatePropertyError {
 };
 using PrivatePropertyResult = std::variant<PrivateLoad, PrivateStore,
     PrivateHas, CreatePrivateNames, PrivatePropertyError>;
+// Retains a raw event while its class and lexical slot are unproved.
+using PrivateNameOperation = std::variant<PrivateLoad, PrivateStore,
+    PrivateHas, CreatePrivateNames, DefinePrivateProperty>;
 
 // The v7 private-name identity is resolved through the current lexical env at
 // (level, slot). These fields are not a source spelling or class-member proof.

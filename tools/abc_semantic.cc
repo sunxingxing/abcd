@@ -268,8 +268,11 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
           {"operands", std::move(operands)}};
       DescribeCoroutine(output, site.decoded, code.registers + code.arguments);
       const auto semantic = analysis::LiftSemanticInstruction(
-          site, header->profile, code.registers + code.arguments);
+          site, header->profile, code.registers + code.arguments, nullptr,
+          analysis::PrivateNameUse::kObserve);
       if (const auto* lifted = std::get_if<analysis::SemanticInstruction>(&semantic)) {
+        if (std::holds_alternative<analysis::PrivateNameOperation>(lifted->operation))
+          output["semantic_error"] = static_cast<unsigned>(analysis::SemanticError::kUnprovedPrivateName);
         output["normal_effects"] = static_cast<unsigned>(lifted->effects.normal);
         output["before_throw_effects"] =
             static_cast<unsigned>(lifted->effects.before_throw);

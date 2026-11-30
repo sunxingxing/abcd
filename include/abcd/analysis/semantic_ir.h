@@ -29,6 +29,7 @@
 #include "abcd/analysis/module_store.h"
 #include "abcd/analysis/named_read.h"
 #include "abcd/analysis/property_delete.h"
+#include "abcd/analysis/private_property.h"
 #include "abcd/analysis/named_invocation.h"
 #include "abcd/analysis/named_write.h"
 #include "abcd/analysis/normal_flow.h"
@@ -217,7 +218,7 @@ using SemanticOperation = std::variant<NoOperation, ScalarAssignment,
                                        FrameThisLoad, FrameFunctionLoad, SymbolConstructorLoad,
                                        ArgumentSnapshot, AsyncEnter, AsyncSettle, ArraySpread, ComputedOwnWrite, PropertyDelete, PropertyIterator, NextPropertyName, AcquireIterator, ObjectCheck, ConcurrentNotification, NewTargetLoad, ThisProperty, CopyProperties, ObjectRest, DynamicImport,
                                        PushSendableEnvironment, SendableLoad,
-                                       SendableStore, SendableClassLoad>;
+                                       SendableStore, SendableClassLoad, PrivateNameOperation>;
 // Exact VM-enumerator transport only. Does not prove acquisition identity,
 // closed use, loop advancement or source admission.
 [[nodiscard]] bool AcceptsPropertyEnumerator(const SemanticOperation& operation);
@@ -274,6 +275,9 @@ struct SemanticBudget {
 };
 using SemanticResult = std::variant<SemanticMethod, SemanticFailure>;
 using InstructionLift = std::variant<SemanticInstruction, SemanticFailure>;
+// Only an observation graph may retain unbound private events. A source
+// graph requires the owning class, slot lifetime and operation proof first.
+enum class PrivateNameUse : std::uint8_t { kRejectUnproved, kObserve };
 
 // Same raw-instruction lifting used by BuildSemanticMethod, without normal
 // CFG/SSA admission. Does not remove handlers or infer async ownership.
@@ -281,7 +285,8 @@ using InstructionLift = std::variant<SemanticInstruction, SemanticFailure>;
 // it must describe frame_size exactly. It is not a callable-owner certificate.
 [[nodiscard]] InstructionLift LiftSemanticInstruction(
     const abc::BodyInstruction& site, abc::ProfileId profile,
-    std::uint64_t frame_size, const abc::FrameLayout* frame = nullptr);
+    std::uint64_t frame_size, const abc::FrameLayout* frame = nullptr,
+    PrivateNameUse private_names = PrivateNameUse::kRejectUnproved);
 
 // One shared admission boundary for typed lifting, normal CFG and register
 // SSA. It does not claim source equivalence, exception-flow SSA, or that a
