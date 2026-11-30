@@ -558,6 +558,107 @@ async function checkComposedEarlierArguments() {
   return count;
 }
 
+async function checkEarlierSelections() {
+  const variants = {
+    ifElse: `
+      if (!sizes.empty(big)) initial = 'file://' + big;
+      else if (!sizes.empty(mid)) { this.log('middle'); initial = 'file://' + mid; }`,
+    shortCircuit: `
+      if (!sizes.empty(big)) initial = 'file://' + big;
+      else if (!sizes.empty(mid) && this.report()) {
+        this.log('middle'); initial = 'file://' + mid;
+      }`,
+    singleIf: `if (!sizes.empty(big)) initial = 'file://' + big;`,
+  };
+  const load = async file => {
+    const imports = ['prefix-sizes.mjs', 'prefix-cache.mjs'].map(name => join(dirname(file), name));
+    for (const path of imports) writeFileSync(path, 'export default {};');
+    const [sizes, cache] = await Promise.all(imports.map(path => import(pathToFileURL(path))));
+    return {Service: (await import(pathToFileURL(file))).Service, sizes: sizes.default, cache: cache.default};
+  };
+  const observe = ({Service, sizes, cache}, big, mid, nick, fault) => {
+    const events = [];
+    const exception = {};
+    const at = (name, value) => {
+      events.push(name);
+      if (fault === name) throw exception;
+      return value;
+    };
+    const service = new Service();
+    const target = {get emit() {
+      return at('get emit', function (item) {
+        assert.equal(this, target);
+        at('emit');
+        events.push(item);
+      });
+    }};
+    Object.assign(sizes, {
+      image(size) { return at(size, size === 'large' ? big : mid); },
+      empty(value) { return at('empty ' + value, value === ''); },
+    });
+    Object.assign(cache, {
+      core() { return at('core', {id: 27}); },
+      info() {
+        return {
+          get pic() { return at('pic', {url: 'photo'}); },
+          get nick() {
+            Object.defineProperty(target, 'emit', {value() { return at('replacement'); }});
+            return at('nick', nick);
+          },
+        };
+      },
+    });
+    Object.assign(service, {
+      log() { return at('log'); },
+      report() { return at('report', nick !== ''); },
+      fallback() { return at('fallback', 'default'); },
+    });
+    Object.defineProperty(service, 'target', {get() { return at('target', target); }});
+    try {
+      service.init('original');
+      return {events};
+    } catch (error) {
+      assert.equal(error, exception);
+      return {events, threw: true};
+    }
+  };
+  let cases = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const input = join(root, `earlier-selection-${name}.js`);
+    writeFileSync(input, `
+      import sizes from './prefix-sizes.mjs';
+      import cache from './prefix-cache.mjs';
+      export class Service {
+        init(initial) {
+          const big = sizes.image('large'), mid = sizes.image('middle');
+          ${body}
+          this.target.emit({id: cache.core().id, path: initial, url: cache.info().pic.url,
+            nick: cache.info().nick ?? this.fallback(), done: false});
+        }
+      }`);
+    const expected = await load(input);
+    for (const level of [0, 2]) {
+      const out = join(root, `earlier-selection-${name}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '1']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(join(out, record.source));
+      for (const big of ['', 'large.jpg']) for (const mid of ['', 'middle.jpg'])
+        for (const nick of [null, undefined, '', 'saved'])
+          for (const fault of [null, 'large', 'empty ', 'report', 'log', 'target', 'get emit',
+            'core', 'pic', 'nick', 'fallback', 'emit']) {
+            assert.deepEqual(observe(actual, big, mid, nick, fault), observe(expected, big, mid, nick, fault),
+              `${name}/O${level}/${big}/${mid}/${nick}/${fault}`);
+            cases++;
+          }
+    }
+  }
+  return cases;
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
@@ -608,7 +709,7 @@ try {
   }
   console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(),
-    composedEarlierArguments: await checkComposedEarlierArguments()}));
+    composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

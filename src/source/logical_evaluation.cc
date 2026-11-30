@@ -1968,8 +1968,9 @@ void BuildLinearArrayReferences(const ValueProgram& graph, EvaluationPlan& plan,
   budget.Release(budget.ActiveBytes() - active - retained);
 }
 // Scoped prefixes are separate evaluation domains inside a containing arm.
-// Containment assigns each prefix to its reference once; it never moves an
-// arm's getter to the unconditional call corridor.
+// Seed their ownership from selection membership in the reference interval.
+// A selection can feed a later call without moving its completed prefix
+// across the callee read. The ancestry forest alone also links such values.
 struct ReferencePrefixIndex {
   std::vector<std::size_t> starts, members;
   std::vector<std::optional<std::size_t>> branches;
@@ -1995,7 +1996,7 @@ struct ReferencePrefixIndex {
       budget.Step(); const auto i=*it; const auto& region=regions[i];
       const auto parent=region.prefix_parent?region.prefix_parent:region.parent;
       if(parent) {Require(branches[parent->value].has_value()); calls[i]=calls[*branches[parent->value]];}
-      else calls[i]=references.roots[region.branch.value];
+      else calls[i]=routed[i];
       if(region.prefix_parent && calls[i]) ++starts[calls[i]->value+1];
     }
     for(std::size_t i=1;i<starts.size();++i) {budget.Step(); starts[i]+=starts[i-1];}
