@@ -13,7 +13,8 @@ namespace {
 using Error = EnvironmentFrameError;
 struct Cell {
   EnvironmentFrameId frame;
-  std::uint16_t slot;
+  // A missing slot tracks a possible write to the whole frame.
+  std::optional<std::uint16_t> slot;
   auto operator<=>(const Cell&) const = default;
 };
 struct Reset {
@@ -32,6 +33,10 @@ Error SsaFailure(const T& failure) {
     return SsaFailure(failure.kind);
   }
   return Error::kInput;
+}
+bool CreatesPrivateNames(const SemanticInstruction& instruction) {
+  const auto* operation = std::get_if<PrivateNameOperation>(&instruction.operation);
+  return operation && std::holds_alternative<CreatePrivateNames>(*operation);
 }
 bool Captures(const EnvironmentFrameOperation& operation) {
   const auto* use = std::get_if<EnvironmentFrameObserver>(&operation);
@@ -111,6 +116,16 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       return std::move(result);
     };
     if (cells.empty()) return finish();
+    std::size_t private_creations = 0;
+    if (!checks.empty()) {
+      step(flow.instructions.size());
+      private_creations = std::ranges::count_if(flow.instructions, CreatesPrivateNames);
+      if (private_creations)
+        for (const auto& use : result.uses) {
+          step();
+          if (use.use == EnvironmentSlotUse::kCheck) cells.push_back({use.frame, {}});
+        }
+    }
     std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a < b; });
     cells.erase(std::unique(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a == b; }), cells.end());
     const auto reg = [&](Cell key) -> std::optional<abc::RegisterId> {
@@ -131,7 +146,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       return std::tuple(a.phase, a.frame, a.slot.value, a.use) < std::tuple(b.phase, b.frame, b.slot.value, b.use);
     });
-    const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() + result.uses.size();
+    const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() +
+        result.uses.size() + private_creations;
     if (site_count > UINT32_MAX) return Error::kResourceLimit;
     std::pmr::vector<RegisterSite> sites(&memory);
     enum class WriteSource : std::uint8_t {
@@ -150,9 +166,11 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       writers.push_back(writer);
     };
     std::size_t next_read = 0, next_reset = 0;
-    // One register per demanded frame slot. Keep every original phase and
-    // edge, with a short effect list in each block for simultaneous resets
-    // and multiple captures. Commit defines the slot; Before observes it.
+    bool unresolved_private_write = false;
+    // Follow the original phases and edges. An ordinary write defines its
+    // slot at Commit. An unbound private creation may affect any slot of its
+    // frame, including on a throw. The frame register covers this once for
+    // all queried slots and is reset by that frame's next allocation.
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
       step();
       const auto& node = flow.nodes[n];
@@ -185,7 +203,24 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         const auto& use = result.uses[next_read++];
         RegisterEffect read;
         read.reads[read.read_count++] = *reg({use.frame, use.slot.value});
+        if (private_creations && use.use == EnvironmentSlotUse::kCheck)
+          read.reads[read.read_count++] = *reg({use.frame, {}});
         site(instruction.pc, read);
+      }
+      // An observation at this Before sees the state prior to the opcode.
+      // A possible partial write must reach both of its outgoing paths.
+      if (private_creations && node.phase == ExceptionPhase::kBefore &&
+          CreatesPrivateNames(instruction) && frames.Before({n})) {
+        step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+        const auto allocation = frames.AllocationBefore({n});
+        const auto owner = allocation ? frames.After(*allocation) : std::nullopt;
+        if (!owner) {
+          unresolved_private_write = true;
+        } else if (const auto tracked = reg({*owner, {}})) {
+          RegisterEffect write;
+          write.write = *tracked;
+          site(instruction.pc, write, WriteSource::kOther);
+        }
       }
       FlowBlock block;
       block.begin = block.end = instruction.pc;
@@ -258,18 +293,30 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       }
     }
     const auto reads = ssa->AllReads();
-    if (reads.size() != result.uses.size()) return Error::kCorrespondence;
-    for (std::size_t i = 0; i < reads.size(); ++i) {
+    std::size_t read_index = 0;
+    constexpr auto kFresh = static_cast<std::uint8_t>(WriteSource::kFresh);
+    constexpr auto kEntry = static_cast<std::uint8_t>(WriteSource::kEntry);
+    for (auto& use : result.uses) {
       step();
-      const auto sources = reaching[reads[i].value.value];
-      auto& use = result.uses[i];
-      use.overwritten = !(sources & (static_cast<std::uint8_t>(WriteSource::kFresh) |
-          static_cast<std::uint8_t>(WriteSource::kEntry)));
-      if (use.use == EnvironmentSlotUse::kCheck && sources == static_cast<std::uint8_t>(WriteSource::kFresh))
+      if (read_index == reads.size() || reads[read_index].ordinal != 0) return Error::kCorrespondence;
+      const auto read = reads[read_index++];
+      const auto sources = reaching[read.value.value];
+      use.overwritten = !(sources & (kFresh | kEntry));
+      if (private_creations && use.use == EnvironmentSlotUse::kCheck) {
+        step();
+        if (read_index == reads.size() || reads[read_index].instruction != read.instruction ||
+            reads[read_index].ordinal != 1) return Error::kCorrespondence;
+        const auto observed = reaching[reads[read_index++].value.value];
+        if (unresolved_private_write || observed != kFresh) continue;
+      }
+      if (use.use == EnvironmentSlotUse::kCheck && sources == kFresh)
         use.writer = EnvironmentSlotWriter::kAllocation;
-      if (sources == static_cast<std::uint8_t>(WriteSource::kSelected)) use.writer = EnvironmentSlotWriter::kSelected;
-      if (sources == static_cast<std::uint8_t>(WriteSource::kOther)) use.writer = EnvironmentSlotWriter::kOther;
+      else if (sources == static_cast<std::uint8_t>(WriteSource::kSelected))
+        use.writer = EnvironmentSlotWriter::kSelected;
+      else if (sources == static_cast<std::uint8_t>(WriteSource::kOther))
+        use.writer = EnvironmentSlotWriter::kOther;
     }
+    if (read_index != reads.size()) return Error::kCorrespondence;
     return finish();
   } catch (Error error) {
     return error;

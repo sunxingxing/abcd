@@ -123,10 +123,75 @@ int main() {
   const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
   const ExceptionNodeId site{static_cast<std::uint32_t>(event - flow.nodes.begin())};
   Check(frames.AllocationBefore(site).has_value());
-  const EnvironmentSlotCheck demand[]{{site, {}, {0}}};
+  const auto phase_at = [](const ExceptionFlow& flow, abc::CodeOffset pc) {
+    const auto node = std::ranges::find_if(flow.nodes, [&](const auto& n) {
+      return n.phase == ExceptionPhase::kBefore && flow.instructions[n.instruction.value].pc == pc;
+    });
+    Check(node != flow.nodes.end());
+    return ExceptionNodeId{static_cast<std::uint32_t>(node - flow.nodes.begin())};
+  };
+  const EnvironmentSlotCheck demand[]{{site, {}, {0}}, {phase_at(flow, exit_pc), {}, {0}},
+      {phase_at(flow, catch_pc), {}, {0}}};
   const auto writes = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, demand);
-  const auto& at_creation = std::get<EnvironmentSlotWrites>(writes).uses;
-  Check(at_creation.size() == 1 && at_creation.front().writer == EnvironmentSlotWriter::kAllocation);
+  const auto& slot = std::get<EnvironmentSlotWrites>(writes).uses;
+  Check(slot.size() == 3 && slot[0].writer == EnvironmentSlotWriter::kAllocation);
+  Check(slot[1].writer == EnvironmentSlotWriter::kUnproved &&
+        slot[2].writer == EnvironmentSlotWriter::kUnproved);
+
+  const auto pop = Decode(std::array<std::uint8_t, 1>{static_cast<std::uint8_t>(
+      abc::Opcode::kPOPLEXENV)});
+  const auto append = [](abc::MethodBody& body, const abc::DecodedInstruction& instruction,
+                         std::optional<abc::CodeOffset> target = {}) {
+    abc::CodeOffset before;
+    if (!body.instructions.empty()) {
+      const auto& previous = body.instructions.back();
+      before.value = previous.offset.value + previous.decoded.size;
+    }
+    body.instructions.push_back({before, instruction, target});
+    return before;
+  };
+  abc::MethodBody nested;
+  append(nested, push);
+  append(nested, create);
+  append(nested, push);
+  const auto child = append(nested, pop);
+  const auto parent = append(nested, exit);
+  const auto nested_observation = BuildExceptionFlow(nested, abc::ProfileId::kDynamic1301, 2, {}, {},
+      nullptr, {}, {}, PrivateNameUse::kObserve);
+  const auto& nested_flow = std::get<ExceptionFlow>(nested_observation);
+  const auto nested_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(nested_flow));
+  const EnvironmentSlotCheck nested_demands[]{{phase_at(nested_flow, child), {}, {0}},
+      {phase_at(nested_flow, child), {1}, {0}}, {phase_at(nested_flow, parent), {}, {0}}};
+  const auto nested_writes = AnalyzeEnvironmentSlotWrites(nested_flow, nested_frames, {}, {}, {}, nested_demands);
+  const auto& nested_slots = std::get<EnvironmentSlotWrites>(nested_writes).uses;
+  Check(nested_slots.size() == 3 && nested_slots[2].writer == EnvironmentSlotWriter::kUnproved);
+  Check(nested_slots[0].phase == nested_slots[1].phase &&
+        nested_slots[0].frame != nested_slots[1].frame);
+  Check(std::ranges::count_if(std::span(nested_slots).first(2), [](const auto& slot) {
+    return slot.writer == EnvironmentSlotWriter::kAllocation;
+  }) == 1);
+
+  abc::MethodBody repeated;
+  const auto header = append(repeated, push);
+  const auto installation = append(repeated, create);
+  append(repeated, pop);
+  const auto load_condition = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+      abc::Opcode::kLDA_V8), 0});
+  const auto condition = append(repeated, load_condition);
+  const auto backedge_pc = condition.value + load_condition.size;
+  const auto backedge = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+      abc::Opcode::kJEQZ_IMM8), static_cast<std::uint8_t>(header.value - backedge_pc)});
+  append(repeated, backedge, header);
+  append(repeated, exit);
+  const auto repeated_observation = BuildExceptionFlow(repeated, abc::ProfileId::kDynamic1301, 2, {}, {},
+      nullptr, {}, {}, PrivateNameUse::kObserve);
+  const auto& repeated_flow = std::get<ExceptionFlow>(repeated_observation);
+  const auto repeated_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(repeated_flow));
+  const EnvironmentSlotCheck repeated_demand[]{{phase_at(repeated_flow, installation), {}, {0}}};
+  const auto repeated_writes = AnalyzeEnvironmentSlotWrites(repeated_flow, repeated_frames, {}, {}, {},
+      repeated_demand);
+  const auto& repeated_slots = std::get<EnvironmentSlotWrites>(repeated_writes).uses;
+  Check(repeated_slots.size() == 1 && repeated_slots.front().writer == EnvironmentSlotWriter::kAllocation);
 
   abc::PrivateClassBuffer methods;
   methods.methods.push_back({{100}, abc::ClassMethodKind::kGetter, 0});
