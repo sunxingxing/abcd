@@ -156,7 +156,7 @@ void IndexPrivateThrowRoutes(const ValueProgram& graph,
   }
   for (const auto& entry : entries) { quota.Step(); quota.Require(!entry.unresolved); }
 }
-enum class CloseStageRoute : std::uint8_t { kNone, kCovered, kUnplaced };
+enum class CloseStageRoute : std::uint8_t { kNone, kBoundary, kCovered, kUnplaced };
 struct CloseStageCoverage {
   std::pmr::vector<CloseStageRoute> exits, relays;
   std::pmr::vector<std::uint8_t> entries;
@@ -219,10 +219,18 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
   quota.Step(graph.edges.size());
   coverage.exits.resize(graph.edges.size());
   coverage.relays.resize(graph.edges.size());
+  // A certified boundary remains distinct from an internal edge even when
+  // no currently projected activation traverses it.
+  for (const auto& port : ports.exits) {
+    quota.Step();
+    const auto* boundary = std::get_if<CompletionEdge>(&port.original.exit);
+    if (boundary) if (const auto edge = OriginalCloseEdge(graph, raw_blocks, *boundary, quota))
+      coverage.exits[edge->value] = CloseStageRoute::kBoundary;
+  }
   const auto mark = [](auto& routes, EdgeId edge, bool represented) {
     auto& state = routes[edge.value];
     if (!represented) state = CloseStageRoute::kUnplaced;
-    else if (state == CloseStageRoute::kNone) state = CloseStageRoute::kCovered;
+    else if (state != CloseStageRoute::kUnplaced) state = CloseStageRoute::kCovered;
   };
   // The same original edge can execute under different activation states.
   // An unplaced occurrence prevents omission of that physical edge's copies.
@@ -426,9 +434,31 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   quota.Array(view.close_stages.assignments, assignments.size() - first);
   std::copy(assignments.begin() + first, assignments.end(), view.close_stages.assignments.begin());
 }
+LoopStepStages PlanStepStages(const ValueProgram&, const EvaluationPlan&,
+    std::span<const std::optional<WorkBlockId>>, const ForOfEvaluationPlan&,
+    std::pmr::vector<const PhiBundle*>&, const ForOfEmissionView&, ValueAvailability&, Quota&,
+    std::pmr::vector<LoopStepSite>&, std::span<const std::optional<ForOfCloseStageSite>> = {},
+    std::span<const EdgeId> = {});
+
+std::size_t StepStageBytes(const LoopStepStages& plan) {
+  return plan.edges.capacity() * sizeof(LoopStepEdge) + plan.slots.capacity() * sizeof(LoopStepSlot) +
+      plan.demands.capacity() * sizeof(LoopStepDemand);
+}
+
+void PublishStepStages(const ValueProgram& graph, ForOfEmissionView& view, LoopStepStages steps, Quota& quota) {
+  if (steps.demands.empty()) return;
+  if (view.exit_copies.edges.empty()) quota.Array(view.exit_copies.edges, graph.edges.size());
+  for (const auto& demand : steps.demands) {
+    quota.Step();
+    if (!demand.close) view.exit_copies.edges[demand.placement.edge.value] = ForOfCopyPlacement::kStepSnapshot;
+  }
+  view.step_stages = std::move(steps);
+}
+
 void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks, const std::optional<ValueIdentities>& identities,
     std::span<const ValueId> known_identities, const CloseStageCoverage& coverage,
+    const ForOfEvaluationPlan& plan, std::pmr::vector<const PhiBundle*>& bundles,
     ValueAvailability& availability, ForOfEmissionView& view, Quota& quota) {
   auto& stages = view.close_stages;
   if (stages.assignments.empty() || !evaluation.for_of) return;
@@ -452,6 +482,16 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   const auto hidden = [&](WorkBlockId block) {
     return view.close_blocks[block.value] ||
         (view.completion_ports && InForwardedHandler(view, block));
+  };
+  const auto close_member = [&](WorkBlockId block) -> const CompletionPortMember* {
+    if (!view.completion_ports || !view.close_blocks[block.value]) return nullptr;
+    const auto& members = view.completion_ports->members;
+    const auto node = graph.phases[block.value].input;
+    const auto at = std::lower_bound(members.begin(), members.end(), node,
+        [&](const auto& member, auto key) { quota.Step(); return member.node < key; });
+    if (at == members.end() || at->node != node ||
+        (std::next(at) != members.end() && std::next(at)->node == node)) return nullptr;
+    return &*at;
   };
   for (std::uint32_t i = 0; i < view.closes.size(); ++i) {
     quota.Step(); if (!view.closes[i]) continue;
@@ -543,7 +583,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
       }
     }
     if (!internal && !into_private) continue;
-    bool needed = false;
+    bool needed = false, local_slots = true;
     for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
       quota.Step(); const auto slot = exceptions.staging[i]; if (!slot) continue;
       if (evaluation.result_saved &&
@@ -551,13 +591,27 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
         return; // The normal-Commit store retains its own coverage proof.
       consumed[phis.inputs[i].value] = 1;
       needed = true;
+      local_slots &= exceptions.slots[slot->value].block == edge.target;
     }
     if (!needed) continue;
     const auto original = stage->edge;
     const bool exit_covered = view.completion_ports ? coverage.CoversExit(original) : covered[original.value];
     const bool entry_covered = view.completion_ports ? coverage.entries[original.value] : entries[original.value];
-    if ((internal && !exit_covered) ||
-        (into_private && !entry_covered && !coverage.CoversRelay(original))) return;
+    if ((internal && !exit_covered) || (into_private && !entry_covered && !coverage.CoversRelay(original))) {
+      // The verified close boundary owns its internal exception handler and
+      // has no public transition for this edge. Its private copy uses are
+      // still checked by the complete use census below.
+      if (!internal || !into_private || group || !local_slots || !view.completion_ports || entry_covered ||
+          coverage.exits[original.value] != CloseStageRoute::kNone) return;
+      const auto* from = close_member(edge.source);
+      const auto* into = close_member(edge.target);
+      if (!from || !into || from->protocol != into->protocol || from->read != into->read) return;
+      const CompletionEdge key{from->node, edge.successor};
+      const auto& ports = view.completion_ports->entries;
+      const auto at = std::lower_bound(ports.begin(), ports.end(), key,
+          [&](const auto& entry, auto boundary) { quota.Step(); return entry.original.edge < boundary; });
+      if (at != ports.end() && at->original.edge == key) return;
+    }
     if (group) {
       // Every member must be a covered source-to-close port. An unplaced
       // member cannot share a projected save with only part of its group.
@@ -627,6 +681,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   // can reuse its save only with the same dispatch and qualified slot values.
   // Recovery replay independently verifies the reaching write at each throw,
   // including intervening writes and later iterations.
+  std::pmr::vector<LoopStepSite> qualified(&quota.memory);
   for (std::uint32_t i = 0; i < before.size(); ++i) {
     quota.Step();
     if (!before[i] || evaluation.operations[i].kind != EvaluationKind::kForOfEvent) continue;
@@ -645,14 +700,34 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     quota.Step(actual.size());
     if (wanted.protocol != saved.protocol ||
         graph.edges[wanted.edge.value].target != graph.edges[saved.edge.value].target ||
-        !availability.Dominators().Dominates({entry.value}, {use.value}) ||
-        !std::ranges::equal(rows(owner), actual)) return;
-    shared_coverage.push_back({site, owner, acquisition});
+        !availability.Dominators().Dominates({entry.value}, {use.value})) return;
+    if (std::ranges::equal(rows(owner), actual)) {
+      shared_coverage.push_back({site, owner, acquisition});
+    } else {
+      for (const auto& row : actual) {
+        quota.Step();
+        qualified.push_back({member->protocol.value, {wanted.edge, OpId{i}, graph.edges[wanted.edge.value].target},
+            row.slot, row.source, site});
+      }
+    }
     before[i].reset();
   }
   // Publish the projection only after every discarded edge and private
   // binding is accounted for. Unsupported transfers keep the original plan.
   if (replaced.empty()) return;
+  if (!qualified.empty()) {
+    const auto needed = qualified.size();
+    std::sort(replaced.begin(), replaced.end(), [&](auto a, auto b) { quota.Step(); return a < b; });
+    auto steps = PlanStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota,
+        qualified, before, replaced);
+    std::size_t proved = 0;
+    for (const auto& demand : steps.demands) { quota.Step(); proved += demand.close.has_value(); }
+    if (proved != needed) {
+      quota.memory.Release(StepStageBytes(steps));
+      return;
+    }
+    PublishStepStages(graph, view, std::move(steps), quota);
+  }
   auto& exits = view.exit_copies;
   if (exits.edges.empty()) quota.Array(exits.edges, graph.edges.size());
   for (const auto edge : replaced) { quota.Step(); exits.edges[edge.value] = ForOfCopyPlacement::kCloseSnapshot; }
@@ -883,14 +958,16 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   // Normal exit equivalence also needs local equations within an SCC. Close
   // snapshots alone can borrow the already verified protocol identities.
   const auto known = has_copies ? std::span<const ValueId>{} : std::span<const ValueId>{plan.identity.canonical};
-  IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
+  if (!view.completion_ports) IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
   std::optional<ValueIdentities> identities;
   if (has_throw_copies) {
     CloseStageCoverage coverage(quota);
     IndexCloseStages(graph, evaluation, raw_blocks, reverse_order, bundles, known,
         identities, view, coverage, availability, quota);
-    PlaceCloseStages(graph, evaluation, raw_blocks, identities, known, coverage, availability, view, quota);
+    PlaceCloseStages(graph, evaluation, raw_blocks, identities, known, coverage, plan, bundles, availability, view, quota);
   }
+  if (view.completion_ports && view.step_stages.demands.empty())
+    IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
   if (!has_copies) return;
   quota.Array(result.offsets, view.loops.size() + 1);
   quota.Array(result.transfers, control.skeleton.nodes.size());
@@ -1111,16 +1188,16 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
 // the exact snapshot at all implicit step events. The first contribution
 // must already agree with setup's save, since acquisition and lookup can
 // throw before the first step. Repeat saves read the phi after edge copies.
-void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
+LoopStepStages PlanStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks, const ForOfEvaluationPlan& plan,
-    std::pmr::vector<const PhiBundle*>& bundles, ForOfEmissionView& view,
-    ValueAvailability& availability, Quota& quota) {
-  if (!evaluation.exceptions || !evaluation.phis || evaluation.exception_emission.groups.empty() ||
-      evaluation.result_saved) return;
+    std::pmr::vector<const PhiBundle*>& bundles, const ForOfEmissionView& view,
+    ValueAvailability& availability, Quota& quota, std::pmr::vector<LoopStepSite>& sites,
+    std::span<const std::optional<ForOfCloseStageSite>> close_sites, std::span<const EdgeId> replaced) {
+  if (!evaluation.exceptions || !evaluation.phis ||
+      (evaluation.exception_emission.groups.empty() && sites.empty()) || evaluation.result_saved) return {};
   const auto& copies = *evaluation.phis;
   const auto& exceptions = *evaluation.exceptions;
   const auto& emission = evaluation.exception_emission;
-  std::pmr::vector<LoopStepSite> sites(&quota.memory);
   std::pmr::vector<std::uint8_t> refused(plan.identity.loops.size(), 0, &quota.memory);
   const auto canonical = [&](const ValueOperand& input) -> ValueOperand {
     auto operand = ResolveEvaluationOperand(evaluation, input);
@@ -1128,9 +1205,14 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
       operand = ResolveEvaluationOperand(evaluation, plan.identity.canonical[value->value]);
     return operand;
   };
+  for (auto& site : sites) { quota.Step(); site.source = canonical(site.source); }
+  const auto removed = [&](EdgeId edge) {
+    return view.exit_copies.Suppresses(edge) || std::binary_search(replaced.begin(), replaced.end(), edge,
+        [&](auto a, auto b) { quota.Step(); return a < b; });
+  };
   for (std::size_t b = 0; b < copies.bundles.size(); ++b) {
     quota.Step(); const auto* stage = std::get_if<ThrowCopies>(&exceptions.placements[b]);
-    if (!stage || view.exit_copies.Suppresses(stage->edge)) continue;
+    if (!stage || removed(stage->edge)) continue;
     const auto& member = plan.identity.operations[stage->operation.value];
     if (!member || (member->role != ForOfRole::kAdvanceAwait &&
         (member->role < ForOfRole::kAdvance || member->role > ForOfRole::kValue))) continue;
@@ -1142,7 +1224,7 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
       const auto slot = exceptions.staging[c]; if (!slot) continue;
       const auto operand = canonical(copies.copies[c].source);
       const auto* value = std::get_if<ValueId>(&operand);
-      if (emission.bundles[b] || view.exit_copies.Private(*slot) ||
+      if ((!emission.bundles.empty() && emission.bundles[b]) || view.exit_copies.Private(*slot) ||
           (value && (view.exit_copies.Private(*value) || ForOfValue(evaluation, *value) ||
                      !HasRetainedEvaluationValue(graph, evaluation, *value)))) {
         refused[member->protocol.value] = 1;
@@ -1151,29 +1233,41 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
       sites.push_back({member->protocol.value, *stage, *slot, operand});
     }
   }
-  if (sites.empty()) return;
+  if (sites.empty()) return {};
   IndexPhiBundles(graph, copies, bundles, quota);
   const auto setup = [&](std::uint32_t protocol) -> std::optional<LoopStepSetup> {
     if (refused[protocol]) return {};
     const auto& loop = plan.identity.loops[protocol];
+    if (!loop.header || !raw_blocks[loop.header->value]) return {};
+    const auto header = *raw_blocks[loop.header->value];
+    if (!close_sites.empty()) if (const auto& site = close_sites[loop.acquisition.value]) {
+      const auto& close = *view.closes[site->unit.value];
+      const auto& range = view.close_stages.entries[site->unit.value];
+      return LoopStepSetup{header, graph.edges[close.edge.value].target, loop.acquisition,
+          std::span{view.close_stages.assignments}.subspan(range.first, range.count), range.first, LoopStepSave::kClose};
+    }
+    if (emission.entries.empty()) return {};
     const auto group = emission.entries[loop.acquisition.value];
     if (!group) return {};
     const auto& saved = emission.groups[*group];
     if (saved.root != loop.acquisition) return {};
-    return LoopStepSetup{*raw_blocks[loop.header->value], saved.handler, loop.acquisition, saved.first, saved.count};
+    return LoopStepSetup{header, saved.handler, loop.acquisition,
+        std::span{emission.assignments}.subspan(saved.first, saved.count), saved.first};
   };
   const auto eligible = [&](EdgeId edge) {
     return !view.close_blocks[graph.edges[edge.value].source.value] &&
-        view.exit_copies.Placement(edge) == ForOfCopyPlacement::kOriginal;
+        view.exit_copies.Placement(edge) == ForOfCopyPlacement::kOriginal && !removed(edge);
   };
-  view.step_stages = PlaceLoopStepStages(graph, copies, bundles, availability.Dominators(),
-      emission.assignments, sites, setup, canonical, eligible, quota);
-  if (view.step_stages.demands.empty()) return;
-  if (view.exit_copies.edges.empty()) quota.Array(view.exit_copies.edges, graph.edges.size());
-  for (const auto& demand : view.step_stages.demands) {
-    quota.Step();
-    view.exit_copies.edges[demand.placement.edge.value] = ForOfCopyPlacement::kStepSnapshot;
-  }
+  return PlaceLoopStepStages(graph, copies, bundles, availability.Dominators(), sites, setup, canonical, eligible, quota);
+}
+
+void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
+    std::span<const std::optional<WorkBlockId>> raw_blocks, const ForOfEvaluationPlan& plan,
+    std::pmr::vector<const PhiBundle*>& bundles, ForOfEmissionView& view,
+    ValueAvailability& availability, Quota& quota) {
+  std::pmr::vector<LoopStepSite> sites(&quota.memory);
+  auto steps = PlanStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota, sites);
+  PublishStepStages(graph, view, std::move(steps), quota);
 }
 
 void IndexExhaustionSteps(const ValueProgram& graph, const ForOfEvaluationInput& source,
@@ -1459,9 +1553,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
       out.close_stages.before.capacity() * sizeof(out.close_stages.before[0]) +
       out.close_stages.coverage.capacity() * sizeof(ForOfCloseStageCoverage) +
       out.close_stages.transfers.capacity() + out.exit_copies.private_slots.capacity() +
-      out.step_stages.edges.capacity() * sizeof(LoopStepEdge) +
-      out.step_stages.slots.capacity() * sizeof(LoopStepSlot) +
-      out.step_stages.demands.capacity() * sizeof(LoopStepDemand) +
+      StepStageBytes(out.step_stages) +
       out.exit_copies.private_phis.capacity() +
       out.exit_copies.offsets.capacity() * sizeof(std::uint32_t) +
       out.exit_copies.routes.capacity() * sizeof(ForOfTransferCopies) +

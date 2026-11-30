@@ -778,6 +778,12 @@ class TreeBuilder {
     // host a save whose entry is in that key's evaluation.
     return PlainFieldValue(id) && !tree_.properties[id.value].computed_key;
   }
+  bool CloseFieldTail(const ThrowExpressions& stage) const {
+    const auto entry = stage.placement.operation;
+    if (!iteration_ || stage.root != entry || entry.value >= iteration_->close_stages.before.size()) return false;
+    const auto site = iteration_->close_stages.before[entry.value];
+    return site && iteration_->closes[site->unit.value]->edge == stage.placement.edge;
+  }
   bool InlineLiteralStage(analysis::OpId id) const {
     // The original allocation owns this prefix. A field can reuse the same
     // RHS expression ID while its own throw port follows operand evaluation.
@@ -842,10 +848,14 @@ class TreeBuilder {
         }
         continue;
       }
-      if (stage.placement.operation == stage.root) field_snapshots_ += PlainFieldValue(*property);
-      else field_prefixes_ += FieldStagePrefix(*property);
+      if (stage.placement.operation == stage.root) {
+        if (PlainFieldValue(*property)) {
+          ++field_snapshots_;
+          has_close_field_tails_ |= CloseFieldTail(stage);
+        }
+      } else field_prefixes_ += FieldStagePrefix(*property);
     }
-    if (!field_prefixes_) field_snapshots_ = 0;
+    if (!field_prefixes_ && !has_close_field_tails_) field_snapshots_ = 0;
     Require(forest_.bindings.symbols.size() <= kMaxId &&
         syntax_.modules.size() <= kMaxId - forest_.bindings.symbols.size() &&
         carried_bindings <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() &&
@@ -1698,7 +1708,8 @@ class TreeBuilder {
   // Native operands keep their own execution domain. Rewrite owned expression
   // edges, and leave original operation identities for independent verification.
   void EmbedExpressionStages() {
-    if (!exceptions_ || forest_.throw_assignments.empty() || (logicals_.empty() && field_prefixes_ == 0)) return;
+    if (!exceptions_ || forest_.throw_assignments.empty() ||
+        (logicals_.empty() && field_prefixes_ == 0 && !has_close_field_tails_)) return;
     const auto size = tree_.expressions.size();
     enum class Selection : std::uint8_t { kOutside, kSelected, kStaged };
     std::vector<Selection> selected;
@@ -1838,6 +1849,7 @@ class TreeBuilder {
         continue;
       }
       const auto field = forest_.initializers[operation.value];
+      if (field && PlainFieldValue(*field) && CloseFieldTail(range)) continue;
       const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
       const bool literal = root && !field && !composed.empty() && composed[root->value] && InlineLiteralStage(operation);
       if (!root || (!property && !literal && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
@@ -1886,14 +1898,16 @@ class TreeBuilder {
     EmbedFieldStageTails(field_prefixes);
   }
   void EmbedFieldStageTails(std::span<const ExprId> prefixes) {
-    if (prefixes.empty()) return;
+    if (prefixes.empty() && !has_close_field_tails_) return;
     // A moved save inside the RHS can replace the catch slot before the
     // field itself executes. Keep the original standalone schedule when
     // the RHS contains no such save. Walk existing syntax edges once and
     // memoize subtrees shared by nested definitions.
     enum class Save : std::uint8_t { kUnseen, kVisiting, kAbsent, kPresent };
     std::vector<Save> contains;
-    Grow(contains, tree_.expressions.size()); contains.resize(tree_.expressions.size());
+    if (!prefixes.empty()) {
+      Grow(contains, tree_.expressions.size()); contains.resize(tree_.expressions.size());
+    }
     for (const auto prefix : prefixes) { Step(); contains[prefix.value] = Save::kPresent; }
     std::vector<ExprId> work;
     const auto has_save = [&](ExprId root) {
@@ -1929,13 +1943,16 @@ class TreeBuilder {
       Step(); const auto& range = forest_.throws[i];
       const auto operation = range.root;
       if (range.placement.operation != operation || embedded_stage_entries_[operation.value]) continue;
+      const auto property = forest_.initializers[operation.value];
+      if (!property || !PlainFieldValue(*property)) continue;
+      // A folded field's save belongs after its key and value, at the
+      // operation's own throw boundary even if the RHS has no other saves.
+      if (CloseFieldTail(range)) { tails.push_back(i); continue; }
       const auto& groups = evaluation_.exception_emission.entries;
       // A shared group's other throw ports still need their own position
       // proof. This tail holds the copy for the definition's original port.
       if (!groups.empty() && groups[operation.value]) continue;
-      if (const auto property = forest_.initializers[operation.value];
-          property && PlainFieldValue(*property) && has_save(tree_.properties[property->value].value))
-        tails.push_back(i);
+      if (!prefixes.empty() && has_save(tree_.properties[property->value].value)) tails.push_back(i);
     }
     for (const auto index : tails) {
       Step(); const auto& range = forest_.throws[index];
@@ -3163,6 +3180,7 @@ class TreeBuilder {
   std::size_t field_snapshots_ = 0;
   std::size_t field_prefixes_ = 0;
   bool has_inline_literal_stages_ = false;
+  bool has_close_field_tails_ = false;
   std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;
   RecoveryMode recovery_;
   const ClassInitializerTreeInput* class_input_ = nullptr;

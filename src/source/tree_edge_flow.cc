@@ -663,8 +663,9 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
   if (iteration_) for (std::uint32_t i = 0; i < iteration_->close_stages.before.size(); ++i) {
     budget_.Step(); const auto site = iteration_->close_stages.before[i];
     if (!site) continue;
+    bool after_operands = false;
     if (recover(site->execution, analysis::OpId{i}, iteration_->closes[site->unit.value]->edge,
-        iteration_->close_stages.entries[site->unit.value].count)) embedded_closes_[site->unit.value] = 1;
+        iteration_->close_stages.entries[site->unit.value].count, &after_operands)) embedded_closes_[site->unit.value] = 1;
   }
   if (staged_reference || !flow_.field_snapshot_uses.empty()) {
     // A staged member base or field RHS can contain another checked stage.

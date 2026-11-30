@@ -1770,7 +1770,7 @@ class OperandCheck {
       budget_.Array(setup_assignments, plan.slots.size());
       for (std::size_t i = 0; i < plan.slots.size(); ++i) {
         budget_.Step();
-        setup_assignments[i] = setup(plan.slots[i].setup_assignment);
+        setup_assignments[i] = setup(plan.slots[i]);
       }
       for (const auto& edge : plan.edges) for (std::uint32_t j = 0; j < edge.count; ++j) {
         budget_.Step(); const auto i = edge.first_assignment + j;
@@ -1787,11 +1787,18 @@ class OperandCheck {
       RequireMeaning(flow_.for_of.has_value(), Error::kOperand);
       auto& iterations = *original_.iterations;
       save_steps(iterations.view.step_stages, flow_.for_of->step_assignments,
-          [&](auto id) { return flow_.shared_stages[id]; }, iterations.step_assignments, iterations.step_setup_assignments);
+          [&](const LoopStepSlot& slot) -> ExprId {
+            const auto id = slot.setup_assignment;
+            if (slot.setup == LoopStepSave::kStage) return flow_.shared_stages[id];
+            RequireMeaning(id < flow_.close_assignments.size() && flow_.close_assignments[id].has_value(), Error::kOperand);
+            return *flow_.close_assignments[id];
+          }, iterations.step_assignments, iterations.step_setup_assignments);
     }
     if (!original_.enumeration_steps.plan.demands.empty()) {
       auto& steps = original_.enumeration_steps;
-      save_steps(steps.plan, flow_.enumeration_step_assignments, [&](auto id) {
+      save_steps(steps.plan, flow_.enumeration_step_assignments, [&](const LoopStepSlot& slot) {
+        const auto id = slot.setup_assignment;
+        RequireMeaning(slot.setup == LoopStepSave::kStage, Error::kOperand);
         RequireMeaning(flow_.forwarded_stage_assignments[id].has_value(), Error::kOperand);
         return *flow_.forwarded_stage_assignments[id];
       }, steps.assignments, steps.setup_assignments);

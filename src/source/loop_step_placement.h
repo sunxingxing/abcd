@@ -15,11 +15,14 @@ struct LoopStepSite {
   ThrowCopies placement;
   CatchSlotId slot;
   analysis::ValueOperand source;
+  std::optional<ControlId> close;
 };
 struct LoopStepSetup {
   analysis::WorkBlockId header, handler;
   analysis::OpId acquisition;
-  std::uint32_t first, count;
+  std::span<const StageAssignment> assignments;
+  std::uint32_t first;
+  LoopStepSave kind = LoopStepSave::kStage;
 };
 
 // A value available before acquisition can retain its identical setup save.
@@ -28,7 +31,7 @@ struct LoopStepSetup {
 template<class Quota, class Setup, class Normalize, class Eligible>
 LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const PhiCopies& phis,
     std::span<const PhiBundle* const> bundles, const analysis::DominatorTree& dominators,
-    std::span<const StageAssignment> initial, std::span<LoopStepSite> sites,
+    std::span<LoopStepSite> sites,
     Setup setup, Normalize normalize, Eligible eligible, Quota& quota) {
   using namespace analysis;
   LoopStepStages result;
@@ -58,8 +61,8 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
     const auto saved = setup(loop);
     if (!saved) continue;
     setup_slots.clear();
-    for (auto a = saved->first; a < saved->first + saved->count; ++a) {
-      quota.Step(); setup_slots.push_back({initial[a].slot, a});
+    for (std::uint32_t a = 0; a < saved->assignments.size(); ++a) {
+      quota.Step(); setup_slots.push_back({saved->assignments[a].slot, a});
     }
     std::sort(setup_slots.begin(), setup_slots.end(), [&](const auto& a, const auto& b) {
       quota.Step(); return a.first < b.first;
@@ -83,13 +86,14 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
       const auto* value = std::get_if<ValueId>(&site.source);
       const auto* phi = value ? std::get_if<PhiDefinition>(&graph.values[value->value].origin) : nullptr;
       const bool refresh = phi && phi->block == saved->header;
-      if (!refresh && (!SameStageOperand(site.source, normalize(initial[at->second].source)) ||
+      if (!refresh && (!SameStageOperand(site.source, normalize(saved->assignments[at->second].source)) ||
           (value && !ValueAvailableAt(graph, dominators, *value, acquisition.block, acquisition.order)))) {
         valid = false;
         break;
       }
       repeated += refresh;
-      pending.push_back({{site.slot, refresh ? std::optional{*value} : std::nullopt, at->second}});
+      pending.push_back({{site.slot, refresh ? std::optional{*value} : std::nullopt,
+          saved->first + at->second, saved->kind}});
     }
     bool entry = false;
     const auto header = saved->header;
@@ -117,7 +121,8 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
         const auto at = std::lower_bound(contributions.begin(), contributions.end(), *slot.repeat_value,
             [&](auto row, auto value) { quota.Step(); return phis.copies[row].destination < value; });
         if (at == contributions.end() || phis.copies[*at].destination != *slot.repeat_value ||
-            !SameStageOperand(normalize(phis.copies[*at].source), normalize(initial[slot.setup_assignment].source))) {
+            !SameStageOperand(normalize(phis.copies[*at].source),
+                              normalize(saved->assignments[slot.setup_assignment - saved->first].source))) {
           valid = false;
           break;
         }
@@ -144,7 +149,7 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
     std::size_t slot = 0;
     for (const auto& site : group) {
       quota.Step(); if (pending[slot].proof.slot != site.slot) ++slot;
-      demands.push_back({site.placement, pending[slot].index});
+      demands.push_back({site.placement, pending[slot].index, site.close});
     }
   }
   quota.Array(result.slots, slots.size()); std::copy(slots.begin(), slots.end(), result.slots.begin());
