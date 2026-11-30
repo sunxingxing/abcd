@@ -451,7 +451,89 @@ async function checkAssignmentReferences() {
   }
 }
 
+function observeLinearLiteral(run, initial, fault) {
+  const marker = new Error('linear literal');
+  const events = [], argumentsSeen = [];
+  const step = event => {
+    events.push(event);
+    if (fault === event) throw marker;
+  };
+  let getters = 0, reads = 0;
+  const fs = {};
+  Object.defineProperty(fs, 'writeSync', {configurable: true, get() {
+    step(`callee ${++getters}`);
+    if (fault === 'noncallable' && getters === 2) return 0;
+    return function (fd, tag, options) {
+      assert.equal(this, fs);
+      step(`call ${tag}`);
+      argumentsSeen.push({fd, tag, options});
+    };
+  }});
+  const file = {
+    get fd() {
+      step(`fd ${++reads}`);
+      if (fault === 'replace' && reads === 2) Object.defineProperty(fs, 'writeSync', {value(fd, tag, options) {
+        assert.equal(this, fs);
+        step(`replacement ${tag}`);
+        argumentsSeen.push({fd, tag, options});
+      }});
+      return reads;
+    },
+    get key() { step('key'); return 'offset'; },
+    observe(options) { step('observe'); events.push(options.offset); },
+  };
+  const offset = initial ?? {[Symbol.toPrimitive]() { step('coerce'); return 21; }};
+  let result, failed;
+  try { result = run(fs, file, offset); }
+  catch (error) {
+    if (error === marker) failed = 'marker';
+    else if (fault === 'noncallable' && error instanceof TypeError) failed = error.name;
+    else throw error;
+  }
+  const same = argumentsSeen.length >= 2 && argumentsSeen[0].options === argumentsSeen[1].options;
+  return {events, result, failed, same, argumentsSeen};
+}
+
+async function checkLinearLiteralReferences() {
+  const prefix = `fs.writeSync(file.fd, 'RIFF', {offset: off});`;
+  const fixtures = [
+    ['saved-field', `${prefix} fs.writeSync(file.fd, 'WAVE', {offset: off += 8});`],
+    ['saved-siblings', `${prefix} fs.writeSync(file.fd, 'WAVE', {offset: off += 8});
+      fs.writeSync(file.fd, 'fmt ', {offset: off += 4});`],
+    ['saved-computed-field', `${prefix} fs.writeSync(file.fd, 'WAVE', {[file.key]: off += 8});`],
+    ['indexed', `fs.writeSync(file.fd, 'RIFF', [off]); fs.writeSync(file.fd, 'WAVE', [off += 8]);`],
+    ['published', `const options = {offset: off}; fs.writeSync(file.fd, 'RIFF', options);
+      file.observe(options); options.offset = off += 8; fs.writeSync(file.fd, 'WAVE', options);`],
+  ];
+  for (const [name, body] of fixtures) {
+    const input = join(root, `linear-${name}.js`);
+    const text = `export function run(fs, file, off) { ${body} return off; }`;
+    writeFileSync(input, text);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `linear-${name}-${api}-O${level}`;
+      const output = join(root, label), abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(recovered));
+      for (const initial of [undefined, -11, 7])
+        for (const fault of [undefined, 'callee 1', 'callee 2', 'callee 3', 'fd 1', 'fd 2', 'fd 3',
+          'key', 'coerce', 'observe', 'call RIFF', 'call WAVE', 'call fmt ', 'replace', 'noncallable']) {
+          const actual = observeLinearLiteral(run, initial, fault);
+          const expected = observeLinearLiteral(original, initial, fault);
+          assert.deepEqual(JSON.stringify(actual), JSON.stringify(expected), `${label} ${initial} ${fault}`);
+        }
+    }
+  }
+}
+
 try {
+  await checkLinearLiteralReferences();
   await checkOptionalConstruction();
   await checkNestedReferences();
   await checkAssignmentReferences();

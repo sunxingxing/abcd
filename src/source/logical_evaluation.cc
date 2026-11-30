@@ -1875,17 +1875,12 @@ bool LinearReferenceBounds(const ValueProgram& graph, const DomainIndex& index, 
   return index.Follows(graph.ops[first.value].block, graph.ops[call.value].block) &&
       ReferencePosition(graph, index, first) < ReferencePosition(graph, index, call);
 }
-bool IndexedReference(const EvaluationPlan& plan, const SelectionIndex& index, const SelectedObject& object,
-                      TreeCheckBudget& budget) {
-  bool indexed = false;
-  for (const auto allocation : object.allocations) {
-    budget.Step();
-    indexed |= plan.literals->objects[*index.objects[allocation.value]].indexed_first.has_value();
-  }
-  return indexed;
-}
-void BuildLinearArrayReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
-  if (plan.literals->indexed_commits.empty()) return;
+void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+  // Only staged literals can contribute definitions to ReferenceObject.
+  // Leave already placed literals on the ordinary argument route.
+  if (std::none_of(plan.literals->objects.begin(), plan.literals->objects.end(), [&](const auto& literal) {
+        budget.Step(); return literal.form == LiteralForm::kStatements;
+      })) return;
   bool unmet = false;
   for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); const OpId call{i};
@@ -1926,8 +1921,7 @@ void BuildLinearArrayReferences(const ValueProgram& graph, EvaluationPlan& plan,
       ConstructionMembers construction;
       const auto owners = references.Owners(call);
       const auto object = ReferenceObject(graph, plan, index, owners, construction, budget);
-      if (!object || !IndexedReference(plan, index, *object, budget) ||
-          std::any_of(object->allocations.begin(), object->allocations.end(), [&](OpId id) {
+      if (!object || std::any_of(object->allocations.begin(), object->allocations.end(), [&](OpId id) {
             budget.Step(); return (!plan.logical_objects.empty() && plan.logical_objects[id.value]) ||
                 !LinearReferenceBounds(graph, domain, id, call) ||
                 ReferencePosition(graph, domain, id) < ReferencePosition(graph, domain, first);
@@ -2942,7 +2936,7 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
 void BuildRetainedArrayCommits(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<const EvaluationUses> visible, const DominatorTree* phased_dominators,
     const ClassKeyOperands* class_keys) {
-  if (plan.flow == EvaluationFlow::kNormal) BuildLinearArrayReferences(graph, plan, budget);
+  if (plan.flow == EvaluationFlow::kNormal) BuildLinearLiteralReferences(graph, plan, budget);
   plan.retained_array_definitions = IndexRetainedArrayCommits(graph, plan, budget, phased_dominators, true);
   if (plan.retained_array_definitions.empty()) return;
   if (plan.logical_objects.empty()) budget.Array(plan.logical_objects, graph.ops.size());
@@ -3138,7 +3132,6 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       const auto object=proof.literal?ReferenceObject(graph,plan,index,references.Owners(proof.call),construction,budget):std::nullopt;
       Require(!proof.literal || object.has_value());
       if (linear) {
-        Require(IndexedReference(plan, index, *object, budget));
         for (const auto allocation : object->allocations) {
           budget.Step();
           Require(LinearReferenceBounds(graph, domain_index, allocation, proof.call) &&
