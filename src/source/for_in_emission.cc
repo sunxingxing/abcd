@@ -45,14 +45,14 @@ void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& eval
     if (refused[i]) return {};
     const auto& loop = plan.loops[i];
     const auto& save = *view.stages.before[loop.acquisition.value];
-    return LoopStepSetup{loop.header, save.handler, loop.acquisition, save.first, save.count};
+    return LoopStepSetup{loop.header, save.handler, loop.acquisition,
+        std::span{view.stages.assignments}.subspan(save.first, save.count), save.first};
   };
   const auto eligible = [&](EdgeId edge) {
     const auto& arc = graph.edges[edge.value];
     return !view.forwarded_blocks[arc.source.value] && !view.forwarded_blocks[arc.target.value];
   };
-  view.step_stages = PlaceLoopStepStages(graph, phis, bundles, dominators, view.stages.assignments,
-      sites, setup, normalize, eligible, q);
+  view.step_stages = PlaceLoopStepStages(graph, phis, bundles, dominators, sites, setup, normalize, eligible, q);
 }
 
 // Snapshot the terminal catch's operands before every original entry into an
