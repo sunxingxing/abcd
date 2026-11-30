@@ -29,7 +29,17 @@ void Require(bool condition) { if (!condition) throw Mismatch{}; }
 
 struct Region { std::size_t index; abc::CodeOffset begin, end, handler; };
 struct StepMatch { std::size_t first; };
+struct ResultTransport {
+  ArrayStepResultCopy copy;
+  std::optional<std::size_t> source_copy;
+};
+struct ResultBinding {
+  abc::RegisterId slot;
+  std::size_t copy;
+};
 struct PatternMatch {
+  explicit PatternMatch(std::pmr::memory_resource* memory)
+      : result_copies(memory), live_result_candidates(memory) {}
   std::size_t begin = 0, end = 0;  // [begin, end) instruction indices.
   abc::RegisterId iterator{};
   std::vector<StepMatch> steps;
@@ -38,6 +48,8 @@ struct PatternMatch {
   std::vector<abc::RegisterId> registers;  // Protocol registers (with iterator).
   std::vector<abc::RegisterId> normal_writes;
   std::vector<abc::RegisterId> normal_bindings;
+  std::pmr::vector<ResultTransport> result_copies;
+  std::pmr::vector<ResultBinding> live_result_candidates;
   std::vector<ArrayCloseExitDifference> close_exit_differences;
   std::size_t close = 0;
   std::optional<std::size_t> rest;
@@ -283,7 +295,8 @@ class PatternParser {
         abrupt_aliases_(replay ? &replay->memory : std::pmr::get_default_resource()),
         retained_writes_(abrupt_aliases_.get_allocator().resource()) {}
   PatternMatch Parse() {
-    PatternMatch match; match.begin = begin_;
+    PatternMatch match{replay_ ? &replay_->memory : std::pmr::get_default_resource()};
+    match.begin = begin_;
     const auto& acquire = Next();
     Require(acquire.decoded.opcode == Opcode::kGETITERATOR_IMM8 || acquire.decoded.opcode == Opcode::kGETITERATOR_IMM16);
     Keep(match, begin_);
@@ -545,6 +558,16 @@ class PatternParser {
     }
     return *replay_->dispatch;
   }
+  // Use selected dispatch, not a region scan per transparent join copy.
+  std::optional<Region> ProtectedStepAt(abc::CodeOffset pc) {
+    const auto target = Dispatch().Find(pc);
+    if (!target || target->region.value == outer_.index ||
+        target->region.value >= body_.tries.size() || target->handler.value >= body_.handlers.size()) return {};
+    const auto& region = body_.tries[target->region.value];
+    if (region.offset != pc || region.handler_count != 1 || body_.handlers[target->handler.value].type ||
+        std::uint64_t(region.offset.value) + region.length > outer_.end.value) return {};
+    return Region{target->region.value, region.offset, {region.offset.value + region.length}, target->handler_pc};
+  }
   ArrayPatternAliases ReplayAliases(std::span<const abc::RegisterId> replaced) {
     return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_};
   }
@@ -585,11 +608,28 @@ class PatternParser {
       if (std::find(match.normal_writes.begin(), match.normal_writes.end(), reg) == match.normal_writes.end())
         match.normal_writes.push_back(reg);
       std::erase(match.normal_bindings, reg);
+      std::erase_if(match.live_result_candidates, [&](const auto& entry) { return entry.slot == reg; });
     }
   }
-  std::size_t StepBindingEntry(std::size_t entry, std::size_t limit) const {
+  void RecordResultCopies(PatternMatch& match, std::span<const ArrayStepResultCopy> copies) {
+    const auto first = match.result_copies.size();
+    for (const auto& copy : copies) {
+      MethodTiming::Poll();
+      std::optional<std::size_t> source;
+      for (auto i = first; i < match.result_copies.size(); ++i) {
+        if (match.result_copies[i].copy.target == copy.source) {
+          source = i;
+          break;
+        }
+      }
+      match.live_result_candidates.push_back({copy.target, match.result_copies.size()});
+      match.result_copies.push_back({copy, source});
+    }
+  }
+  std::size_t StepBindingEntry(std::size_t entry, std::size_t limit) {
     for (auto i = entry; i < limit; ++i) {
       MethodTiming::Poll();
+      if (ProtectedStepAt(body_.instructions[i].offset)) return i;
       const auto lifted = analysis::LiftSemanticInstruction(body_.instructions[i],
           names_.header.profile, frame_.registers, &frame_);
       const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
@@ -625,12 +665,10 @@ class PatternParser {
       MethodTiming::Poll(); const auto& raw=body_.instructions[i];
       const auto handler=Dispatch().Find(raw.offset);
       if(handler!=outer){
-        if (!allocated || !handler || handler->region.value>=body_.tries.size()) return {};
-        const auto& region=body_.tries[handler->region.value];
-        if(region.offset!=raw.offset || region.handler_count!=1 ||
-            body_.handlers[handler->handler.value].type || std::uint64_t(region.offset.value)+region.length>outer_.end.value) return {};
-        const Region iteration{handler->region.value,region.offset,{region.offset.value+region.length},handler->handler_pc};
-        RestPrelude out{*allocated,0,i,iteration,{},{},{},{}};
+        if (!allocated) return {};
+        const auto iteration = ProtectedStepAt(raw.offset);
+        if (!iteration) return {};
+        RestPrelude out{*allocated,0,i,*iteration,{},{},{},{}};
         std::optional<abc::RegisterId> array,index;
         for(const auto& [reg,v]:slots) {
           out.writes.push_back(reg);
@@ -722,15 +760,15 @@ class PatternParser {
     const auto* jump = instruction ? std::get_if<analysis::JumpOperation>(&instruction->operation) : nullptr;
     Require(jump && region.handler < jump->target && jump->target <= outer_.end);
     auto end = Site(jump->target);
-    const auto* following = jump->target == outer_.end ? nullptr : RegionAt(jump->target, true);
-    const bool next_step = following && following->end < outer_.end;
+    bool next_step = jump->target != outer_.end && ProtectedStepAt(jump->target).has_value();
     // A normal join can reorder register copies before the element store.
     // Replay the same routes through those copies, including the resulting
     // accumulator and removed writes, before committing to a new boundary.
     const auto context_end = Site(outer_.end);
     if (!next_step && end != context_end) {
       end = StepBindingEntry(end, context_end);
-      rest_prelude_=RestPreludeAt(end);
+      next_step = ProtectedStepAt(body_.instructions[end].offset).has_value();
+      if (!next_step) rest_prelude_ = RestPreludeAt(end);
     }
     // The cached next method may become dead after the last element store.
     const bool needs_next = next_step || (end < context_end && end + 1 < context_end);
@@ -753,6 +791,7 @@ class PatternParser {
       Require(next_ < at && at < end && body_.instructions[at].decoded.opcode == Opcode::kSTA_V8);
       Keep(match, at);
       match.normal_bindings.push_back(BindingOperand(body_.instructions[at]));
+      RecordResultCopies(match, proof->result_copies);
     }
     match.regions.push_back(region.index);
     next_ = end;
@@ -959,6 +998,30 @@ ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
   return {std::move(live), observes_abrupt_write};
 }
 
+// A live copy uses the exact same value as the retained direct binding on
+// every original completion. Keep only the producers demanded by those exits.
+std::uint32_t RetainLiveResultCopies(PatternMatch& match, std::uint32_t remaining,
+    std::pmr::memory_resource* memory) {
+  if (!remaining || match.live_result_candidates.empty()) return remaining;
+  std::pmr::vector<bool> keep(match.result_copies.size(), false, memory);
+  for (const auto& binding : match.live_result_candidates) {
+    const auto at = std::ranges::find(match.registers, binding.slot);
+    Require(at != match.registers.end() && binding.copy < keep.size());
+    const auto bit = std::uint32_t{1} << (at - match.registers.begin());
+    if (!(remaining & bit)) continue;
+    keep[binding.copy] = true;
+    remaining &= ~bit;
+  }
+  for (std::size_t i = keep.size(); i-- > 0;) {
+    MethodTiming::Poll();
+    if (!keep[i]) continue;
+    const auto& transport = match.result_copies[i];
+    match.kept.push_back(transport.copy.instruction);
+    if (transport.source_copy) keep[*transport.source_copy] = true;
+  }
+  return remaining;
+}
+
 bool Inside(abc::CodeOffset pc, abc::CodeOffset begin, abc::CodeOffset end) {
   return pc.value > begin.value && pc.value < end.value;
 }
@@ -969,8 +1032,8 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
     const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes) {
   try {
     ArrayPatternBody result;
-    std::vector<PatternMatch> matches;
     ReplayContext replay(bytes);
+    std::vector<PatternMatch> matches;
     for (std::size_t i = 0; i < body.instructions.size(); ++i) {
       MethodTiming::Poll();
       const auto opcode = body.instructions[i].decoded.opcode;
@@ -1023,7 +1086,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
               std::find(match.normal_bindings.begin(), match.normal_bindings.end(), reg) != match.normal_bindings.end())
             remaining_live &= ~(std::uint32_t{1} << r);
         }
-        if (remaining_live) continue;
+        if (RetainLiveResultCopies(match, remaining_live, &replay.memory)) continue;
         const bool mixed_exit = std::any_of(match.close_exit_differences.begin(), match.close_exit_differences.end(),
             [&](const auto& difference) {
               const auto slot = std::find(match.registers.begin(), match.registers.end(), difference.slot);

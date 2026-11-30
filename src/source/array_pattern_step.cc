@@ -87,8 +87,12 @@ class StepReplay {
     Replay({false, false, {}});
     const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;
-    for (const auto& [reg, state] : slots_)
-      if (state.value == Kind::kElement && state.store) bindings_.emplace(reg, *state.store);
+    std::pmr::vector<ArrayStepResultCopy> copies(&memory_);
+    for (const auto& [reg, state] : slots_) {
+      if (state.value != Kind::kElement || !state.store) continue;
+      if (state.copy_source) copies.push_back({*state.store, reg, *state.copy_source});
+      else bindings_.emplace(reg, *state.store);
+    }
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}}) {
       Replay(done);
       Require(parameter_write_ == parameter);
@@ -99,7 +103,7 @@ class StepReplay {
         const auto store = [&]() -> std::optional<std::size_t> {
           std::optional<std::size_t> found;
           for (const auto& [reg, slot] : slots_) {
-            if (reg == rest_->array || slot.value != Kind::kCollector || !slot.store) continue;
+            if (reg == rest_->array || slot.value != Kind::kCollector || !slot.store || slot.copy_source) continue;
             Require(!found);
             found = slot.store;
           }
@@ -109,6 +113,7 @@ class StepReplay {
         else result_store_ = store;
       }
       std::erase_if(bindings_, [&](const auto& binding) { return Read(binding.first) != Kind::kUndefined; });
+      std::erase_if(copies, [&](const auto& copy) { return Read(copy.target) != Kind::kUndefined; });
     }
     ArrayStepProof proof;
     memory_.Observe(writes_.size() * sizeof(abc::RegisterId));
@@ -139,6 +144,22 @@ class StepReplay {
       Require(binding != bindings_.end());
       proof.binding = binding->second;
     } else if (bindings_.size() == 1) proof.binding = bindings_.begin()->second;
+    if (proof.binding && !copies.empty()) {
+      std::ranges::sort(copies, {}, &ArrayStepResultCopy::instruction);
+      const auto root = std::ranges::find_if(bindings_, [&](const auto& binding) { return binding.second == *proof.binding; });
+      Require(root != bindings_.end());
+      std::pmr::set<abc::RegisterId> bound(&memory_);
+      bound.insert(root->first);
+      memory_.Observe(copies.size() * sizeof(ArrayStepResultCopy));
+      proof.result_copies.reserve(copies.size());
+      for (const auto& copy : copies) {
+        MethodTiming::Poll();
+        if (copy.instruction <= *proof.binding || !bound.contains(copy.source)) continue;
+        bound.insert(copy.target);
+        proof.result_copies.push_back(copy);
+      }
+      memory_.Retain(proof.result_copies.capacity() * sizeof(ArrayStepResultCopy));
+    }
     memory_.Observe((writes_.size() + exhausted_.size()) * sizeof(abc::RegisterId) +
         abrupt_aliases.size() * sizeof(ArrayPatternAlias));
     proof.removed_writes.assign(writes_.begin(), writes_.end());
@@ -147,7 +168,12 @@ class StepReplay {
     return proof;
   }
 
-  struct Slot { Value value; std::optional<std::size_t> store; bool written = false; };
+  struct Slot {
+    Value value;
+    std::optional<std::size_t> store;
+    bool written = false;
+    std::optional<abc::RegisterId> copy_source = {};
+  };
 
   Value Incoming(abc::RegisterId reg) const {
     return {Kind::kExternal, input_.aliases.Origin(reg)};
@@ -283,7 +309,9 @@ class StepReplay {
                 result == (scenario.finishes ? Kind::kUndefined : Kind::kElement));
             parameter_write_ = *dest;
           }
-          slots_.insert_or_assign(*dest, Slot{result, from_acc ? std::optional{i} : std::nullopt, true});
+          const auto* copy = source ? std::get_if<abc::RegisterId>(source) : nullptr;
+          slots_.insert_or_assign(*dest, Slot{result, from_acc || copy ? std::optional{i} : std::nullopt, true,
+              copy ? std::optional{*copy} : std::nullopt});
         } else acc_ = result;
       } else if (const auto* thrown = std::get_if<ThrowOperation>(&op)) {
         Require(raised && thrown->kind == ThrowKind::kValue && Read(thrown->value) == Kind::kException &&

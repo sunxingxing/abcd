@@ -84,8 +84,14 @@ that it occurs only after the step's final observable event and writes the
 same parameter on all normal outcomes. Its successful value and exhausted
 `undefined` use the ordinary retained binding path. Hidden invocation slots
 are outside the declared parameter interval. The working body keeps the
-original store fed by the step result in the accumulator. A layout that needs
-a different retained carrier still needs a relocation proof.
+original store fed by the step result in the accumulator. The selected
+exception dispatch also locates a following step after transparent copies.
+A route that skips an earlier copy must still reach that same boundary and
+leave the same element, or undefined, in every retained binding. Step replay
+records which original copies are fed by its retained store, in physical
+instruction order. The existing exit-liveness check selects only demanded
+copies and their proven parents. An unrelated live value or an unresolved
+carrier still prevents the fold.
 
 Close checks the
 equivalent outcomes for the `return` getter, call and result validation, as
