@@ -17,18 +17,22 @@ struct ArrayStepInput {
   abc::RegisterId iterator, next, done, closed;
   bool needs_next;
   ArrayPatternAliases aliases;
+  // Exact undefined initialized by the pattern prelude before the first step.
+  std::optional<abc::RegisterId> initialized_undefined = {};
 };
 
 struct ArrayStepResultCopy {
   std::size_t instruction;
-  abc::RegisterId target, source;
+  abc::RegisterId target;
+  // An absent register denotes an original accumulator store of the step result.
+  std::optional<abc::RegisterId> source;
 };
 struct ArrayStepProof {
   // One existing StoreAccumulator site, when the step itself binds the value.
   std::optional<std::size_t> binding;
   bool accumulator_value = false;
-  // Order is the retained physical instruction order. Every copy is fed by
-  // the direct binding or by an earlier copy of exactly the same step value.
+  // Each retained transport receives the exact step value from the accumulator,
+  // the direct binding or an earlier transport in physical instruction order.
   std::vector<ArrayStepResultCopy> result_copies;
   std::vector<abc::RegisterId> removed_writes;
   std::vector<abc::RegisterId> normal_writes;
@@ -46,9 +50,10 @@ struct ArrayStepProof {
 
 struct ArrayRestStepInput {
   ArrayStepInput step;
-  abc::RegisterId array, index;
+  abc::RegisterId array;
   std::span<const abc::RegisterId> unit_values;
   std::function<bool(abc::RegisterId)> is_unit;
+  std::function<bool(abc::RegisterId)> is_zero;
 };
 struct ArrayRestStepProof {
   ArrayStepProof step;

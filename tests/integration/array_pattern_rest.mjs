@@ -10,6 +10,9 @@ const fixtures = {
   one: ['const [first, ...rest] = values; return [first, rest];', 1, [0]],
   elision: ['const [first, , third, ...rest] = values; return [first, third, rest];', 3, [0, 2]],
   caught: ['try { const [first, ...rest] = values; return [first, rest]; } catch (error) { return error; }', 1, [0]],
+  defaulted: ['const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest];', 3, [0, 1, 2]],
+  caughtDefault: ['try { const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest]; } catch (error) { return error; }', 3, [0, 1, 2]],
+  fixedDefault: ['const [first, second = void 0, third] = values; return [first, second, third];', 3, [0, 1, 2]],
 };
 const captured = `
   const [first, ...rest] = {
@@ -17,6 +20,11 @@ const captured = `
   };
   return [first, rest];
 `;
+const unsupported = {
+  captured,
+  replacement: 'const [first, second = 44, third, ...rest] = values; return [first, second, third, rest];',
+  effectful: 'const [first, second = capture(), third, ...rest] = values; return [first, second, third, rest];',
+};
 
 const failures = Object.fromEntries(['next', 'done', 'value', 'set', 'lookup', 'call'].map(
   site => [site, new Error(site)]
@@ -34,7 +42,7 @@ function expected(values, prefix, selected) {
   return prefix ? [...selected.map(k => fixed[k]), rest] : rest;
 }
 
-function observe(invoke, hasPrefix, {length, failure, index, close, access}) {
+function observe(invoke, hasPrefix, {length, failure, index, close, access, undefinedAt, fixed}) {
   let trace = '';
   const values = {
     [Symbol.iterator]() {
@@ -58,7 +66,7 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access}) {
               get value() {
                 trace += `value:${at};`;
                 if (at === index && failure === 'value') throw failures.value;
-                return 10 + at;
+                return at === undefinedAt ? undefined : 10 + at;
               },
             };
           };
@@ -104,6 +112,7 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access}) {
     const error = Object.keys(failures).find(key => result === failures[key]);
     return {trace, completion, error: error ?? result.name};
   }
+  if (fixed) return {trace, completion, values: result};
   const rest = hasPrefix ? result.at(-1) : result;
   const slots = Array.from({length: rest.length}, (_, k) =>
     Object.hasOwn(rest, k) ? rest[k] : 'missing');
@@ -154,7 +163,8 @@ function checkWrongIndex(out) {
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-array-rest-'));
 let comparisons = 0;
 try {
-  for (const [name, body] of [...Object.entries(fixtures).map(([name, fixture]) => [name, fixture[0]]), ['captured', captured]]) {
+  for (const [name, body] of [...Object.entries(fixtures).map(([name, fixture]) => [name, fixture[0]]),
+    ...Object.entries(unsupported)]) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, `export function run(values, capture) { ${body} }\n`);
     for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
@@ -164,7 +174,7 @@ try {
         `--opt-level=${opt}`, `--output=${out}.abc`, input]);
       execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
       const record = recordAt(out);
-      if (name === 'captured') {
+      if (Object.hasOwn(unsupported, name)) {
         assertProtocolRefusal(record, label, 2);
         continue;
       }
@@ -172,20 +182,33 @@ try {
       if (name === 'only' && api === 18 && opt === 2) checkWrongIndex(out);
       const recovered = await import(pathToFileURL(join(out, record.source)).href);
       const [, prefix, selected] = fixtures[name];
+      if (name === 'fixedDefault') {
+        const baseline = values => {
+          const [first, second = void 0, third] = values;
+          return [first, second, third];
+        };
+        for (const length of [0, 1, 2, 3, 6]) for (const undefinedAt of [undefined, 1]) {
+          const options = {length, close: 'normal', access: 'ordinary', undefinedAt, fixed: true};
+          assert.deepEqual(observe(recovered.run, true, options), observe(baseline, true, options), label);
+          ++comparisons;
+        }
+        continue;
+      }
       const baseline = values => {
-        if (name !== 'caught') return expected(values, prefix, selected);
+        if (name !== 'caught' && name !== 'caughtDefault') return expected(values, prefix, selected);
         try { return expected(values, prefix, selected); } catch (error) { return error; }
       };
       for (const length of [0, 1, 3, 6])
         for (const failure of [undefined, 'next', 'primitive', 'done', 'value'])
           for (const index of [0, prefix, prefix + 1])
             for (const close of ['absent', 'null', 'noncallable', 'lookup', 'call', 'primitive', 'normal'])
-              for (const access of ['ordinary', 'ignore', 'readonly', 'throw']) {
-                const options = {length, failure, index, close, access};
-                assert.deepEqual(observe(recovered.run, !!prefix, options), observe(baseline, !!prefix, options),
-                  `${label}: ${JSON.stringify(options)}`);
-                ++comparisons;
-              }
+              for (const access of ['ordinary', 'ignore', 'readonly', 'throw'])
+                for (const undefinedAt of name === 'defaulted' || name === 'caughtDefault' ? [undefined, 1] : [undefined]) {
+                  const options = {length, failure, index, close, access, undefinedAt};
+                  assert.deepEqual(observe(recovered.run, !!prefix, options), observe(baseline, !!prefix, options),
+                    `${label}: ${JSON.stringify(options)}`);
+                  ++comparisons;
+                }
     }
   }
   const native = values => { const [...rest] = values; return rest; };
