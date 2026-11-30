@@ -769,7 +769,7 @@ void CheckCaptureAfterReplacingEntry() {
   test::Check(check() == EnvironmentCaptureAncestry::kPreserveChain);
 }
 
-std::uint64_t CheckCaptureTransition(std::size_t padding) {
+std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   std::vector<std::uint8_t> bytes(padding, byte(Op::kNOP));
@@ -782,6 +782,7 @@ std::uint64_t CheckCaptureTransition(std::size_t padding) {
   bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kCALLARG0_IMM8), 0,
       byte(Op::kRETURNUNDEFINED)});
   const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
+  if (!pop) bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
   bytes.push_back(byte(Op::kPOPLEXENV));
   const auto back = static_cast<std::uint16_t>(0 - bytes.size());
   bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), static_cast<std::uint8_t>(back),
@@ -816,6 +817,19 @@ std::uint64_t CheckCaptureTransition(std::size_t padding) {
   const EnvironmentFrameEdge transitions[]{on_throw(call), on_throw(call + kCallBytes)};
   const ExceptionNodeId commits[]{phase(gate, ExceptionPhase::kCommit)};
   const ExceptionNodeId sites[]{phase(read, ExceptionPhase::kBefore), transitions[0].source};
+  if (!pop) {
+    // Re-entering the loop can encounter the same two throwing operations
+    // arbitrarily often without changing the captured chain.
+    const auto replayed = ProveEnvironmentCaptureTransition(flow, transitions, {}, sites);
+    const auto* repeated = std::get_if<EnvironmentCaptureTransitionProof>(&replayed);
+    test::Check(repeated && repeated->sites.size() == 2);
+    for (const auto& site : repeated->sites) {
+      test::Check(site.before_transition && site.after_transition &&
+          site.before_transition->locals == 0 && site.after_transition->locals == 0 &&
+          site.before_transition->outer == CapturedDepth{0} && site.after_transition->outer == CapturedDepth{0});
+    }
+    return repeated->work;
+  }
   const auto result = ProveEnvironmentCaptureTransition(flow, transitions, commits, sites);
   const auto& proof = std::get<EnvironmentCaptureTransitionProof>(result);
   test::Check(proof.sites.size() == 2 && proof.sites[0].phase == sites[0]);
@@ -1653,6 +1667,9 @@ int main() {
   const auto capture_200 = CheckCaptureTransition(200);
   const auto capture_201 = CheckCaptureTransition(201);
   test::Check(CheckCaptureTransition(402) < 3 * std::max(capture_200, capture_201));
+  const auto repeated_200 = CheckCaptureTransition(200, false);
+  const auto repeated_201 = CheckCaptureTransition(201, false);
+  test::Check(CheckCaptureTransition(402, false) < 3 * std::max(repeated_200, repeated_201));
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckConditionalFrameRoutes(padding);
   for (const auto padding : {0U, 200U, 201U, 402U}) {
     for (const int delta : {-1, 0, 1}) CheckCaptureRouteCycle(padding, delta);

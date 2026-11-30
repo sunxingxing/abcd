@@ -109,6 +109,21 @@ void ReceiverCopies() {
   Check(!prove());
   phases[3].selected_read = true;
   Check(prove());
+  // The comparison's nominal exceptional arc would bypass both copies.
+  // Neither receiver dominance nor selection may follow a proved dead edge.
+  const auto ordinal = flow.nodes[3].successor_count;
+  connect(3, 11);
+  flow.nodes[3].successors[ordinal].kind = ExceptionArcKind::kException;
+  Check(!prove());
+  phases[3].inactive_edges |= 1U << ordinal;
+  Check(prove());
+  flow.nodes[3].successors[ordinal].target = {10};
+  const EdgeId inactive{static_cast<unsigned>(graph.edges.size())};
+  graph.edges.push_back({{3}, {10}, FlowEdgeKind::kException, ordinal});
+  graph.uses.push_back({phi, OperandRole::kInput, ReadPurpose::kOperand, old, IncomingKey{inactive}});
+  Check(prove()); // A dead phi input still names a reachable Before phase.
+  phases[3].inactive_edges = 0;
+  Check(!prove());
 }
 }  // namespace
 

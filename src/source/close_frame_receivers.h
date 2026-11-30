@@ -7,8 +7,11 @@
 namespace abcd::source {
 class TreeCheckBudget;
 struct CloseFramePhase {
-  std::uint8_t marker_edges = 0, transition_edges = 0, reached = 0;
+  std::uint8_t marker_edges = 0, transition_edges = 0, inactive_edges = 0, reached = 0;
   bool blocked_commit = false, transition_target = false, selected_read = false;
+  [[nodiscard]] bool Inactive(std::uint8_t successor) const {
+    return successor < analysis::kMaxNormalSuccessors && (inactive_edges & (1U << successor)) != 0;
+  }
 };
 struct CloseReceiverUse {
   analysis::ExceptionNodeId before;

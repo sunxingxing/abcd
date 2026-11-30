@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · `BasePermissionStrategy/24770` 的关闭帧（2026-11-30）
+
+- 第 86 个样本的唯一部分记录是 `getReasonInner`（25192）。关闭结果检查
+  PC 438 抛出后到达 PC 452，处理器成功完成则在 PC 608 弹栈，随后从 PC 609
+  回到 PC 33 取下一项。相同关闭区间可以在后续迭代再次执行。
+- **共性与适用范围。** 帧求解的后态表示已经越过至少一次关闭异常边，
+  再次经过异常边时仍按原相位执行 push/pop 和合流。每个相位、每类状态仍
+  最多因到达和分歧更新两次，继续复用同一份原始相位图。源码标记、深度和
+  接收者可用性统一使用已证明不可抛比较的实际边身份。操作数 Phi 的不可达
+  来边按来源、后继序号和目标核对，遇到仍可执行的旧值继续拒绝。
+- **等价类与反例。** 回归覆盖重复失败后帧链稳定、每轮 push/pop 相抵、
+  持续消费外层帧以及不可抛比较的名义来边绕过接收者定义或带来旧 Phi 值。
+  200/201/402 个填充指令的测试验证原有线性界。定向 CTest 8/8。
+- **仍待恢复。** 真实记录经过重复关闭后，PC 73 前的整个帧链确实有多种
+  来路。PC 73 写本轮新建的局部槽，PC 478 则按深度 1 访问日志标签，取值
+  依赖实际父帧。下一步需让发射验证对这些操作分别核对真实槽，而不能在
+  合流处选一份代表链。当前保留带 `INCOMPLETE` 的不可执行源码。
+- 同构建替换三个翻译单元为 `cb3553d0` 的匹配复验为 74 完整、10 仅结构、
+  1 部分。原 74 份完整源码、1 份部分源码及其两个位置表逐字节不变。
+  正式 8 worker 与调试单 worker 的 75 份源码也一致。投影 2,149、初始化
+  2,133、活跃性 2,821、关闭入口 51、关闭求解 39、端口求解 4 次均不变。
+  单轮约 0.945→0.941 秒，峰值 RSS 39,714,816→40,337,408 字节。
+
+[第二次关闭的真实来边](../../../artifacts/build/repo-mixed-loop-stages/permission-path-trace.log) ·
+[帧链观察点](../../../artifacts/build/repo-mixed-loop-stages/permission-observations.log) ·
+[同文件匹配验证](../../../artifacts/build/repo-mixed-loop-stages/permission-frame-main.log) ·
+[定向回归](../../../artifacts/build/repo-mixed-loop-stages/permission-final-ctest.log)
+
 ## 外部动态语料顺序修复 · `f0863/25840 KAccountAcctProtocolImpl`（2026-11-30）
 
 - `refreshGrantToken`（26436）原 PC 488 的选择写入日志字面量字段。较早的

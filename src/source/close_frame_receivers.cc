@@ -10,8 +10,9 @@ namespace {
 // A unanimous SSA phi can still carry an older dynamic instance of its input.
 // Check each reachable copy and phi input at its own use after the transition.
 // Share the traversal across consumers and expand each value at most once.
-bool FreshOperands(const ValueProgram& graph, const DominatorTree& dom, std::span<const CloseFramePhase> routes,
-                   std::span<const CloseReceiverUse> cuts, TreeCheckBudget& budget) {
+bool FreshOperands(const ExceptionFlow& flow, const ValueProgram& graph, const DominatorTree& dom,
+                   std::span<const CloseFramePhase> routes, std::span<const CloseReceiverUse> cuts,
+                   TreeCheckBudget& budget) {
   RecoveryScratch scratch(budget);
   std::pmr::vector<std::uint8_t> expanded(graph.values.size(), 0, &scratch);
   std::pmr::vector<ValueId> pending(&scratch);
@@ -67,7 +68,18 @@ bool FreshOperands(const ValueProgram& graph, const DominatorTree& dom, std::spa
       const auto& use = graph.uses[u->value];
       const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
       const auto* input = std::get_if<ValueId>(&use.operand);
-      if (!edge || !input || !demand(*input, graph.phases[graph.edges[edge->value].source.value].input)) return false;
+      if (!edge || !input) return false;
+      const auto& incoming = graph.edges[edge->value];
+      const auto source = graph.phases[incoming.source.value].input;
+      if (routes[source.value].Inactive(incoming.successor)) {
+        const auto& node = flow.nodes[source.value];
+        if (incoming.successor >= node.successor_count) return false;
+        const auto& arc = node.successors[incoming.successor];
+        if (incoming.kind != FlowEdgeKind::kException || arc.kind != ExceptionArcKind::kException ||
+            arc.target != graph.phases[incoming.target.value].input) return false;
+        continue;
+      }
+      if (!demand(*input, source)) return false;
     }
   }
   return true;
@@ -100,7 +112,7 @@ struct CloseReceiverAdjacency {
     const auto& node = flow.nodes[from];
     std::size_t count = 0;
     for (std::uint8_t edge = 0; edge < node.successor_count; ++edge)
-      count += !routes[node.successors[edge].target.value].blocked_commit;
+      count += !routes[from].Inactive(edge) && !routes[node.successors[edge].target.value].blocked_commit;
     return count;
   }
   BlockId Target(std::uint32_t from, std::size_t ordinal) const {
@@ -111,7 +123,7 @@ struct CloseReceiverAdjacency {
     const auto& node = flow.nodes[from];
     for (std::uint8_t edge = 0; edge < node.successor_count; ++edge) {
       const auto dest = node.successors[edge].target.value;
-      if (!routes[dest].blocked_commit && ordinal-- == 0) return {dest};
+      if (!routes[from].Inactive(edge) && !routes[dest].blocked_commit && ordinal-- == 0) return {dest};
     }
     return {UINT32_MAX};  // The builder uses only ordinals smaller than Count.
   }
@@ -141,7 +153,7 @@ bool VerifyCloseReceivers(const ExceptionFlow& flow, const ValueProgram& graph, 
   if (!dom) return false;
   budget.Admit(dom->work.allocated_bytes, 1);
   budget.Step(dom->work.steps);
-  return FreshOperands(graph, *dom, routes, cuts, budget);
+  return FreshOperands(flow, graph, *dom, routes, cuts, budget);
 }
 
 }  // namespace abcd::source
