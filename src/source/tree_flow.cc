@@ -58,8 +58,6 @@ class FlowCheck {
   std::pmr::vector<std::optional<StmtId>> switch_statements_{&scratch_};
   struct IterationPayloadCheck {ForOfExitPayload expected;ExprId expression;TreeLocation location;};
   std::pmr::vector<IterationPayloadCheck> iteration_payloads_{&scratch_};
-  std::size_t iteration_payload_count_=0;
-  bool sealing_iteration_payloads_=false;
   mutable TreeLocation location_;
   struct LocationScope {
     const FlowCheck& owner; TreeLocation previous;
@@ -351,8 +349,16 @@ class FlowCheck {
               std::optional<ExprId> value;
               if(close->pending.kind==analysis::PendingCompletionKind::kReturn){const auto* returned=std::get_if<ReturnStmt>(&syntax);Require(returned,Error::kPlacement);value=returned->value;}
               else {const auto* thrown=std::get_if<ThrowStmt>(&syntax);Require(thrown,Error::kPlacement);value=thrown->value;}
-              Require(value && iteration_->closes[cursor->value]->payload,Error::kPlacement);
-              IterationPayload(*iteration_->closes[cursor->value]->payload,*value);
+              const auto& completion = *iteration_->closes[cursor->value];
+              Require(value && completion.payload, Error::kPlacement);
+              // The current control arm can precede another arm that supplies
+              // the same Phi. Seal payloads after witnessing all edge copies.
+              auto witness = location_;
+              witness.control = *cursor;
+              witness.edge = completion.edge;
+              witness.expression = *value;
+              witness.statement = statement;
+              iteration_payloads_.push_back({*completion.payload, *value, witness});
               flow_.for_of->closes[cursor->value]=statement;
             }
             if(close->pending.kind==analysis::PendingCompletionKind::kBreak && iteration_->single_pass && iteration_->single_pass->scopes[close->protocol.value]) {
@@ -504,10 +510,10 @@ class FlowCheck {
     if (enumeration_) edges_->Forwarded(*enumeration_);
     if(iteration_)edges_->ProtocolOwned(*iteration_);
     edges_->Finish();
-    sealing_iteration_payloads_=true;
-    for(std::size_t p=0;p<iteration_payload_count_;++p) {
-      budget_.Step();const auto& check=iteration_payloads_[p];LocationScope location(*this,check.location);
-      IterationPayload(check.expected,check.expression);
+    for (const auto& check : iteration_payloads_) {
+      budget_.Step();
+      LocationScope location(*this, check.location);
+      VerifyIterationPayload(check.expected, check.expression);
     }
     if (iteration_) {
       VerifyIterationInputs();
@@ -2063,15 +2069,7 @@ class FlowCheck {
     }
     Require(count == tree_.properties.size(), Error::kPlacement);
   }
-  void IterationPayload(const ForOfExitPayload& expected,ExprId id) {
-    if(iteration_ && (iteration_->completion_ports || iteration_->continuations || !iteration_->close_stages.transfers.empty()) && !sealing_iteration_payloads_) {
-      // Control traversal schedules arms after their join. Defer identity
-      // queries until ALL actual phi/catch/snapshot assignments are witnessed;
-      // no successful builder binding is borrowed and no check is dropped.
-      if(iteration_payloads_.empty())ScratchArray(iteration_payloads_,graph_.ops.size()+control_.nodes.size());
-      Require(iteration_payload_count_<iteration_payloads_.size(),Error::kResourceLimit);
-      iteration_payloads_[iteration_payload_count_++]={expected,id,location_};return;
-    }
+  void VerifyIterationPayload(const ForOfExitPayload& expected, ExprId id) {
     Require(id.value<tree_.expressions.size(),Error::kPlacement);
     if(const auto* v=std::get_if<analysis::ValueId>(&expected)) {
       auto value=evaluation_.aliases.empty()?*v:evaluation_.aliases[v->value];
@@ -2130,7 +2128,7 @@ class FlowCheck {
       const auto operand = ResolveEvaluationOperand(evaluation_, graph_.uses[use.value].operand);
       const auto* value = std::get_if<analysis::ValueId>(&operand);
       Require(expression && value, Error::kPlacement);
-      IterationPayload(ForOfExitPayload{*value}, *expression);
+      VerifyIterationPayload(ForOfExitPayload{*value}, *expression);
     }
   }
   StmtId IterationBreakTarget(std::uint32_t i, ControlId transfer) const {
