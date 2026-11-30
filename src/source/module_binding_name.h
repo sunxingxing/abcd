@@ -24,8 +24,9 @@ struct ModuleBindingNames {
 enum class ModuleBindingNameError : std::uint8_t { kName, kResourceLimit, kWorkLimit };
 using ModuleBindingNameFailure = std::variant<ModuleBindingNameError, abc::MetadataError>;
 // Derive the same slot spelling for record stores and nested reads from the
-// complete metadata inventory. Valid binding identifiers retain their spelling;
-// non-source metadata names receive disjoint, slot-based aliases. Guards
+// complete metadata inventory. Keep each valid identifier on one VM slot,
+// preferring local declarations. Conflicts and non-source names receive
+// disjoint aliases. Renaming a named slot preserves its declaration form. Guards
 // still compare original wire names before this adapter is consulted.
 [[nodiscard]] std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingNames(
     const corpus::AbcFile& file, const abc::Header& header, const abc::ModuleInfo& module,

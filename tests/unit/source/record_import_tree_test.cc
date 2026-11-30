@@ -24,7 +24,7 @@ using namespace abcd;
 void Check(bool value, std::source_location at = std::source_location::current()) {
   if (!value) { std::cerr << "check failed at " << at.line() << '\n'; std::abort(); }
 }
-enum class FixtureCase { kValid, kCleanupEntry, kCleanupOverwrite, kBindingCollision, kExportCollision, kBranch, kArmStore, kFunction, kCapture, kCapturedDefault, kCapturedUnusedDefault, kStringDefault, kPublishedCapture, kReentrantCapture, kPublishedCaptureV1, kPublishedBadSlot, kLocalFunction, kClassFunction, kClassCapture, kGlobal, kGlobalShadow, kGlobalLocalShadow, kAnonymous, kAnonymousFunction, kAnonymousSingleClass, kAnonymousClassRead, kClassCell, kClassNamedCell, kClassNamedShadow, kClassCellHole, kClassCellUninitialized, kUnknownName, kClassBinding, kClassBindingMismatch, kClassBindingAssignment, kModuleWriter, kModuleWriterBranch, kModuleWriterEarly, kModuleWriterLiteral, kModuleWriterCatch, kModuleWriterParentBranch, kModuleWriterParentBranchCatch, kModuleWriterParentBranchRaw, kModuleWriterParentBranchRawCatch };
+enum class FixtureCase { kValid, kCleanupEntry, kCleanupOverwrite, kBindingCollision, kBindingGuardMismatch, kExportCollision, kBranch, kArmStore, kFunction, kCapture, kCapturedDefault, kCapturedUnusedDefault, kStringDefault, kPublishedCapture, kReentrantCapture, kPublishedCaptureV1, kPublishedBadSlot, kLocalFunction, kClassFunction, kClassCapture, kGlobal, kGlobalShadow, kGlobalLocalShadow, kAnonymous, kAnonymousFunction, kAnonymousSingleClass, kAnonymousClassRead, kClassCell, kClassNamedCell, kClassNamedShadow, kClassCellHole, kClassCellUninitialized, kUnknownName, kClassBinding, kClassBindingMismatch, kClassBindingAssignment, kModuleWriter, kModuleWriterBranch, kModuleWriterEarly, kModuleWriterLiteral, kModuleWriterCatch, kModuleWriterParentBranch, kModuleWriterParentBranchCatch, kModuleWriterParentBranchRaw, kModuleWriterParentBranchRawCatch };
 enum class DirectDefault { kAbsent, kFunction, kClass };
 enum class ClassDeclarationCase { kAbsent, kSafe, kOuterRead, kDerived, kDerivedNameConflict };
 std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool inspect_prefix = false,
@@ -82,7 +82,9 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   const auto snapshot_export = kTextBase + static_cast<std::uint32_t>(texts.size()) * kTextStride;
   if (anonymous) text(snapshot_export, "snapshot");
   bytes[kTypes] = 5; // Pinned dynamic i32 record field type.
-  const std::array<Name, 4> guards{Name::kInput, Name::kNamespace, Name::kAnswer, Name::kMutate};
+  const std::array<Name, 4> guards{
+      mode == FixtureCase::kBindingCollision ? Name::kAnswer : Name::kInput,
+      Name::kNamespace, Name::kAnswer, Name::kMutate};
   for (std::size_t i = 0; i < guards.size(); ++i) word(kPool + i * sizeof(std::uint32_t), name(guards[i]));
   if (global) {
     text(kTextBase + texts.size() * kTextStride, "external");
@@ -121,7 +123,9 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
   };
   emit(0); emit(kRequests.size()); for (const auto offset : kRequests) emit(offset);
   emit(3); // Value, mutator, and an unused default import all keep their bindings.
-  emit(name(mode == FixtureCase::kBindingCollision ? Name::kAnswer : Name::kInput)); emit(name(Name::kValue)); request(1);
+  const bool binding_collision =
+      mode == FixtureCase::kBindingCollision || mode == FixtureCase::kBindingGuardMismatch;
+  emit(name(binding_collision ? Name::kAnswer : Name::kInput)); emit(name(Name::kValue)); request(1);
   emit(name(Name::kMutate)); emit(name(Name::kMutate)); request(1);
   emit(name(Name::kUnused)); emit(name(Name::kDefault)); request(1);
   emit(1); emit(name(Name::kNamespace)); request(1);
@@ -548,8 +552,10 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     Check(std::get<source::RecordProgramFailure>(result).kind == source::RecordProgramError::kInitializer);
     Check(unlink(path) == 0); return {};
   }
-  if (mode == FixtureCase::kBindingCollision || mode == FixtureCase::kExportCollision) {
-    Check(std::get<source::RecordProgramFailure>(result).kind == source::RecordProgramError::kExport);
+  if (mode == FixtureCase::kBindingGuardMismatch || mode == FixtureCase::kExportCollision) {
+    Check(std::get<source::RecordProgramFailure>(result).kind ==
+        (mode == FixtureCase::kExportCollision ? source::RecordProgramError::kExport :
+                                                  source::RecordProgramError::kModule));
     Check(unlink(path) == 0); return {};
   }
   if (const auto* error = std::get_if<source::RecordProgramFailure>(&result))
@@ -558,6 +564,11 @@ std::string Recover(FixtureCase mode, abc::ProfileId profile = abc::ProfileId::k
     std::cerr << "route refusal " << unsigned(error->failure.reason) << '\n';
   Check(std::holds_alternative<source::PrintedSource>(result));
   Check(std::get<source::PrintedSource>(result).contract == identity.contract);
+  if (mode == FixtureCase::kBindingCollision) {
+    const auto text = std::get<source::PrintedSource>(result).text.View();
+    Check(text.find("value as $default$import0") != std::string_view::npos);
+    Check(text.find("let answer = $default$import0;") != std::string_view::npos);
+  }
   if (cleanup_entry) {
     const auto& sites = std::get<source::PrintedSource>(result).environment_cleanup;
     Check(sites.size() == 2 && sites[0].pc.value == cleanup_handler &&
@@ -701,6 +712,6 @@ int main(int argc, char** argv) {
   Recover(FixtureCase::kClassCapture); Recover(FixtureCase::kClassFunction); Recover(FixtureCase::kFunction); Recover(FixtureCase::kCapture); Recover(FixtureCase::kLocalFunction);
   Recover(FixtureCase::kGlobal); Recover(FixtureCase::kGlobalShadow); Recover(FixtureCase::kGlobalLocalShadow);
   Recover(FixtureCase::kBranch); Recover(FixtureCase::kArmStore);
-  Recover(FixtureCase::kBindingCollision); Recover(FixtureCase::kExportCollision);
+  Recover(FixtureCase::kBindingCollision); Recover(FixtureCase::kBindingGuardMismatch); Recover(FixtureCase::kExportCollision);
   if (argc > 1) std::cout << source;
 }

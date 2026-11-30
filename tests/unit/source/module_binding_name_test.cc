@@ -55,11 +55,14 @@ std::uint64_t Run(std::size_t count, bool invalid = false) {
   const auto& result = std::get<ModuleBindingNames>(built);
   Check(result.imports.size() == count + 2 && result.import_evidence.size() == count + 2);
   Check(result.imports.front() == u"$default$$$$$import0");
-  Check(result.imports.back() == u"$default$$$$user");
-  Check(result.import_evidence.front() == NameEvidence::kSynthesized && result.import_evidence.back() == NameEvidence::kMetadata);
+  const auto renamed_index = std::to_string(count + 1);
+  Check(result.imports.back() == u"$default$$$$$import" + std::u16string(renamed_index.begin(), renamed_index.end()));
+  Check(result.import_evidence.front() == NameEvidence::kSynthesized &&
+        result.import_evidence.back() == NameEvidence::kRenamedModuleSlot);
   Check(result.imports[count] != result.locals[2]);
   Check(result.locals.size() == 5 && result.evidence.size() == 5);
-  Check(result.locals[0] == result.locals[3] && result.locals[1] == u"$default$$$$user");
+  Check(result.locals[0] == std::u16string(count, u'a') && result.locals[1] == u"$default$$$$user");
+  Check(result.locals[3] == u"$default$$$$$3" && result.evidence[3] == NameEvidence::kRenamedModuleSlot);
   Check(result.locals[2] == u"$default$$$$$2" && result.locals[4] == u"$default$$$$$4");
   Check(result.evidence[0] == NameEvidence::kMetadata && result.evidence[2] == NameEvidence::kSynthesized);
   Check(std::all_of(result.rows.begin(), result.rows.begin() + count, [](auto slot) { return slot == 0; }));

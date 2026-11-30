@@ -112,7 +112,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const auto module = context.ForOwner(file, record.offset);
     if (!module) return fail_with(Error::kModule, RecordModuleProofError::kOwner);
     const ModuleOwnerId owner{record.offset.value};
-    auto enclosed = ModuleEnclosure::Build(file, header, context, identity, owner, {budget.bytes});
+    ModuleBindingNames local_names;
+    auto enclosed = ModuleEnclosure::Build(file, header, context, identity, owner, {budget.bytes}, &local_names);
     auto* enclosure = std::get_if<ModuleEnclosure>(&enclosed);
     if (!enclosure) {
       const auto error = std::get<ModuleEnclosureError>(enclosed);
@@ -132,24 +133,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const auto* slots = std::get_if<ModuleExports>(&exports);
     if (!slots) return fail_from(Error::kExport, exports);
     retain(slots->RetainedBytes());
-    auto named = ResolveModuleBindingNames(file, header, *module, {budget.bytes});
-    const auto* local_names = std::get_if<ModuleBindingNames>(&named);
-    if (!local_names) return std::visit([&](auto error) -> RecordSourceResult {
-      using T = decltype(error);
-      if (error == T::kResourceLimit) return fail_with(Error::kResourceLimit, error);
-      if constexpr (std::is_same_v<T, abc::MetadataError>) {
-        if (error == T::kFileChanged) return fail_with(Error::kFileChanged, error);
-        if (error == T::kRead) return fail_with(Error::kRead, error);
-      } else if (error == T::kWorkLimit) {
-        return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
-      }
-      return fail_with(Error::kExport, error);
-    }, std::get<ModuleBindingNameFailure>(named));
-    retain(local_names->allocated_bytes);
-    if (local_names->locals.size() != slots->slot_count() ||
-        local_names->rows.size() != slots->Aliases().size()) return fail(Error::kExport);
-    for (std::size_t row = 0; row < local_names->rows.size(); ++row)
-      if (local_names->rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
+    if (local_names.locals.size() != slots->slot_count() ||
+        local_names.rows.size() != slots->Aliases().size()) return fail(Error::kExport);
+    for (std::size_t row = 0; row < local_names.rows.size(); ++row)
+      if (local_names.rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
     // The phased root owns real handler arrivals and the successful Commit
     // of a Sendable module environment allocation. The class index limits
     // the latter census to actual Sendable class creators.
@@ -266,8 +253,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       retain(4 * (name.size() + 1) * sizeof(char16_t));
       names.emplace_back(name.begin(), name.end());
     }
-    for (std::size_t slot = 0; slot < local_names->locals.size(); ++slot) {
-      const auto& name = local_names->locals[slot];
+    for (std::size_t slot = 0; slot < local_names.locals.size(); ++slot) {
+      const auto& name = local_names.locals[slot];
       retain(4 * (name.size() + 1) * sizeof(char16_t));
       names.push_back(name);
     }
@@ -402,7 +389,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       syntax.modules.push_back({{owner, {static_cast<std::uint32_t>(symbol)}},
           {static_cast<std::uint32_t>(constants->names.size())},
           local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly,
-          local ? local_names->evidence[symbol - external] : enclosure->Evidence()[symbol], local});
+          local ? local_names.evidence[symbol - external] : enclosure->Evidence()[symbol], local});
       constants->names.push_back(names[symbol]);
     }
     auto bound = BindModuleAliases(file, header, index, function->input, function->values,
@@ -520,7 +507,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // First-store declarations and slot/name correspondence above establish
     // the enclosing native record bindings before preparing class descendants.
     class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
-    class_scope.module_local_evidence = local_names->evidence;
+    class_scope.module_local_evidence = local_names.evidence;
     // File-level occurrence indexes are borrowed across records. Never rescan
     // the whole ABC for every class or use a detached class as a body fallback.
     const auto class_failure = [&](const ClassTreeFailure& failure, std::optional<analysis::OpId> creation) -> RecordSourceResult {
@@ -709,7 +696,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto& symbol = result->tree.symbols[alias.symbol.value];
       if (alias.local != local || alias.access != (local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly) ||
           symbol.kind != (local ? BindingKind::kLocal : BindingKind::kModule) ||
-          symbol.evidence != (local ? local_names->evidence[slot - external] : enclosure->Evidence()[slot]) ||
+          symbol.evidence != (local ? local_names.evidence[slot - external] : enclosure->Evidence()[slot]) ||
           symbol.name.value >= result->tree.names.size() ||
           result->tree.names[symbol.name.value] != names[slot]) return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
     }
@@ -794,7 +781,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       // module enclosure while the family is built.
       class_scope.module_enclosure = enclosure;
       class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
-      class_scope.module_local_evidence = local_names->evidence;
+      class_scope.module_local_evidence = local_names.evidence;
       if (family->sendable_slots && family->sendable_slots->readers &&
           std::ranges::any_of(family->sendable_slots->readers->slots, [](auto read) { return read != 0; })) {
         const auto& module_slots = *family->sendable_slots;
@@ -841,7 +828,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
               retain((local.size() + 1) * sizeof(char16_t));
               class_local_names.push_back(local);
             }
-            class_local_evidence.assign(local_names->evidence.begin(), local_names->evidence.end());
+            class_local_evidence.assign(local_names.evidence.begin(), local_names.evidence.end());
             used.reserve(count);
           }
           const auto slot = external + class_local_names.size();
@@ -898,7 +885,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           const auto& symbol = root.symbols[alias.symbol.value];
           const auto local = slot - external;
           if (!alias.local || alias.access != ModuleAccess::kMutable || symbol.kind != BindingKind::kLocal ||
-              symbol.evidence != local_names->evidence[local] || declarations[local] != Declaration::kAbsent ||
+              symbol.evidence != local_names.evidence[local] || declarations[local] != Declaration::kAbsent ||
               symbol_slots[alias.symbol.value] ||
               symbol.name.value >= root.names.size() || root.names[symbol.name.value] != names[slot])
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
@@ -948,7 +935,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto slot = external + local.value;
       const auto users = std::count_if(aliases.begin(), aliases.end(),
           [&](const auto& alias) { return alias.slot == local; });
-      if (local_names->evidence[local.value] == NameEvidence::kSynthesized && users == 1) {
+      if (local_names.evidence[local.value] == NameEvidence::kSynthesized && users == 1) {
         const auto& root = module_family ? module_family->members[module_family->root.value].tree : result->tree;
         const ModuleSymbol target{owner, {static_cast<std::uint32_t>(slot)}};
         std::optional<SymbolId> symbol;

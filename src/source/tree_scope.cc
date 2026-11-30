@@ -10,7 +10,7 @@ using Error = TreeStructureError;
 bool ValidEvidence(NameEvidence evidence) {
   switch (evidence) {
     case NameEvidence::kMetadata: case NameEvidence::kDebugRange:
-    case NameEvidence::kSynthesized: return true;
+    case NameEvidence::kSynthesized: case NameEvidence::kRenamedModuleSlot: return true;
   }
   return false;
 }
