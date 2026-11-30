@@ -30,11 +30,14 @@
   31,621,120 字节以内。本轮以重点文件和夹具验证，未跑 Ark VM 或外部全量。
 - **顺序续接。** 当前引擎复扫 `f0717/f0718/f0720` 无拒绝或部分记录。
   下一条为 `f0721/8942`（`MinorsUtil`），方法 9319 在异常相位的表达式
-  组合顺序重放失败于 `Composition::Compose`。
+  组合顺序重放失败于 `Composition::Compose`。原始 PC 477 的对象字面量
+  分配（工作 PC 451，操作 166）仍在组合计划中，但重放没有找到该字面量
+  的整体区间，按普通分配排除。需追踪计划构造与重放的字面量归属交接。
 
 [语料与性能对照](../../../artifacts/build/sendable-type-review/f0715-capture-verify.log)
 · [回归与行为对照](../../../artifacts/build/sendable-type-review/f0715-capture-final-tests.log)
 · [下一条调用栈](../../../artifacts/build/sendable-type-review/f0721-8942-throw.log)
+· [下一条首个失败检查](../../../artifacts/build/sendable-type-review/f0721-8942-field-fact.log)
 
 ## 顺序修复 · `f0715/18437` 的异常暂存执行次数（2026-11-30）
 
