@@ -13,7 +13,11 @@ struct GeneratorBody {
   std::vector<abc::CodeOffset> source_pcs;
   std::vector<analysis::YieldSite> yields;
   std::vector<analysis::AwaitSite> awaits;
+  abc::CodeOffset creation;
 };
+// A routing hint only. Normalization must prove the allocator, callable and
+// complete control protocol before admitting a generator body.
+[[nodiscard]] bool HasRawGeneratorCreation(const abc::MethodBody&);
 // Normalize decoded OH7 synchronous generator entry and direct/delegated exits.
 // Resume dispatch uses the common typed JEQZ predicate, independent of encoding
 // width; destinations must still skip exactly the RETURN and THROW routes.

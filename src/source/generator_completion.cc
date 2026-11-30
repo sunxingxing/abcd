@@ -587,6 +587,12 @@ bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::si
   return false;
 }
 }  // namespace
+bool HasRawGeneratorCreation(const abc::MethodBody& body) {
+  return std::ranges::any_of(body.instructions, [](const auto& site) {
+    MethodTiming::Poll();
+    return Op(site, Opcode::kCREATEGENERATOROBJ_V8);
+  });
+}
 std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
@@ -856,6 +862,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     if (yield_count > (bytes - code.size() * kPerInstruction) / (sizeof(analysis::YieldSite) + sizeof(YieldProtocol) + sizeof(GeneratorDelegate)))
       throw Error::kResourceLimit;
     GeneratorBody result;
+    result.creation = code[enter].offset;
     result.body.instructions.reserve(code.size()); result.source_pcs.reserve(code.size());
     result.yields.reserve(yield_count);
     std::vector<std::uint8_t> interior(code.size()), retained(code.size(), 1);

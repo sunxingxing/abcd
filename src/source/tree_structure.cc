@@ -91,6 +91,9 @@ void CheckCallable(const FunctionTree& tree) {
   }
   RequireTree(tree.strictness == Strictness::kStrict || tree.strictness == Strictness::kSloppy,
               Error::kUnsupportedSyntax);
+  RequireTree(!tree.generator_method_entry || (tree.callable == CallableKind::kMethod &&
+      tree.strictness == Strictness::kStrict && tree.home_object == HomeObjectBinding::kClass &&
+      tree.invocation == InvocationForm::kDeclared && !tree.self), Error::kUnsupportedSyntax);
   switch (tree.callable) {
     case CallableKind::kFunction: case CallableKind::kMethod:
     case CallableKind::kArrow: case CallableKind::kBaseConstructor:
@@ -473,7 +476,7 @@ class StructureCheck {
         RequireTree(IsAsyncCallable(tree_.callable),
             Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, YieldExpr>) {
-        RequireTree(IsGeneratorCallable(tree_.callable) &&
+        RequireTree((IsGeneratorCallable(tree_.callable) || tree_.generator_method_entry) &&
             (expression.form == YieldForm::kDirect || expression.form == YieldForm::kDelegate), Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, BinaryExpr>) {
         RequireTree(ValidBinary(expression.operation), Error::kUnsupportedSyntax);

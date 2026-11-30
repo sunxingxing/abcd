@@ -46,6 +46,7 @@ class NamePlan {
     // descendants for lookup; lexical traversal enters them at FunctionExpr.
     for (std::size_t i = 0; i < trees_.size(); ++i) {
       const auto* tree = trees_[i].tree;
+      needs_private_generator_ |= tree->generator_method_entry.has_value();
       for (const auto& node : tree->expressions) {
         budget_.Step();
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
@@ -61,7 +62,7 @@ class NamePlan {
         budget_.Step();
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
-      if (needs_array_discards_) AssignPrivateNames(result);
+      if (needs_array_discards_ || needs_private_generator_) AssignPrivateNames(result);
       result.allocated_bytes = budget_.Bytes(); result.work = budget_.Work();
       return result;
     }
@@ -162,7 +163,8 @@ class NamePlan {
     else Push(EnterClass{Find(*root_class), {}});
     while (pending_) { budget_.Step(); const auto task = tasks_[--pending_]; std::visit([&](auto at) { Walk(at); }, task); }
     ClassNames result;result.scope=scope_;
-    if (needs_sendable_storage_ || needs_sendable_reference_ || needs_array_discards_) AssignPrivateNames(result);
+    if (needs_sendable_storage_ || needs_sendable_reference_ || needs_array_discards_ || needs_private_generator_)
+      AssignPrivateNames(result);
     budget_.Array(result.entries, candidates_.size());
     for (std::size_t i = 0; i < candidates_.size(); ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
@@ -268,7 +270,7 @@ class NamePlan {
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
-    std::vector<std::size_t> sendable, discards;
+    std::vector<std::size_t> sendable, discards, generators;
     bool reference_shadowed = false;
     const auto remember = [&]<class Text>(const Text& name) {
       budget_.Step();
@@ -280,6 +282,8 @@ class NamePlan {
         ReserveNumber(name, kSendableStorageNamespace, '\0', sendable);
       if (needs_array_discards_)
         ReserveNumber(name, kDiscardedPatternElement, '_', discards);
+      if (needs_private_generator_)
+        ReserveNumber(name, kPrivateGenerator, '_', generators);
     };
     for (const auto& view : trees_) for (const auto& name : view.tree->names) remember(name);
     for (const auto& candidate : candidates_) remember(candidate.definition->name);
@@ -294,7 +298,7 @@ class NamePlan {
       remember(scope_->self_binding);
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
-      if (needs_array_discards_) {
+      if (needs_array_discards_ || needs_private_generator_) {
         if (scope_->realm_binding) remember(scope_->realm_binding->name);
         if (scope_->symbol_binding) remember(scope_->symbol_binding->name);
         if (scope_->argument_snapshot_binding) remember(scope_->argument_snapshot_binding->name);
@@ -322,6 +326,12 @@ class NamePlan {
       auto reserved = discards.begin();
       std::size_t name = 0;
       result.discarded_pattern_group = next_name(reserved, discards.end(), name);
+    }
+    if (needs_private_generator_) {
+      sort(generators);
+      auto reserved = generators.begin();
+      std::size_t name = 0;
+      result.private_generator_group = next_name(reserved, generators.end(), name);
     }
     if (!needs_sendable_storage_ && !reference_shadowed) return;
     sort(sendable);
@@ -506,6 +516,7 @@ class NamePlan {
   bool needs_sendable_storage_ = false;
   bool needs_array_discards_ = false;
   bool needs_sendable_reference_ = false;
+  bool needs_private_generator_ = false;
 };
 template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {
   TreePrintTrace trace(true);

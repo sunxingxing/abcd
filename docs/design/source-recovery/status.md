@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 记录 `76516` 的普通生成器方法（2026-11-30）
+
+- **首个失败事实。** `lru-cache` 的源类缓冲条目与方法标志创建普通类成员，
+  原始正文却在调用后以自身作为分配指令的函数操作数。只输出原生 `*method`
+  会改变外露方法的原型、`prototype` 属性和迭代器原型。只有透明重抛的版本
+  还会在普通读入路由丢掉生成器正规化需要的完成处理器。
+- **共性与适用范围。** 在现有透明区域判定的解码体上识别候选，复用分相
+  读入和 `NormalizeGenerator`，对创建对象的 callable、异常边、首次暂停、
+  恢复协议和正文继续做原有验证。正规化结果上的原始分配位置经 `PhasedBody`
+  和 `ExceptionTreeInput` 传给树，完整语义校验对照该证据。公共 callable 类型
+  仍为普通方法。打印器在外层方法内创建不逃逸的私有生成器，捕获正文真实使用
+  的 `this` 或参数对象，并给私有函数的自有 `prototype` 写入 `null`。
+  生成器分配选择本 realm 的内建迭代器原型，调用无需查找 `call` 或 `apply`。
+  私有名称由现有完整类和家族名称计划保留。未引入新的分析图或求解路径。
+- **等价类与反例。** API 24 编译夹具仅替换函数类型位，覆盖透明完成处理器、
+  受保护的接收者访问、零次 `yield`、参数传递和全局名称碰撞。测试检查方法
+  名称、长度、方法及迭代器的原型，以及替换 `Function.prototype.call` 后的
+  行为。带可观察默认参数的前缀和需要原始 `super` home object 的变体保留为
+  类型化缺口。越界寄存器仍拒绝，带原生生成器类型位的源输出继续走原路。
+  `arguments` 的源引用可选择外层别名，独立编译生成的分配前 `GETUNMAPPEDARGS`
+  仍停在前缀证明。嵌套词法 `super` 的转接和 Ark VM 差分均待验证。
+- **真实样本。** 原始 ABC 无需替换标签即可直接输出 `entries`、`rentries`、
+  `keys`、`rkeys`、`values`、`rvalues` 六个普通方法。72 组 Node 对照验证
+  迭代、提前返回、抛出和迭代器关闭，并核对两层原型。`indexes` 和 `rindexes`
+  保留两个部分源码缺口，调用时的参数默认对象及属性读取仍需独立安排在首次
+  暂停之前。仅替换外部并行开发涉及的两个对象回基线后，独立夹具与真实记录
+  的输出和行为一致。
+- **回归和成本。** 定向 Release 17/17。原先 212 份完整源码逐字节不变，
+  限定这 212 条时投影、初始化、活跃性、关闭入口、关闭求解及端口求解保持
+  4,661、4,629、6,829、86、62、4。全部 213 份输出在调试 1/8 worker 和
+  正式导出间逐字节一致。整文件新增六个方法产生 30 次投影构建，1/8 worker
+  定向耗时约 1.707/0.804 秒，8 worker 峰值 RSS 57,573,376 字节。全量未复跑。
+
+[源函数与原型分配](https://tc39.es/ecma262/multipage/ecmascript-language-functions-and-classes.html#sec-generator-function-definitions-runtime-semantics-evaluatebody) ·
+[编译夹具回归](../../../artifacts/build/release/repo94-generator-wrapper/final-ctest.log) ·
+[隔离验证](../../../artifacts/build/release/repo94-generator-wrapper/isolated.log) ·
+[逐条源码与阶段计数](../../../artifacts/build/release/repo94-generator-wrapper/compare.log)
+
 ## 仓内动态语料 · 记录 `76516` 的生成器清理异常边（2026-11-30）
 
 - **首个失败事实。** 六个只替换类生成器标签的副本在 `kProjection` 拒绝。

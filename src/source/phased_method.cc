@@ -34,6 +34,15 @@ bool InternalInputGap(const PhasedInputFailure& failure) {
   return failure.cause.kind == analysis::ExceptionInputError::kInternalValue &&
       failure.cause.node && failure.cause.value;
 }
+bool RequiresHomeObject(const analysis::SemanticOperation& operation) {
+  using namespace analysis;
+  if (const auto* read = std::get_if<NamedRead>(&operation)) return read->lookup == PropertyLookup::kSuper;
+  if (const auto* write = std::get_if<NamedWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
+  if (const auto* write = std::get_if<ValueWrite>(&operation)) return write->lookup == PropertyLookup::kSuper;
+  if (const auto* assignment = std::get_if<ScalarAssignment>(&operation))
+    if (const auto* read = std::get_if<PropertyRead>(&assignment->expression)) return read->lookup == PropertyLookup::kSuper;
+  return false;
+}
 }  // namespace
 bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
   const auto* region = std::get_if<ExceptionControlRegionFailure>(&failure.cause);
@@ -98,6 +107,7 @@ struct PhasedBody::Storage {
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
   std::size_t bytes;
   std::uint64_t work;
+  std::optional<abc::CodeOffset> generator_method_entry;
   analysis::PhasedValueInput Input() const {
     return {*flow, *ssa, environments, values, proof, frame};
   }
@@ -452,7 +462,7 @@ const std::shared_ptr<const analysis::ValueEnvironments>& PhasedBody::SendableEn
 }
 const CellPlan* PhasedBody::Cells() const { return storage_->cells ? &*storage_->cells : nullptr; }
 ExceptionTreeInput PhasedBody::TreeInput(const abc::MethodBody& body) const {
-  return {body, storage_->Input(), storage_->regions, ExceptionControlPlan(),ForOfInput()};
+  return {body, storage_->Input(), storage_->regions, ExceptionControlPlan(), ForOfInput(), {}, storage_->generator_method_entry};
 }
 std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
   if(!storage_->protocols)return {};
@@ -507,7 +517,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::PatternSite> patterns,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
-    analysis::EntryFrameCount entry_frames) {
+    analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -515,14 +525,20 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     PhaseBudget quota(budget);
     quota.Admit(sizeof(Storage));
     const auto frame = context.Frame();
+    if (generator_method_entry) {
+      const auto* method = context.ClassContext();
+      if (!method || !method->MayHavePrivateGeneratorBody() || !awaits.empty() || source_pcs.empty())
+        return Error::kInput;
+    }
+    const bool generator_body = IsGeneratorCallable(context.Callable()) || generator_method_entry.has_value();
     // Normalized suspension facts come from the same file owner's completion
     // normalization, not from opcode resemblance or provenance alone.
     // Array-pattern folding rebases any callable kind's body.
     if ((!source_pcs.empty() || !awaits.empty() || !yields.empty()) &&
-        ((!IsAsyncCallable(context.Callable()) && !IsGeneratorCallable(context.Callable()) && patterns.empty()) ||
+        ((!IsAsyncCallable(context.Callable()) && !generator_body && patterns.empty()) ||
          source_pcs.size() != body.instructions.size())) return Error::kInput;
     if ((!awaits.empty() && !IsAsyncCallable(context.Callable())) ||
-        (!yields.empty() && !IsGeneratorCallable(context.Callable()))) return Error::kInput;
+        (!yields.empty() && !generator_body)) return Error::kInput;
     for (const auto& yield : yields) {
       const auto execution = IsAsyncCallable(context.Callable()) ? YieldExecution::kAsynchronous : YieldExecution::kSynchronous;
       if (yield.origin.execution != execution) return Error::kInput;
@@ -563,6 +579,18 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     bool hole_marker = false, named_guard = false;
     for(std::size_t i=0;i<lifted.instructions.size();++i) {
       quota.Step();const auto& instruction=lifted.instructions[i];
+      if (generator_method_entry && RequiresHomeObject(instruction.operation)) {
+        // The private generator is not a method and has no lexical super.
+        // Keep this member as the same typed input gap until that binding can
+        // be represented without changing reference or argument evaluation.
+        quota.Step(lifted.work_units);
+        PhasedFlowFailure result{Error::kInput,
+            SemanticFailure{SemanticError::kUnnormalizedGeneratorEntry, source_pcs[i]},
+            context.Target(), source_pcs[i], instruction.pc};
+        result.allocated_bytes = budget.bytes - quota.Remaining().bytes;
+        result.work = quota.Work();
+        return result;
+      }
       hole_marker |= std::holds_alternative<LoadHole>(instruction.operation);
       named_guard |= AccumulatorGuard(std::get_if<HoleGuard>(&instruction.operation));
       if(const auto* load=std::get_if<ModuleLoad>(&instruction.operation);load&&load->space==ModuleSpace::kExternal&&(load->domain==ModuleDomain::kSendable||context.ModuleDomain()==ModuleDomain::kSendable)) {
@@ -1389,7 +1417,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                             conditional_binding_join,
                                             std::move(omission_refusal),
                                             peak_bytes(),
-                                            quota.Work()});
+                                            quota.Work(),
+                                            generator_method_entry});
       // The lexical control verifier above checked this exact plan. Bind the
       // receipt after moving into final storage. A continuation retry supplies
       // a different control object and must pass the independent verifier.

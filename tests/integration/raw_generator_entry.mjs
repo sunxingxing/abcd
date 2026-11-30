@@ -10,6 +10,8 @@ const variants = [
   {name: 'buffer-O0', method: 0x1d0, entry: 0x350, pc: 6},
   {name: 'parameter-O2', method: 0x1db, entry: 0x37e, pc: 39},
   {name: 'exception-O0', method: 0x1d7, entry: 0x361, pc: 6},
+  {name: 'frame-O0', method: 0x1d7, entry: 0x374},
+  {name: 'home-O0', method: 0x211, entry: 0x40a},
 ];
 
 function checksum(input) {
@@ -47,24 +49,67 @@ try {
     const input = join(directory, `${name}.abc`);
     writeFileSync(input, bytes);
     const {row, output} = exportRecord(input, name);
-    assert.equal(row.source_status, 4, JSON.stringify(row));
-    assert.equal(row.source_complete, false);
-    const [gap] = row.source_omitted_members;
-    assert.equal(row.source_omitted_members.length, 1);
-    assert.equal(gap.method, method);
-    assert.equal(gap.pc, pc);
-    assert.equal(gap.working_pc, pc);
-    assert.deepEqual(gap.causes, [{domain: 'abcd::analysis::SemanticError', value: 8}]);
-    const source = readFileSync(join(output, row.incomplete_source), 'utf8');
+    const sourceFile = row.source ?? row.incomplete_source;
+    const partial = name === 'parameter-O2' || name === 'home-O0';
+    assert.equal(row.source_status, partial ? 4 : 0, JSON.stringify(row));
+    const source = readFileSync(join(output, sourceFile), 'utf8');
     const cli = JSON.parse(execFileSync(semantic, [input, String(method), '--record-source'], {encoding: 'utf8'}));
     assert.equal(cli.source, source);
     assert.deepEqual(cli.source_omitted_members, row.source_omitted_members);
-    assert.match(source, /INCOMPLETE class: unrecovered members/);
-    assert.match(source, /UNRECOVERED class member [^\n]*"iterate"/);
-    assert.ok(source.includes(`unnormalized generator entry at PC ${pc}`));
-    assert.doesNotMatch(source, /\biterate\s*\(/);
     const {Sample} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     assert.equal(new Sample().another(4), 5);
+    if (partial) {
+      assert.equal(row.source_complete, false);
+      const [gap] = row.source_omitted_members;
+      assert.equal(row.source_omitted_members.length, 1);
+      assert.equal(gap.method, method);
+      if (name === 'parameter-O2') {
+        assert.equal(gap.pc, pc);
+        assert.equal(gap.working_pc, pc);
+      } else assert.ok(gap.pc > 6);
+      assert.deepEqual(gap.causes, [{domain: 'abcd::analysis::SemanticError', value: 8}]);
+      assert.match(source, /INCOMPLETE class: unrecovered members/);
+      assert.match(source, /UNRECOVERED class member [^\n]*"iterate"/);
+      assert.ok(source.includes(`unnormalized generator entry at PC ${gap.pc}`));
+      assert.doesNotMatch(source, /\biterate\s*\(/);
+    } else {
+      assert.equal(row.source_complete, true);
+      assert.equal(row.source_omitted_members, undefined);
+      const method = Sample.prototype.iterate;
+      assert.equal(Object.getPrototypeOf(method), Function.prototype);
+      assert.equal(Object.hasOwn(method, 'prototype'), false);
+      assert.equal(method.name, 'iterate');
+      assert.equal(method.length, name === 'frame-O0' ? 1 : 0);
+      assert.throws(() => Reflect.construct(method, []), TypeError);
+      const token = {};
+      const expected = {read(...args) { assert.equal(this, expected); return name === 'frame-O0' ? args : 3; }};
+      // Creating the private generator must not look up a mutable call helper.
+      const call = Function.prototype.call;
+      let iteration;
+      try {
+        Function.prototype.call = () => { throw Error('unexpected Function.prototype.call'); };
+        iteration = Reflect.apply(method, expected, [token]);
+      } finally { Function.prototype.call = call; }
+      const prototype = Object.getPrototypeOf((function* () {}).prototype);
+      assert.equal(Object.getPrototypeOf(iteration), prototype);
+      assert.equal(iteration[Symbol.iterator](), iteration);
+      if (name === 'frame-O0') {
+        const global = {};
+        globalThis.$generator0_receiver = global;
+        try { assert.deepEqual(iteration.next(), {value: [global, token], done: true}); }
+        finally { delete globalThis.$generator0_receiver; }
+      } else assert.deepEqual(iteration.next(), {value: 3, done: false});
+      const value = {};
+      assert.deepEqual(iteration.return(value), {value, done: true});
+      if (name === 'exception-O0') {
+        const thrown = {};
+        let calls = 0;
+        const detached = Reflect.apply(method, {read() { ++calls; throw thrown; }}, []);
+        assert.equal(calls, 0);
+        assert.deepEqual(detached.next(), {value: thrown, done: false});
+        assert.equal(calls, 1);
+      }
+    }
 
     // A malformed register is a different input failure, even at the same PC.
     assert.equal(bytes[entry], 0xb1);

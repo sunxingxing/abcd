@@ -77,6 +77,8 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
   if (failure) *failure = {};
   using Error = TreeSemanticError;
   try {
+    if (tree.generator_method_entry != (exceptions ? exceptions->generator_method_entry : std::nullopt))
+      return Error::kOperand;
     TreeCensusFailure census;
     const auto* carried = constants.carried_cells ? &*constants.carried_cells : nullptr;
     auto checked_flow = exceptions

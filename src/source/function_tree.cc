@@ -306,6 +306,7 @@ class TreeBuilder {
     tree_.sendable = syntax_.sendable;
     tree_.module_domain = syntax_.module_domain;
     tree_.concurrent = std::move(syntax_.concurrent); tree_.callable = syntax_.callable;
+    if (exceptions_) tree_.generator_method_entry = exceptions_->generator_method_entry;
     Require(evaluation_.derived_protocol.has_value() ==
                 (constants_.derived_protocol != nullptr),
             Error::kOwnership);
