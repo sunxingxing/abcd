@@ -44,7 +44,7 @@ bool Captures(const EnvironmentFrameOperation& operation) {
 std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlotWrites(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget,
-    std::optional<ExceptionNodeId> selected_write) {
+    std::optional<ExceptionNodeId> selected_write, std::span<const EnvironmentSlotCheck> checks) {
   try {
     detail::IdfScratch memory{budget.bytes};
     auto work = budget.work;
@@ -62,8 +62,9 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     }
     const auto observations = frames.Observations();
     if (observations.size() > UINT32_MAX || captures.size() > UINT32_MAX - observations.size() ||
+        checks.size() > UINT32_MAX - observations.size() - captures.size() ||
         flow.nodes.size() > UINT32_MAX) return Error::kResourceLimit;
-    const auto count = observations.size() + captures.size();
+    const auto count = observations.size() + captures.size() + checks.size();
     if (count > memory.Available() / sizeof(EnvironmentSlotOverwrite)) return Error::kResourceLimit;
     result.uses.reserve(count);
     memory.Retain(result.AllocatedBytes());
@@ -94,6 +95,16 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       if (const auto* error = std::get_if<Error>(&resolved)) return *error;
       add(capture.creation, std::get<EnvironmentFrameAncestor>(resolved), capture.slot, EnvironmentSlotUse::kCapture);
     }
+    for (const auto& check : checks) {
+      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+      if (check.before.value >= flow.nodes.size() ||
+          flow.nodes[check.before.value].phase != ExceptionPhase::kBefore) return Error::kInput;
+      const auto frame = frames.Before(check.before);
+      if (!frame) return Error::kInput;
+      const auto resolved = frames.ResolveCell({*frame, {}}, check.depth, check.slot);
+      if (const auto* error = std::get_if<Error>(&resolved)) return *error;
+      add(check.before, std::get<EnvironmentFrameAncestor>(resolved), check.slot, EnvironmentSlotUse::kCheck);
+    }
     const auto finish = [&] {
       result.peak_bytes = memory.Peak();
       result.work = budget.work - work;
@@ -123,7 +134,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() + result.uses.size();
     if (site_count > UINT32_MAX) return Error::kResourceLimit;
     std::pmr::vector<RegisterSite> sites(&memory);
-    enum class WriteSource : std::uint8_t { kNone = 0, kFresh = 1, kSelected = 2, kOther = 4 };
+    enum class WriteSource : std::uint8_t {
+      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8
+    };
+    const bool track_writers = selected_write.has_value() || !checks.empty();
     std::pmr::vector<WriteSource> writers(&memory);
     sites.reserve(static_cast<std::size_t>(site_count));
     writers.reserve(static_cast<std::size_t>(site_count));
@@ -157,8 +171,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
             if (!owner.depth.value) effect.write = reg({owner.frame, store->address.slot.value});
           }
       auto writer = WriteSource::kNone;
-      if (selected_write && effect.write)
-        writer = selected_write->value == n ? WriteSource::kSelected : WriteSource::kOther;
+      if (track_writers && effect.write)
+        writer = selected_write && selected_write->value == n ? WriteSource::kSelected : WriteSource::kOther;
       site(instruction.pc, effect, writer);
       while (next_reset < resets.size() && resets[next_reset].phase.value == n) {
         step();
@@ -227,13 +241,14 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       const auto& origin = values[v].origin;
       const auto* definition = std::get_if<InstructionValue>(&origin);
-      if (std::holds_alternative<MethodEntry>(origin)) enqueue({v}, WriteSource::kFresh);
+      if (std::holds_alternative<MethodEntry>(origin))
+        enqueue({v}, checks.empty() ? WriteSource::kFresh : WriteSource::kEntry);
       else if (definition && writers[definition->instruction.value] != WriteSource::kNone)
         enqueue({v}, writers[definition->instruction.value]);
     }
     // May-reach from entry or a fresh instance is the complement of definite
-    // overwrite. Classifying a selected store needs only two extra facts on
-    // these same SSA edges, including phis with distinct real writers.
+    // overwrite. Track writer sources on these same SSA edges when needed.
+    // The entry value is never an allocation reset for an exact Before check.
     for (std::size_t i = 0; i < pending.size(); ++i) {
       step();
       const auto [value, source] = pending[i];
@@ -248,7 +263,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       const auto sources = reaching[reads[i].value.value];
       auto& use = result.uses[i];
-      use.overwritten = !(sources & static_cast<std::uint8_t>(WriteSource::kFresh));
+      use.overwritten = !(sources & (static_cast<std::uint8_t>(WriteSource::kFresh) |
+          static_cast<std::uint8_t>(WriteSource::kEntry)));
+      if (use.use == EnvironmentSlotUse::kCheck && sources == static_cast<std::uint8_t>(WriteSource::kFresh))
+        use.writer = EnvironmentSlotWriter::kAllocation;
       if (sources == static_cast<std::uint8_t>(WriteSource::kSelected)) use.writer = EnvironmentSlotWriter::kSelected;
       if (sources == static_cast<std::uint8_t>(WriteSource::kOther)) use.writer = EnvironmentSlotWriter::kOther;
     }

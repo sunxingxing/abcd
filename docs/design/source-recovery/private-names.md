@@ -61,10 +61,18 @@
 已有的 `EnvironmentFrames` 负责 Before 的当前帧和祖先选择，槽写入分析
 负责对应实例上可到达的词法写入。私有名绑定应复用这两个事实。现有写入结果中
 `overwritten == false` 同时涵盖从未写入和只在部分路径写入，不能直接作为
-`ProvePrivateNameWindow` 的 Hole 前提。需要在同一个槽求解中区分新分配、
-已写入和混合路径，并处理私有创建本身的写入。`yocto-queue` 所属四槽类环境
-在创建前的槽 3 写入不改变前三槽的起始位置。方法捕获的更早时间点与首次
-执行私有访问时的时间点需要各自核对。
+`ProvePrivateNameWindow` 的 Hole 前提。`AnalyzeEnvironmentSlotWrites` 可在
+已有槽 SSA 中一并查询任意 Before 的已解析局部槽。`kAllocation` 表示所有已建模的
+到达定义都来自该环境的分配，普通 store 只在 Commit 成立。入口未知来源与
+分配分开，条件路径上的写入也会保留。由 VM 的 `NewLexicalEnv` 使用 Hole
+初始化各槽的语义，只有在调用方另外排除未建模或间接写入后才能推导 Hole。
+私有创建本身的槽写入、类首次可观察执行和已捕获环境实例的归属仍需建模。
+
+对 `yocto-queue` 和 O0/O2 编译的等价类，探针保留创建 Before 的原始前驱和
+异常路由。它验证创建及后续路径无法重入查询，再把尾部私有创建标成探针占位。
+`yocto-queue` 的四槽环境在 PC 135 的前三槽只有分配定义，槽 3 已写入。
+两份编译夹具均得到字段槽从 0 开始，较后的槽已写入。该结果只用于核对分配位置，
+没有作类成员绑定或源代码发布的前提。
 
 对照锁定版本解释器和运行时，普通私有字段的读写使用 `GetOwnProperty`。
 `TESTIN` 则经 `RuntimeTestIn` 进入 `JSTaggedValue::HasProperty`，普通对象路径
