@@ -305,6 +305,112 @@ export class Counter {
     assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [abc])));
     await verifyAccessors(`accessors-recovered-O${opt}`, recovered);
   }
+
+  const privateClass = `class Item {
+  size: number = 7;
+  constructor() { "use sendable"; }
+}
+`;
+  const sharedReaders = [
+    ['constructor', `export class Carrier {
+  item: ESObject;
+  constructor() { "use sendable"; this.item = new Item(); }
+}
+${privateClass}`, ({Carrier}) => new Carrier().item.size],
+    ['members', `export class Carrier {
+  constructor() { "use sendable"; }
+  read() { return new Item(); }
+  static read() { return new Item(); }
+  deferred() { return () => new Item(); }
+}
+${privateClass}`, ({Carrier}) => {
+      const carrier = new Carrier();
+      const items = [carrier.read(), Carrier.read(), carrier.deferred()()];
+      return [items.map(item => item.size), items.every(item => item.constructor === items[0].constructor),
+        new Set(items).size];
+    }],
+    ['hoisted', `export function open() { return new Item(); }
+${privateClass}`, ({open}) => open().size],
+    ['catch-tdz', `export class Carrier {
+  constructor() { "use sendable"; }
+  static read() { return new Item(); }
+}
+export function snapshot() {
+  try { return Carrier.read(); } catch (error) { return error.name; }
+}
+export const result = snapshot();
+${privateClass}`, ({snapshot, result}) => {
+      assert.equal(result, 'ReferenceError');
+      return snapshot().size;
+    }],
+    ['throw-tdz', `export class Carrier {
+  constructor() { "use sendable"; }
+  static read() { return new Item(); }
+}
+export const result = Carrier.read();
+${privateClass}`, null],
+  ];
+  for (const api of [17, 24]) for (const opt of [0, 2]) {
+    for (const [name, body, observe] of sharedReaders) {
+      const label = `${name}-shared-${api}-O${opt}`;
+      const source = `"use shared";\n${body}`;
+      const file = join(dir, `${label}.ts`);
+      const abc = join(dir, `${label}.abc`);
+      const output = join(dir, label);
+      const compile = (input, target) => run(compiler, ['--module', '--merge-abc', '--extension=ts',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, '--dump-assembly',
+        `--record-name=${label}`, `--output=${target}`, input]);
+      const slotOperations = text => [
+        text.match(/^\s+callruntime\.ldsendablevar\b/gm)?.length ?? 0,
+        text.match(/^\s+throw\.undefinedifholewithname (?:"Item"|Item)\s*$/gm)?.length ?? 0,
+      ];
+      writeFileSync(file, source);
+      const operations = slotOperations(compile(file, abc));
+      assert.ok(operations[0] > 0 && operations[0] === operations[1], label);
+      run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(item => item.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      writeFileSync(emitted, recovered);
+      assert.deepEqual(slotOperations(compile(emitted, recompiled)), operations, label);
+      assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [abc])));
+      const outcomes = [];
+      for (const [kind, text] of [['original', source], ['recovered', recovered]]) {
+        const js = join(dir, `${label}-${kind}.mjs`);
+        writeFileSync(js, erase(text));
+        const evaluated = import(pathToFileURL(js));
+        if (observe) outcomes.push(observe(await evaluated));
+        else await assert.rejects(evaluated, ReferenceError);
+      }
+      assert.deepEqual(outcomes[1], outcomes[0], label);
+    }
+    const label = `assigned-shared-${api}-O${opt}`;
+    const file = join(dir, `${label}.ts`);
+    const abc = join(dir, `${label}.abc`);
+    const output = join(dir, label);
+    writeFileSync(file, `"use shared";
+export class Carrier {
+  constructor() { "use sendable"; }
+  static read() { return new Item(); }
+}
+${privateClass}
+class Replacement {
+  size: number = 11;
+  constructor() { "use sendable"; }
+}
+export function replace() { Item = Replacement; }
+`);
+    const assembly = run(compiler, ['--module', '--merge-abc', '--extension=ts',
+      `--target-api-version=${api}`, `--opt-level=${opt}`, '--dump-assembly',
+      `--record-name=${label}`, `--output=${abc}`, file]);
+    assert.equal(assembly.match(/^\s+callruntime\.stsendablevar\b/gm)?.length, 3, label);
+    run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+      .find(item => item.source_status !== 2);
+    assert.equal(record.source_status, 3, JSON.stringify(record));
+    assert.equal(record.source_failure?.internal_value?.input?.kind, 3, JSON.stringify(record));
+  }
 } finally {
   rmSync(dir, {recursive: true, force: true});
 }

@@ -304,6 +304,25 @@ storage are checked by the metadata probe and Node. A compiler-produced mixed
 GENERIC/TYPE_REF field still reports its original mask. See the
 [real record and performance comparison](status.md).
 
+## Guarded reads of private class slots in shared modules
+
+The original module entry owns Sendable storage. The pinned
+`GenerateSendableFuncModule` returns an existing shared module and can clone an
+isolated module, where `RuntimeCreateSharedClass` installs the creator's
+Sendable head. For either route, the existing allocation and record-wide write
+census prove a fixed head and one class store per slot. A read can still see
+Hole because an exported function can run while entry evaluation is in progress.
+Synchronous shared modules now use the same conditional class-slot premise.
+
+The module enclosure installs a private declaration only if its resolved name
+is absent from the public module binding inventory. A colliding slot remains
+unbound. For a verified static initializer that receives its own class,
+the receiver proof can still emit `this`. Other loads must retain an actual
+private declaration, the correct slot and guard name, and their original
+completion. Reassignments by any other body invalidate the census. The slot
+proof reuses the entry's original topology and existing class projection.
+See [record and verification evidence](status.md).
+
 ## Static initializer reads of the class receiver
 
 In the pinned interpreter, DEFINEMETHOD passes the creator's original module

@@ -616,17 +616,22 @@ class FamilyReader {
     member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
     Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);
   }
+  bool SupportsModuleClassSlots(abc::EntityOffset record) const {
+    if (!modules_) return false;
+    if (modules_->OrdinarySynchronous(file_, record)) return true;
+    const auto* attributes = modules_->Attributes(file_, record);
+    return attributes && attributes->module && attributes->shared.value_or(false) &&
+        !attributes->common_js.value_or(false) && !attributes->top_level_await.value_or(false);
+  }
   const SendableClassSlots* ModuleClassSlots(const FunctionContext& owner) {
     const auto& method = index_.methods[owner.Position().value];
     if (owner.IsModuleEntry()) return nullptr;
     if (result_.sendable_slots) {
       const auto& slots = *result_.sendable_slots;
       Step(slots.readers ? std::bit_width(slots.readers->methods.size()) + 1 : 1);
-      return slots.module_bindings && slots.record == method.owner_offset &&
-          slots.Reads(owner.Position()) ? &slots : nullptr;
+      return slots.record == method.owner_offset && slots.Reads(owner.Position()) ? &slots : nullptr;
     }
-    if (result_.members.empty() || sendable_slots_checked_ || !modules_ ||
-        !modules_->OrdinarySynchronous(file_, method.owner_offset) ||
+    if (result_.members.empty() || sendable_slots_checked_ || !SupportsModuleClassSlots(method.owner_offset) ||
         owner.ModuleDomain() != analysis::ModuleDomain::kOrdinary) return nullptr;
     const auto* entry = result_.members.front().function.Phase();
     if (!entry || !entry->IsModuleEntry() || entry->Record() != method.owner_offset ||
@@ -645,19 +650,17 @@ class FamilyReader {
     const auto record_offset = index_.methods[position.value].owner_offset;
     if (!entry || !entry->IsModuleEntry() || entry->Record() != record_offset) return nullptr;
     sendable_slots_checked_ = true;
+    if (!SupportsModuleClassSlots(record_offset)) return nullptr;
     MethodTiming timing(root.function.Method(), root.function.Elapsed());
-    const bool module_bindings = modules_->OrdinarySynchronous(file_, record_offset);
-    const auto* attributes = modules_->Attributes(file_, record_offset);
-    if (!module_bindings &&
-        !(attributes && attributes->shared.value_or(false) &&
-          !attributes->top_level_await.value_or(false) && !ClassCreator{*entry}.Initializers().empty())) return nullptr;
     // A hoisted function can be discovered before the first class barrier.
     // Both discovery orders borrow the same creator projection.
     if (!root.class_projection) PrepareClassProjection(root, FileFamily::kRoot);
     if (!root.class_projection->sendable_allocation) return nullptr;
     const auto count = std::get<analysis::PushSendableEnvironment>(
         root.function.Graph().ops[root.class_projection->sendable_allocation->value].operation).slots;
-    // Hold the original head fixed for both ordinary and cloned module users.
+    // Shared records supply the same module object. Ordinary records may use
+    // its clone; both must keep the original head (GenerateSendableFuncModule
+    // and RuntimeCreateSharedClass in the pinned runtime).
     // Any write or publication of a new head by another body invalidates the
     // class-only premise, even when that body is outside this family.
     // Metadata records are sorted by entity offset and own contiguous methods.
@@ -699,7 +702,7 @@ class FamilyReader {
     timing.Finish();
     auto shared = std::allocate_shared<const SendableClassSlots::Census>(
         ActiveAllocator<SendableClassSlots::Census>{bytes_}, std::move(readers));
-    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, module_bindings, std::move(shared)});
+    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
     return &*result_.sendable_slots;
   } catch (const MethodTimeout& timeout) {
     throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
