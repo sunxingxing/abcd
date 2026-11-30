@@ -8,7 +8,7 @@
 
 namespace abcd::analysis {
 // An inline RETURN-only corridor remains in the common value/control graph.
-// Its preserving payload is private; cleanup must not read/write resume slots.
+// Its preserving payload is private; cleanup reads cannot use VM resume writes.
 struct YieldReturnRoute {
   abc::CodeOffset branch, cleanup, payload;
   // Absent when every reachable cleanup exit overrides pending RETURN.

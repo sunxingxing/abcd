@@ -20,10 +20,10 @@ struct GeneratorBody {
 // Keep user handlers through shared catch-input analysis and exact PC rebasing.
 // Preserve inline RETURN cleanup in the common value/control graph;
 // CompletionPlan/FunctionTree route those effects at the native yield without
-// reading its private pending payload. Cleanup may not observe/clobber resume
-// slots or depend on the dispatch accumulator. Common normal CFG proves
-// accumulator availability, including across block boundaries; SSA owns values
-// and merges. Cleanup may suspend at another certified direct yield with
+// reading its private pending payload. Cleanup cannot observe VM resume writes
+// or depend on the dispatch accumulator. Follow original successors for
+// accumulator availability, including cleanup-owned exceptional entries. SSA
+// owns values and merges. Cleanup may suspend at another certified direct yield with
 // independent result/mode slots. OH7 handleReturn_ prevents reinjecting outer
 // cleanup; nested RETURN routes remain unsupported. Branches stay within the
 // cleanup/payload boundary and cannot enter inner resume interiors. Native
