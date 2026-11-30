@@ -29,12 +29,26 @@
 - **剩余义务。** 同一方法现在在原始 PC 863 的成员调用处报
   `kNotInline > kCrossRegionValue`。先求得的属性引用必须跨过后续实参
   求值。外层数组从 PC 580 开始，带有多个嵌套字段，尚未提供整体区间供
-  PC 855 的构造器重放。已用独立编译的直接数组／构造器实参复现后续拒绝。
+  PC 855 的构造器重放。分配不能抛出，后续字段仍有原始异常暂存；通用字面量
+  区间拒绝把暂存挂到分配，现有延后提交只证明数组可在最后一个定义处构造。
+  24 个独立编译的 O0/O2 探针交叉覆盖直接数组、构造器、普通包装调用与
+  四种 `catch` 状态。固定状态或不观察状态的 12 个变体均完整；状态在数组
+  前改变的 6 个变体复现 PC 863 的调用拒绝；状态在字段中改变的 6 个变体
+  仍停在更早的字面量放置检查。
+- **发布验证反例。** 实验允许有一致签名的数组区间进入调用组合后，真实输入
+  和同因夹具均在发布的 `kCatchStaging` 检查被拒。对真实 PC 863 的 Before
+  点，预期暂存是 PC 534 保存的值 63，实际到达的是 PC 844 最后一个字段
+  保存的值 67。同一槽的写入需要保留原有先后和具体取值，不能据共有 handler
+  或支配关系互换。已撤销实验改动。后续验证需要让实参保留每个字段的暂存，
+  并在最后一个实参求值成功后、真正调用前，使用已证明的值恢复调用的暂存，
+  配合现有异常阶段到达定义检查。构造器与普通包装的同因变体也需验证。
 
 [定向回归](../../../artifacts/build/sendable-type-review/f0732-clean-tests.log)
 · [逐条源码和调用计数](../../../artifacts/build/sendable-type-review/f0732-verify.log)
 · [同因编译探针](../../../artifacts/build/sendable-type-review/f0732-staged/final.log)
-· [后续调用探针](../../../artifacts/build/sendable-type-review/f0732-call-probes/results.log)
+· [后续调用的异常状态矩阵](../../../artifacts/build/sendable-type-review/f0732-call-probes/stage-matrix.log)
+· [原始数组暂存归属](../../../artifacts/build/sendable-type-review/f0732-outer-deep-real.log)
+· [发布反例的实际到达定义](../../../artifacts/build/sendable-type-review/f0732-save-port-real.log)
 
 ## 顺序修复 · `f0721/8942` 的字面量区间发布（2026-11-30）
 
