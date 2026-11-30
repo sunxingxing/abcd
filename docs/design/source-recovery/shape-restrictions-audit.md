@@ -5983,6 +5983,15 @@ that the tree uses. Bytecode tests vary copy and block splitting inside and
 outside both protected bodies and handlers, and reject the misplaced getter
 through both scoped planning replay and actual tree verification.
 
+## Published staged literals in argument composition (2026-11-30)
+
+Argument composition consumes a staged object's full interval only after the
+shared object projection publishes its final definition. Discovering another
+valid interval during argument indexing cannot authorize moving its allocation
+or suppressing the individual writes. New proposals still use the existing
+transaction for the interval and its consumer. The replay keeps independent
+observation, effect-order and catch-state checks on the published interval.
+
 ## Nested handler tails at a protected boundary (2026-11-24)
 
 The encoded dispatch interval may end before the lexical end of a nested
