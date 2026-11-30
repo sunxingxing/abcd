@@ -957,6 +957,12 @@ class Initializers {
       // lexical initialization is a separate, non-PutValue definition kind.
       if(definition.kind==FlowDefinitionKind::kAssignment && definition.effect!=FlowWriteEffect::kInert)continue;
       const auto read=std::get<ExprId>(reads[i]->site);
+      // Array rest collection expands into statements. Preserve both the
+      // collection result and its acquired iterator record at their owners.
+      const auto* pattern=std::get_if<ArrayPatternExpr>(&tree_.expressions[definition.value->value].expression);
+      budget_.Step(std::bit_width(rest_record_reads_.size()));
+      if ((pattern && pattern->action == analysis::PatternAction::kCollectRest) ||
+          std::ranges::binary_search(rest_record_reads_, read)) continue;
       if(!stores[i])continue;
       const auto owner=definition.write?stores[i]->owner:definition.declaration;
       if(!owner)continue;
@@ -1707,6 +1713,12 @@ class Initializers {
     budget_.Array(value_equations_,tree_.expressions.size());
     for(std::size_t i=0;i<tree_.expressions.size();++i) {
       budget_.Step();const auto& node=tree_.expressions[i].expression;auto& equation=value_equations_[i];
+      if (const auto* pattern = std::get_if<ArrayPatternExpr>(&node);
+          pattern && pattern->action == analysis::PatternAction::kCollectRest) {
+        const auto capacity = rest_record_reads_.capacity();
+        rest_record_reads_.push_back(pattern->operand);
+        budget_.Admit(rest_record_reads_.capacity() - capacity, sizeof(ExprId));
+      }
       if(std::holds_alternative<TreeLiteral>(node))equation=FlowPrimitiveReference{*expression_primitives_[i]};
       else if(const auto* read=std::get_if<SymbolExpr>(&node))equation=FlowBindingValue{read->symbol};
       else if(const auto* assignment=std::get_if<AssignmentExpr>(&node))equation=FlowExpressionValue{assignment->value};
@@ -1714,6 +1726,7 @@ class Initializers {
       else if(const auto* choice=std::get_if<ConditionalExpr>(&node))equation=FlowChoiceValue{choice->condition,choice->consequent,choice->alternate};
       else if(const auto* logical=std::get_if<LogicalExpr>(&node))equation=FlowLogicalValue{logical->operation,logical->left,logical->right};
     }
+    std::ranges::sort(rest_record_reads_, [&](ExprId a, ExprId b) { budget_.Step(); return a < b; });
   }
   FlowValueEquation ProjectedBindingValue(SymbolId id) const {
     RequireAnalysis();
@@ -2337,6 +2350,7 @@ class Initializers {
   std::vector<std::optional<PrimitiveId>> expression_primitives_;
   PrimitiveId undefined_value_;
   std::vector<FlowValueEquation> value_equations_;
+  std::vector<ExprId> rest_record_reads_;
   SourceCells cells_;
   std::optional<RecoveryFlowInputs> checked_inputs_;
   std::optional<CanonicalRecoveryOrder> canonical_order_;

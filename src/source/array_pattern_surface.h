@@ -22,6 +22,7 @@ struct ArrayPatternSurface {
   std::uint32_t first_target = 0, target_count = 0, discard_count = 0;
   std::optional<DeclarationKind> declaration;
   bool initialize_private_targets = false;
+  bool strict_rest = false;
 };
 struct ArrayPatternSurfaces {
   std::vector<ArrayPatternSurface> patterns;

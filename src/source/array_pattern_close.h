@@ -56,5 +56,14 @@ struct ArrayCloseProof {
     const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
     const analysis::ExceptionDispatch&, ArrayCloseInput, std::size_t bytes);
 
+struct ArrayRestCloseInput {
+  ArrayCloseInput close;
+  std::span<const abc::RegisterId> unexhausted_on_throw;
+  std::span<const ArrayPatternAlias> store_failure_aliases;
+};
+[[nodiscard]] std::optional<ArrayCloseProof> ProveArrayPatternRestClose(
+    const abc::MethodBody&, const abc::FrameLayout&, const GeneratorNames&,
+    const analysis::ExceptionDispatch&, ArrayRestCloseInput, std::size_t bytes);
+
 }  // namespace abcd::source
 #endif

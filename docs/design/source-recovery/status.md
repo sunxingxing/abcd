@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 数组剩余元素收集（2026-12-01）
+
+- `stateMgmt.abc` 的 record `98078` 原先在 `runIdleTasks`（方法 `122202`，
+  PC 332）以 `CloseEntryError::kLoop` 拒绝。固定元素与剩余元素的循环共用
+  缓存的 `next` 和同一迭代器。剩余循环从零开始，对同一个新数组执行普通
+  严格索引赋值并把索引加一。步骤自身抛出时原协议标记已结束；写入抛出时
+  关闭仍活跃的迭代器，保留原异常。
+- `StepReplay` 和 `CloseReplay` 复用固定数组步骤的接收者、getter 顺序、
+  异常路由和出口活跃性检查。在同一个原始前驱索引上用已有反向搬运求解
+  精确入口常量和槽相等，不另建图。显式 `for…of` 循环保留原生 rest 语法
+  在其他运行时会丢掉的继承 setter 行为。源码绑定计划须证明提前声明的
+  目标为私有、未逃逸，并继续保留原结果存储。
+- API 12/18/24 O0/O2 的 24 个独立编译正例覆盖纯剩余元素、前置元素、
+  省略元素和用户外层 catch。40,320 组 Node 行为对照验证缓存 next、
+  空/短迭代器、步骤失败、继承 setter、只读属性和 IteratorClose 异常优先级。
+  6 个捕获初始化反例保留拒绝；将索引初值改为 1 或步长改为 2 的两份
+  变异也拒绝。O0/O2 的 Ark previewer 重编译对照中，原生 Ark rest 与
+  反编译循环的 10 种轨迹逐项相同，生成代码在 Node 上也相同。
+- Release 定向回归 5 项通过。f0823、f0857、f0972–f0974 的 360 份既有
+  源码与 9 份既有解构夹具源码逐字节一致，23 个阶段的调用和校验计数一致。
+  f0975 在 1/8 worker 仍是 3 条仅结构、1 条拒绝。墙钟为 0.491/0.489 秒，
+  峰值 RSS 为 107,020,288/107,216,896 字节。首拒绝推进到同记录
+  `recordDependenciesForProp`（`141740`，PC 576）的固定元素关闭。
+  因准备继续到更晚的方法，实际文件的关闭入口调用 101→122，关闭求解
+  调用 86→100。未做全量扫描。
+- 当前证书要求可定位的纯收集前缀、单一收集槽及显式结果存储；多个活跃
+  别名载体和有外部观察的目标尚需证明。后续继续同一 record 的固定解构，
+  下一处先核对两条正常步骤边如何携带第一元素进入第二个步骤。
+
+[设计](array-patterns.md#rest-element-collection) ·
+[定向回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-rest-ctest.log) ·
+[输入对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-rest-compare-production.log) ·
+[既有解构对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-rest-fixed-compare.log) ·
+[Ark/Node 轨迹](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/rest-produced-runtime-parity.json)
+
 ## 仓库动态语料 · `yocto-queue` 构造器与保留初始化器（2026-12-01）
 
 - 原始 SSA 从同一普通类的 heritage 证明 VM Hole，区分无 `extends` 和

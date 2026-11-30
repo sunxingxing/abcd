@@ -10,8 +10,11 @@ struct StatementForm {
   std::optional<SymbolId> target;
   std::optional<DeclarationKind> declaration;
 };
+const ArrayPatternExpr* Pattern(const FunctionTree& tree, ExprId id) {
+  return std::get_if<ArrayPatternExpr>(&tree.expressions[id.value].expression);
+}
 const ArrayPatternExpr* Pattern(const FunctionTree& tree, ExprId id, PatternAction action) {
-  const auto* pattern = std::get_if<ArrayPatternExpr>(&tree.expressions[id.value].expression);
+  const auto* pattern = Pattern(tree, id);
   return pattern && pattern->action == action ? pattern : nullptr;
 }
 // Projection vectors stay empty when their pass found nothing to record.
@@ -81,6 +84,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
+      bool strict_rest = false;
       bool private_initialization = true;
       std::uint32_t discard_count = 0;
       std::uint32_t j = i + 1;
@@ -104,8 +108,10 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           }
         }
         if (!current) break;
-        if (const auto* step = Pattern(tree, current->value, PatternAction::kStep)) {
-          if (!ReadsRecord(tree, step->operand, record)) break;
+        const auto* step = Pattern(tree, current->value);
+        if (step && (step->action == PatternAction::kStep || step->action == PatternAction::kCollectRest)) {
+          const bool rest = step->action == PatternAction::kCollectRest;
+          if (!ReadsRecord(tree, step->operand, record) || (rest && !current->target)) break;
           if (current->target) {
             (current->declaration ? declared : assigned) = true;
             mutable_binding |= current->declaration == DeclarationKind::kLet;
@@ -118,6 +124,11 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             bound[storage.value] = 1;
           } else ++discard_count;
           out.targets.push_back({member, current->target, current->declaration.has_value()});
+          if (rest) {
+            close = member;
+            strict_rest = true;
+            break;
+          }
           continue;
         }
         if (const auto* end = Pattern(tree, current->value, PatternAction::kClose);
@@ -132,15 +143,20 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       // private storage in the same block only if its first direct use is
       // the original Step. Iterator effects cannot observe that storage.
       const bool mixed = declared && assigned;
-      if (!close || (declared && !distinct) || (mixed && !private_initialization)) {
+      // Ordinary indexed assignment requires the same strict Set operation.
+      if (!close || (declared && !distinct) || ((mixed || strict_rest) && !private_initialization) ||
+          (strict_rest && tree.strictness != Strictness::kStrict)) {
         out.targets.resize(first);
         continue;
       }
       ArrayPatternSurface surface{acquire, *close, acquisition->operand, first,
-          static_cast<std::uint32_t>(out.targets.size() - first), discard_count, {}, mixed};
-      if (declared && !mixed) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
-      else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;
-      out.needs_discard_bindings |= discard_count != 0;
+          static_cast<std::uint32_t>(out.targets.size() - first), discard_count, {},
+          mixed || (strict_rest && declared), strict_rest};
+      if (!strict_rest) {
+        if (declared && !mixed) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
+        else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;
+      }
+      out.needs_discard_bindings |= discard_count != 0 || strict_rest;
       out.statements[acquire.value] = static_cast<std::uint32_t>(out.patterns.size());
       out.patterns.push_back(surface);
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {

@@ -144,8 +144,8 @@ adapter retains its existing conservative enclosing-catch test.
 
 Pure local targets are the supported subset. Candidate discovery still needs
 an identifiable protected step continuation and the existing whole-fold
-entry and region boundaries. Defaults, rest, nested targets and effectful
-binding writes require separate proofs. The default-optimized loop fixture
+entry and region boundaries. Defaults, nested targets and effectful binding
+writes require additional proof. The default-optimized loop fixture
 compares calls, getters, throws and small iterables against native JavaScript.
 The O0/O2 async loop fixtures also compare explicit catches, rejected awaits,
 early exhaustion and both iterators' close effects. Replacing a restored value
@@ -182,6 +182,47 @@ continue to use their enclosing bindings. A private block supplies initialized
 The name plan reserves the generated prefix against existing names in the
 family and its enclosure. Any other run leaves its nodes unprintable (typed
 refusal).
+
+## Rest element collection
+
+The pinned `destructuring.cpp` `GenRestElement` allocates a fresh array,
+starts a numeric index at zero and executes another `Step` on each iteration.
+`STOBJBYVALUE` performs ordinary strict `[[Set]]`, so inherited index setters
+can observe that write. Under the pinned `DestructuringIteratorContext`, a
+setter throw closes the still-active iterator and preserves the original
+throw even if getting or calling `return` fails. Errors from `Step` leave
+the iterator exhausted for this close decision. These cases share the fixed
+element proofs for the cached receiver, method, result check, and getters.
+
+The replay checks one successful cycle inductively. It preserves the cached
+iterator facts, the fresh collector identity, and the advance of a numeric
+index by one. Zero and one may come from exact copies and earlier stores.
+The same original predecessor index and backward copy solver serve entry
+equality and constant queries. Actual dispatch, pre-write exceptional
+register state, and enclosing exit liveness still decide which instructions
+can be removed. The grouped close proof checks every `return` outcome after
+an indexed write fails. Exhausted success takes the normal continuation
+without `return`. The existing `ArrayPatternExpr` plan represents the
+collection as a single terminal action and keeps its retained binding.
+
+The rest surface uses a native `for…of` and explicit indexed assignment in
+a strict context. Native rest would define own properties on other language
+runtimes. Earlier fixed elements still read `value`, including elisions, and
+unvisited bindings receive `undefined` after exhaustion. Only independently
+proved private declarations can become writable local temporaries ahead of
+the loop. Their committed scope/exposure facts exclude callbacks that can
+observe the earlier initialization. The binding planner keeps the collection
+and its iterator-record producer at their statement owners. The existing
+family name reservation covers the collector, cursor, and element names.
+
+Current replay requires a single collector storage and an explicit retained
+result store. Multiple live alias carriers, effectful targets and captured
+initialization require an additional occurrence proof. The rest loop creates
+no independent graph and adds a bounded set of replay outcomes per admitted
+collector. Backward queries account for their visited instruction/slot states
+with the existing memory and timing guards. The integration regression compares
+strict indexed writes, empty and short input, elisions, abrupt step and
+setter behavior, and independent outer catches on API 12/18/24 O0 and O2.
 
 ## Protocol coordinate composition (2026-10-26)
 
