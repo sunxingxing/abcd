@@ -64,9 +64,16 @@ const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
 struct PrivateClassUses {
   std::vector<PrivateNameClassObservation> observations;
   std::vector<PrivateClassDirectUse> unresolved;
+  struct PrototypeUse {
+    abc::CodeOffset read;
+    abc::CodeOffset class_site;
+    std::optional<abc::CodeOffset> observer;
+  };
+  std::vector<PrototypeUse> unresolved_prototype_uses;
 };
 PrivateClassUses FindClassUses(
-    const ExceptionFlow& flow, std::size_t module_stores, Quota& owner) {
+    const ExceptionFlow& flow, std::span<const std::optional<ExceptionNodeId>> before,
+    std::size_t module_stores, Quota& owner) {
   if (!module_stores) return {};
   Quota quota(owner.Remaining());
   Require(flow.frame.has_value(),Error::kOwnership);
@@ -89,26 +96,31 @@ PrivateClassUses FindClassUses(
   quota.Admit(ssa->AllocatedBytes(),1); quota.Step(ssa_work.Consumed());
   const auto reads = ssa->AllReads();
   const auto values = ssa->Values();
+  const auto write_of = [&](ExceptionNodeId event) -> std::optional<SsaValueId> {
+    for (const auto& arc : std::span(flow.nodes[event.value].successors)
+        .first(flow.nodes[event.value].successor_count)) {
+      quota.Step();
+      if (arc.kind!=ExceptionArcKind::kNormal) continue;
+      const auto& next = flow.nodes[arc.target.value];
+      Require(next.phase==ExceptionPhase::kCommit &&
+          next.instruction==flow.nodes[event.value].instruction,Error::kOwnership);
+      quota.Step(std::bit_width(values.size())+1);
+      return ssa->Write(arc.target);
+    }
+    return {};
+  };
   std::vector<std::optional<SsaValueId>> copies;
   quota.Size(copies,values.size());
   const auto roots = analysis::detail::IndexRegisterIdentities(*ssa,quota,[&](const auto& add) {
-    const auto lookup_work = std::bit_width(ssa->Values().size()) + 1;
     for (const auto& read : reads) {
       quota.Step();
       const auto& node = flow.nodes[read.instruction.value];
       const auto& op = flow.instructions[node.instruction.value].operation;
       if (read.ordinal || node.phase != ExceptionPhase::kBefore || !analysis::detail::RegisterTransport(op)) continue;
-      for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-        quota.Step();
-        if (arc.kind != ExceptionArcKind::kNormal) continue;
-        const auto& commit = flow.nodes[arc.target.value];
-        Require(commit.phase == ExceptionPhase::kCommit && commit.instruction == node.instruction,Error::kOwnership);
-        quota.Step(lookup_work);
-        const auto write = ssa->Write(arc.target);
-        Require(write.has_value(),Error::kOwnership);
-        copies[write->value] = read.value;
-        add(read.value,*write);
-      }
+      const auto write = write_of(ExceptionNodeId{read.instruction.value});
+      Require(write.has_value(),Error::kOwnership);
+      copies[write->value] = read.value;
+      add(read.value,*write);
     }
   });
   const auto defining_commit = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
@@ -123,6 +135,12 @@ PrivateClassUses FindClassUses(
     const auto commit = defining_commit(value);
     return commit && std::holds_alternative<ClassCreation>(instruction(*commit).operation) ? commit : std::nullopt;
   };
+  struct Prototype {
+    ExceptionNodeId klass;
+    ExceptionNodeId read;
+    abc::PoolIndex key;
+  };
+  std::vector<std::optional<Prototype>> prototypes;
   PrivateClassUses result;
   std::vector<SsaValueId> mixed;
   std::vector<std::uint8_t> marked;
@@ -166,8 +184,74 @@ PrivateClassUses FindClassUses(
       return text && text->kind == PoolTextKind::kString ? std::optional{text->value} : std::nullopt;
     };
     quota.Append(result.observations,PrivateNameClassObservation{*commit,observer});
+    const auto key = lookup();
     // File resolution still has to prove the candidate key is "prototype".
-    quota.Append(result.unresolved,PrivateClassDirectUse{instruction(*commit).pc,instruction(observer).pc,lookup()});
+    quota.Append(result.unresolved,PrivateClassDirectUse{instruction(*commit).pc,instruction(observer).pc,key});
+    if (key) {
+      const auto write = write_of(observer);
+      Require(write.has_value(),Error::kOwnership);
+      if (prototypes.empty()) quota.Size(prototypes,values.size());
+      prototypes[write->value] = Prototype{*commit,observer,*key};
+    }
+  }
+  const auto add_prototype_use = [&](const Prototype& prototype, std::optional<ExceptionNodeId> observer) {
+    const auto pc = observer ? std::optional{instruction(*observer).pc} : std::nullopt;
+    quota.Append(result.unresolved_prototype_uses,PrivateClassUses::PrototypeUse{
+        instruction(prototype.read).pc,instruction(prototype.klass).pc,pc});
+    if (observer) quota.Append(result.observations,PrivateNameClassObservation{prototype.klass,*observer});
+  };
+  if (!prototypes.empty()) {
+    const auto lookup_work = std::bit_width(reads.size())+1;
+    const auto method_for = [&](SsaValueId value, const Prototype& receiver, bool absent) {
+      quota.Step();
+      const auto root = roots.roots[value.value];
+      const auto commit = root ? defining_commit(*root) : std::nullopt;
+      if (!commit) return false;
+      const auto& op = instruction(*commit).operation;
+      if (absent) {
+        const auto* scalar = std::get_if<ScalarAssignment>(&op);
+        const auto* input = scalar ? std::get_if<ScalarValue>(&scalar->expression) : nullptr;
+        const auto* literal = input ? std::get_if<SpecialValue>(input) : nullptr;
+        if (literal && *literal == SpecialValue::kUndefined) return true;
+      }
+      const auto* method = std::get_if<FunctionCreation>(&op);
+      if (!method || method->kind!=CreationKind::kMethod ||
+          method->home_object!=HomeObjectInput::kAccumulator) return false;
+      const auto event = before[flow.nodes[commit->value].instruction.value];
+      Require(event.has_value(),Error::kOwnership);
+      quota.Step(lookup_work);
+      const auto home = ssa->Reads(*event);
+      if (home.size()!=1) return false;
+      const auto base = roots.roots[home.front().value.value];
+      return base && prototypes[base->value] &&
+          prototypes[base->value]->klass==receiver.klass && prototypes[base->value]->key==receiver.key;
+    };
+    for (const auto& read : reads) {
+      quota.Step();
+      const auto root = roots.roots[read.value.value];
+      if (!root || !prototypes[root->value]) continue;
+      const ExceptionNodeId observer{read.instruction.value};
+      const auto& op = instruction(observer).operation;
+      if (analysis::detail::RegisterTransport(op)) continue;
+      const auto& receiver = *prototypes[root->value];
+      const auto receiver_use = [&] {
+        if (read.ordinal) return false;
+        if (const auto* method = std::get_if<FunctionCreation>(&op))
+          return method->kind==CreationKind::kMethod && method->home_object==HomeObjectInput::kAccumulator;
+        quota.Step(lookup_work);
+        const auto args = ssa->Reads(observer);
+        if (std::holds_alternative<DefineAccessor>(op))
+          return args.size()==5 && method_for(args[2].value,receiver,true) && method_for(args[3].value,receiver,true);
+        if (const auto* named = std::get_if<OwnWrite>(&op); named && named->kind==OwnWriteKind::kStore)
+          return args.size()==2 && method_for(args[1].value,receiver,false);
+        if (const auto* indexed = std::get_if<IndexedWrite>(&op); indexed && indexed->kind==IndexedDefinition::kOwnStore)
+          return args.size()==2 && method_for(args[1].value,receiver,false);
+        if (const auto* computed = std::get_if<ComputedOwnWrite>(&op); computed && computed->kind==OwnWriteKind::kStore)
+          return args.size()==3 && method_for(args[2].value,receiver,false);
+        return false;
+      };
+      if (!receiver_use()) add_prototype_use(receiver,observer);
+    }
   }
   // A mixed Phi can still transmit a class. Walk each demanded operand once
   // over the existing Phi and copy relations, without crossing other effects.
@@ -176,6 +260,11 @@ PrivateClassUses FindClassUses(
     quota.Step();
     const auto id = mixed[n];
     if (const auto root = roots.roots[id.value]) {
+      if (!prototypes.empty() && prototypes[root->value] &&
+          (!marked[root->value] || id==*root)) {
+        add_prototype_use(*prototypes[root->value],{});
+        marked[root->value] = 1;
+      }
       if (const auto commit = class_commit(*root)) {
         if (!marked[root->value] || id==*root)
           quota.Append(result.unresolved,PrivateClassDirectUse{instruction(*commit).pc,{},{}});
@@ -213,6 +302,7 @@ PrivateClassUses FindClassUses(
   owner.Step(quota.Work());
   owner.Admit(result.observations.capacity(),sizeof(PrivateNameClassObservation));
   owner.Admit(result.unresolved.capacity(),sizeof(PrivateClassDirectUse));
+  owner.Admit(result.unresolved_prototype_uses.capacity(),sizeof(PrivateClassUses::PrototypeUse));
   return result;
 }
 
@@ -246,7 +336,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   for (const auto& site : sites)
     for (std::uint16_t slot = 0; slot < site.frame->slots; ++slot)
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
-  auto class_uses = FindClassUses(flow,module_stores,quota);
+  auto class_uses = FindClassUses(flow,before,module_stores,quota);
   auto writes = Take<EnvironmentSlotWrites>(
       AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
@@ -268,11 +358,28 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (std::holds_alternative<ModuleStore>(observer.operation)) publications.emplace_back(*phase,observer.pc);
   }
   std::sort(covered.begin(),covered.end(),[&](const auto& a, const auto& b) { quota.Step(); return a < b; });
+  const auto is_covered = [&](abc::CodeOffset klass, abc::CodeOffset observer) {
+    return std::binary_search(covered.begin(),covered.end(),std::pair(klass,observer),
+        [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
+  };
+  std::vector<abc::CodeOffset> unresolved_prototypes;
+  for (const auto& use : class_uses.unresolved_prototype_uses) {
+    quota.Step();
+    if (!use.observer || !is_covered(use.class_site,*use.observer)) quota.Append(unresolved_prototypes,use.read);
+  }
+  std::sort(unresolved_prototypes.begin(),unresolved_prototypes.end(),[&](auto a, auto b) {
+    quota.Step(); return a < b;
+  });
   std::erase_if(class_uses.unresolved,[&](const auto& item) {
     quota.Step();
-    return item.observer && std::binary_search(covered.begin(),covered.end(),std::pair(item.class_site,*item.observer),
-        [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
+    return item.observer && is_covered(item.class_site,*item.observer);
   });
+  for (auto& use : class_uses.unresolved) {
+    quota.Step();
+    if (!use.prototype_key || !use.observer) continue;
+    use.prototype_receivers_closed = !std::binary_search(unresolved_prototypes.begin(),unresolved_prototypes.end(),
+        *use.observer,[&](auto a, auto b) { quota.Step(); return a < b; });
+  }
   std::sort(class_uses.unresolved.begin(),class_uses.unresolved.end(),[&](const auto& a, const auto& b) {
     quota.Step();
     return std::tuple(a.class_site,a.prototype_key,a.observer) < std::tuple(b.class_site,b.prototype_key,b.observer);

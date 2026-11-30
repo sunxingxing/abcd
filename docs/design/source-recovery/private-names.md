@@ -94,7 +94,8 @@
 按原始位置拿到同帧类候选、解码真实方法缓冲并调用 `ProvePrivateNameWindow`。
 候选成立时以 `kUnprovedPrivateNameLifetime` 保留拒绝。存在已证明的显式模块写入
 时，诊断收窄到 `kUnprovedPrivateNameObservers`。直接类使用只剩已解析的原型读取时，
-诊断为 `kUnprovedPrivateNameMemberEffects`，继续校验原型、成员和环境别名。
+诊断为 `kUnprovedPrivateNameMemberEffects`。原型接收者与成员 home 的证据成立
+时，诊断进一步收窄为 `kUnprovedPrivateNameMemberLifetimes`。
 能证明槽位置的候选与能发布私有字段源码的证明分别保留。
 
 成员的私有操作通过已有环境帧索引解析 `(depth, slot)`。私有名读与普通词法值
@@ -142,9 +143,17 @@ O0/O2 夹具各有三个安装符合相同条件。安装失败后从 Catch 汇�
 `IsClassPrototypeKey`，依据文件中实际字符串确认 `prototype`。
 
 `yocto-queue` 唯一未经安装顺序覆盖的直接类读取是 PC 72 的 `.prototype`。
-成员定义和闭包经原型间接观察仍须验证。O0/O2 的类还先写入词法槽，
+同一原始 SSA 现在也验证该读取的结果。安装前，原型只作方法的 home 或匹配
+实例方法的描述符接收者。PC 96 为访问器，PC 108 为计算键方法，PC 121
+为命名方法。其他使用进入同一槽 SSA 检查安装顺序。混合 Phi 若可能携带这个原型，
+继续保留未证明使用。不同读取共享已识别的类创建和同一方法常量池键时，
+可证明同一个预期原型；不同键池槽之间的字符串别名目前没有合并。
+
+这里校验的是接收者和方法创建关系。工作 IR 的类成员验证仍负责成员函数是否逃逸、
+键求值和命名、副作用和异常、闭包捕获及间接槽写入。O0/O2 的类还先写入词法槽，
 需要在捕获和作用域证明中闭合这些使用。把真实文件副本的 PC 72 改为另一有效
 常量池键，应保留直接观察拒绝，即使后续模块发布的安装顺序仍已证明。
+在另一份派生反例上于 PC 114 提前发布原型，则保留成员效果拒绝。
 
 对照锁定版本解释器和运行时，普通私有字段的读写使用 `GetOwnProperty`。
 `TESTIN` 则经 `RuntimeTestIn` 进入 `JSTaggedValue::HasProperty`，普通对象路径

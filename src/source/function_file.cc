@@ -32,29 +32,32 @@ bool HasPrivateNameCandidate(const corpus::AbcFile& file, const abc::Header& hea
       analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains));
 }
 
-bool HasOnlyClassPrototypeReads(const corpus::AbcFile& file, const abc::Header& header,
+enum class ClassDirectUses { kUnproved, kPrototype, kMemberReceivers };
+ClassDirectUses CheckClassPrototypeReads(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     std::span<const PrivateClassDirectUse> reads, analysis::SemanticBudget budget) {
   std::optional<abc::PoolIndex> checked;
+  bool receivers_closed = true;
   for (const auto& read : reads) {
-    if (budget.work == 0 || !read.prototype_key) return false;
+    if (budget.work == 0 || !read.prototype_key) return ClassDirectUses::kUnproved;
+    receivers_closed &= read.prototype_receivers_closed;
     --budget.work;
     if (read.prototype_key == checked) continue;
     const auto resolved = abc::ResolvePoolReference(file,header,index,method,
         *read.prototype_key,abc::PoolEntityKind::kString);
     const auto* pool = std::get_if<abc::PoolReference>(&resolved);
-    if (!pool) return false;
+    if (!pool) return ClassDirectUses::kUnproved;
     abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
     std::uint32_t units = 0;
     std::size_t spent = 0;
     const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
     const auto* spelling = std::get_if<std::string>(&text);
     if (!spelling || spelling->size() > budget.work ||
-        !IsClassPrototypeKey(std::string_view{*spelling})) return false;
+        !IsClassPrototypeKey(std::string_view{*spelling})) return ClassDirectUses::kUnproved;
     budget.work -= spelling->size();
     checked = read.prototype_key;
   }
-  return true;
+  return receivers_closed ? ClassDirectUses::kMemberReceivers : ClassDirectUses::kPrototype;
 }
 
 // The normal reaching-cell proof needs an acyclic activation order. When
@@ -206,11 +209,18 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           failure->kind = analysis::SemanticError::kUnprovedPrivateNameLifetime;
           if (!site->module_stores.empty()) {
             failure->kind = analysis::SemanticError::kUnprovedPrivateNameObservers;
-            // Direct receiver uses are covered. Values obtained through the
-            // prototype still need independent member/escape verification.
-            if (HasOnlyClassPrototypeReads(file,header,index,method.offset,
-                cleanup->Proof().PrivateClassUsesAt(site->class_site),{bytes,budget.work}))
-              failure->kind = analysis::SemanticError::kUnprovedPrivateNameMemberEffects;
+            switch (CheckClassPrototypeReads(file,header,index,method.offset,
+                cleanup->Proof().PrivateClassUsesAt(site->class_site),{bytes,budget.work})) {
+              case ClassDirectUses::kUnproved: break;
+              case ClassDirectUses::kPrototype:
+                failure->kind = analysis::SemanticError::kUnprovedPrivateNameMemberEffects;
+                break;
+              case ClassDirectUses::kMemberReceivers:
+                // Member home/receiver identity leaves key evaluation, method
+                // lifetimes, and indirect capture effects to the source owner.
+                failure->kind = analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes;
+                break;
+            }
           }
         }
       }
