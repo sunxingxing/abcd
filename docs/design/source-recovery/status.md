@@ -30,11 +30,17 @@
   走完后续阶段，候选峰值 RSS 29,704,192 字节。未重跑外部全量。
 - **顺序续接。** `f0715/34269`（`UPPreferencesManager`）仍拒绝于类自
   初始化的 `kRecoveryGate`，定位到创建方 `34668` 的 PC 43，初始化器
-  `34780`。`f0716` 的输入与 `f0715` 逐字节一致。
+  `34780`。已定位到 `BindDeferredClassSelf` 替换捕获的临时拼写后，初始化器
+  的独立作用域校验发现外层捕获与体内局部同为 `$local1`，引用解析到局部。
+  独立编译的静态块中，闭包捕获局部且同一初始化器读取外层绑定，O0/O2
+  复现相同拒绝和同类拼写冲突，生成后缀分别为 4、5。单纯字段和无闭包
+  静态块通过。后续需在命名阶段保留捕获目标与局部的不同身份，验证闭包转发
+  及真实命名遮蔽，保留发布前独立作用域检查。`f0716` 与 `f0715` 输入逐字节一致。
 
 [语料和构图对照](../../../artifacts/build/sendable-type-review/f0715-final-comparison.log)
 · [定向回归](../../../artifacts/build/sendable-type-review/f0715-count-green-tests.log)
 · [实际源码锁行为](../../../artifacts/build/sendable-type-review/f0715-save-data-oracle.log)
+· [下一条的独立编译探针](../../../artifacts/build/sendable-type-review/f0715-class-probes/before.log)
 
 ## 顺序修复 · `f0704/5392` 的可选成员调用实参（2026-11-30）
 
