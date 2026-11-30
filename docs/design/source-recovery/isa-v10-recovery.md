@@ -80,6 +80,14 @@ publication context. V9/previous flags refuse at the located
 `EvaluationInputCheck::kDynamicImportPremise`; independent tree verification also
 refuses a forged older contract.
 
+Phased composition recognizes the same import expression as an ordered
+producer of a Promise. The producer does not suspend the caller. A subsequent
+`await` still needs its successful-resume and catch proof. Each nested import,
+receiver property, argument and call must fit the existing ordered interval and
+exception snapshot. A root import whose promise survives unrelated effects stays
+at its original statement. The phase plan and its verifier consume this same
+classification, with no additional graph or delivery path.
+
 Two default/O0 SDK ABCs complete. Node compares values, eager operand getter
 errors, post-import errors, module rejection, promise identity and ESM namespace
 identity. Object-specifier coercion timing and native/CJS namespace observations
