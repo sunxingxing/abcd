@@ -151,7 +151,78 @@ function compile(input, output, api, level) {
     `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}`, input]);
 }
 
+async function checkFixedCloseFrames() {
+  let cases = 0;
+  for (const suspends of [false, true]) for (const abrupt of ['break;', 'return item;']) {
+    for (const readsReceiver of [true, false]) {
+      const source = `export class Fixture {
+        ${suspends ? 'async ' : ''}probe(items, decide, log) {
+          const receiver = () => this;
+          const root = () => items;
+          try {
+            for (const item of items) {
+              const read = () => item;
+              if (${suspends ? 'await ' : ''}decide(read, receiver, root)) { ${abrupt} }
+            }
+          } catch (error) {
+            return ${readsReceiver ? 'this.log(items, error)' : 'log(error)'};
+          }
+          return receiver().finish(root());
+        }
+        intact(value) { return value + 1; }
+      }`;
+      for (const level of [0, 2]) {
+        const label = `fixed-close-${suspends}-${abrupt.startsWith('break')}-${readsReceiver}-O${level}`;
+        const input = join(directory, label + '.js'), output = join(directory, label), binary = output + '.abc';
+        writeFileSync(input, source);
+        compile(input, binary, 18, level);
+        execFileSync(structure, [binary, output, '--debug-artifacts']);
+        const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const record = manifest.records.find(row => row.source_status !== 2);
+        if (readsReceiver) {
+          assert.equal(record.source_status, 4, label);
+          const [binding] = record.source_conditional_bindings;
+          assert.ok(binding.frame_entry_access_pc > binding.pc, label);
+          assert.deepEqual(binding.frame_close_arrivals.map(({kind}) => kind).sort(),
+            ['close_failure', 'close_failure', 'non_throwing_comparison'], label);
+          const draft = readFileSync(join(output, record.incomplete_source), 'utf8');
+          assert.ok(draft.includes(`module entry environment at input PC ${binding.frame_entry_access_pc}`), label);
+          const {Fixture} = await load(draft);
+          assert.equal(new Fixture().intact(4), 5, label);
+        } else {
+          assert.equal(record.source_status, 0, label);
+          assert.equal(record.source_conditional_bindings, undefined, label);
+          const {Fixture} = await load(readFileSync(join(output, record.source), 'utf8'));
+          const marker = {}, item = {};
+          const original = (await load(source)).Fixture;
+          const observeUncapturedCatch = async Class => {
+            const events = [];
+            const items = {[Symbol.iterator]() { return {
+              next() { events.push('next'); return {value: item, done: false}; },
+              get return() { events.push('close'); throw marker; },
+            }; }};
+            const value = await new Class().probe(items, read => {
+              assert.equal(read(), item, label);
+              events.push('decide');
+              return true;
+            }, error => {
+              assert.equal(error, marker, label);
+              events.push('caught');
+              return 23;
+            });
+            return {events, value};
+          };
+          assert.deepEqual(await observeUncapturedCatch(Fixture), await observeUncapturedCatch(original), label);
+        }
+        ++cases;
+      }
+    }
+  }
+  return cases;
+}
+
 try {
+  const fixedCloseFrames = await checkFixedCloseFrames();
   if (semantic) {
     // Suspension and a module capture need the same contextual inspection
     // even when neither the source nor the record contains an iterator.
@@ -324,7 +395,7 @@ export class Fixture {
       }
     }
   }
-  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, compiledDrafts, nativeComparisons}));
+  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, compiledDrafts, nativeComparisons, fixedCloseFrames}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

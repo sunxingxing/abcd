@@ -224,10 +224,10 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
   if (!trace) return false;
   budget.Admit(trace->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
   budget.Step(trace->work);
-  if (!trace->exact) {
-    entry_access = FindModuleEntryAccess(flow, trace->sites, parent, budget);
-    return false;
-  }
+  // A fixed after-transition chain can also run out of lexical frames. Keep
+  // the original access site even if marker placement has no source proof.
+  entry_access = FindModuleEntryAccess(flow, trace->sites, parent, budget);
+  if (!trace->exact) return false;
   if (!TraceMarkers(flow, routes, *original.iterations, tree, returns, budget)) return false;
   Reserve(reads, trace->sites.size(), budget);
   for (const auto& site : trace->sites) {

@@ -300,7 +300,10 @@ Push and pop transfer that chain together with its widened state. Diagnostics
 prefer the first witnessed invalid access along the path, including when a
 backedge would otherwise give a later access a smaller bytecode PC. Native
 source recovery still requires fixed chains and checks the selected cells and
-effects independently.
+effects independently. A fixed chain can also lack the frame requested by an
+access. Check fixed and varying observations after the transition before
+attempting source return-marker placement, so a marker gap cannot hide the
+original out-of-frame access.
 The diagnostic combines the witnessed depth with the original ordinary
 class creation's frame prefix from the creator's existing environment index.
 A module entry identified by the record loader begins at `GlobalEnv` under
