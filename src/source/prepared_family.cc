@@ -186,7 +186,11 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     Require(!file.CheckUnchanged(), Error::kFileChanged);
     Budget budget(allowance);
     budget.Account(sizeof(FamilyPreparation), 0);
-    budget.Account(root.AllocatedBytes(), root.Work());
+    // The active context is stored inline in FamilyPreparation. Its dynamic
+    // allocations and work remain a separate charge.
+    const auto embedded = root.ClassContext() ? sizeof(ClassTreeContext) :
+        root.EntryContext() ? sizeof(EntryTreeContext) : sizeof(CreationTreeContext);
+    budget.Account(root.AllocatedBytes() - embedded, root.Work());
     const auto* enclosure = destination.globals ? destination.globals->module_enclosure : nullptr;
     const auto read_input = FamilyReadInput(destination.globals, record_modules);
     const auto* modules = read_input.context;

@@ -389,7 +389,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     admit(1, sizeof(ClassPreparation));
     result.layout = Take<ClassTree>(BuildClassLayout(file, header, index, lookup, roles, classes,
         creator, operation, identity, budget, initializer, definitions, shared_projection));
-    admit(result.layout.allocated_bytes, 1); step(result.layout.work);
+    // The preparation already reserves its inline layout envelope.
+    admit(result.layout.allocated_bytes - sizeof(ClassTree), 1);
+    step(result.layout.work);
     if (auto* self = creator.Self(operation); initializer && self &&
         self->initialization.Evidence().call == *initializer) {
       const auto& desired = read_input;
@@ -461,7 +463,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
           destination, budget, recovery, modules ? &*modules : nullptr, creator,
           &classes, creator_storage, root_binding, member_modules, class_mode);
       if (const auto* prepared = std::get_if<FamilyPreparation>(&body)) {
-        admit(prepared->AllocatedBytes(), 1); step(prepared->Work());
+        // Its envelope is included in the reserved Body slot.
+        admit(prepared->AllocatedBytes() - sizeof(FamilyPreparation), 1);
+        step(prepared->Work());
         result.next_owner += prepared->OwnerCount();
       } else {
         const auto& failure = std::get<FamilyPrepareFailure>(body);
@@ -516,7 +520,8 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
           roles, functions, std::move(context), destination, budget, RecoveryMode::kCompleteOnly,
           modules ? &*modules : nullptr, creator, &classes, creator_storage, root_binding,
           record_modules, class_mode));
-      admit(body.AllocatedBytes(), 1); step(body.Work());
+      admit(body.AllocatedBytes() - sizeof(FamilyPreparation), 1);
+      step(body.Work());
       result.next_owner += body.OwnerCount();
       result.bodies.emplace_back(std::move(body));
       return true;
