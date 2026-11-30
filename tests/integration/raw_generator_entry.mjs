@@ -32,6 +32,36 @@ function exportRecord(input, label, entity) {
   return {row: matched[0], output};
 }
 
+function generatorTrace(Queue, method, actions, length, failure) {
+  const events = [], values = [];
+  const thrown = {};
+  let position = 0;
+  const input = {
+    get ready() {
+      events.push('read ready');
+      return function () {
+        assert.equal(this, input);
+        events.push('call ready');
+        if (failure === 'ready' && position === 1) throw thrown;
+        return position < length;
+      };
+    },
+    take() {
+      assert.equal(this, input);
+      events.push('call take');
+      if (failure === 'take' && position === 1) throw thrown;
+      return ++position;
+    },
+  };
+  const iterator = new Queue()[method](input);
+  assert.deepEqual(events, []);
+  for (const [action, value] of actions) {
+    try { values.push(iterator[action](value)); }
+    catch (error) { values.push({threw: error === thrown ? 'callback' : error}); }
+  }
+  return {events, values};
+}
+
 try {
   const original = join(fixtures, 'buffer-O0.abc');
   const complete = exportRecord(original, 'complete');
@@ -39,6 +69,24 @@ try {
   const text = readFileSync(join(complete.output, complete.row.source), 'utf8');
   const {Sample} = await import(`data:text/javascript,${encodeURIComponent(text)}`);
   assert.deepEqual([...new Sample().iterate()], [3]);
+  const moduleText = [];
+  for (const level of [0, 2]) {
+    const label = `queue-O${level}`;
+    const {row, output} = exportRecord(join(fixtures, `${label}.abc`), label);
+    assert.equal(row.source_status, 0, JSON.stringify(row));
+    moduleText.push(readFileSync(join(output, row.source), 'utf8'));
+  }
+  assert.equal(moduleText[0], moduleText[1]);
+  const recovered = await import(`data:text/javascript,${encodeURIComponent(moduleText[1])}`);
+  const reference = await import(`data:text/javascript,${encodeURIComponent(readFileSync(join(fixtures, 'queue.js'), 'utf8'))}`);
+  for (const method of ['drain', 'iterate'])
+    for (const length of [0, 1, 4])
+      for (const failure of [undefined, 'ready', 'take'])
+        for (const request of ['next', 'return', 'throw']) {
+          const actions = [['next', 'ignored'], [request, 'injected'], ...Array.from({length: 4}, () => ['next', 'resume'])];
+          assert.deepEqual(generatorTrace(recovered.Queue, method, actions, length, failure),
+            generatorTrace(reference.Queue, method, actions, length, failure));
+        }
   for (const {name, method, entry} of variants) {
     const bytes = readFileSync(join(fixtures, `${name}.abc`));
     // Keep the class member, function length and instructions byte-identical.

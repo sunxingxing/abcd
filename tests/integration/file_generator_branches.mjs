@@ -6,6 +6,10 @@ import {execFileSync} from 'node:child_process';
 const fixtures = execFileSync(process.argv[2], ['--yield-branch-json'],
   {encoding: 'utf8', timeout: 60_000, maxBuffer: 8_000_000}).trim().split('\n').map(line => JSON.parse(line));
 assert.equal(fixtures.length, 405);
+const transfers = execFileSync(process.argv[2], ['--yield-next-transfer-json'],
+  {encoding: 'utf8', timeout: 60_000}).trim().split('\n').map(line => JSON.parse(line));
+assert.equal(transfers.length, 6);
+fixtures.push(...transfers);
 execFileSync(process.argv[2], ['--yield-branch-negative'], {timeout: 60_000});
 for (const fixture of fixtures) {
   assert.ok(!fixture.source.includes('INCOMPLETE'));
@@ -19,6 +23,34 @@ for (const fixture of fixtures) {
     const value = {get then() { assert.fail('sync yield assimilated thenable'); }}, resumed = {}, error = {}, updated = {};
     assert.equal(Object.getPrototypeOf(get), Object.getPrototypeOf(function* () {}));
     assert.equal(get.length, fixture.mode === 'finally' ? 2 : 1);
+    if (fixture.mode === 'catch-next-back-edge') {
+      set(updated);
+      for (const steps of [0, 1, 4]) {
+        let calls = 0;
+        const iterator = get(() => calls++ < steps ? value : 0);
+        for (let i = 0; i < steps; ++i) assert.deepEqual(iterator.next(resumed), {value, done: false});
+        assert.deepEqual(iterator.next(resumed), {value: updated, done: true});
+        assert.equal(calls, steps + 1);
+      }
+      for (const request of ['return', 'throw']) {
+        let calls = 0;
+        const iterator = get(() => { ++calls; return value; });
+        assert.deepEqual(iterator.next(), {value, done: false});
+        assert.deepEqual(iterator[request](error), {value: error, done: true});
+        assert.equal(calls, 1);
+      }
+      continue;
+    }
+    if (fixture.mode === 'catch-next-forward') {
+      set(updated);
+      assert.deepEqual(get(() => 0).next(), {value: updated, done: true});
+      for (const [request, input] of [['next', resumed], ['return', updated], ['throw', error]]) {
+        const iterator = get(() => value);
+        assert.deepEqual(iterator.next(), {value, done: false});
+        assert.deepEqual(iterator[request](input), {value: input, done: true});
+      }
+      continue;
+    }
     const argument = fixture.mode.startsWith('catch') ? function () { assert.equal(this, undefined); return value; } : value;
     if (fixture.mode === 'finally') {
       for (const fails of [false, true]) for (const request of ['next', 'return', 'throw']) {

@@ -57,11 +57,11 @@ enum AsyncCatchStep : std::size_t {
   kSaveException, kCatchState, kCatchComplete, kExceptionValue, kRejectExit,
   kCatchReturn, kAsyncCatchSize
 };
-enum class ProtocolPart : std::uint8_t { kSource, kResume, kYieldPrefix };
+enum class ProtocolPart : std::uint8_t { kSource, kResume, kYieldPrefix, kNextTransfer };
 struct ResumeRegion {
   analysis::YieldRegion origin;
-  // resume ends at the first ordinary NEXT instruction. A result reload
-  // there may also receive a source predecessor that never suspended.
+  // The physical protocol end and the NEXT destination can differ. An
+  // adjacent result reload may also receive a predecessor that never suspended.
   std::size_t return_body, cleanup, protocol_size;
   std::optional<std::size_t> continuation_reload;
   // Equality reads whose integer operand must be proved in original SSA.
@@ -69,6 +69,7 @@ struct ResumeRegion {
   // If NEXT has no payload reload, this removed accumulator definition
   // cannot be observed by any retained instruction.
   std::optional<std::size_t> discarded_accumulator;
+  std::optional<std::size_t> next_transfer;
   bool reads_cleanup_mode = false;
   bool has_local_handler = false;
 };
@@ -219,23 +220,44 @@ ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
   const auto throw_begin = static_cast<std::size_t>(target - code.begin());
   Require(throw_begin - (returns.branch + 1) >= kPreservingTailSize);
   const auto throws = ModeTest(body, throw_begin, slots, frame, analysis::CoroutineResumeMode::kThrow);
-  Require(code.size() - throws.branch > 1 + kPreservingTailSize);
-  const auto continuation = throws.branch + 1 + kPreservingTailSize;
-  Require(code[throws.branch].branch_target == code[continuation].offset);
+  Require(code.size() - throws.branch >= 1 + kPreservingTailSize);
+  const auto protocol_end = throws.branch + 1 + kPreservingTailSize;
+  const auto next_pc = *code[throws.branch].branch_target;
+  auto next = code.begin() + protocol_end;
+  const bool adjacent = next != code.end() && next->offset == next_pc;
+  if (!adjacent) {
+    next = std::lower_bound(code.begin(), code.end(), next_pc,
+        [](const auto& site, auto pc) { return site.offset < pc; });
+    Require(next != code.end() && next->offset == next_pc);
+    Require(next < code.begin() + begin || next >= code.begin() + protocol_end);
+  }
   for (const auto i : {throw_begin - kPreservingTailSize, throws.branch + 1})
     Require(Op(code[i], Opcode::kLDA_V8) && Reg(code[i]) == slots.result);
-  Require(Op(code[throw_begin - 1], Opcode::kRETURN) && Op(code[continuation - 1], Opcode::kTHROW_PREF_NONE));
+  Require(Op(code[throw_begin - 1], Opcode::kRETURN) && Op(code[protocol_end - 1], Opcode::kTHROW_PREF_NONE));
   analysis::YieldRegion region{{}, code[begin].offset, code[begin + kResume].offset,
       code[begin + kStoreResult].offset, code[begin + kMode].offset, code[begin + kStoreMode].offset,
-      code[continuation].offset, state, {}, slots.result, slots.mode, code[throws.branch].offset,
-      code[continuation - 1].offset};
+      next_pc, state, {}, slots.result, slots.mode, code[throws.branch].offset,
+      code[protocol_end - 1].offset};
   const auto cleanup = throw_begin - (returns.branch + 1) - kPreservingTailSize;
   if (cleanup) region.return_route = analysis::YieldReturnRoute{code[returns.branch].offset,
       code[returns.branch + 1].offset, code[throw_begin - kPreservingTailSize].offset, code[throw_begin - 1].offset};
-  const bool reload = Op(code[continuation], Opcode::kLDA_V8) && Reg(code[continuation]) == slots.result;
-  return {region, returns.branch + 1 - begin, cleanup, continuation - begin,
-      reload ? std::optional{continuation} : std::nullopt,
-      returns.value_proof, throws.value_proof, reload ? std::nullopt : std::optional{throws.branch - 1}};
+  const bool reload = adjacent && Op(*next, Opcode::kLDA_V8) && Reg(*next) == slots.result;
+  return {region, returns.branch + 1 - begin, cleanup, protocol_end - begin,
+      reload ? std::optional{protocol_end} : std::nullopt,
+      returns.value_proof, throws.value_proof, reload ? std::nullopt : std::optional{throws.branch - 1},
+      adjacent ? std::nullopt : std::optional{throws.branch}};
+}
+void ProjectNextTransfer(abc::DecodedInstruction& instruction) {
+  // ModeTest admits the accumulator-only JEQZ forms. The certified NEXT
+  // edge uses the same signed displacement and no longer reads the mode test.
+  switch (instruction.opcode) {
+    case Opcode::kJEQZ_IMM8: instruction.opcode = Opcode::kJMP_IMM8; break;
+    case Opcode::kJEQZ_IMM16: instruction.opcode = Opcode::kJMP_IMM16; break;
+    case Opcode::kJEQZ_IMM32: instruction.opcode = Opcode::kJMP_IMM32; break;
+    default: Require(false);
+  }
+  instruction.conditional = false;
+  instruction.accumulator_read = false;
 }
 struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
 analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc::FrameLayout& frame,
@@ -440,8 +462,11 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   pending.clear();
   for (const auto& use : ssa->AllReads()) {
     MethodTiming::Poll();
-    const auto& before = flow->nodes[use.instruction.value];
-    if (retained[before.instruction.value]) queue(use.value, kRetainedUse);
+    const auto instruction = flow->nodes[use.instruction.value].instruction.value;
+    if (!retained[instruction]) continue;
+    if (protocol[instruction] == ProtocolPart::kNextTransfer &&
+        std::holds_alternative<Accumulator>(values[use.value.value].slot)) continue;
+    queue(use.value, kRetainedUse);
   }
   for (std::size_t i = 0; i < pending.size(); ++i) {
     MethodTiming::Poll();
@@ -772,7 +797,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       initial = slots;
     } else {
       entry_resume = Resume(body, enter + kEntryPrefix, state, frame, failure);
-      Require(!entry_resume->cleanup);
+      Require(!entry_resume->cleanup && !entry_resume->next_transfer);
       first = enter + kEntryPrefix + entry_resume->protocol_size + entry_resume->continuation_reload.has_value();
       initial = {entry_resume->origin.result, entry_resume->origin.resume_mode};
     }
@@ -1114,6 +1139,10 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         }
       }
       if (resume.continuation_reload) retained[*resume.continuation_reload] = 1;
+      if (resume.next_transfer) {
+        retained[*resume.next_transfer] = 1;
+        protocol[*resume.next_transfer] = ProtocolPart::kNextTransfer;
+      }
       const auto& region = resume.origin;
       result.yields.push_back({region.create, region.mode, region});
     }
@@ -1160,7 +1189,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       failure.pc = code[i].offset;
       const bool yield = next_protocol < result.yields.size() && code[i].offset == result.yields[next_protocol].origin.create;
       if (yield) ++next_protocol;
-      if (protocol[i] != ProtocolPart::kResume) {
+      if (protocol[i] != ProtocolPart::kResume && protocol[i] != ProtocolPart::kNextTransfer) {
         const auto access = abc::GetRegisterAccesses(code[i].decoded, frame.registers);
         const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
         for (std::size_t j = 0; j < known->count; ++j) {
@@ -1184,6 +1213,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
           Require(yield);
       }
       retain(i);
+      if (protocol[i] == ProtocolPart::kNextTransfer) ProjectNextTransfer(result.body.instructions.back().decoded);
     }
     // Rewritten RETURN dispatch bypasses the erased VM THROW/NEXT handshake.
     std::size_t next_return = 0;
