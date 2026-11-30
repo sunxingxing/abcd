@@ -77,6 +77,17 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     require(family, ClassSelfResource(read).value_or(Error::kScope));
     admit(family->allocated_bytes);
     step(family->work);
+    if (family->members.size() > 1) {
+      // As in an ordinary family, install projected defaults and update any
+      // stale capture edges before sealing the residual graphs.
+      auto signatures = PrepareClassInitializerSignatures(file, header, index, lookup, *family, budget);
+      if (const auto* error = std::get_if<FamilyTreeFailure>(&signatures))
+        failure.input_failure = ClassSelfInputCause(*error);
+      const auto* cost = std::get_if<FamilyCellCost>(&signatures);
+      require(cost, ClassSelfResource(signatures).value_or(Error::kScope));
+      admit(cost->allocated_bytes);
+      step(cost->work);
+    }
     std::vector<ClassDefinitionSite> definitions;
     admit(parent.Definitions().size(), sizeof(ClassDefinitionSite));
     definitions.reserve(parent.Definitions().size());

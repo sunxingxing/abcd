@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · `TriggerUtil/56377` 的子闭包参数（2026-11-30）
+
+- 真实方法 56646（`debounce`）的创建指令声明长度为 1。原始第二个形参
+  在 `undefined` 路径读取同一个类的 `DEFAULT_WAIT_TIME`。原静态初始化器
+  直接构造子函数树，跳过普通函数族的默认参数准备，恢复签名仍有两个无默认值
+  的形参，触发 `FunctionAbiError::kLength`。
+- **共性与适用范围。** 静态初始化器在现有类名作用域证明封存图版本之前，
+  对子函数复用普通函数族的 `ProjectDefaults`。只有参数投影改变工作图版本
+  才重绑定已有捕获边。若类名只在默认表达式里读，类作用域检查使用已有
+  `SignatureCaptures` 和对应的 `CellPlan`；默认表达式仍独立核对原始读取、
+  守卫和签名来源。普通函数族和静态初始化器用同一套签名和捕获机制。
+- **等价类与反例。** API 18/24、O0/O2 的 16 份独立实编译 ABC 从拒绝转
+  完整，覆盖字面量、外层可变绑定、同类读取以及只在签名中读取。永久夹具
+  同时覆盖签名独占类名和签名/body 共用类名，比较参数长度、显式
+  `undefined`、`null`、getter 和原异常身份。既有 `outer_tdz` 反例仍
+  拒绝。定向源码测试 7/8，`class_initializer_composition_source_test`
+  的 computed 诊断断言在同构建基线也以同一原因失败。
+- 第 85 个文件仍为 75 完整、12 仅结构、1 拒绝。已发布 75 份逐字节不变，
+  正式 8 worker 与调试单 worker 一致。仅选这 75 条，投影 2,153、初始化
+  2,150、活跃性 2,762 次均不变。包含 `TriggerUtil` 时，新增成功的参数
+  投影和后续校验使投影增加 26 次。关闭入口 9、关闭求解 6、端口求解 0
+  次不变。单轮整文件约 0.786→0.752 秒，峰值 RSS 34,586,624→35,389,440
+  字节。未重跑全量。
+- **仍待恢复。** 真实记录已通过签名和函数族校验，现于
+  `TreePrinter::CheckStaticBinding` 拒绝。原初始化器从 ABI 接收者写入局部
+  词法单元，静态字段中创建的函数捕获此单元；当前原生字段表达式无权从
+  前一个 static block 读取局部变量。需在相同调用、异常和函数命名语义下
+  保留已证明的接收者捕获。
+
+[ABI 首因](../../../artifacts/build/repo-mixed-loop-stages/trigger-family.log) ·
+[剩余打印门](../../../artifacts/build/repo-mixed-loop-stages/trigger-printer.log) ·
+[优先级与构图对照](../../../artifacts/build/repo-mixed-loop-stages/trigger-main.log) ·
+[实编译变体](../../../artifacts/build/repo-mixed-loop-stages/trigger-cases-final.log) ·
+[集成测试](../../../artifacts/build/repo-mixed-loop-stages/trigger-ctest.log)
+
 ## 仓内顺序修复 · `DataConvertViewModel/53286`（2026-11-30）
 
 - 方法 53562 的原始 PC 354 和 431 都是同一数组解构的 `next()`。步骤

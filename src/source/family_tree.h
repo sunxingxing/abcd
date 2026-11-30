@@ -140,6 +140,10 @@ class FamilyTreeInput {
     const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr);
 // Consumes the verified root and its input's descendant capture edges. Raw
 // graphs stay at their sealed revisions; no further signature rewriting runs.
+// Prepare child signatures before the class scope proof seals graph revisions.
+[[nodiscard]] std::variant<FamilyCellCost, FamilyTreeFailure> PrepareClassInitializerSignatures(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, FileFamily&, analysis::SemanticBudget);
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     FileFamily&, FamilyMember, const ClassInitializerFamilyRoot&,

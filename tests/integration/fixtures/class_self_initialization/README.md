@@ -144,3 +144,15 @@ Compile with the command above and NAME=`initializer_nested`.
 6eea2a531292115115c3eca86487922785ab8ed734966e63478996e321a4c00e  initializer_nested.abc
 7ac7e72243ebf898956611f763a17e83a56ed4c25c36945d5797056939fa9ad0  initializer_nested.js
 ```
+
+`initializer_defaults` covers parameter defaults on functions created by
+native static fields. One function observes the class binding both in its
+default and in its body, and the other observes it only in the default.
+The source differential checks arity, callback captures, getter and exception
+order, omitted and explicit arguments, and exception identity. Compile with
+the same command using `NAME=initializer_defaults`.
+
+```
+ce641898762d68a923fa9a5e6afaaddd94388047664e34c3ef9c3e3c54f0385e  initializer_defaults.abc
+2d4e4f0590df99547a00e3e1217d415addb19ac3ad8d72ef93c38b47be6b5ad9  initializer_defaults.js
+```
