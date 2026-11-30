@@ -42,6 +42,7 @@ struct BindingScopeUse {
   // the destination must contain every use and follow its original activation.
   std::optional<StmtId> declaration,first,last;
   bool unlocated=false;
+  bool private_temporary=false;
 };
 struct BindingInitializers {
   std::vector<BindingScopeUse> scope_uses;

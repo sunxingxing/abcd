@@ -1,4 +1,6 @@
 #include "../../../src/source/array_pattern_normalize.h"
+#include "../../../src/source/array_pattern_surface.h"
+#include "../../../src/source/tree_checks.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/abc/call_type.h"
 #include "abcd/source/async_completion.h"
@@ -379,6 +381,43 @@ void ParameterBinding(const char* path) {
   };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
+  const auto unmodified = body;
+  const auto continuation = original.folds.front().end;
+  const auto add_close_copies = [&](abc::RegisterId target, abc::RegisterId restored) {
+    const auto source = frame.first_parameter;
+    Check(target.value < 16 && source.value < 16 && restored.value < 16);
+    const auto move = [&](abc::RegisterId input) {
+      const auto operands = static_cast<std::uint8_t>(target.value | (input.value << 4));
+      return test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4), operands});
+    };
+    const auto bypass = std::find_if(body.instructions.begin() + 1, body.instructions.end(),
+        [&](const auto& site) { return !site.decoded.conditional && site.branch_target == continuation &&
+            (&site - 1)->decoded.opcode == abc::Opcode::kTHROW_IFNOTOBJECT_PREF_V8; });
+    Check(bypass != body.instructions.end());
+    const auto index = static_cast<std::size_t>(bypass - body.instructions.begin());
+    auto copy = move(source);
+    const auto width = copy.instructions.front().decoded.size;
+    InsertStepJoin(body, continuation, std::move(copy));
+    InsertStepJoin(body, body.instructions[index].offset, move(restored));
+    auto& jump = body.instructions[index + 1];
+    Check(jump.branch_target.has_value());
+    jump.branch_target->value += width;
+    jump.decoded.branch_delta = static_cast<std::int64_t>(jump.branch_target->value) - jump.offset.value;
+  };
+  Check(frame.parameters >= 3 && frame.function.has_value());
+  const abc::RegisterId other{frame.first_parameter.value + 1};
+  const abc::RegisterId observer{frame.first_parameter.value + 2};
+  // The native pattern keeps one continuation. Another close route can
+  // carry an equivalent copy into a live declared parameter before joining.
+  add_close_copies(other, frame.first_parameter);
+  Check(std::holds_alternative<source::ArrayPatternBody>(fold()));
+  body = unmodified;
+  add_close_copies(other, observer);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = unmodified;
+  add_close_copies(*frame.function, frame.first_parameter);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = unmodified;
   std::vector<abc::DecodedInstruction*> writes;
   for (auto& site : body.instructions)
     if (site.offset >= original.folds.front().begin && site.offset < original.folds.front().end &&
@@ -395,10 +434,61 @@ void ParameterBinding(const char* path) {
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 
+void MixedBindingSurface() {
+  using namespace source;
+  using analysis::PatternAction;
+  const SymbolId input{0}, record{1}, temporary{2}, assigned{3};
+  const StmtId block{0}, acquire{1}, initialize{2}, write{3}, close{4};
+  const ExprId iterable{0}, iterator{1}, acquisition{2}, first_step{3}, second_step{4}, finish{5};
+  const ExprId acquire_record{6}, initialize_temporary{7}, write_existing{8};
+  FunctionTree tree;
+  tree.symbols.resize(4);
+  tree.expressions = {{SymbolExpr{input}, {}}, {SymbolExpr{record}, {}},
+      {ArrayPatternExpr{PatternAction::kAcquire, iterable}, {}},
+      {ArrayPatternExpr{PatternAction::kStep, iterator}, {}},
+      {ArrayPatternExpr{PatternAction::kStep, iterator}, {}},
+      {ArrayPatternExpr{PatternAction::kClose, iterator}, {}},
+      {AssignmentExpr{SymbolTarget{record}, acquisition}, {}},
+      {AssignmentExpr{SymbolTarget{temporary}, first_step}, {}},
+      {AssignmentExpr{SymbolTarget{assigned}, second_step}, {}}};
+  tree.body = block;
+  tree.children = {acquire, initialize, write, close};
+  tree.statements = {{BlockStmt{{}, 0, 4, {}}, {}}, {ExpressionStmt{acquire_record}, {}},
+      {ExpressionStmt{initialize_temporary}, {}}, {ExpressionStmt{write_existing}, {}},
+      {ExpressionStmt{finish}, {}}};
+  BindingInitializers bindings;
+  bindings.statements.resize(tree.statements.size());
+  bindings.statements[initialize.value] = BindingInitializer{
+      temporary, initialize_temporary, DeclarationKind::kConst};
+  bindings.scope_uses.resize(tree.symbols.size());
+  auto& use = bindings.scope_uses[temporary.value];
+  use.private_temporary = true;
+  use.first = initialize;
+  const auto project = [&] {
+    TreeCheckBudget budget({});
+    return PlanArrayPatternSurfaces(tree, bindings, {}, {}, budget);
+  };
+  const auto mixed = project();
+  Check(mixed.patterns.size() == 1 && mixed.patterns.front().initialize_private_targets);
+  Check(mixed.targets[0].introduces_binding && !mixed.targets[1].introduces_binding);
+
+  // A direct read during acquisition or a use through a closure could
+  // observe the earlier declaration. Visible storage has no such permission.
+  use.first = acquire;
+  Check(project().patterns.empty());
+  use.first = initialize;
+  use.unlocated = true;
+  Check(project().patterns.empty());
+  use.unlocated = false;
+  use.private_temporary = false;
+  Check(project().patterns.empty());
+}
+
 int main(int argc, char** argv) {
   Check(argc == 5);
   Acquisition(argv[1]);
   AsyncSnapshot(argv[2]);
   CallSnapshot(argv[3]);
   ParameterBinding(argv[4]);
+  MixedBindingSurface();
 }

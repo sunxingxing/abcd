@@ -234,8 +234,96 @@ async function checkAssignmentInputs() {
   return comparisons;
 }
 
+async function checkMixedArrayBindings() {
+  const observe = async (run, enters, count, fault, suspended, loop) => {
+    const marker = new Error("iterator observation");
+    const events = [];
+    const event = (name, value) => {
+      events.push([name, value]);
+      if (name === fault) throw marker;
+    };
+    let index = 0, iteration = 0;
+    const iterator = {
+      get next() {
+        event("next getter");
+        return function () {
+          assert.equal(this, iterator);
+          const step = ++index;
+          event("next", step);
+          return {
+            get done() { event("done", step); return step > count; },
+            get value() { event("value", step); return step; },
+          };
+        };
+      },
+      get return() {
+        event("return getter");
+        return function () {
+          assert.equal(this, iterator);
+          event("return");
+          return {};
+        };
+      },
+    };
+    const iterable = {
+      get [Symbol.iterator]() {
+        event("iterator getter");
+        return function () {
+          assert.equal(this, iterable);
+          event("iterator");
+          index = 0;
+          return iterator;
+        };
+      },
+    };
+    const input = suspended ? { then(resolve, reject) {
+      event("await");
+      if (fault === "rejection") reject(marker);
+      else resolve(iterable);
+    } } : iterable;
+    const advance = () => {
+      event("flag");
+      return enters && ++iteration <= 2;
+    };
+    const use = (first, second) => event("use", [first, second]);
+    try {
+      return { events, result: await run(input, loop ? advance : enters, use) };
+    } catch (caught) {
+      assert.equal(caught, marker);
+      return { events, threw: true };
+    }
+  };
+  const forms = {
+    branch: "if (flag) { let a, b; [a, b, shared] = INPUT; use(a, b); }",
+    loop: "while (flag()) { let a, b; [a, b, shared] = INPUT; if (use(a, b)) break; }",
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(forms)) for (const suspended of [false, true]) {
+    const source = `export ${suspended ? "async " : ""}function run(input, flag, use) {
+      let shared = 0;
+      ${body.replace("INPUT", suspended ? "await input" : "input")}
+      return shared;
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const opt of [0, 2]) {
+      const { run } = await decompile(source, `mixed_${name}_${suspended}`, opt);
+      for (const enters of [false, true]) for (const count of [0, 1, 2, 3]) {
+        for (const fault of [undefined, "iterator getter", "iterator", "next getter", "next", "done",
+          "value", "return getter", "return", "use", ...(suspended ? ["rejection"] : [])]) {
+          const args = [enters, count, fault, suspended, name === "loop"];
+          assert.deepEqual(await observe(run, ...args), await observe(original, ...args),
+            `${name} O${opt} suspended=${suspended} enters=${enters} count=${count} fault=${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   console.log(`${await checkAssignmentInputs()} assignment input comparisons`);
+  console.log(`${await checkMixedArrayBindings()} mixed array binding comparisons`);
   const statement = (await import(`data:text/javascript,${encodeURIComponent(fixture("statement"))}`)).make;
   for (const consumer of ["statement", "argument", "member", "multiple", "nested"]) {
     const source = fixture(consumer);
