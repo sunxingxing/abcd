@@ -1995,7 +1995,7 @@ class FamilyTrees {
       Step(residual.exceptional_exits.size()); Step(residual.input.sites.size()); Step(residual.input.values.size());
       const auto callable = i == 0 ? root->Callable() : member.context->Callable();
       body.InstallWorkingGraph(values.graph, callable == CallableKind::kDerivedConstructor);
-      family.members[i].function.Defaults().emplace(std::move(body));
+      family.members[i].function.SetDefaults(std::move(body));
       changed = true;
       auto environments = Take<analysis::ValueEnvironments, analysis::ValueEnvironmentError>(
           analysis::BuildValueEnvironments(values.graph, left_));
