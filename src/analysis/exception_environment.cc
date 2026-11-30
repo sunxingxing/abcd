@@ -1,6 +1,7 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/detail/idf_scratch.h"
+#include "capture_flow.h"
 #include "phase_environment.h"
 
 #include <algorithm>
@@ -22,10 +23,11 @@ bool ObservesEnvironment(const SemanticInstruction& instruction) {
 
 // Iterative Tarjan on the unchanged phased graph. Components finish in
 // reverse topological order. Neutral cycles share their exit demand. A cycle
-// containing a pop has no finite bound, and an observer requires exact state.
+// containing a pop has no finite frame-availability bound. An observer
+// requires exact state for both capture writes and source binding.
 std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
                           const NormalFlow& graph, EnvironmentDemand& demand,
-                          std::size_t bytes) {
+                          std::size_t bytes, detail::EnvironmentPopCheck pop_check) {
   struct Visit {
     std::uint32_t number = UINT32_MAX;
     std::uint32_t low = 0;
@@ -79,6 +81,7 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
       for (const auto member : std::span(active).subspan(first)) {
         const auto& site = sites[member];
         const bool pop = std::holds_alternative<PopEnvironment>(site.operation);
+        const bool consumes_frame = pop && pop_check == detail::EnvironmentPopCheck::kRequireFrame;
         const auto& source = graph.blocks[member];
         if (site.observes_environment ||
             (!pop && !std::holds_alternative<std::monostate>(site.operation))) {
@@ -89,7 +92,7 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
         for (std::size_t i = 0; i < source.successor_count; ++i) {
           const auto target = source.successors[i].target.value;
           if (visits[target].component == n) {
-            if (pop) finite = false;
+            if (consumes_frame) finite = false;
           } else if (const auto next = demand.local_pops[target]) {
             after = std::max(after, *next);
           } else {
@@ -97,7 +100,7 @@ std::size_t ComputeDemand(std::span<const EnvironmentSite> sites,
           }
         }
         if (!finite) break;
-        required = std::max(required, after + pop);
+        required = std::max(required, after + consumes_frame);
       }
       if (finite)
         for (const auto member : std::span(active).subspan(first))
@@ -113,7 +116,8 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
                 ExceptionEnvironmentUse use,
                 std::span<const EnvironmentFrameEdge> alternative_arrivals,
-                EntryFrameCount entry_frames = {}) {
+                EntryFrameCount entry_frames = {},
+                detail::EnvironmentPopCheck pop_check = detail::EnvironmentPopCheck::kRequireFrame) {
   const auto count = flow.nodes.size();
   constexpr auto kSiteBytes = sizeof(EnvironmentSite) + sizeof(FlowBlock);
   if (count > UINT32_MAX || count > budget.bytes / kSiteBytes)
@@ -207,9 +211,11 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
         sites[i].observes_environment = node.phase != ExceptionPhase::kCatch &&
             ObservesEnvironment(flow.instructions[node.instruction.value]);
       }
-      const auto bytes = ComputeDemand(sites, graph, *demand, budget.bytes - retained);
+      const auto bytes = ComputeDemand(sites, graph, *demand, budget.bytes - retained, pop_check);
       const auto remaining = budget.bytes - retained - bytes;
-      auto projected = AnalyzeEnvironmentSites(sites, graph, {remaining}, demand.get());
+      auto projected = pop_check == detail::EnvironmentPopCheck::kRequireFrame
+          ? AnalyzeEnvironmentSites(sites, graph, {remaining}, demand.get())
+          : detail::AnalyzeCaptureEnvironmentSites(sites, graph, {remaining}, *demand);
       if (auto* proof = std::get_if<EnvironmentFlow>(&projected)) {
         proof->allocated_bytes += bytes;
         // Each DFS node/edge and each component member is visited a bounded
@@ -240,6 +246,16 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget,
                              ExceptionEnvironmentUse use, EntryFrameCount entry_frames) {
   return AnalyzeBindings(flow, budget, use, {}, entry_frames);
+}
+
+std::variant<CaptureEnvironmentBindings, EnvironmentFlowFailure>
+AnalyzeCaptureEnvironmentBindings(const ExceptionFlow& flow, EnvironmentBudget budget) {
+  auto result = AnalyzeBindings(flow, budget, ExceptionEnvironmentUse::kSource, {}, {},
+                                detail::EnvironmentPopCheck::kIgnoreUnobservedFrame);
+  if (const auto* failure = std::get_if<EnvironmentFlowFailure>(&result)) return *failure;
+  auto& bindings = std::get<EnvironmentFlow>(result);
+  return CaptureEnvironmentBindings{std::move(bindings.environments), std::move(bindings.before),
+      std::move(bindings.bindings), bindings.allocated_bytes, bindings.instruction_visits};
 }
 
 namespace {
