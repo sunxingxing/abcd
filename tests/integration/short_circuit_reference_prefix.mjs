@@ -388,7 +388,68 @@ async function checkSavedPredicateOperands() {
   }
 }
 
+async function checkSharedArmLiterals() {
+  function trace(run, flags, fault) {
+    const events = [], marker = new Error('original');
+    const step = event => { events.push(event); if (event === fault) throw marker; };
+    const out = {};
+    Object.defineProperty(out, 'emit', {configurable: true, get() {
+      step('outer lookup');
+      return function (value) {
+        step('outer call');
+        return [this === out, value];
+      };
+    }});
+    const input = {get key() { step('key'); return 'emit'; }};
+    for (let i = 0; i < flags.length; ++i) Object.defineProperty(input, `test${i}`, {get() {
+      step(`test ${i}`);
+      Object.defineProperty(out, 'emit', {value() { throw new Error('member read again'); }});
+      return flags[i];
+    }});
+    const builder = {get make() {
+      step('inner lookup');
+      return function (tag, value) {
+        step(`inner call ${tag}`);
+        return [this === builder, tag, Object.keys(value), value.id, Array.isArray(value.params), value.params.length];
+      };
+    }};
+    try { return {events, result: run(out, input, builder)}; }
+    catch (error) {
+      if (error !== marker) throw error;
+      return {events, threw: true};
+    }
+  }
+  for (const [operator, count, callee] of [['&&', 2, 'out.emit'], ['||', 3, 'out[input.key]'], ['&&', 4, 'out.emit']]) {
+    const predicate = Array.from({length: count}, (_, i) => `input.test${i} === true`).join(` ${operator} `);
+    const code = `export function run(out, input, builder) {
+      return ${callee}(${predicate}
+        ? builder.make('yes', {id: 17, params: []})
+        : builder.make('no', {id: 19, params: []}));
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const level of [0, 2]) {
+      const output = join(root, `shared-arm-literal-${count}-O${level}`);
+      const source = `${output}.js`, abc = `${output}.abc`;
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (let mask = 0; mask < 1 << count; ++mask) {
+        const flags = Array.from({length: count}, (_, i) => !!(mask & (1 << i)));
+        const events = trace(original, flags).events;
+        for (const fault of [undefined, ...events])
+          assert.deepEqual(trace(run, flags, fault), trace(original, flags, fault), `${output} ${mask} ${fault}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkSharedArmLiterals();
   for (const form of ['retained-nested', 'retained', 'concat', 'direct'])
     await checkSelectionCallObservations(form);
   await checkSavedPredicateOperands();

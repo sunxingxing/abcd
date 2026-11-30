@@ -19,9 +19,8 @@ class SelectionArmCoverage {
   SelectionArmCoverage(SelectionArmCoverage&&) = delete;
   SelectionArmCoverage& operator=(SelectionArmCoverage&&) = delete;
   [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId root) const;
-  // A separately proved control prefix can join before the remaining
-  // operand forest. Verify coverage from its continuation block without
-  // counting the prefix again or requiring it to have a single incoming edge.
+  // Verify coverage from an entry block whose incoming control the caller
+  // has already proved, such as a prefix continuation or a shared arm.
   [[nodiscard]] bool CoversContinuation(analysis::WorkBlockId, analysis::OpId root) const;
   // Set coverage only: disjoint evaluation subtrees must
   // cover every arm event exactly once. Does NOT prove order, expression

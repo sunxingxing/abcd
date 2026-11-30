@@ -279,7 +279,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       std::vector<std::optional<OpId>>{};
   std::vector<std::optional<ValueId>> phis;
   std::vector<std::uint8_t> multiple;
-  std::vector<std::size_t> inputs;
+  std::vector<std::size_t> inputs, incoming;
   std::vector<std::optional<UseId>> edge_inputs;
   enum class ArgumentScope : std::uint8_t { kUnknown, kVisiting, kArgument, kOutside };
   struct UniqueUse {
@@ -289,8 +289,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   };
   std::vector<UniqueUse> value_uses;
   budget.Array(phis, graph.blocks.size()); budget.Array(multiple, graph.blocks.size());
+  budget.Array(incoming, graph.blocks.size());
   budget.Array(inputs, graph.values.size()); budget.Array(edge_inputs, graph.edges.size());
   budget.Array(value_uses, graph.values.size());
+  for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
   for (std::size_t i = 0; i < graph.values.size(); ++i) {
     budget.Step(); const auto& value = graph.values[i];
     if (value.life != ValueLife::kLive) continue;
@@ -386,7 +388,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     return HasRetainedEvaluationValue(graph, evaluation, *value);
   };
   const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input,
-                          std::optional<UseId> occurrence = {}, std::optional<EdgeId> entry = {}) {
+                          std::optional<UseId> occurrence = {}, std::optional<EdgeId> entry = {},
+                          std::span<const SelectionCondition> shared = {}) {
     const auto assignment = occurrence ? AssignmentProducer(evaluation, *occurrence) : std::nullopt;
     if (!assignment && retained(block,input)) {
       // Availability is already proved by the input flow. An empty arm may
@@ -410,6 +413,15 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (selected && entry && evaluation.operations[selected->value].kind == EvaluationKind::kPhiInput) {
       if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
       if (expression_arms->Covers(*entry, *selected)) return true;
+      // The decision owns each of its shared edges. Check that together they
+      // exhaust the original incoming edges before borrowing region coverage.
+      const auto target = graph.edges[entry->value].target;
+      if (!shared.empty() && incoming[target.value] == shared.size() &&
+          std::ranges::all_of(shared, [&](const auto& condition) {
+            budget.Step();
+            const auto& test = graph.blocks[graph.ops[condition.branch.value].block.value];
+            return graph.edges[test.first_edge.value + (condition.shared_on_taken ? 0U : 1U)].target == target;
+          }) && expression_arms->CoversContinuation(target, *selected)) return true;
     }
     if (!block || !selected || graph.ops[selected->value].block != *block ||
         evaluation.operations[selected->value].kind != EvaluationKind::kPhiInput) return false;
@@ -495,8 +507,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // phi identities. Memoize their terminal in control postorder so splitting
   // an edge does not add a new selection layout or a per-parent path walk.
   std::vector<ControlId> terminals; budget.Array(terminals,control.nodes.size());
-  std::vector<std::size_t> incoming; budget.Array(incoming,graph.blocks.size());
-  for(const auto& edge:graph.edges) {budget.Step();++incoming[edge.target.value];}
   for(const auto id:order) {
     budget.Step(); terminals[id.value]=id; const auto& node=control.nodes[id.value];
     const auto& block=graph.blocks[node.block.value];
@@ -1086,7 +1096,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!arm.incoming || !edge_inputs[arm.incoming->value]) return {};
       const auto& value = graph.uses[edge_inputs[arm.incoming->value]->value].operand;
       const auto input = *edge_inputs[arm.incoming->value];
-      if (arm.effect_path || !closed(arm.block, value, input, arm.entry)) {
+      const auto shared = arm.entry == taken->entry
+          ? std::span<const SelectionCondition>(conditions).first(condition_count)
+          : std::span<const SelectionCondition>{};
+      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared)) {
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
         if (!proposed || !argument || (!joint_replay &&
