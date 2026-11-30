@@ -1281,6 +1281,20 @@ void CheckSlotOverwrites(std::size_t count, bool throws) {
   for (const auto& use : facts.uses)
     test::Check(use.overwritten == (!throws && use.slot.value < count));
   test::Check(facts.uses.back().use == EnvironmentSlotUse::kCapture);
+  const EnvironmentSlotCheck checks[]{{creation, {}, {0}},
+      {creation, {}, {static_cast<std::uint16_t>(count)}}};
+  const auto classified = AnalyzeEnvironmentSlotWrites(flow, frames, captures, {}, {}, checks);
+  const auto& checked_uses = std::get<EnvironmentSlotWrites>(classified).uses;
+  test::Check(checked_uses.size() == facts.uses.size() + std::size(checks));
+  test::Check(checked_uses[count + 1].use == EnvironmentSlotUse::kCheck);
+  test::Check(checked_uses[count + 1].writer ==
+      (throws ? EnvironmentSlotWriter::kUnproved : EnvironmentSlotWriter::kOther));
+  test::Check(checked_uses.back().use == EnvironmentSlotUse::kCheck);
+  test::Check(checked_uses.back().writer == EnvironmentSlotWriter::kAllocation);
+  test::Check(!checked_uses.back().overwritten);
+  const EnvironmentSlotCheck invalid[]{{{creation.value + 1}, {}, {0}}};
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, invalid)) ==
+      EnvironmentFrameError::kInput);
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures,
       {SemanticBudget{}.bytes, facts.work - 1})) == EnvironmentFrameError::kWorkLimit);
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, captures, {0})) ==

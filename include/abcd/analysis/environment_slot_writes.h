@@ -9,8 +9,13 @@ struct EnvironmentCaptureSlot {
   CapturedDepth depth;
   LexicalSlot slot;
 };
-enum class EnvironmentSlotUse { kRead, kCapture };
-enum class EnvironmentSlotWriter : std::uint8_t { kUnproved, kSelected, kOther };
+struct EnvironmentSlotCheck {
+  ExceptionNodeId before;
+  CapturedDepth depth;
+  LexicalSlot slot;
+};
+enum class EnvironmentSlotUse { kRead, kCapture, kCheck };
+enum class EnvironmentSlotWriter : std::uint8_t { kUnproved, kSelected, kOther, kAllocation };
 struct EnvironmentSlotOverwrite {
   ExceptionNodeId phase;
   EnvironmentFrameId frame;
@@ -36,10 +41,15 @@ struct EnvironmentSlotWrites {
 // from a changed initial slot value. A caller must still cover every alias,
 // transitive capture, dynamic observation and the values of retained stores.
 // With a selected store's Commit, classify whether every reaching write is
-// that store or whether all are other stores. Both facts share the slot SSA.
+// that store or whether all are other stores. Explicit Before checks also
+// distinguish only allocation resets from joins of resets and direct writes.
+// Checks resolve the slot through the Before frame and share the same SSA as
+// regular reads and captures. kAllocation describes resolved direct writers.
+// The caller still establishes that no unmodeled writer may alias the slot.
 [[nodiscard]] std::variant<EnvironmentSlotWrites, EnvironmentFrameError>
 AnalyzeEnvironmentSlotWrites(const ExceptionFlow&, const EnvironmentFrames&,
     std::span<const EnvironmentCaptureSlot> = {}, SemanticBudget = {},
-    std::optional<ExceptionNodeId> selected_write = {});
+    std::optional<ExceptionNodeId> selected_write = {},
+    std::span<const EnvironmentSlotCheck> checks = {});
 }  // namespace abcd::analysis
 #endif
