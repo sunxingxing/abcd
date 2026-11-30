@@ -302,7 +302,8 @@ std::vector<analysis::OpId> ScopedExpressionRoots(const analysis::ValueProgram& 
 
 namespace {
 std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit& object,
-    const LiteralPlan& literals, const SelectionIndex& index, const CanonicalUses& uses, TreeCheckBudget& budget) {
+    const LiteralPlan& literals, const SelectionIndex& index, const CanonicalUses& uses,
+    std::span<const std::optional<OpId>> member_owners, TreeCheckBudget& budget) {
   if (!object.count) return {};
   const auto last = literals.definitions[object.first + object.count - 1];
   std::optional<UseId> external;
@@ -311,7 +312,8 @@ std::optional<UseId> ObjectConsumer(const ValueProgram& graph, const ObjectInit&
     budget.Step(); const auto& use = graph.uses[at->value];
     if (use.life != ValueLife::kLive) continue;
     const auto* owner = std::get_if<OpId>(&use.owner);
-    if (owner && index.fields[owner->value] == object.allocation && *at == graph.ops[owner->value].first_use) continue;
+    if (owner && ((index.fields[owner->value] == object.allocation && *at == graph.ops[owner->value].first_use) ||
+        IsPrivateMemberReceiverUse(member_owners, *owner, object.allocation, use.role))) continue;
     if (external) return {};
     if (!owner) {
       const auto* phi=std::get_if<ValueId>(&use.owner);
@@ -382,10 +384,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
   // once, rather than walking every child's ancestor chain. The edge must be
   // the parent's actual stored RHS. A staged array can close at its own final
   // definition even if there is no single consumer of the finished value.
+  const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step(); if (!index.objects[i]) continue;
     const auto& object = plan.literals->objects[*index.objects[i]];
-    const auto use = ObjectConsumer(graph, object, *plan.literals, index, uses, budget);
+    const auto use = ObjectConsumer(graph, object, *plan.literals, index, uses, member_owners, budget);
     index.object_consumers[i] = use; index.object_roots[i] = object.allocation;
     if (use) {
       const auto& occurrence = graph.uses[use->value]; const auto* owner = std::get_if<OpId>(&occurrence.owner);
@@ -1285,6 +1288,10 @@ class Domain {
           if (step.proposed) selected.push_back(*step.proposed);
           continue;
         }
+        if (const auto owner = ObjectMemberOwner(id)) {
+          if (!AppendObjectMember(id, *owner, serial)) return false;
+          continue;
+        }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
         const auto count = Event(id); intervals_[id.value] = {count, serial + count};
         if (!index_.needed[id.value]) { serial += count; continue; }
@@ -1343,6 +1350,10 @@ class Domain {
             Require(!consumed[producer->value]);
             consumed[producer->value] = 1;
           }
+          continue;
+        }
+        if (const auto owner = ObjectMemberOwner(id)) {
+          Require(AppendObjectMember(id, *owner, serial));
           continue;
         }
         const bool field = object_ && definition < object_->definitions.size() && id == object_->definitions[definition];
@@ -1560,6 +1571,25 @@ class Domain {
     // Replaying a logical expression ending here must account for that same
     // operand even after the outer projection publishes the definition.
     return field || Inputs(plan_.operations[id.value].kind) || RetainedArrayCommitOwner(plan_, id).has_value();
+  }
+  std::optional<OpId> ObjectMemberOwner(OpId id) const {
+    if (plan_.object_definitions.empty() || plan_.operations[id.value].kind != EvaluationKind::kMemberProjection) return {};
+    const auto owner = EvaluationMemberOwners(plan_)[id.value];
+    return owner && index_.needed[owner->value] && Inside(*owner) &&
+        std::holds_alternative<ValueObjectAllocation>(graph_.ops[owner->value].operation) ? owner : std::nullopt;
+  }
+  bool AppendObjectMember(OpId id, OpId owner, std::size_t& serial) {
+    // The checked member projection owns the method creation and its install.
+    // Extend that object's existing interval at the actual operation, so this
+    // effect is retained and cannot cross an unrelated event or selection.
+    const auto count = Event(id);
+    if (!count) return true;
+    auto& object = intervals_[owner.value];
+    if (object.end != serial) return false;
+    object.count += count;
+    serial += count;
+    object.end = serial;
+    return true;
   }
   bool OwnsConstructionConsumers() const {
     if (selections_.construction_consumers.empty()) return true;

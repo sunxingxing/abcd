@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0779/10657` 的对象访问器与调用引用（2026-11-30）
+
+- **首个失败与共性。** `PasteboardSwitch` 方法 13719 在 PC 96 读取成员，
+  对象实参包含访问器安装和条件字段，PC 243 才调用。原调用区间把已经归属
+  对象的成员创建与安装留在实参区间之外，成员引用因此只能暂存。O0/O2
+  夹具在直线和循环中复现，去掉访问器或去掉条件后都完整。
+- **共用证明。** 逻辑区间消费 `ProjectObjectDefinitions` 已验证的成员归属。
+  构造使用清点沿用私有基值和 home object 的判定。原成员事件在实际执行点
+  接到对象区间上，效果仍参与顺序校验。构造和验证共用此规则，只有原事件与
+  所属区间连续时才能通过。独立的对象属性、闭包和调用对应校验仍负责各自
+  的义务。本次没有新增图、索引或求解路径。
+- **等价与反例。** 16 个编译探针由拒绝转完整，10 个原有源码逐字节一致。
+  616 组新增 Node 对照覆盖接收者、条件里替换 callee、访问器对、普通方法、
+  属性顺序和描述符、异常与提前观察对象身份。1、2、200、201、400、800 个
+  访问器对象的 O0/O2 夹具均完整，200/201 个时 O0 为 35.79/36.47 ms。
+  `try/catch` 内的分相复现仍停在更早的家族成员准备阶段。
+- **结果。** 8 个文件、227 条记录，155 份既有源码逐字节一致，其余 7 个
+  文件的构图和求解计数不变。`PasteboardSwitch.mjs` 完整发布，44,756 字节。
+  全 `f0779` 现为 12 完整、10 仅结构。恢复的源码进入发布验证后，投影构建
+  273 → 474 次；全文件单 worker 峰值 RSS 32,915,456 字节。7 项定向 CTest
+  通过。`logical_regions_test` 在修复前后均停在第 767 行，旧 ISA 测试固定的
+  构建路径失效，用当前受管理二进制重跑同一测试通过。下一条是 `f0780/15562`
+  （`RecordUtil`），方法 16159 在关闭入口分析报 `CloseEntryError::kLoop`。
+
+[真实记录、编译探针和阶段计数](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/verify.log)
+· [O0/O2 行为测试](../../../tests/integration/logical_reference_ownership.mjs)
+· [规模探针](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/scale.log)
+· [定向 CTest](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/ctest.log)
+· [基线单测](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/logical-regions-baseline.log)
+· [ISA 同测试重跑](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/isa-object-methods-current.log)
+
 ## 顺序修复 · `f0777/19103` 的数组与对象字面量（2026-11-30）
 
 - **首个失败与共性。** `ConfirmDialog` 方法 23011 在数组展开后构造对象、
