@@ -314,12 +314,13 @@ class PatternParser {
       result_ = Constant(Opcode::kLDUNDEFINED);
       Require(Distinct({iterator, method_, closed_, done_, result_}));
     } else if (body_.instructions[next_].decoded.opcode == Opcode::kLDUNDEFINED) {
-      // Replay begins with an unknown accumulator. It therefore independently
-      // refuses if a path uses this discarded initialization as a value.
+      // The accumulator is unknown at replay entry. A proven register
+      // initializer can still supply the exhausted route's exact value.
       Next();
       if (next_ < body_.instructions.size() && body_.instructions[next_].decoded.opcode == Opcode::kSTA_V8) {
         const auto slot = Store();
         Require(Distinct({iterator, method_, closed_, done_, slot}));
+        initialized_undefined_ = slot;
       }
     }
     if (replay_) match.normal_writes = registers_;
@@ -617,7 +618,7 @@ class PatternParser {
       MethodTiming::Poll();
       std::optional<std::size_t> source;
       for (auto i = first; i < match.result_copies.size(); ++i) {
-        if (match.result_copies[i].copy.target == copy.source) {
+        if (copy.source && match.result_copies[i].copy.target == *copy.source) {
           source = i;
           break;
         }
@@ -651,8 +652,8 @@ class PatternParser {
   struct RestPrelude {
     std::size_t anchor, store, loop;
     Region step;
-    abc::RegisterId array, index;
-    std::vector<abc::RegisterId> writes, units;
+    abc::RegisterId array;
+    std::vector<abc::RegisterId> writes, zeros, units;
   };
   std::optional<RestPrelude> RestPreludeAt(std::size_t begin) {
     enum class Kind : std::uint8_t { kUnknown, kArray, kZero, kUnit };
@@ -669,18 +670,18 @@ class PatternParser {
         const auto iteration = ProtectedStepAt(raw.offset);
         if (!iteration) return {};
         RestPrelude out{*allocated,0,i,*iteration,{},{},{},{}};
-        std::optional<abc::RegisterId> array,index;
+        std::optional<abc::RegisterId> array;
         for(const auto& [reg,v]:slots) {
           out.writes.push_back(reg);
           switch(v.kind) {
             case Kind::kArray: if(array) return {}; array=reg;out.store=v.written;break;
-            case Kind::kZero: if(index) return {}; index=reg;break;
+            case Kind::kZero: out.zeros.push_back(reg);break;
             case Kind::kUnit: out.units.push_back(reg);break;
             case Kind::kUnknown: break;
           }
         }
-        if(!array || !index || out.store<=*allocated || out.store>=i)return {};
-        out.array=*array;out.index=*index;
+        if (!array || out.store <= *allocated || out.store >= i) return {};
+        out.array = *array;
         return out;
       }
       const auto lifted=analysis::LiftSemanticInstruction(raw,names_.header.profile,frame_.registers,&frame_);
@@ -717,6 +718,35 @@ class PatternParser {
     }
     return {};
   }
+  struct StepContinuation {
+    std::size_t index;
+    bool next_step, branched;
+    std::optional<RestPrelude> rest;
+  };
+  std::optional<StepContinuation> ExtendedStepContinuation(std::size_t from, std::size_t limit) {
+    // This is boundary discovery only. Replay follows the original edges
+    // and must prove all normal and exceptional routes to the chosen limit.
+    bool branched = false;
+    for (auto i = from; i < limit; ++i) {
+      MethodTiming::Poll();
+      const auto& raw = body_.instructions[i];
+      if (ProtectedStepAt(raw.offset)) return StepContinuation{i, true, branched, {}};
+      const auto lifted = analysis::LiftSemanticInstruction(raw, names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction) return {};
+      if (const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation)) {
+        const auto* value = std::get_if<analysis::ScalarValue>(&assignment->expression);
+        if (value && std::holds_alternative<analysis::EmptyArray>(*value)) {
+          if (auto prelude = RestPreludeAt(i)) return StepContinuation{i, false, branched, std::move(prelude)};
+          return {};
+        }
+      }
+      if (instruction->effects.normal != analysis::LanguageEffect::kNone ||
+          instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) return {};
+      branched |= std::holds_alternative<analysis::BranchOperation>(instruction->operation);
+    }
+    return StepContinuation{limit, false, branched, {}};
+  }
   void RecordStepExits(const ArrayStepProof& proof, bool first) {
     if (first) abrupt_aliases_.assign(proof.abrupt_aliases.begin(), proof.abrupt_aliases.end());
     else std::erase_if(abrupt_aliases_, [&](const auto& alias) {
@@ -738,7 +768,13 @@ class PatternParser {
     const auto unit = [&](abc::RegisterId slot) {
       return replay_->Flow(body_, frame_, names_.header.profile).IntegerAt(rest.loop, slot, 1);
     };
-    rest_proof_=ProveArrayPatternRestStep(body_,frame_,names_,Dispatch(),{input,rest.array,rest.index,rest.units,unit},replay_->memory.Available());
+    const auto zero = [&](abc::RegisterId slot) {
+      return std::ranges::find(rest.zeros, slot) != rest.zeros.end() ||
+          (std::ranges::find(rest.writes, slot) == rest.writes.end() &&
+           replay_->Flow(body_, frame_, names_.header.profile).IntegerAt(rest.anchor, slot, 0));
+    };
+    rest_proof_ = ProveArrayPatternRestStep(body_, frame_, names_, Dispatch(),
+        {input, rest.array, rest.units, unit, zero}, replay_->memory.Available());
     Require(rest_proof_.has_value());
     RecordStepExits(rest_proof_->step,match.steps.empty());
     for(auto reg:rest_proof_->step.removed_writes)Use(reg);
@@ -771,19 +807,37 @@ class PatternParser {
       if (!next_step) rest_prelude_ = RestPreludeAt(end);
     }
     // The cached next method may become dead after the last element store.
-    const bool needs_next = next_step || (end < context_end && end + 1 < context_end);
     const auto& dispatch = Dispatch();
     const auto aliases = ReplayAliases(match.normal_writes);
-    const auto proof = ProveArrayPatternStep(body_, frame_, names_, dispatch,
-        {next_, end, Target(region), Target(outer_), iterator(), method_, done_, closed_, needs_next, aliases},
-        replay_->memory.Available());
+    const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
+    const auto replay = [&](std::size_t boundary, bool another_step) {
+      const bool needs_next = another_step || (boundary < context_end && boundary + 1 < context_end);
+      return ProveArrayPatternStep(body_, frame_, names_, dispatch,
+          {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
+              needs_next, aliases, initialized}, replay_->memory.Available());
+    };
+    auto extension = !next_step && !rest_prelude_ && end < context_end ?
+        ExtendedStepContinuation(end, context_end) : std::nullopt;
+    auto replay_extension = [&]() -> std::optional<ArrayStepProof> {
+      auto proof = replay(extension->index, extension->next_step);
+      if (proof) {
+        end = extension->index;
+        next_step = extension->next_step;
+        rest_prelude_ = std::move(extension->rest);
+      }
+      return proof;
+    };
+    std::optional<ArrayStepProof> proof;
+    if (extension && extension->branched && extension->index != end) proof = replay_extension();
+    if (!proof) proof = replay(end, next_step);
+    if (!proof && extension && !extension->branched && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
     // The context catch is shared by every step. It may only rely on
     // a snapshot fact common to all of their original exceptional exits.
     RecordStepExits(*proof,match.steps.size()==1);
-    if (!next_step && !rest_prelude_ && jump->target != outer_.end) {
+    if (!next_step && !rest_prelude_ && end != context_end) {
       Require(proof->accumulator_value &&
           (!proof->binding || BindingOperand(body_.instructions[*proof->binding]).value < frame_.locals));
     } else if (proof->binding) {
@@ -791,8 +845,8 @@ class PatternParser {
       Require(next_ < at && at < end && body_.instructions[at].decoded.opcode == Opcode::kSTA_V8);
       Keep(match, at);
       match.normal_bindings.push_back(BindingOperand(body_.instructions[at]));
-      RecordResultCopies(match, proof->result_copies);
     }
+    if (next_step || rest_prelude_ || end == context_end) RecordResultCopies(match, proof->result_copies);
     match.regions.push_back(region.index);
     next_ = end;
   }
@@ -859,6 +913,7 @@ class PatternParser {
   std::vector<abc::RegisterId> exhausted_;
   std::pmr::vector<ArrayPatternAlias> abrupt_aliases_;
   std::pmr::set<abc::RegisterId> retained_writes_;
+  std::optional<abc::RegisterId> initialized_undefined_;
   std::optional<RestPrelude> rest_prelude_;
   std::optional<ArrayRestStepProof> rest_proof_;
   Region outer_{}, scratch_{};
@@ -998,8 +1053,8 @@ ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
   return {std::move(live), observes_abrupt_write};
 }
 
-// A live copy uses the exact same value as the retained direct binding on
-// every original completion. Keep only the producers demanded by those exits.
+// Each candidate receives the exact step result on every normal completion.
+// Keep the original stores and producer dependencies demanded by live exits.
 std::uint32_t RetainLiveResultCopies(PatternMatch& match, std::uint32_t remaining,
     std::pmr::memory_resource* memory) {
   if (!remaining || match.live_result_candidates.empty()) return remaining;

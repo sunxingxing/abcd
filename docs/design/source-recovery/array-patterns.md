@@ -93,6 +93,19 @@ instruction order. The existing exit-liveness check selects only demanded
 copies and their proven parents. An unrelated live value or an unresolved
 carrier still prevents the fold.
 
+A step can also reach its next protected operation through a pure conditional
+continuation. Boundary discovery uses the original dispatch and is followed by
+replay on the original edges. Replay distinguishes an actual yielded
+`undefined` from exhaustion when a pure strict comparison observes it.
+A removable default must leave exactly the step result on every normal
+completion. Thus `void 0` can disappear, while a replacement value or an
+effectful default needs a separate representation. The first step borrows an
+exact `undefined` register fact established by the acquisition prelude. A
+local accumulator store can serve as a result carrier even when the original
+store is on an alternate normal arm. Every normal outcome must have the same
+result in that slot, and exit liveness decides whether the original store or
+dependent register copy must survive.
+
 Close checks the
 equivalent outcomes for the `return` getter, call and result validation, as
 well as the original throw taking priority. The anchor keeps its original
@@ -150,8 +163,8 @@ adapter retains its existing conservative enclosing-catch test.
 
 Pure local targets are the supported subset. Candidate discovery still needs
 an identifiable protected step continuation and the existing whole-fold
-entry and region boundaries. Defaults, nested targets and effectful binding
-writes require additional proof. The default-optimized loop fixture
+entry and region boundaries. Non-identity defaults, nested targets and
+effectful binding writes require additional proof. The default-optimized loop fixture
 compares calls, getters, throws and small iterables against native JavaScript.
 The O0/O2 async loop fixtures also compare explicit catches, rejected awaits,
 early exhaustion and both iterators' close effects. Replacing a restored value
@@ -203,6 +216,12 @@ element proofs for the cached receiver, method, result check, and getters.
 The replay checks one successful cycle inductively. It preserves the cached
 iterator facts, the fresh collector identity, and the advance of a numeric
 index by one. Zero and one may come from exact copies and earlier stores.
+The actual indexed write identifies the incoming cursor slot. Its zero fact
+comes from the allocation prelude or the existing all-predecessor query at
+the allocation anchor. A separate zero-valued slot cannot identify the
+cursor. Backedge validation uses the physical incoming slot and exact copies
+made within the cycle. An equality confined to the preheader cannot prove
+that a different slot carries the updated cursor on the next iteration.
 The same original predecessor index and backward copy solver serve entry
 equality and constant queries. Actual dispatch, pre-write exceptional
 register state, and enclosing exit liveness still decide which instructions
