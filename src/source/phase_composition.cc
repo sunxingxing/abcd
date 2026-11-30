@@ -418,7 +418,7 @@ class Composition {
       budget_.Step(); const OpId id{static_cast<std::uint32_t>(i)};
       // Every final root decides, valid or not: a failed root may still hold
       // new edges below existing inline edges of its tree.
-      if (Placement(id).kind == EvaluationKind::kInline ||
+      if (reached_[i] || Placement(id).kind == EvaluationKind::kInline ||
           (snapshot_reads_ && Placement(id).kind == EvaluationKind::kPredicateSnapshot)) continue;
       // A complete later argument may already own all of its operands.
       // Keep the interval proof available for a retained member Reference
@@ -445,7 +445,11 @@ class Composition {
       const bool owns_repair = NativeField(id) || (checked_mode_
           ? OwnsCheckedTree(id)
           : transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
-      if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) { roots.push_back(id); continue; }
+      if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) {
+        roots.push_back(id);
+        if (!staged_objects_.empty()) Reach(id);
+        continue;
+      }
       Withdraw(id);
     }
     if (pending) {
@@ -463,7 +467,7 @@ class Composition {
       std::reverse(pending->earlier.begin(), pending->earlier.end());
     }
     // Closure: every surviving new edge is reachable from a registered root.
-    for (const auto root : roots) Reach(root);
+    for (const auto root : roots) if (!reached_[root.value]) Reach(root);
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); if (added_[i] && !reached_[i]) Undo(OpId{static_cast<std::uint32_t>(i)});
     }
@@ -794,6 +798,19 @@ class Composition {
     while (!stack_.empty()) {
       budget_.Step(); const auto node = stack_.back().op; stack_.pop_back();
       reached_[node.value] = 1;
+      if (!staged_objects_.empty() && staged_objects_[node.value] && LiteralAtom(node)) {
+        // Operand ownership crosses the allocation's implicit definitions.
+        // Keep their newly proved RHS edges before the root sweep can withdraw
+        // them as independent statements. The original field chain is sealed.
+        auto field = staged_objects_[node.value]->last;
+        while (field != node) {
+          budget_.Step();
+          const auto& entry = staged_fields_[field.value];
+          Require(entry && entry->allocation == node && stack_.size() < stack_.capacity());
+          stack_.push_back({field});
+          field = entry->previous;
+        }
+      }
       const auto& op = graph_.ops[node.value];
       if(MemberUpdateAt(plan_,node))continue;
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {

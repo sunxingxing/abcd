@@ -69,7 +69,7 @@ async function decompile(source, name, level, api = 12) {
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
     `--record-name=${name}`, `--opt-level=${level}`, `--output=${abc}`, source]);
   const output = join(directory, label);
-  execFileSync(structure, [abc, output, '--value-source']);
+  execFileSync(structure, [abc, output, '--value-source', '--debug-artifacts']);
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
   const [record] = records.filter(record => record.source_status !== 2);
   assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
@@ -156,6 +156,56 @@ async function observeOrdinary(run, absent, fault) {
   }
 }
 
+function observeFields(run, value, fault) {
+  const events = [];
+  const calls = [];
+  const sentinel = Object.freeze({ fault });
+  let retained;
+  const event = name => {
+    events.push(name);
+    if (fault === name) throw sentinel;
+  };
+  const invoke = name => function (argument) {
+    assert.equal(this, receiver);
+    event(name);
+    calls.push({ argument, sameArray: retained === undefined || retained === argument.expanded });
+    return name;
+  };
+  const receiver = {
+    get send() {
+      event('member');
+      return invoke('original');
+    },
+  };
+  const input = {
+    get first() { event('first'); return 4; },
+    observe(array) { event('observe'); retained = array; array.push(5); },
+  };
+  const iterable = name => ({
+    [Symbol.iterator]() {
+      event(`${name} acquire`);
+      let next = 0;
+      return {
+        next() {
+          event(`${name} next`);
+          const index = next++;
+          return {
+            get done() { event(`${name} done`); return index === 2; },
+            get value() { event(`${name} value`); return index + 1; },
+          };
+        },
+        return() { event(`${name} close`); return { done: true }; },
+      };
+    },
+  });
+  const result = run(receiver, input, value, iterable('items'), iterable('keys'), () => {
+    event('fallback');
+    Object.defineProperty(receiver, 'send', { value: invoke('replacement') });
+    return 7;
+  });
+  return { events, calls, result: result === sentinel ? 'caught' : result };
+}
+
 try {
   const ordinary = {
     optionalChain: 'receiver.send(...input.state?.first?.second?.map(finish))',
@@ -211,6 +261,30 @@ try {
           'items', 'other', 'next', 'done', 'value', 'call']) {
           assert.deepEqual(await observe(emitted, value, failure), await observe(original, value, failure),
             `${name} O${level}: ${String(value)} / ${failure}`);
+        }
+      }
+    }
+  }
+  const fields = 'head: input.first, selected: value === undefined ? fallback() : value, expanded: [...items], other: 0';
+  const fieldCases = {
+    throwing: `try { return receiver.send({${fields}}); } catch (error) { return error; }`,
+    looped: `try { for (const key of keys) { receiver.send({${fields}, key}); } } catch (error) { return error; }`,
+    early: 'try { return receiver.send({expanded: [0, ...items], selected: value ?? fallback(), tail: input.first}); } catch (error) { return error; }',
+    split: `try { const payload = {${fields}}; return receiver.send(payload); } catch (error) { return error; }`,
+    retained: 'try { const expanded = [...items]; input.observe(expanded); return receiver.send({head: input.first, selected: value ?? fallback(), expanded}); } catch (error) { return error; }',
+    twoFields: 'try { return receiver.send({first: [0, ...items], selected: value ?? fallback(), last: [...keys]}); } catch (error) { return error; }',
+  };
+  for (const [name, body] of Object.entries(fieldCases)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(receiver, input, value, items, keys, fallback) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [17, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const value of [undefined, null, false, 0]) {
+        for (const fault of [null, 'member', 'first', 'fallback', 'observe', 'items acquire', 'items next',
+          'items done', 'items value', 'keys acquire', 'keys next', 'keys done', 'keys value', 'original', 'replacement']) {
+          assert.deepEqual(observeFields(emitted, value, fault), observeFields(original, value, fault),
+            `${name}-${api}-O${level}: ${String(value)} / ${fault}`);
         }
       }
     }
