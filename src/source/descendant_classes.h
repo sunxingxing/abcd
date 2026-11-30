@@ -14,10 +14,29 @@ struct DescendantClasses {
   std::uint64_t work = 0;
   std::uint64_t owner_end = 0;
 };
+// Prepare storage and capture links before a record adapter builds its entry
+// tree. Assembly consumes these same classes and the already checked entry.
+struct PreparedRecordFamily {
+  DescendantClasses classes;
+  FamilyCellCost cost;
+  std::size_t entry_class_bytes = 0;
+};
+[[nodiscard]] std::variant<PreparedRecordFamily, FamilyTreeFailure, CreatorClassFailure> PrepareRecordFamilyTrees(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, FileFamily&,
+    analysis::SemanticBudget, const abc::MethodLookup&, const GlobalScope*,
+    CreatorClassInput* = nullptr, CreatorClasses* = nullptr);
+[[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildRecordFamilyTrees(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, FileFamily,
+    FamilyMember entry, DescendantClasses&, analysis::SemanticBudget,
+    const RecordModuleContext*, ModuleOwnerId, const abc::MethodLookup*, const GlobalScope*);
 [[nodiscard]] std::variant<DescendantClasses, FamilyTreeFailure> PrepareDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, bool entry, const GlobalScope*,
-    RecoveryMode, analysis::SemanticBudget = {});
+    RecoveryMode, std::vector<FamilyCellDemand>&, analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> BindDescendantClasses(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, const FileFamily&, DescendantClasses&,
+    analysis::SemanticBudget);
 [[nodiscard]] std::variant<CreatorClassCost, FamilyTreeFailure> FinishDescendantClasses(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFamily&, FamilyId, CreatorClasses&,

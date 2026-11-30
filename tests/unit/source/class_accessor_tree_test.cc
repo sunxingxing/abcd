@@ -6,6 +6,7 @@
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/class_self_order.h"
+#include "../../../src/source/descendant_classes.h"
 #include "abcd/source/global_reference.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/exception_locals.h"
@@ -443,8 +444,11 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
       const auto body_method = std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method;
       ++std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method.value; expect_coverage(); std::get<ClassStaticFields::Body>(layout->initializer->source).tree.method = body_method;
       ++layout->initializer->call.method.value; expect_coverage(); --layout->initializer->call.method.value;
+      auto staged = std::get<PreparedRecordFamily>(PrepareRecordFamilyTrees(file, header, index,
+          *self_family, {}, lookup, &globals));
       auto composed = BuildRecordFamilyTrees(file, header, index, std::move(*self_family),
-          {source.tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}});
+          {source.tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}},
+          staged.classes, {}, nullptr, {}, &lookup, &globals);
       if (const auto* failure = std::get_if<FamilyTreeFailure>(&composed)) {
         std::cerr << "self class family failure " << failure->cause.index();
         if (const auto* error = std::get_if<FamilyWriteFailure>(&failure->cause)) std::cerr << " writes " << static_cast<unsigned>(error->kind) << " pc " << (error->pc ? error->pc->value : UINT32_MAX);
@@ -891,12 +895,17 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
   };
   const auto& root_tree = std::get<ConstructedFunction>(tree).tree;
   const auto& flow = final_semantics.flow;
+  const auto assemble = [&](FileFamily family) {
+    auto staged = std::get<PreparedRecordFamily>(PrepareRecordFamilyTrees(file, header, index,
+        family, {}, lookup, &globals));
+    return BuildRecordFamilyTrees(file, header, index, std::move(family),
+        {root_tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}},
+        staged.classes, {}, nullptr, {}, &lookup, &globals);
+  };
   auto incomplete = read_family(); incomplete.members[0].classes.pop_back();
-  const auto denied_family = BuildRecordFamilyTrees(file, header, index, std::move(incomplete),
-      {root_tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}});
+  const auto denied_family = assemble(std::move(incomplete));
   Check(std::holds_alternative<FamilyTreeFailure>(denied_family));
-  auto composed = BuildRecordFamilyTrees(file, header, index, read_family(),
-      {root_tree, flow, {}, {}, {}, abc::EntityOffset{kOwner}});
+  auto composed = assemble(read_family());
   if (const auto* error = std::get_if<FamilyTreeFailure>(&composed)) std::cerr << "family failure " << error->cause.index() << '\n';
   Check(std::holds_alternative<ConstructedFamily>(composed));
   std::ostringstream module;

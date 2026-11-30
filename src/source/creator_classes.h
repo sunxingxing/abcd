@@ -55,7 +55,6 @@ struct CreatorClassFailure {
   ClassTreeFailure cause;
   std::optional<analysis::OpId> operation;
 };
-struct CreatorClassDemands { std::vector<FamilyCellDemand> demands; std::size_t allocated_bytes = 0; std::uint64_t work = 0; };
 struct CreatorClassCost {
   std::size_t allocated_bytes;
   std::uint64_t work;
@@ -79,8 +78,9 @@ struct CreatorClassCost {
     const CaptureTree*, RecoveryMode, analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClassOwners(
     const CreatorClasses&, FunctionOwnerId, analysis::SemanticBudget = {});
-[[nodiscard]] std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemands(
-    const CreatorClassInput&, const CreatorClasses&, FamilyId, analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
+    const CreatorClassInput&, const CreatorClasses&, FamilyId,
+    std::vector<FamilyCellDemand>&, analysis::SemanticBudget = {});
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure>
 BindCreatorClasses(const corpus::AbcFile&, const abc::Header&,
                    const abc::MetadataIndex&, const abc::MethodLookup&,

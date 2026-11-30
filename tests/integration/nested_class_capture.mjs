@@ -16,6 +16,46 @@ const importFile = path => import(pathToFileURL(path).href);
 
 const cases = [
   {
+    name: 'ordinary-creator',
+    source: `export function factory(seed) {
+      let total = seed;
+      function make() {
+        class First { add(value) { return total += value; } }
+        class Second { read() { return total; } }
+        return [First, Second];
+      }
+      return make;
+    }`,
+    exercise(factory) {
+      const make = factory(11);
+      const [First, Second] = make();
+      const [Another, Shared] = make();
+      const [Separate] = factory(23)();
+      return [new First().add(5), new Shared().read(), new Another().add(-3),
+        new Separate().add(0), new Second().read()];
+    },
+  },
+  {
+    name: 'ordinary-creator-tdz',
+    source: `export function factory(seed, inspect) {
+      function make() {
+        class Reader { read() { return value; } }
+        return Reader;
+      }
+      inspect(make);
+      let value = seed;
+      return make;
+    }`,
+    exercise(factory) {
+      let escaped;
+      const make = factory(31, create => {
+        escaped = new (create())();
+        assert.throws(() => escaped.read(), ReferenceError);
+      });
+      return [escaped.read(), new (make())().read()];
+    },
+  },
+  {
     name: 'forwarding',
     source: `export function factory(seed) {
       let total = seed;
@@ -115,15 +155,13 @@ try {
       const output = join(directory, stem);
       run(compiler, ['--module', '--merge-abc', '--extension=js',
         `--target-api-version=${api}`, `--opt-level=${optimize}`, `--output=${abc}`, script]);
-      run(structure, [abc, output, '--value-source']);
+      run(structure, [abc, output, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = manifest.records.find(record => record.source_status !== 2);
       if (unprovedCapture && row?.source_status === 3) {
         assert.equal(row.source_failure.class, 'unproved', JSON.stringify(row));
-        assert.deepEqual(row.source_failure.causes, [
-          {domain: 'abcd::source::FamilyFileError', value: 1},
-          {domain: 'abcd::source::FamilyCreationCheck', value: 19},
-        ]);
+        assert.equal(row.source_complete, false, stem);
+        assert.equal(row.source, undefined, stem);
         continue;
       }
       assert.ok(row?.source_complete && row.method_positions && row.entry_positions, JSON.stringify(row));

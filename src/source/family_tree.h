@@ -92,7 +92,8 @@ class FamilyTreeInput {
       RecoveryMode, ClassCreator creator,
       const CaptureStorage* creator_storage = nullptr,
       const GlobalScope* globals = nullptr,
-      FamilyClassMode class_mode = FamilyClassMode::kReject);
+      FamilyClassMode class_mode = FamilyClassMode::kReject,
+      ClassRootBinding root_binding = ClassRootBinding::kBind);
   std::variant<FamilyCellCost, FamilyTreeFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const FunctionContext&, ClassCreator,
@@ -137,16 +138,6 @@ class FamilyTreeInput {
     ModuleOwnerId module_owner = {}, const abc::MethodLookup* lookup = nullptr,
     RecoveryMode recovery = RecoveryMode::kCompleteOnly,
     const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr);
-// Reuse a record adapter's root tree and checked flow, then construct all actual
-// children with the same defaults/capture/ABI pipeline. No fictional creation
-// context or function parameters are supplied for the module entry. Input and
-// seed storage are caller-admitted. Class obligations require actual ClassExpr bodies; ordinary descendants
-// prepare closed member families against their real creator before printing.
-[[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildRecordFamilyTrees(
-    const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, FileFamily family, FamilyMember entry,
-    analysis::SemanticBudget budget = {}, const RecordModuleContext* modules = nullptr,
-    ModuleOwnerId module_owner = {}, const abc::MethodLookup* lookup = nullptr, const GlobalScope* globals = nullptr);
 // Consumes the verified root and its input's descendant capture edges. Raw
 // graphs stay at their sealed revisions; no further signature rewriting runs.
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(

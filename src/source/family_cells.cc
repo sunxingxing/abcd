@@ -181,8 +181,9 @@ void PlanFamilyStorage(FileFamily& family, TreeCheckBudget& budget,
     require(creation.has_value(), Error::kCreation);
     if (const auto* cells = function.Cells()) {
 
-      // This child's weakest use of each incoming cell, over its own accesses
-      // and its already forwarded descendant obligations.
+      // The storage ledger joins original uses with forwarded demands. Use
+      // it for the parent edge, retaining a deferred TDZ requirement when
+      // all consumers of this incoming cell proved their guards.
       std::pmr::vector<Requirement> requirements(cells->cells.size(), &scratch);
       for (const auto& use : function.Capture().Input().Captures()) {
         step(std::bit_width(cells->cells.size()) + 1);
