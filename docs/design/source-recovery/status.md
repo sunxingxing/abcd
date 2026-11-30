@@ -5,6 +5,46 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 记录 `76516` 的生成器值来源（2026-11-30）
+
+- **首个失败事实。** 在只把类缓冲条目改为生成器标签的诊断副本中，
+  `entries` 和 `rentries` 在 PC 259 拒绝。`createiterresultobj` 读取较早
+  定义过的数组寄存器。旧生成器正规化要求在初始化 `done` 前紧邻保存值。
+  原始输入未改，探针里的标签只用来暴露后续证明义务。
+- **共性与适用范围。** `NormalizeGenerator` 从创建迭代结果的指令取得
+  值寄存器。它仍负责 `done` 的本地假值、状态寄存器不别名、合法入口和
+  暂停协议。随后分相输入中的原有 SSA 与树对应关系核对该值可用、每个
+  原始来源及其异常行为。生成器可直接读取现有寄存器，也可接收入口参数
+  或较早保存的值。同步类成员、函数和异常路由共享该机制。不增加图、
+  复制、重建或求解。异步生成器的结果协议独立，未修改。
+- **等价类与反例。** 新增 18 份指令级变体，跨三个版本、静态和实例
+  成员、受保护调用和直接参数。修复前在第一个早存值变体拒绝。修复后
+  54 份生成器成员源码在 Node 下核对接收者、异常和三种恢复方式。
+  原有 `loop_closure_file_test` 保留错误 `done`、跳入协议内部、错误状态
+  及 payload 的拒绝验证。定向 Release CTest 16/16。
+- **真实样本。** 独立替换每个方法标签的八个副本中，两个由 `kYield`
+  进到 `kReturnCleanup` PC 262。四个同样在 `kReturnCleanup` PC 207，
+  `indexes` 和 `rindexes` 仍在 `kPrelude` PC 7。原始输入仍是 212 完整、
+  9 仅结构、1 部分。全部 213 份原有源码逐字节不变，且调试 1/8 worker
+  与正式导出逐字节一致。整文件投影、初始化、活跃性、关闭入口、关闭和
+  端口求解仍为 4,873、4,834、7,125、114、83、6。整文件定向 1/8 worker
+  分别 1.483/0.698 秒。8 worker 峰值 RSS 57,491,456 字节。
+- **后续语义义务。** 有一条不依赖可替换内建函数的源码路径。保持普通
+  方法和调用时前缀，创建未逃逸的私有生成器，将其自有可写 `prototype`
+  设成 `null` 后直接调用。运行时会选择创建 realm 的内建迭代器原型。
+  独立 Node 见证覆盖同步与异步的原型、接收者、调用时默认值、提前完成、
+  抛出和清理。实际发射仍需从同一原始证明保留调用时前缀和恢复正文间的
+  跨暂停值、词法 `this` 及 `super` 等调用帧依赖。`RETURN` 清理对模式槽的
+  复用需证实每条读取都来自清理自身的定义，以及原待返回值未被替换。
+  已验证的是这一表示的局部行为，生产打印和 Ark VM 差分仍未完成。
+
+[旧版拒绝](../../../artifacts/build/repo-mixed-loop-stages/repo94-yield-red.log) ·
+[八个副本的阶段对照](../../../artifacts/build/repo-mixed-loop-stages/repo94-yield-role-transitions.log) ·
+[定向回归](../../../artifacts/build/repo-mixed-loop-stages/repo94-yield-ctest.log) ·
+[逐条对照及阶段计数](../../../artifacts/build/repo-mixed-loop-stages/repo94-yield-perf.log) ·
+[原型与求值时机见证](../../../artifacts/build/repo-mixed-loop-stages/repo94-native-iterator-witness.mjs) ·
+[ECMAScript 生成器分配](https://tc39.es/ecma262/multipage/ecmascript-language-functions-and-classes.html#sec-generator-function-definitions-runtime-semantics-evaluatebody)
+
 ## 外部动态语料顺序修复 · `f0904 67819 OmReportManager`（2026-11-30）
 
 - **首个失败事实。** `getReportMsg`（方法 68166）在 PC 72 的数组分配

@@ -43,7 +43,7 @@ enum ResumeStep : std::size_t {
   kDispatch
 };
 enum YieldPrefixStep : std::size_t {
-  kSaveYieldValue, kLoadYieldDone, kSaveYieldDone, kCreateYieldResult
+  kLoadYieldDone, kSaveYieldDone, kCreateYieldResult
 };
 constexpr std::size_t kPreservingTailSize = 2; // Load payload, then complete.
 // Pinned AsyncGeneratorFunctionBuilder::{ImplicitReturn,DirectReturn,CleanUp}:
@@ -905,13 +905,16 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     }
     std::size_t cleanup_end = 0;
     if (!asynchronous) for (std::size_t i = first; i + kCreateYieldResult < handler; ++i) {
-      if (protocol[i] == ProtocolPart::kResume || !Op(code[i + kCreateYieldResult], Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
-      failure = {Error::kKind, Check::kYield, code[i + kCreateYieldResult].offset};
-      Require(Op(code[i + kSaveYieldValue], Opcode::kSTA_V8) && Op(code[i + kLoadYieldDone], Opcode::kLDFALSE) &&
-          Op(code[i + kSaveYieldDone], Opcode::kSTA_V8));
-      const auto value = Reg(code[i + kSaveYieldValue]), done = Reg(code[i + kSaveYieldDone]);
-      Require(value != done && value != state && done != state && value.value < frame.locals && done.value < frame.locals &&
-          Reg(code[i + kCreateYieldResult]) == value && Reg(code[i + kCreateYieldResult], 1) == done);
+      const auto& create = code[i + kCreateYieldResult];
+      if (protocol[i] == ProtocolPart::kResume || !Op(create, Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
+      failure = {Error::kKind, Check::kYield, create.offset};
+      Require(Op(code[i + kLoadYieldDone], Opcode::kLDFALSE) && Op(code[i + kSaveYieldDone], Opcode::kSTA_V8));
+      // The result reads the original value register. Its producer belongs to
+      // source and can reach this use through the frame, copies or a join.
+      // Normalized SSA still proves availability at the retained yield site.
+      const auto value = Reg(create), done = Reg(code[i + kSaveYieldDone]);
+      Require(value != done && value != state && done != state && value.value < frame.registers &&
+          done.value < frame.locals && Reg(create, 1) == done);
       const auto suspend = i + kCreateYieldResult + 1;
       Require(suspend < handler);
       auto resume = Resume(body, suspend, state, frame, failure);
@@ -920,7 +923,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       Require(i >= cleanup_end || (!resume.cleanup && suspend + occupied <= cleanup_end));
       if (resume.cleanup) cleanup_end = suspend + resume.return_body + resume.cleanup;
       auto& region = resume.origin;
-      region.create = code[i + kCreateYieldResult].offset; region.value = value;
+      region.create = create.offset; region.value = value;
       // Only validated VM protocol operations may access the state register.
       // An inner result/mode may never alias an outer pending completion.
       std::fill(protocol.begin() + i + kLoadYieldDone, protocol.begin() + suspend, ProtocolPart::kYieldPrefix);
