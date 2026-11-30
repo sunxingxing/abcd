@@ -328,6 +328,61 @@ int main() {
     const auto displacement = static_cast<std::uint8_t>(target.value - source.value);
     return abc::BodyInstruction{source, Decode(std::array{static_cast<std::uint8_t>(opcode), displacement}), target};
   };
+  const auto initializer_store = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+      abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0x30}); // Depth 0, outside the three private slots.
+  enum class JoinedStore { kNone, kSameFrame, kSelectedFrame };
+  for (const auto joined : {JoinedStore::kNone, JoinedStore::kSameFrame, JoinedStore::kSelectedFrame}) {
+    abc::MethodBody retained;
+    append(retained, push);
+    const auto owner = append(retained, class_creation);
+    const auto choose = retained.instructions.size();
+    const auto test = append(retained, branch(abc::Opcode::kJEQZ_IMM8, {}, {}).decoded);
+    const auto initializer = append(retained, initializer_store);
+    const auto install = append(retained, create);
+    const auto published = append(retained, nop);
+    const auto transfer = retained.instructions.size();
+    const auto skip = append(retained, branch(abc::Opcode::kJMP_IMM8, {}, {}).decoded);
+    const auto other = append(retained, joined == JoinedStore::kSelectedFrame ? pop : initializer_store);
+    if (joined == JoinedStore::kSelectedFrame) append(retained, push);
+    const auto join = append(retained, joined == JoinedStore::kNone ? nop : initializer_store);
+    append(retained, exit);
+    retained.instructions[choose] = branch(abc::Opcode::kJEQZ_IMM8, test, other);
+    retained.instructions[transfer] = branch(abc::Opcode::kJMP_IMM8, skip, join);
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(retained, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto commit = [&](abc::CodeOffset pc) { return flow.nodes[phase_at(flow, pc).value].successors.front().target; };
+    const EnvironmentSlotCheck at_install[]{{phase_at(flow, install), {}, {3}}};
+    const PrivateNameClassObservation at_publication[]{{commit(owner), phase_at(flow, published), LexicalSlot{3}}};
+    const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, at_install, {}, at_publication);
+    const auto& facts = std::get<EnvironmentSlotWrites>(result);
+    Check(facts.uses.size() == 1 && facts.uses.front().unique_write == commit(initializer));
+    Check(facts.observed_installations.size() == 1);
+    const auto expected = joined == JoinedStore::kNone ? std::optional{commit(initializer)} : std::nullopt;
+    Check(facts.observed_installations.front().retained_write == expected);
+  }
+  for (const bool fresh : {false, true}) {
+    abc::MethodBody retained;
+    const auto allocation = append(retained, push);
+    const auto owner = append(retained, class_creation);
+    const auto initializer = append(retained, initializer_store);
+    const auto install = append(retained, create);
+    const auto published = append(retained, nop);
+    if (fresh) append(retained, pop);
+    const auto last = retained.instructions.size();
+    const auto again = append(retained, branch(abc::Opcode::kJEQZ_IMM8, {}, {}).decoded);
+    append(retained, exit);
+    retained.instructions[last] = branch(abc::Opcode::kJEQZ_IMM8, again, fresh ? allocation : initializer);
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(retained, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto commit = [&](abc::CodeOffset pc) { return flow.nodes[phase_at(flow, pc).value].successors.front().target; };
+    const PrivateNameClassObservation observation[]{{commit(owner), phase_at(flow, published), LexicalSlot{3}}};
+    const auto result = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, {}, {}, observation);
+    const auto& facts = std::get<EnvironmentSlotWrites>(result);
+    Check(facts.observed_installations.size() == 1);
+    Check(facts.observed_installations.front().retained_write == (fresh ? std::optional{commit(initializer)} : std::nullopt));
+  }
   for (const bool competing : {false, true}) {
     abc::MethodBody joined;
     append(joined, push);

@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 私有类初始化器的发布后写入（2026-12-01）
+
+- 旧版在类发布时确认了隐藏槽的初始化器写入，但随后仍可能改写同一动态帧。
+  `AnalyzeEnvironmentSlotWrites` 在同一次槽 SSA 为候选槽查询被成功写入替换的
+  版本，沿已有 Phi 输入一次标记所有可能的旧定义。新分配切断替换关系；不能
+  解析物理帧且可能命中同号槽的写入保留未证明。查询方直接使用标记后的写入，
+  不增加控制流图、邻接拷贝或 SSA 构建。
+- 旧版在发布后覆盖的负例上保留候选，修复后撤回。回归覆盖同号新帧、安装前无关
+  写入、合流后的写入、物理帧选择不确定、同一原始写入点的循环回访和每轮重新分配。
+  独立 Before 查询继续返回实际到达的写入。Release 9 项通过，两个修改的测试目标
+  在补齐循环变体后再通过。
+- `yocto-queue` 仍证明 PC 135/153 保留槽 3，方法 99407 在 PC 1/10/19
+  定义的三个私有字段仍使用入口 `this`。1/8 worker 定向对照的 257 条状态、
+  246 份源码及 23 阶段调用和校验次数一致，峰值 RSS 48,988,160 / 64,634,880 B。
+  记录仍部分恢复。字段语法接入须区分固定 Ark 目标与跨运行时语义。锁定 Ark
+  源码的普通对象路径把私有字段写到符号属性，并在枚举和冻结时处理这些键，
+  与 Node 对原生 `#` 字段的观察不同。Ark 差分尚待执行。
+
+[阶段回归](../../../tests/unit/analysis/private_property_test.cc) ·
+[旧版反例](../../../artifacts/decompile/repo-dynamic-097-initializer-lifetime/baseline-test.log) ·
+[真实字段探针](../../../artifacts/decompile/repo-dynamic-097-initializer-lifetime/field-receivers.log) ·
+[匹配对照](../../../artifacts/decompile/repo-dynamic-097-initializer-lifetime/compare.txt)
+
 ## 外部动态语料 · f0972 NotificationManagerImpl 的嵌套实参来边（2026-12-01）
 
 - **共同原因。** `62425/NotificationManagerImpl` 的 `cancelNotification`（63723）
