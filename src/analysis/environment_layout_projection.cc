@@ -56,7 +56,8 @@ bool CapturesCells(EnvironmentFrameObserver observer) {
     case EnvironmentFrameObserver::kAwait:
     case EnvironmentFrameObserver::kYield:
     case EnvironmentFrameObserver::kCurrentEnvironment:
-    case EnvironmentFrameObserver::kDebugger: return false;
+    case EnvironmentFrameObserver::kDebugger:
+    case EnvironmentFrameObserver::kCreatePrivateNames: return false;
   }
   std::terminate();
 }
@@ -302,6 +303,8 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
       const auto phase = observation.phase;
       instruction(phase, ExceptionPhase::kBefore);
       if (const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observation.operation)) {
+        // The lexical binding projector has no proof for a private-name cell.
+        Require(cell->kind != EnvironmentFrameAccessKind::kPrivateName, Error::kBinding);
         observe(phase, {{cell->address.depth.value}, cell->address.slot},
             cell->kind == EnvironmentFrameAccessKind::kRead ? UseKind::kRead : UseKind::kStore);
         continue;
@@ -315,6 +318,7 @@ std::variant<EnvironmentLayoutProjection, EnvironmentFrameError> ProjectEnvironm
         continue;
       }
       const auto observer = std::get<EnvironmentFrameObserver>(observation.operation);
+      Require(observer != EnvironmentFrameObserver::kCreatePrivateNames, Error::kBinding);
       opaque |= observer == EnvironmentFrameObserver::kCurrentEnvironment || observer == EnvironmentFrameObserver::kDebugger;
       if (!CapturesCells(observer)) continue;
       Require(creation < captures.size() && captures[creation].creation == phase, Error::kBinding);
