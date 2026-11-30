@@ -1923,6 +1923,16 @@ class TreePrinter {
     if (cursor.multiline) Run(Indent{depth_});
     const PropertyId id{cursor.range.first + cursor.index};
     const auto& property = Tree().properties[id.value];
+    if (property.elisions_before) {
+      constexpr std::string_view commas = ",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,";
+      std::size_t remaining = property.elisions_before;
+      while (remaining) {
+        const auto count = std::min(remaining, commas.size());
+        Append(commas.substr(0, count));
+        remaining -= count;
+      }
+      Append(" ");
+    }
     Result().properties[id.value].begin = written_;
     if (property.kind != ObjectPropertyKind::kData) {
       const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[property.value.value].expression);
@@ -2005,7 +2015,7 @@ class TreePrinter {
       Push(ArgumentCursor{elements->elements, 0}); return;
     }
     const auto* array = std::get_if<ObjectExpr>(&syntax);
-    if (!array || array->kind != AggregateKind::kArray) throw Error::kUnsupportedContext;
+    if (!array || array->kind != AggregateKind::kArray || array->elisions) throw Error::kUnsupportedContext;
     Push(ObjectCursor{array->properties, 0, AggregateKind::kArray});
   }
   void Run(SnapshotCursor cursor) {

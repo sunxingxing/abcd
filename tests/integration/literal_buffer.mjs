@@ -2,6 +2,34 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
 
+if (process.argv.includes('--sparse-array-source')) {
+  const context = vm.createContext({});
+  const sparseSource = execFileSync(process.argv[2], ['--sparse-array-source'], {encoding: 'utf8'});
+  const sparseArrays = vm.runInContext(`[${sparseSource}]`, context);
+  let index = 0;
+  for (const prefix of [0, 2]) for (const count of [2, 200, 201, 402]) {
+    const expected = prefix ? [null, null] : [];
+    for (let i = 0; i < count; ++i) Object.defineProperty(expected, prefix + 3 * i + 1 + i % 2, {
+      value: 1, enumerable: true, configurable: true, writable: true,
+    });
+    const actual = sparseArrays[index++]();
+    assert.equal(actual.length, expected.length);
+    assert.deepEqual(Reflect.ownKeys(actual), Reflect.ownKeys(expected));
+    for (const key of Reflect.ownKeys(expected))
+      assert.deepEqual(Object.getOwnPropertyDescriptor(actual, key), Object.getOwnPropertyDescriptor(expected, key));
+    const arrayPrototype = Object.getPrototypeOf(actual);
+    Object.defineProperty(arrayPrototype, prefix, {get: () => 'inherited', configurable: true});
+    try {
+      assert.equal(Object.hasOwn(actual, prefix), false);
+      assert.equal(actual[prefix], 'inherited');
+    } finally {
+      delete arrayPrototype[prefix];
+    }
+  }
+  assert.equal(sparseArrays.length, index);
+  process.exit(0);
+}
+
 const source = execFileSync(process.argv[2], ['--buffer-source'], {encoding: 'utf8'});
 const context = vm.createContext({});
 vm.runInContext('Object.defineProperty(Object.prototype, "field1", {set() { throw new Error("inherited setter"); }, configurable: true});', context);

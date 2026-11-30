@@ -41,6 +41,7 @@ struct SyntaxFrame {
   std::optional<SymbolId> catch_parameter;
   std::optional<StmtId> breakable;
   bool prototype = false;
+  std::uint32_t elisions = 0;
 };
 bool ValidUnary(TreeUnary operation) {
   switch (operation) {
@@ -532,7 +533,8 @@ class StructureCheck {
           const auto* aggregate = std::get_if<ObjectExpr>(&child);
           RequireTree(std::holds_alternative<EmptyArrayExpr>(child) ||
               std::holds_alternative<ArrayExpr>(child) ||
-              (aggregate && aggregate->kind == AggregateKind::kArray), Error::kUnsupportedSyntax);
+              (aggregate && aggregate->kind == AggregateKind::kArray && !aggregate->elisions),
+              Error::kUnsupportedSyntax);
           if (std::holds_alternative<ArrayExpr>(child))
             array_elements_[array.value] = ArrayRole::kArgumentCarrier;
         }
@@ -569,7 +571,8 @@ class StructureCheck {
           const auto& child = tree_.expressions[expression.array_arguments->value].expression;
           const auto* array = std::get_if<ObjectExpr>(&child);
           RequireTree(std::holds_alternative<ArrayExpr>(child) || std::holds_alternative<EmptyArrayExpr>(child) ||
-              (array && array->kind == AggregateKind::kArray), Error::kUnsupportedSyntax);
+              (array && array->kind == AggregateKind::kArray && !array->elisions),
+              Error::kUnsupportedSyntax);
           if (std::holds_alternative<ArrayExpr>(child))
             array_elements_[expression.array_arguments->value] = ArrayRole::kArgumentCarrier;
         }
@@ -597,6 +600,7 @@ class StructureCheck {
         RequireTree(expression.properties.first <= tree_.properties.size() &&
             expression.properties.count <= tree_.properties.size() - expression.properties.first, Error::kRange);
         RequireTree(expression.buffered <= expression.properties.count, Error::kRange);
+        RequireTree(expression.kind == AggregateKind::kArray || !expression.elisions, Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, EmptyArrayExpr> || std::is_same_v<T, EmptyObjectExpr>) {
         // Each allocation occurrence has unique syntax ownership. Identity and
         // execution order are proved separately against its Value IR operation.
@@ -765,13 +769,21 @@ class StructureCheck {
         return pattern->operand;
       }
       if (const auto* object = std::get_if<ObjectExpr>(&syntax)) {
-        if (frame.next_child == object->properties.count * std::uint64_t{2}) return {};
-        const auto slot = object->properties.first + frame.next_child / 2;
+        if (frame.next_child == object->properties.count * std::uint64_t{2}) {
+          RequireTree(frame.elisions == object->elisions, Error::kOwnership);
+          return {};
+        }
+        const auto ordinal = frame.next_child / 2;
+        const auto slot = object->properties.first + ordinal;
         const auto key_phase = (frame.next_child++ % 2) == 0;
         if (!key_phase) return tree_.properties[slot].value;
         const auto& property = tree_.properties[slot];
         RequireTree(!properties_[slot], Error::kOwnership); properties_[slot] = 1;
         RequireTree(property.origin.value < tree_.origins.size(), Error::kRange);
+        RequireTree(!property.elisions_before || (object->kind == AggregateKind::kArray &&
+            ordinal >= object->buffered && property.elisions_before <= object->elisions - frame.elisions),
+            Error::kOwnership);
+        frame.elisions += property.elisions_before;
         if(property.key)RequireTree(property.key->value < tree_.names.size(),Error::kRange);
         else if (!property.computed_key) RequireTree(object->kind==AggregateKind::kObject &&
             (property.effect == ObjectPropertyEffect::kSetPrototype || ObjectSpreads(tree_.identity.contract)) &&
@@ -826,7 +838,9 @@ class StructureCheck {
         }
         if (object->kind == AggregateKind::kArray) {
           RequireTree(property.key.has_value(),Error::kUnsupportedSyntax);
-          const auto index = std::to_string((frame.next_child - 1) / 2);
+          const auto position = std::uint64_t{ordinal} + frame.elisions;
+          RequireTree(position < UINT32_MAX, Error::kUnsupportedSyntax);
+          const auto index = std::to_string(position);
           RequireTree(tree_.names[property.key->value] == std::u16string(index.begin(), index.end()), Error::kUnsupportedSyntax);
         }
         ++frame.next_child;

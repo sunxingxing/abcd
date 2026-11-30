@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · 第 88 个动态样本的数组空位（2026-11-30）
+
+- **首个失败与共性。** `a91086684a65305aaf23bdd3889e1e71.abc` 中
+  `container.mjs` 70554 的方法 73766 在 PC 70 建立缓冲数组 `[0, 2]`，
+  PC 78 直接定义索引 3。随后 `scope.mjs` 81893 的方法 82296 在
+  PC 68/76 有同一语义。表达式构建旧有连续索引条件使两条均报
+  `ExpressionError::kConstant`。空位依赖属性是否存在，不能以
+  `undefined` 填充。
+- **适用范围与反例。** 缓冲和无缓冲的私有数组都复用同一份 LiteralPlan
+  证明。属性表只保留实际存在的元素及前方空位数。结构验证核对数组位置，
+  操作数验证再与真实指令索引核对。重复或倒序索引、非数组索引上界及
+  伪造语法位置都有测试。空位不能进入稠密调用实参数组展开。分阶段写入、
+  展开游标及仅由长度变化产生的尾随空位仍需各自的效应证明。
+- **验证。** 164 条完整、9 条仅结构、拒绝和部分各 0 条。原 162 份完整
+  源码逐字节一致，164 份源码在正式 8 worker 和调试单 worker 逐字节一致。
+  API 18/24、O0/O2 四份独立编译对照均由拒绝恢复为完整，Node 通过 48 组
+  行为对照，覆盖属性存在性、描述符、原型继承、实参副作用及抛出顺序。
+  7 项定向 CTest 通过。较宽的检查仍复现
+  `literal_plan_test` 原有的伪造挂起断言及两个依赖入口失败。
+- **成本。** 使用已有构图和求解。旧 162 条完整记录的投影图、初始化、
+  活跃性、关闭入口、关闭求解、端口求解计数分别为
+  3,329、3,326、4,445、6、4、0，前后相同。整文件验证包含两条新发布的
+  记录，单 worker 本次约 1.63 秒，峰值 RSS 41,582,592 字节。
+  从 `UINT32_MAX - 1` 的最大合法索引构造出的树仍只保留实际元素，
+  输出使用现有字节额度终止。度量覆盖本文件。
+
+[证明边界](shape-restrictions-audit.md#elisions-in-fixed-index-array-literals-2026-11-30) ·
+[整文件](../../../artifacts/build/repo-mixed-loop-stages/repo88-matched.log) ·
+[旧记录计数](../../../artifacts/build/repo-mixed-loop-stages/repo88-unchanged.log) ·
+[独立编译与行为](../../../artifacts/build/repo-mixed-loop-stages/repo88-compiled.log) ·
+[定向 CTest](../../../artifacts/build/repo-mixed-loop-stages/repo88-ctest-targeted.log)
+
 ## 外部动态语料顺序修复 · `f0878/13185 NfcMmiController`（2026-11-30）
 
 - `getAtBackData`（14162）从 for-of 提前返回保存结果。中间的 Phi 19

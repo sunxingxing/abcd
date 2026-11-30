@@ -6314,6 +6314,25 @@ computed references, loops, closures and suspension with a catch. The certificat
 currently covers ordinary register arguments. A discarded predicate normalized
 to branch edges needs an independent proof of equivalence at its join.
 
+## Elisions in fixed-index array literals (2026-11-30)
+
+A fresh array with independently verified own-index definitions admits
+elisions between present elements. LiteralPlan still checks ownership,
+non-observation, RHS execution order and strictly increasing legal array
+indices. The existing property arena stores only present elements and their
+gap counts. Its size is proportional to the buffer and successful writes
+regardless of the length of the array. The printer charges each emitted comma
+against the usual output and work allowances.
+
+Structural verification checks the total gap count, every property's
+position and the integrity of the buffer prefix. Operand verification checks
+each such position against the actual original numeric store. A duplicate
+or descending write still needs separate effect-order proof. A write at
+UINT32_MAX is a named property and cannot extend array length. The argument
+carrier routes remain dense because expanding a sparse carrier could lose
+reads of inherited indexed properties. Staged construction and array spread
+still need their own cursor and effect proofs.
+
 ## Completion of private indexed arrays (2026-11-24)
 
 The owner of initialization can be the array's final own index definition.

@@ -298,11 +298,14 @@ struct ObjectExpr {
   // Original buffer positions remain a prefix. A later own definition may
   // replace its last matching position only while preserving RHS order.
   std::uint32_t buffered = 0;
+  // Missing own elements up to the last present element. Call/construct
+  // expansion requires a dense argument carrier.
+  std::uint32_t elisions = 0;
 };
 // Computed string data property by default. A verified prototype mutation has
 // its own effect and no key; it is never inferred from the spelling __proto__.
 // Array aggregates reuse the ordered property arena with canonical decimal keys;
-// keys must equal element ordinals and are implicit in native array syntax.
+// keys must equal positions including elisions and are implicit in array syntax.
 enum class ObjectPropertyEffect : std::uint8_t { kDefine, kSetPrototype };
 enum class ObjectPropertyKind : std::uint8_t { kData, kMethod, kGetter, kSetter };
 enum class PropertyKeyCoercion : std::uint8_t { kBeforeValue, kAfterValue };
@@ -322,6 +325,7 @@ struct DataProperty {
   // The key expression still executes first. Ark's computed definition
   // coerces its saved result only after the value completes successfully.
   PropertyKeyCoercion key_coercion = PropertyKeyCoercion::kBeforeValue;
+  std::uint32_t elisions_before = 0;
 };
 // This operation is not [[Set]]. Only a field-definition destination may
 // print it; ordinary function expression output must refuse it.

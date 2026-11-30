@@ -1073,11 +1073,11 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         const auto& op = graph.ops[id.value];
         if (const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&op.operation);
             indexed && indexed->kind == analysis::IndexedDefinition::kOwnStore) {
-          const auto& array = std::get<analysis::ValueArrayAllocation>(allocation.operation);
-          // Buffered primitives may be replaced, but RHS evaluations must stay
-          // in increasing element order. Constants/AST validation checks gaps.
-          Require(array.literal ? (!previous_index || indexed->index > *previous_index) :
-              indexed->index == i, Error::kDefinition);
+          // Native syntax can leave indices absent, but the RHS evaluations
+          // must stay in increasing index order. UINT32_MAX is a property
+          // name, outside the array index domain (ECMAScript ArrayIndex).
+          Require(indexed->index < UINT32_MAX &&
+              (!previous_index || indexed->index > *previous_index), Error::kDefinition);
           previous_index = indexed->index;
         }
         if (object.form == LiteralForm::kStatements) {

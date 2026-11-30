@@ -1185,7 +1185,7 @@ class ForestBuilder {
     }
     return properties;
   }
-  void AppendObjectDefinition(analysis::OpId id) {
+  void AppendObjectDefinition(analysis::OpId id, std::uint32_t elisions = 0) {
     const auto& op = graph_.ops[id.value];
     const auto* copy = std::get_if<analysis::ValueCopyProperties>(&op.operation);
     const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
@@ -1224,7 +1224,7 @@ class ForestBuilder {
     forest_.properties.push_back({name, value, field_origin,
         own ? own->name_setting : computed ? computed->name_setting : analysis::PropertyNameSetting::kNone,
         effect, computed_key, ObjectPropertyKind::kData,
-        late_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kBeforeValue});
+        late_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kBeforeValue, elisions});
     forest_.initializers[id.value] = property;
     forest_.operations[id.value] = value;
   }
@@ -1273,8 +1273,11 @@ class ForestBuilder {
       std::size_t destination = writes.size();
       if (array) {
         const auto* indexed = std::get_if<analysis::ValueIndexedWrite>(&graph_.ops[id.value].operation);
-        Require(indexed && indexed->index >= next && indexed->index <= writes.size(), Error::kConstant);
-        destination = indexed->index;
+        Require(indexed && indexed->index >= next && indexed->index < UINT32_MAX, Error::kConstant);
+        // Keep only present elements. An index beyond the buffer appends a
+        // property, regardless of the width of the gap in the array.
+        if (indexed->index < prefix) destination = indexed->index;
+        next = static_cast<std::size_t>(indexed->index) + 1;
       } else if (!spread && !computed && !order.empty()) {
         Require(name->value < names_.size(), Error::kConstant);
         const std::u16string_view sought = names_[name->value];
@@ -1288,23 +1291,32 @@ class ForestBuilder {
       }
       if (destination == writes.size()) writes.push_back(id);
       else writes[destination] = id;
-      next = destination + 1;
+      if (!array) next = destination + 1;
     }
     const PropertyRange range{static_cast<std::uint32_t>(forest_.properties.size()),
                               static_cast<std::uint32_t>(writes.size())};
+    std::uint32_t next_index = 0, elisions = 0;
     for (std::size_t i = 0; i < writes.size(); ++i) {
       Step();
       if (!writes[i]) {
         const auto& property = constants_.properties[buffer->first + i];
         forest_.properties.push_back(BufferedProperty(object.allocation, static_cast<std::uint32_t>(i), property, origin));
+        if (array) ++next_index;
         continue;
       }
       // A later own definition replacing a buffered method would drop that
       // method child from the literal; keep the original refusal instead.
       Require(i >= prefix || std::holds_alternative<TreeLiteral>(constants_.properties[buffer->first + i].value), Error::kOwnership);
-      AppendObjectDefinition(*writes[i]);
+      std::uint32_t gap = 0;
+      if (array) {
+        const auto index = std::get<analysis::ValueIndexedWrite>(graph_.ops[writes[i]->value].operation).index;
+        gap = index - next_index;
+        next_index = index + 1;
+        elisions += gap;
+      }
+      AppendObjectDefinition(*writes[i], gap);
     }
-    return Add(ObjectExpr{range, kind, prefix}, origin);
+    return Add(ObjectExpr{range, kind, prefix, elisions}, origin);
   }
   ExprId Array(const ArrayInitialization& array, TreeOriginId origin) {
     const auto* proof = ArrayInitializations(evaluation_);
@@ -1361,7 +1373,8 @@ class ForestBuilder {
         Require(forest_.operations[construct->array->value].has_value(), Error::kOwnership);
         const auto& original = forest_.expressions[forest_.operations[construct->array->value]->value].expression;
         const auto* array = std::get_if<ObjectExpr>(&original);
-        Require((array && array->kind == AggregateKind::kArray) || std::holds_alternative<EmptyArrayExpr>(original), Error::kOwnership);
+        Require((array && array->kind == AggregateKind::kArray && !array->elisions) ||
+            std::holds_alternative<EmptyArrayExpr>(original), Error::kOwnership);
         const auto count = array ? array->properties.count : 0;
         const ArgumentRange arguments{static_cast<std::uint32_t>(forest_.arguments.size()), count};
         for (std::uint32_t i = 0; i < count; ++i) {

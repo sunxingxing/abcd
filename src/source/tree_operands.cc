@@ -1156,7 +1156,7 @@ class OperandCheck {
                 flow_.expressions[result->op.value].has_value(), Error::kOperand);
             const auto& allocation = tree_.expressions[flow_.expressions[result->op.value]->value].expression;
             const auto* array = std::get_if<ObjectExpr>(&allocation);
-            RequireMeaning((array && array->kind == AggregateKind::kArray) ||
+            RequireMeaning((array && array->kind == AggregateKind::kArray && !array->elisions) ||
                 std::holds_alternative<EmptyArrayExpr>(allocation), Error::kOperand);
             RequireMeaning(arguments->count == (array ? array->properties.count : 0), Error::kOperand);
             for (std::uint32_t a = 0; a < arguments->count; ++a) {
