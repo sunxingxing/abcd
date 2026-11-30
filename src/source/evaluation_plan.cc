@@ -276,7 +276,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     TreeCheckBudget key_budget({bytes, work});
     const ClassKeyOperands class_keys(graph, plan, key_budget);
     admit(key_budget.Bytes(), 1); step(key_budget.Work());
-    Require(functions.size() <= graph.ops.size(), Error::kOwnership);
+    // A buffered allocation owns one function binding per method property.
+    // Charge actual rows and verify their creation/property ownership.
     admit(functions.size(), sizeof(FunctionBinding));
     plan.functions.reserve(functions.size());
     admit(plan.functions.capacity() - functions.size(), sizeof(FunctionBinding));
