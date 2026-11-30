@@ -591,6 +591,17 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     forged = evaluation; forged.logical_objects.clear();
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+  } else if (shape == Shape::kStaged && fields == 2) {
+    const auto& object = literal.objects.front();
+    test::Check(object.form == LiteralForm::kStatements);
+    auto forged = evaluation;
+    const auto definition = literal.definitions[object.first];
+    test::Check(forged.operations[definition.value].kind == EvaluationKind::kRoot);
+    forged.operations[definition.value] = {EvaluationKind::kInitializer, {}, {}};
+    const auto failure = std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged));
+    test::Check(failure.kind == EvaluationError::kOwnership &&
+        failure.evaluation.obligation == EvaluationObligation::kProjection &&
+        failure.evaluation.location == OperationLocation(graph, definition));
   }
   if (all_path) test::Check(literal.objects.front().form == LiteralForm::kExpression);
   if (selected_unary || shape == Shape::kStagedSelection || shape == Shape::kStagedComputed || shape == Shape::kStagedCall) {

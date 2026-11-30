@@ -2,6 +2,7 @@
 #include "call_plan.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
+#include "evaluation_failure.h"
 #include "literal_event_view.h"
 #include "literal_reference_view.h"
 #include "literal_field_forest.h"
@@ -94,8 +95,11 @@ struct ObjectOperands {
   std::vector<std::optional<OpId>> throwers;
 };
 
+enum class ObjectMode { kDiscover, kIndexArguments, kVerifyPublished };
+
 ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-                       bool index_members = false) {
+                       ObjectMode mode = ObjectMode::kDiscover) {
+  const bool index_members = mode == ObjectMode::kIndexArguments;
   ObjectOperands result;
   auto& selected = result.ends;
   if (!plan.literals) return result;
@@ -135,7 +139,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto allocation = object.allocation.value;
-    if (RetainedArrayAllocation(plan, object.allocation)) continue;
+    if (RetainedArrayAllocation(plan, object.allocation) ||
+        (mode == ObjectMode::kVerifyPublished && !plan.logical_objects[allocation])) continue;
     if (object.form == LiteralForm::kExpression) {
       // An independently proved expression already projects onto its own
       // allocation. Only consider reusing a complete, unowned expression.
@@ -618,7 +623,7 @@ static void IndexStagedLiteralReferences(
     }
   }
   if (!has_candidate) return;
-  const auto objects = Objects(graph, plan, budget, true);
+  const auto objects = Objects(graph, plan, budget, ObjectMode::kIndexArguments);
   if (objects.members.empty()) return;
   std::vector<std::uint8_t> blocked;
   budget.Array(blocked, graph.ops.size());
@@ -797,29 +802,50 @@ void BuildPhasedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, 
   PublishStagedObjectOperands(graph, plan, budget, {});
 }
 void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
-  // Validate the new certificate before any of its IDs can index the object
-  // projection. This is also the early common-evaluation verification path.
-  VerifyLiteralFieldForests(graph,plan,budget);
-  const auto objects = Objects(graph, plan, budget);
-  const auto& expected = objects.ends;
-  Require(!expected.empty() || plan.logical_objects.empty());
+  // Validate field forests before any of their IDs can index the projection.
+  VerifyLiteralFieldForests(graph, plan, budget);
   Require(plan.logical_objects.empty() || plan.logical_objects.size() == graph.ops.size());
-  for (std::size_t i = 0; i < expected.size(); ++i) {
-    budget.Step();
-    if (RetainedArrayAllocation(plan, {static_cast<std::uint32_t>(i)})) continue;
-    const auto actual = plan.logical_objects.empty() ? std::optional<OpId>{} : plan.logical_objects[i];
-    Require(actual == expected[i]);
-    if (const auto input = objects.operands[i])
-      Require(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, input, {}});
-    else
-      Require(!PhasedLiteralOperand(graph, plan, {static_cast<std::uint32_t>(i)}));
-  }
+  const auto check = [&](bool condition, OpId id) {
+    if (!condition) throw EvaluationFailure{EvaluationError::kOwnership,
+        EvaluationAt(graph, plan, id, EvaluationObligation::kProjection)};
+  };
   if (plan.literals) for (const auto& object : plan.literals->objects) {
-    budget.Step(); if (expected.empty() || !expected[object.allocation.value]) continue;
+    budget.Step();
+    const auto allocation = object.allocation;
+    if (RetainedArrayAllocation(plan, allocation)) continue;
+    const bool published = !plan.logical_objects.empty() && plan.logical_objects[allocation.value];
+    if (!published && object.form != LiteralForm::kStatements) continue;
     for (std::uint32_t p = 0; p < object.count; ++p) {
-      budget.Step(); const auto& placement = plan.operations[plan.literals->definitions[object.first + p].value];
-      Require(placement.kind == EvaluationKind::kInitializer && !placement.consumer && !placement.temporary);
+      budget.Step();
+      const auto definition = plan.literals->definitions[object.first + p];
+      const auto& placement = plan.operations[definition.value];
+      // Unprojected staged writes remain visible to the normal effect and
+      // catch-order verifier. kInitializer would suppress them there.
+      check(published ? placement == OpEvaluation{EvaluationKind::kInitializer, {}, {}} :
+                        placement.kind != EvaluationKind::kInitializer, definition);
     }
+  }
+  // Later composition can make an unclaimed literal eligible. Replay only
+  // published claims, leaving independently valid statement plans intact.
+  const auto published = [&](std::size_t i) {
+    return plan.logical_objects[i] && !RetainedArrayAllocation(plan, {static_cast<std::uint32_t>(i)});
+  };
+  std::size_t first = 0;
+  for (; first < plan.logical_objects.size(); ++first) {
+    budget.Step();
+    if (published(first)) break;
+  }
+  if (first == plan.logical_objects.size()) return;
+  const auto objects = Objects(graph, plan, budget, ObjectMode::kVerifyPublished);
+  for (std::size_t i = first; i < plan.logical_objects.size(); ++i) {
+    budget.Step();
+    if (!published(i)) continue;
+    const OpId allocation{static_cast<std::uint32_t>(i)};
+    check(!objects.ends.empty() && plan.logical_objects[i] == objects.ends[i], allocation);
+    if (const auto input = objects.operands[i])
+      check(plan.operations[i] == OpEvaluation{EvaluationKind::kInline, input, {}}, allocation);
+    else
+      check(!PhasedLiteralOperand(graph, plan, allocation), allocation);
   }
 }
 }  // namespace abcd::source
