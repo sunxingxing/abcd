@@ -455,9 +455,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         }
         if (evaluation.argument_prefixes.Owns(id) &&
             evaluation.operations[root.value].kind == EvaluationKind::kPhiInput) continue;
-        const bool guarded = kind == EvaluationKind::kGuardedCellRead &&
-            !GuardedInput(evaluation,id) && GuardedPeer(evaluation,id) &&
-            evaluation.operations[GuardedPeer(evaluation,id)->value].kind == EvaluationKind::kInline;
+        const auto guarded_read = kind == EvaluationKind::kGuardedCellRead && !GuardedInput(evaluation, id)
+            ? GuardedPeer(evaluation, id) : std::nullopt;
+        const bool guarded = guarded_read &&
+            (evaluation.operations[guarded_read->value].kind == EvaluationKind::kInline ||
+             evaluation.operations[guarded_read->value].kind == EvaluationKind::kPhiInput);
         if (kind != EvaluationKind::kPhiInput && kind != EvaluationKind::kInline &&
             kind != EvaluationKind::kModuleGuard && !guarded) {
           if (!nest || pending.size() >= graph.ops.size()) return {};

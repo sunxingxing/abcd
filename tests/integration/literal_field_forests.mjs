@@ -142,16 +142,36 @@ console.log(JSON.stringify({count,trace}));`);
    ++comparisons;
   }
  }
- const negative=join(dir,'tdz-refusal');run(engine,[join(fixtures,'tdz.abc'),negative,'--value-source','--language-source']);
- const refused=JSON.parse(readFileSync(join(negative,'manifest.json'))).records.find(r=>r.source_status!==2);
- assert.equal(refused.source_status,3);
- assert.equal(refused.source,undefined);
- assert.equal(refused.incomplete_source,undefined);
- assert.deepEqual(refused.source_failure.causes,[
-  {domain:'abcd::source::FunctionTreeError',value:9},
-  {domain:'abcd::source::TreeSemanticError',value:0},
-  {domain:'abcd::source::TreeFlowError',value:1},
-  {domain:'abcd::source::TreeObligation',value:10},
- ]);
- console.log(JSON.stringify({comparisons,scenarios:440+selectionScenarios,mutations,typed_refusals:1}));
+ const tdzOracle=join(dir,'tdz-original.mjs');
+ writeFileSync(tdzOracle,readFileSync(join(fixtures,'tdz.js')));
+ const tdzRunner=join(dir,'tdz-runner.mjs');
+ writeFileSync(tdzRunner,`
+import assert from 'node:assert/strict';
+const {tdz}=await import(process.argv[2]);
+const observations=[];
+for(const early of [false,true])for(const getterThrows of [false,true]){
+  const trace=[];
+  globalThis.field=key=>{trace.push(key);return 13;};
+  const receiver={get method(){
+    trace.push('getter');
+    if(getterThrows)throw new RangeError();
+    return function(fields){assert.equal(this,receiver);trace.push('call');return fields.value;};
+  }};
+  let completion;
+  try{completion=tdz(receiver,early);}catch(error){completion=error.constructor.name;}
+  if(early)assert.deepEqual({trace,completion},{trace:['getter'],completion:getterThrows?'RangeError':'ReferenceError'});
+  observations.push({trace,completion});
+}
+console.log(JSON.stringify(observations));`);
+ const tdzExpected=run(process.execPath,[tdzRunner,tdzOracle]);
+ const tdzOut=join(dir,'tdz');
+ const tdzAbc=join(fixtures,'tdz.abc');
+ run(engine,[tdzAbc,tdzOut,'--value-source','--language-source']);
+ const tdzRecord=JSON.parse(readFileSync(join(tdzOut,'manifest.json'))).records.find(r=>r.source_status!==2);
+ assert.equal(tdzRecord.source_status,0,JSON.stringify(tdzRecord));
+ const tdzFile=resolve(tdzOut,tdzRecord.source);
+ run(process.execPath,['--check',tdzFile]);
+ assert.equal(run(process.execPath,[tdzRunner,tdzFile]),tdzExpected);
+ recordNodeEvidence({abc:tdzAbc,output:tdzOut,original:tdzOracle,producer:import.meta.url,cases:4,engine});
+ console.log(JSON.stringify({comparisons:comparisons+1,scenarios:444+selectionScenarios,mutations}));
 }finally{rmSync(dir,{recursive:true,force:true});}

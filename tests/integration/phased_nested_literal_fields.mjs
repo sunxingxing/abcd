@@ -365,6 +365,122 @@ async function checkCompletedArguments(directory) {
   return cases;
 }
 
+function checkGuardedFieldSelections(directory) {
+  const condition = 'split.enabled() ? mode.styles.PINNED : mode.styles.DEFAULT';
+  const observe = (text, scenario) => {
+    const { early, spacing, style, compact, fault } = scenario;
+    const trace = [];
+    const mark = (event, value) => {
+      trace.push(event);
+      if (event === fault) throw new Error('injected');
+      return value;
+    };
+    const receiver = {
+      get send() {
+        return mark('send getter', function (fields) {
+          assert.equal(this, receiver);
+          mark(['send', fields]);
+        });
+      },
+    };
+    const owner = { getAction() { return mark('receiver', receiver); } };
+    const input = {
+      get message() {
+        // Any callee read after the first field would invoke the wrong method.
+        Object.defineProperty(receiver, 'send', { value() { assert.fail('callee was read again'); } });
+        return mark('message', 'ready');
+      },
+      get timeout() { return mark('timeout', null); },
+      get spacing() { return mark('spacing', spacing); },
+      get style() { return mark('style', style); },
+      get a() { return mark('fallback input', 3); },
+    };
+    const mode = { get styles() {
+      return mark('styles', {
+        get PINNED() { return mark('pinned', 5); },
+        get DEFAULT() { return mark('default', 9); },
+      });
+    } };
+    const split = { enabled() { return mark('split', compact); } };
+    const logger = {
+      warn(context, message) {
+        assert.equal(context, 'delivery');
+        assert.match(message, /^failed: /);
+        const reason = message.includes('before initialization') ? 'TDZ' : message;
+        mark(['catch', reason]);
+      },
+      fallback(fields) { mark(['fallback', fields.value]); },
+    };
+    let initialized = false;
+    const init = deliver => {
+      assert.equal(initialized, false);
+      if (early) deliver(owner, input);
+      initialized = true;
+      return 80;
+    };
+    const load = new Function('mode', 'split', 'logger', 'cfg', 'init',
+      text.replace(/^import [^\n]+$/gm, '')
+        .replace('export const deliver', 'const deliver')
+        .replace(/^export \{ deliver as "deliver" \};$/m, '') + '\nreturn deliver;');
+    const deliver = load(mode, split, logger, {}, init);
+    assert.equal(initialized, true);
+    if (!early) deliver(owner, input);
+    return trace;
+  };
+  let cases = 0;
+  for (const [label, fallback, levels] of [
+    ['checkedField', '7', [0, 2]],
+    ['sharedFallback', condition, [2]],
+  ]) {
+    const source = `import mode from "./mode.mjs";
+      import { split } from "./screen.mjs";
+      import logger from "./log.mjs";
+      import cfg, { init } from "./cfg.mjs";
+      const helper = (input) => logger.fallback({value: input.a ?? K});
+      export const deliver = (target, input) => {
+        try {
+          target.getAction().send({message: input.message, timeout: input.timeout ?? 1500,
+            spacing: input.spacing ?? K, style: input.style ?? (${fallback})});
+        } catch (error) {
+          logger.warn("delivery", "failed: [" + error.message + "]");
+          helper(input);
+        }
+      };
+      const K = init(deliver);`.replace(/^ +(?=import)/gm, '');
+    const input = join(directory, label + '.ts');
+    writeFileSync(input, source);
+    for (const level of levels) {
+      const output = join(directory, `${label}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+      const record = records.find(record => record.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify({ label, level, record }));
+      const actual = readFileSync(join(output, record.source), 'utf8');
+      for (const early of [false, true]) for (const spacing of [null, 0])
+        for (const style of [null, undefined, 0]) for (const compact of [false, true]) {
+          const scenario = { early, spacing, style, compact };
+          const original = observe(source, scenario);
+          if (early && spacing === null) {
+            assert.ok(original.some(item => Array.isArray(item) && item[0] === 'catch' && item[1] === 'TDZ'));
+            assert.ok(!original.includes('style'));
+          }
+          if (style === 0) assert.ok(!original.includes('split'));
+          assert.deepEqual(observe(actual, scenario), original);
+          ++cases;
+          for (const fault of original.filter(event => typeof event === 'string' && event !== 'fallback input')) {
+            const injected = { ...scenario, fault };
+            assert.deepEqual(observe(actual, injected), observe(source, injected));
+            ++cases;
+          }
+        }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
   let cases = 0;
@@ -395,7 +511,8 @@ try {
   }
   console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory),
     separateSaveCases: await checkSeparateFieldSaves(directory),
-    completedArgumentCases: await checkCompletedArguments(directory) }));
+    completedArgumentCases: await checkCompletedArguments(directory),
+    guardedFieldCases: checkGuardedFieldSelections(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
