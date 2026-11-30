@@ -239,21 +239,29 @@ with the same es2abc, `ESObject` also maps to `TS_TYPE_REF`, and
 `ESObject | undefined`, `ESObject | null` and `ESObject | number` give the same
 masks as the self-typed unions (136, 72, 9).
 
-The literal keeps only the mask, so which class the annotation named cannot be
-recovered. `ESObject` is the erased spelling the accepted output policy allows:
-it recompiles to the same mask, it accepts whatever the runtime stores in the
-field, and it permits member access on the value. `VerifySendableClass` admits
-a mask with `kTypeReference` and without `kGeneric` for both placements, beside
-primitives and (instance only) GENERIC. NONE and GENERIC combined with a
-reference still have no spelling. The printer writes `ESObject` before the
-primitive members at the field declaration and at a static field's own
-definition; nothing else changes.
+The literal keeps only the mask, so the output marks the original annotation
+as unavailable. `VerifySendableClass` admits a mask with `kTypeReference` and
+without `kGeneric` for both placements, beside primitives and (instance only)
+GENERIC. NONE and GENERIC combined with a reference still have no spelling.
+Both field printing paths emit the reference before the original primitive
+union members.
+
+An unshadowed `ESObject` recompiles to TYPE_REF. A record import with the same
+local name can cause the frontend to emit GENERIC instead. In that case, the
+record's class naming plan reserves a fresh unqualified type alias and the
+module printer declares it as `unknown`. The frontend emits TYPE_REF for this
+erased alias. Its declaration has no runtime slot or effect. The planner
+shares its existing name inventory with GENERIC storage spelling and
+allocates distinct names when both spellings are required. Detached output
+that cannot declare a needed alias retains the printing refusal.
 
 Evidence: `tests/integration/fixtures/sendable_type_reference/chain.ts`
 (self-typed static and instance fields) recovers as ArkTS, recompiles to the
-same class literal and runs equal to the original class under Node;
-`tests/unit/source/sendable_class_test.cc` pins that a forged mask 8 is admitted
-and 40 is not. Not verified: ArkTS type checking of the output by the full
-DevEco toolchain (the engine recompiles with es2abc only), and what a consumer
-of such a field sees when the original annotation named another class.
-
+same class literal and runs equal to the original class under Node.
+`sendable_type_reference_cli_test` also compiles a module that imports both
+`ESObject` and `$ArkStorage0` and uses both values. The recovered module retains
+both bindings, and the round trip preserves TYPE_REF|NULL and
+TYPE_REF|UNDEFINED for the instance and static fields. The same class also
+has a GENERIC field, exercising both generated names in one module. A forged
+mask 40 stays rejected in `tests/unit/source/sendable_class_test.cc`. Full
+DevEco ArkTS type checking and nominal member types are outside this evidence.
