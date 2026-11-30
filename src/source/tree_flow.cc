@@ -509,7 +509,10 @@ class FlowCheck {
       budget_.Step();const auto& check=iteration_payloads_[p];LocationScope location(*this,check.location);
       IterationPayload(check.expected,check.expression);
     }
-    if(iteration_) BindCloseTransfers();
+    if (iteration_) {
+      VerifyIterationInputs();
+      BindCloseTransfers();
+    }
     CarriedTransports();
     if (carried_) {
       if (flow_.carried_accesses.empty()) flow_.carried_accesses = std::move(carried_->operations);
@@ -2108,14 +2111,27 @@ class FlowCheck {
       iteration_scopes_[i]=NativeActivation(block.scope);flow_.for_of->statements[i]=statement;
       if(view.loop){Require(!loops_[view.loop->value],Error::kControl);loops_[view.loop->value]=statement;}
       else Require(iteration_->single_pass && std::holds_alternative<SinglePassIteratorScope>(view.scope),Error::kControl);
-      const auto operand=ResolveEvaluationOperand(evaluation_,graph_.uses[view.iterable.value].operand);
-      const auto* value=std::get_if<analysis::ValueId>(&operand);
-      // The common evaluation plan materializes effectful RHS producers at
-      // their original roots. Check the actual leaf, not its builder ExprId.
-      Require(value!=nullptr,Error::kPlacement);IterationPayload(ForOfExitPayload{*value},syntax.iterable);
       flow_.expressions[id.value]=syntax.iterable;edges_->Stage(id,block,child);
     }
     if(member.role==ForOfRole::kDecision && commit)edges_->Consume(view.success,block,child);
+  }
+  void VerifyIterationInputs() {
+    // The control traversal can visit a try's continuation before its body.
+    // Check each iterable once the actual snapshot and edge bindings are
+    // complete. The existing loop index supplies the same original use.
+    const auto& loops = evaluation_.for_of->identity.loops;
+    for (std::size_t i = 0; i < loops.size(); ++i) {
+      budget_.Step();
+      const auto acquisition = loops[i].acquisition;
+      LocationScope witness(*this, At(acquisition));
+      location_.statement = iteration_statements_[i];
+      const auto expression = flow_.expressions[acquisition.value];
+      const auto use = iteration_->loops[i].iterable;
+      const auto operand = ResolveEvaluationOperand(evaluation_, graph_.uses[use.value].operand);
+      const auto* value = std::get_if<analysis::ValueId>(&operand);
+      Require(expression && value, Error::kPlacement);
+      IterationPayload(ForOfExitPayload{*value}, *expression);
+    }
   }
   StmtId IterationBreakTarget(std::uint32_t i, ControlId transfer) const {
     Require(iteration_statements_[i].has_value(), Error::kControl);

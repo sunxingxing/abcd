@@ -16,13 +16,16 @@ oracles. Only ABC paths go to the engine.
   The copies transport different tuples and preserve loop-carried values.
   A captured parameter also exercises lexical-lifetime checks in the same method.
 - `labelled`: outer continue/break. Still refuses the loop-boundary obligation.
-- `nested`: return/throw crosses inner and outer close. Still refuses the
-  current-completion bridge; a failing inner close must become the outer input.
+- `nested`: return/throw crosses inner and outer close. The oracle checks
+  close order and how failures from the inner close reach the outer iterator.
 - `async`: await in the body with rejection and close priority checks.
 - `catch`: a surrounding effectful user catch. Now publishes after sealed
   statement/ordinary-try composition;162 independent trace cases cover it.
+- `saved_iterable` (O0 and O2): the producer runs inside a try, the catch
+  returns early, and iteration begins afterward. The oracle checks receiver
+  identity, producer and acquisition failures, and successful exhaustion.
 
-The labelled and nested cases are negative admission tests. See
+The labelled case is a negative admission test. See
 `docs/design/source-recovery/for-of-multiple-exits.md` for the boundaries.
 
 `tests/tools/for_of_multiple_roundtrip.py` reuses the strict SDK assembly helpers
