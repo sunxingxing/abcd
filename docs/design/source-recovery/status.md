@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 私有字段接收者与按需保存入口证据（2026-12-01）
+
+- 私有字段引用复用模板分析的寄存器 SSA，按方法 ABI 确定入口 `this`。直接入口
+  操作数直接核对。复制和 Phi 共用既有身份分析，同一模板至多求解一次。保留
+  身份根，释放传播用的临时依赖索引，不重建方法控制流。
+- `yocto-queue` 的 25 处已绑定引用均使用入口接收者。API 24 O0/O2 夹具中，
+  两条支路均提供 `this` 时保持身份，混入参数时仍绑定到字段但不授予接收者证明。
+  部分源码仍为 `INCOMPLETE`，首次执行、接收者的私有标记及异常语义仍须验证。
+- 方法对象只在确有记录入口清理或部分源码时分配这两份证明。arm64 布局中
+  `FileFunction` 为 3,496→2,928 字节，`FileFamilyMember` 为 6,584→6,016
+  字节。普通方法不再负担入口证据，实际持有的证明继续计费。
+- 用原有 128 MiB 额度验证 `f0975` 的 record `98078`。请求 1/8 worker，
+  文件实际启用 1/4 worker。两轮均从方法
+  `127968` 的内存拒绝推进到方法 `114456` 的 `SemanticError::kResourceLimit >
+  RegisterUseError`，三条仅结构和一条拒绝的分布仍在。读方法调用 1,606→1,634，
+  准备调用 1,616→1,643，表明在耗尽前已继续处理更多方法。紧凑版峰值 RSS
+  131,481,600/131,366,912 字节。
+- Release 10 项定向回归通过。仓库单文件 1/8 worker 均为 245 完整、11 仅结构、
+  1 部分。245 份完整源码逐字节一致，23 个已统计阶段的调用和校验次数一致。
+  导出 2.354/1.266 秒，峰值 RSS 48,660,480/67,059,712 字节。未重跑全量语料。
+
+[设计](private-names.md#私有名归属与接收者验证) ·
+[编译回归](../../../tests/integration/private_record_prefix.py) ·
+[仓库单文件对照](../../../artifacts/decompile/repo-dynamic-097-private-receiver-1/compare.txt) ·
+[正式额度旧版](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/relayout-final-fixed-new-f0975.log) ·
+[正式额度紧凑版](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-compact-1.log)
+
 ## 外部动态语料 · f0975 固定解构的恒等缺省与剩余游标（2026-12-01）
 
 - **共性原因。** `stateMgmt.abc` 的 `_GLOBAL`（98078）中，`tryFastRelayout`

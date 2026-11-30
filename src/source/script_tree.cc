@@ -238,7 +238,7 @@ RecordSourceResult BuildScriptTree(
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     if (function.cleanup) {
       auto sources = BuildInstructionSources(function.input, graph, root.tree,
-          {budget.bytes}, &*function.cleanup);
+          {budget.bytes}, function.cleanup.get());
       if (const auto* error = std::get_if<InstructionSourceError>(&sources)) {
         auto failure = fail(*error == InstructionSourceError::kResourceLimit ? E::kResourceLimit : E::kValue);
         AppendFailureCause(failure.causes, *error);

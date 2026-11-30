@@ -18,6 +18,7 @@ struct BoundPrivateFieldUse {
   abc::EntityOffset method;
   abc::CodeOffset pc;
   std::uint16_t field;
+  PrivateReceiver receiver;
 };
 struct RecordPrefixGap {
   abc::CodeOffset begin;
@@ -38,12 +39,13 @@ struct FileFunction {
   std::size_t allocated_bytes = 0;
   std::optional<ModuleReads> module_reads;
   std::optional<ModuleCapturePrefix> module_capture_prefix;
-  std::optional<CleanupBody> cleanup;
+  // Record-entry evidence must not enlarge every method in a family.
+  std::unique_ptr<CleanupBody> cleanup;
   std::optional<ClassSelfOrder> self_order;
   // Owned occurrence preparation, consumed only with the real creator tree.
   // It grants no source publication or initialized outer capture.
   std::vector<std::shared_ptr<ClassSelfDeferred>> class_self;
-  std::optional<RecordPrefixGap> record_prefix_gap;
+  std::unique_ptr<RecordPrefixGap> record_prefix_gap;
 };
 enum class FunctionFileError : std::uint8_t {
   kIdentity, kMethod, kChanged, kResourceLimit, kPhasedReceiver

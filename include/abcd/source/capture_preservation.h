@@ -7,10 +7,13 @@
 #include "abcd/source/printed_source.h"
 
 namespace abcd::source {
+enum class PrivateReceiver { kUnproved, kEntryThis };
 struct CapturedPrivateAccess {
   abc::MethodPosition method;
   abc::CodeOffset pc;
   analysis::CapturedSlot cell;
+  // Identity only, independent of the receiver's brand or object kind.
+  PrivateReceiver receiver = PrivateReceiver::kUnproved;
 };
 struct PrivateCaptureTarget {
   abc::CodeOffset creation;

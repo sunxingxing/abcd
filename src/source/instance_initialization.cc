@@ -211,9 +211,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       if (operands.size() != 2 || operands.front().ordinal != 0) return FieldError::kInput;
       const auto root = identities.roots[operands.front().value.value];
       if (!root) return FieldError::kReceiver;
-      const auto& receiver = ssa->Values()[root->value];
-      const auto* reg = std::get_if<abc::RegisterId>(&receiver.slot);
-      if (!reg || *reg != frame.this_value || !std::holds_alternative<MethodEntry>(receiver.origin))
+      if (!detail::IsEntryRegister(ssa->Values()[root->value],*frame.this_value))
         return FieldError::kReceiver;
       result.sites.push_back({instruction.pc, {field->lexical_slot}});
     }

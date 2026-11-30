@@ -11,13 +11,17 @@
 #include <tuple>
 #include <type_traits>
 
+#include "abcd/abc/call_type.h"
 #include "abcd/abc/class_buffer.h"
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/method_target.h"
+#include "abcd/analysis/detail/register_identities.h"
+#include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "../analysis/capture_flow.h"
 #include "object_buffer.h"
+#include "tree_checks.h"
 
 namespace abcd::source {
 namespace {
@@ -63,6 +67,17 @@ class CaptureScratch {
  private:
   std::size_t& bytes_;
   std::size_t used_ = 0;
+};
+
+class ReceiverIdentityBudget : public TreeCheckBudget {
+ public:
+  using TreeCheckBudget::TreeCheckBudget;
+  template<class T> void Size(std::vector<T>& values, std::size_t count) { Array(values,count); }
+  template<class T> void Reserve(std::vector<T>& values, std::size_t count) {
+    Admit(count,sizeof(T));
+    values.reserve(count);
+    Admit(values.capacity()-count,sizeof(T));
+  }
 };
 
 // Sparse reachable targets only. A constructor must not allocate or scan a
@@ -512,7 +527,8 @@ class CaptureProof {
     Charge(bound->instruction_visits);
     const auto identity = [](analysis::InstructionId site) { return std::optional{site}; };
     return InspectCaptures(target, method->instructions, *bound, method->ssa,
-                           identity, identity);
+        identity, identity, [&](auto site) { return method->ssa.Reads(site); },
+        [&](auto site) { return method->ssa.Write(site); });
   }
   bool InspectException(abc::MethodPosition target, const abc::MethodBody& body,
                         std::uint64_t frame) {
@@ -575,14 +591,77 @@ class CaptureProof {
           const auto& node = flow->nodes.at(site.value);
           if (node.phase != analysis::ExceptionPhase::kBefore) return {};
           return node.instruction;
+        }, [&](auto site) { return ssa->Reads(analysis::ExceptionNodeId{site.value}); },
+        [&](analysis::InstructionId site) -> std::optional<analysis::SsaValueId> {
+          const auto& node = flow->nodes[site.value];
+          for (const auto& edge : std::span(node.successors).first(node.successor_count))
+            if (edge.kind == analysis::ExceptionArcKind::kNormal) return ssa->Write(edge.target);
+          return {};
         });
   }
-  template <typename Ssa, typename Environments, typename OriginalSite, typename BeforeSite>
+  template <typename Ssa, typename Environments, typename OriginalSite, typename BeforeSite,
+      typename ReadAt, typename WriteAfter>
   bool InspectCaptures(abc::MethodPosition target,
       std::span<const analysis::SemanticInstruction> instructions,
       const Environments& environments, const Ssa& ssa,
-      OriginalSite original_site, BeforeSite before_site) {
+      OriginalSite original_site, BeforeSite before_site, ReadAt read_at, WriteAfter write_after) {
     const auto& info = constants_.index.methods[target.value];
+    CaptureScratch receiver_memory(bytes_);
+    std::optional<abc::RegisterId> this_slot;
+    std::vector<std::optional<analysis::SsaValueId>> roots;
+    bool read_abi = false;
+    bool attempted_identities = false;
+    const auto observes_receiver = [&](analysis::InstructionId phase) {
+      using namespace analysis;
+      if (!read_abi) {
+        read_abi = true;
+        Charge(std::uint64_t{info.annotations.count}+1);
+        const auto call = abc::ReadCallType(constants_.file,constants_.header,constants_.index,
+            info.annotations,{bytes_});
+        if (const auto* flags = std::get_if<abc::CallType>(&call)) {
+          const auto frame = abc::BuildFrameLayout(info.code->registers,info.code->arguments,
+              abc::DecodeCallFlags(flags->value));
+          if (const auto* layout = std::get_if<abc::FrameLayout>(&frame)) this_slot = layout->this_value;
+        }
+      }
+      if (!this_slot) return PrivateReceiver::kUnproved;
+      const auto read_work = std::bit_width(ssa.AllReads().size())+1;
+      Charge(read_work);
+      const auto operands = read_at(phase);
+      // Private access effects all make the receiver their first SSA read.
+      if (operands.empty() || operands.front().ordinal != 0) return PrivateReceiver::kUnproved;
+      const auto input = operands.front().value;
+      const auto& value = ssa.Values()[input.value];
+      if (detail::IsEntryRegister(value,*this_slot)) return PrivateReceiver::kEntryThis;
+      const auto* definition = std::get_if<InstructionValue>(&value.origin);
+      const auto source = definition ? original_site(definition->instruction) : std::nullopt;
+      if (!std::holds_alternative<PhiValue>(value.origin) &&
+          (!source || !detail::RegisterTransport(instructions[source->value].operation)))
+        return PrivateReceiver::kUnproved;
+      if (!attempted_identities) {
+        attempted_identities = true;
+        ReceiverIdentityBudget check({bytes_,work_});
+        try {
+          auto identities = detail::IndexRegisterIdentities(ssa,check,[&](const auto& add) {
+            for (const auto& read : ssa.AllReads()) {
+              check.Step();
+              const auto site = before_site(read.instruction);
+              if (read.ordinal || !site || !detail::RegisterTransport(instructions[site->value].operation)) continue;
+              check.Step(std::bit_width(ssa.Values().size())+1);
+              if (const auto write = write_after(read.instruction)) add(read.value,*write);
+            }
+          });
+          receiver_memory.Take(identities.roots.capacity()*sizeof(identities.roots.front()));
+          roots = std::move(identities.roots);
+        } catch (TreeStructureError) {
+          // An optional receiver result is independent from the write summary.
+        }
+        Charge(check.Work());
+      }
+      const auto root = roots.empty() ? std::nullopt : roots[input.value];
+      return root && detail::IsEntryRegister(ssa.Values()[root->value],*this_slot)
+          ? PrivateReceiver::kEntryThis : PrivateReceiver::kUnproved;
+    };
     for (const auto& binding : environments.bindings) {
       Charge();
       const auto site = original_site(analysis::InstructionId{binding.instruction});
@@ -635,7 +714,7 @@ class CaptureProof {
           const auto resolved = environments.environments.Resolve(*environments.before[i],use.address);
           if (const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved))
             if (const auto* depth = std::get_if<analysis::CapturedDepth>(&binding->environment))
-              Append(private_accesses_,CapturedPrivateAccess{target,site.pc,{*depth,binding->slot}});
+              Append(private_accesses_,CapturedPrivateAccess{target,site.pc,{*depth,binding->slot},observes_receiver({i})});
         }
         // Other private operations use a lexical key but mutate only heap
         // state. Ordinary lexical stores were accounted for above.

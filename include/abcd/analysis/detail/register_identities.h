@@ -13,11 +13,16 @@ struct RegisterIdentities {
   std::vector<std::optional<SsaValueId>> roots;
 };
 
+inline bool IsEntryRegister(const RegisterValue& value, abc::RegisterId expected) {
+  const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+  return reg && *reg == expected && std::holds_alternative<MethodEntry>(value.origin);
+}
+
 // Directed copy and Phi equations over a verified SSA. Every first root or
 // transition to mixed is propagated once. Mixed results cannot equate their
 // inputs. A root is a static SSA identity, independent of dynamic repetition.
-template<class Quota, class Copies>
-RegisterIdentities IndexRegisterIdentities(const ExceptionSsa& values, Quota& quota, Copies copies) {
+template<class Ssa, class Quota, class Copies>
+RegisterIdentities IndexRegisterIdentities(const Ssa& values, Quota& quota, Copies copies) {
   const auto count = values.Values().size();
   const auto inputs = values.AllInputs();
   if (count >= UINT32_MAX || count > std::numeric_limits<std::size_t>::max() / 2 ||
