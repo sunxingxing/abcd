@@ -253,8 +253,9 @@ masks as the self-typed unions (136, 72, 9).
 
 The literal keeps only the mask, so the output marks the original annotation
 as unavailable. `VerifySendableClass` admits a mask with `kTypeReference` and
-without `kGeneric` for both placements, beside primitives and (instance only)
-GENERIC. NONE and GENERIC combined with a reference still have no spelling.
+without `kGeneric` for both placements, beside primitives and GENERIC.
+The current printer still lacks a spelling for NONE and mixed GENERIC and
+TYPE_REF masks.
 Both field printing paths emit the reference before the original primitive
 union members.
 
@@ -277,6 +278,31 @@ TYPE_REF|UNDEFINED for the instance and static fields. The same class also
 has a GENERIC field, exercising both generated names in one module. A forged
 mask 40 stays rejected in `tests/unit/source/sendable_class_test.cc`. Full
 DevEco ArkTS type checking and nominal member types are outside this evidence.
+
+### Generic static storage (2026-11-30)
+
+The pinned `ClassDefinition::AddFieldTypeForTypeReference` derives GENERIC
+from an imported, module-bound or qualified type regardless of field placement.
+`SendableClassDefiner` splits the literal at its instance count and installs
+each field's recorded mask on the corresponding class or instance layout.
+The static definition already verified by the class initializer retains its
+key, order, initializer and runtime effects. It borrows the record's existing
+type-only namespace to spell the GENERIC storage bit and keeps any primitive
+union members. The annotation introduces no runtime binding.
+
+An instance field can still use a checked imported constructor spelling. Its
+witness derives only from a constructor assignment to the instance, even when
+a static field has the same name. Both printers use the same named fallback
+where an original annotation is unavailable. Detached output that needs the
+module's type declaration retains the existing refusal. No initialization or
+field identity proof changes.
+
+`sendable_type_reference_cli_test` checks imported, qualified, and module-bound
+types with O0 and O2. Recompiled masks and placement, static initialization order,
+own undefined storage, instance construction and same-named static and instance
+storage are checked by the metadata probe and Node. A compiler-produced mixed
+GENERIC/TYPE_REF field still reports its original mask. See the
+[real record and performance comparison](status.md).
 
 ## Static initializer reads of the class receiver
 

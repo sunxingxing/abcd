@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料顺序修复 · `f0863/24397 KAccountBridge` 的静态泛型字段（2026-11-30）
+
+- 模块入口 24745 的原 PC 6 创建 Sendable 类。字段 5 `initContext` 的静态
+  存储掩码为 GENERIC（32）。旧实例打印器已有擦除拼写，静态布局仍在
+  `SendableError::kTypeSpelling` 拒绝。同一失败在限定名、模块类型及导入
+  类型的 SDK O0/O2 独立夹具复现。
+- 静态字段沿既有定义打印点复用模块命名计划的擦除类型及原始联合成员，
+  保留初始化表达式和顺序。构造器赋值提供的导入类型证据只匹配实例存储，
+  避免同名静态字段借用该证据。六份独立编译夹具恢复后回编译的掩码、位置、
+  成员和模块数据一致，Node 对照初始化顺序、自有 `undefined` 属性、共享
+  键名的两个独立存储和构造值。两份真实编译的混合 GENERIC/TYPE_REF 仍原样
+  报拒绝，保留其掩码。定向 Release CTest 7/7 通过。完整 ArkTS 类型检查
+  及 Ark VM 未重跑。
+- `moffice_account.hsp` 仍为 45 完整、10 仅结构、2 拒绝。45 份既有源码及
+  正式/调试结果逐字节一致。单 worker 配对的效果顺序分析 1,708、源码投影
+  1,082、初始化 1,082、活跃性 1,437，关闭及端口求解均为 0。没有增加图、
+  路径、类型名库存或求解。单轮整文件墙钟 0.709→0.538 秒，峰值 RSS
+  45,088,768→44,154,880 字节，两次测量仅作定向对照。
+- 同一记录越过类型证明后，构造器 24546 在 PC 9 检查深度 0、槽 0 的读值时
+  报 `kUnprovedSendableRead`。槽 0 是模块入口稍后写入的另一个 Sendable
+  类，后续需要共享模块原有守卫与真实私有声明的对应证明。另一拒绝 25840
+  的原链一致，仍按记录顺序处理。
+
+[存储掩码和初始化证据](sendable-shared.md) ·
+[独立编译和行为对照](../../../tests/integration/sendable_type_reference.mjs) ·
+[同文件定向复验](../../../artifacts/build/f0863-sendable.LaRjgNWw/static-generic-verification.log)
+
 ## 外部动态语料顺序修复 · `f0860/22036 progressReducer`（2026-11-30）
 
 - `createProgressReducer`（22368）在 PC 9 创建的闭包捕获了入口词法环境的

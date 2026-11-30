@@ -83,6 +83,12 @@ void WriteSendableStorageNamespace(std::size_t suffix, Append&& append) {
   append(kSendableStorageNamespace);
   append(std::string_view(digits.data(), result.ptr - digits.data()));
 }
+template<class Append>
+void WriteErasedSendableGenericType(const ClassNames* names, Append&& append) {
+  if (!names || !names->sendable_storage_namespace) throw Error::kUnsupportedContext;
+  WriteSendableStorageNamespace(*names->sendable_storage_namespace, append);
+  append(".Generic");
+}
 // Keep the field mask even when the destination binds the name ESObject.
 // The planned alias is unqualified so the frontend still emits TYPE_REF.
 template<class Append>
@@ -294,13 +300,13 @@ class TreePrinter {
   PrintedFunction Direct(bool module = false, bool fields = false, std::size_t indent = 0,
       std::optional<ModuleDefaultExport> default_export = {}, bool instance = false,
       bool initializer_captures = false, const analysis::IndexedSendableLiteral* static_types = nullptr,
-      std::optional<std::size_t> static_reference_alias = {}) {
+      const ClassNames* static_type_names = nullptr) {
     default_export_ = default_export;
     instance_fields_ = instance;
     module_body_ = module || fields;
     static_fields_ = fields;
     static_field_types_ = static_types;
-    static_reference_alias_ = static_reference_alias;
+    static_type_names_ = static_type_names;
     initializer_captures_ = initializer_captures;
     if (Tree().class_scope && !fields) throw Error::kUnsupportedContext;
     TreePrintCensusScope::Visit(Tree());
@@ -430,7 +436,7 @@ class TreePrinter {
     script_body_ = script;
     static_fields_ = fields;
     static_field_types_ = static_types;
-    if (static_types && enclosing_names_) static_reference_alias_ = enclosing_names_->sendable_reference_alias;
+    if (static_types) static_type_names_ = enclosing_names_;
     instance_fields_ = instance;
     initializer_captures_ = initializer_captures;
     module_body_ = module || script || fields;
@@ -1344,14 +1350,21 @@ class TreePrinter {
       if (!key || *key != name) throw Error::kUnsupportedContext;
       const auto& field = static_field_types_->fields.fields[next_static_field_++];
       if (field.placement != abc::SendableFieldPlacement::kStatic ||
-          (!PrimitiveSendableType(field.type) && !ReferenceSendableType(field.type)))
+          (!PrimitiveSendableType(field.type) && !ReferenceSendableType(field.type) &&
+           !GenericSendableType(field.type)))
         throw Error::kUnsupportedContext;
       if (ClassifyMemberKey(name) == MemberKeySyntax::kIdentifier) Identifier(name);
       else Quoted(name);
       Append(": ");
+      const auto append = [&](std::string_view text) { Append(text); };
       bool first = true;
-      WriteSendableReferenceType(field.type, first, static_reference_alias_, [&](auto text) { Append(text); });
-      WriteSendablePrimitiveTypes(field.type, first, [&](auto text) { Append(text); });
+      if (GenericSendableType(field.type)) {
+        WriteErasedSendableGenericType(static_type_names_, append);
+        first = false;
+      }
+      const auto reference_alias = static_type_names_ ? static_type_names_->sendable_reference_alias : std::nullopt;
+      WriteSendableReferenceType(field.type, first, reference_alias, append);
+      WriteSendablePrimitiveTypes(field.type, first, append);
     } else if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier && name != u"prototype" && name != u"constructor") {
       Identifier(name);
     } else {
@@ -3176,7 +3189,7 @@ class TreePrinter {
   std::optional<ModuleDefaultExport> default_export_;
   bool static_fields_ = false;
   const analysis::IndexedSendableLiteral* static_field_types_ = nullptr;
-  std::optional<std::size_t> static_reference_alias_;
+  const ClassNames* static_type_names_ = nullptr;
   std::size_t next_static_field_ = 0;
   bool static_block_ = false;
   std::vector<std::uint8_t> static_sequences_;
@@ -3203,7 +3216,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const GlobalScope* scope, std::optional<abc::EntityOffset> record, const OriginalFlow* original, bool instance,
     const CaptureCells* captures, const ClassCaptureDestination* parent, const FunctionContext* owner,
     const analysis::IndexedSendableLiteral* static_types = nullptr,
-    std::optional<std::size_t> static_reference_alias = {}) {
+    const ClassNames* static_type_names = nullptr) {
   TreePrintTrace trace;
   TreePrintLocationScope location(tree);
   try {
@@ -3233,7 +3246,7 @@ static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     }
     budget.work -= verified->work;
     auto result = TreePrinter(tree, output, limit, budget, scope, original)
-        .Direct(false, true, indent, {}, instance, captures != nullptr, static_types, static_reference_alias);
+        .Direct(false, true, indent, {}, instance, captures != nullptr, static_types, static_type_names);
     result.work += capture_work + verified->work;
     if (!tree.modules.empty()) result.module_binding = PrintedFunction::ModuleBinding{*record, scope->module_enclosure->Owner()};
     return result;
@@ -3505,9 +3518,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           budget.work-=std::bit_width(tree.sendable_types.size())+1;
           const auto found=std::lower_bound(tree.sendable_types.begin(),tree.sendable_types.end(),i,[](const auto& item,auto ordinal){return item.field<ordinal;});
           if(found==tree.sendable_types.end()||found->field!=i) {
-            if (!prepared || !prepared->sendable_storage_namespace) throw Failure::kUnsupportedContext;
-            WriteSendableStorageNamespace(*prepared->sendable_storage_namespace, append);
-            append(".Generic");
+            WriteErasedSendableGenericType(prepared, append);
           } else {
             const auto& family=tree.constructor->Family();const auto& body=family.members[family.root.value].tree;
             if(found->depth>budget.bytes/sizeof(NameId))throw Failure::kResourceLimit;
@@ -3677,8 +3688,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         // field annotations use the enclosing module's type spelling.
         auto printed = PrintFields(single.tree, output, {limit.bytes - result.bytes}, budget,
             indent + 1, globals, single.record, single.flow.original.get(), instance,
-            body.Captures(), parent, &body.context, static_types,
-            prepared ? prepared->sendable_reference_alias : std::nullopt);
+            body.Captures(), parent, &body.context, static_types, prepared);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         if (positions.allocated_bytes > budget.bytes) {PrintByteCharge(positions.allocated_bytes,1,budget.bytes,initial.bytes,initial.bytes-budget.bytes);throw Failure::kResourceLimit;}

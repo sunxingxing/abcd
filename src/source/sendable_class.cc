@@ -64,12 +64,11 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     const auto placement=i<source.fields.instance_count
         ? abc::SendableFieldPlacement::kInstance : abc::SendableFieldPlacement::kStatic;
     if(source.fields.fields[i].placement!=placement)return fail(SendableError::kCorrespondence);
-    // Both placements spell primitives and an erased class reference; only an
-    // instance field spells a generic type.
+    // Both field placements have the same frontend storage mask. Static
+    // fields retain their own definition; the annotation adds no runtime use.
     if(!PrimitiveSendableType(source.fields.fields[i].type) &&
         !ReferenceSendableType(source.fields.fields[i].type) &&
-        (placement==abc::SendableFieldPlacement::kStatic ||
-         !GenericSendableType(source.fields.fields[i].type)))
+        !GenericSendableType(source.fields.fields[i].type))
       return fail(SendableError::kTypeSpelling);
   }
   at.field.reset();at.mask.reset();
