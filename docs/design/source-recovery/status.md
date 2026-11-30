@@ -5,6 +5,26 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0952 PushMessageParser 的分相调用尾部（2026-12-01）
+
+- `68599/PushMessageParser` 的方法 `68751` 先在 PC 422 读取成员引用，再在
+  PC 523 执行保存了后续捕获状态的 eager 运算，PC 531 还有一个属于同一实参的
+  运算。它们与 PC 538 的调用使用同一捕获快照。原分相选择要求第一个运算的
+  Commit 之后完全没有效果，所以误报成员读取的 `kSplitCatch`。
+- 分相引用验证复用原有的 `ReferenceInterval` 所有者段。它检查原边和顺序、一次
+  求值的引用所有权、无额外复制以及原始捕获快照。多个内部运算可以进入同一次调用
+  快照证明。额外改变捕获状态的尾部仍需要单独证明，原成员读取继续独立验证。
+- API 18 O0/O2 的四类新增可恢复夹具涵盖其他加法、多个运算、数值转化和真实 getter；
+  前版均在同一门拒绝。独立变化快照的反例保留拒绝，原直接实参和单一转换仍通过。
+  6 项 Release CTest 通过。115 条记录仍为 104 完整、10 仅结构、1 拒绝；104 份
+  原源码逐字节一致，23 个阶段调用与校验次数一致。单 worker 1.060→1.064 秒，
+  8 worker 候选 0.625 秒，峰值 RSS 66,273,280 B。
+- 真实记录接续到 PC 459 的 `kPrefixEvent`。同一参数中更早的独立选择已有本地
+  证明，还需要将它及其谓词子选择一并接入原成员引用和正确的快照域。
+
+[匹配导出](../../../artifacts/decompile/f0952-wps-launch.MXM5rKsx/push-suffix-matched.log) ·
+[Release CTest](../../../artifacts/decompile/f0952-wps-launch.MXM5rKsx/push-suffix-final-ctest.log)
+
 ## 仓库动态语料 · 私有类发布归属（2026-12-01）
 
 - **修复。** 原型接收者检查也会将其观察者交给私有安装顺序分析。安装

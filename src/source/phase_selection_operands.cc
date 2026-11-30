@@ -1162,7 +1162,8 @@ class OperandSelections {
       if (!uniform || !shape || !shape->expression || shape->inputs != InputEvaluation::kEager ||
           shape->source != SourceEvaluation::kDirect || !result || !result->commit ||
           staged_operand->input.value + 1 != op.first_use.value + op.use_count ||
-          !corridors_.SameCatch(stage, call) || !Inert(*result->commit, invoke.block, true)) return false;
+          !corridors_.SameCatch(stage, call) ||
+          !ReferenceInterval(*result->commit, invoke.block, call, call, true)) return false;
       end_of_operands = op.block;
     }
     if (!Inert(region.join, end_of_operands, true)) return false;
@@ -1614,10 +1615,10 @@ class OperandSelections {
       }
     }
   }
-  bool ReferencePrefix(WorkBlockId at, WorkBlockId end, OpId callee, OpId call) {
+  bool ReferenceInterval(WorkBlockId at, WorkBlockId end, OpId owner, OpId call, bool join_entry = false) {
     budget_.Step(); if (at == end) return true;
     const auto& begin = reference_positions_[at.value];
-    if (incoming_[at.value] != 1 || !begin.head) return false;
+    if ((incoming_[at.value] != 1 && !join_entry) || !begin.head) return false;
     const auto& exit = reference_exits_[begin.head->value];
     // The destination is observed before entering it. Its other predecessors
     // do not invalidate the original unique path, and its effects stay outside
@@ -1625,8 +1626,8 @@ class OperandSelections {
     const auto& finish = exit.target == end ? exit.position : reference_positions_[end.value];
     if (begin.head != finish.head || begin.order >= finish.order) return false;
     if (begin.effects == finish.effects) return true;
-    return finish.root == callee && finish.run_start <= begin.effects &&
-        !reference_bad_catches_[callee.value] && corridors_.SameCatch(callee, call);
+    return finish.root == owner && finish.run_start <= begin.effects &&
+        !reference_bad_catches_[owner.value] && corridors_.SameCatch(owner, call);
   }
   void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference) {
     auto child_call = reference.call, child_callee = reference.callee;
@@ -1655,7 +1656,7 @@ class OperandSelections {
           BeforeLogicalFusion(graph_, plan_, source->op.value).kind != EvaluationKind::kRoot ||
           corridors_.NeedsLocalStage(source->op) || corridors_.NeedsLocalStage(*parent) ||
           !corridors_.SameCatch(source->op, *parent) || !corridors_.SameCatch(child_call, *parent) ||
-          !ReferencePrefix(*source->commit, graph_.ops[child_callee.value].block, child_callee, *parent)) break;
+          !ReferenceInterval(*source->commit, graph_.ops[child_callee.value].block, child_callee, *parent)) break;
       if (selected.ancestors.size() == selected.ancestors.capacity()) {
         Require(selected.ancestors.size() < graph_.ops.size());
         const auto capacity = selected.ancestors.empty() ? 1 : std::min(graph_.ops.size(), selected.ancestors.size() * 2);
