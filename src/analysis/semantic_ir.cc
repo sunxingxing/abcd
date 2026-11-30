@@ -1,5 +1,6 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/abc/profile_capabilities.h"
+#include "capture_flow.h"
 
 #include <new>
 #include <stdexcept>
@@ -846,12 +847,13 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
   return LiftSemanticInstruction(site, profile_, frame_size_, frame_, private_names_);
 }
 
-SemanticResult BuildSemanticMethod(const abc::MethodBody& body,
+namespace {
+SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
                                    abc::ProfileId profile,
                                    std::uint64_t frame_size,
                                    SemanticBudget budget,
                                    std::span<const AwaitSite> awaits,
-                                   const abc::FrameLayout* frame) {
+                                   const abc::FrameLayout* frame, PrivateNameUse private_names) {
   if (!SupportsSemantics(profile))
     return Fail(SemanticError::kUnsupportedProfile);
   if (!body.tries.empty() || !body.handlers.empty())
@@ -880,7 +882,7 @@ SemanticResult BuildSemanticMethod(const abc::MethodBody& body,
   // Lift once before SSA. The exact same typed normal effects drive def/use,
   // renaming and subsequent source validation; future recovered operations
   // must not silently revert to the original VM operand effects in SSA.
-  detail::SemanticLifter lifter{profile, frame_size, awaits, frame};
+  detail::SemanticLifter lifter{profile, frame_size, awaits, frame, {}, {}, private_names};
   for (const auto& site : body.instructions) {
     auto lifted = lifter.Lift(site);
     if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
@@ -925,5 +927,19 @@ SemanticResult BuildSemanticMethod(const abc::MethodBody& body,
   } catch (const std::length_error&) {
     return Fail(SemanticError::kResourceLimit);
   }
+}
+}  // namespace
+
+SemanticResult BuildSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,
+    std::uint64_t frame_size, SemanticBudget budget, std::span<const AwaitSite> awaits,
+    const abc::FrameLayout* frame) {
+  return BuildNormalSemanticMethod(body, profile, frame_size, budget, awaits, frame,
+      PrivateNameUse::kRejectUnproved);
+}
+
+SemanticResult BuildCaptureSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,
+    std::uint64_t frame_size, SemanticBudget budget) {
+  return BuildNormalSemanticMethod(body, profile, frame_size, budget, {}, nullptr,
+      PrivateNameUse::kObserve);
 }
 }  // namespace abcd::analysis

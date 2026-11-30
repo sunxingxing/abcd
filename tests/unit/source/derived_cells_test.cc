@@ -19,7 +19,8 @@ using namespace abcd::analysis;
 void Check(bool value, const std::source_location& at = std::source_location::current()) {
   if (!value) { std::cerr << "check failed at " << at.line() << '\n'; std::abort(); }
 }
-enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape };
+enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
+  kPrivateReadOnly, kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
@@ -175,6 +176,22 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   if (child == Child::kWriteOtherCell)
     descendant.insert(descendant.begin(), {kUndefined, kLexStore, kOtherCell});
   if (child == Child::kEscape) descendant.insert(descendant.begin(), {0xfc, 0x00});
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  if (child == Child::kPrivateReadOnly)
+    descendant.insert(descendant.begin(), {kLexLoad, 0, byte(Op::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16), 0, 0, 0, 0, 0});
+  if (child == Child::kPrivateStoreAndLexicalWrite)
+    descendant.insert(descendant.begin(), {kUndefined, kLexStore, 0,
+        byte(Op::kSTPRIVATEPROPERTY_IMM8_IMM16_IMM16_V8), 0, 0, 0, 0, 0, 0});
+  if (child == Child::kPrivateInstallLocal || child == Child::kPrivateInstallCaptured) {
+    constexpr auto install = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16);
+    descendant.insert(descendant.begin(), {static_cast<std::uint8_t>(install),
+        static_cast<std::uint8_t>(install >> 8), 1, 0, 1, 0});
+    if (child == Child::kPrivateInstallLocal) {
+      descendant.insert(descendant.begin() + 6, byte(Op::kPOPLEXENV));
+      descendant.insert(descendant.begin(), {byte(Op::kNEWLEXENV_IMM8), 1});
+    }
+  }
   const std::vector<std::uint8_t> caller{kLoad, 4, kStore, 0, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, kReturn};
   const auto child_code = kConstructorCode + static_cast<std::uint32_t>(constructor.size()) + 32;
   const auto grandchild_code = child_code + static_cast<std::uint32_t>(descendant.size()) + 32;
@@ -294,6 +311,22 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     MethodConstants constants(file, header, index, context.Target(), {});
     const auto proof = std::get<CapturePreservations>(
         ProveCapturePreservation(function.body, constants, &lookup, {}));
+    if (child == Child::kPrivateReadOnly || child == Child::kPrivateStoreAndLexicalWrite ||
+        child == Child::kPrivateInstallLocal || child == Child::kPrivateInstallCaptured) {
+      if (child == Child::kPrivateInstallCaptured) {
+        Check(proof.sites.empty());
+      } else {
+        Check(proof.sites.size() == 1);
+        const auto& writes = proof.sites.front().writes;
+        if (child == Child::kPrivateStoreAndLexicalWrite) {
+          Check(writes.size() == 1 && writes.front().depth.value == 0 && writes.front().slot.value == 0);
+        } else {
+          Check(writes.empty());
+        }
+      }
+      Check(!file.CheckUnchanged()); Check(unlink(path) == 0);
+      return proof.work_units;
+    }
     if (child == Child::kEscape) {
       Check(proof.sites.empty());
     } else {
@@ -583,6 +616,10 @@ int main(int argc, char** argv) {
     }
     Run(profile, 1, Child::kWrite, false); Run(profile, 1, Child::kEscape, false);
     Run(profile, 1, Child::kWriteOtherCell, false);
+    if (profile == abc::ProfileId::kDynamic1301)
+      for (const auto child : {Child::kPrivateReadOnly, Child::kPrivateStoreAndLexicalWrite,
+          Child::kPrivateInstallLocal, Child::kPrivateInstallCaptured})
+        Run(profile, 1, child, false, CellBranch::kNone, false, false, CaptureScenario::kBufferedMethod);
     for (const auto scenario : {CaptureScenario::kBufferedMethod, CaptureScenario::kBufferedDescendant})
       for (const auto child : {Child::kReadOnly, Child::kWrite, Child::kWriteOtherCell, Child::kEscape})
         Run(profile, 1, child, false, CellBranch::kNone, false, false, scenario);

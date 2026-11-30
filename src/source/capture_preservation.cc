@@ -126,6 +126,13 @@ class CaptureProof {
           roots_.push_back({instruction.offset, begin, root_targets_.size()});
         else
           root_targets_.resize(begin);
+      } else if (const auto lifted = analysis::LiftPrivateProperty(instruction.decoded, 0);
+                 std::holds_alternative<analysis::CreatePrivateNames>(lifted)) {
+        if (PrivateTargets(constants_.method, std::get<analysis::CreatePrivateNames>(lifted),
+                           [&](auto target) { RootTarget(target); }))
+          roots_.push_back({instruction.offset, begin, root_targets_.size()});
+        else
+          root_targets_.resize(begin);
       } else if (const auto lifted = analysis::LiftObjectCreation(instruction.decoded);
                  std::holds_alternative<analysis::BufferedObjectCreation>(lifted)) {
         if (ObjectTargets(constants_.method, instruction.offset,
@@ -311,27 +318,32 @@ class CaptureProof {
     const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
     return flags && !flags->sendable ? Queue(*position) : std::nullopt;
   }
+  std::optional<abc::LiteralArray> ClassLiteral(abc::EntityOffset caller, abc::PoolIndex slot) {
+    Charge(std::bit_width(constants_.index.regions.size()) + 1);
+    const auto reference = abc::ResolvePoolReference(constants_.file, constants_.header,
+        constants_.index, caller, slot, abc::PoolEntityKind::kLiteralArray);
+    const auto* entity = std::get_if<abc::PoolReference>(&reference);
+    if (const auto* error = std::get_if<abc::MetadataError>(&reference);
+        error && *error == abc::MetadataError::kResourceLimit) throw Resource();
+    if (!entity) return {};
+    auto decoded = abc::ReadLiteralArray(constants_.file, constants_.header,
+                                         entity->offset, {bytes_});
+    auto* literal = std::get_if<abc::LiteralArray>(&decoded);
+    if (!literal) {
+      if (std::get<abc::LiteralFailure>(decoded).kind == abc::LiteralError::kResourceLimit)
+        throw Resource();
+      return {};
+    }
+    return std::move(*literal);
+  }
   template <typename Accept>
   bool ClassTargets(abc::EntityOffset caller, const analysis::ClassCreation& creation,
                     Accept accept) {
     const auto constructor = Target(caller, creation.constructor);
     if (!constructor) return false;
     accept(*constructor);
-    Charge(std::bit_width(constants_.index.regions.size()) + 1);
-    const auto reference = abc::ResolvePoolReference(constants_.file, constants_.header,
-        constants_.index, caller, creation.literal, abc::PoolEntityKind::kLiteralArray);
-    const auto* entity = std::get_if<abc::PoolReference>(&reference);
-    if (const auto* error = std::get_if<abc::MetadataError>(&reference);
-        error && *error == abc::MetadataError::kResourceLimit) throw Resource();
-    if (!entity) return false;
-    const auto decoded = abc::ReadLiteralArray(constants_.file, constants_.header,
-                                               entity->offset, {bytes_});
-    const auto* literal = std::get_if<abc::LiteralArray>(&decoded);
-    if (!literal) {
-      if (std::get<abc::LiteralFailure>(decoded).kind == abc::LiteralError::kResourceLimit)
-        throw Resource();
-      return false;
-    }
+    const auto literal = ClassLiteral(caller, creation.literal);
+    if (!literal) return false;
     CaptureScratch scratch(bytes_);
     scratch.Take(literal->entries.capacity() * sizeof(abc::LiteralEntry));
     Charge(literal->entries.size());
@@ -350,6 +362,32 @@ class CaptureProof {
       const auto queued = IndexedTarget(member->target);
       if (!queued) return false;
       accept(*queued);
+    }
+    return true;
+  }
+  template <typename Accept>
+  bool PrivateTargets(abc::EntityOffset caller, const analysis::CreatePrivateNames& creation,
+                      Accept accept) {
+    const auto literal = ClassLiteral(caller, creation.methods);
+    if (!literal) return false;
+    CaptureScratch scratch(bytes_);
+    scratch.Take(literal->entries.capacity() * sizeof(abc::LiteralEntry));
+    Charge(literal->entries.size());
+    const auto parsed = abc::DecodePrivateClassBuffer(*literal, {bytes_});
+    const auto* members = std::get_if<abc::PrivateClassBuffer>(&parsed);
+    if (!members) {
+      if (std::get<abc::ClassBufferError>(parsed) == abc::ClassBufferError::kResourceLimit)
+        throw Resource();
+      return false;
+    }
+    scratch.Take(members->methods.capacity() * sizeof(abc::ClassMethod));
+    // RuntimeCreatePrivateProperty attaches the current ordinary lexical
+    // environment to each materialized method template.
+    for (const auto& method : members->methods) {
+      Charge();
+      const auto target = IndexedTarget(method.target);
+      if (!target) return false;
+      accept(*target);
     }
     return true;
   }
@@ -434,8 +472,8 @@ class CaptureProof {
       if (abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kSuspend)
         return InspectException(target, *body, frame);
     }
-    const auto lifted = analysis::BuildSemanticMethod(*body, constants_.header.profile,
-                                                      frame, {bytes_, work_});
+    const auto lifted = analysis::BuildCaptureSemanticMethod(*body, constants_.header.profile,
+                                                             frame, {bytes_, work_});
     const auto* method = std::get_if<analysis::SemanticMethod>(&lifted);
     if (!method) {
       if (Exhausted(std::get<analysis::SemanticFailure>(lifted)))
@@ -460,7 +498,7 @@ class CaptureProof {
   bool InspectException(abc::MethodPosition target, const abc::MethodBody& body,
                         std::uint64_t frame) {
     const auto built = analysis::BuildCaptureFlow(body, constants_.header.profile,
-                                                 frame, {bytes_, work_});
+        frame, {bytes_, work_}, nullptr, nullptr, analysis::PrivateNameUse::kObserve);
     const auto* flow = std::get_if<analysis::ExceptionFlow>(&built);
     if (!flow) {
       std::visit([](const auto& error) {
@@ -566,6 +604,15 @@ class CaptureProof {
       const auto bind = [&](abc::MethodPosition child) {
         Edge(target, child, *chain);
       };
+      if (const auto* private_name = std::get_if<analysis::PrivateNameOperation>(&site.operation)) {
+        if (const auto* creation = std::get_if<analysis::CreatePrivateNames>(private_name)) {
+          // The runtime writes to the current frame starting at its first
+          // Hole. An entry-relative frame has no proven write interval here.
+          if (!chain->locals || !PrivateTargets(info.offset, *creation, bind)) return false;
+        }
+        // Other private operations use a lexical key but mutate only heap
+        // state. Ordinary lexical stores were accounted for above.
+      }
       if (const auto* creation = std::get_if<analysis::ClassCreation>(&site.operation)) {
         if (!ClassTargets(info.offset, *creation, bind)) return false;
       }

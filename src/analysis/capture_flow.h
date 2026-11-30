@@ -5,6 +5,11 @@
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
+// Normal topology for the same raw observation. Keep private environment
+// coordinates available to capture proof without admitting a source name.
+[[nodiscard]] SemanticResult BuildCaptureSemanticMethod(
+    const abc::MethodBody&, abc::ProfileId, std::uint64_t frame_size, SemanticBudget);
+
 // Private observation graph for lexical storage and raw register uses.
 // Raw coroutine sites carry their register effects and resume connectivity.
 // The placeholder operations in this projection are not source operations.
