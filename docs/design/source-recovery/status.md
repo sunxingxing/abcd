@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0797/9450` 的调用前选择归属（2026-11-30）
+
+- `SelectAccountService.initCurrentAccount` 方法 9732 在 PC 335
+  回退到 `EvaluationError::kOwnership > kLogicalJoin`。构建把 PC
+  147 的分支前缀挂到 `pushData` 调用，但该选择及其父选择都早于 PC
+  205 的 getter。选择值经对象字段流入实参，导致消费者树连到了后面的调用，
+  该分支却没有进入调用的实际求值区间。后续独立校验拒绝了多余的归属。
+- 普通流的构建和校验都从 `ReferenceRouteIndex` 已有区间成员开始传播
+  前缀归属。实参区间以内的前缀仍验证原控制路径、效果和唯一归属。
+  区间以前已经完成的选择继续由独立控制和绑定验证负责。对象字段、直接实参
+  和重新发现的调用都经过同一索引。没有新增图、邻接表、支配或数据流求解。
+- API 18 的 O0/O2 在嵌套 `if`、短路条件及条件表达式探针中复现同一
+  失败。新增回归在 1,152 组 Node 行为对照中验证先行分支、空值回退、
+  getter 后的属性替换、接收者、调用顺序和原异常对象。单分支为已可恢复
+  对照，已有区间内前缀及异常阶段测试也通过。共 9 项定向 CTest 通过。
+  真实应用未做 Ark VM 差分。
+- 4 个真实文件共 148 条记录，原 108 份完整源码逐字节一致。新恢复的
+  3,571 字节源码与历史完整基线的 SHA-256 相同，正式与调试结果逐字节
+  一致，并通过 Node 语法检查。`f0797` 为 26 完整、10 仅结构、1 拒绝。
+  峰值 RSS 40,878,080 字节。原 25 条完整记录单独对照，投影构图 459 次、
+  初始化 457 次、控制构建及验证 242/365 次、关闭入口及求解 6/4 次均
+  不变。整文件投影 459 → 477 来自新恢复记录进入既有验证。
+- 下一条为同文件 `14684`，方法 15039 的 PC 580 仍有各自的异常阶段
+  成员调用引用诊断。
+
+[修复前编译夹具](../../../artifacts/build/f0797-prefix-probes._3h8ymyl/integration-red.log)
+· [定向 CTest](../../../artifacts/build/f0797-prefix-probes._3h8ymyl/ctest-candidate.log)
+· [真实文件回执](../../../artifacts/decompile/f0797-reference-check.5dlpgiw_/after-f0797.log)
+
 ## 顺序复验 · `f0794/26013` 的 N-API Bundle 模块归属（2026-11-30）
 
 - 默认导出在模块字段选择时报 `AttributeError::kDescriptorRequired`。
