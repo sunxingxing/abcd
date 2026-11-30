@@ -204,6 +204,84 @@ function observe(send, shape, code, fault) {
   return events;
 }
 
+async function checkObjectMemberReference() {
+  const accessor = '{get read() {return env.key;}, tilt: -point}';
+  const tone = 'tone: env.predicate ? env.wide : env.narrow';
+  const variants = {
+    nestedAccessor: `return receiver.emit({child: ${accessor}, ${tone}});`,
+    ownerAccessor: `return receiver.emit({get read() {return env.key;}, ${tone}});`,
+    accessorLoop: `for (let i = 0; i < 2; i++) {receiver.emit({child: ${accessor}, ${tone}});}`,
+    accessorPair: `return receiver.emit({child: {get read() {return env.key;}, set read(value) {env.write(value);}}, ${tone}});`,
+    ordinaryMethod: `return receiver.emit({child: {read() {return env.key;}}, ${tone}});`,
+    observedAccessor: `const child = ${accessor}; env.expose(child); return receiver.emit({child, ${tone}});`,
+    observedInsideArgument: `return receiver.emit({child: env.remember({get read() {return env.key;}}), ${tone}});`,
+  };
+  const observe = (run, choose, replace, fault) => {
+    const events = [];
+    const sentinel = {};
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw sentinel;
+      return value;
+    };
+    let exposed;
+    const receiver = {get emit() { return at('read emit', function (item) {
+      assert.equal(this, receiver);
+      at('call emit');
+      const home = item.child ?? item;
+      if (exposed) assert.equal(home, exposed);
+      const descriptor = Object.getOwnPropertyDescriptor(home, 'read');
+      const result = descriptor.get ? descriptor.get.call(home) : descriptor.value.call(home);
+      if (descriptor.set) descriptor.set.call(home, item.tone);
+      return [result, item.tone, home.tilt, Object.keys(home), descriptor.enumerable, descriptor.configurable];
+    }); }};
+    const env = {
+      get predicate() {
+        if (replace) Object.defineProperty(receiver, 'emit', {value() { return at('replacement'); }});
+        return at('predicate', choose);
+      },
+      get wide() { return at('wide', 3); },
+      get narrow() { return at('narrow', 5); },
+      get key() { return at('key', 7); },
+      write(value) { events.push(['setter value', value]); return at('setter'); },
+      expose(value) { exposed = value; return at('expose'); },
+      remember(value) { exposed = value; return at('observe prefix', value); },
+    };
+    const point = {[Symbol.toPrimitive]() { return at('point', 11); }};
+    try {
+      return {events, result: run(receiver, env, point)};
+    } catch (error) {
+      assert.equal(error, sentinel);
+      return {events, threw: true};
+    }
+  };
+  let cases = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export function run(receiver, env, point) { ${body} }`;
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const optimization of [0, 2]) {
+      const out = join(root, `${name}-O${optimization}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = readFileSync(join(out, record.source), 'utf8');
+      const actual = (await import('data:text/javascript,' + encodeURIComponent(emitted))).run;
+      for (const choose of [false, true]) for (const replace of [false, true])
+        for (const fault of [null, 'read emit', 'predicate', 'wide', 'narrow', 'key', 'setter', 'expose', 'observe prefix', 'point', 'call emit']) {
+          assert.deepEqual(observe(actual, choose, replace, fault), observe(expected, choose, replace, fault),
+            `${out}/${choose}/${replace}/${fault}`);
+          cases++;
+        }
+    }
+  }
+  return cases;
+}
+
 async function checkSiblingOperands() {
   const sources = {
     siblingCalls: 'return target.emit(state.skip ? "skip" : state.left?.get() == state.right?.get() ? "same" : "different");',
@@ -528,7 +606,7 @@ try {
           }
     }
   }
-  console.log(JSON.stringify({cases, siblingCases: await checkSiblingOperands(),
+  console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(),
     composedEarlierArguments: await checkComposedEarlierArguments()}));
 } finally {
