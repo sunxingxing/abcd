@@ -70,11 +70,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
-    CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
+    CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
+    bool* literal_catch_retry = nullptr) {
   EvaluationDiagnostic witness(graph);
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   auto work = budget.work; auto bytes = budget.bytes;
   bool measured = false;
+  if (literal_catch_retry) *literal_catch_retry = false;
   struct WorkReport {
     std::uint64_t* output; std::uint64_t initial; const std::uint64_t& remaining;
     const bool& measured; bool* exact;
@@ -1184,6 +1186,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
         evidence.plan_cause = LiteralError::kDefinition;
         evidence.input_check = EvaluationInputCheck::kLiteralStagedStorage;
+        if (literal_catch_retry && plan.exceptions) {
+          for (const auto& slot : plan.exceptions->staging) {
+            step();
+            if (!slot) continue;
+            *literal_catch_retry = true;
+            break;
+          }
+        }
         measured = true;
         return EvaluationFailure{Error::kUnsupportedOperation, evidence};
       }
@@ -1354,7 +1364,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     std::shared_ptr<const ForOfEvaluationPlan>* iterator_proof = nullptr,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments = {},
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
-    CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
+    CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
+    bool* literal_catch_retry = nullptr) {
   // Reserve two disjoint work allowances before trying an optional projection.
   // A failed subpass need not report partial work: its entire allowance remains
   // charged. The byte allowance is reused only after the failed plan is gone.
@@ -1392,7 +1403,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
       &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
       &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
-      iterator_proof, sendable_environments, class_storage, catch_bindings);
+      iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry);
   std::uint64_t used = 0, attempts = 1;
   for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
@@ -1417,7 +1428,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
         &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
         retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
         nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-        sendable_environments, class_storage, catch_bindings);
+        sendable_environments, class_storage, catch_bindings, literal_catch_retry);
     if (!retry) break;
   }
   const std::uint64_t left = shares - attempts + 1;
@@ -1439,7 +1450,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
       false, nullptr, {}, nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
-      sendable_environments, class_storage, catch_bindings);
+      sendable_environments, class_storage, catch_bindings, literal_catch_retry);
   if (spent) *spent = scan + used + rejected_work + cost;
   if (exact_cost) *exact_cost = precise;
   if (auto* plan = std::get_if<EvaluationPlan>(&fallback)) {
@@ -1616,13 +1627,37 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     // its arenas before retrying once from immutable inputs; charge all known
     // work and never reuse a failed attempt's unreported work allowance.
   }
-  auto expanded = BuildEvaluation(graph, declarations, object_definitions, remaining, incoming, functions, modules,
-      EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, {},
-      self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
-      ExceptionStageDomain::kOriginal, nullptr, nullptr, {}, {}, cell_coverage, receiver_uses, exception_regions,
-      &iterator_proof, sendable_environments, class_storage);
+  const auto build_selected = [&](analysis::SemanticBudget grant, ExceptionStageDomain stages,
+      std::span<const std::optional<analysis::ValueId>> snapshots, std::uint64_t* spent,
+      bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
+      bool* literal_catch_retry = nullptr) {
+    return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
+        modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
+        {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
+        stages, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
+        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry);
+  };
+  std::uint64_t expanded_work = 0;
+  bool literal_catch_retry = false;
+  auto expanded = build_selected(remaining, ExceptionStageDomain::kOriginal, {}, &expanded_work,
+      nullptr, CatchPhiBindings::kPreserve, &literal_catch_retry);
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
-  if (!prior) return expanded;
+  if (!prior) {
+    if (!literal_catch_retry) return expanded;
+    if (expanded_work > remaining.work) return Error::kWorkLimit;
+    remaining.work -= expanded_work;
+    // A native literal may need one shared catch snapshot before it has a
+    // viable placement. Its precise refusal carries the original staging
+    // premise, so the existing uniform verifier can run without a prior plan.
+    auto retry = build_selected(remaining, ExceptionStageDomain::kUniform, {}, nullptr);
+    if (auto* plan = std::get_if<EvaluationPlan>(&retry)) {
+      plan->work += budget.work - remaining.work;
+      return FinishResultSavedEvaluation(graph, std::move(*plan), budget, for_of, exception_regions);
+    }
+    const auto& failure = std::get<EvaluationFailure>(retry);
+    if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return retry;
+    return expanded;
+  }
   if (prior->work > remaining.work) return Error::kWorkLimit;
   remaining.work -= prior->work;
   bool unmet = false, has_staging = false;
@@ -1653,16 +1688,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const auto allowance = remaining.work / 2;
   std::uint64_t stage_work = 0;
   bool exact_stage_cost = false;
-  const auto build_uniform = [&](analysis::SemanticBudget grant,
-      std::span<const std::optional<analysis::ValueId>> snapshots,
-      std::uint64_t* spent, bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve) {
-    return BuildEvaluation(graph, declarations, object_definitions, grant, incoming, functions,
-        modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
-        {}, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, selection_placement,
-        ExceptionStageDomain::kUniform, spent, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage, catch_bindings);
-  };
-  auto staged = build_uniform({remaining.bytes - prior->allocated_bytes, allowance}, {},
+  auto staged = build_selected({remaining.bytes - prior->allocated_bytes, allowance}, ExceptionStageDomain::kUniform, {},
       &stage_work, &exact_stage_cost);
   if (auto* plan = std::get_if<EvaluationPlan>(&staged)) {
     plan->work = budget.work - remaining.work + plan->work * 2;
@@ -1715,7 +1741,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (catch_bindings == CatchPhiBindings::kReuse && !aliases.has_catch_phi_candidate) break;
     std::uint64_t spent = 0;
     bool exact = false;
-    auto alternative = build_uniform(left, aliases.values, &spent, &exact, catch_bindings);
+    auto alternative = build_selected(left, ExceptionStageDomain::kUniform, aliases.values, &spent, &exact, catch_bindings);
     if (auto* alternate = std::get_if<EvaluationPlan>(&alternative);
         alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
         represented(*alternate, missing->call, missing->property)) {

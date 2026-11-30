@@ -21,6 +21,50 @@ const variants = {
     return [input.a ?? "", prior, input.b ?? ""].join(",");`,
 };
 
+const stagedSource = (element, construct) => `export async function collect(service, consume, fallback) {
+  let stage = 1;
+  try {
+    const item = await service.read();
+    stage = 2;
+    const result = ["duration", ${element}];
+    stage = 3;
+    return ${construct ? 'new ' : ''}consume(result);
+  } catch (error) { return [stage, error]; }
+}`;
+
+async function observeStaged(collect, failure, value, absent, construct) {
+  const token = {}, fallback = {}, result = {};
+  let trace = '', elements;
+  const event = (name, value) => {
+    trace += `${name};`;
+    if (failure === name) throw token;
+    return value;
+  };
+  const item = absent ? null : { get getDuration() {
+    return event('getter', function () {
+      assert.equal(this, item);
+      return event('call', value);
+    });
+  } };
+  const service = { read() {
+    assert.equal(this, service);
+    return event('read', failure === 'await' ? Promise.reject(token) : Promise.resolve(item));
+  } };
+  const consume = function (array) {
+    assert.equal(new.target, construct ? consume : undefined);
+    assert.deepEqual(Reflect.ownKeys(array), ['0', '1', 'length']);
+    assert.equal(array[0], 'duration');
+    const entry = Object.getOwnPropertyDescriptor(array, '1');
+    assert.deepEqual(entry, { value: array[1], writable: true, enumerable: true, configurable: true });
+    elements = [array[0], array[1] === fallback ? 'fallback' : array[1]];
+    return event('consume', result);
+  };
+  const outcome = await collect(service, consume, fallback);
+  if (outcome === result) return { trace, elements };
+  assert.equal(outcome[1], token);
+  return { trace, elements, stage: outcome[0] };
+}
+
 function observe(collect, flag, left, failure, hostile) {
   let trace = '', exposed, setterHits = 0;
   const token = {};
@@ -53,25 +97,29 @@ function observe(collect, flag, left, failure, hostile) {
 }
 
 const work = mkdtempSync(join(tmpdir(), 'abcd-array-phi-ownership-'));
+async function recover(name, source, api, level) {
+  const input = join(work, name + '.js');
+  const output = join(work, `${name}-${api}-${level}`);
+  const abc = output + '.abc';
+  writeFileSync(input, source);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--record-name=${name}`,
+    `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
+  const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = manifest.records.find(item => item.source_status !== 2);
+  assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+  return load(readFileSync(join(output, record.source), 'utf8'));
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
     const source = `export function collect(input, host) {
       try {${body}} catch (error) { return host.fail(error); }
     }`;
-    const input = join(work, name + '.js');
-    writeFileSync(input, source);
     const original = await load(source);
     for (const api of [13, 18, 24]) for (const level of [0, 2]) {
-      const output = join(work, `${name}-${api}-${level}`);
-      const abc = output + '.abc';
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--record-name=${name}`,
-        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
-      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = manifest.records.find(item => item.source_status !== 2);
-      assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
-      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      const recovered = await recover(name, source, api, level);
       const failures = [undefined, 'flag', 'left', 'right', 'a', 'b', 'observe', 'c', 'd', 'convert'];
       for (const flag of [false, true]) for (const left of [undefined, null, false, 0, 'left']) {
         for (const failure of failures) for (const hostile of [false, true]) {
@@ -84,6 +132,26 @@ try {
     }
   }
   console.log(`${cases} array field comparisons preserve construction order, own definitions and exceptions`);
+  let staged = 0;
+  for (const [name, element, level] of [
+    ['conditional-o0', 'item === null ? fallback : item.getDuration()', 0],
+    ['conditional-o2', 'item === null ? fallback : item.getDuration()', 2],
+    ['nullish', 'item?.getDuration() ?? fallback', 2],
+    ['logical-or', 'item?.getDuration() || fallback', 2],
+  ]) for (const construct of [false, true]) {
+    const source = stagedSource(element, construct);
+    const original = await load(source);
+    const recovered = await recover(`buffered-${name}-${construct}`, source, 18, level);
+    for (const failure of [undefined, 'read', 'await', 'getter', 'call', 'consume']) {
+      for (const absent of [false, true]) for (const value of [undefined, null, 0, 5]) {
+        assert.deepEqual(await observeStaged(recovered, failure, value, absent, construct),
+          await observeStaged(original, failure, value, absent, construct),
+          JSON.stringify({ name, construct, failure, absent, value }));
+        ++staged;
+      }
+    }
+  }
+  console.log(`${staged} buffered array comparisons preserve own writes and catch snapshots`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
