@@ -39,6 +39,15 @@ bool Scalar(const LiteralEntry& entry) {
       return false;
   }
 }
+std::variant<ClassMethod, ClassBufferError> DecodeMethod(
+    const LiteralEntry& value, ClassMethodKind kind, const LiteralEntry* affiliate) {
+  const auto* target = std::get_if<EntityOffset>(&value.value);
+  if (!target) return ClassBufferError::kValue;
+  if (!affiliate || affiliate->tag != LiteralTag::kMethodAffiliate) return ClassBufferError::kAffiliate;
+  const auto* length = std::get_if<LiteralBits>(&affiliate->value);
+  if (!length || length->value > UINT16_MAX) return ClassBufferError::kAffiliate;
+  return ClassMethod{*target, kind, static_cast<std::uint16_t>(length->value)};
+}
 }  // namespace
 std::variant<ClassBuffer, ClassBufferError> DecodeClassBuffer(
     const LiteralArray& literals, ClassBufferBudget budget) {
@@ -93,21 +102,48 @@ std::variant<ClassBuffer, ClassBufferError> DecodeClassLiteral(
                                  : ClassPlacement::kStatic,
                              key, value};
       if (const auto kind = MethodKind(value.tag)) {
-        const auto* target = std::get_if<EntityOffset>(&value.value);
-        if (!target) return ClassBufferError::kValue;
-        if (i == end || entries[i].tag != LiteralTag::kMethodAffiliate)
-          return ClassBufferError::kAffiliate;
-        const auto* length = std::get_if<LiteralBits>(&entries[i++].value);
-        if (!length || length->value > UINT16_MAX)
-          return ClassBufferError::kAffiliate;
-        property.value = ClassMethod{*target, *kind,
-                                     static_cast<std::uint16_t>(length->value)};
+        auto method = DecodeMethod(value, *kind, i < end ? &entries[i] : nullptr);
+        if (const auto* error = std::get_if<ClassBufferError>(&method)) return *error;
+        property.value = std::get<ClassMethod>(method);
+        ++i;
       } else if (!Scalar(value))
         return ClassBufferError::kValue;
       result.properties.push_back(property);
     }
     if (split->value > result.properties.size())
       return ClassBufferError::kSplit;
+    return result;
+  } catch (const std::bad_alloc&) {
+    return ClassBufferError::kResourceLimit;
+  } catch (const std::length_error&) {
+    return ClassBufferError::kResourceLimit;
+  }
+}
+std::variant<PrivateClassBuffer, ClassBufferError> DecodePrivateClassBuffer(
+    const LiteralArray& literals, ClassBufferBudget budget) {
+  const auto& entries = literals.entries;
+  if (entries.empty()) return PrivateClassBuffer{};
+  if (entries.back().tag != LiteralTag::kInteger) return ClassBufferError::kShape;
+  constexpr std::size_t kTemplateEntries = 2;
+  const auto end = entries.size() - 1;
+  if (end % kTemplateEntries != 0) return ClassBufferError::kShape;
+  const auto count = end / kTemplateEntries;
+  const auto* instance = std::get_if<LiteralBits>(&entries.back().value);
+  if (!instance || instance->value > count || instance->value > UINT32_MAX)
+    return ClassBufferError::kSplit;
+  try {
+    PrivateClassBuffer result;
+    result.instance_methods = static_cast<std::uint32_t>(instance->value);
+    if (count > budget.bytes / sizeof(ClassMethod)) return ClassBufferError::kResourceLimit;
+    result.methods.reserve(count);
+    if (result.methods.capacity() > budget.bytes / sizeof(ClassMethod)) return ClassBufferError::kResourceLimit;
+    for (std::size_t i = 0; i < end; i += kTemplateEntries) {
+      const auto kind = MethodKind(entries[i].tag);
+      if (!kind) return ClassBufferError::kValue;
+      const auto decoded = DecodeMethod(entries[i], *kind, &entries[i + 1]);
+      if (const auto* error = std::get_if<ClassBufferError>(&decoded)) return *error;
+      result.methods.push_back(std::get<ClassMethod>(decoded));
+    }
     return result;
   } catch (const std::bad_alloc&) {
     return ClassBufferError::kResourceLimit;

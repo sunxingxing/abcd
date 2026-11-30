@@ -25,6 +25,7 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/analysis/exception_edge.h"
 #include "abcd/analysis/semantic_validation.h"
+#include "abcd/analysis/private_property.h"
 #include "abcd/corpus/abc_file.h"
 #include "abcd/source/printed_source.h"
 #include "abcd/source/printed_source.h"
@@ -203,6 +204,8 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
     const auto* regions = std::get_if<std::vector<analysis::AwaitRegion>>(&awaited);
     std::size_t next_region = 0;
     for (const auto& site : body->instructions) {
+      const auto private_op = analysis::LiftPrivateProperty(site.decoded, code.registers + code.arguments);
+      const auto* private_creation = std::get_if<analysis::CreatePrivateNames>(&private_op);
       nlohmann::json operands = nlohmann::json::array();
       for (std::size_t i = 0; i < site.decoded.operand_count; ++i) {
         const auto& operand = site.decoded.operands[i];
@@ -227,6 +230,21 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
           if (const auto* pool = std::get_if<abc::PoolReference>(&reference)) {
             const auto literal = abc::ReadLiteralArray(file, *header, pool->offset);
             if (const auto* buffer = std::get_if<abc::LiteralArray>(&literal)) {
+              if (private_creation) {
+                const auto layout = abc::DecodePrivateClassBuffer(*buffer);
+                if (const auto* decoded = std::get_if<abc::PrivateClassBuffer>(&layout)) {
+                  auto& out = value["private_class_layout"];
+                  out["field_slots"] = private_creation->fields;
+                  out["instance_methods"] = decoded->instance_methods;
+                  auto methods = nlohmann::json::array();
+                  for (const auto& member : decoded->methods)
+                    methods.push_back({{"target", member.target.value},
+                        {"kind", static_cast<unsigned>(member.kind)}, {"length", member.length}});
+                  out["methods"] = std::move(methods);
+                } else {
+                  value["private_class_layout_error"] = static_cast<unsigned>(std::get<abc::ClassBufferError>(layout));
+                }
+              }
               value["literal"] = nlohmann::json::array();
               for (const auto& entry : buffer->entries) {
                 nlohmann::json item{{"tag", static_cast<unsigned>(entry.tag)}};

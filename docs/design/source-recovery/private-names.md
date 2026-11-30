@@ -1,41 +1,60 @@
-# 私有名（`#x`）恢复（2026-10-29，设计稿，未实现）
+# 私有名（`#x`）恢复
 
 ## 目标
 
 覆盖 ISA 台账中仍为 Unmeasured 的五个私有名 opcode：`LDPRIVATEPROPERTY`、
 `STPRIVATEPROPERTY`、`TESTIN`、`CALLRUNTIME_CREATEPRIVATEPROPERTY`、
-`CALLRUNTIME_DEFINEPRIVATEPROPERTY`。语料中出现得很少（共约 25 次），主要价值在于
-ISA 覆盖本身。
+`CALLRUNTIME_DEFINEPRIVATEPROPERTY`。输入解码及槽区间验证已接入，源码发布仍需
+证明每个私有名的动态类归属、初始化和访问语义。
 
 ## es2abc 的编译协议（pinned es2abc 构建，`P { #x = 1; static #s = 2; … }`）
 
-- 类所在的词法环境由 `newlexenv N` 创建。`callruntime.createprivateproperty count, literal`
-  依次填充环境中从第一个 Hole 开始的 count 个槽，每个槽是一个新的 private symbol
-  （runtime_stubs-inl.h `RuntimeCreatePrivateProperty`）；class literal 的最后一项记录
-  实例私有成员的数量。
+- `callruntime.createprivateproperty count, literal` 从当前环境的第一个 Hole 开始
+  写入 `count` 个字段符号。随后的私有方法缓冲按方法标签及 affiliate 成对编码，
+  每对产生一个方法槽。尾项记录实例方法模板数，包括 getter/setter 模板。实例
+  模板数大于零时，运行时在所有方法槽之后写实例品牌符号。只有字段时，前端
+  写入尾项 `0`，运行时视为没有方法的缓冲。定位写入范围与证明既有槽值可被
+  覆盖是两项独立义务。
 - 访问指令以 `(层级, 槽)` 指定私有名：
   - `ldprivateproperty _, depth, slot` 读 acc 中对象的私有成员；
   - `stprivateproperty _, depth, slot, vObj` 写；
   - `testin _, depth, slot` 对应 `#x in o`。
 - 字段由 `#~P>#instance_initializer` / `#static_initializer` 中的
   `callruntime.defineprivateproperty _, depth, slot, vObj` 定义（值在 acc 中）。
-- 名字文本不进入 ABC（symbol 没有描述），因此输出名需要合成（`#p0`、`#p1`……）。
-  私有名在类外不可观察，合成名不改变语义；但改名会影响错误信息文本，这一点需要用户
-  确认能否接受。
+- 字段符号没有源码拼写，经证明可重命名的字段需要合成稳定私有名。私有方法的
+  函数名及可能观察的名称仍需单独验证。
 
 ## 方案（扩展现有 owner）
 
-1. **语义层**：已有的 `LiftPrivateProperty` 接入 `LiftSemanticInstruction`，声明
-   effects（可能抛 TypeError：成员缺失、或重复定义）与环境读取。
-   `CREATEPRIVATEPROPERTY` / `DEFINEPRIVATEPROPERTY` 的 lifting 同步接入。
-2. **私有名绑定**：把环境槽解析为私有名，复用捕获单元（capture cell）与环境分析，
-   不新增环境模型。前提是能证明该槽只由 `createprivateproperty` 写入一次，且在类
-   作用域内不再被改写。
+1. **输入解码**：`LiftPrivateProperty` 和 `LiftDefineInstruction` 检查五种指令的
+   编码与寄存器。`DecodePrivateClassBuffer` 沿用公开类缓冲的方法模板校验。
+   `ProvePrivateNameWindow` 对已验证的当前帧和 Before 槽值域定位写入目标，
+   输入语义层以 `kUnprovedPrivateName` 保留缺口。注册寄存器效果的创建指令保留
+   累加器，槽写入和异常行为要在绑定阶段建模。
+2. **私有名绑定**：接到现有环境及捕获单元证明，在 Before 或 Commit 区分
+   读取、正常安装、抛错和调用。验证具体环境实例及所属类，检查普通读写、
+   覆盖、类创建重入和逃逸。槽号相同无法推出类身份。
 3. **类语法**：在现有的类投影里，把 `defineprivateproperty` 识别为字段定义，
    实例字段走现有的 `ClassInstanceFields` 路径，静态字段走
    `ClassStaticFields`。成员体中的访问打印为 `o.#pN` / `#pN in o`。
-4. **验收**：Node 差分覆盖读、写、`in`、缺失时抛 TypeError、静态字段、子类实例上
-   的品牌检查；cohort 零变化。
+4. **验收**：比较读、写、`in`、缺失时抛 TypeError、静态字段、子类实例与代理
+   接收者的可观察行为。检查固定同类记录的源码和阶段计数。运行时对私有 accessor
+   槽可以直接调用函数，`TESTIN` 使用运行时属性查询，原生 JS 品牌语法需要核对
+   这些义务。
+
+## 绑定与发布边界
+
+私有名创建通常晚于方法创建。`yocto-queue` 先安装类成员与实例初始化器，
+最后一次性填充当前类环境的三个字段槽。绑定应对照闭包捕获的动态环境实例，
+证明分配在类或成员首次可观察执行前完成。这里可复用类投影的逃逸和完成顺序，
+成员可以先捕获环境，在稍后才读取已写入的槽。嵌套回调通过既有捕获链引用所属类。
+相同的词法深度、槽号或字面量实体不足以证明同一动态环境。
+
+字段定义继承实例初始化器或静态初始化器的已证接收者和执行顺序。向原生私有字段
+迁移前，应分别核对定义次数、原始异常路径以及私有槽未被普通词法读写观察的条件。
+访问器和方法模板保留其自身参数、调用行为及品牌验证。品牌事实由对应的实例方法
+模板产生。该证明使用已构建的工作图和输入对应，并作为类家族动态归属的事实
+传递给源码校验。
 
 ## 依赖
 

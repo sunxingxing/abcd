@@ -2,10 +2,15 @@
 #define ABCD_ANALYSIS_PRIVATE_PROPERTY_H_
 
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <variant>
 
+#include "abcd/abc/class_buffer.h"
 #include "abcd/abc/instruction.h"
 #include "abcd/abc/register_access.h"
+#include "abcd/analysis/lexical.h"
+#include "abcd/analysis/value_kinds.h"
 
 namespace abcd::analysis {
 struct PrivateNameRef {
@@ -19,19 +24,42 @@ struct PrivateStore {
   abc::RegisterId object;
 };
 struct PrivateHas { PrivateNameRef name; };
+struct CreatePrivateNames {
+  std::uint16_t fields;
+  abc::PoolIndex methods;
+};
 enum class PrivatePropertyError {
   kUnsupportedOpcode,
   kMalformedInstruction,
   kRegisterRange
 };
 using PrivatePropertyResult = std::variant<PrivateLoad, PrivateStore,
-                                           PrivateHas, PrivatePropertyError>;
+    PrivateHas, CreatePrivateNames, PrivatePropertyError>;
 
 // The v7 private-name identity is resolved through the current lexical env at
 // (level, slot). These fields are not a source spelling or class-member proof.
 // Load/has read and replace acc; store reads acc as value and a register as
-// object, preserves acc on normal completion. Every operation may throw.
+// object, preserves acc on normal completion. Creation preserves acc without
+// reading it and writes the current lexical environment's slots. This is ISA
+// decoding only. Slot state, class ownership and language effects stay separate.
 [[nodiscard]] PrivatePropertyResult LiftPrivateProperty(
     const abc::DecodedInstruction& instruction, std::uint64_t frame_size);
+
+enum class PrivateNameWindowError { kInput, kUnprovedFirstHole, kSlotRange };
+struct PrivateNameWindow {
+  LexicalSlot first;
+  std::uint16_t fields;
+  std::uint16_t methods;
+  std::optional<LexicalSlot> instance_brand;
+};
+// The caller supplies the verified current local frame and its slot domains
+// at this instruction's Before. The pinned runtime starts at the first Hole
+// and writes field symbols, materialized methods, then the optional instance
+// brand. This location proof does not authorize erasing writes or consuming
+// the slots as private syntax. Later slots can contain live values the caller
+// must preserve.
+[[nodiscard]] std::variant<PrivateNameWindow, PrivateNameWindowError> ProvePrivateNameWindow(
+    CreatePrivateNames, const abc::PrivateClassBuffer&, const PushEnvironment&,
+    std::span<const ValueKinds> before);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_PRIVATE_PROPERTY_H_
