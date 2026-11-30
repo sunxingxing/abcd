@@ -301,7 +301,7 @@ class PatternParser {
         const auto& binding = Next();
         const auto opcode = binding.decoded.opcode;
         if (opcode == Opcode::kSTA_V8) {
-          const auto slot = Operand(binding);
+          const auto slot = BindingOperand(binding);
           Require(!Protocol(slot));
           if (replay_) retained_writes_.insert(slot);
         } else Require(opcode == Opcode::kSTLEXVAR_IMM4_IMM4 || opcode == Opcode::kSTLEXVAR_IMM8_IMM8 ||
@@ -344,10 +344,20 @@ class PatternParser {
   }
   abc::CodeOffset Pc() const { Require(next_ < body_.instructions.size()); return body_.instructions[next_].offset; }
   const abc::BodyInstruction& Expect(Opcode opcode) { const auto& site = Next(); Require(site.decoded.opcode == opcode); return site; }
-  abc::RegisterId Operand(const abc::BodyInstruction& site, std::size_t operand = 0) const {
+  abc::RegisterId RegisterOperand(const abc::BodyInstruction& site, std::size_t operand) const {
     Require(operand < site.decoded.operand_count && site.decoded.operands[operand].kind == abc::OperandKind::kRegister &&
-        site.decoded.operands[operand].raw_bits < frame_.locals);
+        site.decoded.operands[operand].raw_bits < frame_.registers);
     return {static_cast<std::uint32_t>(site.decoded.operands[operand].raw_bits)};
+  }
+  abc::RegisterId Operand(const abc::BodyInstruction& site, std::size_t operand = 0) const {
+    const auto reg = RegisterOperand(site, operand);
+    Require(reg.value < frame_.locals);
+    return reg;
+  }
+  abc::RegisterId BindingOperand(const abc::BodyInstruction& site) const {
+    const auto reg = RegisterOperand(site, 0);
+    Require(reg.value < frame_.locals || reg.value >= frame_.first_parameter.value);
+    return reg;
   }
   void Use(abc::RegisterId reg) {
     if (std::find(registers_.begin(), registers_.end(), reg) != registers_.end()) return;
@@ -609,12 +619,14 @@ class PatternParser {
     else std::erase_if(exhausted_, [&](auto reg) {
       return !std::binary_search(proof->exhausted_on_throw.begin(), proof->exhausted_on_throw.end(), reg);
     });
-    if (!next_step && jump->target != outer_.end) Require(proof->accumulator_value);
-    else if (proof->binding) {
+    if (!next_step && jump->target != outer_.end) {
+      Require(proof->accumulator_value &&
+          (!proof->binding || BindingOperand(body_.instructions[*proof->binding]).value < frame_.locals));
+    } else if (proof->binding) {
       const auto at = *proof->binding;
       Require(next_ < at && at < end && body_.instructions[at].decoded.opcode == Opcode::kSTA_V8);
       Keep(match, at);
-      match.normal_bindings.push_back(Operand(body_.instructions[at]));
+      match.normal_bindings.push_back(BindingOperand(body_.instructions[at]));
     }
     match.regions.push_back(region.index);
     next_ = end;

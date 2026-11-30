@@ -10,6 +10,7 @@ FIX=ROOT/'tests/fixtures/isa/array_patterns'
 HARNESS=ROOT/'tests/integration/array_patterns.mjs'
 LOOP_HARNESS=ROOT/'tests/integration/array_pattern_iterator_loop.mjs'
 CAPTURE_HARNESS=ROOT/'tests/integration/array_pattern_captured.mjs'
+PARAMETER_HARNESS=ROOT/'tests/integration/array_pattern_parameters.mjs'
 class ArrayPatterns(unittest.TestCase):
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -58,6 +59,22 @@ class ArrayPatterns(unittest.TestCase):
    observed=json.loads(subprocess.check_output(['node',CAPTURE_HARNESS,source,emitted],text=True))
    self.assertEqual(observed['cases'],98)
    record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[CAPTURE_HARNESS])
+
+ def test_parameter_targets(self):
+  for fixture in json.loads((FIX/'manifest.json').read_text())['parameters']:
+   with self.subTest(fixture=fixture['path']), tempfile.TemporaryDirectory() as directory:
+    abc,source=(ROOT/fixture[key] for key in ('path','source'))
+    self.assertEqual(sha(abc),fixture['sha256'])
+    self.assertEqual(sha(source),fixture['source_sha256'])
+    out=Path(directory)/'recovered'
+    subprocess.run([ABC_STRUCTURE,abc,out,'--debug-artifacts'],check=True,capture_output=True)
+    record=json.loads((out/'manifest.json').read_text())['records'][-1]
+    self.assertEqual(record['source_status'],0,record)
+    emitted=out/record['source']
+    subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+    observed=json.loads(subprocess.check_output(['node',PARAMETER_HARNESS,source,emitted],text=True))
+    self.assertEqual(observed['cases'],180)
+    record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[PARAMETER_HARNESS])
 
  def check_iterator_loop(self, fixture, cases, *options):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))

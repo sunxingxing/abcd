@@ -79,6 +79,14 @@ passes through pure scalar copies before the store, the same Step replay
 verifies the extended continuation and records any changed slots for the
 existing exit-liveness check. A live following step still requires the cached
 next method. The last binding may reuse its register once no step can read it.
+The original element store can update a declared parameter. Replay confirms
+that it occurs only after the step's final observable event and writes the
+same parameter on all normal outcomes. Its successful value and exhausted
+`undefined` use the ordinary retained binding path. Hidden invocation slots
+are outside the declared parameter interval. The working body keeps the
+original store fed by the step result in the accumulator. A layout that needs
+a different retained carrier still needs a relocation proof.
+
 Close checks the
 equivalent outcomes for the `return` getter, call and result validation, as
 well as the original throw taking priority. The anchor keeps its original

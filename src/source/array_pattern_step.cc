@@ -57,11 +57,13 @@ class StepReplay {
     // Each concrete route represents an entire class of language values. No
     // opcode can inspect a symbolic element, next method, or thrown value.
     Replay({false, false, {}});
+    const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;
     for (const auto& [reg, state] : slots_)
       if (state.value == Kind::kElement && state.store) bindings_.emplace(reg, *state.store);
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}}) {
       Replay(done);
+      Require(parameter_write_ == parameter);
       accumulator_value &= acc_ == Kind::kUndefined;
       std::erase_if(bindings_, [&](const auto& binding) { return Read(binding.first) != Kind::kUndefined; });
     }
@@ -86,7 +88,13 @@ class StepReplay {
       }
     }
     proof.accumulator_value = accumulator_value;
-    if (bindings_.size() == 1) proof.binding = bindings_.begin()->second;
+    if (parameter) {
+      // The parameter is an actual write in the source pattern. Other
+      // scratch copies are subject to the enclosing exit-liveness proof.
+      const auto binding = bindings_.find(*parameter);
+      Require(binding != bindings_.end());
+      proof.binding = binding->second;
+    } else if (bindings_.size() == 1) proof.binding = bindings_.begin()->second;
     memory_.Observe((writes_.size() + exhausted_.size()) * sizeof(abc::RegisterId) +
         abrupt_aliases.size() * sizeof(ArrayPatternAlias));
     proof.removed_writes.assign(writes_.begin(), writes_.end());
@@ -162,6 +170,7 @@ class StepReplay {
   }
   void Replay(Scenario scenario) {
     slots_.clear(); seen_.clear(); acc_ = {Kind::kUnknown};
+    parameter_write_.reset();
     slots_.emplace(input_.iterator, Slot{{Kind::kIterator}, {}});
     slots_.emplace(input_.next, Slot{{Kind::kNext}, {}});
     slots_.emplace(input_.done, Slot{{scenario.already_done ? Kind::kTruthyDone : Kind::kFalsyDone}, {}});
@@ -197,8 +206,15 @@ class StepReplay {
         Require(source || unary);
         const auto result = source ? Read(*source) : Unary(*unary);
         if (const auto* dest = std::get_if<abc::RegisterId>(&assignment->destination)) {
-          Require(dest->value < frame_.locals);
           const bool from_acc = source && std::holds_alternative<Accumulator>(*source);
+          if (dest->value >= frame_.locals) {
+            // Preserve one assignment after the step's last observable
+            // event. A throw or a hidden ABI slot cannot perform it.
+            Require(dest->value >= frame_.first_parameter.value && dest->value < frame_.registers &&
+                !raised && !parameter_write_ && from_acc && *event == expected &&
+                result == (scenario.finishes ? Kind::kUndefined : Kind::kElement));
+            parameter_write_ = *dest;
+          }
           slots_.insert_or_assign(*dest, Slot{result, from_acc ? std::optional{i} : std::nullopt, true});
         } else acc_ = result;
       } else if (const auto* thrown = std::get_if<ThrowOperation>(&op)) {
@@ -254,6 +270,7 @@ class StepReplay {
   std::pmr::set<abc::RegisterId> writes_;
   std::pmr::map<abc::RegisterId, std::size_t> bindings_;
   std::pmr::set<abc::RegisterId> exhausted_;
+  std::optional<abc::RegisterId> parameter_write_;
   Value acc_{Kind::kUnknown};
 };
 }  // namespace
