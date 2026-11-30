@@ -719,7 +719,7 @@ class OperandSelections {
       const auto group = publication_groups[i]; closed[group] = 0;
       Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
     }
-    CloseDependencies(regions, branches, calls, groups, selected, publication_groups, closed, queue);
+    CloseDependencies(regions, branches, calls, groups, operands, selected, publication_groups, closed, queue, mode);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); if (!closed[publication_groups[i]]) continue;
@@ -732,11 +732,74 @@ class OperandSelections {
     });
     return selected;
   }
+  void CloseIndexedFields(std::span<const SelectionRegion> regions,
+      std::span<const OperandSelection> operands, std::span<const Group> groups, auto add) {
+    if (!plan_.literals || groups.empty() || plan_.phase_prefix_domain != PhasePrefixDomain::kSelection) return;
+    const auto group_for = [&](const ArrayInitializationStep& step) -> std::optional<std::size_t> {
+      const auto group = std::lower_bound(groups.begin(), groups.end(), step.operation, [&](const auto& entry, OpId op) {
+        budget_.Step(); return operands[entry.first].consumer < op;
+      });
+      if (group == groups.end() || operands[group->first].consumer != step.operation) return {};
+      for (std::size_t i = group->first; i < group->end; ++i) {
+        budget_.Step();
+        if (operands[i].input == *step.value) return static_cast<std::size_t>(group - groups.begin());
+      }
+      return {};
+    };
+    const auto& literal = *plan_.literals;
+    for (const auto& object : literal.objects) {
+      budget_.Step();
+      if (object.form != LiteralForm::kStatements || !object.indexed_first ||
+          (!plan_.logical_objects.empty() && plan_.logical_objects[object.allocation.value])) continue;
+      const auto steps = std::span(literal.indexed_commits).subspan(*object.indexed_first, object.count);
+      const auto& allocation = graph_.ops[object.allocation.value];
+      const auto available = [&](ValueId value) {
+        return ValueAvailableAt(graph_, Availability(), value, allocation.block, allocation.order);
+      };
+      const auto retained_phi = [&](ValueId value) {
+        return std::holds_alternative<PhiDefinition>(graph_.values[value.value].origin) && available(value);
+      };
+      const auto retained_arm = [&](const SelectionOperand& arm) {
+        const auto* snapshot = std::get_if<SelectionSnapshot>(&arm);
+        return snapshot && retained_phi(snapshot->value);
+      };
+      std::optional<std::size_t> pivot;
+      for (const auto& step : steps) {
+        budget_.Step();
+        const auto group = group_for(step);
+        if (!group) continue;
+        for (std::size_t i = groups[*group].first; i < groups[*group].end; ++i) {
+          budget_.Step();
+          if (operands[i].input != *step.value) continue;
+          const auto& region = regions[operands[i].region];
+          if (!available(region.merged) && ((region.logical && retained_phi(region.logical->value)) ||
+              retained_arm(region.right) || (region.consequent && retained_arm(*region.consequent)))) {
+            pivot = group;
+            break;
+          }
+        }
+        if (pivot) break;
+      }
+      if (!pivot) continue;
+      // A new field selection over a pre-allocation phi straddles the
+      // allocation. If that selection loses its inline owner, preserve all
+      // fields for the existing retained-commit proof. An already available
+      // field value has no such dependency. Each field adds at most two links.
+      for (const auto& step : steps) {
+        budget_.Step();
+        if (const auto group = group_for(step)) {
+          add(*pivot, *group);
+          add(*group, *pivot);
+        }
+      }
+    }
+  }
   void CloseDependencies(std::span<const SelectionRegion> regions,
       std::span<const std::optional<std::size_t>> branches,
       std::span<const std::optional<std::size_t>> calls, std::span<const Group> groups,
-      std::span<const PhaseSelectionOperand> selected, std::span<const std::size_t> publication_groups,
-      std::span<std::uint8_t> closed, std::span<std::size_t> queue) {
+      std::span<const OperandSelection> operands, std::span<const PhaseSelectionOperand> selected,
+      std::span<const std::size_t> publication_groups, std::span<std::uint8_t> closed,
+      std::span<std::size_t> queue, Mode mode) {
     // Scope failures occur after local interval checking. Each failed group
     // invalidates its dependents once. An inner prefix call can still survive
     // on its own when the enclosing selection fails.
@@ -790,6 +853,7 @@ class OperandSelections {
         }
       }
     }
+    if (mode == Mode::kDiscover) CloseIndexedFields(regions, operands, groups, add);
     std::size_t read = 0, write = 0;
     for (std::size_t i = 0; i < closed.size(); ++i) {
       budget_.Step(); if (!closed[i]) queue[write++] = i;
