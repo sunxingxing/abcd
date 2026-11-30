@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 第 97 个文件的私有名源码输入（2026-12-01）
+
+- **首个失败事实。** `yocto-queue`（record `98993`，方法 `99298`）在 PC 135
+  创建私有名。正常源码入口过去没有配对的类、槽来源和私有方法缓冲，只有
+  `kUnprovedPrivateName`。源码准备现在验证了类和槽区间候选，并以
+  `kUnprovedPrivateNameLifetime` 保留拒绝。
+- **共享机制与边界。** `EnvironmentCleanup` 在原异常控制流上复用一份
+  `EnvironmentFrames`，同时证明处理器弹出的帧和安装点选择的帧。安装点查询
+  一次送给既有槽 SSA，没有为候选新建控制流图或复制邻接。`ReadFunctionValues`
+  使用同一候选和实际字面量调用 `ProvePrivateNameWindow`。分配来源仅供确定布局
+  候选，别名、间接写入、首次执行和发布顺序、成员身份与私有语法仍需证明。
+  没有私有创建的普通清理入口沿用原环境证明。
+- **等价类与反例。** `environment_cleanup_test` 核对相同局部帧上的类创建、无类候选，
+  以及普通词法写入使槽从 Hole 候选降为 Unknown。`private_property_test` 覆盖竞争类、
+  控制路径合流和安装异常。同一方法内 200、201 和 402 个安装点均通过，402 点的
+  已计工作量低于 201 点的三倍。独立 O0/O2 夹具及真实记录通过正常源码入口得到相同的
+  生命周期拒绝。尚未接入普通非清理入口或其他 phased 路由的源码候选消费。
+- **验证范围。** 五项定向 CTest 通过。该文件 257 条记录的状态保持 245 完整、11 仅结构、
+  1 拒绝。1/8 worker 的完整源码与上一版单 worker 逐字节一致，23 个阶段计数及校验次数
+  相同。本次两种 worker 配置的峰值 RSS 为 47,955,968 和 65,945,600 字节，导出阶段
+  墙钟时间分别约 2.437 和 1.284 秒。验证范围为这一个 ABC 和两份编译夹具。
+
+[私有名设计](private-names.md) ·
+[定向验收](../../../artifacts/decompile/repo-dynamic-097-private-handoff-verified/compare.txt)
+
 ## 外部动态语料 · f0939 记录 `30512/m2`（2026-12-01）
 
 - **首个失败事实。** 静态初始化器 `30756` 为 `RULER_EXECUTOR_MAP` 创建

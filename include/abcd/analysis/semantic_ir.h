@@ -254,6 +254,7 @@ enum class SemanticError : std::uint8_t {
   kNonExecutableInstruction,
   kUnnormalizedGeneratorEntry,
   kUnprovedPrivateName,
+  kUnprovedPrivateNameLifetime,
 };
 struct SemanticFailure {
   SemanticError kind;

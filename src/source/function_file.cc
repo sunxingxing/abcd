@@ -10,6 +10,26 @@
 
 namespace abcd::source {
 namespace {
+bool HasPrivateNameCandidate(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method,
+    const PrivateNamePreparation& site, analysis::SemanticBudget budget) {
+  const auto reference = abc::ResolvePoolReference(file,header,index,method,
+      site.creation.methods,abc::PoolEntityKind::kLiteralArray);
+  const auto* pool = std::get_if<abc::PoolReference>(&reference);
+  if (!pool) return false;
+  const auto literal = abc::ReadLiteralArray(file,header,pool->offset,{budget.bytes});
+  const auto* array = std::get_if<abc::LiteralArray>(&literal);
+  if (!array || array->entries.size() > budget.work ||
+      array->entries.capacity() > budget.bytes / sizeof(abc::LiteralEntry)) return false;
+  budget.bytes -= array->entries.capacity() * sizeof(abc::LiteralEntry);
+  budget.work -= array->entries.size();
+  if (site.direct_domains.size() > budget.work) return false;
+  const auto layout = abc::DecodePrivateClassBuffer(*array,{budget.bytes});
+  const auto* buffer = std::get_if<abc::PrivateClassBuffer>(&layout);
+  return buffer && std::holds_alternative<analysis::PrivateNameWindow>(
+      analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains));
+}
+
 // The normal reaching-cell proof needs an acyclic activation order. When
 // input verification found a cycle and a super operand actually depends on
 // local cell state, the phase proof owns the receiver's reaching values and
@@ -151,6 +171,14 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           failure && failure->kind == analysis::SemanticError::kUnnormalizedGeneratorEntry) {
         failure->allocated_bytes += budget.bytes - bytes;
         failure->work_units += method.code->instruction_bytes;
+      }
+      if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
+          cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
+        const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
+        // This is a candidate from the original graph. Keep the refusal until
+        // aliasing, capture ownership and the first observer are established.
+        if (site && HasPrivateNameCandidate(file,header,index,method.offset,*site,{bytes,budget.work}))
+          failure->kind = analysis::SemanticError::kUnprovedPrivateNameLifetime;
       }
       return FunctionFileFailure{*error};
     }
