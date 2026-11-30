@@ -23,6 +23,10 @@ struct EnvironmentSlotOverwrite {
   EnvironmentSlotUse use;
   bool overwritten;
   EnvironmentSlotWriter writer = EnvironmentSlotWriter::kUnproved;
+  // Explicit Before checks report the exact successful lexical store when
+  // all modeled direct paths select it. Callers still cover aliasing and
+  // interprocedural writes.
+  std::optional<ExceptionNodeId> unique_write;
 };
 // A successful creation selected the same physical frame. This identifies
 // the last creation on all reaching paths, independently of class-member

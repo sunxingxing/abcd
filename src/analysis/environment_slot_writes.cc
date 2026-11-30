@@ -217,7 +217,9 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     enum class WriteSource : std::uint8_t {
       kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8, kCommit = 16
     };
-    const bool track_writers = selected_write.has_value() || !checks.empty();
+    const bool identify_writers = !checks.empty();
+    const bool track_writers = selected_write.has_value() || identify_writers;
+    constexpr auto kCommit = static_cast<std::uint8_t>(WriteSource::kCommit);
     std::pmr::vector<WriteSource> writers(&memory);
     sites.reserve(static_cast<std::size_t>(site_count));
     writers.reserve(static_cast<std::size_t>(site_count));
@@ -231,11 +233,14 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     commit_writes.reserve(class_creations + (install_reads.empty() ? 0 : private_creations));
     std::size_t next_read = 0, next_reset = 0, next_install = 0;
     bool unresolved_private_write = false, unresolved_class = false;
-    const auto write_commit = [&](abc::CodeOffset pc, ExceptionNodeId phase, abc::RegisterId definition) {
+    const auto mark_commit = [&](ExceptionNodeId phase, WriteSource writer) {
       commit_writes.push_back({{static_cast<std::uint32_t>(sites.size())}, phase});
+      return static_cast<WriteSource>(static_cast<std::uint8_t>(writer) | kCommit);
+    };
+    const auto write_commit = [&](abc::CodeOffset pc, ExceptionNodeId phase, abc::RegisterId definition) {
       RegisterEffect write;
       write.write = definition;
-      site(pc, write, WriteSource::kCommit);
+      site(pc, write, mark_commit(phase, WriteSource::kNone));
     };
     // Follow the original phases and edges. An ordinary write defines its
     // slot at Commit. An unbound private creation may affect any slot of its
@@ -259,8 +264,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
             if (!owner.depth.value) effect.write = reg({owner.frame, store->address.slot.value});
           }
       auto writer = WriteSource::kNone;
-      if (track_writers && effect.write)
+      if (track_writers && effect.write) {
         writer = selected_write && selected_write->value == n ? WriteSource::kSelected : WriteSource::kOther;
+        if (identify_writers) writer = mark_commit({n}, writer);
+      }
       site(instruction.pc, effect, writer);
       while (next_reset < resets.size() && resets[next_reset].phase.value == n) {
         step();
@@ -385,8 +392,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       if (std::holds_alternative<MethodEntry>(origin))
         enqueue({v}, checks.empty() ? WriteSource::kFresh : WriteSource::kEntry);
       else if (definition) {
-        const auto source = writers[definition->instruction.value];
-        if (source == WriteSource::kCommit) {
+        const auto source = static_cast<std::uint8_t>(writers[definition->instruction.value]);
+        // Ordinary slots retain the existing writer class as well as the
+        // optional unique Commit. Class and installation cells use only Commit.
+        if (source & kCommit) {
           const auto found = std::lower_bound(commit_writes.begin(), commit_writes.end(),
               definition->instruction, [&](const auto& event, auto id) {
                 step();
@@ -394,10 +403,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
               });
           if (found == commit_writes.end() || found->site != definition->instruction)
             return Error::kCorrespondence;
-          enqueue({v}, source, found->phase);
-        } else if (source != WriteSource::kNone) {
-          enqueue({v}, source);
+          enqueue({v}, WriteSource::kCommit, found->phase);
         }
+        if (const auto kind = static_cast<WriteSource>(source & ~kCommit); kind != WriteSource::kNone)
+          enqueue({v}, kind);
       }
     }
     // May-reach from entry or a fresh instance is the complement of definite
@@ -416,7 +425,6 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     std::size_t read_index = 0;
     constexpr auto kFresh = static_cast<std::uint8_t>(WriteSource::kFresh);
     constexpr auto kEntry = static_cast<std::uint8_t>(WriteSource::kEntry);
-    constexpr auto kCommit = static_cast<std::uint8_t>(WriteSource::kCommit);
     if (class_creations && !commit_writes.empty() && !unresolved_class) {
       const auto max_candidates = std::min(private_creations, checks.size());
       if (max_candidates > memory.Available() / sizeof(PrivateNameClassSite)) return Error::kResourceLimit;
@@ -457,7 +465,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       if (read_index == reads.size() || reads[read_index].ordinal != 0) return Error::kCorrespondence;
       const auto read = reads[read_index++];
-      const auto sources = reaching[read.value.value];
+      const auto reaching_sources = reaching[read.value.value];
+      const auto sources = reaching_sources & ~kCommit;
       use.overwritten = !(sources & (kFresh | kEntry));
       if (private_creations && use.use == EnvironmentSlotUse::kCheck) {
         step();
@@ -483,9 +492,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         }
         if (unresolved_private_write || observed != kFresh) continue;
       }
-      if (use.use == EnvironmentSlotUse::kCheck && sources == kFresh)
-        use.writer = EnvironmentSlotWriter::kAllocation;
-      else if (sources == static_cast<std::uint8_t>(WriteSource::kSelected))
+      if (use.use == EnvironmentSlotUse::kCheck) {
+        if (sources == kFresh) use.writer = EnvironmentSlotWriter::kAllocation;
+        if (use.overwritten && (reaching_sources & kCommit))
+          if (const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[read.value.value]))
+            use.unique_write = *commit;
+      }
+      if (sources == static_cast<std::uint8_t>(WriteSource::kSelected))
         use.writer = EnvironmentSlotWriter::kSelected;
       else if (sources == static_cast<std::uint8_t>(WriteSource::kOther))
         use.writer = EnvironmentSlotWriter::kOther;
