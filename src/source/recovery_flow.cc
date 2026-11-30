@@ -826,6 +826,7 @@ class FlowBuilder {
       if(FindOriginalActionRegion(*result.original,region.entry)!=&region)continue;
       RequireTree(region.expression.value<result.actions.size(),Error::kOwnership);
       const auto& native=result.actions[region.expression.value];
+      if (region.kind == OriginalReadKind::kInitializerReceiver) continue;
       if (region.kind == OriginalReadKind::kCarriedCapture) {
         if (!carries_current_ || !native || region.entry.value >= carried_.actions.size()) continue;
         const auto read = carried_.actions[region.entry.value];
@@ -850,13 +851,14 @@ class FlowBuilder {
         if(binding) {
           switch (region.kind) {
             case OriginalReadKind::kModule:
-              if (projection_.cells->SameModuleUnit(region.reference,*binding)) current=native;
+              if (region.reference && projection_.cells->SameModuleUnit(*region.reference,*binding)) current=native;
               break;
             case OriginalReadKind::kCapture:
               if (const auto* reference = FindFlowOriginalCellReference(result, region.entry);
                   reference && reference->binding == *binding && reference->site == FlowReferenceSite{region.expression}) current=native;
               break;
-            case OriginalReadKind::kCarriedCapture: throw Error::kOwnership;
+            case OriginalReadKind::kCarriedCapture:
+            case OriginalReadKind::kInitializerReceiver: throw Error::kOwnership;
           }
         }
       }
@@ -1104,6 +1106,13 @@ class FlowBuilder {
       }
     }
     ProjectObjectInstallationActions(result, budget_);
+    const auto receiver_result = [&](const OriginalActionRegion& region) -> std::optional<FlowOriginalResult> {
+      if (region.kind != OriginalReadKind::kInitializerReceiver) return {};
+      const auto* receiver = std::get_if<ThisExpr>(&tree_.expressions[region.expression.value].expression);
+      const auto normal = result.normal_exits[region.expression.value];
+      if (!receiver || receiver->owner != tree_.owner || !normal) return {};
+      return FlowOriginalResult{region.expression, result.expressions[region.expression.value], *normal};
+    };
     Resize(result.original_phases,result.original?result.original->phases.size():0);
     for(std::size_t i=0;i<result.original_phases.size();++i) {
       budget_.Step();auto& point=result.original_phases[i];point.reset();
@@ -1143,7 +1152,14 @@ class FlowBuilder {
       }
       if(const auto* region=FindOriginalActionRegion(*result.original,*phase.operation)) {
         const auto id=*result.original->action_region_members[phase.operation->value];
-        if(const auto& native=result.original_regions[id.value]) {
+        if (const auto receiver = receiver_result(*region)) {
+          // This is a pure value boundary. No action or exception route is
+          // available for exception staging, forwarding or iterator cleanup.
+          if (phase.phase == analysis::ExceptionPhase::kBefore && *phase.operation == region->entry)
+            point = receiver->entry;
+          if (phase.phase == analysis::ExceptionPhase::kCommit && *phase.operation == region->exit)
+            point = receiver->normal;
+        } else if(const auto& native=result.original_regions[id.value]) {
           if(phase.phase==analysis::ExceptionPhase::kBefore&&*phase.operation==region->entry)point=native->before;
           else if(phase.phase==analysis::ExceptionPhase::kCommit&&*phase.operation==region->exit)point=native->normal;
           else if(phase.phase!=analysis::ExceptionPhase::kCatch)point=FlowRegionPhase{id};
@@ -1268,9 +1284,9 @@ class FlowBuilder {
       if((operation.intrinsic_expression||operation.intrinsic_property)&&!result.original_actions[i])continue;
       if(operation.completion==OriginalCompletionBoundary::kInvocationBinding&&(result.original_invocations.empty()||!result.original_invocations[i]))continue;
       const auto expression=original->expression;
-      if(FindOriginalActionRegion(*result.original,analysis::OpId{static_cast<std::uint32_t>(i)})) {
+      if(const auto* region = FindOriginalActionRegion(*result.original,analysis::OpId{static_cast<std::uint32_t>(i)})) {
         const auto id=*result.original->action_region_members[i];
-        if(!result.original_regions[id.value])continue;
+        if(!result.original_regions[id.value] && !receiver_result(*region))continue;
       }
       RequireTree(expression.value<result.normal_exits.size(),Error::kOwnership);
       const auto normal=original->commit&&operation.completion!=OriginalCompletionBoundary::kInvocationBinding?FindOriginalPhase(result,*original->commit,analysis::ExceptionPhase::kCommit,

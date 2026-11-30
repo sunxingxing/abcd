@@ -106,42 +106,72 @@ export function peek() { return [ESObject, $ArkStorage0]; }
   assert.match(shadowedText, /ArkTSUtils as ESObject\b/);
   assert.match(shadowedText, /return \[ESObject, \$ArkStorage0\];/);
 
-  // A private class avoids the independent exported-binding storage check.
-  // With a class-slot read, the refusal must retain both original sites.
-  for (const opt of [0, 2]) {
-    for (const [name, value] of [['class-read', 'Chain.head'], ['literal', 'undefined']]) {
-      const source = join(dir, `${name}.ts`);
-      const abc = join(dir, `${name}-${opt}.abc`);
-      const output = join(dir, `${name}-${opt}`);
-      writeFileSync(source, `class Chain {
-  static head: Chain | undefined = ${value};
+  // Exercise the initialized receiver at both optimization levels. The
+  // second read in the adverse case reaches a different, still-Hole slot.
+  const cases = [
+    ['class-read', `class Chain {
+  static head: Chain | undefined = Chain.head;
   constructor() { "use sendable"; }
 }
 export function marker() { return 1; }
-`);
-      run(compiler, ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`,
-        `--record-name=${name}`, `--output=${abc}`, source]);
+`, true],
+    ['shared-receiver', `"use shared";
+export class Chain {
+  static head: Chain | undefined = new Chain();
+  constructor() { "use sendable"; }
+}
+`, true],
+    ['different-slot', `"use shared";
+export class Chain {
+  static head: Chain | undefined = new Chain();
+  static other: number = Other.tail;
+  constructor() { "use sendable"; }
+}
+class Other {
+  static tail: number = 3;
+  constructor() { "use sendable"; }
+}
+`, false],
+  ];
+  for (const opt of [0, 2]) {
+    for (const [name, source, complete] of cases) {
+      const label = `${name}-O${opt}`;
+      const file = join(dir, `${label}.ts`);
+      const abc = join(dir, `${label}.abc`);
+      const output = join(dir, label);
+      const compile = (input, target) =>
+        run(compiler, ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`,
+          `--record-name=${name}`, `--output=${target}`, input]);
+      writeFileSync(file, source);
+      compile(file, abc);
       run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
       const result = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
         .find(item => item.source_status !== 2);
-      if (name === 'literal') {
-        assert.equal(result.source_complete, true, JSON.stringify(result));
+      assert.equal(result.source_complete, complete, JSON.stringify(result));
+      if (!complete) {
+        assert.equal(result.source, undefined);
         continue;
       }
-      assert.equal(result.source_complete, false);
-      const failure = result.source_failure;
-      assert.notEqual(failure.method, failure.family_creation.location.method);
-      assert.equal(failure.creation_method, failure.family_creation.location.method);
-      assert.equal(failure.creation_pc, failure.family_creation.location.pc);
-      assert.equal(failure.sendable.method, failure.creation_method);
-      assert.equal(failure.sendable.pc, failure.creation_pc);
-      assert.deepEqual(failure.causes.map(({domain}) => domain.split('::').at(-1)),
-        ['FamilyFileError', 'FamilyCreationCheck', 'SemanticProofError', 'InternalValueReason',
-          'InternalValueInput']);
-      // InternalValueInput::kUnprovedSendableRead, depth zero, class slot zero.
-      assert.equal(failure.internal_value.input.kind, 3);
-      assert.equal(failure.internal_value.input.depth, 0);
-      assert.equal(failure.internal_value.input.slot, 0);
+      assert.equal(result.source_language, 'arkts');
+      const recovered = readFileSync(join(output, result.source), 'utf8');
+      assert.match(recovered, name === 'class-read' ? /= this\.head;/ : /= new this\(\);/);
+      writeFileSync(emitted, recovered);
+      compile(emitted, recompiled);
+      const [{sendable_environments: afterEnvironments, ...after}] = JSON.parse(run(probe, [recompiled]));
+      const [{sendable_environments: beforeEnvironments, ...before}] = JSON.parse(run(probe, [abc]));
+      // Native this no longer requires its private, otherwise unused slot.
+      assert.equal(beforeEnvironments, 1);
+      assert.equal(afterEnvironments, 0);
+      assert.deepEqual(after, before);
+      if (name === 'shared-receiver') {
+        for (const [kind, body] of [['original', source], ['recovered', recovered]]) {
+          const js = join(dir, `${label}-${kind}.mjs`);
+          writeFileSync(js, erase(body));
+          const {Chain} = await import(pathToFileURL(js));
+          assert.equal(Chain.head.constructor, Chain);
+          assert.ok(Chain.head instanceof Chain);
+        }
+      }
     }
   }
 } finally {

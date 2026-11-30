@@ -68,11 +68,16 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
             return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
           seed = LoadSeed::kLanguageOrHole;
           break;
+        case ExceptionLoadProof::kInitializedSendableReceiver:
+          if (!std::holds_alternative<SendableLoad>(operation))
+            return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
+          break;
       }
       const auto value = ssa.Write(load.commit);
       if ((!std::holds_alternative<LexicalLoad>(operation) &&
            !std::holds_alternative<ModuleLoad>(operation) &&
-           load.proof != ExceptionLoadProof::kSendableClassSlot) ||
+           load.proof != ExceptionLoadProof::kSendableClassSlot &&
+           load.proof != ExceptionLoadProof::kInitializedSendableReceiver) ||
           !value || value->value >= count)
         return ValueFlowFailure{Error::kInvalidLoadFact, site, {}};
       const auto* origin = std::get_if<InstructionValue>(&ssa.Values()[value->value].origin);

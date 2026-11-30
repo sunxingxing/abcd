@@ -13,7 +13,8 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
-    ClassInitializerOccurrence initializer, analysis::SemanticBudget budget) {
+    ClassInitializerOccurrence initializer, analysis::SemanticBudget budget,
+    const SendableClassSlots* slots = nullptr) {
   using Error = ClassInitializerError;
   const auto& graph = parent.Graph();
   if (initializer.method.value >= graph.ops.size()) return ClassInitializerReadFailure{Error::kInput};
@@ -35,8 +36,10 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
       *occurrence, parent.Identity(), budget, CreationContextMode::kMethodBody);
   if (const auto* failure = std::get_if<CreationContextFailure>(&resolved_context))
     return ClassInitializerReadFailure{*failure};
-  return ClassInitializerContextAccess::Make(
-      std::get<CreationTreeContext>(std::move(resolved_context)), initializer, parent.ModuleDomain());
+  auto context = std::get<CreationTreeContext>(std::move(resolved_context));
+  if (initializer.sendable_receiver && (!slots || !slots->Reads(context.Position())))
+    initializer.sendable_receiver.reset();
+  return ClassInitializerContextAccess::Make(std::move(context), initializer, parent.ModuleDomain());
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
@@ -80,7 +83,8 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
-    const ClassInitializerCall& call, analysis::SemanticBudget budget) {
+    const ClassInitializerCall& call, analysis::SemanticBudget budget,
+    const SendableClassStore* receiver, const SendableClassSlots* slots) {
   using Error = ClassInitializerError;
   // The creator's calls are found on this same graph (sorted by method).
   if (parent.Normal() && parent.Normal()->values.initializers.revision != parent.Graph().revision)
@@ -89,8 +93,13 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
   const auto found = std::lower_bound(calls.begin(), calls.end(), call.method,
       [](const auto& item, auto method) { return item.method < method; });
   if (found == calls.end() || *found != call) return ClassInitializerReadFailure{Error::kInput};
+  const auto sendable_receiver = receiver && slots && parent.Phase() && parent.Phase()->IsModuleEntry() &&
+      slots->identity == parent.Identity() && slots->record == parent.Record() &&
+      receiver->creation == call.creation && receiver->initializer_call == call.call &&
+      receiver->slot.value < slots->count
+          ? std::optional{receiver->slot} : std::nullopt;
   return ResolveInitializer(file, header, index, lookup, roles, sites, parent,
-      {call.creation, call.method, ClassInitializerKind::kStatic}, budget);
+      {call.creation, call.method, ClassInitializerKind::kStatic, sendable_receiver}, budget, slots);
 }
 
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInitializerFunction(

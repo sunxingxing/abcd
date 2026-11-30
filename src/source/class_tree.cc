@@ -469,7 +469,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       const auto& method = index.methods[context.Position().value];
       // A protected initializer needs the family reader's original exception
       // input even when it has no child creations.
-      if (!functions.HasCreations(context.Target()) && !(method.code && method.code->try_count)) return false;
+      if (!functions.HasCreations(context.Target()) && !(method.code && method.code->try_count) &&
+          !context.InitializerSite()->sendable_receiver)
+        return false;
       if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
       std::optional<ParentModuleInput> modules;
       if (const auto* normal = creator.Normal()) {
@@ -493,8 +495,31 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       const auto* self = creator.Self(operation);
       const bool certified = self && self->initialization.Evidence().call == *initializer;
       if (!certified) {
+        const auto* slots = read_input.sendable_slots ? &*read_input.sendable_slots : nullptr;
+        const SendableClassStore* receiver = nullptr;
+        if (slots && slots->readers && shared_projection && shared_projection->sendable_allocation) {
+          // The class projection already checked the canonical stored value
+          // and the store's position on the original call corridor.
+          const auto& graph = creator.Graph();
+          const auto value = graph.ops[operation.value].result;
+          const auto& stores = shared_projection->sendable_stores;
+          for (auto use = value ? graph.values[value->value].first_use : std::nullopt;
+               use; use = graph.uses[use->value].next) {
+            step(1);
+            const auto* write = std::get_if<analysis::OpId>(&graph.uses[use->value].owner);
+            if (!write || !std::holds_alternative<analysis::SendableStore>(graph.ops[write->value].operation)) continue;
+            const auto store = std::lower_bound(stores.begin(), stores.end(), *write,
+                [&](const auto& row, auto id) { step(1); return row.store < id; });
+            if (store != stores.end() && store->store == *write &&
+                store->creation == operation && store->initializer_call == initializer->call) {
+              receiver = &*store;
+              step(std::bit_width(slots->readers->methods.size()) + 1);
+              break;
+            }
+          }
+        }
         auto context = Take<FunctionContext>(ResolveClassInitializerContext(file, header, index,
-            lookup, roles, functions, creator, *initializer, budget));
+            lookup, roles, functions, creator, *initializer, budget, receiver, slots));
         result.static_field_family = read_fields(std::move(context));
       }
       const auto initializer_owners = certified ? self->InitializerOwners() : !result.static_field_family;
@@ -949,7 +974,11 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         }
         return false;
       };
-      tree.sendable_needs_name = uses_class(*tree.constructor);
+      // The checked static invocation also names its own class storage. Its
+      // receiver can be recovered even when no constructor or member reads it.
+      const auto static_receiver = tree.initializer && tree.initializer->context.InitializerSite() &&
+          tree.initializer->context.InitializerSite()->sendable_receiver.has_value();
+      tree.sendable_needs_name = static_receiver || uses_class(*tree.constructor);
       for (const auto& member : tree.members)
         if (member && uses_class(*member)) tree.sendable_needs_name = true;
     }

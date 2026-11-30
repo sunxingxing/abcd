@@ -92,7 +92,7 @@ struct ExpressionConstants {
   const DerivedNativeProtocol* derived_protocol = nullptr;
   // Original same-owner context for independent explicit-frame projection.
   // Borrowed only through construction/verification, never by the printer.
-  const FunctionContext* forwarding_owner = nullptr;
+  const FunctionContext* invocation_owner = nullptr;
   const DerivedCaptureInput* forwarding_captures = nullptr;
   // Borrowed naming-only index; actual scope/capture checks remain independent.
   const NameReservations* name_reservations = nullptr;

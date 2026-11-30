@@ -20,6 +20,9 @@ struct ClassInitializerOccurrence {
   analysis::OpId creation;
   analysis::OpId method;
   ClassInitializerKind kind;
+  // A committed write of this invocation's own class, in its original
+  // Sendable head. Only the actual static initializer borrows this fact.
+  std::optional<analysis::LexicalSlot> sendable_receiver;
 };
 }  // namespace abcd::source
 #endif

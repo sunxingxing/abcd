@@ -780,13 +780,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       class_scope.module_enclosure = enclosure;
       class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
       class_scope.module_local_evidence = local_names->evidence;
-      if (family->sendable_slots && family->sendable_slots->readers &&
-          std::ranges::any_of(*family->sendable_slots->readers, [](auto read) { return read != 0; })) {
+      if (family->sendable_slots && family->sendable_slots->module_bindings &&
+          family->sendable_slots->readers &&
+          std::ranges::any_of(family->sendable_slots->readers->slots, [](auto read) { return read != 0; })) {
         const auto& module_slots = *family->sendable_slots;
         const auto& member = family->members.front();
         if (!member.class_projection || !member.class_projection->sendable_allocation ||
             module_slots.record != record.offset || module_slots.identity != identity ||
-            module_slots.readers->size() != module_slots.count) return fail(Error::kInitializer);
+            module_slots.readers->slots.size() != module_slots.count) return fail(Error::kInitializer);
         const auto& stores = member.class_projection->sendable_stores;
         const auto& graph = member.function.Graph();
         const auto count = module_slots.count;
@@ -806,7 +807,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         used.reserve(count);
         for (const auto& store : stores) {
           if (store.slot.value >= count) return fail(Error::kInitializer);
-          if (!(*module_slots.readers)[store.slot.value]) continue;
+          if (!module_slots.readers->slots[store.slot.value]) continue;
           const auto& creation = std::get<analysis::ValueClassCreation>(graph.ops[store.creation.value].operation);
           const auto resolved = abc::ResolvePoolReference(file, header, index, member.function.Method(),
               creation.constructor, abc::PoolEntityKind::kMethod);

@@ -94,6 +94,18 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   if(root.sendable!=expected || root.callable!=tree.callable || root.ImplicitConstructor())
     return fail(SendableError::kCorrespondence);
   bool needs_name = false;
+  if (tree.initializer) {
+    const auto& fields = *tree.initializer;
+    const auto& site = fields.context.InitializerSite();
+    if (site && site->sendable_receiver) {
+      if (site->kind != ClassInitializerKind::kStatic ||
+          site->creation != tree.operation || fields.call.creation != tree.operation ||
+          site->method != fields.call.method || fields.Tree().method != fields.context.Target() ||
+          fields.Tree().identity != tree.identity || fields.context.Identity() != tree.identity)
+        return fail(SendableError::kCorrespondence);
+      needs_name = true;
+    }
+  }
   const SendableClassBinding expected_name{tree.creation.creator, tree.creation.original_pc.value_or(tree.creation.pc),
       tree.creation.creation.constructor, tree.creation.creation.literal};
   const auto closed=[&](const PreparedFamily& prepared,bool ctor)->std::optional<SendableFailure> {

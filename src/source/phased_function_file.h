@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_PHASED_FUNCTION_FILE_H_
 #define ABCD_SOURCE_PHASED_FUNCTION_FILE_H_
+#include <algorithm>
 
 #include "phased_body.h"
 #include "protocol_rebase.h"
@@ -24,12 +25,20 @@ using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
 // A single entry allocation and the write census bound cells to Hole or a
 // language class value. This input fact grants no source binding or elision.
 struct SendableClassSlots {
+  struct Census {
+    std::vector<std::uint8_t> slots;
+    std::vector<abc::MethodPosition> methods;
+  };
   RouteInputIdentity identity;
   abc::EntityOffset record;
   std::uint16_t count;
-  // Mapped module slots that can be read by a non-entry body. Shared by
-  // class families from the same creation inventory.
-  std::shared_ptr<const std::vector<std::uint8_t>> readers;
+  // Only ordinary modules can use the module-name adapter. Shared modules
+  // use this census for the exact receiver of a verified static invocation.
+  bool module_bindings;
+  std::shared_ptr<const Census> readers;
+  bool Reads(abc::MethodPosition method) const {
+    return readers && std::binary_search(readers->methods.begin(), readers->methods.end(), method);
+  }
   bool operator==(const SendableClassSlots&) const = default;
 };
 // File-backed conditional method input, NOT a prepared source family. The

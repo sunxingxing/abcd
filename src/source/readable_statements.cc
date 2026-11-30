@@ -56,7 +56,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   if(original)for(const auto& r:original->action_regions){
     budget.Step();
     if(r.expression.value<guarded.size() && r.entry!=r.exit &&
-        r.reference.value<tree.symbols.size() && FindOriginalActionRegion(*original,r.entry)==&r) {
+        r.reference && r.reference->value<tree.symbols.size() &&
+        FindOriginalActionRegion(*original,r.entry)==&r) {
       const auto* ref=std::get_if<SymbolExpr>(&tree.expressions[r.expression.value].expression);
       if(ref&&ref->symbol==r.reference)guarded[r.expression.value]=1;
     }
