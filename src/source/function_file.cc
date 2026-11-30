@@ -216,7 +216,7 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
             check.Admit(bound.capacity()-next,sizeof(BoundPrivateFieldUse));
             check.Release(old*sizeof(BoundPrivateFieldUse));
           }
-          bound.push_back({pc,method.offset,use.pc,field});
+          bound.push_back({pc,method.offset,use.pc,field,use.receiver});
         }
       }
     };
@@ -372,7 +372,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer(), {bytes, budget.work});
       if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
     }
-    std::optional<CleanupBody> cleanup;
+    std::unique_ptr<CleanupBody> cleanup;
     bool module_cleanup = false;
     if (body_mode == FunctionBodyMode::kCleanupEntry) {
       module_cleanup = modules && modules->OrdinarySynchronous(file, method.owner_offset);
@@ -386,8 +386,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       auto projected = CleanupBody::Project(body,header.profile,frame,{bytes,budget.work},
           captures ? &*captures : nullptr);
       if (const auto* failure = std::get_if<CleanupFailure>(&projected)) return FunctionFileFailure{*failure};
-      cleanup.emplace(std::get<CleanupBody>(std::move(projected)));
-      admit(cleanup->AllocatedBytes(),1);
+      auto& checked = std::get<CleanupBody>(projected);
+      admit(checked.AllocatedBytes(),1);
+      cleanup = std::make_unique<CleanupBody>(std::move(checked));
     }
     analysis::SemanticBudget input_budget{bytes,budget.work};
     const auto globals = modules && modules->Attributes(file, method.owner_offset) &&
@@ -510,9 +511,14 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       module_reads = std::get<ModuleReads>(std::move(resolved));
       admit(module_reads->allocated_bytes, 1);
     }
+    std::unique_ptr<RecordPrefixGap> gap;
+    if (prefix) {
+      admit(1,sizeof(RecordPrefixGap));
+      gap = std::make_unique<RecordPrefixGap>(std::move(*prefix));
+    }
     if (file.CheckUnchanged()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
-        budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(prefix)};
+        budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(gap)};
   } catch (TreeStructureError error) {
     return FunctionFileFailure{error == TreeStructureError::kWorkLimit
         ? FunctionInputFailure{FunctionInputError::kWorkLimit}

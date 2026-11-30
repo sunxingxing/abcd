@@ -1211,7 +1211,7 @@ class FamilyTrees {
       auto sources = Take<InstructionSources, InstructionSourceError>(phase ?
           BuildInstructionSources(phase->Phases(), phase->Body(), constructed.tree, left_) :
           BuildInstructionSources(function.Normal().input, graph, constructed.tree, left_,
-              function.Normal().cleanup ? &*function.Normal().cleanup : nullptr));
+              function.Normal().cleanup.get()));
       Admit(sources.RetainedBytes(), 1); Step(sources.work);
       std::optional<CaptureCells> cells;
       if (member.incoming) {

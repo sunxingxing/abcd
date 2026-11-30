@@ -822,7 +822,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   if (!parent.Normal()) return result;
   const auto& normal = *parent.Normal();
   q.Require(!input.index.methods[method->value].code->try_count ||
-                normal.cleanup.has_value(),
+                normal.cleanup != nullptr,
             Error::kCatchState);
   if (normal.cleanup) {
     const auto& original = normal.cleanup->Original();

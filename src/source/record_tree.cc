@@ -237,7 +237,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       standalone.emplace(std::move(*function)); function = &*standalone;
       retain(function->allocated_bytes);
     }
-    if (function && function->record_prefix_gap) record_gap = &*function->record_prefix_gap;
+    if (function) record_gap = function->record_prefix_gap.get();
     std::string gap_notice;
     if (record_gap) {
       gap_notice = "/* INCOMPLETE record: omitted initializer PC " + std::to_string(record_gap->begin.value) +
@@ -253,8 +253,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         gap_notice += ". Verified no captured writes to private name slots";
       if (record_gap->private_slots_preserved_by_entry)
         gap_notice += ". Verified private slots are preserved by the entry";
-      if (!record_gap->private_field_uses.empty())
+      if (!record_gap->private_field_uses.empty()) {
         gap_notice += ". Bound " + std::to_string(record_gap->private_field_uses.size()) + " private field references";
+        const auto on_this = std::ranges::count(record_gap->private_field_uses,PrivateReceiver::kEntryThis,
+            &BoundPrivateFieldUse::receiver);
+        if (on_this) gap_notice += ", " + std::to_string(on_this) + " on the entry receiver";
+      }
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
       gap_notice += " */\n";
