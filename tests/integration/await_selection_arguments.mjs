@@ -41,6 +41,61 @@ const capturedAwait = `export function capturedAwait(decode) {
     catch (error) { return error; }
   };
 }`;
+const savedStates = {
+  literal: 'if (gate) saved = null; else saved = false;',
+  parameter: 'if (gate) saved = value; else saved = fallback;',
+  phi: 'saved = gate ? supplier.left : supplier.right;',
+};
+const savedAwaitShapes = {
+  single: ['await supplier.next()', ''],
+  consecutive: ['await supplier.next(), await supplier.last()', ''],
+  laterRead: ['await supplier.next()', 'saved = supplier.after;'],
+};
+
+async function observeSavedAwait(run, fault, gate) {
+  const events = [];
+  const original = new Error('original error');
+  const value = {}, fallback = {}, left = {}, right = {};
+  const note = name => {
+    events.push(name);
+    if (fault === name) throw original;
+  };
+  const owner = {};
+  Object.defineProperty(owner, 'write', {configurable: true, get() {
+    note('callee getter');
+    return function (...args) {
+      assert.equal(this, owner);
+      note('call');
+      return args;
+    };
+  }});
+  function suspension(name) {
+    note(name);
+    return {get then() {
+      note(`${name} then`);
+      return (resolve, reject) => {
+        events.push(`${name} resumed`);
+        Object.defineProperty(owner, 'write', {value: () => assert.fail('callee reloaded')});
+        if (fault === `${name} reject`) reject(original);
+        else resolve(name);
+      };
+    }};
+  }
+  const supplier = {
+    before() { note('before'); },
+    get left() { note('left'); return left; },
+    get right() { note('right'); return right; },
+    get first() { note('first argument'); return 'first'; },
+    next() { return suspension('next'); },
+    last() { return suspension('last'); },
+    get after() { note('after'); return undefined; },
+  };
+  const result = await run(owner, supplier, value, fallback, gate);
+  if (result[1] !== original) return {events, result};
+  const objects = [value, fallback, left, right];
+  const identity = objects.indexOf(result[0]);
+  return {events, saved: identity === -1 ? result[0] : ['initial', 'fallback', 'left', 'right'][identity]};
+}
 
 async function observe(run, name, value, failure, gate) {
   const events = [];
@@ -143,7 +198,19 @@ async function observeAfterAwait(run, gate, value, failure) {
 
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-await-selection-arguments-'));
 let compared = 0;
+let resumedComparisons = 0;
 try {
+  const savedAwait = Object.entries(savedStates).flatMap(([state, update]) =>
+    Object.entries(savedAwaitShapes).map(([shape, [args, suffix]]) => ({name: `${state}_${shape}`, body: `
+      let saved = value;
+      try {
+        supplier.before();
+        ${update}
+        const result = owner.write(supplier.first, ${args});
+        ${suffix}
+        return result;
+      } catch (error) { return [saved, error]; }
+    `})));
   const source = [
     ...Object.entries(variants).map(([name, body]) =>
       `export async function ${name}(owner, supplier, key, extra) { ${body} }`),
@@ -151,6 +218,7 @@ try {
       `export async function ${name}(owner, supplier, key, extra, gate) { ${body} }`),
     ...Object.entries(afterAwait).map(([name, body]) =>
       `export async function ${name}(root, flags, prior, key) { const gate = await prior(); ${body} }`),
+    ...savedAwait.map(({name, body}) => `export async function ${name}(owner, supplier, value, fallback, gate) { ${body} }`),
     capturedAwait,
   ].join('\n');
   const input = join(scratch, 'await_selections.js');
@@ -166,6 +234,14 @@ try {
     const [record] = manifest.records.filter(row => row.source_status !== 2);
     assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
     const actual = await import(pathToFileURL(join(out, record.source)));
+    for (const {name} of savedAwait) for (const gate of [false, true]) {
+      for (const fault of [undefined, 'before', 'left', 'right', 'callee getter', 'first argument',
+        'next', 'next then', 'next reject', 'last', 'last then', 'last reject', 'call', 'after']) {
+        assert.deepEqual(await observeSavedAwait(actual[name], fault, gate),
+          await observeSavedAwait(expected[name], fault, gate), `${name}/${label}/${gate}/${fault}`);
+        resumedComparisons++;
+      }
+    }
     for (const value of [undefined, null, false, 0, '', 'selected']) {
       for (const failure of [undefined, 'callee getter', 'argument getter', 'decode', 'supplier getter',
         'supplier call', 'then getter', 'then call', 'reject', 'call', 'noncallable']) {
@@ -213,4 +289,4 @@ try {
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
-console.log(`${compared} awaited selection argument behavior comparisons`);
+console.log(`${compared} awaited selection argument and ${resumedComparisons} staged await comparisons`);

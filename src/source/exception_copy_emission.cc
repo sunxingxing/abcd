@@ -563,13 +563,16 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     if (!StagingBoundary(graph, plan, OpId{static_cast<std::uint32_t>(i)})) continue;
     Require(order->dominators.Dominates({start.block.value}, {op.block.value}) &&
         (start.block != op.block || start.order <= op.order));
-    // A root suspension keeps its native resume/throw/return boundary. Its
-    // private catch save is established before evaluating the operand and
-    // survives in the invocation frame. A group owning post-resume operands
-    // still needs a separate continuation proof; do not absorb that boundary.
     const auto shape = DescribeEvaluation(op.operation);
-    if (shape && shape->source == SourceEvaluation::kSuspending)
-      Require(shared.root == OpId{static_cast<std::uint32_t>(i)});
+    if (shape && shape->source == SourceEvaluation::kSuspending &&
+        shared.root != OpId{static_cast<std::uint32_t>(i)}) {
+      // The phased importer represents successful await resumption at its
+      // Commit. An enclosing root can share the save only on that continuation.
+      // Source flow independently checks the private slot at each throw.
+      const auto& root = graph.ops[shared.root.value];
+      Require(std::holds_alternative<ValueAwait>(op.operation) && op.result &&
+          ValueAvailableAt(graph, order->dominators, *op.result, root.block, root.order));
+    }
     if (op.exceptional == ExceptionalCompletion::kImpossible) continue;
     const auto& representative = std::get<ThrowCopies>(plan.exceptions->placements[shared.bundle]);
     const auto snapshot = signature(shared.root, OpId{static_cast<std::uint32_t>(i)});
