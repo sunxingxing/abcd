@@ -352,19 +352,24 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto phases = Take<PhasedBody>(std::move(analyzed));
     admit(phases.AllocatedBytes()); step(phases.Work());
     std::shared_ptr<const PhasedParameterDefaults> parameter_defaults;
-    // Without an existing rest signature, this frame/length mismatch is the
-    // legacy ABI refusal. Only that route enters default projection.
+    // An existing rest signature or invocation-forwarding call owns the
+    // frame/length mismatch. Only the remaining legacy ABI route projects
+    // defaults. Forwarding still needs the original slots for its proof.
     bool legacy_rest = false;
+    bool forwarding_frame = false;
     if (context.Length() < frame.parameters) for (const auto& op : phases.Graph().ops) {
       step(1);
       if (op.life != analysis::ValueLife::kLive) continue;
       if (const auto* rest = std::get_if<analysis::ValueRestArguments>(&op.operation))
         legacy_rest |= rest->first_argument == context.Length() &&
             static_cast<std::uint32_t>(rest->first_argument) + 1 == frame.parameters;
+      if (const auto* super = std::get_if<analysis::ValueSuperCall>(&op.operation))
+        forwarding_frame |= context.Callable() == CallableKind::kDerivedConstructor &&
+            super->source == analysis::SuperArgumentSource::kInvocationFrame;
     }
-    // Rest ownership and the ABI census remain on their existing route. This
-    // discovery flag grants no rest syntax or permission to suppress a check.
-    if (context.Length() < frame.parameters && !legacy_rest) {
+    // These discovery flags grant no rest syntax or permission to suppress
+    // the signature, operand, or ABI verification.
+    if (context.Length() < frame.parameters && !legacy_rest && !forwarding_frame) {
       parameter_defaults = Take<std::shared_ptr<const PhasedParameterDefaults>>(
           PhasedParameterDefaults::Build(std::move(phases), std::move(body), frame,
                                         context.Length(), left));

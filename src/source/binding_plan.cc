@@ -2,6 +2,7 @@
 #include "for_in_emission.h"
 #include "for_of_emission.h"
 #include "evaluation_flow.h"
+#include "evaluation_aliases.h"
 
 #include <limits>
 #include <new>
@@ -33,10 +34,8 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     return Error::kEvaluation;
   }
   switch (parameter_form) {
-    case ParameterForm::kFrameFormals: break;
-    case ParameterForm::kInvocationRest:
-      if (flow != EvaluationFlow::kNormal) return Error::kParameter;
-      break;
+    case ParameterForm::kFrameFormals:
+    case ParameterForm::kInvocationRest: break;
     default: return Error::kParameter;
   }
   const bool invocation_rest = parameter_form == ParameterForm::kInvocationRest;
@@ -73,8 +72,11 @@ std::variant<BindingPlan, BindingError> BuildBindings(
     const auto& value = graph.values[i];
     phi_count += value.life == ValueLife::kLive && std::holds_alternative<PhiDefinition>(value.origin);
     catch_count += value.life == ValueLife::kLive && std::holds_alternative<CatchDefinition>(value.origin);
-    const auto* entry = std::get_if<EntryDefinition>(&value.origin);
-    if (value.life != ValueLife::kLive || !entry || !std::holds_alternative<CallableEntry>(*entry)) continue;
+    if (value.life != ValueLife::kLive) continue;
+    const auto root = ResolveEvaluationValue(evaluation, ValueId{static_cast<std::uint32_t>(i)});
+    const auto& input = graph.values[root.value];
+    const auto* entry = std::get_if<EntryDefinition>(&input.origin);
+    if (!entry || !std::holds_alternative<CallableEntry>(*entry)) continue;
     // A copied entry value and ldfunction observe the same immutable callable.
     // Constructor protocol uses supply the VM invocation identity without a
     // source read. They must not create a self binding for native super().
@@ -82,15 +84,16 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       if (!work) return Error::kWorkLimit;
       --work;
       const auto& use = graph.uses[index->value];
-      if (use.life != ValueLife::kLive) continue;
+      if (use.life != ValueLife::kLive || IsIdentityPhiInput(evaluation, use)) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto kind = evaluation.operations[owner->value].kind;
         if (kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kAlias) continue;
         const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
         if (shape && shape->invocation_constructor && use.role == OperandRole::kConstructor) continue;
       }
-      if (!value.domain.IsLanguage() || callable_entry || i >= kMaxId) return Error::kDefinition;
-      callable_entry = ValueId{static_cast<std::uint32_t>(i)};
+      if (!input.domain.IsLanguage() || (callable_entry && *callable_entry != root) || root.value >= kMaxId)
+        return Error::kDefinition;
+      callable_entry = root;
       needs_self = true;
       break;
     }

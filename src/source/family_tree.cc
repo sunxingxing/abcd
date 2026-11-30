@@ -994,7 +994,8 @@ class FamilyTrees {
         if (const auto& defaults = function.Defaults()) constants.derived_defaults = &*defaults;
       }
       if (derived && derived->form == DerivedConstructorForm::kImplicit) constants.implicit_constructor = &function.Normal();
-      if (derived && derived->form == DerivedConstructorForm::kInvocationRest) {
+      if ((derived && derived->form == DerivedConstructorForm::kInvocationRest) ||
+          (phased_derived && phased_derived->Form() == DerivedConstructorForm::kInvocationRest)) {
         if (function.Defaults()) throw FamilyTreeFailure{member_, DerivedProjectionError::kForwardingParameters};
         syntax.syntax.parameter_form = ParameterForm::kInvocationRest;
         constants.invocation_owner = &context;

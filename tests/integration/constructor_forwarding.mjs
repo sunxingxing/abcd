@@ -10,7 +10,7 @@ const directory = mkdtempSync(join(tmpdir(), 'abcd-constructor-forwarding-'));
 let serial = 0;
 function exportRecord(flags, name = 'fields') {
   const output = join(directory, String(serial++));
-  const run = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--value-source', ...flags], {encoding: 'utf8'});
+  const run = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--debug-artifacts', '--value-source', ...flags], {encoding: 'utf8'});
   assert.equal(run.status, 0, run.stderr);
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.filter(r => r.source_status !== 2);
   assert.equal(records.length, 1);
@@ -118,5 +118,40 @@ try {
     assert.notEqual(mutants[i], source, 'mutation not applied ' + i);
     assert.notDeepEqual(await observe(mutants[i]), await observe(oracle), 'mutation escaped ' + i);
   }
-  console.log(`${cases} Node assignment-oracle scenarios; ${mutants.length} mutations detected; default/alias source identity verified`);
+  for (const level of [0, 2]) {
+    const {record, output} = exportRecord([], `sendable-O${level}`);
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    const source = readFileSync(join(output, record.source), 'utf8');
+    // The field annotation is only needed by ArkTS. Compare the constructor
+    // behavior in Node after erasing that fixture's typed declaration.
+    const executable = source.replace(/^  value: number;\n/m, '');
+    assert.notEqual(executable, source);
+    const {Derived} = await import(`data:text/javascript,${encodeURIComponent(executable)}#${level}`);
+    assert.equal(Derived.length, 0);
+    const failure = Symbol('parent failure');
+    const trace = [];
+    const Target = function() {};
+    const Parent = function(...args) {
+      trace.push({args, target: new.target});
+      if (args[0] === failure) throw failure;
+      return {received: args};
+    };
+    Object.setPrototypeOf(Derived, Parent);
+    for (const count of [0, 1, 200, 201]) {
+      const args = Array.from({length: count}, (_, i) => i % 2 ? undefined : {});
+      const first = Reflect.construct(Derived, args, Target);
+      const second = Reflect.construct(Derived, args, Derived);
+      assert.deepEqual(trace.splice(0), [{args, target: Target}, {args, target: Derived}]);
+      assert.equal(first.received.length, args.length);
+      for (const [i, arg] of args.entries()) assert.equal(first.received[i], arg);
+      assert.equal(first.progress.value, 1);
+      assert.equal(second.progress.value, 1);
+      assert.notEqual(first.progress, second.progress);
+      assert.deepEqual(first.names, []);
+      assert.notEqual(first.names, second.names);
+    }
+    assert.throws(() => Reflect.construct(Derived, [failure], Target), error => error === failure);
+    assert.deepEqual(trace, [{args: [failure], target: Target}]);
+  }
+  console.log(`${cases} Node assignment-oracle scenarios; ${mutants.length} mutations detected; O0/O2 Sendable forwarding verified`);
 } finally {rmSync(directory, {recursive: true, force: true});}

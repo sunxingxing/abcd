@@ -160,6 +160,15 @@ frame changed、handlers、arguments、new.target、parameters、repeated、miss
 形状，`function_abi` 禁止原参数残留观察、rest 写入/逃逸和额外引用。字段写入仍走现有
 `ValueNamedWrite`→`AssignmentExpr` 的 [[Set]] 对应。打印器只输出已经验证的普通语法。
 
+**分相输入。** `SuperForward`、显式范围调用与显式 spread 共用分相接收者传播。
+成功 Commit 建立接收者，异常边保留原状态。转发独立需要现有的物理实参窗口和
+原调用构造器。普通和分相输入使用同一份 SSA 入口身份与槽改写分析；分相适配器
+在 Before 查询读值，在 Commit 传播物理槽改写，并复用现有控制边。只有受证明
+保护的调用才能消费源码 rest。`CallableEntry` 的纯传输在既有别名分析中消解，
+生成源码的真实读取仍需要可见的绑定。读入阶段保留真实转发的物理签名，后续
+由转发证明与 ABI 审核确认源码签名。`length` 与物理槽数的差异不再触发该路线的
+默认形参重建。Sendable 读取、分相异常和字段写入继续使用各自的既有证明。
+
 **测试。** `source_route_test` 穷尽全部契约。`binding_plan_test` 覆盖 0/1/200/201/4096 个物理槽
 对应一个源码 rest 绑定及残留参数观察拒绝。`constructor_forwarding_test` 用提交的 es2abc fixture
 解析真实类 owner，并先断言一项 SuperForward 和两项 [[Set]]；再构造协议、寄存器复制、块拆分、
@@ -444,9 +453,11 @@ concurrent 创建的排除保持不变，不能把普通 outer cell 冒充 impor
 集合一致性。OpenHarmony-v7.0-Release 的 `MethodLiteral::GetConcurrentRequestedModules`
 将注解解码为集合，`SourceTextModule::ModuleEvaluation` 按原模块表索引升序加载集合中的模块。
 前端 binder 记录每次引用，原始注解的顺序和重复项仍完整保留供检查。普通子函数将引用归到最近
-的 concurrent 作用域，与前端 binder 一致。缺失注解拒绝，存在的空注解要求没有模块引用。
-目前 concurrent 内的 class body 跨独立 class printer 的引用普查尚未贯通，保守给出
-`kRequestUses`，而非漏记内部使用。该边界不影响本轮五个同步方法。
+的 concurrent 作用域，与 `Scope::Find` 一致。缺失注解拒绝，存在的空注解要求没有模块引用。
+类的继承表达式和计算键由创建方打印，构造器、成员及静态或实例初始化由同步子打印器处理。
+这些子打印器借用同一引用证明，实际发射导入时沿用所属记录与导入槽的校验。遇到嵌套 concurrent
+函数才开启独立证明，结束后恢复外层。只有证明拥有者在完成时检查请求集合；类的普通成员无需
+重建请求索引。堆中的证明对象在计算键重入造成外层打印栈扩展时仍保持地址稳定。
 
 完成证明与索引为 O((V+E) log V) 以内，通知工作队列为有限格有界队列。对于 N 条原始
 请求条目和 U 次输出引用，请求证明使用 O(N log(N+1) + U log(N+1) + U) 时间和

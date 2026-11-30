@@ -16,6 +16,7 @@
 #include "literal_field_forest.h"
 #include "carried_slot.h"
 #include "class_key_operands.h"
+#include "phased_derived_projection.h"
 
 #include <array>
 #include <algorithm>
@@ -553,7 +554,9 @@ class ForestBuilder {
           Require(op.use_count == call->arguments + (call->source == analysis::SuperArgumentSource::kInvocationFrame ? 1U : 0U) && op.result, Error::kOwnership);
           if (call->source == analysis::SuperArgumentSource::kInvocationFrame &&
               forest_.bindings.parameter_form == ParameterForm::kInvocationRest) {
-            Require(constants_.derived_constructor && constants_.invocation_owner &&
+            const auto* phased = constants_.phased_derived;
+            Require((constants_.derived_constructor ||
+                (phased && phased->Form() == DerivedConstructorForm::kInvocationRest)) && constants_.invocation_owner &&
                 callable_ == CallableKind::kDerivedConstructor && !forest_.bindings.symbols.empty() &&
                 std::holds_alternative<InvocationRestBinding>(forest_.bindings.symbols.front()), Error::kBinding);
             // This leaf is owned by the super event. It is a source invocation
