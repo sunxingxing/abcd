@@ -853,7 +853,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
                 sizeof(char16_t));
         }
       }
-      const auto constants = syntax.View();
+      auto constants = syntax.View();
+      constants.ark_recompile = IsModuleFamilyDestination(FamilyReadInput(globals).destination);
       auto control = Take<ControlPlan>(
           BuildControlPlan(body.function.values.graph, budget));
       admit(control.allocated_bytes, 1);

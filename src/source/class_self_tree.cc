@@ -497,7 +497,8 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     q.Admit(evaluation.allocated_bytes);
     q.Step(evaluation.work);
     const ClassInitializerTreeInput source{input, raw, scope, 0, 0, class_name};
-    const auto constants = syntax.View();
+    auto constants = syntax.View();
+    constants.ark_recompile = IsModuleFamilyDestination(family.destination);
     auto tree = q.Take<ClassInitializerTreeDraft>(
         BuildClassInitializerTreeDraft(graph, control, evaluation,
                                        std::move(syntax.syntax), constants,

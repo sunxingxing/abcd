@@ -72,7 +72,55 @@ async function observe(url, fixture, outcome) {
   }
 }
 
+function staticFieldOperations(assembly) {
+  const body = assembly.match(/^\.function .*#static_initializer[^\n]*\{([\s\S]*?)^\}/m)?.[1];
+  assert.ok(body, 'compiled static initializer');
+  return body.split('\n').flatMap(line => {
+    const name = /\bldobjbyname\s+[^,]+,\s*"?(probeKey|probeValue)"?\s*$/.exec(line)?.[1];
+    if (name) return [name];
+    const opcode = /^\s*(callthis0\b|callruntime\.(?:topropertykey|definefieldbyvalue)\b)/.exec(line)?.[1];
+    return opcode ? [opcode] : [];
+  });
+}
+
+function compareLateKeys() {
+  const variants = [
+    {name: 'closed-late-key', key: 'hooks.probeKey()'},
+    {name: 'class-inner-late-key', key: 'C.probeKey()', member: 'static probeKey() { return hooks.probeKey(); }'},
+  ];
+  let compared = 0;
+  for (const {name, key, member} of variants) {
+    const input = join(directory, name + '.ts');
+    writeFileSync(input, `import { hooks } from './hooks';
+      export class C {
+        static headers = { [${key}]: hooks.probeValue() };
+        ${member ?? ''}
+      }`);
+    for (const opt of [0, 2]) {
+      const target = join(directory, `${name}-O${opt}`);
+      const options = ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+        `--opt-level=${opt}`, '--dump-assembly'];
+      const original = execFileSync(compiler, [...options, `--output=${target}.abc`, input], {encoding: 'utf8'});
+      execFileSync(structure, [target + '.abc', target, '--value-source']);
+      const {records} = JSON.parse(readFileSync(join(target, 'manifest.json'), 'utf8'));
+      const [record] = records.filter(entry => entry.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.equal(record.source_language, 'arkts');
+      assert.ok(record.source.endsWith('.ets'));
+      assert.equal(record.host_operations, undefined);
+      const emitted = join(target, record.source);
+      const rebuilt = execFileSync(compiler, [...options, `--output=${target}-emitted.abc`, emitted], {encoding: 'utf8'});
+      const wanted = ['probeKey', 'callthis0', 'probeValue', 'callthis0', 'callruntime.definefieldbyvalue'];
+      assert.deepEqual(staticFieldOperations(original), wanted, `${name}/O${opt} original order`);
+      assert.deepEqual(staticFieldOperations(rebuilt), wanted, `${name}/O${opt} recovered order`);
+      compared++;
+    }
+  }
+  return compared;
+}
+
 let cases = 0;
+let keyOrders = 0;
 try {
   for (const fixture of fixtures) {
     const input = join(directory, fixture.name + '.js');
@@ -102,7 +150,8 @@ try {
       }
     }
   }
+  keyOrders = compareLateKeys();
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
-console.log(`${cases} static initializer behavior comparisons`);
+console.log(`${cases} static initializer behavior comparisons and ${keyOrders} ArkTS key-order round trips`);
