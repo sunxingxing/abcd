@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · `DialogManager/32015`（2026-11-30）
+
+- 方法 32696 的 PC 240 await 已符合本地恢复协议。原 PC 259 的
+  8 位条件分支能跳到 PC 132。归一化为该续接合成跳转时，起点移到
+  PC 265，位移变为 −133。旧布局沿用条件分支宽度而拒绝，随后报
+  `AwaitRegionError::kUnsupportedShape`。
+- 现有 `Rebuild` 先按原宽度为合成桥接跳转布局。发现桥接位移越界时，
+  用当前 ISA profile 解码的 `JMP_IMM32` 一次调整该方法的所有合成跳转，
+  复用原偏移表重排一次。原始边、异常区间、拒绝重抛和来源位置沿用原验证。
+  现有普通分支仍按自己的编码宽度重定位。没有新控制图或新增求解。
+- `async_failure_test` 的原始位移 −122、−123、−127、−128 覆盖
+  合成短跳 −128 和越界边界 −129，并检查每条桥接仍指回同一原始
+  续接。已有正常、前后跳转、多 await、共享拒绝、不同 catch 与
+  活跃累加器反例继续通过。17 项定向 Release CTest 通过，包含独立
+  O0/O2 await 续接、finally 和参数阶段的 Node 行为对照。
+- 同一文件从 49→50 完整、10 仅结构、2→1 拒绝。原有 49 份源码
+  逐字节一致。新增 6,859 字节通过 Node 语法检查。正式 8 worker 与
+  调试单 worker 的 50 份源码逐字节一致。未重跑全语料或真实应用。
+- 与父提交 `65d8526b` 同单 worker 匹配。仅旧记录时投影 3,049、
+  初始化 3,049、活跃性 3,889 次均不变。含新记录时投影和初始化均为
+  3,107、活跃性为 3,988，关闭求解 2 次和端口求解 1 次均不变。
+  单轮整文件约 0.961→1.016 秒，峰值 RSS 49,758,208→49,364,992 字节。
+- 同文件下一条为 `DataConvertViewModel/53286`。方法 53562 的
+  `CloseEntryError::kLoop` 源于同一迭代器被登记了两次推进，原始
+  PC 354 和 431。仍需验证各推进点的循环及关闭归属。
+
+[续接审计](shape-restrictions-audit.md) ·
+[位移边界回归](../../../tests/unit/source/async_failure_test.cc) ·
+[同文件验证](../../../artifacts/build/repo-mixed-loop-stages/dialog-main.log) ·
+[下一条诊断](../../../artifacts/build/repo-mixed-loop-stages/convert-view-model-advances.log)
+
 ## 外部动态语料顺序修复 · `f0857/10148 AckHostManager`（2026-11-30）
 
 - `getAckStat`（10336）在 PC 206 调用 `push`。对象的 `oldVersion` 已有
@@ -59,9 +90,7 @@
   后投影 3,049、初始化 3,049、活跃性 3,889，关闭求解 2 次、端口求解
   1 次不变。单轮整文件 1.017→1.113 秒，峰值 RSS 48,824,320→50,151,424
   字节。未重跑全语料或真实应用行为差分。
-- 下一条为同文件 `DialogManager/32015`。方法 32696 的 PC 240 await
-  归一化合成了向后跳转。原始条件分支是 8 位位移 −127，合成跳转移到
-  PC 265 后到同一目标需 −133，重定位拒绝，之后才报 await 结构错误。
+- 本轮后的同文件下一条为 `DialogManager/32015`，已在上方条目恢复。
 
 [复制审计](shape-restrictions-audit.md) ·
 [阶段回归](../../../tests/unit/source/phi_copies_test.cc) ·

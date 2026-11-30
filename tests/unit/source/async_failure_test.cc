@@ -92,6 +92,57 @@ void AwaitSpillCopies() {
   }
 }
 
+void BackwardAwaitContinuation() {
+  using Op = abc::Opcode;
+  constexpr auto profile = abc::ProfileId::kDynamic1206;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto layout = std::get<abc::FrameLayout>(abc::BuildFrameLayout(6, 2, {}));
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  for (const auto distance : {122U, 123U, 127U, 128U}) {
+    std::vector<std::uint8_t> code{byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0};
+    const auto pc = [&] { return static_cast<std::uint32_t>(code.size()); };
+    const auto header = pc();
+    code.insert(code.end(), {byte(Op::kLDA_V8), 6});
+    const auto exit = pc();
+    code.insert(code.end(), {byte(Op::kJEQZ_IMM32), 0, 0, 0, 0});
+    const std::vector<std::uint8_t> await{
+      byte(Op::kLDA_V8), 7,
+      byte(Op::kASYNCFUNCTIONAWAITUNCAUGHT_V8), 0, byte(Op::kSUSPENDGENERATOR_V8), 0,
+      byte(Op::kLDA_V8), 0, byte(Op::kRESUMEGENERATOR), byte(Op::kSTA_V8), 1,
+      byte(Op::kLDA_V8), 0, byte(Op::kGETRESUMEMODE), byte(Op::kSTA_V8), 2,
+      byte(Op::kLDAI_IMM32), static_cast<std::uint8_t>(CoroutineResumeMode::kThrow), 0, 0, 0,
+      byte(Op::kEQ_IMM8_V8), 0, 2};
+    code.resize(header + distance - await.size(), byte(Op::kNOP));
+    code.insert(code.end(), await.begin(), await.end());
+    const auto branch = pc();
+    code.insert(code.end(), {byte(Op::kJEQZ_IMM8), static_cast<std::uint8_t>(header - branch),
+        byte(Op::kLDA_V8), 1, static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> 8)});
+    const auto exit_delta = pc() - exit;
+    for (unsigned i = 0; i < sizeof(exit_delta); ++i)
+      code[exit + 1 + i] = static_cast<std::uint8_t>(exit_delta >> (8 * i));
+    code.insert(code.end(), {byte(Op::kLDUNDEFINED), byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN)});
+    const auto handler = pc();
+    code.insert(code.end(), {byte(Op::kSTA_V8), 2, byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
+    auto body = test::Body(code);
+    body.tries.emplace_back(abc::TryRegion{{header}, handler - header, 0, 1});
+    body.handlers.emplace_back(abc::CatchHandler{{}, {handler}, pc() - handler});
+    std::vector<AwaitSite> awaits;
+    std::vector<abc::CodeOffset> origins;
+    const auto normalized = ProveAsyncCompletion(body, layout, SemanticBudget{}.bytes,
+        &origins, &awaits, profile, ResourceFailureScope::kExcluded);
+    test::Check(std::holds_alternative<abc::MethodBody>(normalized) && awaits.size() == 1);
+    const auto& sites = std::get<abc::MethodBody>(normalized).instructions;
+    const auto relay = std::ranges::lower_bound(origins, awaits.front().origin.continuation);
+    test::Check(relay != origins.end() && *relay == awaits.front().origin.continuation);
+    const auto& bridge = sites[relay - origins.begin()];
+    test::Check(bridge.branch_target.has_value());
+    const auto target = std::ranges::lower_bound(sites, *bridge.branch_target, {}, &abc::BodyInstruction::offset);
+    test::Check(target != sites.end() && target->offset == bridge.branch_target &&
+                origins[target - sites.begin()] == abc::CodeOffset{header});
+    test::Check(bridge.decoded.opcode == (distance == 122 ? Op::kJMP_IMM8 : Op::kJMP_IMM32));
+  }
+}
+
 enum class RejectionRoute {
   kPrivate, kBackward, kSharedWithNormal, kLocalCatch, kWrongValue, kLoop,
   kDifferentCatch, kLiveAccumulator,
@@ -391,6 +442,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 int main() {
   AwaitSpillCopies();
+  BackwardAwaitContinuation();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) UnreachableAsyncCopies(count, false);
   UnreachableAsyncCopies(1, true);
   DetachedAwaitRejections(1, 0, RejectionRoute::kPrivate);
