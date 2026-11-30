@@ -25,6 +25,12 @@
   1 拒绝。旧 245 份源码逐字节相同，旧完整记录的阶段调用次数一致。此轮
   验证输入布局，未发布新增记录或做 Ark VM 差分。
 
+- **绑定前置审计。** 当前槽写入结果的未覆盖状态不能证明从未写入。私有名的
+  Before 槽域需要在现有帧与槽求解中区分这两种情形。解释器源码还显示私有字段
+  读写用自有属性查询，`TESTIN` 使用可走原型链的属性查询。Node 对原实例、继承
+  该实例的对象和代理的私有品牌查询得到 `true, false, false`。这两项义务在
+  [私有名设计](private-names.md#私有名归属与接收者验证) 中单列，本轮只审计。
+
 [私有名设计](private-names.md) ·
 [O0/O2 与真实记录输入](../../../artifacts/build/release/repo097-private/layout.log) ·
 [匹配验证](../../../artifacts/build/release/repo097-private/compare.log)
