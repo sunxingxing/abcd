@@ -195,7 +195,7 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
 AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
                                            const Header& header,
                                            const MetadataIndex& index,
-                                           std::optional<std::string_view> runtime_descriptor,
+                                           BundleDescriptor descriptor,
                                            StringBudget name_budget) {
   const auto fail = [](AttributeError kind, EntityOffset field) {
     return AttributeFailure{kind, field, std::nullopt};
@@ -209,6 +209,8 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
   attributes.common_js = false;
   attributes.shared = false;
   attributes.top_level_await = false;
+  const auto* exact = std::get_if<std::string_view>(&descriptor);
+  const bool anonymous = std::holds_alternative<AnonymousBundleBuffer>(descriptor);
   for (const auto& record : index.records) {
     // External class-name schema of InitializeUnMergedPF. Field enumeration
     // does not short-circuit: the last non-excluded value in this class wins.
@@ -216,7 +218,7 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
       if (record.first_field > index.fields.size() ||
           record.field_count > index.fields.size() - record.first_field)
         return fail(AttributeError::kFieldRange, record.offset);
-      if (record.field_count && (!runtime_descriptor || runtime_descriptor->empty()))
+      if (record.field_count && !anonymous && (!exact || exact->empty()))
         return fail(AttributeError::kDescriptorRequired, record.offset);
       for (const auto& field :
            std::span(index.fields)
@@ -237,9 +239,14 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
           return AttributeFailure{AttributeError::kName, field.offset, *error};
         // Pinned VM compares a MUTF-8 byte view whose length is utf16_length.
         // Do not normalize or replace this with decoded Unicode comparison.
-        if (std::string_view(std::get<std::string>(name)).substr(0, units) ==
-            *runtime_descriptor)
-          continue;
+        const auto key = std::string_view(std::get<std::string>(name)).substr(0, units);
+        if (exact && key == *exact) continue;
+        // OpenPandaFileFromMemory names an unnamed buffer with to_string(hash).
+        // Admit a field only when its comparison has the same result for every hash.
+        if (anonymous && !key.empty() && std::ranges::all_of(key, [](char byte) {
+              return byte >= '0' && byte <= '9';
+            }))
+          return fail(AttributeError::kDescriptorRequired, field.offset);
         if (!field.value)
           return fail(AttributeError::kMissingValue, field.offset);
         if (field.value->encoding == FieldValueEncoding::kWord) {

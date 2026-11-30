@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0764/26388` 的 Bundle 模块归属（2026-11-30）
+
+- **首个失败与共性。** `customtitle.abc` 的模块记录含一个名为源码路径的字段。
+  原来在 `ReadBundleRecordAttributes` 因缺少确切描述符而停在模块上下文。
+  独立 es2abc O0/O2 Bundle 模块可复现同一拒绝。公开 ArkUI 加载器将
+  文件或默认资源的字节传给 `ExecuteJs`，未传文件名。锁定 Ark 把未命名
+  普通缓冲区的地址哈希格式化为十进制字符串，再与模块字段名比较。
+- **共用证明。** `abc_structure` 接受已核实的匿名缓冲区前提或确切描述符，
+  交给现有 Bundle 字段读取器。原始 MUTF-8 比较键含非数字时，任一该类
+  描述符都无法匹配。纯数字的比较键保留 `kDescriptorRequired` 并指出字段。
+  同一份解析结果供入口源码与结构元数据使用。宿主未知时仍保留原诊断。
+  该前提不依赖应用名、文件名或函数体，可供使用同类 Ark 加载接口的 Bundle
+  复用。只有文件路径的输入仍缺宿主证据。
+- **验证。** 11 项定向 CTest 通过。O0/O2 Bundle 恢复后在 Node 与原夹具
+  的出口值一致。用确切字段名排除模块、纯数字键可能冲突、无宿主前提、
+  非入口归属均有反例。真实 `f0764` 输出完整的 106,327 字节 `customtitle.mjs`，
+  另 4 条仅结构。正式和调试源码逐字节一致，Node 语法检查通过。
+  本机 es2abc 不接受当前打印器的两处字符串形式出口名。只在临时副本将其
+  转为等价标识符后重编译成功，原始导出保留标准 JavaScript 写法。
+- **成本。** 4 个已验证文件的 141 条记录、104 份源码和构图、初始化、
+  活跃性及迭代器关闭计数一致。目标文件进入既有恢复阶段后构图 1,284 次，
+  匿名缓冲区调用峰值 RSS 51,200,000 字节，正式导出 51,363,840 字节。
+  描述符证明遍历现有字段，不新增图、求解或索引。本轮验证范围为定向样本。
+- **顺序续接。** `f0765` 的 24 条源码完整。`f0766/11430`（`FidoUtil`）
+  的方法 11698 在 PC 365 因 `CallReferenceError::kNotInline` 拒绝，成员读取
+  结果被标为 `TemporaryReason::kCrossRegionValue`。
+
+[Bundle 加载及比较规则](../../reference/bundle-records.md)
+· [实际导出与匹配对照](../../../artifacts/build/sendable-type-review/bundle-loader/verify.log)
+· [定向测试](../../../artifacts/build/sendable-type-review/bundle-loader/ctest.log)
+· [顺序复核](../../../artifacts/build/sendable-type-review/bundle-loader/next.log)
+
 ## 顺序修复 · `f0744` 的动态 ABC API 11 源码准入（2026-11-30）
 
 - **共同原因。** `f0744/4048` 开始的 38 条记录都被版本能力表提前拒绝。

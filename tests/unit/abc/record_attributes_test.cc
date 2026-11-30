@@ -37,6 +37,11 @@ int main() {
     bytes[pos++] = 0;
     index.fields.push_back(field);
   }
+  const EntityOffset decimal_name{static_cast<std::uint32_t>(pos)};
+  constexpr std::string_view digits = "123";
+  bytes[pos++] = static_cast<std::uint8_t>((digits.size() << 1) | 1);
+  for (const char byte : digits) bytes[pos++] = byte;
+  bytes[pos++] = 0;
   Check(pos < 200);
   bytes[200] = 5;   // i32 field encoding (type code 7 minus u1 code 2).
   bytes[204] = 8;   // f64
@@ -144,6 +149,17 @@ int main() {
         440);
   Check(std::get<RecordAttributes>(read_bundle("jsonFileContent"))
             .module->value == 420);
+  const auto read_unnamed = [&] {
+    return ReadBundleRecordAttributes(file, header, bundle, AnonymousBundleBuffer{});
+  };
+  Check(std::get<RecordAttributes>(read_unnamed()).module->value == 440);
+  bundle.fields[1].name_offset = decimal_name;
+  const auto collision = std::get<AttributeFailure>(read_unnamed());
+  Check(collision.kind == AttributeError::kDescriptorRequired);
+  Check(collision.field == bundle.fields[1].offset);
+  Check(std::get<RecordAttributes>(read_bundle(digits)).module->value == 420);
+  Check(std::get<RecordAttributes>(read_bundle("456")).module->value == 440);
+  bundle.fields[1].name_offset = index.fields[1].name_offset;
   bundle.fields[1].value->bits = UINT32_MAX;
   Check(!std::get<RecordAttributes>(read_bundle("entry.abc")).module);
   bundle.fields[1].value.reset();

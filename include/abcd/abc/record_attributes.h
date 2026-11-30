@@ -40,13 +40,16 @@ using PackagingResult = std::variant<FilePackaging, AttributeFailure>;
 // Pinned JSPandaFile default entry name, used by PandaFileTranslator.
 inline constexpr std::string_view kDefaultEntryMethod = "func_main_0";
 
-// Bundle special-class convention. runtime_descriptor is the exact byte string
-// passed to JSPandaFile, not necessarily the host path of this ABC. Caller must
-// first establish bundle packaging. Absent descriptor is allowed only when
-// module ownership does not depend on a descriptor comparison.
+// The pinned VM gives an unnamed normal buffer a decimal memory-hash descriptor.
+struct AnonymousBundleBuffer {};
+using BundleDescriptor =
+    std::variant<std::monostate, std::string_view, AnonymousBundleBuffer>;
+
+// The descriptor is a fact about the loader. An exact descriptor is the byte
+// string passed to JSPandaFile. The caller must establish bundle packaging.
 [[nodiscard]] AttributeResult ReadBundleRecordAttributes(
     const corpus::AbcFile& file, const Header& header,
-    const MetadataIndex& index, std::optional<std::string_view> runtime_descriptor = {},
+    const MetadataIndex& index, BundleDescriptor descriptor = {},
     StringBudget name_budget = {});
 
 // Requires a local-field index from this immutable file. Mirrors the pinned

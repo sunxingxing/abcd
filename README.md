@@ -44,6 +44,11 @@ python3 tools/artifacts.py clean
 `manifest.json` 记录每条 record 的输出路径与状态。独立运行需要清单的回归脚本时可设
 `ABCD_DEBUG_ARTIFACTS=1`，CTest 已为这些回归启用该环境设置。
 
+独立 Bundle 的模块字段可能依赖 Ark 加载时使用的描述符。已确认宿主把 ABC 作为
+未命名的普通缓冲区传给锁定版本的 Ark 时，可传 `--bundle-anonymous-buffer`。
+已从宿主取得确切描述符时，可传 `--bundle-descriptor VALUE`。这些前提都来自
+加载器，移动后的本地文件路径不会自动成为描述符。
+
 对于未限定部署模块和 bundle 的 normalized OHMURL，源码显示其包路径或原生库名。
 例如 `@normalized:N&&&@alipay/antcube/Index&1.0.260312161853` 显示为
 `@alipay/antcube/Index`。该路径来自编译后的模块请求，原项目的别名、相对路径写法

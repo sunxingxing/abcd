@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -42,6 +43,23 @@ try {
       assert.equal(record.source_causes[0].domain, 'abcd::abc::AttributeError');
       assert.equal(record.source, undefined);
       assert.equal(metadata.module_status, 'bundle_ownership_unresolved');
+      const loaded = join(directory, `anonymous${level}`);
+      execFileSync(engine, [abc, loaded, '--debug-artifacts', '--bundle-anonymous-buffer']);
+      const recoveredManifest = JSON.parse(readFileSync(join(loaded, 'manifest.json'), 'utf8'));
+      const recovered = recoveredManifest.records.find(candidate => candidate.entity === record.entity);
+      assert.equal(recovered.source_status, 0, JSON.stringify(recovered));
+      const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+      const result = await import(pathToFileURL(join(loaded, recovered.source)).href);
+      assert.equal(result.marker, original.marker);
+
+      const named = join(directory, `named${level}`);
+      execFileSync(engine, [abc, named, '--debug-artifacts', '--bundle-descriptor', input]);
+      const namedManifest = JSON.parse(readFileSync(join(named, 'manifest.json'), 'utf8'));
+      const excluded = namedManifest.records.find(candidate => candidate.entity === record.entity);
+      const namedMetadata = JSON.parse(readFileSync(join(named, excluded.metadata), 'utf8'));
+      assert.equal(namedMetadata.module, null);
+      assert.equal(namedMetadata.module_status, undefined);
+      assert.notEqual(excluded.source_status, 0);
       continue;
     }
     assert.equal(record.source_status, 0, JSON.stringify(record));

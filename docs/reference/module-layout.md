@@ -59,12 +59,13 @@ refusal.
 `JSPandaFile::InitializeUnMergedPF` reads the module entity from the
 `L_ESModuleRecord;` field convention, excluding fields whose encoded name
 matches the exact runtime descriptor. The CommonJS, shared and top-level
-await marker classes are also file-level. The metadata reader uses the
-descriptor when one is supplied and reports a typed missing-descriptor
-failure when it is needed. Source export has no trustworthy runtime
-descriptor for a relocated corpus file. Descriptor-independent scripts and
-CommonJS bundles take the existing verified source routes. The source and
-diagnostic writers share the resolved Bundle attributes.
+await marker classes are also file-level. The metadata reader accepts an
+exact descriptor or proves the comparison result from the pinned
+[unnamed-buffer convention](bundle-records.md). It reports a typed
+missing-descriptor failure when the available loader facts cannot determine
+the result. Descriptor-independent scripts and CommonJS bundles take the
+existing verified source routes. Source and diagnostic writers consume the
+same resolved Bundle attributes.
 
 If embedded filename evidence is unique, the Bundle owner may use its
 basename with the extension selected by the proved source language. The
