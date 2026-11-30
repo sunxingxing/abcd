@@ -152,7 +152,7 @@ class NamePlan {
     else Push(EnterClass{Find(*root_class), {}});
     while (pending_) { budget_.Step(); const auto task = tasks_[--pending_]; std::visit([&](auto at) { Walk(at); }, task); }
     ClassNames result;result.scope=scope_;
-    if (needs_sendable_storage_) result.sendable_storage_namespace = SendableStorageNamespace();
+    if (needs_sendable_storage_ || needs_sendable_reference_) AssignSendableTypeNames(result);
     budget_.Array(result.entries, candidates_.size());
     for (std::size_t i = 0; i < candidates_.size(); ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
@@ -214,12 +214,14 @@ class NamePlan {
   }
   void AddClass(const ClassTree& tree) {
     Grow(candidates_, Candidate{&tree});
-    if (!needs_sendable_storage_ && ownership_ == Ownership::kPrinted && tree.sendable) {
+    if (ownership_ == Ownership::kPrinted && tree.sendable &&
+        (!needs_sendable_storage_ || !needs_sendable_reference_)) {
       std::size_t generic = 0;
       for (const auto& field : tree.sendable->fields.fields) {
         budget_.Step(); generic += GenericSendableType(field.type);
+        needs_sendable_reference_ |= ReferenceSendableType(field.type);
       }
-      needs_sendable_storage_ = generic > tree.sendable_types.size();
+      needs_sendable_storage_ |= generic > tree.sendable_types.size();
     }
     if (tree.constructor) AddFamily(tree.constructor->Family(), &tree);
     for (const auto& member : tree.members) { budget_.Step(); if (member) AddFamily(member->Family(), &tree); }
@@ -235,13 +237,18 @@ class NamePlan {
         Grow(trees_, TreeView{&tree.instance_fields->Tree(), tree.instance_fields->Flow().original.get()});
     }
   }
-  std::size_t SendableStorageNamespace() {
+  void AssignSendableTypeNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
     std::vector<std::size_t> used;
+    bool reference_shadowed = false;
     const auto remember = [&]<class Text>(const Text& name) {
       constexpr auto prefix = kSendableStorageNamespace;
       budget_.Step();
+      if (needs_sendable_reference_ && !reference_shadowed && name.size() == kSendableReferenceName.size()) {
+        budget_.Step(kSendableReferenceName.size());
+        reference_shadowed = std::ranges::equal(name, kSendableReferenceName);
+      }
       if (name.size() <= prefix.size()) return;
       for (std::size_t i = 0; i < prefix.size(); ++i) {
         budget_.Step(); if (name[i] != prefix[i]) return;
@@ -271,14 +278,20 @@ class NamePlan {
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
     }
+    result.sendable_reference_types = needs_sendable_reference_;
+    if (!needs_sendable_storage_ && !reference_shadowed) return;
     std::sort(used.begin(), used.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::size_t name = 0;
-    for (const auto reserved : used) {
-      budget_.Step();
-      if (reserved > name) break;
-      if (reserved == name) ++name;
-    }
-    return name;
+    auto reserved = used.begin();
+    const auto next_name = [&] {
+      while (reserved != used.end() && *reserved <= name) {
+        budget_.Step();
+        if (*reserved++ == name) ++name;
+      }
+      return name++;
+    };
+    if (needs_sendable_storage_) result.sendable_storage_namespace = next_name();
+    if (reference_shadowed) result.sendable_reference_alias = next_name();
   }
   bool Less(std::u16string_view a, std::u16string_view b) {
     budget_.Step(std::min(a.size(), b.size()) + 1); return a < b;
@@ -454,6 +467,7 @@ class NamePlan {
   std::optional<std::size_t> tail_;
   std::size_t pending_ = 0, depth_ = 0;
   bool needs_sendable_storage_ = false;
+  bool needs_sendable_reference_ = false;
 };
 template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {
   TreePrintTrace trace(true);

@@ -62,6 +62,49 @@ try {
   //  initializer ran twice]
   assert.deepEqual([head === Chain.head, head.tail === next, head.weight, next.weight, next.tail],
     [true, true, 1, 1, undefined]);
+
+  // A real import can shadow ESObject. A fresh type-only alias must preserve
+  // the field masks and leave the original import and its value use intact.
+  const shadowed = join(dir, 'shadowed.ts');
+  const shadowedAbc = join(dir, 'shadowed.abc');
+  const shadowedOut = join(dir, 'shadowed');
+  writeFileSync(shadowed, `
+"use shared";
+import { ArkTSUtils as ESObject, ArkTSUtils as $ArkStorage0 } from '@ohos:arkts.utils';
+export class Chain<T> {
+  static head: Chain | undefined;
+  tail: Chain | null;
+  value: T;
+  constructor() { "use sendable"; }
+  link(next: Chain) { this.tail = next; return next; }
+  static start() { Chain.head = new Chain(); return Chain.head; }
+}
+export function peek() { return [ESObject, $ArkStorage0]; }
+`);
+  const compileShadowed = (file, output) =>
+    run(compiler, ['--module', '--merge-abc', '--extension=ts', '--opt-level=0',
+      '--record-name=shadowed', `--output=${output}`, file]);
+  compileShadowed(shadowed, shadowedAbc);
+  run(structure, [shadowedAbc, shadowedOut, '--debug-artifacts']);
+  const shadowedRecord = JSON.parse(readFileSync(join(shadowedOut, 'manifest.json'), 'utf8')).records
+    .find(item => item.source_status !== 2);
+  assert.equal(shadowedRecord.source_complete, true, JSON.stringify(shadowedRecord));
+  assert.equal(shadowedRecord.source_language, 'arkts');
+  const shadowedText = readFileSync(join(shadowedOut, shadowedRecord.source), 'utf8');
+  writeFileSync(emitted, shadowedText);
+  compileShadowed(emitted, recompiled);
+  assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [shadowedAbc])));
+  assert.match(shadowedText, /original annotation is unavailable/);
+  const alias = /^type (\$ArkStorage\d+) = unknown;$/m.exec(shadowedText)?.[1];
+  assert.ok(alias && alias !== '$ArkStorage0', shadowedText);
+  assert.ok(shadowedText.includes(`static head: ${alias} | undefined;`), shadowedText);
+  assert.ok(shadowedText.includes(`tail: ${alias} | null;`), shadowedText);
+  const storageNamespace = /^declare namespace (\$ArkStorage\d+) \{/m.exec(shadowedText)?.[1];
+  assert.ok(storageNamespace && storageNamespace !== '$ArkStorage0' && storageNamespace !== alias,
+    shadowedText);
+  assert.ok(shadowedText.includes(`value: ${storageNamespace}.Generic;`), shadowedText);
+  assert.match(shadowedText, /ArkTSUtils as ESObject\b/);
+  assert.match(shadowedText, /return \[ESObject, \$ArkStorage0\];/);
 } finally {
   rmSync(dir, {recursive: true, force: true});
 }

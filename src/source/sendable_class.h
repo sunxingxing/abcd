@@ -3,8 +3,8 @@
 #include "class_tree.h"
 namespace abcd::source {
 // Instance GENERIC needs a checked type binding in addition to primitive bits.
-// A local nominal reference is spelled as the erased ESObject: the literal
-// keeps only the storage mask, and ESObject recompiles to the same mask
+// The literal keeps only the storage mask for a local nominal reference.
+// An unshadowed ESObject or an erased local type alias recompiles to that mask
 // (AddFieldTypeForTypeReference). NONE and GENERIC combined with a reference
 // have no spelling from this projection.
 [[nodiscard]] bool PrimitiveSendableType(abc::SendableTypeMask);
