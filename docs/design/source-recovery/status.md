@@ -5,6 +5,25 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0955 至 f0958 的顺序复核（2026-12-01）
+
+- `f0955` 为 69 完整、10 仅结构。`f0956` 的历史拒绝 63201 已完整，
+  现为 66 完整、10 仅结构。`f0957` 的历史拒绝 40316 和 44684 均已完整，
+  现为 59 完整、9 仅结构。
+- `f0958` 为 74 完整、10 仅结构、1 部分。`23900/BasePermissionStrategy`
+  的 `getReasonInner`（24294）与仓内 24770 的对应方法（25192）文件哈希不同，
+  按 PC 对齐的 281 条官方反汇编及条件绑定证据一致。PC 304 弹出循环帧后，
+  关闭的 PC 436/438 异常可到达 PC 452。`FindModuleEntryAccess` 沿原关闭
+  边和类创建者环境索引证明 PC 478 的 `ldlexvar 1,0` 到达模块入口
+  `GlobalEnv`。固定版解释器要求 `LexicalEnv`。这条静态见证不说明真实应用走过
+  该路径或非断言 VM 的后续行为。源码保留已有 `INCOMPLETE` 并标出两个位置。
+  完整恢复须先证明该来边在支持的运行时条件下不可达，或建立可复验的运行时帧语义；
+  当前没有足够证据把这个读取改成普通绑定。继续顺序 `f0959`。
+
+[顺序导出](../../../artifacts/decompile/f0956-aliyunfaceguard.YDpIhDz5/ordered-results.log) ·
+[官方指令与条件绑定对照](../../../artifacts/decompile/f0956-aliyunfaceguard.YDpIhDz5/f0958-proof.log) ·
+[共用关闭帧证明](environment-renewal.md#catch-re-entry-with-observable-frame-ancestry)
+
 ## 仓库动态语料 · `yocto-queue` 已验证前缀（2026-12-01）
 
 - 记录 `98993` 由拒绝转为明确不完整的源码。普通发布与调试发布均保留
