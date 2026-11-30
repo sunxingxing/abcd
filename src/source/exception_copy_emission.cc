@@ -202,7 +202,8 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step(); Require(index[selected.branch.value].has_value());
     const auto& region = regions[*index[selected.branch.value]];
     const auto* reference = selected.StagedCall();
-    const auto enclosure = reference ? reference->callee : selected.execution;
+    const auto enclosure = reference ? reference->callee : selected.prefix_dispatch.value_or(selected.execution);
+    Require(enclosure.value < graph.ops.size());
     const auto enclose = [&](OpId id) {
       const auto root = roots[id.value];
       if (root != selected.execution) parents[root.value] = enclosure;

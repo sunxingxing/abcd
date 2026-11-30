@@ -175,7 +175,7 @@ class OperandSelections {
   struct Group {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
-    std::optional<OpId> execution;
+    std::optional<OpId> execution, prefix_dispatch;
   };
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
       std::optional<ValueIdentities>& identities) {
@@ -632,6 +632,8 @@ class OperandSelections {
       auto last_selected = base;
       std::optional<WorkBlockId> previous;
       bool complete = execution.has_value();
+      const auto prefix_dispatch = group.parent ? groups[*group.parent].prefix_dispatch : std::nullopt;
+      group.prefix_dispatch = prefix_dispatch;
       if (!complete) Refuse(operands[first].consumer, CallRouteGate::kParentSelection);
       for (auto i = first; i < end && complete; ++i) {
         budget_.Step(); const auto& region = regions[operands[i].region];
@@ -639,8 +641,11 @@ class OperandSelections {
         const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
         const auto argument = i == first && !calls.empty() && !calls[execution->value]
             ? AssignedArgument(operands[i].consumer, *execution) : std::nullopt;
-        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument);
+        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch);
         if (!entry) { complete = false; break; }
+        const auto* staged = entry->StagedCall();
+        const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
+        if (staged) group.prefix_dispatch = children_dispatch;
         entry->saved = operands[i].saved;
         if (entry->saved && entry->transport) {
           entry->transport_origin = BeforeLogicalFusion(graph_, plan_, entry->transport->value);
@@ -661,7 +666,7 @@ class OperandSelections {
             Require(region_indices[child->branch.value].has_value());
             const auto index = *region_indices[child->branch.value];
             Require(regions[index].parent == parent.branch);
-            auto entry = Child(regions[index], *execution);
+            auto entry = Child(regions[index], *execution, Placement::kConsumer, children_dispatch);
             if (!entry) { Refuse(operands[first].consumer, CallRouteGate::kNestedArm, regions[index].branch); complete = false; break; }
             nested[child_end++] = index; selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
             publication_inputs.push_back(operands[i].input);
@@ -1028,12 +1033,12 @@ class OperandSelections {
     std::size_t prefix_count = 0;
     if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
         prefix_count, previous.has_value(), input, previous_input,
-        separate_stages ? std::optional{callee} : std::nullopt)) return {};
+        separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand)) return {};
     return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages};
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
-      std::optional<UseId> assignment) {
+      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1060,23 +1065,25 @@ class OperandSelections {
                                &selected_operand);
     }
     if (!invoke && corridors_.NeedsLocalStage(consumer) && !reference) return {};
-    const auto dispatch = reference && reference->separate_stages ? reference->reference.callee : execution;
+    const auto dispatch = reference && reference->separate_stages ? reference->reference.callee :
+        prefix_dispatch.value_or(execution);
     std::size_t prefix_count = 0;
     if (!reference) {
       operand_count_ = 0;
       // Eager consumers need no synthetic callee. Reuse the ordered prefix
       // proof when a sibling gap includes earlier inputs or a nested test.
       // Only this predicate's already proved prefix may move into the test.
-      const auto count = PredicatePrefix(region, execution);
+      const auto count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch);
       if (!count) return {};
       if (previous && !Inert(*previous, region.header, true) &&
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
           !Prefix(*previous, region.header, consumer, region.branch, prefix_count, true, input,
-                  previous_input, execution, *count)) return {};
+                  previous_input, dispatch, *count)) return {};
       prefix_count = *count;
     } else prefix_count = reference->count;
     if (!ArmScope(region, dispatch)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
+    selected.prefix_dispatch = prefix_dispatch;
     selected.copy_arms = region.copy_arms;
     selected.separate_stages = reference && reference->separate_stages;
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
@@ -1426,7 +1433,8 @@ class OperandSelections {
     const auto* owner = std::get_if<OpId>(&input.owner);
     return owner ? retained(roots_[owner->value]) : std::nullopt;
   }
-  std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
+  std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer,
+      std::optional<OpId> dispatch = {}) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
     for (std::size_t p = 0; p < range.count; ++p) {
@@ -1479,20 +1487,22 @@ class OperandSelections {
            corridors_.NeedsLocalStage(id)) ||
           (placement == Placement::kConsumer &&
            EvaluationMayThrow(graph_, plan_, id) &&
-           !corridors_.SameCatch(id, execution)))
+           !corridors_.SameCatch(id, dispatch.value_or(execution))))
         return {};
       Require(count < prefix_.size()); prefix_[count++] = id;
     }
     return count;
   }
-  std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
+  std::optional<PhaseSelectionOperand> Child(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer,
+      std::optional<OpId> dispatch = {}) {
     Require(region.parent.has_value());
     if (placement == Placement::kConsumer && !ControlOwns(region)) return {};
-    const auto count = PredicatePrefix(region, execution, placement);
-    if (!count || !ArmScope(region, execution, placement)) return {};
+    const auto count = PredicatePrefix(region, execution, placement, dispatch);
+    if (!count || !ArmScope(region, dispatch.value_or(execution), placement)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged, {}, {}, execution};
+    result.prefix_dispatch = dispatch;
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
-    if (!ConditionPrefixes(region, result, placement)) return {};
+    if (!ConditionPrefixes(region, result, placement, dispatch)) return {};
     return result;
   }
   // Each suffix belongs to its scalar test's exclusive-use domain. The
@@ -1710,9 +1720,10 @@ class OperandSelections {
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
-    if (!owner || use.role != OperandRole::kArgument) return {};
+    if (!owner) return {};
     const auto& consumer = graph_.ops[owner->value];
-    if (std::holds_alternative<ValueInvoke>(consumer.operation)) return input;
+    if (std::holds_alternative<ValueInvoke>(consumer.operation))
+      return use.role == OperandRole::kArgument ? input : std::nullopt;
     if (eager_consumer != *owner || !PhaseCorridors::ConsumesOperands(consumer.operation)) return {};
     const auto shape = DescribeEvaluation(consumer.operation);
     return shape && !shape->NeedsSnapshot(plan_, *owner, use.role) &&
@@ -1785,7 +1796,15 @@ class OperandSelections {
   // These links propose placement; the original interval and composition
   // replay still check execution order and catch state.
   std::optional<OpId> EarlierArgumentRoot(OpId root) {
-    if (SavedArgument(root, true)) return root;
+    const auto argument_root = [&](OpId id) {
+      if (SavedArgument(id, true)) return true;
+      if (plan_.exception_stage_domain != ExceptionStageDomain::kUniform) return false;
+      const auto use = EarlierLinkInput(id);
+      if (!use) return false;
+      const auto consumer = std::get<OpId>(graph_.uses[use->value].owner);
+      return EnclosingArgument(consumer, roots_[consumer.value]).has_value();
+    };
+    if (argument_root(root)) return root;
     if (earlier_links_.empty()) {
       if (!EarlierLinkInput(root)) return {};
       budget_.Array(earlier_links_, graph_.ops.size());
@@ -1802,7 +1821,7 @@ class OperandSelections {
         argument = link.argument;
         break;
       }
-      if (SavedArgument(at, true)) {
+      if (argument_root(at)) {
         argument = at;
         link.argument = argument;
         link.state = EarlierLink::State::kResolved;
@@ -1992,8 +2011,19 @@ class OperandSelections {
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
-      std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {}) {
+      std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
+      const OperandSelection* staged_operand = nullptr) {
     const auto dispatch = exception_owner.value_or(call);
+    // Use IDs are ordered within an individual consumer. Siblings in the
+    // selected operation occupy the enclosing argument's position first.
+    const auto position = [&](UseId input) -> std::pair<UseId, std::optional<UseId>> {
+      if (staged_operand && graph_.uses[input.value].owner == decltype(OperandUse::owner){staged_operand->consumer}) {
+        Require(limit.has_value());
+        return {*limit, input};
+      }
+      return {input, std::nullopt};
+    };
+    auto last = previous_input ? std::optional{position(*previous_input)} : std::nullopt;
     bool chain_entry = false;
     bool ordered = true, checked_operand = false, predicate_started = false;
     bool composed_prefix = false;
@@ -2007,8 +2037,9 @@ class OperandSelections {
     const auto record = [&](OpId id, UseId input, bool checked, bool composed = false) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
-      ordered &= (!previous_input || *previous_input < input) && !predicate_started && count == 0;
-      previous_input = input;
+      const auto current = position(input);
+      ordered &= (!last || *last < current) && !predicate_started && count == 0;
+      last = current;
       checked_operand |= checked;
       operands_[operand_count_++] = {id, input, composed};
     };
@@ -2023,7 +2054,9 @@ class OperandSelections {
       return true;
     };
     const auto earlier = [&](OpId id, bool checked) {
-      return EarlierOperand(id, call, limit, checked, dispatch, sibling_predicates.has_value());
+      const auto outer = EarlierOperand(id, call, limit, checked, dispatch, sibling_predicates.has_value());
+      if (outer || !staged_operand) return outer;
+      return EarlierOperand(id, staged_operand->consumer, staged_operand->input, checked, dispatch, true);
     };
     const auto checked_root = [&](OpId id) {
       return std::binary_search(plan_.checked_compositions.begin(), plan_.checked_compositions.end(), id);
@@ -2846,7 +2879,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       budget.Step(a.prefix.size() + a.trailing.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
       if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
-          a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages || a.trailing != b.trailing ||
+          a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages || a.trailing != b.trailing ||
           a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
           a.ancestors != b.ancestors || a.operands != b.operands) return false;
     }

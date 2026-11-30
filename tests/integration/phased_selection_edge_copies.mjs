@@ -72,6 +72,9 @@ function observeOperandStages(run, branch, fault, replacement, initialize) {
     get start() { return step('initial', initial); },
     get first() { return step('first', 9); },
     get actual() { return step('actual', branch ? expected : {}); },
+    get read() { return step('earlier selection', branch); },
+    get left() { return step('left condition', branch); },
+    get right() { return step('right condition', initialize); },
     get after() { return step('new snapshot', later); },
     get tail() { return step('tail', 13); },
   };
@@ -102,16 +105,26 @@ function observeOperandStages(run, branch, fault, replacement, initialize) {
 
 async function checkOperandStages() {
   let comparisons = 0;
-  const select = '(data.actual === env.target ? (saved = next, yes) : (saved = prior, no))';
+  const choice = condition => `(${condition} ? (saved = next, yes) : (saved = prior, no))`;
+  const select = choice('data.actual === env.target');
   const conversion = '"status: " + ' + select;
-  for (const [name, argument, snapshotChanges] of [
+  const earlier = condition => `("state=" + !data.read + "; " + ${choice(condition)}) + ""`;
+  const bothApis = {apis: [12, 18]};
+  const unoptimized = {apis: [12, 18], levels: [0]};
+  for (const [name, argument, {apis = [18], levels = [0, 2], snapshotChanges = false} = {}] of [
     ['reference-argument', select],
     ['reference-conversion', conversion],
     ['reference-suffix', `(${conversion}) + ""`],
     ['reference-several-effects', `((${conversion}) + "!") + "."`],
     ['reference-numeric-suffix', `(${conversion}) * 2`],
     ['reference-getter-suffix', `(${conversion}) + data.tail`],
-    ['reference-new-snapshot', `(${conversion}) + (saved = data.after, data.tail)`, true],
+    ['reference-new-snapshot', `(${conversion}) + (saved = data.after, data.tail)`, {snapshotChanges: true}],
+    ['earlier-selection', earlier('data.actual === env.target'), bothApis],
+    ['nested-choice', earlier('(data.left ? data.right : env.target)'), bothApis],
+    ['nested-or', earlier('(data.left || data.right)'), unoptimized],
+    ['nested-and', earlier('(data.left && data.right)'), unoptimized],
+    ['nested-new-snapshot', earlier('(data.left || (saved = data.after, data.right))'),
+      {snapshotChanges: true, ...bothApis}],
   ]) {
     const source = `export function run(service, data, env, next, prior, yes, no) {
       let saved = prior;
@@ -123,9 +136,10 @@ async function checkOperandStages() {
     const original = (await load(source)).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
-      const prefix = join(root, `${name}-O${opt}`);
-      compile(input, prefix + '.abc', 18, opt);
+    for (const api of apis) for (const opt of levels) {
+      const label = `${name}-${api}-O${opt}`;
+      const prefix = join(root, label);
+      compile(input, prefix + '.abc', api, opt);
       execFileSync(structure, [prefix + '.abc', prefix, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(prefix, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
@@ -133,15 +147,15 @@ async function checkOperandStages() {
         assert.equal(record?.source_status, 3);
         continue;
       }
-      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const recovered = (await load(readFileSync(join(prefix, record.source), 'utf8'))).run;
       for (const branch of [false, true]) for (const replacement of [false, true]) {
         for (const initialize of [false, true]) {
           for (const fault of [null, 'ready', 'initial', 'getter', 'first', 'actual', 'target', 'coerce',
-            'new snapshot', 'tail', 'invoke']) {
+            'new snapshot', 'tail', 'earlier selection', 'left condition', 'right condition', 'invoke']) {
             const args = [branch, fault, replacement, initialize];
             assert.deepEqual(observeOperandStages(recovered, ...args), observeOperandStages(original, ...args),
-              JSON.stringify({name, opt, branch, fault, replacement, initialize}));
+              JSON.stringify({label, branch, fault, replacement, initialize}));
             comparisons++;
           }
         }
