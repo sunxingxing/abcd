@@ -38,12 +38,23 @@ class AliasQuota {
  private:
   SemanticBudget initial_, left_;
 };
-std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) {
+std::optional<ValueId> StorageCopyInput(const ValueProgram& graph, const ValueOp& op) {
   if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
       !CanErasePureOp(op) || !op.result || op.use_count != 1) return {};
   const auto& use = graph.uses[op.first_use.value];
   const auto* source = std::get_if<ValueId>(&use.operand);
-  if (!source || use.role != OperandRole::kInput || use.purpose != ReadPurpose::kOperand) return {};
+  if (!source || use.life != ValueLife::kLive || use.role != OperandRole::kInput ||
+      use.purpose != ReadPurpose::kOperand) return {};
+  const auto& value = graph.values[source->value];
+  // Keep stronger certified facts on a copy rather than replacing them with
+  // an input whose domain would require a new refinement.
+  const auto admitted = graph.values[op.result->value].domain;
+  if (value.domain.IsEmpty() || value.domain.Join(admitted) != admitted) return {};
+  return *source;
+}
+std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) {
+  const auto source = StorageCopyInput(graph, op);
+  if (!source) return {};
   const auto& value = graph.values[source->value];
   // Phi targets are mutable during parallel edge copies; catch symbols have
   // handler-local scope. Keep their first read in the exact alias graph; the
@@ -53,11 +64,7 @@ std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) 
     if (!std::holds_alternative<ParameterEntry>(*entry) && !std::holds_alternative<ReceiverEntry>(*entry) &&
         !std::holds_alternative<CallableEntry>(*entry)) return {};
   } else if (!std::holds_alternative<OpResult>(value.origin)) return {};
-  // A copy carrying stronger certified facts must not be replaced by a root
-  // with a broader domain. Do not manufacture a guard/refinement here.
-  const auto admitted = graph.values[op.result->value].domain;
-  if (value.domain.IsEmpty() || value.domain.Join(admitted) != admitted) return {};
-  return *source;
+  return source;
 }
 std::optional<ValueId> EnumerationStepTransport(const EvaluationPlan& plan, OpId operation) {
   return plan.for_in && !plan.for_in->step_transports.empty() ?
@@ -287,11 +294,12 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
   std::vector<Copy> copies;
   for (const auto& op : graph.ops) {
     quota.Step();
-    if (op.life != ValueLife::kLive || !op.result || !staged[op.result->value] ||
-        op.use_count != 1 || !std::holds_alternative<ValueCopy>(op.operation) ||
-        !CanErasePureOp(op)) continue;
-    const auto* source = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
-    if (!source || identities[op.result->value] != *source) continue;
+    if (!op.result || !staged[op.result->value]) continue;
+    // The direct copy equation survives a loop's mixed phi/copy component.
+    // Global canonicalization can retain the whole component while these two
+    // reads still have the same input for this proved activation.
+    const auto source = StorageCopyInput(graph, op);
+    if (!source) continue;
     const auto& definition = graph.values[source->value];
     if (!definition.domain.IsLanguage() ||
         (!std::holds_alternative<PhiDefinition>(definition.origin) &&
