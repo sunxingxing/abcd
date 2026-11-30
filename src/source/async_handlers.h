@@ -20,6 +20,7 @@ bool HasAsyncCompletionCatch(const abc::MethodBody& body,
 // Retains only user regions/handlers, mapping exact retained boundaries or a
 // removed RESOLVE immediately preceding its retained RETURN. The removed outer
 // handler entry maps to the new code end, never to a user instruction.
+// Empty protected ranges retain their encoded order and handler indices.
 // removed_copies (sorted original PCs) are protocol-only promise copies; a
 // boundary at one moves to the following original instruction.
 std::optional<FunctionEmitError> RebaseAsyncHandlers(
