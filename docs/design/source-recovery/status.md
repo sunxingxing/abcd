@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料顺序修复 · `f0848/12778 FileCacheTransfer`（2026-11-30）
+
+- 当前主线第一拒绝为异步 `w12`（13112）的工作 PC 2704。
+  `RootExpression` 已核对数值更新结果及其正常完成后的异常快照包装，
+  记录了真实发布赋值。后续 `NumericUpdates` 却按裸表达式编号比较，
+  把写入已证明包装的同一结果当作无归属的额外写入，报 `kSnapshot`。
+- 数值发布消费现有 `OriginalResultDefinition`，继续校验目标符号、
+  原结果、唯一发布、暂存读写和逃逸。异常快照包装的独立检查留在
+  原有结果索引。实现无新图、索引或求解。
+- 88 份独立编译探针中，API 12/24 O2 的四份异步 for-of 在同一
+  首坏点复现并恢复。分别包含循环前 await 和体内 await。76 份旧
+  源码逐字节一致，8 份拒绝保持。常设 12 份 O0/O2 编译变体覆盖
+  inc、dec、成功更新前后抛出及 catch 重新抛出时的迭代器关闭，
+  432 组 Node 轨迹通过。数值更新、结果组合和异常暂存三项 Release
+  单元回归均通过，保留各自的错误归属和缺失暂存反例。
+- 实际文件 28→29 完整、1→0 拒绝，另有 10 条仅结构。28 份旧源码
+  逐字节一致，新源码 11,540 字节通过 Node 语法检查。固定旧记录集
+  的投影构图 799、初始化 797、活跃性 868、关闭求解 4 均未变化。
+  整文件单 worker 约 645→782 毫秒，峰值 RSS 56,737,792→58,441,728
+  字节。本次定向构建使用同一冻结 Release 库替换一个树校验对象。
+  未重跑全量外部语料或 Ark VM 差分。
+- 下一历史失败记录是 `f0852/21057`。
+
+[原始结果发布审计](shape-restrictions-audit.md) ·
+[编译和行为回归](../../../tests/integration/staged_numeric_updates.mjs) ·
+[前后对照](../../../artifacts/decompile/f0823-corrected.B8LJw3Ss/f0848-numeric-stage/verification-summary.log)
+
 ## 仓内顺序修复 · `45084` 的迭代步骤快照（2026-11-30）
 
 - `4790b5ff4983aa621f04ce11ed6da4e3.abc` 的方法 45767 原在 PC 3758

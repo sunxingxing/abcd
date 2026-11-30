@@ -2906,7 +2906,11 @@ class FlowCheck {
       if (const auto* save = std::get_if<AssignmentExpr>(&expression))
         if (const auto* target = std::get_if<SymbolTarget>(&save->target); target && numeric_symbol(target->symbol)) {
           if (saves[target->symbol.value] != id) {
-            Require(publications[target->symbol.value] == save->value &&
+            // The ordinary result proof already checks any exception-save
+            // enclosure and records the raw result published by this write.
+            const auto& publication = flow_.definitions[i];
+            Require(publication && std::holds_alternative<OriginalResultDefinition>(publication->origin) &&
+                publication->binding == target->symbol && publications[target->symbol.value] == publication->input &&
                 !published[target->symbol.value], Error::kSnapshot);
             published[target->symbol.value] = 1;
           }
