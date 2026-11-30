@@ -256,6 +256,7 @@ enum class SemanticError : std::uint8_t {
   kUnprovedPrivateName,
   kUnprovedPrivateNameLifetime,
   kUnprovedPrivateNameObservers,
+  kUnprovedPrivateNameMemberEffects,
 };
 struct SemanticFailure {
   SemanticError kind;

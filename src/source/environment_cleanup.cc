@@ -5,6 +5,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 
 #include "abcd/analysis/detail/register_identities.h"
@@ -38,6 +39,17 @@ class Quota {
   template<class T> void Size(std::vector<T>& values, std::size_t count) {
     Reserve(values,count); Step(count); values.resize(count);
   }
+  template<class T> void Append(std::vector<T>& values, T item) {
+    const auto capacity = values.capacity();
+    if (values.size()==capacity) {
+      const auto extra = capacity/2+1;
+      Require(extra <= std::numeric_limits<std::size_t>::max()-capacity,Error::kResourceLimit);
+      // Charge overlapping allocations, then return storage released by reserve.
+      Reserve(values,capacity+extra);
+      left_.bytes += capacity*sizeof(T);
+    }
+    values.push_back(std::move(item));
+  }
   SemanticBudget Remaining() const { return left_; }
   std::uint64_t Work() const { return initial_.work-left_.work; }
  private:
@@ -49,7 +61,11 @@ const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
   return names ? std::get_if<CreatePrivateNames>(names) : nullptr;
 }
 
-std::vector<PrivateNameClassObservation> FindClassModuleStores(
+struct PrivateClassUses {
+  std::vector<PrivateNameClassObservation> observations;
+  std::vector<PrivateClassDirectUse> unresolved;
+};
+PrivateClassUses FindClassUses(
     const ExceptionFlow& flow, std::size_t module_stores, Quota& owner) {
   if (!module_stores) return {};
   Quota quota(owner.Remaining());
@@ -72,6 +88,9 @@ std::vector<PrivateNameClassObservation> FindClassModuleStores(
   }
   quota.Admit(ssa->AllocatedBytes(),1); quota.Step(ssa_work.Consumed());
   const auto reads = ssa->AllReads();
+  const auto values = ssa->Values();
+  std::vector<std::optional<SsaValueId>> copies;
+  quota.Size(copies,values.size());
   const auto roots = analysis::detail::IndexRegisterIdentities(*ssa,quota,[&](const auto& add) {
     const auto lookup_work = std::bit_width(ssa->Values().size()) + 1;
     for (const auto& read : reads) {
@@ -87,47 +106,120 @@ std::vector<PrivateNameClassObservation> FindClassModuleStores(
         quota.Step(lookup_work);
         const auto write = ssa->Write(arc.target);
         Require(write.has_value(),Error::kOwnership);
+        copies[write->value] = read.value;
         add(read.value,*write);
       }
     }
   });
-  std::vector<PrivateNameClassObservation> result;
-  quota.Reserve(result,module_stores);
+  const auto defining_commit = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
+    const auto* def = std::get_if<InstructionValue>(&values[value.value].origin);
+    if (!def || flow.nodes[def->instruction.value].phase != ExceptionPhase::kCommit) return {};
+    return ExceptionNodeId{def->instruction.value};
+  };
+  const auto instruction = [&](ExceptionNodeId phase) -> const SemanticInstruction& {
+    return flow.instructions[flow.nodes[phase.value].instruction.value];
+  };
+  const auto class_commit = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
+    const auto commit = defining_commit(value);
+    return commit && std::holds_alternative<ClassCreation>(instruction(*commit).operation) ? commit : std::nullopt;
+  };
+  PrivateClassUses result;
+  std::vector<SsaValueId> mixed;
+  std::vector<std::uint8_t> marked;
+  const auto demand_mixed = [&](SsaValueId value) {
+    quota.Step();
+    if (marked.empty()) {
+      quota.Size(marked,values.size());
+      quota.Reserve(mixed,values.size());
+    }
+    if (marked[value.value]) return;
+    marked[value.value] = 1;
+    mixed.push_back(value);
+  };
   for (const auto& read : reads) {
     quota.Step();
-    const auto& observer = flow.nodes[read.instruction.value];
-    if (read.ordinal || observer.phase != ExceptionPhase::kBefore ||
-        !std::holds_alternative<ModuleStore>(flow.instructions[observer.instruction.value].operation)) continue;
+    const ExceptionNodeId observer{read.instruction.value};
+    const auto& op = instruction(observer).operation;
+    if (analysis::detail::RegisterTransport(op)) continue;
     const auto root = roots.roots[read.value.value];
-    if (!root) continue;
-    const auto* defined = std::get_if<InstructionValue>(&ssa->Values()[root->value].origin);
-    if (!defined) continue;
-    const auto& node = flow.nodes[defined->instruction.value];
-    if (node.phase == ExceptionPhase::kCommit &&
-        std::holds_alternative<ClassCreation>(flow.instructions[node.instruction.value].operation))
-      result.push_back({{defined->instruction.value},{read.instruction.value}});
+    if (!root) {
+      demand_mixed(read.value);
+      continue;
+    }
+    const auto commit = class_commit(*root);
+    if (!commit) continue;
+    const auto lookup = [&]() -> std::optional<abc::PoolIndex> {
+      if (read.ordinal || std::get<ClassCreation>(instruction(*commit).operation).kind != abc::ClassKind::kOrdinary)
+        return {};
+      if (const auto* named = std::get_if<NamedRead>(&op); named && named->lookup == PropertyLookup::kObject)
+        return named->name;
+      const auto* scalar = std::get_if<ScalarAssignment>(&op);
+      const auto* property = scalar ? std::get_if<PropertyRead>(&scalar->expression) : nullptr;
+      if (!property || property->lookup != PropertyLookup::kObject) return {};
+      quota.Step(std::bit_width(reads.size())+1);
+      const auto operands = ssa->Reads(observer);
+      if (operands.size()!=2) return {};
+      const auto key = roots.roots[operands[1].value.value];
+      const auto producer = key ? defining_commit(*key) : std::nullopt;
+      if (!producer) return {};
+      const auto* text = std::get_if<StringLoad>(&instruction(*producer).operation);
+      return text && text->kind == PoolTextKind::kString ? std::optional{text->value} : std::nullopt;
+    };
+    quota.Append(result.observations,PrivateNameClassObservation{*commit,observer});
+    // File resolution still has to prove the candidate key is "prototype".
+    quota.Append(result.unresolved,PrivateClassDirectUse{instruction(*commit).pc,instruction(observer).pc,lookup()});
   }
-  if (!result.empty()) {
-    // One static class definition can produce different objects on different
-    // loop visits. Acyclic class commits prove unique execution even if the
-    // rest of the method contains loops or other class creations.
+  // A mixed Phi can still transmit a class. Walk each demanded operand once
+  // over the existing Phi and copy relations, without crossing other effects.
+  const auto phi_work = std::bit_width(ssa->AllInputs().size())+1;
+  for (std::size_t n=0; n<mixed.size(); ++n) {
+    quota.Step();
+    const auto id = mixed[n];
+    if (const auto root = roots.roots[id.value]) {
+      if (const auto commit = class_commit(*root)) {
+        if (!marked[root->value] || id==*root)
+          quota.Append(result.unresolved,PrivateClassDirectUse{instruction(*commit).pc,{},{}});
+        marked[root->value] = 1;
+      }
+    } else if (copies[id.value]) {
+      demand_mixed(*copies[id.value]);
+    } else if (std::holds_alternative<PhiValue>(values[id.value].origin)) {
+      quota.Step(phi_work);
+      for (const auto& input : ssa->Inputs(id)) demand_mixed(input.value);
+    }
+  }
+  if (!result.observations.empty()) {
     auto analyzed = AnalyzeFlowCycles(flow,quota.Remaining());
     const auto* cycles = std::get_if<FlowCycles>(&analyzed);
-    if (!cycles)
-      throw std::get<TreeStructureError>(analyzed) == TreeStructureError::kWorkLimit ?
-          Error::kWorkLimit : Error::kResourceLimit;
+    if (!cycles) {
+      const auto error = std::get<TreeStructureError>(analyzed);
+      throw error==TreeStructureError::kWorkLimit ? Error::kWorkLimit :
+          error==TreeStructureError::kResourceLimit ? Error::kResourceLimit : Error::kOwnership;
+    }
     quota.Step(cycles->work);
-    quota.Step(result.size());
-    std::erase_if(result,[&](const auto& site) { return cycles->cyclic[site.class_commit.value]; });
+    quota.Step(result.observations.size());
+    std::erase_if(result.observations,[&](const auto& site) {return cycles->cyclic[site.class_commit.value];});
   }
+  const auto by_observer = [&](const auto& a, const auto& b) {
+    quota.Step();
+    return std::pair(a.observer,a.class_commit) < std::pair(b.observer,b.class_commit);
+  };
+  std::sort(result.observations.begin(),result.observations.end(),by_observer);
+  result.observations.erase(std::unique(result.observations.begin(),result.observations.end(),
+      [&](const auto& a, const auto& b) {
+        quota.Step();
+        return a.observer==b.observer && a.class_commit==b.class_commit;
+      }),result.observations.end());
   owner.Step(quota.Work());
-  owner.Admit(result.capacity(),sizeof(PrivateNameClassObservation));
+  owner.Admit(result.observations.capacity(),sizeof(PrivateNameClassObservation));
+  owner.Admit(result.unresolved.capacity(),sizeof(PrivateClassDirectUse));
   return result;
 }
 
 std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flow,
     const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
-    std::size_t creation_count, std::size_t module_stores, Quota& quota) {
+    std::size_t creation_count, std::size_t module_stores,
+    std::vector<PrivateClassDirectUse>& direct_uses, Quota& quota) {
   struct Site { ExceptionNodeId before; const PushEnvironment* frame; };
   std::vector<Site> sites;
   quota.Reserve(sites,creation_count);
@@ -154,12 +246,14 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   for (const auto& site : sites)
     for (std::uint16_t slot = 0; slot < site.frame->slots; ++slot)
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
-  const auto class_observers = FindClassModuleStores(flow,module_stores,quota);
+  auto class_uses = FindClassUses(flow,module_stores,quota);
   auto writes = Take<EnvironmentSlotWrites>(
-      AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_observers));
+      AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
   std::vector<std::pair<ExceptionNodeId,abc::CodeOffset>> publications;
   quota.Reserve(publications,writes.observed_installations.size());
+  std::vector<std::pair<abc::CodeOffset,abc::CodeOffset>> covered;
+  quota.Reserve(covered,writes.observed_installations.size());
   for (const auto& event : writes.observed_installations) {
     quota.Step();
     const auto phase = before[flow.nodes[event.commit.value].instruction.value];
@@ -168,8 +262,26 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
         [&](const auto& site, ExceptionNodeId id) { quota.Step(); return site.installation < id; });
     if (origin == writes.private_classes.end() || origin->installation != *phase ||
         origin->frame != event.frame || origin->class_commit != event.observation.class_commit) continue;
-    publications.emplace_back(*phase,flow.instructions[flow.nodes[event.observation.observer.value].instruction.value].pc);
+    const auto& observer = flow.instructions[flow.nodes[event.observation.observer.value].instruction.value];
+    const auto& klass = flow.instructions[flow.nodes[event.observation.class_commit.value].instruction.value];
+    covered.emplace_back(klass.pc,observer.pc);
+    if (std::holds_alternative<ModuleStore>(observer.operation)) publications.emplace_back(*phase,observer.pc);
   }
+  std::sort(covered.begin(),covered.end(),[&](const auto& a, const auto& b) { quota.Step(); return a < b; });
+  std::erase_if(class_uses.unresolved,[&](const auto& item) {
+    quota.Step();
+    return item.observer && std::binary_search(covered.begin(),covered.end(),std::pair(item.class_site,*item.observer),
+        [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
+  });
+  std::sort(class_uses.unresolved.begin(),class_uses.unresolved.end(),[&](const auto& a, const auto& b) {
+    quota.Step();
+    return std::tuple(a.class_site,a.prototype_key,a.observer) < std::tuple(b.class_site,b.prototype_key,b.observer);
+  });
+  // Retain only unresolved uses. Keep the larger intermediate vector local
+  // so the cleanup proof does not retain storage for covered observations.
+  quota.Reserve(direct_uses,class_uses.unresolved.size());
+  quota.Step(class_uses.unresolved.size());
+  direct_uses.assign(class_uses.unresolved.begin(),class_uses.unresolved.end());
   std::sort(publications.begin(),publications.end(),[&](const auto& a, const auto& b) {
     quota.Step(); return a < b;
   });
@@ -379,8 +491,10 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     result.bytes_ = sizeof(EnvironmentCleanup) + result.handlers_.capacity()*sizeof(CleanupHandler) + result.pops_.capacity()*sizeof(CleanupPop) +
         result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     if (frames) {
-      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,quota);
+      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,
+                                                  result.direct_class_uses_,quota);
       result.bytes_ += result.private_names_.capacity()*sizeof(PrivateNamePreparation);
+      result.bytes_ += result.direct_class_uses_.capacity()*sizeof(PrivateClassDirectUse);
       for (const auto& site : result.private_names_) {
         quota.Step(); result.bytes_ += site.direct_domains.capacity()*sizeof(ValueKinds);
         result.bytes_ += site.module_stores.capacity()*sizeof(abc::CodeOffset);
@@ -396,6 +510,13 @@ const PrivateNamePreparation* EnvironmentCleanup::PrivateNamesAt(abc::CodeOffset
   const auto site = std::lower_bound(private_names_.begin(),private_names_.end(),pc,
       [](const auto& item, abc::CodeOffset value) { return item.installation.value < value.value; });
   return site != private_names_.end() && site->installation == pc ? &*site : nullptr;
+}
+std::span<const PrivateClassDirectUse> EnvironmentCleanup::PrivateClassUsesAt(abc::CodeOffset pc) const {
+  const auto first = std::lower_bound(direct_class_uses_.begin(),direct_class_uses_.end(),pc,
+      [](const auto& item, abc::CodeOffset value) { return item.class_site < value; });
+  const auto last = std::upper_bound(first,direct_class_uses_.end(),pc,
+      [](abc::CodeOffset value, const auto& item) { return value < item.class_site; });
+  return {first,last};
 }
 bool OnlyEnvironmentCleanupHandlers(const abc::MethodBody& body) {
   for (const auto& handler : body.handlers) {

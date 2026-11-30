@@ -30,10 +30,11 @@ enum class Publication {
   kNone, kAfterPop, kCopiedPhi, kMixedPhi, kBeforeInstall, kDifferentClass,
   kRepeatedClass, kUnrelatedLoop
 };
+enum class ReceiverUse { kNone, kNamed, kComputed, kLateNamed, kValue };
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
 abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
-    Publication publication = Publication::kNone) {
+    Publication publication = Publication::kNone, ReceiverUse use = ReceiverUse::kNone) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr unsigned kByteBits = 8;
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -44,6 +45,17 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
     bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,1,0,2,0,0,0,0});
   };
   const auto store_module = [&] { bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),0}); };
+  const auto observe = [&] {
+    constexpr std::uint8_t key = 9;
+    bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),1});
+    if (use == ReceiverUse::kComputed)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_STR_ID16),key,0,op(abc::Opcode::kLDOBJBYVALUE_IMM8_V8),0,1});
+    else if (use == ReceiverUse::kValue)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kTYPEOF_IMM8),0});
+    else
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,key,0});
+    bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
+  };
   for (unsigned i = 0; i < count; ++i) {
     if (mutation != Mutation::kOuterPop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     if (mutation == Mutation::kDoublePop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
@@ -53,6 +65,7 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       if (mutation == Mutation::kPrivateOverwrite)
         bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
     }
+    if (use != ReceiverUse::kNone && use != ReceiverUse::kLateNamed) observe();
     if (publication == Publication::kBeforeInstall) store_module();
     const auto begin = static_cast<std::uint32_t>(bytes.size());
     if (mutation == Mutation::kPrivateCreate || mutation == Mutation::kPrivateClass ||
@@ -61,6 +74,7 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       bytes.insert(bytes.end(), {static_cast<std::uint8_t>(create), static_cast<std::uint8_t>(create >> kByteBits),
           1, 0, 0, 0});
     } else {
+      if (use == ReceiverUse::kLateNamed) observe();
       bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
     }
     tries.push_back({{begin},static_cast<std::uint32_t>(bytes.size()-begin),i,1});
@@ -129,6 +143,22 @@ int main(int argc, char** argv) {
         if (!site) continue;
         for (const auto observer : site->module_stores)
           std::cout << site->installation.value << ' ' << site->class_site.value << ' ' << observer.value << '\n';
+      }
+      return 0;
+    }
+    if (argc == 4 && std::string_view(argv[3]) == "private-direct-uses") {
+      for (const auto& instruction : body.instructions) {
+        const auto* site = cleanup.PrivateNamesAt(instruction.offset);
+        if (!site) continue;
+        for (const auto& use : cleanup.PrivateClassUsesAt(site->class_site)) {
+          std::cout << site->installation.value << ' ' << site->class_site.value << ' ';
+          if (use.observer) std::cout << use.observer->value;
+          else std::cout << '?';
+          std::cout << ' ';
+          if (use.prototype_key) std::cout << use.prototype_key->value;
+          else std::cout << '?';
+          std::cout << '\n';
+        }
       }
       return 0;
     }
@@ -299,6 +329,28 @@ int main(int argc, char** argv) {
         publication == Publication::kCopiedPhi || publication == Publication::kUnrelatedLoop;
     test::Check(expected ? site->module_stores.size() == 1 && site->module_stores.front() == store->offset
                          : site->module_stores.empty());
+    if (publication == Publication::kMixedPhi) {
+      const auto uses = proof.PrivateClassUsesAt(site->class_site);
+      test::Check(uses.size() == 1 && !uses.front().observer && !uses.front().prototype_key);
+    }
+  }
+  for (const auto use : {ReceiverUse::kNamed,ReceiverUse::kComputed,ReceiverUse::kLateNamed,ReceiverUse::kValue}) {
+    const auto body = Body(1,Mutation::kPrivateClass,Publication::kAfterPop,use);
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,0,{false,false,false,false}));
+    const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+    test::Check(std::holds_alternative<EnvironmentCleanup>(result));
+    const auto& proof = std::get<EnvironmentCleanup>(result);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site && site->module_stores.size() == 1);
+    const auto uses = proof.PrivateClassUsesAt(site->class_site);
+    if (use == ReceiverUse::kLateNamed) {
+      test::Check(uses.empty());
+    } else {
+      test::Check(uses.size() == 1 && uses.front().observer &&
+          uses.front().observer->value < site->installation.value);
+      test::Check(use == ReceiverUse::kValue ? !uses.front().prototype_key :
+          uses.front().prototype_key == abc::PoolIndex{9});
+    }
   }
   {
     const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));

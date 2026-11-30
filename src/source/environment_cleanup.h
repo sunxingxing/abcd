@@ -34,6 +34,13 @@ struct PrivateNamePreparation {
   // Does not cover earlier escapes, transitive observers, or indirect writes.
   std::vector<abc::CodeOffset> module_stores;
 };
+// A direct use for which the original slot SSA cannot prove a completed
+// installation. A key candidate carries no proof of its file spelling.
+struct PrivateClassDirectUse {
+  abc::CodeOffset class_site;
+  std::optional<abc::CodeOffset> observer;
+  std::optional<abc::PoolIndex> prototype_key;
+};
 
 // Proves catch-all, local-environment-only cleanup followed by an unchanged
 // pending-exception throw to the caller. Builds original exception topology and
@@ -61,6 +68,7 @@ class EnvironmentCleanup {
   // Handler acc<->register moves around the pops (optimizer form).
   std::span<const analysis::InstructionId> Moves() const { return moves_; }
   const PrivateNamePreparation* PrivateNamesAt(abc::CodeOffset) const;
+  std::span<const PrivateClassDirectUse> PrivateClassUsesAt(abc::CodeOffset) const;
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -73,6 +81,7 @@ class EnvironmentCleanup {
   std::vector<CleanupPop> pops_;
   std::vector<analysis::InstructionId> moves_;
   std::vector<PrivateNamePreparation> private_names_;
+  std::vector<PrivateClassDirectUse> direct_class_uses_;
   std::size_t bytes_ = 0;
   std::uint64_t work_ = 0;
 };
