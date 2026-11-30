@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 隐藏初始化器的捕获来源（2026-12-01）
+
+- 普通类实例初始化器的准备原先只留下隐藏槽号。`EnvironmentCleanup` 现在
+  在已有 home 解析和槽版本核对匹配时，把成员创建位置、写入位置、方法池索引
+  和创建时到所属类环境的深度一并交给后续恢复。沿用原始寄存器 SSA 的身份和
+  `EnvironmentFrames` 的祖先查询，没有新增构图或求解。
+- 同一机制核对同帧创建和在子帧创建后搬运到类槽两种情况，分别保留深度 0、1。
+  写入另一环境、可被普通读取、在安装前被替换，或同一动态帧在发布后被重写时，
+  原有反例仍无证书。真样本 `98993` 中类创建 PC 61，成员创建 PC 128，
+  PC 133 写入槽 3，PC 135 安装私有名。池索引映射到方法 `99407`，捕获深度为 0。
+- 这份证据确认槽中的函数对象来源。仍需在 `99217` 的构造器调用和 `99407`
+  的实例字段定义处核对接收者及执行次序，再把私有字段引用接到源码树。
+  `yocto-queue` 仍为部分恢复。
+- Release 定向回归 9 项通过。对该 ABC 的 257 条记录，各用 1 和 8 worker
+  导出。两组的 245 完整、11 仅结构、1 部分，以及 246 份源码和 23 个阶段
+  的调用及校验次数均与已有基线一致。两组耗时 2.371 秒和 1.239 秒，峰值 RSS
+  47,644,672 和 70,582,272 字节。未重跑语料全量。
+
+[Release 定向回归](../../../artifacts/decompile/repo-dynamic-097-retained-member-evidence/ctest.log) ·
+[实际成员来源](../../../artifacts/decompile/repo-dynamic-097-retained-member-evidence/member.txt) ·
+[单文件导出对比](../../../artifacts/decompile/repo-dynamic-097-retained-member-evidence/compare.txt) ·
+[私有名设计](private-names.md)
+
 ## 外部动态语料 · f0975 脚本入口清理和类成员全局归属（2026-12-01）
 
 - **首个失败。** `f0973`、`f0974` 当前分别为 99/21 和 22/9（完整/仅结构）。

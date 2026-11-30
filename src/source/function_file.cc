@@ -281,8 +281,8 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               case ClassDirectUses::kMemberReceivers:
                 // Member home/receiver identity leaves key evaluation, method
                 // lifetimes, and indirect capture effects to the source owner.
-                if (site->retained_member_slot) {
-                  const auto slot = site->retained_member_slot->value;
+                if (site->retained_member) {
+                  const auto slot = site->retained_member->slot.value;
                   const auto end = std::size_t{window->first.value}+window->fields+window->methods+
                       window->instance_brand.has_value();
                   if (slot>=window->first.value && slot<end) {
