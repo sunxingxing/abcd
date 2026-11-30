@@ -502,15 +502,17 @@ void OrdinarySequences() {
   for (const unsigned count : {1, 200, 201, 400, 800}) {
     ValueProgram graph;
     for (unsigned b = 0; b < count; ++b) {
-      WorkBlock block{{b}, 1, {static_cast<std::uint32_t>(graph.edges.size())}, static_cast<std::uint8_t>(b != 0)};
+      const bool successor = count > 1 && b != 1;
+      WorkBlock block{{b}, 1, {static_cast<std::uint32_t>(graph.edges.size())}, static_cast<std::uint8_t>(successor)};
       ValueOp op{}; op.block = {b}; op.operation = ValueNop{};
       graph.ops.push_back(op); graph.blocks.push_back(block);
-      if (b) graph.edges.push_back({{b}, {b-1}, FlowEdgeKind::kTaken, 0});
+      if (successor) graph.edges.push_back({{b}, {b ? b - 1 : count - 1}, FlowEdgeKind::kTaken, 0});
     }
     EvaluationPlan plan{}; plan.flow = EvaluationFlow::kNormal;
     TreeCheckBudget measured(kBudget); const EvaluationSequence sequence(graph, plan, measured);
     test::Check(sequence.Groups() == 1 && sequence.End(0) == count);
-    for (unsigned i = 0; i < count; ++i) test::Check(sequence.At(i) == OpId{count-1-i});
+    test::Check(sequence.At(0) == OpId{0});
+    for (unsigned i = 1; i < count; ++i) test::Check(sequence.At(i) == OpId{count - i});
     TreeCheckBudget exact({measured.Bytes(), measured.Work()});
     const EvaluationSequence replay(graph, plan, exact);
     test::Check(replay.Groups() == sequence.Groups() && replay.End(0) == sequence.End(0));
@@ -528,20 +530,20 @@ void OrdinarySequences() {
     bundle.schedule.steps.push_back({ValueId{0}, ValueOperand{SpecialValue::kUndefined}});
     plan.phis->bundles.push_back(bundle);
     TreeCheckBudget copied(kBudget); const EvaluationSequence split(graph, plan, copied);
-    test::Check(split.Groups() == 2 && !split.Before({1}, {0}));
+    test::Check(split.Groups() == 2 && !split.Before({0}, {count - 1}));
     plan.phis.reset();
     auto entered = graph;
     entered.blocks.back().edge_count = 2;
-    entered.edges.push_back({{count-1}, {0}, FlowEdgeKind::kFallthrough, 1});
+    entered.edges.push_back({{count - 1}, {1}, FlowEdgeKind::kFallthrough, 1});
     TreeCheckBudget external(kBudget); const EvaluationSequence entry(entered, plan, external);
-    test::Check(!entry.Before({1}, {0}));
-    // Close the chain into a cycle: no operation can be moved to a different
-    // iteration merely because each block has one predecessor and successor.
-    graph.blocks[0].first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
-    graph.blocks[0].edge_count = 1;
-    graph.edges.push_back({{0}, {count-1}, FlowEdgeKind::kTaken, 0});
+    test::Check(!entry.Before({2}, {1}));
+    // Close the chain through MethodEntry. Every operation can be ordered
+    // within one visit, with no ordering proof from the latch to the header.
+    graph.blocks[1].first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
+    graph.blocks[1].edge_count = 1;
+    graph.edges.push_back({{1}, {0}, FlowEdgeKind::kTaken, 0});
     TreeCheckBudget cyclic(kBudget); const EvaluationSequence cycle(graph, plan, cyclic);
-    test::Check(cycle.Groups() == count && !cycle.Before({1}, {0}));
+    test::Check(cycle.Groups() == 1 && cycle.Before({0}, {1}) && !cycle.Before({1}, {0}));
   }
 }
 

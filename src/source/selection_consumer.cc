@@ -16,9 +16,12 @@ SelectionCorridors::SelectionCorridors(const ValueProgram& graph,TreeCheckBudget
     budget.Array(incoming, graph.blocks.size()); budget.Array(next, graph.blocks.size());
     budget.Array(predecessors, graph.blocks.size()); budget.Array(visited, graph.blocks.size());
     for (const auto& edge : graph.edges) { budget.Step(); ++incoming[edge.target.value]; }
+    // The normal importer places MethodEntry at block zero, with no stored
+    // edge for that path. A sole backedge cannot connect across iterations.
+    if (graph.phases.empty() && !incoming.empty()) ++incoming.front();
     // A sole ordinary successor and sole incoming edge prove equal execution
     // counts along a linear corridor. Edge polarity and physical block order
-    // do not define it. Resume/exception transfers and closed cycles stay out.
+    // do not define it. Resume/exception transfers and unentered cycles stay out.
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
       budget.Step(); const auto& block = graph.blocks[b];
       if (block.edge_count != 1) continue;
