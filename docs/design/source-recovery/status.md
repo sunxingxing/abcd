@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料顺序修复 · `f0823/12409 TaskSchedulerManager`（2026-11-30）
+
+- `commonHandleInterruptEvent`（方法 13693）在 PC 21 读取
+  `buildResult`，在 PC 120 使用原接收者调用。第二个参数要先动态导入，
+  在成功恢复后读模块属性、调用另一方法并再次等待。已通过类型检查的
+  导入动作漏出分阶段表达式的能力分类，导入作业无法进入统一的原效果
+  区间，外层引用因此无法按原顺序恢复。无导入的单次和两次挂起均在
+  O0/O2 原样通过，同一缺口也发生在首个参数读模块绑定和静态类方法中。
+- `PhaseCorridors` 复用已有导入语义和 `DynamicImportExpr`，使 Promise
+  的 Commit 进入同一有序表达式证明。读取接收者、实参求值、调用
+  以及各 await 恢复与异常仍独立核验。没有新增图、求解或导入合约。
+  新编译 O0/O2 夹具既覆盖普通调用、try/catch 和构造，也用独立副作用
+  阻止移动 Promise 的语句。原二进制拒绝，两版新输出通过 56 组 Node
+  轨迹，分别核对 getter、接收者、导入加载、调用与异常对象。保留 V10
+  原有两项 Ark 执行差异。动态导入源码、200–800 扩展和数组解构 3 项
+  Release CTest 通过。
+- `f0823` 现有 21 完整、10 仅结构、1 拒绝。新恢复 18,601 字节
+  通过 Node 语法检查。20 份旧源码中 19 份逐字节一致，7105 的
+  `report` 方法只重编号了内部临时变量。匹配旧 20 条的单 worker
+  投影构图 789、初始化求解 761、活跃求解 1,093、关闭求解 67、
+  完成端口求解 10 均未变化。整文件 8 worker 单轮导出阶段
+  190→248 毫秒，峰值 RSS 64,831,488→61,210,624 字节。全文件额外
+  构图和初始化来自这次得以完成的记录。真实 Ark VM 未执行。
+  下一条为 `f0823/16646`，方法 16971 的 PC 356 停在迭代器关闭。
+
+[导入时序证明](isa-v10-recovery.md#dynamic-import) ·
+[调用和构造轨迹](../../../tests/integration/dynamic_import_operands.mjs) ·
+[真实输入对照](../../../artifacts/decompile/f0823-corrected.B8LJw3Ss/f0823-next-12409/verification-summary.log)
+
 ## 仓内顺序修复 · `SearchIntentExecutor/20634` 的数组解构关闭出口（2026-11-30）
 
 - 仓内第 75 个动态文件 `3997358da760843e15b45132e9d50c30.abc`

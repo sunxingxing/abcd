@@ -54,6 +54,9 @@ bool PhaseCorridors::Expression(const ValueOperation& operation) {
       // inside the same no-copy corridor, effect suffix and catch snapshot;
       // environment barriers and the final-root epoch check remain binding.
       std::holds_alternative<ValueFunctionCreation>(operation) ||
+      // The import action queues one job and produces its promise at Commit.
+      // The job can reject later; only a separate await suspends this frame.
+      std::holds_alternative<ValueDynamicImport>(operation) ||
       std::holds_alternative<ValueInvoke>(operation) ||
       std::holds_alternative<ValueConstruct>(operation) ||
       std::holds_alternative<ValueConstructApply>(operation);

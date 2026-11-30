@@ -62,6 +62,44 @@
         124,
         189
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/dynamic_import/operands.js",
+      "path": "tests/fixtures/isa/dynamic_import/operands-O0.abc",
+      "sha256": "58553737350f186c062b9975b614823ccde44a0c9591999c4436e69b69f60ee4",
+      "source_sha256": "8ec6102488455679a6d723126ff4b268cfa77f58a0ff3b3bd2cba8ec3d75de66",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=dynamicImportOperands",
+        "--source-file=operands.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/dynamic_import/operands-O0.abc",
+        "tests/fixtures/isa/dynamic_import/operands.js"
+      ],
+      "profile": 5
+    },
+    {
+      "source": "tests/fixtures/isa/dynamic_import/operands.js",
+      "path": "tests/fixtures/isa/dynamic_import/operands-O2.abc",
+      "sha256": "75c27309bf8e6b7a0d978b4581e764c269419e92f063b8a2d338e31720799397",
+      "source_sha256": "8ec6102488455679a6d723126ff4b268cfa77f58a0ff3b3bd2cba8ec3d75de66",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=dynamicImportOperands",
+        "--source-file=operands.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/dynamic_import/operands-O2.abc",
+        "tests/fixtures/isa/dynamic_import/operands.js"
+      ],
+      "profile": 5
     }
   ]
 }

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """V10 import promise: one specifier, one job, caller versus rejection exits."""
-import json,subprocess,sys,tempfile,unittest
+import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
-BUILD=ROOT/'build/regression';FIX=ROOT/'tests/fixtures/isa/dynamic_import'
+ABC_STRUCTURE=Path(os.environ.get('ABCD_STRUCTURE',ROOT/'build/regression'/'abc_structure'))
+FIX=ROOT/'tests/fixtures/isa/dynamic_import'
 class Imports(unittest.TestCase):
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -13,11 +14,12 @@ class Imports(unittest.TestCase):
    root=Path(d)
    for i,e in enumerate(manifest['fixtures']):
     abc=ROOT/e['path'];source=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-    out=root/str(i);subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/str(i);subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source','--debug-artifacts'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
-    observed=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/dynamic_import.mjs',source,emitted],text=True))
-    record_node(abc,out,source,__file__,observed['cases'],BUILD/'abc_structure',exclusions=observed['exclusions'],dependencies=[ROOT/'tests/integration/dynamic_import.mjs'])
+    harness=ROOT/'tests/integration'/('dynamic_import_operands.mjs' if source.name=='operands.js' else 'dynamic_import.mjs')
+    observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True))
+    record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,exclusions=observed['exclusions'],dependencies=[harness])
  def test_scale(self):
   compiler=json.loads((FIX/'manifest.json').read_text())['compiler']
   with tempfile.TemporaryDirectory() as d:
@@ -25,7 +27,7 @@ class Imports(unittest.TestCase):
    for n in (200,201,400,800):
     source=root/(str(n)+'.js');abc=source.with_suffix('.abc');source.write_text('export function run(x){return ['+','.join(['import(x)']*n)+'];}')
     subprocess.run([compiler,'--module','--merge-abc','--extension=js','--record-name=scaleImport','--output='+str(abc),source],check=True,capture_output=True)
-    out=root/(str(n)+'-out');subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/(str(n)+'-out');subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source','--debug-artifacts'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
     subprocess.run(['node','--input-type=module','-e',r'''
