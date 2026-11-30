@@ -30,6 +30,7 @@ void Verify(abc::ProfileId profile, std::size_t count, bool snapshot) {
   const auto checked = prove();
   test::Check(std::holds_alternative<SemanticProof>(checked));
   const auto& proof = std::get<SemanticProof>(checked);
+  test::Check(proof.module_reads.capacity() == 0 && proof.captured_reads.capacity() == 0);
   test::Check(proof.environments.before.size() == body.instructions.size());
   test::Check(proof.environments.before[0].has_value());
   for (std::size_t i = dead.value; i < body.instructions.size(); ++i)

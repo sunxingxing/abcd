@@ -67,3 +67,19 @@ This is deliberately a whole-frontier analysis: an unrelated effect after any
 local allocation can prevent a later cell from qualifying. More precise escape
 analysis could admit it, but no current proof is silently weakened. Existing
 normal-prefix shape restrictions are unchanged by this phase implementation.
+## Empty module initialization state
+
+The ordinary and phased readers need a creation snapshot only when an
+incoming initialized module slot or a `ModuleStore` can contribute a fact.
+The validated instruction visits already distinguish those stores. With an
+empty entry and no stores, all creation queries yield the empty set on both
+normal and exceptional exits. The readers omit the state solver and its
+topology in that case. Creation identity, raw-load proof, and effect or
+exception correspondence retain their existing checks. A nonempty entry or
+a local store continues through the original all-path initialization solver.
+
+Normal semantic validation reserves returned module and capture read ledgers
+from its checked instruction and lexical binding censuses. Capacity scales
+with possible observations. The transient language-input list is bounded by
+the same censuses and the method length. Exact reads, encoded guards, and
+reachability still determine each retained proof entry.
