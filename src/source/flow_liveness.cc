@@ -66,6 +66,16 @@ std::variant<LivenessResult,TreeStructureError> Solve(
         budget.Step();add({*point,*flow.events[point->value].read});
       }
     };
+    const auto retain_definition = [&](FlowDefinitionId id, const FlowEvent& event) {
+      auto& live = result.liveness.live_definitions[id.value];
+      if (live) return;
+      live = 1;
+      if (const auto& input = flow.definitions[id.value].input) {
+        RequireTree(input->point.value < flow.events.size() && input->binding.value < flow.bindings.size(), Error::kOwnership);
+        add({input->point, input->binding});
+      }
+      if (roots == Roots::kObservable && event.discarded) retain(*event.discarded);
+    };
     for(std::size_t i=0;i<flow.events.size();++i) {
       budget.Step();const auto& event=flow.events[i];if(!event.read)continue;
       // Implicit value transport is demanded by its destination definition,
@@ -78,6 +88,17 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     }
     if(roots==Roots::kObservable)for(std::size_t i=0;i<flow.discarded.size();++i) {
       budget.Step();if(flow.discarded[i].effect==ExpressionEvaluation::kRequired)retain({static_cast<std::uint32_t>(i)});
+    }
+    // A checked result snapshot remains a write obligation when the normal
+    // value is unused. Reuse the physical commit already indexed for counts.
+    if (roots == Roots::kObservable) for (const auto& boundary : flow.result_stage_boundaries) {
+      budget.Step();
+      if (!boundary.write) continue;
+      RequireTree(boundary.point.value < flow.events.size(), Error::kOwnership);
+      const auto& event = flow.events[boundary.point.value];
+      RequireTree(event.definition && event.definition->value < flow.definitions.size() &&
+          flow.definitions[event.definition->value].point == boundary.point, Error::kOwnership);
+      retain_definition(*event.definition, event);
     }
     if(roots==Roots::kObservable)for(const auto& point:flow.original_exception_evaluations) {
       budget.Step();if(!point)continue;
@@ -108,14 +129,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
           continue;
         }
         if(definition&&flow.definitions[definition->value].binding==fact.binding) {
-          if(!result.liveness.live_definitions[definition->value]) {
-            result.liveness.live_definitions[definition->value]=1;
-            if(const auto& input=flow.definitions[definition->value].input) {
-              RequireTree(input->point.value<flow.events.size()&&input->binding.value<flow.bindings.size(),Error::kOwnership);
-              add({input->point,input->binding});
-            }
-            if(roots==Roots::kObservable && event.discarded)retain(*event.discarded);
-          }
+          retain_definition(*definition, event);
         } else add({predecessor,fact.binding});
       }
     }

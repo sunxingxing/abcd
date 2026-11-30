@@ -304,7 +304,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (normal) {
       const auto* physical = std::get_if<OriginalResultDefinition>(&definition.original->origin);
       need(physical && physical->operation == normal->operation && physical->value == normal->value &&
-          stage.entry == normal->operation && stage.root == expected->input);
+          definition.value == physical->operand && stage.entry == normal->operation && stage.root == expected->input);
       const auto result = FindFlowOriginalResult(flow, normal->operation);
       need(result && result->commit && result->value == normal->value && result->expression == expected->input &&
           result->expression == definition.original->input && definition.original->binding == expected->binding);

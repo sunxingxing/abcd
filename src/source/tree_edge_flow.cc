@@ -160,7 +160,8 @@ void TreeEdgeFlow::BindResults() {
     Bind(flow_.catch_slots[write.slot.value], symbol, TemporaryReason::kExceptionSnapshot);
     Require(!flow_.definitions[expression.value], TreeFlowError::kSnapshot);
     flow_.definitions[expression.value] = OriginalSourceDefinition{
-        OriginalResultDefinition{write.producer, write.value}, symbol, *flow_.expressions[write.producer.value]};
+        OriginalResultDefinition{write.producer, write.value, assignment.value},
+        symbol, *flow_.expressions[write.producer.value]};
   }
 }
 
