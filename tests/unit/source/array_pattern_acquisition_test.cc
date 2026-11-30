@@ -361,9 +361,44 @@ void CallSnapshot(const char* path) {
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 
+void ParameterBinding(const char* path) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::find_if(index.methods.begin(), index.methods.end(),
+      [](const auto& candidate) { return candidate.name.ends_with("swap"); });
+  Check(method != index.methods.end() && method->code.has_value());
+  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(type.value)));
+  auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  const auto fold = [&] {
+    return source::NormalizeArrayPatterns(body, {}, frame, names, analysis::SemanticBudget{}.bytes);
+  };
+  const auto original = std::get<source::ArrayPatternBody>(fold());
+  Check(original.folds.size() == 1 && original.sites.size() == 4);
+  std::vector<abc::DecodedInstruction*> writes;
+  for (auto& site : body.instructions)
+    if (site.offset >= original.folds.front().begin && site.offset < original.folds.front().end &&
+        site.decoded.opcode == abc::Opcode::kSTA_V8 &&
+        site.decoded.operands[0].raw_bits == frame.first_parameter.value)
+      writes.push_back(&site.decoded);
+  Check(writes.size() == 2 && frame.parameters >= 2 && frame.function.has_value());
+
+  // The exhausted route must still assign to the same declared parameter.
+  writes.back()->operands[0].raw_bits = frame.first_parameter.value + 1;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  // Matching writes on both routes do not make a hidden slot declarable.
+  for (auto* write : writes) write->operands[0].raw_bits = frame.function->value;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+}
+
 int main(int argc, char** argv) {
-  Check(argc == 4);
+  Check(argc == 5);
   Acquisition(argv[1]);
   AsyncSnapshot(argv[2]);
   CallSnapshot(argv[3]);
+  ParameterBinding(argv[4]);
 }
