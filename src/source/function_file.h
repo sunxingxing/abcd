@@ -20,6 +20,11 @@ struct BoundPrivateFieldUse {
   std::uint16_t field;
   PrivateReceiver receiver;
 };
+struct PrivateClassSignature {
+  abc::CodeOffset creation;
+  abc::MethodPosition constructor;
+  std::uint32_t parameters;
+};
 struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;
@@ -30,6 +35,7 @@ struct RecordPrefixGap {
   bool private_slots_preserved_by_captures = false;
   bool private_slots_preserved_by_entry = false;
   std::vector<BoundPrivateFieldUse> private_field_uses;
+  std::optional<PrivateClassSignature> class_signature;
 };
 struct FileFunction {
   abc::MethodBody body;

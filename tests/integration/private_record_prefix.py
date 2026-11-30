@@ -29,6 +29,11 @@ sources = {
               "export { Hidden as default };\n",
     "getter_only": prefix + private_class.replace("read()", "get secret()") +
                    "export { Hidden as default };\n",
+    "signatures": prefix + private_class.replace("  read()", """  static async fetch(value) { return value; }
+  defaulted(value = 7) { return value; }
+  variadic(...values) { return values.length; }
+  "name*/safe"() { return 7; }
+  read()""") + "export { Hidden as default };\n",
     "same_receiver": prefix + private_class.replace("read() { return this.#secret; }", """read(test) {
     let receiver;
     if (test) receiver = this; else receiver = this;
@@ -75,6 +80,7 @@ def check_ordinary_observer(abc, output, record, slot):
     recovered, = [row for row in manifest["records"] if row["entity"] == record["entity"]]
     contents = (target / recovered["incomplete_source"]).read_text(encoding="utf-8")
     assert "Recovered instance field declarations" not in contents, contents
+    assert "Recovered class signatures" not in contents, contents
     assert observe_module(target / recovered["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
 
 
@@ -152,6 +158,17 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             on_receiver = 1 if name == "mixed_receiver" else bound
             assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
             assert "Recovered instance field declarations" in contents, contents
+            assert "Recovered class signatures for Hidden" in contents and "  constructor();" in contents, contents
+            if name in {"closed", "signatures"}:
+                assert "  read();" in contents, contents
+            if name in {"same_receiver", "mixed_receiver"}:
+                expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
+                assert expected in contents, contents
+            if name == "signatures":
+                assert "  static async fetch($arg0);" in contents, contents
+                assert '  "name*\\u002fsafe"();' in contents, contents
+                assert "  defaulted(" not in contents, contents
+                assert "  variadic(" not in contents, contents
             assert "class Visible" in contents and "class Hidden" not in contents, contents
             # Compare the retained public behavior only. The private class and
             # its local export have no synthesized declaration or executable body.

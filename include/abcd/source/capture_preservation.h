@@ -23,6 +23,11 @@ struct CapturedLexicalRead {
   abc::CodeOffset creation;
   analysis::CapturedSlot cell;
 };
+struct BufferedMemberOccurrence {
+  abc::CodeOffset creation;
+  abc::MethodPosition method;
+  std::uint32_t property;
+};
 enum class CaptureDetail { kWrites, kPrivateAccesses };
 struct CapturePreservations {
   std::vector<analysis::CapturePreservation> sites;
@@ -31,12 +36,14 @@ struct CapturePreservations {
   std::vector<CapturedPrivateAccess> private_accesses;
   std::vector<PrivateCaptureTarget> private_targets;
   std::vector<CapturedLexicalRead> lexical_reads;
+  std::vector<BufferedMemberOccurrence> buffered_members;
   std::uint64_t work_units = 0;
   std::size_t AllocatedBytes() const {
     auto bytes = sites.capacity() * sizeof(analysis::CapturePreservation) +
         private_accesses.capacity() * sizeof(CapturedPrivateAccess) +
         private_targets.capacity() * sizeof(PrivateCaptureTarget) +
-        lexical_reads.capacity() * sizeof(CapturedLexicalRead);
+        lexical_reads.capacity() * sizeof(CapturedLexicalRead) +
+        buffered_members.capacity() * sizeof(BufferedMemberOccurrence);
     for (const auto& site : sites)
       bytes += site.writes.capacity() * sizeof(analysis::CapturedSlot);
     return bytes;

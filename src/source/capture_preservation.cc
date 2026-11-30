@@ -139,11 +139,18 @@ class CaptureProof {
         }
       } else if (const auto lifted = analysis::LiftClassCreation(instruction.decoded);
                  std::holds_alternative<analysis::ClassCreation>(lifted)) {
+        const auto first_member = buffered_members_.size();
         if (ClassTargets(constants_.method, std::get<analysis::ClassCreation>(lifted),
-                         [&](auto target) { RootTarget(target); }))
+                         [&](auto target, std::optional<std::uint32_t> property) {
+                           RootTarget(target);
+                           if (detail_ == CaptureDetail::kPrivateAccesses && property)
+                             Append(buffered_members_,BufferedMemberOccurrence{instruction.offset,target,*property});
+                         })) {
           roots_.push_back({instruction.offset, begin, root_targets_.size()});
-        else
+        } else {
           root_targets_.resize(begin);
+          buffered_members_.resize(first_member);
+        }
       } else if (const auto lifted = analysis::LiftPrivateProperty(instruction.decoded, 0);
                  std::holds_alternative<analysis::CreatePrivateNames>(lifted)) {
         if (PrivateTargets(constants_.method, std::get<analysis::CreatePrivateNames>(lifted),
@@ -259,6 +266,8 @@ class CaptureProof {
     const auto repeated = std::ranges::unique(result.lexical_reads,
         [&](auto a, auto b) { Charge(); return a == b; },read_key);
     result.lexical_reads.erase(repeated.begin(),repeated.end());
+    // Raw instructions and the decoded buffer provide occurrence order.
+    result.buffered_members = std::move(buffered_members_);
     result.work_units = initial_work_ - work_;
     return result;
   }
@@ -383,7 +392,7 @@ class CaptureProof {
                     Accept accept) {
     const auto constructor = Target(caller, creation.constructor);
     if (!constructor) return false;
-    accept(*constructor);
+    accept(*constructor, std::nullopt);
     const auto literal = ClassLiteral(caller, creation.literal);
     if (!literal) return false;
     CaptureScratch scratch(bytes_);
@@ -397,13 +406,13 @@ class CaptureProof {
       return false;
     }
     scratch.Take(members->properties.capacity() * sizeof(abc::ClassProperty));
-    for (const auto& property : members->properties) {
+    for (std::uint32_t p = 0; p < members->properties.size(); ++p) {
       Charge();
-      const auto* member = std::get_if<abc::ClassMethod>(&property.value);
+      const auto* member = std::get_if<abc::ClassMethod>(&members->properties[p].value);
       if (!member) continue;
       const auto queued = IndexedTarget(member->target);
       if (!queued) return false;
-      accept(*queued);
+      accept(*queued, p);
     }
     return true;
   }
@@ -731,7 +740,7 @@ class CaptureProof {
         // state. Ordinary lexical stores were accounted for above.
       }
       if (const auto* creation = std::get_if<analysis::ClassCreation>(&site.operation)) {
-        if (!ClassTargets(info.offset, *creation, bind)) return false;
+        if (!ClassTargets(info.offset, *creation, [&](auto member, auto) { bind(member); })) return false;
       }
       if (const auto* child = std::get_if<analysis::FunctionCreation>(&site.operation)) {
         const auto resolved = Target(info.offset, *child);
@@ -760,6 +769,7 @@ class CaptureProof {
   std::vector<Root> roots_;
   std::vector<abc::MethodPosition> root_targets_;
   std::vector<CapturedPrivateAccess> private_accesses_;
+  std::vector<BufferedMemberOccurrence> buffered_members_;
 };
 }  // namespace
 
