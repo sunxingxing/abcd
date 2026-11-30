@@ -9,7 +9,7 @@ enum class ExceptionThrowRefinement : std::uint8_t { kNone, kGuardedNonHole, kGu
 enum class PendingExceptionValues : std::uint8_t { kUnknown, kLanguage };
 enum class ExceptionLoadProof : std::uint8_t {
   kLanguage, kCallerGuardedModule, kCatchGuardedModule, kLexicalResetSnapshot,
-  kSendableClassSlot, kLexicalCarriedSnapshot
+  kSendableClassSlot, kLexicalCarriedSnapshot, kInitializedSendableReceiver
 };
 struct ExceptionLoadFact {
   // Must name the reachable Commit for the corresponding load operation.

@@ -179,11 +179,11 @@ struct OriginalActionRegionId {
 // successful exit have physical source boundaries; internal VM states (such
 // as a pre-guard Hole) must never masquerade as completed language values.
 // The adapter proves membership/order and the native binding reference once.
-enum class OriginalReadKind : std::uint8_t { kModule, kCapture, kCarriedCapture };
+enum class OriginalReadKind : std::uint8_t { kModule, kCapture, kCarriedCapture, kInitializerReceiver };
 struct OriginalActionRegion {
   ExprId expression;
   analysis::OpId entry, exit, result;
-  SymbolId reference;
+  std::optional<SymbolId> reference;
   std::optional<analysis::WorkBlockId> commit;
   OriginalReadKind kind = OriginalReadKind::kModule;
 };

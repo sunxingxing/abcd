@@ -275,11 +275,15 @@ class Preparation {
       for (auto& task : plan.tasks) {
         Step(); operation = task.operation;
         if (task_start > UINT32_MAX) throw FamilyTreeFailure{owner, FamilyTreeError::kResourceLimit};
+        const auto& member = family.members[owner.value];
+        const auto* projection = plan.initialization_projection ? &*plan.initialization_projection : nullptr;
+        if (owner == FileFamily::kRoot && family.sendable_slots && member.class_projection)
+          projection = &*member.class_projection;
         auto prepared = Take<ClassPreparation>(PrepareClassTree(file, header, index, lookup,
             input.roles, input.functions, input.classes, input.creator, task.operation,
             input.identity, globals, left, task.initializer, task.definitions,
             {static_cast<std::uint32_t>(task_start)}, recovery, input.storage, ClassRootBinding::kRequirements,
-            plan.initialization_projection ? &*plan.initialization_projection : nullptr,
+            projection,
             {.lexical_bindings = family.lexical_bindings, .sendable_slots = family.sendable_slots},
             FamilyClassMode::kRetainDescendants));
         Account(prepared);

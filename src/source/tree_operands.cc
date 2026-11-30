@@ -233,14 +233,14 @@ class OperandCheck {
       budget_.Step(std::get<ImplicitConstructorProof>(proof).work);
     }
     if (tree_.parameter_form == ParameterForm::kInvocationRest) {
-      RequireMeaning(constants_.derived_constructor && constants_.forwarding_owner &&
+      RequireMeaning(constants_.derived_constructor && constants_.invocation_owner &&
           &constants_.derived_constructor->values.graph == &graph_ &&
           tree_.identity == constants_.derived_constructor->input.Identity() &&
           tree_.method == constants_.derived_constructor->input.Method(), Error::kOperand);
       // Recompute from the immutable original frame and current working graph;
       // a synthetic parameter or a cached projection is never proof authority.
       const auto checked = ProjectDerivedConstructor(*constants_.derived_constructor,
-          *constants_.forwarding_owner, budget_.Remaining(), constants_.forwarding_captures);
+          *constants_.invocation_owner, budget_.Remaining(), constants_.forwarding_captures);
       if (const auto* error = std::get_if<DerivedProjectionError>(&checked)) {
         if (*error == DerivedProjectionError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == DerivedProjectionError::kWorkLimit) throw Error::kWorkLimit;
@@ -255,10 +255,10 @@ class OperandCheck {
       RequireMeaning(
           constants_.derived_protocol &&
               *tree_.derived_protocol == *constants_.derived_protocol &&
-              constants_.derived_constructor && constants_.forwarding_owner,
+              constants_.derived_constructor && constants_.invocation_owner,
           Error::kOperand);
       auto checked = ProjectDerivedConstructor(
-          *constants_.derived_constructor, *constants_.forwarding_owner,
+          *constants_.derived_constructor, *constants_.invocation_owner,
           budget_.Remaining(), constants_.forwarding_captures, constants_.derived_defaults);
       if (const auto* error = std::get_if<DerivedProjectionError>(&checked)) {
         if (*error == DerivedProjectionError::kResourceLimit)
@@ -786,6 +786,24 @@ class OperandCheck {
                 GuardedPeer(evaluation_, current_) == access->load &&
                 flow_.expressions[access->load->value] == expression, Error::kOperand);
         } else if constexpr (std::is_same_v<T, analysis::SendableLoad>) {
+          if (InitializerReceiverLoad(constants_.invocation_owner, op)) {
+            const auto& owner = *constants_.invocation_owner;
+            RequireMeaning(owner.Target() == tree_.method && owner.Identity() == tree_.identity &&
+                owner.Callable() == tree_.callable && op.result &&
+                op.result->value < graph_.values.size() &&
+                graph_.values[op.result->value].domain.IsLanguage() &&
+                Node<ThisExpr>(expression).owner == tree_.owner &&
+                GuardedInput(evaluation_, current_), Error::kOperand);
+            const auto exit = *GuardedPeer(evaluation_, current_);
+            RequireMeaning(next_capture < original_.action_regions.size() &&
+                flow_.expressions[exit.value] == expression, Error::kOperand);
+            const OriginalActionRegionId region{static_cast<std::uint32_t>(next_capture++)};
+            original_.action_regions[region.value] = {
+                expression, current_, exit, current_, {}, {}, OriginalReadKind::kInitializerReceiver};
+            original_.action_region_members[i] = original_.action_region_members[exit.value] = region;
+            original_.operations[exit.value].initialized_receiver_check = true;
+            return;
+          }
           const auto* binding = std::get_if<SendableModuleReadConstant>(&constants_.operations[i]);
           RequireMeaning(binding && !operation.address.depth.value && binding->slot.value == operation.address.slot.value &&
               binding->domain == tree_.module_domain && GuardedInput(evaluation_, current_), Error::kOperand);

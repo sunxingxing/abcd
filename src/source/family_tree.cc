@@ -3,6 +3,7 @@
 #include "cell_parameter_default.h"
 #include "family_tree.h"
 #include "sendable_module_binding.h"
+#include "receiver_cell.h"
 #include "close_frame_selection.h"
 #include "statement_children.h"
 #include "concurrent_boundary.h"
@@ -276,7 +277,7 @@ class FamilyTrees {
       }
       if (phase && globals && !globals->sendable_module_bindings.empty() && family.sendable_slots &&
           phase->Record() == family.sendable_slots->record && !context.IsModuleEntry())
-        BindSendableModuleReads(*phase, graph, globals->sendable_module_bindings, syntax);
+        BindSendableModuleReads(*phase, graph, globals->sendable_module_bindings, syntax, context);
       if(!class_plans.creators.empty() && class_plans.creators[i])
         for(const auto& task:class_plans.creators[i]->tasks){
           Step(1);Require(task.operation.value<syntax.operations.size(),FamilyTreeError::kContext);
@@ -684,7 +685,8 @@ class FamilyTrees {
         const auto uses = phase->Captures();
         for (const auto& pair : phase->GuardedReads().reads) {
           Step(1);
-          if (std::holds_alternative<SendableModuleReadConstant>(syntax.operations[pair.read.value])) {
+          if (InitializerReceiverLoad(&context, graph.ops[pair.read.value]) ||
+              std::holds_alternative<SendableModuleReadConstant>(syntax.operations[pair.read.value])) {
             guarded.push_back(pair);
             continue;
           }
@@ -884,10 +886,12 @@ class FamilyTrees {
                                     : std::span<const std::u16string>{}};
       constants.name_reservations = &reserved;
       constants.receiver_guards = guards;
+      if (context.InitializerSite() && context.InitializerSite()->sendable_receiver)
+        constants.invocation_owner = &context;
       if (phase) constants.class_creator = *phase;
       if (derived && derived->native) {
         constants.derived_protocol = &*derived->native;
-        constants.forwarding_owner = &context;
+        constants.invocation_owner = &context;
         constants.forwarding_captures =
             derived_captures ? &*derived_captures : nullptr;
       }
@@ -903,7 +907,7 @@ class FamilyTrees {
       if (derived && derived->form == DerivedConstructorForm::kInvocationRest) {
         if (function.Defaults()) throw FamilyTreeFailure{member_, DerivedProjectionError::kForwardingParameters};
         syntax.syntax.parameter_form = ParameterForm::kInvocationRest;
-        constants.forwarding_owner = &context;
+        constants.invocation_owner = &context;
         constants.forwarding_captures = derived_captures ? &*derived_captures : nullptr;
       }
       auto constructed = [&]() -> ConstructedFunction {
@@ -1272,11 +1276,12 @@ class FamilyTrees {
     }
   }
   void BindSendableModuleReads(const FilePhasedFunction& phase, const analysis::ValueProgram& graph,
-      std::span<const SendableModuleBinding> slots, ResolvedSyntax& syntax) {
+      std::span<const SendableModuleBinding> slots, ResolvedSyntax& syntax, const FunctionContext& context) {
     const auto before = left_.bytes;
     std::vector<analysis::OpId> names;
     for (const auto& pair : phase.GuardedReads().reads) {
       Step(1);
+      if (InitializerReceiverLoad(&context, graph.ops[pair.read.value])) continue;
       const auto* load = std::get_if<analysis::SendableLoad>(&graph.ops[pair.read.value].operation);
       if (!load || load->address.depth.value || load->address.slot.value >= slots.size()) continue;
       const auto& slot = slots[load->address.slot.value];
@@ -1295,6 +1300,7 @@ class FamilyTrees {
     Reserve(additional, names.size());
     for (const auto& pair : phase.GuardedReads().reads) {
       Step(1);
+      if (InitializerReceiverLoad(&context, graph.ops[pair.read.value])) continue;
       const auto* load = std::get_if<analysis::SendableLoad>(&graph.ops[pair.read.value].operation);
       if (!load || load->address.depth.value || load->address.slot.value >= slots.size()) continue;
       const auto& slot = slots[load->address.slot.value];

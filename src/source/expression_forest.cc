@@ -553,7 +553,7 @@ class ForestBuilder {
           Require(op.use_count == call->arguments + (call->source == analysis::SuperArgumentSource::kInvocationFrame ? 1U : 0U) && op.result, Error::kOwnership);
           if (call->source == analysis::SuperArgumentSource::kInvocationFrame &&
               forest_.bindings.parameter_form == ParameterForm::kInvocationRest) {
-            Require(constants_.derived_constructor && constants_.forwarding_owner &&
+            Require(constants_.derived_constructor && constants_.invocation_owner &&
                 callable_ == CallableKind::kDerivedConstructor && !forest_.bindings.symbols.empty() &&
                 std::holds_alternative<InvocationRestBinding>(forest_.bindings.symbols.front()), Error::kBinding);
             // This leaf is owned by the super event. It is a source invocation
@@ -1047,7 +1047,8 @@ class ForestBuilder {
     const TreeOriginId guard_origin{graph_.ops[guard.value].origin.value};
     const auto carried = CarriedBinding(read);
     const auto* module = std::get_if<SendableModuleReadConstant>(&constants_.operations[read.value]);
-    const auto expression = Combine(carried ? CarriedGuard(*carried, guard, origin, guard_origin) :
+    const auto expression = Combine(InitializerReceiverLoad(constants_.invocation_owner, graph_.ops[read.value])
+        ? Add(ThisExpr{owner_}, origin) : carried ? CarriedGuard(*carried, guard, origin, guard_origin) :
         module ? Add(SymbolExpr{ModuleReference(module->target), analysis::ModuleLoading::kOrdinary, module->domain}, origin) :
         Add(SymbolExpr{CellSymbol(read)}, origin), guard_origin);
     forest_.operations[read.value] = forest_.operations[guard.value] = expression;

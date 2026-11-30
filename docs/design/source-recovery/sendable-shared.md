@@ -265,3 +265,32 @@ TYPE_REF|UNDEFINED for the instance and static fields. The same class also
 has a GENERIC field, exercising both generated names in one module. A forged
 mask 40 stays rejected in `tests/unit/source/sendable_class_test.cc`. Full
 DevEco ArkTS type checking and nominal member types are outside this evidence.
+
+## Static initializer reads of the class receiver
+
+In the pinned interpreter, DEFINEMETHOD passes the creator's original module
+to RuntimeDefineMethod. A depth-zero LDSENDABLEVAR reads that module's
+Sendable head. The module's class projection already records the exact
+store whose class value dominates the original static invocation, with the
+same receiver and original environment. The record write census closes
+head replacement and stores from other bodies. The initializer borrows only
+the slot of that invocation. This proof does not give a shared module the
+ordinary module's private-name adapter or establish any sibling slot.
+
+The existing phased reader seeds Language for those normal read commits.
+Source building uses the checked load and guard correspondence with the
+same initializer context, and independently checks the native `this` and
+owner at publication. The original pure receiver retains source boundaries
+without creating a native throw action. The class name is retained using
+the original runtime class name, including classes whose other bodies never
+read a class name. The write census indexes only method positions with
+Sendable reads, in record order, and never copies the creator graph.
+
+The independently compiled checks use O0 and O2. The shared test compares
+the static instance's constructor identity using Node. The class and module
+probes keep identical facts apart from private environment allocation when
+it becomes unnecessary in those fixtures. The real `f0519` records 1660 and
+4307 also retain their environment count when recompiled. A separate class
+slot before its write retains refusal. This proof requires the existing
+checked guard correspondence for source emission. Untested surfaces include
+equivalent unguarded reads and arbitrary Ark VM exception paths.

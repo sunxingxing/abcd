@@ -4,6 +4,8 @@
 #include "function_context.h"
 #include "class_creator.h"
 namespace abcd::source {
+struct SendableClassSlots;
+struct SendableClassStore;
 struct ClassInitializerFunction {
   FunctionContext context;
   FileFunction function;
@@ -18,7 +20,8 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
-    analysis::SemanticBudget = {});
+    analysis::SemanticBudget = {}, const SendableClassStore* = nullptr,
+    const SendableClassSlots* = nullptr);
 [[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,

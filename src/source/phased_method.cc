@@ -816,14 +816,20 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       quota.Admit(captures->AllocatedBytes()); quota.Step(captures->work_units);
     } else if (capture_mode != CapturedValues::kReject) return Error::kValues;
     std::vector<ExceptionLoadFact> loads;
-    const auto sendable_read = [&](const ExceptionNode& node) {
-      if (node.phase != ExceptionPhase::kCommit || !sendable_class_slots) return false;
+    const auto receiver_slot = context.InitializerSite() ? context.InitializerSite()->sendable_receiver : std::nullopt;
+    if (receiver_slot && receiver != FrameReceiver::kInitialized) return Error::kValues;
+    const auto sendable_read = [&](const ExceptionNode& node) -> std::optional<ExceptionLoadProof> {
+      if (node.phase != ExceptionPhase::kCommit) return {};
       const auto* load = std::get_if<SendableLoad>(&flow.instructions[node.instruction.value].operation);
-      return load && load->address.depth.value == 0 && load->address.slot.value < *sendable_class_slots;
+      if (!load || load->address.depth.value) return {};
+      if (receiver_slot == load->address.slot) return ExceptionLoadProof::kInitializedSendableReceiver;
+      if (sendable_class_slots && load->address.slot.value < *sendable_class_slots)
+        return ExceptionLoadProof::kSendableClassSlot;
+      return {};
     };
     std::size_t slot_loads = 0;
-    if (sendable_class_slots) for (const auto& node : flow.nodes) {
-      quota.Step(); slot_loads += sendable_read(node);
+    if (sendable_class_slots || receiver_slot) for (const auto& node : flow.nodes) {
+      quota.Step(); slot_loads += sendable_read(node).has_value();
     }
     const auto load_count = slot_loads + modules.loads.size() + (locals ? locals->loads.size() : 0) +
         (captures ? captures->loads.size() : 0);
@@ -835,9 +841,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     if (captures) loads.insert(loads.end(), captures->loads.begin(), captures->loads.end());
     if (slot_loads) for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
       quota.Step();
-      if (sendable_read(flow.nodes[n]) && environments.Reachable(n))
+      const auto proof = sendable_read(flow.nodes[n]);
+      if (proof && environments.Reachable(n))
         loads.push_back({ExceptionNodeId{static_cast<std::uint32_t>(n)},
-            ExceptionLoadProof::kSendableClassSlot});
+            *proof});
     }
     std::vector<EntryValueFact> entries;
     quota.Admit(ssa.Values().size(), sizeof(EntryValueFact));

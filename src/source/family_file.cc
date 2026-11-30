@@ -621,7 +621,7 @@ class FamilyReader {
     return body && analysis::EraseTransparentRethrowRegions(*body) && body->tries.empty();
   }
   bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
-      std::span<std::uint8_t> readers = {}) {
+      std::span<std::uint8_t> readers = {}, bool* reads_class_slot = nullptr) {
     const bool writes = access == SendableStorageAccess::kWrite;
     Step(method.code->instruction_bytes);
     auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_});
@@ -633,10 +633,11 @@ class FamilyReader {
       MethodTiming::Poll();
       Step();
       const auto operation = analysis::LiftLexicalInstruction(instruction.decoded, frame_size);
-      if (!readers.empty()) {
-        const auto* load = std::get_if<analysis::SendableLoad>(&operation);
-        if (load && !load->address.depth.value && load->address.slot.value < readers.size())
+      if (const auto* load = std::get_if<analysis::SendableLoad>(&operation)) {
+        if (reads_class_slot) *reads_class_slot = true;
+        if (!load->address.depth.value && load->address.slot.value < readers.size()) {
           readers[load->address.slot.value] = 1;
+        }
       }
       if (writes ? std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
                        std::holds_alternative<analysis::SendableStore>(operation)
@@ -663,10 +664,14 @@ class FamilyReader {
   const SendableClassSlots* ModuleClassSlots(const FunctionContext& owner) {
     const auto& method = index_.methods[owner.Position().value];
     if (owner.IsModuleEntry()) return nullptr;
-    if (result_.sendable_slots)
-      return result_.sendable_slots->record == method.owner_offset &&
-          VisitsSendableStorage(method, SendableStorageAccess::kRead) ? &*result_.sendable_slots : nullptr;
-    if (result_.members.empty() || sendable_slots_checked_ ||
+    if (result_.sendable_slots) {
+      const auto& slots = *result_.sendable_slots;
+      Step(slots.readers ? std::bit_width(slots.readers->methods.size()) + 1 : 1);
+      return slots.module_bindings && slots.record == method.owner_offset &&
+          slots.Reads(owner.Position()) ? &slots : nullptr;
+    }
+    if (result_.members.empty() || sendable_slots_checked_ || !modules_ ||
+        !modules_->OrdinarySynchronous(file_, method.owner_offset) ||
         owner.ModuleDomain() != analysis::ModuleDomain::kOrdinary) return nullptr;
     const auto* entry = result_.members.front().function.Phase();
     if (!entry || !entry->IsModuleEntry() || entry->Record() != method.owner_offset ||
@@ -686,7 +691,11 @@ class FamilyReader {
     if (!entry || !entry->IsModuleEntry() || entry->Record() != record_offset) return nullptr;
     sendable_slots_checked_ = true;
     MethodTiming timing(root.function.Method(), root.function.Elapsed());
-    if (!modules_->OrdinarySynchronous(file_, record_offset)) return nullptr;
+    const bool module_bindings = modules_->OrdinarySynchronous(file_, record_offset);
+    const auto* attributes = modules_->Attributes(file_, record_offset);
+    if (!module_bindings &&
+        !(attributes && attributes->shared.value_or(false) &&
+          !attributes->top_level_await.value_or(false) && !ClassCreator{*entry}.Initializers().empty())) return nullptr;
     // A hoisted function can be discovered before the first class barrier.
     // Both discovery orders borrow the same creator projection.
     if (!root.class_projection) PrepareClassProjection(root, FileFamily::kRoot);
@@ -705,9 +714,11 @@ class FamilyReader {
         record->method_count > index_.methods.size() - record->first_method ||
         position.value - record->first_method >= record->method_count) return nullptr;
     const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
-    std::vector<std::uint8_t> readers;
-    Grow(readers, count); readers.resize(count);
-    for (const auto& candidate : methods) {
+    SendableClassSlots::Census readers;
+    Grow(readers.slots, count); readers.slots.resize(count);
+    for (std::size_t ordinal = 0; ordinal < methods.size(); ++ordinal) {
+      const auto& candidate = methods[ordinal];
+      bool reads_class_slot = false;
       MethodTiming::Poll();
       Step(2 * std::bit_width(sites_.Size()) + std::bit_width(class_sites_->OpenCreatorCount()) +
           std::bit_width(sites_.OpenLiteralCreatorCount()) + 4);
@@ -715,8 +726,14 @@ class FamilyReader {
           class_sites_->HasOpenClassTargets(candidate.offset) ||
           sites_.HasOpenLiteralTargets(candidate.offset) ||
           (candidate.code && candidate.offset != root.function.Method() &&
-           VisitsSendableStorage(candidate, SendableStorageAccess::kWrite, readers)))
+           VisitsSendableStorage(candidate, SendableStorageAccess::kWrite, readers.slots, &reads_class_slot)))
         return nullptr;
+      if (reads_class_slot) {
+        if (record->first_method + ordinal > UINT32_MAX) return nullptr;
+        AppendRoom(readers.methods);
+        Step();
+        readers.methods.push_back({static_cast<std::uint32_t>(record->first_method + ordinal)});
+      }
       for (const auto id : sites_.FromCreator(candidate.offset)) {
         MethodTiming::Poll();
         Step(); const auto* site = sites_.At(id);
@@ -725,9 +742,9 @@ class FamilyReader {
       }
     }
     timing.Finish();
-    auto shared = std::allocate_shared<const std::vector<std::uint8_t>>(
-        ActiveAllocator<std::vector<std::uint8_t>>{bytes_}, std::move(readers));
-    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
+    auto shared = std::allocate_shared<const SendableClassSlots::Census>(
+        ActiveAllocator<SendableClassSlots::Census>{bytes_}, std::move(readers));
+    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, module_bindings, std::move(shared)});
     return &*result_.sendable_slots;
   } catch (const MethodTimeout& timeout) {
     throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
@@ -884,6 +901,10 @@ class FamilyReader {
     };
     const bool phased_module_entry = owner && owner->IsModuleEntry() &&
         class_mode_ == FamilyClassMode::kRetainRoot;
+    if (owner && owner->InitializerSite() && owner->InitializerSite()->sendable_receiver) {
+      Require(result_.sendable_slots.has_value(), Error::kOccurrence);
+      return read_phased(&*result_.sendable_slots);
+    }
     if (carried_environment || phased_module_entry || (regions && !cleanup_entry) ||
         (owner && IsGeneratorCallable(owner->Callable()))) return read_phased();
     auto body_mode = cleanup_entry ? FunctionBodyMode::kCleanupEntry : FunctionBodyMode::kOriginal;

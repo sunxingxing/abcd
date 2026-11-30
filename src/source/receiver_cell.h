@@ -5,8 +5,17 @@
 #include "cell_evaluation.h"
 #include "evaluation_plan.h"
 #include "literal_plan.h"
+#include "function_context.h"
 
 namespace abcd::source {
+inline bool InitializerReceiverLoad(const FunctionContext* owner, const analysis::ValueOp& op) {
+  if (!owner || !owner->InitializerSite()) return false;
+  const auto& initializer = *owner->InitializerSite();
+  const auto* load = std::get_if<analysis::SendableLoad>(&op.operation);
+  return initializer.kind == ClassInitializerKind::kStatic && load && !load->address.depth.value &&
+      initializer.sendable_receiver == load->address.slot;
+}
+
 // A read of a method's own receiver cell used only as the receiver of `super`
 // member syntax. es2abc stores the receiver into a private environment slot
 // when a closure captures `this` (`lda a2; stlexvar`) and then reads that slot
