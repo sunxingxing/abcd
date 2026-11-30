@@ -25,6 +25,32 @@
 [匹配导出](../../../artifacts/decompile/f0952-wps-launch.MXM5rKsx/push-suffix-matched.log) ·
 [Release CTest](../../../artifacts/decompile/f0952-wps-launch.MXM5rKsx/push-suffix-final-ctest.log)
 
+## 仓库动态语料 · 私有类动态成员的直接使用（2026-12-01）
+
+- **首个证据缺口。** 原型的接收者检查结束于成员创建和属性定义，成员对象
+  自身的使用仍可在私有名安装前触发执行或对外发布。真实 `yocto-queue`
+  将 PC 128 创建的初始化器写入同类环境的槽 3。原始入口直接读取不到这个
+  槽，PC 114 的方法对象是它实际的 home。
+- **共享证明。** `EnvironmentCleanup` 从原始寄存器 SSA 记忆 home 来源，
+  复用同身份 Phi/复制关系和 `EnvironmentFrames` 的槽观察。用同一槽求解
+  验证直接调用、发布和其他未闭合使用是否发生在成功安装之后。没有增加
+  CFG、SSA 或槽求解，只在发现候选时计算值来源及父方法可能读取的槽。
+- **等价与反例。** 现有 Release 定向 11 项通过。直接方法、重复读取的原型、
+  getter 返回的原型、以方法对象为 home 的嵌套成员和保存到同帧槽均复用
+  该机制。提前发布、提前直接调用、混合 Phi、回读已保存的槽和向祖先帧
+  写入均保留未证明。对真实输入的派生反例在 PC 133 提前发布初始化器，
+  诊断由 `kUnprovedPrivateNameMemberLifetimes` 改为
+  `kUnprovedPrivateNameMemberEffects`。O0/O2 同类夹具状态、诊断及阶段
+  计数一致。
+- **匹配对照。** 同文件 1/8 worker 各有 245 条完整、11 条仅结构、1 条拒绝，
+  245 份源码逐字节一致，23 个阶段调用及校验计数一致。候选峰值 RSS
+  分别为 48,578,560 和 66,813,952 B。方法 `99298` 七轮交错单 worker
+  的线程 CPU 中位数为 0.2790→0.2793 ms。原始 `yocto-queue` 仍拒绝，
+  剩下的义务包括跨闭包的同帧首次调用和间接槽效果，以及计算键的副作用。
+
+[私有名设计](private-names.md) ·
+[定向导出对照](../../../artifacts/decompile/repo-dynamic-097-private-member-exposure/compare.txt)
+
 ## 仓库动态语料 · 私有类发布归属（2026-12-01）
 
 - **修复。** 原型接收者检查也会将其观察者交给私有安装顺序分析。安装

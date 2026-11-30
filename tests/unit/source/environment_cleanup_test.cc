@@ -34,7 +34,9 @@ enum class Publication {
 enum class ReceiverUse {
   kNone, kNamed, kComputed, kLateNamed, kValue,
   kPrototypeMethod, kRepeatedReadHome, kForeignHome, kPrototypeEscape,
-  kMixedPrototypeEscape, kLatePrototypeEscape
+  kMixedPrototypeEscape, kLatePrototypeEscape, kMemberEscape, kLateMemberEscape,
+  kNestedMemberEscape, kMemberCall, kMixedMemberEscape, kAccessorResultEscape, kAccessorResultHome,
+  kLocalMemberStore, kLocalMemberRead, kMemberStoreToAncestor
 };
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
@@ -50,6 +52,12 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
     bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,1,0,2,0,0,0,0});
   };
   const auto store_module = [&] { bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),0}); };
+  const bool member_observed = use == ReceiverUse::kMemberEscape || use == ReceiverUse::kLateMemberEscape ||
+      use == ReceiverUse::kNestedMemberEscape || use == ReceiverUse::kMemberCall ||
+      use == ReceiverUse::kMixedMemberEscape;
+  const bool lexical_member = use == ReceiverUse::kLocalMemberStore || use == ReceiverUse::kLocalMemberRead ||
+      use == ReceiverUse::kMemberStoreToAncestor;
+  const bool accessor_result = use == ReceiverUse::kAccessorResultEscape || use == ReceiverUse::kAccessorResultHome;
   const auto observe = [&] {
     constexpr std::uint8_t key = 9;
     bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),1});
@@ -60,16 +68,48 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
     else
       bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,key,0});
     if (use == ReceiverUse::kPrototypeMethod || use == ReceiverUse::kRepeatedReadHome ||
-        use == ReceiverUse::kForeignHome) {
+        use == ReceiverUse::kForeignHome || member_observed || lexical_member) {
       // Keep a receiver copy across creation. Both variants use the same
       // descriptor write, but only one method captures that receiver.
       bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2});
-      if (use != ReceiverUse::kPrototypeMethod)
+      if (use == ReceiverUse::kRepeatedReadHome || use == ReceiverUse::kForeignHome)
         bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
       if (use == ReceiverUse::kRepeatedReadHome)
         bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),1,key,0});
       bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),0,1,0,0,
           op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8),0,10,0,2});
+      if (use == ReceiverUse::kNestedMemberEscape || lexical_member)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),1,2,0,0});
+      if (use == ReceiverUse::kMixedMemberEscape) {
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2,op(abc::Opcode::kLDA_V8),0,
+            op(abc::Opcode::kJEQZ_IMM8),6,op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kJMP_IMM8),4,
+            op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kNOP)});
+      }
+      if (lexical_member) {
+        constexpr std::uint8_t local_slot = 0x10, ancestor_slot = 0x11;
+        const auto cell = use == ReceiverUse::kMemberStoreToAncestor ? ancestor_slot : local_slot;
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),cell});
+        if (use == ReceiverUse::kLocalMemberRead)
+          bytes.insert(bytes.end(),{op(abc::Opcode::kLDLEXVAR_IMM4_IMM4),cell,op(abc::Opcode::kSTMODULEVAR_IMM8),1});
+      }
+      if (use == ReceiverUse::kLateMemberEscape)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2});
+      else if (use == ReceiverUse::kMemberCall)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kCALLARG0_IMM8),0});
+      else if (member_observed)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),1});
+    }
+    if (accessor_result) {
+      bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2,
+          op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),0,1,0,0,op(abc::Opcode::kSTA_V8),0,
+          op(abc::Opcode::kLDA_STR_ID16),10,0,op(abc::Opcode::kSTA_V8),3,
+          op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTA_V8),4,op(abc::Opcode::kLDFALSE),
+          op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8),2,3,0,4});
+      if (use == ReceiverUse::kAccessorResultEscape)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),1});
+      else
+        bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),1,2,0,0,
+            op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8),0,11,0,2});
     }
     if (use == ReceiverUse::kMixedPrototypeEscape) {
       bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2,op(abc::Opcode::kLDA_V8),0,
@@ -83,7 +123,8 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
   };
   for (unsigned i = 0; i < count; ++i) {
-    if (mutation != Mutation::kOuterPop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
+    if (mutation != Mutation::kOuterPop)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),static_cast<std::uint8_t>(lexical_member ? 2 : 1)});
     if (mutation == Mutation::kDoublePop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     const auto class_pc = bytes.size();
     if (mutation == Mutation::kPrivateClass || mutation == Mutation::kPrivateOverwrite) {
@@ -104,7 +145,7 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
     }
     tries.push_back({{begin},static_cast<std::uint32_t>(bytes.size()-begin),i,1});
-    if (use == ReceiverUse::kLatePrototypeEscape)
+    if (use == ReceiverUse::kLatePrototypeEscape || use == ReceiverUse::kLateMemberEscape)
       bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kSTMODULEVAR_IMM8),1,
           op(abc::Opcode::kLDA_V8),1});
     if (mutation == Mutation::kEntry) {
@@ -382,9 +423,13 @@ int main(int argc, char** argv) {
     }
   }
   for (const auto use : {ReceiverUse::kPrototypeMethod,ReceiverUse::kRepeatedReadHome,ReceiverUse::kForeignHome,
-      ReceiverUse::kPrototypeEscape,ReceiverUse::kMixedPrototypeEscape,ReceiverUse::kLatePrototypeEscape}) {
+      ReceiverUse::kPrototypeEscape,ReceiverUse::kMixedPrototypeEscape,ReceiverUse::kLatePrototypeEscape,
+      ReceiverUse::kMemberEscape,ReceiverUse::kLateMemberEscape,ReceiverUse::kNestedMemberEscape,
+      ReceiverUse::kMemberCall,ReceiverUse::kMixedMemberEscape,
+      ReceiverUse::kAccessorResultEscape,ReceiverUse::kAccessorResultHome,ReceiverUse::kLocalMemberStore,
+      ReceiverUse::kLocalMemberRead,ReceiverUse::kMemberStoreToAncestor}) {
     const auto body = Body(1,Mutation::kPrivateClass,Publication::kAfterPop,use);
-    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,0,{false,false,false,false}));
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5,0,{false,false,false,false}));
     const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
     test::Check(std::holds_alternative<EnvironmentCleanup>(result));
     const auto& proof = std::get<EnvironmentCleanup>(result);
@@ -399,7 +444,8 @@ int main(int argc, char** argv) {
     const auto prototype = std::ranges::find_if(uses,[](const auto& read) {return read.prototype_key.has_value();});
     test::Check(prototype != uses.end());
     const bool expected = use==ReceiverUse::kPrototypeMethod || use==ReceiverUse::kRepeatedReadHome ||
-        use==ReceiverUse::kLatePrototypeEscape;
+        use==ReceiverUse::kLatePrototypeEscape || use==ReceiverUse::kLateMemberEscape ||
+        use==ReceiverUse::kAccessorResultHome || use==ReceiverUse::kLocalMemberStore;
     for (const auto& read : uses)
       if (read.prototype_key) test::Check(read.prototype_receivers_closed==expected);
   }
@@ -413,19 +459,25 @@ int main(int argc, char** argv) {
     const auto uses = proof.PrivateClassUsesAt(site->class_site);
     test::Check(uses.size()==1 && uses.front().prototype_key && uses.front().prototype_receivers_closed);
   }
-  {
-    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));
+  for (const auto use : {ReceiverUse::kNone,ReceiverUse::kLocalMemberStore}) {
+    const bool has_member_store = use == ReceiverUse::kLocalMemberStore;
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,0,{false,false,false,false}));
     std::uint64_t previous = 0;
     for (const auto count : {200U, 201U, 402U}) {
-      const auto body = Body(count,Mutation::kPrivateClass,Publication::kAfterPop);
+      const auto body = Body(count,Mutation::kPrivateClass,Publication::kAfterPop,use);
       const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
       test::Check(std::holds_alternative<EnvironmentCleanup>(result));
       const auto& proof = std::get<EnvironmentCleanup>(result);
       for (const auto& region : body.tries) {
         const auto* site = proof.PrivateNamesAt(region.offset);
-        test::Check(site && site->direct_domains.size() == 1 &&
+        test::Check(site && site->direct_domains.size() == (has_member_store ? 2U : 1U) &&
             site->direct_domains.front() == analysis::ValueKinds::Hole() &&
             site->module_stores.size() == 1);
+        if (has_member_store) {
+          test::Check(site->direct_domains.back() == analysis::ValueKinds::Unknown());
+          const auto uses = proof.PrivateClassUsesAt(site->class_site);
+          test::Check(uses.size()==1 && uses.front().prototype_key && uses.front().prototype_receivers_closed);
+        }
       }
       if (count == 402) test::Check(proof.Work() < 3*previous);
       previous = proof.Work();
