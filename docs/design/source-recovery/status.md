@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · `PixelMapUtil/10963` 的挂起实参与异常暂存（2026-11-30）
+
+- 仓内动态文件 `2bb31031960e3876e8ea2af715c4e8e6.abc` 的
+  `writePixelMapToPath`（方法 11331）在 PC 316 以调用引用跨区拒绝。
+  既有调用组合已识别成员 getter、较早的实参和内层调用。首次漏掉的
+  事实是 `await` 的同一异常快照可以延续到成功恢复后的外层调用。
+  普通无暂存的 await 实参已可恢复。24 个独立编译的 O0/O2 探针把
+  暂存值改为字面量、入口值、Phi 或覆盖后的值，修复前都以同一条件拒绝。
+- `PhaseCorridors` 继续用已有的异常派发和快照比较选择能共享暂存的
+  操作。`BuildExceptionCopyEmission` 复用该图的支配结果，验证 await
+  结果在外层根仍可用。该结果只由成功恢复的 Commit 定义。随后源码流
+  独立核对恢复与抛出边上的暂存定义和次数。没有新增图、图副本或求解。
+  本修复要求同一快照且无需局部暂存。含显式 RETURN 清理的 yield 仍
+  由独立完成路径处理。见[条件审计](shape-restrictions-audit.md)。
+- API 12/18、O0/O2 的 1,008 组新增 Node 对照覆盖单个与连续 await、
+  调用前后 getter、接收者、异步过程中替换方法、异常对象身份和 catch
+  读到的原值。14 个已恢复的独立夹具改用一致暂存取代较晚的结果暂存
+  回退，两版输出各自与原源码的 1,176 组事件及结果一致。既有检查仍
+  拒绝伪造的暂存值和执行点。恢复后修改可观察状态再抛出、以及后续
+  实参改变 catch 状态的四个 O0/O2 探针，修复前后都保持原拒绝。
+  另有闭包在挂起期间写入的探针，两版均保留写入，64 组对照通过。
+  未做真实应用的 Ark VM 执行验证。
+- 单 worker 定向导出为 26 完整、10 仅结构。原有 25 份源码逐字节
+  不变，新恢复的 5,006 字节通过 Node 语法检查，调试与正式输出
+  的 26 份源码均逐字节相等。只选原有 25 份对照，效果顺序 1,091、
+  投影构图 820、初始化 815、活跃求解 1,086、关闭求解 10 次不变。
+  整文件在合并候选上的一次导出用时 448 毫秒，峰值 RSS 30,900,224
+  字节。旧整文件用时 416 毫秒，少一份源码，不能据此分离耗时变化。
+  9 项定向 Release CTest 全部通过。
+- 按仓内记录顺序，第 68 个文件的 28113 已复验完整。下一条是第
+  73 个文件 `a5255244db1f00d90764c175cbd2b514.abc` 的
+  `ExtInterfaceUtil/11824`，方法 12433 报 `TreeSemanticError::kOperand`。
+
+[定向导出和计数](../../../artifacts/build/repo-pixel-await-9_snpptd/release-proof.log)
+· [等价探针](../../../artifacts/decompile/repo-pixel-await-it1148et/resume-proof/comparison.log)
+· [异常状态反例](../../../artifacts/decompile/repo-pixel-await-it1148et/negative/result.log)
+· [定向测试](../../../artifacts/build/repo-pixel-await-9_snpptd/final-ctest.log)
+
 ## 顺序修复 · `f0808/20608` 的调用与转换快照（2026-11-30）
 
 - `KSOSecurityManager` 方法 20907 在 PC 718 拒绝恢复成员调用。PC

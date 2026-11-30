@@ -356,7 +356,9 @@ bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
     // CompletionTree encloses. Exception staging likewise needs its own root.
     return !yield->origin.return_route && !HasCatchCopies(operation);
   }
-  return std::holds_alternative<ValueAwait>(op) && !HasCatchCopies(operation);
+  // A uniform save can cover an await and its consumer. The emission proof
+  // checks the successful resume boundary and the original catch state.
+  return std::holds_alternative<ValueAwait>(op) && !NeedsLocalStage(operation);
 }
 std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, UseId use) const {
   return FusionSemantics(producer, consumer, use, false);
