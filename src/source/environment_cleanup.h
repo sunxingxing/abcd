@@ -40,6 +40,7 @@ struct PrivateClassDirectUse {
   abc::CodeOffset class_site;
   std::optional<abc::CodeOffset> observer;
   std::optional<abc::PoolIndex> prototype_key;
+  bool prototype_receivers_closed = false;
 };
 
 // Proves catch-all, local-environment-only cleanup followed by an unchanged

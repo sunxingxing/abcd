@@ -30,7 +30,11 @@ enum class Publication {
   kNone, kAfterPop, kCopiedPhi, kMixedPhi, kBeforeInstall, kDifferentClass,
   kRepeatedClass, kUnrelatedLoop
 };
-enum class ReceiverUse { kNone, kNamed, kComputed, kLateNamed, kValue };
+enum class ReceiverUse {
+  kNone, kNamed, kComputed, kLateNamed, kValue,
+  kPrototypeMethod, kRepeatedReadHome, kForeignHome, kPrototypeEscape,
+  kMixedPrototypeEscape, kLatePrototypeEscape
+};
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
 abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
@@ -54,6 +58,27 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       bytes.insert(bytes.end(),{op(abc::Opcode::kTYPEOF_IMM8),0});
     else
       bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,key,0});
+    if (use == ReceiverUse::kPrototypeMethod || use == ReceiverUse::kRepeatedReadHome ||
+        use == ReceiverUse::kForeignHome) {
+      // Keep a receiver copy across creation. Both variants use the same
+      // descriptor write, but only one method captures that receiver.
+      bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2});
+      if (use != ReceiverUse::kPrototypeMethod)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
+      if (use == ReceiverUse::kRepeatedReadHome)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),1,key,0});
+      bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),0,1,0,0,
+          op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8),0,10,0,2});
+    }
+    if (use == ReceiverUse::kMixedPrototypeEscape) {
+      bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2,op(abc::Opcode::kLDA_V8),0,
+          op(abc::Opcode::kJEQZ_IMM8),6,op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kJMP_IMM8),4,
+          op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kNOP)});
+    }
+    if (use == ReceiverUse::kPrototypeEscape || use == ReceiverUse::kMixedPrototypeEscape)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),1});
+    if (use == ReceiverUse::kLatePrototypeEscape)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2});
     bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
   };
   for (unsigned i = 0; i < count; ++i) {
@@ -75,6 +100,9 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
           1, 0, 0, 0});
     } else {
       if (use == ReceiverUse::kLateNamed) observe();
+      if (use == ReceiverUse::kLatePrototypeEscape)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kSTMODULEVAR_IMM8),1,
+            op(abc::Opcode::kLDA_V8),1});
       bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
     }
     tries.push_back({{begin},static_cast<std::uint32_t>(bytes.size()-begin),i,1});
@@ -157,7 +185,7 @@ int main(int argc, char** argv) {
           std::cout << ' ';
           if (use.prototype_key) std::cout << use.prototype_key->value;
           else std::cout << '?';
-          std::cout << '\n';
+          std::cout << ' ' << use.prototype_receivers_closed << '\n';
         }
       }
       return 0;
@@ -349,8 +377,25 @@ int main(int argc, char** argv) {
       test::Check(uses.size() == 1 && uses.front().observer &&
           uses.front().observer->value < site->installation.value);
       test::Check(use == ReceiverUse::kValue ? !uses.front().prototype_key :
-          uses.front().prototype_key == abc::PoolIndex{9});
+          uses.front().prototype_key == abc::PoolIndex{9} && uses.front().prototype_receivers_closed);
     }
+  }
+  for (const auto use : {ReceiverUse::kPrototypeMethod,ReceiverUse::kRepeatedReadHome,ReceiverUse::kForeignHome,
+      ReceiverUse::kPrototypeEscape,ReceiverUse::kMixedPrototypeEscape,ReceiverUse::kLatePrototypeEscape}) {
+    const auto body = Body(1,Mutation::kPrivateClass,Publication::kAfterPop,use);
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,0,{false,false,false,false}));
+    const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+    test::Check(std::holds_alternative<EnvironmentCleanup>(result));
+    const auto& proof = std::get<EnvironmentCleanup>(result);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site && site->module_stores.size()==1);
+    const auto uses = proof.PrivateClassUsesAt(site->class_site);
+    const auto prototype = std::ranges::find_if(uses,[](const auto& read) {return read.prototype_key.has_value();});
+    test::Check(prototype != uses.end());
+    const bool expected = use==ReceiverUse::kPrototypeMethod || use==ReceiverUse::kRepeatedReadHome ||
+        use==ReceiverUse::kLatePrototypeEscape;
+    for (const auto& read : uses)
+      if (read.prototype_key) test::Check(read.prototype_receivers_closed==expected);
   }
   {
     const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));
