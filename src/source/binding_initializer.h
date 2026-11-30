@@ -7,6 +7,7 @@
 #include "binding_projection.h"
 namespace abcd::source {
 struct OriginalFlow;
+struct GeneratorInvocationSyntax;
 struct LoopSyntax;
 struct NullishSyntax;
 struct BindingInitializer {
@@ -173,6 +174,7 @@ struct BindingInitializers {
 // No per-symbol CFG or per-read ancestor walk, recursive walk or SSA merge.
 [[nodiscard]] std::variant<BindingInitializers, TreeStructureError>
 PlanBindingInitializers(const FunctionTree&, const LoopSyntax&, const NullishSyntax&,
-    analysis::SemanticBudget budget = {},const OriginalFlow* original = nullptr);
+    analysis::SemanticBudget budget = {}, const OriginalFlow* original = nullptr,
+    const GeneratorInvocationSyntax* invocation = nullptr);
 }
 #endif

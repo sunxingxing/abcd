@@ -4,6 +4,7 @@
 #include "source_names.h"
 #include "source_name_retirement.h"
 #include "binding_initializer.h"
+#include "generator_invocation_syntax.h"
 #include "declaration_retirement.h"
 #include "snapshot_projection.h"
 #include "original_flow.h"
@@ -70,7 +71,8 @@ struct StatementVisit {
 class Initializers {
  public:
   Initializers(const FunctionTree& tree, const LoopSyntax& loops, const NullishSyntax& nullish,
-      TreeCheckBudget& budget,const OriginalFlow* original) : tree_(tree), loops_(loops), nullish_(nullish), budget_(budget), original_(original) {
+      TreeCheckBudget& budget, const OriginalFlow* original, const GeneratorInvocationSyntax* invocation)
+      : tree_(tree), loops_(loops), nullish_(nullish), budget_(budget), original_(original), invocation_(invocation) {
     if(original_)CheckOriginalFlow(tree_,*original_);
     cells_=AnalyzeSourceCells(tree_,budget_);
     budget.Array(plan_.statements, tree.statements.size()); budget.Array(plan_.omitted, tree.statements.size());
@@ -958,6 +960,10 @@ class Initializers {
       if(!stores[i])continue;
       const auto owner=definition.write?stores[i]->owner:definition.declaration;
       if(!owner)continue;
+      // A deferred read cannot execute an eager initializer, even when its
+      // local effect interval and use count allow ordinary snapshot motion.
+      if (invocation_ && invocation_->prefix && (!reads[i]->owner ||
+          invocation_->Contains(*owner) != invocation_->Contains(*reads[i]->owner))) continue;
       const auto statement=*owner;
       // Source occurrence removal must preserve its enclosing value. The
       // common adapter, not whole-statement syntax, proves a discarded result.
@@ -2298,6 +2304,7 @@ class Initializers {
   const NullishSyntax& nullish_;
   TreeCheckBudget& budget_;
   const OriginalFlow* original_;
+  const GeneratorInvocationSyntax* invocation_;
   BindingInitializers plan_;
   std::vector<BindingUses> uses_;
   std::vector<std::optional<StmtId>> original_declarations_;
@@ -2352,9 +2359,10 @@ class Initializers {
 };
 }
 std::variant<BindingInitializers, TreeStructureError> PlanBindingInitializers(
-    const FunctionTree& tree, const LoopSyntax& loops, const NullishSyntax& nullish, analysis::SemanticBudget budget,const OriginalFlow* original) {
+    const FunctionTree& tree, const LoopSyntax& loops, const NullishSyntax& nullish,
+    analysis::SemanticBudget budget, const OriginalFlow* original, const GeneratorInvocationSyntax* invocation) {
   try {
-    TreeCheckBudget checked(budget); return Initializers(tree, loops, nullish, checked,original).Run();
+    TreeCheckBudget checked(budget); return Initializers(tree, loops, nullish, checked, original, invocation).Run();
   } catch (TreeStructureError error) { return error;
   } catch (const std::bad_alloc&) { return TreeStructureError::kResourceLimit;
   } catch (const std::length_error&) { return TreeStructureError::kResourceLimit; }

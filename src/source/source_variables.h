@@ -23,6 +23,7 @@ struct SourceVariables {
   ReadableStatements readable;
   ArrayPatternSurfaces array_patterns;
   std::vector<std::optional<ExprId>> readable_equalities;
+  std::uint32_t generator_prefix = 0;
   // Peak preparation admission and conservative returned storage are distinct.
   // Callers admit the peak before releasing destroyed preparation scratch.
   std::size_t allocated_bytes = 0, retained_bytes = 0;

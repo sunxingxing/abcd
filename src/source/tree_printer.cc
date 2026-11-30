@@ -6,6 +6,7 @@
 #include "tree_print_trace.h"
 #include "script_scope.h"
 #include "source_variables.h"
+#include "generator_invocation_syntax.h"
 #include "regexp_literal.h"
 #include "template_literal.h"
 #include "tail_completion.h"
@@ -173,12 +174,14 @@ struct EndProperty { PropertyId id; };
 struct BeginFunction { bool grouped = true; std::optional<std::u16string_view> declaration; bool method = false; };
 struct EndFunction { bool grouped = true; bool method = false; };
 struct BeginGeneratorMethodBody {};
+struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
     Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor, GuardedArguments,
-    ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody, EndGeneratorMethodBody,
+    ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
+    BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
 struct LocatedAnchor { BlockBoundary boundary; AnchorId id; };
@@ -1877,7 +1880,7 @@ class TreePrinter {
     }
     Push(EndFunction{start.grouped, start.method});
     if (Tree().generator_method_entry) {
-      if (!ClassRoot() || !class_root_->MayHavePrivateGeneratorBody() || !Names().private_generator_group)
+      if (!ClassRoot() || !class_root_->MayHavePrivateGeneratorBody() || !Names().private_generator_group || !Original())
         throw Error::kUnsupportedContext;
       Result().javascript_only = true;
       Push(BeginGeneratorMethodBody{});
@@ -1887,7 +1890,17 @@ class TreePrinter {
     Push(ParameterCursor{0});
   }
   void Run(BeginGeneratorMethodBody) {
+    generator_invocation_cut_ = Variables().generator_prefix;
     Append("{\n");
+    if (generator_invocation_cut_)
+      Result().statements[Tree().body.value].begin = written_;
+    Push(BeginGeneratorContinuation{depth_});
+    if (generator_invocation_cut_)
+      Push(BlockCursor{Tree().body, 0, depth_ + 1, BlockForm::kList});
+  }
+  void Run(BeginGeneratorContinuation continuation) {
+    depth_ = continuation.depth;
+    generator_invocation_end_ = written_;
     if (generator_method_receiver_) {
       Run(Indent{depth_ + 1}); Append("const "); GeneratorMethodName("receiver"); Append(" = this;\n");
     }
@@ -1897,7 +1910,11 @@ class TreePrinter {
     Run(Indent{depth_ + 1}); Append("const "); GeneratorMethodName("body"); Append(" = function*() ");
     generator_method_body_ = true;
     Push(EndGeneratorMethodBody{});
-    Push(Statement{Tree().body, depth_ + 1});
+    if (generator_invocation_cut_) {
+      Append("{\n");
+      Push(EndStatement{Tree().body});
+      Push(BlockCursor{Tree().body, generator_invocation_cut_, depth_ + 1});
+    } else Push(Statement{Tree().body, depth_ + 1});
   }
   void Run(EndGeneratorMethodBody) {
     generator_method_body_ = false;
@@ -1910,6 +1927,20 @@ class TreePrinter {
     Run(Indent{depth_}); Append("}");
   }
   void Run(EndFunction end) {
+    if (ClassRoot() && generator_invocation_cut_) {
+      VisitGeneratorEvents(Tree(), *Original(), [&] { Step(); }, [&](bool invocation, bool effect, const auto& node) {
+        if (!node || (!effect && !invocation)) return;
+        const auto range = std::visit([&](auto id) {
+          using Id = decltype(id);
+          if constexpr (std::is_same_v<Id, ExprId>) return Result().expressions[id.value];
+          else if constexpr (std::is_same_v<Id, StmtId>) return Result().statements[id.value];
+          else return Result().properties[id.value];
+        }, *node);
+        if (invocation ? range.end > generator_invocation_end_ || range.end <= range.begin
+                       : range.end > range.begin && range.begin < generator_invocation_end_)
+          throw Error::kUnsupportedContext;
+      });
+    }
     if (CloseSelection()) {
       Step(close_sites_.size());
       Result().incomplete |= !close_marker_declared_ || std::ranges::find(close_sites_, 0) != close_sites_.end();
@@ -3099,6 +3130,8 @@ class TreePrinter {
   }
   void Run(EndStatement end) { Result().statements[end.id.value].end = written_; }
   void Run(BlockCursor at) {
+    if (!generator_method_body_ && generator_invocation_cut_ && ClassRoot() && at.id == Tree().body &&
+        at.index == generator_invocation_cut_) return;
     const auto& block = std::get<BlockStmt>(Tree().statements[at.id.value].statement);
     const auto tail = Loops().tail_starts[at.id.value];
     const auto end = tail.value_or(block.child_count);
@@ -3436,6 +3469,8 @@ class TreePrinter {
   bool generator_method_receiver_ = false;
   bool generator_method_arguments_ = false;
   std::size_t generator_method_exit_ = 0;
+  std::uint32_t generator_invocation_cut_ = 0;
+  std::size_t generator_invocation_end_ = 0;
   std::vector<OwnedAction> actions_;
   bool script_body_ = false;
   bool module_body_ = false;

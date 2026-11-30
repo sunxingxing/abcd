@@ -879,7 +879,7 @@ class FamilyTrees {
                                           for_of ? &*for_of : nullptr,
                                           phase->SelfOrder(),
                                           phase->Phases().Classes().definitions, deferred[i], object_definitions, guards,
-                                          phase->Phases().ExceptionControlPlan(),
+                                          PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
                                           cell_coverage, receiver_uses,
                                           &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
                                           phased_derived ? phased_derived->Native() : nullptr))
@@ -1031,7 +1031,7 @@ class FamilyTrees {
                   phase->Locals().writes,array_source,guarded,
                   for_of ? &*for_of : nullptr, nullptr, std::span<const ClassDefinitionSite>{},
                   deferred[i], std::span<const MemberDefinitionSite>{}, guards,
-                  phase->Phases().ExceptionControlPlan(),
+                  PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorMethodEntry()},
                   EvaluationPlan::CellCoverage::kAccesses, receiver_uses,
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));

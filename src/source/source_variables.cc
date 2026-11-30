@@ -4,9 +4,112 @@
 #include "original_flow.h"
 #include "tree_checks.h"
 #include "grouping_plan.h"
+#include "generator_invocation_syntax.h"
+#include "expression_children.h"
+#include "statement_children.h"
+#include "statement_expressions.h"
+#include <algorithm>
+#include <limits>
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
+namespace {
+// Partition by complete source-root ownership of the retained effects. The
+// original flow proof and lookup tables are borrowed. No new execution graph
+// or copied edge collection is needed for the syntax boundary.
+GeneratorInvocationSyntax AnalyzeGeneratorInvocation(const FunctionTree& tree,
+    const OriginalFlow& original, TreeCheckBudget& budget) {
+    GeneratorInvocationSyntax syntax;
+    bool eager = false;
+    VisitGeneratorEvents(tree, original, [&] { budget.Step(); }, [&](bool invocation, bool effect, const auto&) { eager |= invocation && effect; });
+    if (!eager) return syntax;
+    const auto& root = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    if (root.label) throw TreeStructureError::kOwnership;
+    constexpr auto unknown = std::numeric_limits<std::uint32_t>::max();
+    auto& statements = syntax.statement_roots;
+    std::vector<std::uint32_t> expressions, properties;
+    budget.Array(statements, tree.statements.size()); budget.Array(expressions, tree.expressions.size());
+    budget.Array(properties, tree.properties.size());
+    std::ranges::fill(statements, unknown); std::ranges::fill(expressions, unknown);
+    std::ranges::fill(properties, unknown);
+    std::vector<std::variant<ExprId, StmtId>> pending;
+    budget.Array(pending, statements.size() + expressions.size());
+    for (std::uint32_t i = 0; i < root.child_count; ++i) {
+      std::size_t count = 0;
+      const auto push = [&](auto id) {
+        budget.Step();
+        auto& owners = [&]() -> auto& {
+          if constexpr (std::is_same_v<decltype(id), ExprId>) return expressions;
+          else return statements;
+        }();
+        auto& owner = owners[id.value];
+        if (owner == i) return;
+        if (owner != unknown) throw TreeStructureError::kOwnership;
+        owner = i;
+        pending[count++] = id;
+      };
+      push(tree.children[root.first_child + i]);
+      while (count) std::visit([&](auto id) {
+        if constexpr (std::is_same_v<decltype(id), StmtId>) {
+          StatementChildren(tree, id, push);
+          VisitStatementExpressions(tree.statements[id.value].statement, push);
+        } else {
+          const auto& expr = tree.expressions[id.value].expression;
+          if (const auto* object = std::get_if<ObjectExpr>(&expr))
+            for (std::uint32_t p = 0; p < object->properties.count; ++p) {
+              budget.Step(); properties[object->properties.first + p] = i;
+            }
+          VisitExpressionChildren(tree, expr, push);
+        }
+      }, std::variant<ExprId, StmtId>{pending[--count]});
+    }
+    std::uint32_t cut = 0, first_resume = root.child_count;
+    VisitGeneratorEvents(tree, original, [&] { budget.Step(); }, [&](bool invocation, bool effect, const auto& node) {
+      if (!node) {
+        if (invocation && effect) throw TreeStructureError::kOwnership;
+        return;
+      }
+      const auto owner = std::visit([&](auto id) {
+        using Id = decltype(id);
+        if constexpr (std::is_same_v<Id, ExprId>) return expressions[id.value];
+        else if constexpr (std::is_same_v<Id, StmtId>) return statements[id.value];
+        else return properties[id.value];
+      }, *node);
+      if (owner == unknown) {
+        if (invocation && effect) throw TreeStructureError::kOwnership;
+        return;
+      }
+      if (invocation) cut = std::max(cut, owner + 1);
+      else first_resume = std::min(first_resume, owner);
+    });
+    if (!cut || cut > first_resume) throw TreeStructureError::kOwnership;
+    syntax.prefix = cut;
+    budget.Release(expressions.capacity() * sizeof(expressions[0]) +
+        properties.capacity() * sizeof(properties[0]) + pending.capacity() * sizeof(pending[0]));
+    return syntax;
+}
+
+void VerifyGeneratorInvocationBindings(const FunctionTree& tree, const BindingInitializers& bindings,
+    const GeneratorInvocationSyntax& syntax, TreeCheckBudget& budget) {
+    if (!syntax.prefix) return;
+    const auto& statements = syntax.statement_roots;
+    constexpr auto unknown = std::numeric_limits<std::uint32_t>::max();
+    const auto cut = syntax.prefix;
+    const auto check_binding = [&](std::size_t at, SymbolId symbol) {
+      const auto& use = bindings.scope_uses[bindings.Storage(symbol).value];
+      if (statements[at] >= cut && (use.unlocated || (use.first && statements[use.first->value] < cut)))
+        throw TreeStructureError::kOwnership;
+    };
+    for (std::size_t at = 0; at < statements.size(); ++at) {
+      budget.Step();
+      if (statements[at] == unknown || bindings.omitted[at]) continue;
+      if (const auto& initializer = bindings.statements[at]) check_binding(at, initializer->symbol);
+      else if (const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[at].statement))
+        check_binding(at, declaration->symbol);
+    }
+}
+}  // namespace
+
 std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     const FunctionTree& tree,analysis::SemanticBudget allowance,const OriginalFlow* original) {
   const MethodPerformanceScope performance(MethodPhase::kSourceVariables, true);
@@ -26,10 +129,18 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     RequireTree(nullish_storage<=result.nullish.allocated_bytes,TreeStructureError::kOwnership);
     budget.Release(result.nullish.allocated_bytes-nullish_storage);
     result.loops=consume(PlanLoopSyntax(tree,budget.Remaining(),&result.nullish));
-    auto bindings=PlanBindingInitializers(tree,result.loops,result.nullish,budget.Remaining(),original);
+    GeneratorInvocationSyntax invocation;
+    if (tree.generator_method_entry && original)
+      invocation = AnalyzeGeneratorInvocation(tree, *original, budget);
+    auto bindings=PlanBindingInitializers(tree,result.loops,result.nullish,budget.Remaining(),original,
+        invocation.prefix ? &invocation : nullptr);
     if(std::holds_alternative<TreeStructureError>(bindings) && !trace.failure.obligation)
       trace.failure.obligation=TreeObligation::kBindings;
     result.bindings=consume(std::move(bindings));
+    VerifyGeneratorInvocationBindings(tree, result.bindings, invocation, budget);
+    result.generator_prefix = invocation.prefix;
+    budget.Release(invocation.statement_roots.capacity() * sizeof(std::uint32_t));
+    std::vector<std::uint32_t>{}.swap(invocation.statement_roots);
     // The binding planner and its revision facts have been destroyed. Keep
     // its peak admission in Bytes(), but do not retain that scratch for every
     // subsequent family member. Syntax storage remains conservatively charged.

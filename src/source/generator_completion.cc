@@ -596,7 +596,7 @@ bool HasRawGeneratorCreation(const abc::MethodBody& body) {
 std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names,
-    GeneratorExecution execution) {
+    GeneratorExecution execution, GeneratorEntry entry) {
   GeneratorCompletionFailure failure;
   try {
     Require(resources == ResourceFailureScope::kExcluded &&
@@ -604,6 +604,8 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     const auto& code = body.instructions;
     Require(execution == GeneratorExecution::kSynchronous || execution == GeneratorExecution::kAsynchronous);
     const bool asynchronous = execution == GeneratorExecution::kAsynchronous;
+    const bool ordinary = entry == GeneratorEntry::kOrdinaryMethod;
+    Require(!ordinary || !asynchronous);
     constexpr std::size_t kEntryPrefix = 3;
     Require(!code.empty());
     std::size_t enter = 0;
@@ -655,10 +657,10 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     std::optional<std::size_t> environment_site;
     std::optional<analysis::PushEnvironment> deferred_environment;
     std::optional<analysis::LexicalSlot> highest_private_slot;
-    // A source parameter prologue may contain nonthrowing decisions before
-    // Prepare. Delay only a closed, acyclic private-state region: no callback,
-    // capture escape, observable write or language exception can see its timing.
-    // Native defaults are projected later against the original phase SSA.
+    // Native generators cannot defer observable parameter work into the body.
+    // An ordinary method can keep it at invocation: selection and source
+    // projection use Prepare's original PC as the phase boundary. Both forms
+    // still need a closed normal region and the original private-frame proof.
     while (enter < code.size() && !Op(code[enter], asynchronous ? Opcode::kCREATEASYNCGENERATOROBJ_V8 : Opcode::kCREATEGENERATOROBJ_V8)) {
       failure.pc = code[enter].offset;
       const auto lifted = analysis::LiftSemanticInstruction(code[enter], profile, frame.registers, &frame);
@@ -677,7 +679,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         if (environment) Require(address->slot.value < environment->slots);
         else if (!highest_private_slot || highest_private_slot->value < address->slot.value)
           highest_private_slot = address->slot;
-      } else {
+      } else if (!ordinary) {
         Require(semantic->effects.normal == analysis::LanguageEffect::kNone &&
             semantic->effects.before_throw == analysis::LanguageEffect::kNone &&
             semantic->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
@@ -750,6 +752,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       for (std::size_t i = enter; i < code.size(); ++i)
         if (code[i].branch_target) Require(*code[i].branch_target >= code[enter].offset);
       for (const auto& handler : body.handlers) Require(handler.offset >= code[enter].offset);
+      if (ordinary)
+        for (std::size_t i = 0; i + 1 < body.tries.size(); ++i)
+          Require(body.tries[i].offset >= code[enter].offset);
     }
     Require(code.size() - enter > kEntryPrefix && frame.function &&
         Op(code[enter], asynchronous ? Opcode::kCREATEASYNCGENERATOROBJ_V8 : Opcode::kCREATEGENERATOROBJ_V8) &&
@@ -788,7 +793,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       const auto effect = analysis::LiftRegisterEffect(code[i].decoded, frame.registers);
       const auto* access = std::get_if<analysis::RegisterEffect>(&effect); Require(access);
       if (access->write) if (const auto* r = std::get_if<abc::RegisterId>(&*access->write))
-        Require(*r != callee && r->value < frame.locals);
+        Require(*r != callee && (r->value < frame.locals || (ordinary && *r >= frame.first_parameter)));
     }
     failure = {Error::kKind, Check::kCompletionCatch, {}};
     std::size_t handler;
@@ -837,10 +842,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       Require(Op(code[exit + kResolveExit], Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8) && Reg(code[exit + kResolveExit]) == state &&
           Reg(code[exit + kResolveExit], 1) == value && Reg(code[exit + kResolveExit], 2) == flag && Op(code[exit + kExitReturn], Opcode::kRETURN));
     }
-    // The completion catch may also cover the non-throwing prefix (fresh
-    // environment, frame copies, fresh-cell copies; allocation failure is
-    // excluded above): this SDK opens it at PC 0. Covering instructions that
-    // cannot throw changes nothing, so accept a start anywhere in that prefix.
+    // The synchronous completion catch is a proved transparent rethrow. It
+    // may cover invocation effects too, since their original exceptions still
+    // escape the call. The async completion catch has a settlement effect.
     auto catch_begin = code[enter + (asynchronous ? 2 : 0)].offset;
     if (!asynchronous && !body.tries.empty() && body.tries.back().offset < catch_begin) {
       const auto start = std::lower_bound(code.begin(), code.end(), body.tries.back().offset,

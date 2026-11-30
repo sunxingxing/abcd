@@ -127,6 +127,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.flow = flow;
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement.placement;
+    plan.invocation_end = selection_placement.invocation_end;
     if (const auto* projection = selection_placement.projection;
         projection && projection->skeleton.forward_regions) {
       const auto& skeleton = projection->skeleton;

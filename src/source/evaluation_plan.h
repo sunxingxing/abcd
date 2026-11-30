@@ -149,9 +149,11 @@ enum class PhasePrefixDomain : std::uint8_t { kPredicate, kSelection };
 enum class PhaseSelectionPlacement : std::uint8_t { kExpression, kStatements, kValueRegions };
 struct PhaseSelectionDomain {
   PhaseSelectionDomain(PhaseSelectionPlacement placement) : placement(placement) {}
-  PhaseSelectionDomain(const ExceptionControl& projection) : projection(&projection) {}
+  PhaseSelectionDomain(const ExceptionControl& projection, std::optional<abc::CodeOffset> invocation_end = {})
+      : projection(&projection), invocation_end(invocation_end) {}
   PhaseSelectionPlacement placement = PhaseSelectionPlacement::kExpression;
   const ExceptionControl* projection = nullptr;
+  std::optional<abc::CodeOffset> invocation_end;
 };
 struct PhaseSelectionControl {
   // A nested arm can terminate at its parent's original join.
@@ -308,6 +310,7 @@ struct EvaluationPlan {
   PhaseSelectionPlacement phase_selection_placement = PhaseSelectionPlacement::kExpression;
   // Original phase-block indexed branch owners in checked forward value regions.
   std::vector<std::optional<PhaseSelectionControl>> phase_selection_controls;
+  std::optional<abc::CodeOffset> invocation_end;
   ReceiverUses receiver_uses = ReceiverUses::kMemberReference;
   std::vector<std::optional<analysis::OpId>> phase_children;
   // Direct and ancestor callee references, indexed by original operation.
