@@ -28,7 +28,8 @@ std::variant<std::vector<EnvironmentCleanupSite>, CleanupError> CleanupBody::Sit
 }
 
 std::variant<CleanupBody, CleanupFailure> CleanupBody::Project(abc::MethodBody& body,
-    abc::ProfileId profile, const abc::FrameLayout& frame, analysis::SemanticBudget budget) {
+    abc::ProfileId profile, const abc::FrameLayout& frame, analysis::SemanticBudget budget,
+    const CleanupCaptureContext* captures) {
   using Error = CleanupError;
   try {
     auto remaining = budget;
@@ -45,7 +46,7 @@ std::variant<CleanupBody, CleanupFailure> CleanupBody::Project(abc::MethodBody& 
       admit(to.capacity()-from.size(),sizeof(T)); to.assign(from.begin(),from.end());
     };
     admit(1,sizeof(CleanupBody));
-    auto built = EnvironmentCleanup::Build(body,profile,frame,remaining);
+    auto built = EnvironmentCleanup::Build(body,profile,frame,remaining,captures);
     auto* proof = std::get_if<EnvironmentCleanup>(&built);
     if (!proof) return std::get<CleanupFailure>(std::move(built));
     work(proof->Work()); admit(proof->AllocatedBytes(),1);

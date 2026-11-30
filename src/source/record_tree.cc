@@ -249,6 +249,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (record_gap->verified_private_initializer_call)
         gap_notice += ". Verified constructor initializer call at PC " +
             std::to_string(record_gap->verified_private_initializer_call->value);
+      if (record_gap->private_slots_preserved_by_captures)
+        gap_notice += ". Verified no captured writes to private name slots";
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
       gap_notice += " */\n";

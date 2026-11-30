@@ -5,8 +5,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zlib
 
-exporter, directory = sys.argv[1:]
+exporter, capture_probe, directory = sys.argv[1:]
 compiler = ("/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/"
             "build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
 directory = Path(directory).resolve()
@@ -41,8 +42,50 @@ def observe_module(path):
     return json.loads(result)
 
 
+def check_private_capture_slots(work):
+    original = work / "capture.mjs"
+    original.write_text("""export function writer() {
+  let outer = 2;
+  class Writer {
+    #set() { outer = 3; return outer; }
+    call() { return this.#set(); }
+  }
+  return new Writer();
+}
+""", encoding="utf-8")
+    for level in (0, 2):
+        abc = work / f"capture-{level}.abc"
+        output = work / f"capture-{level}"
+        subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}",
+                        "--record-name=capture", f"--output={abc}", str(original)],
+                       check=True, timeout=30)
+        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "1"],
+                       check=True, capture_output=True, timeout=30)
+        entity, = [method["entity"] for record in (output / "records").glob("*.record.json")
+                   for method in json.loads(record.read_text(encoding="utf-8"))["methods"]
+                   if method["encoded_name"].endswith("#writer")]
+
+        def probe(path):
+            row, = subprocess.check_output([capture_probe, str(path), str(entity), "private-captures"],
+                                           text=True, timeout=30).splitlines()
+            return row.split()[1:]
+
+        assert probe(abc) == ["0", "1", "2"]
+        image = bytearray(abc.read_bytes())
+        # Both SDK layouts encode STLEXVAR depth 1, slot 0 followed by
+        # LDLEXVAR from the same cell. Retarget only the store to the class.
+        store_and_load = bytes.fromhex("3d013c01")
+        assert image.count(store_and_load) == 1
+        image[image.index(store_and_load) + 1] = 0
+        image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+        changed = work / f"capture-private-write-{level}.abc"
+        changed.write_bytes(image)
+        assert probe(changed) == ["1", "2"]
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
+    check_private_capture_slots(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")
@@ -67,6 +110,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             partial = output / record["incomplete_source"]
             contents = partial.read_text(encoding="utf-8")
             assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
+            assert "Verified no captured writes to private name slots" in contents, contents
             assert "class Visible" in contents and "class Hidden" not in contents, contents
             # Compare the retained public behavior only. The private class and
             # its local export have no synthesized declaration or executable body.

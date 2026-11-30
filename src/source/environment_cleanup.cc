@@ -9,6 +9,7 @@
 #include <tuple>
 #include <type_traits>
 
+#include "abcd/source/capture_preservation.h"
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/detail/register_transport.h"
 #include "flow_cycles.h"
@@ -687,7 +688,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
 
 std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame,
-    SemanticBudget budget) {
+    SemanticBudget budget, const CleanupCaptureContext* captures) {
   try {
     Quota quota(budget); quota.Step(); quota.Admit(1,sizeof(EnvironmentCleanup));
     Require(!body.tries.empty() && !body.handlers.empty(),Error::kNoRegions);
@@ -850,6 +851,11 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
         quota.Step(); result.bytes_ += site.direct_domains.capacity()*sizeof(ValueKinds);
         result.bytes_ += site.module_stores.capacity()*sizeof(abc::CodeOffset);
       }
+      if (captures && !result.private_names_.empty()) {
+        quota.Step(result.PrepareCapturedWrites(body, flow, *frames, *captures, quota.Remaining()));
+        if (result.captured_writes_)
+          result.bytes_ += result.captured_writes_->capacity() * sizeof(CapturedWrite);
+      }
     }
     result.work_ = quota.Work(); return result;
   } catch (const CleanupFailure& failure) { return failure;
@@ -857,6 +863,74 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
   } catch (const std::bad_alloc&) { return CleanupFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return CleanupFailure{Error::kResourceLimit}; }
 }
+std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& body,
+    const ExceptionFlow& flow, const EnvironmentFrames& frames,
+    const CleanupCaptureContext& captures, SemanticBudget budget) {
+  Quota quota(budget);
+  const auto preserve = ProveCapturePreservation(body, captures.constants, &captures.methods, budget);
+  const auto* summary = std::get_if<CapturePreservations>(&preserve);
+  if (!summary) return 0;
+  try {
+    quota.Step(summary->work_units);
+    quota.Admit(summary->AllocatedBytes(),1);
+    std::vector<CapturedWrite> writes;
+    for (const auto& observation : frames.Observations()) {
+      quota.Step();
+      const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation);
+      if (!kind) continue;
+      if (std::holds_alternative<EnvironmentFrameEntry>(frames.Definition(observation.ancestor.frame))) continue;
+      switch (*kind) {
+        case EnvironmentFrameObserver::kAwait:
+        case EnvironmentFrameObserver::kYield: continue;
+        case EnvironmentFrameObserver::kCurrentEnvironment:
+        case EnvironmentFrameObserver::kDebugger: return quota.Work();
+        case EnvironmentFrameObserver::kCreateFunction:
+        case EnvironmentFrameObserver::kCreateClass:
+        case EnvironmentFrameObserver::kCreateObject:
+        case EnvironmentFrameObserver::kCreateArray:
+        case EnvironmentFrameObserver::kCreatePrivateNames: break;
+      }
+      const auto pc = flow.instructions[flow.nodes[observation.phase.value].instruction.value].pc;
+      quota.Step(std::bit_width(summary->sites.size()) + 1);
+      const auto effect = std::ranges::lower_bound(summary->sites, pc, {}, &CapturePreservation::pc);
+      if (effect == summary->sites.end() || effect->pc != pc) return quota.Work();
+      for (const auto& write : effect->writes) {
+        quota.Step(1 + std::numeric_limits<decltype(write.depth.value)>::digits);
+        const auto selected = frames.ResolveCell(observation.ancestor, write.depth, write.slot);
+        const auto* owner = std::get_if<EnvironmentFrameAncestor>(&selected);
+        if (!owner) return quota.Work();
+        const auto& identity = frames.Definition(owner->frame);
+        if (std::holds_alternative<EnvironmentFrameEntry>(identity)) continue;
+        std::optional<abc::CodeOffset> allocation;
+        if (const auto* push = std::get_if<EnvironmentFramePush>(&identity); push && !owner->depth.value)
+          allocation = flow.instructions[flow.nodes[push->phase.value].instruction.value].pc;
+        quota.Append(writes, CapturedWrite{allocation, write.slot.value});
+      }
+    }
+    std::ranges::sort(writes, [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
+    const auto duplicates = std::ranges::unique(writes,
+        [&](const auto& a, const auto& b) { quota.Step(); return a == b; });
+    writes.erase(duplicates.begin(), duplicates.end());
+    captured_writes_.emplace(std::move(writes));
+  } catch (Error) {
+    // This evidence is optional for an incomplete prefix.
+  }
+  return quota.Work();
+}
+
+bool EnvironmentCleanup::CapturesPreserve(const PrivateNamePreparation& site, const PrivateNameWindow& window) const {
+  if (!captured_writes_ || PrivateNamesAt(site.installation) != &site) return false;
+  const auto first = window.first.value;
+  const auto end = std::size_t{first} + window.fields + window.methods + window.instance_brand.has_value();
+  const auto writes_to = [&](std::optional<abc::CodeOffset> allocation) {
+    const auto write = std::ranges::lower_bound(*captured_writes_, CapturedWrite{allocation, first});
+    return (write != captured_writes_->end() && write->first == allocation && write->second < end) ||
+        (site.retained_member && std::ranges::binary_search(*captured_writes_,
+            CapturedWrite{allocation, site.retained_member->slot.value}));
+  };
+  return !writes_to({}) && !writes_to(site.allocation_site);
+}
+
 const PrivateNamePreparation* EnvironmentCleanup::PrivateNamesAt(abc::CodeOffset pc) const {
   const auto site = std::lower_bound(private_names_.begin(),private_names_.end(),pc,
       [](const auto& item, abc::CodeOffset value) { return item.installation.value < value.value; });
