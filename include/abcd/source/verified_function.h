@@ -16,6 +16,7 @@ namespace abcd::source {
 struct GlobalScope;
 struct TreeFlow;
 class ClassTreeContext;
+class PrivateClassSignature;
 enum class FunctionPrepareError : std::uint8_t {
   kContext, kBody, kValues, kControl, kEvaluation, kConstants, kParameters,
   kTree, kFileChanged, kResourceLimit, kWorkLimit, kAbi
@@ -53,6 +54,10 @@ class VerifiedFunction {
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassMember(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, ClassTreeContext&&,
       std::span<const analysis::PrivateFieldSite>, analysis::SemanticBudget);
+  [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassConstructor(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, const PrivateClassSignature&,
+      RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>,
+      analysis::SemanticBudget);
   // Created owners currently require no incoming captures or live ABI-only
   // operands; arrow dynamic-this observations refuse. Expression printing and
   // parent/child capture certification are separate, still-gated obligations.
@@ -78,7 +83,8 @@ class VerifiedFunction {
       const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, std::unique_ptr<Storage> storage,
       analysis::SemanticBudget budget, const GlobalScope* scope,
-      std::span<const analysis::PrivateFieldSite> private_fields = {});
+      std::span<const analysis::PrivateFieldSite> private_fields = {},
+      const PrivateClassSignature* private_constructor = nullptr);
   explicit VerifiedFunction(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;
 };

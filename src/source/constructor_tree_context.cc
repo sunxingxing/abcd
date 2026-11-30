@@ -6,6 +6,19 @@
 #include "function_file.h"
 #include "abcd/abc/profile_capabilities.h"
 namespace abcd::source {
+ClassTreeContext ClassTreeContext::PrivateConstructor(
+    RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
+    const PrivateClassSignature& signature) {
+  ClassTreeContext context;
+  context.identity_ = identity;
+  context.position_ = signature.Constructor();
+  context.site_ = ClassConstructorSite{target, creator, signature.ClassSite(), signature.Creation(), {}};
+  context.frame_ = signature.Frame();
+  context.callable_ = CallableKind::kBaseConstructor;
+  context.name_ = u"constructor";
+  return context;
+}
+
 std::variant<ClassTreeContext, ClassContextFailure>
 ClassTreeContext::ResolveConstructor(
     const corpus::AbcFile& file, const abc::Header& header,

@@ -13,6 +13,7 @@
 namespace abcd::source {
 struct FileFunction;
 struct PrivateMemberCreation;
+class PrivateClassSignature;
 class ClassCreator;
 class CreationTreeContext;
 enum class ClassContextError : std::uint8_t {
@@ -101,6 +102,7 @@ class ClassTreeContext {
       const CreationTreeContext&, const PrivateMemberCreation&, std::u16string name);
   [[nodiscard]] std::optional<std::pair<abc::EntityOffset, abc::CodeOffset>> PrivateFieldOwner() const {
     if (occurrence_) return std::pair{Site().creator, Site().pc};
+    if (const auto* constructor = Constructor()) return std::pair{constructor->creator, constructor->pc};
     if (const auto* member = DefinedMember())
       if (const auto* location = std::get_if<PrivateMemberInstallation>(&member->definition))
         return std::pair{member->function.creator, location->class_site};
@@ -136,6 +138,10 @@ class ClassTreeContext {
   // The slot's privacy is a separate class-tree obligation.
   [[nodiscard]] std::optional<analysis::LexicalSlot> InstanceInitializer() const { return instance_initializer_; }
  private:
+  friend class VerifiedFunction;
+  [[nodiscard]] static ClassTreeContext PrivateConstructor(
+      RouteInputIdentity, abc::EntityOffset creator, abc::EntityOffset target,
+      const PrivateClassSignature&);
   ClassTreeContext() = default;
   std::optional<analysis::LexicalSlot> instance_initializer_;
   RouteInputIdentity identity_;

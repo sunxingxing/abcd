@@ -82,9 +82,9 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     FamilySourceDestination destination, std::size_t limit, std::size_t scratch_bytes,
     bool fields_published) {
   const auto& signature = *gap.class_signature;
-  if (signature.constructor.value >= index.methods.size() ||
-      roles.At(signature.constructor) != analysis::MethodRole::kConstructor || output.size() >= limit) return;
-  const auto& constructor = index.methods[signature.constructor.value];
+  if (signature.Constructor().value >= index.methods.size() ||
+      roles.At(signature.Constructor()) != analysis::MethodRole::kConstructor || output.size() >= limit) return;
+  const auto& constructor = index.methods[signature.Constructor().value];
   const auto name = RuntimeName(constructor);
   if (!name || !IsSourceIdentifier(*name)) return;
   const auto append = [&](std::string_view text) {
@@ -100,7 +100,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   };
   const auto begin = output.size();
   if (!append("\nRecovered class signatures for ") || !append(*name) ||
-      !append(" (bodies omitted, parameter names synthesized)\n  constructor") || !parameters(signature.parameters)) {
+      !append(" (bodies omitted, parameter names synthesized)\n  constructor") || !parameters(signature.Frame().parameters)) {
     output.resize(begin);
     return;
   }
@@ -139,11 +139,11 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   analysis::SemanticBudget remaining{limit-output.size()};
   std::vector<std::uint16_t> declared;
   const auto append_body = [&](abc::CodeOffset creation, const abc::MethodInfo& method,
-                              ClassTreeContext&& context) {
-    if (!fields_published || context.Callable() != CallableKind::kMethod) return;
+                              ClassTreeContext* context) {
+    if (!fields_published || (context && context->Callable() != CallableKind::kMethod)) return;
     const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
         [](const auto& use) { return std::pair{use.creation, use.method}; });
-    if (uses.empty()) return;
+    if (uses.empty() && context) return;
     if (declared.empty()) {
       // The declarations retain initializer order, so keep a separate small
       // membership index only when a member body actually needs it.
@@ -162,15 +162,17 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     fields.reserve(uses.size());
     if (fields.capacity() > available / sizeof(analysis::PrivateFieldSite)) return;
     for (const auto& use : uses) if (use.action)
-      fields.push_back({use.pc, use.address, {creator, signature.creation, use.field}, *use.action});
-    if (fields.empty()) return;
+      fields.push_back({use.pc, use.address, {creator, signature.ClassSite(), use.field}, *use.action});
+    if (fields.empty() && context) return;
     try {
       MethodElapsed elapsed;
       MethodTiming timer(method.offset,elapsed);
       const analysis::SemanticBudget method_budget{
           std::min(analysis::SemanticBudget{}.bytes,available-fields.capacity()*sizeof(analysis::PrivateFieldSite)),
           remaining.work};
-      auto prepared = VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(context),fields,method_budget);
+      auto prepared = context
+          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,method_budget)
+          : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,signature,identity,creator,fields,method_budget);
       const auto* verified = std::get_if<VerifiedFunction>(&prepared);
       if (!verified || verified->AllocatedBytes() >= method_budget.bytes) return;
       const auto print_room = method_budget.bytes - verified->AllocatedBytes();
@@ -183,13 +185,14 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       // A recoverable member gap cannot discard the verified module prefix.
     }
   };
-  for (const auto& member : cleanup.BufferedMembersAt(signature.creation)) {
+  append_body(signature.ClassSite(),constructor,nullptr);
+  for (const auto& member : cleanup.BufferedMembersAt(signature.ClassSite())) {
     if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
     --remaining.work;
     if (member.method.value >= index.methods.size()) continue;
     const auto& method = index.methods[member.method.value];
     if (method.owner_offset != constructor.owner_offset) continue;
-    const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.creation,member.property);
+    const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.ClassSite(),member.property);
     if (!occurrence) continue;
     remaining.bytes = limit-output.size()-bodies.size();
     auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
@@ -202,11 +205,11 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     if (context->Frame().parameters != context->Length()) continue;
     if (!append_member(context->Name(),context->Placement(),context->MemberKind(),context->Callable(),
                        context->Frame().parameters)) return;
-    append_body(signature.creation,method,std::move(*context));
+    append_body(signature.ClassSite(),method,context);
   }
   std::optional<abc::PoolIndex> checked_prototype;
   bool is_prototype = false;
-  for (const auto& member : cleanup.PrivateMemberCreationsAt(signature.creation)) {
+  for (const auto& member : cleanup.PrivateMemberCreationsAt(signature.ClassSite())) {
     if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
     --remaining.work;
     if (!member.member_key) continue;
@@ -239,7 +242,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     if (!selected_member) continue;
     if (!append_member(selected_member->Name(),selected_member->Placement(),selected_member->MemberKind(),
         selected_member->Callable(),selected_member->Frame().parameters)) return;
-    append_body(member.creation,method,std::move(*selected_member));
+    append_body(member.creation,method,&*selected_member);
   }
 }
 }  // namespace

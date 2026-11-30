@@ -29,6 +29,10 @@ sources = {
   has(receiver) { return #secret in receiver; }
   suffix() { return this.#secret + "*/"; }
   read()""") + "export { Hidden as default };\n",
+    "constructor": prefix + private_class.replace("  read()", """  constructor(input) { this.#secret = input; }
+  read()""") + "export { Hidden as default };\n",
+    "effectful_initializer": prefix + private_class.replace("#secret = 7", "#secret = globalThis.makeSecret()") +
+                             "export { Hidden as default };\n",
     "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
               "export { Hidden as default };\n",
     "getter_only": prefix + private_class.replace("read()", "get secret()") +
@@ -109,8 +113,8 @@ def check_member_fragments(source, original, work, level, variant):
                     f"--output={fragment.with_suffix('.abc')}", str(fragment)], check=True, timeout=30)
     runner = """import {pathToFileURL} from 'node:url';
 const Class = (await import(pathToFileURL(process.argv[1]))).default;
-const own = new Class();
 const variant = process.argv[2];
+const own = variant === 'constructor' ? new Class(21) : new Class();
 const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, 'secret');
 const read = descriptor?.get ?? own.read;
 const trace = [read.call(own)];
@@ -203,12 +207,21 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             contents = partial.read_text(encoding="utf-8")
             assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
             assert "Verified no captured writes to private name slots" in contents, contents
+            if name == "effectful_initializer":
+                assert "Verified constructor initializer call" in contents, contents
+                assert "Recovered instance field declarations" not in contents, contents
+                assert "// constructor(" not in contents, contents
+                assert observe_module(partial) == {"prior": 6, "keys": ["prior"]}
+                continue
             assert "Verified private slots are preserved by the entry" in contents, contents
-            bound = {"accessors": 4, "getter": 3, "field_actions": 5}.get(name, 2)
+            bound = {"accessors": 4, "getter": 3, "field_actions": 5, "constructor": 3}.get(name, 2)
             on_receiver = {"mixed_receiver": 1, "field_actions": 4}.get(name, bound)
             assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
             assert "Recovered instance field declarations" in contents, contents
-            assert "Recovered class signatures for Hidden" in contents and "  constructor();" in contents, contents
+            signature = "  constructor($arg0);" if name == "constructor" else "  constructor();"
+            assert "Recovered class signatures for Hidden" in contents and signature in contents, contents
+            if name == "constructor":
+                assert "// constructor(" in contents and "//   this.#field0 =" in contents, contents
             if name in {"closed", "getter", "accessors", "signatures"}:
                 assert "  read();" in contents, contents
             if name in {"getter", "getter_only", "accessors"}:
@@ -217,7 +230,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert "  set secret($arg0);" in contents, contents
             if name == "dynamic_key":
                 assert "  get " not in contents and "  [" not in contents, contents
-                assert "// Recovered Ark class member bodies" not in contents, contents
+                assert "// get " not in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:
                 expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
                 assert expected in contents, contents
@@ -237,7 +250,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert "// get secret() {" in contents, contents
             if name == "accessors":
                 assert "// set secret(" in contents, contents
-            if name in {"closed", "field_actions", "getter", "getter_only", "accessors"}:
+            if name in {"closed", "field_actions", "getter", "getter_only", "accessors", "constructor"}:
                 assert "return this.#field0;" in contents, contents
                 check_member_fragments(contents, original, work, level, name)
             if name == "closed":

@@ -12,6 +12,7 @@
 #include "module_aliases.h"
 #include "class_tree_context.h"
 #include "function_context.h"
+#include "function_file.h"
 #include "cell_plan.h"
 #include "cell_lifetime.h"
 #include "cell_initialization.h"
@@ -164,6 +165,22 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
   } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
 }
 
+std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PreparePrivateClassConstructor(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const PrivateClassSignature& signature, RouteInputIdentity identity, abc::EntityOffset creator,
+    std::span<const analysis::PrivateFieldSite> fields, analysis::SemanticBudget budget) {
+  try {
+    if (signature.Constructor().value >= index.methods.size()) throw Error::kContext;
+    const auto& method = index.methods[signature.Constructor().value];
+    if (!method.code || !signature.Matches(identity, creator, method.offset)) throw Error::kContext;
+    if (sizeof(Storage) > budget.bytes) throw Error::kResourceLimit;
+    auto context = ClassTreeContext::PrivateConstructor(identity, creator, method.offset, signature);
+    return Prepare(file, header, index, std::make_unique<Storage>(Storage{
+        FunctionContext(std::move(context)), {}, {}, {}}), budget, nullptr, fields, &signature);
+  } catch (Error error) { return FunctionPrepareFailure{error, {}, {}};
+  } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
+}
+
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PrepareCreated(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -187,7 +204,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, std::unique_ptr<Storage> storage,
     analysis::SemanticBudget allowance, const GlobalScope* scope,
-    std::span<const analysis::PrivateFieldSite> private_fields) {
+    std::span<const analysis::PrivateFieldSite> private_fields,
+    const PrivateClassSignature* private_constructor) {
   std::optional<MethodRouteReceipt> receipt;
   try {
     PreparationBudget budget(allowance);
@@ -207,8 +225,9 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
               ? Error::kFileChanged : Error::kBody;
       return FunctionPrepareFailure{kind, {}, failure.offset};
     }
-    // Exception-transparent rethrow regions are semantically absent; such a
-    // method takes the normal route (analysis/transparent_rethrow.h).
+    if (private_constructor && !ApplyBaseInstanceInitialization(*body, private_constructor->InitializerCall()))
+      throw Error::kBody;
+    // Exception-transparent rethrow regions are semantically absent.
     static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
     // No caller-supplied graph/certificate can bypass this fresh input proof.
     // BuildValueStage currently bounds its constituent work passes separately;
@@ -254,7 +273,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       receipt->coverage = Coverage::kIncomplete;
     } else {
       values = BuildValueStage(identity, method.offset, method.owner_offset, *body, context->Frame(),
-          budget.Remaining(), private_fields.empty() ? nullptr : context, private_fields);
+          budget.Remaining(), private_fields.empty() && !private_constructor ? nullptr : context, private_fields);
       receipt = values.receipt;
       if (!values.graph || values.receipt.stage != SourceStage::kValuesVerified || values.receipt.failure)
         throw Error::kValues;

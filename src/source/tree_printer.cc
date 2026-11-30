@@ -282,8 +282,9 @@ class TreePrinter {
   PrintedFunction Print() {
     TreePrintCensusScope::Visit(Tree());
     const auto* member = function_->ClassContext();
+    const bool constructor = member && member->Constructor();
     if (!member || (private_fields_.empty() ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
-        Tree().callable != CallableKind::kMethod ||
+        Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod) ||
         Tree().strictness != Strictness::kStrict || Tree().self || Tree().capture_scope || !Tree().captures.empty())
       throw Error::kUnsupportedContext;
     const auto private_owner = member->PrivateFieldOwner();
@@ -323,13 +324,17 @@ class TreePrinter {
     Array(Result().anchors, Tree().anchors.size());
     PrepareAnchors();
     if (Variables().array_patterns.needs_discard_bindings) PrepareClassNames();
-    switch (member->Placement()) {
-      case abc::ClassPlacement::kStatic: Append("static "); break;
-      case abc::ClassPlacement::kPrototype: break;
-      default: throw Error::kUnsupportedContext;
+    if (constructor) {
+      Append("constructor");
+    } else {
+      switch (member->Placement()) {
+        case abc::ClassPlacement::kStatic: Append("static "); break;
+        case abc::ClassPlacement::kPrototype: break;
+        default: throw Error::kUnsupportedContext;
+      }
+      AccessorPrefix(member->MemberKind());
+      Key(function_->Name());
     }
-    AccessorPrefix(member->MemberKind());
-    Key(function_->Name());
     Append("(");
     for (std::size_t i = 0; i < Tree().parameters.size(); ++i) {
       Step();

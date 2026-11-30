@@ -53,6 +53,9 @@ enum class InstanceInitializationError : std::uint8_t {
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
     analysis::SemanticBudget = {});
+// The caller must own a successful FindBaseInstanceInitialization result for
+// this unchanged body and provide the native fields that replace the call.
+[[nodiscard]] bool ApplyBaseInstanceInitialization(abc::MethodBody&, std::size_t call);
 // The existing source owner may erase the pair after proving that it is
 // replaced by native field initialization, before any constructor statement.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
