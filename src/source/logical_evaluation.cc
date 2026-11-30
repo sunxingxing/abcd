@@ -1,5 +1,6 @@
 #include "phase_composition.h"
 #include "logical_evaluation.h"
+#include "array_allocation_motion.h"
 #include "assignment_values.h"
 #include "construction_dependencies.h"
 #include "selection_construction.h"
@@ -2854,10 +2855,27 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
     return success && dominators.Dominates({success->value}, {after.block.value}) &&
         (first.block != after.block || first.order < after.order);
   };
+  const auto movable_allocation = [&](OpId id) {
+    const auto& op = graph.ops[id.value];
+    if (!phased && caught[id.value]) return false;
+    if (op.exceptional == ExceptionalCompletion::kImpossible) return true;
+    const auto& buffers = plan.literals->buffers;
+    if (!IsSourceContract(plan.call_spread_contract) ||
+        kSourceResourceFailures != ResourceFailureScope::kExcluded ||
+        id.value >= buffers.size() || !buffers[id.value] ||
+        !BufferedArrayAllocationOnly(op)) return false;
+    if (phased) {
+      const auto& block = graph.blocks[op.block.value];
+      for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+        budget.Step();
+        if (graph.edges[block.first_edge.value + i].kind == FlowEdgeKind::kException) return false;
+      }
+    }
+    return true;
+  };
   for (const auto& object : plan.literals->objects) {
     budget.Step();
-    if (!candidate(object) || (!phased && caught[object.allocation.value]) ||
-        graph.ops[object.allocation.value].exceptional != ExceptionalCompletion::kImpossible) continue;
+    if (!candidate(object) || !movable_allocation(object.allocation)) continue;
     const auto last = *completed[object.allocation.value];
     const auto& commit = graph.ops[last.value];
     bool valid = true;

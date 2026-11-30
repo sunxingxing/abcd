@@ -80,6 +80,15 @@ bool Precedes(const ValueOp& operation, MotionSite site, const DominatorTree& do
 }
 
 }
+bool BufferedArrayAllocationOnly(const analysis::ValueOp& op) {
+  const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
+  // The pinned RuntimeCreateArrayWithBuffer clones the resolved internal
+  // array literal. Neither cloning nor copying its backing store dispatches
+  // a language property access, constructor, or conversion.
+  return array && array->literal && op.normal == LanguageEffect::kAllocation &&
+      op.before_throw == LanguageEffect::kAllocation &&
+      op.exceptional == ExceptionalCompletion::kMayThrow;
+}
 std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     analysis::ValueProgram& g,SourceContract contract,analysis::SemanticBudget allowance){
   try{
@@ -102,10 +111,9 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
       // RuntimeCreateArrayWithBuffer clones the resolved constant array.
       // Its allocation-only failure is excluded by the source contract.
-      const bool resources_only = op.normal == LanguageEffect::kAllocation &&
-          ((op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible) ||
-           (array && array->literal && op.before_throw == LanguageEffect::kAllocation &&
-            op.exceptional == ExceptionalCompletion::kMayThrow));
+      const bool resources_only = (op.normal == LanguageEffect::kAllocation &&
+          op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible) ||
+          BufferedArrayAllocationOnly(op);
       candidate[i] = op.life == ValueLife::kLive && array && op.result && op.use_count == 0 &&
           resources_only && !cyclic[op.block.value];
     }

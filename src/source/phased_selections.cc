@@ -982,7 +982,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // A prefix can feed both a branch predicate and that branch's exact phi
   // edge. Keep incomplete candidates in the ownership input until the nested
   // walk decides which families cover every incoming edge.
-  auto nested = NestedPhaseSelections(graph, evaluation, result, staged, references(), budget);
+  auto nested = NestedPhaseSelections(graph, evaluation, result, incoming, staged, references(), budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {

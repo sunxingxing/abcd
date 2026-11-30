@@ -8,6 +8,9 @@ struct ArrayAllocationMotion {
   std::uint64_t work = 0;
 };
 enum class ArrayMotionError : std::uint8_t { kInput, kResourceLimit, kWorkLimit };
+// The source owner separately checks the literal descriptor and the resource
+// failure policy before moving the buffered allocation.
+[[nodiscard]] bool BufferedArrayAllocationOnly(const analysis::ValueOp&);
 // Source-contract late allocation placement. Preserves every observation and
 // input identity. Resource-only allocation and private own-element prefix
 // writes may be delayed together; stored expression evaluation stays in place.

@@ -116,12 +116,15 @@ const sharedInputs = {
     const result = [source.leading, saved = source.first, source.second][selector];
     return result === saved;
   }`,
+  buffered: `export function read(source, selector) {
+    let saved;
+    const result = [9, saved = source.first, source.second][selector];
+    return result === saved;
+  }`,
+  bufferedTail: `export function read(source, selector, count) {
+    return [9, source.first, source.leading, count > 1 ? source.second : source.first][selector];
+  }`,
 };
-const buffered = `export function read(source, selector) {
-  let saved;
-  const result = [9, saved = source.first, source.second][selector];
-  return result === saved;
-}`;
 
 function observeShared(read, index, count, failure, inheritedSetter) {
   const marker = new RangeError("shared element");
@@ -158,7 +161,7 @@ function observeShared(read, index, count, failure, inheritedSetter) {
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "abcd-retained-array-"));
-async function decompile(source, name, opt, throwingAllocation = false) {
+async function decompile(source, name, opt) {
   const input = join(scratch, `${name}.js`);
   const output = join(scratch, `${name}_${opt}`);
   const abc = `${output}.abc`;
@@ -167,13 +170,6 @@ async function decompile(source, name, opt, throwingAllocation = false) {
     "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
   execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
   const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
-  if (throwingAllocation) {
-    // A buffered allocation may throw before either getter. Delaying it to
-    // completion would move that exception across observable operations.
-    const refused = records.find(row => row.source_status === 3);
-    assert.equal(refused?.source_failure?.evaluation?.input_check, 8, JSON.stringify(records));
-    return;
-  }
   const record = records.find(row => row.source_complete);
   assert.ok(record, JSON.stringify(records));
   return import(pathToFileURL(join(output, record.source)));
@@ -216,7 +212,7 @@ try {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).read;
     for (const opt of [0, 2]) {
       const { read } = await decompile(source, name, opt);
-      for (const index of [0, 1, 2]) for (const count of [1, 3]) {
+      for (const index of name === "bufferedTail" ? [0, 1, 2, 3] : [0, 1, 2]) for (const count of [1, 3]) {
         for (const failure of [undefined, "leading", "first-1", "second-1", "key-1", "first-2"]) {
           for (const inheritedSetter of [false, true]) {
             const expected = observeShared(original, index, count, failure, inheritedSetter);
@@ -229,7 +225,6 @@ try {
       }
     }
   }
-  for (const opt of [0, 2]) await decompile(buffered, "buffered", opt, true);
   for (const count of [200, 201, 400]) {
     const statements = "result = [saved = source.first, source.second][selector]; total += +(result === saved);\n";
     const source = `export function read(source, selector) { let saved, result, total = 0;\n${statements.repeat(count)}return total; }`;

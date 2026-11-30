@@ -630,13 +630,24 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
   return cost.work;
 }
 
+enum class ArrayBufferEffects { kEmpty, kAllocation, kUserCode };
 std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, bool observed = false,
-                             bool late_call = false) {
+                             bool late_call = false, ArrayBufferEffects buffer = ArrayBufferEffects::kEmpty) {
   Fixture f;
   f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
   f.graph.values.push_back({EntryDefinition{ParameterEntry{1}},ValueKinds::Language(),{}});
-  f.Add(ValueArrayAllocation{},true,{});const auto array=*f.graph.ops.back().result;
-  f.graph.ops.back().normal=LanguageEffect::kAllocation;
+  const auto descriptor = buffer == ArrayBufferEffects::kEmpty ? std::nullopt
+      : std::optional{abcd::abc::PoolIndex{0}};
+  f.Add(ValueArrayAllocation{descriptor}, true, {});
+  auto& initial_allocation = f.graph.ops.back();
+  const auto array = *initial_allocation.result;
+  initial_allocation.normal = LanguageEffect::kAllocation;
+  if (buffer != ArrayBufferEffects::kEmpty) {
+    initial_allocation.before_throw = LanguageEffect::kAllocation;
+    initial_allocation.exceptional = ExceptionalCompletion::kMayThrow;
+    if (buffer == ArrayBufferEffects::kUserCode)
+      initial_allocation.before_throw = initial_allocation.before_throw | LanguageEffect::kUserCode;
+  }
   auto destination=array;
   if(copy){f.Add(ValueCopy{},true,{{OperandRole::kInput,array}});destination=*f.graph.ops.back().result;}
   const OpId first_write{static_cast<std::uint32_t>(f.graph.ops.size())};
@@ -711,7 +722,7 @@ std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, boo
   const auto built=SinkArrayAllocations(f.graph,kSourceContract);
   Check(std::holds_alternative<ArrayAllocationMotion>(built));
   // Copies, early observations and repeated targets constrain placement.
-  const bool moves = !loop && !copy && !observed;
+  const bool moves = !loop && !copy && !observed && buffer != ArrayBufferEffects::kUserCode;
   Check(std::get<ArrayAllocationMotion>(built).moved == (moves ? 1 : 0));
   Check(f.graph.revision.value == original.revision.value + moves);
   const auto& allocation = f.graph.ops[f.graph.input.sites.front()->value];
@@ -744,6 +755,8 @@ int main() {
   AllocationJoin(true, false, 2);
   AllocationJoin(false, true, 2);
   AllocationJoin(false, false, 2, true);
+  AllocationJoin(false, false, 0, false, false, ArrayBufferEffects::kAllocation);
+  AllocationJoin(false, false, 0, false, false, ArrayBufferEffects::kUserCode);
   for (const auto prefix : {0U, 2U}) {
     AllocationJoin(false, false, prefix, false, true);
     AllocationJoin(false, false, prefix, true, true);
