@@ -191,6 +191,11 @@ void FilePreparation(const char* path) {
   };
   const auto prepared=Take<ClassPreparation>(prepare({}));
   Check(prepared.next_owner>37 && prepared.bodies.size()==3);
+  std::size_t retained = sizeof(ClassPreparation) + prepared.layout.allocated_bytes - sizeof(ClassTree) +
+      prepared.bodies.capacity() * sizeof(ClassPreparation::Body);
+  for (const auto& body : prepared.bodies)
+    retained += std::get<FamilyPreparation>(body).AllocatedBytes() - sizeof(FamilyPreparation);
+  Check(prepared.allocated_bytes == retained);
   // Retained/preparation charge is not the transient peak of nested readers.
   // Find the actual byte boundary without weakening any production quota.
   std::size_t low=0,high=SemanticBudget{}.bytes;
