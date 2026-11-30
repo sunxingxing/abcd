@@ -4,6 +4,7 @@
 #include <bit>
 #include <limits>
 #include <new>
+#include <ranges>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -73,7 +74,8 @@ struct PrivateClassUses {
   std::vector<PrototypeUse> unresolved_prototype_uses;
 };
 PrivateClassUses FindClassUses(
-    const ExceptionFlow& flow, std::span<const std::optional<ExceptionNodeId>> before,
+    const ExceptionFlow& flow, const EnvironmentFrames& frames,
+    std::span<const std::optional<ExceptionNodeId>> before,
     std::size_t module_stores, Quota& owner) {
   if (!module_stores) return {};
   Quota quota(owner.Remaining());
@@ -203,69 +205,183 @@ PrivateClassUses FindClassUses(
         instruction(prototype.read).pc,instruction(prototype.klass).pc,pc});
     if (observer) quota.Append(result.observations,PrivateNameClassObservation{prototype.klass,*observer});
   };
-  if (!prototypes.empty()) {
-    const auto lookup_work = std::bit_width(reads.size())+1;
-    const auto method_for = [&](SsaValueId value, const Prototype& receiver, bool absent) {
+  enum class HomeKind : std::uint8_t { kUnseen, kUnknown, kPrototype, kMethod, kNestedMethod };
+  struct HomeValue {
+    SsaValueId seed{};
+    HomeKind kind = HomeKind::kUnseen;
+  };
+  struct HomeLink { SsaValueId value; bool method; };
+  std::vector<HomeValue> homes;
+  std::vector<HomeLink> pending;
+  const auto lookup_work = std::bit_width(reads.size())+1;
+  const auto defines_method = [](const SemanticOperation& op) {
+    const auto* method = std::get_if<FunctionCreation>(&op);
+    return method && method->kind==CreationKind::kMethod && method->home_object==HomeObjectInput::kAccumulator;
+  };
+  // Follow the original SSA home operand once per value. Accessor creation
+  // returns its receiver. A nested method retains its actual (function) home.
+  const auto home_of = [&](SsaValueId value) {
+    if (prototypes.empty()) return HomeValue{{},HomeKind::kUnknown};
+    pending.clear();
+    HomeValue home;
+    for (;;) {
       quota.Step();
-      const auto root = roots.roots[value.value];
-      const auto commit = root ? defining_commit(*root) : std::nullopt;
-      if (!commit) return false;
-      const auto& op = instruction(*commit).operation;
-      if (absent) {
-        const auto* scalar = std::get_if<ScalarAssignment>(&op);
-        const auto* input = scalar ? std::get_if<ScalarValue>(&scalar->expression) : nullptr;
-        const auto* literal = input ? std::get_if<SpecialValue>(input) : nullptr;
-        if (literal && *literal == SpecialValue::kUndefined) return true;
+      if (prototypes[value.value]) {
+        home = {value,HomeKind::kPrototype};
+        break;
       }
-      const auto* method = std::get_if<FunctionCreation>(&op);
-      if (!method || method->kind!=CreationKind::kMethod ||
-          method->home_object!=HomeObjectInput::kAccumulator) return false;
+      auto& cached = homes[value.value];
+      if (cached.kind != HomeKind::kUnseen) {
+        home = cached;
+        break;
+      }
+      cached.kind = HomeKind::kUnknown;
+      home = cached;
+      const auto commit = defining_commit(value);
+      if (!commit) break;
+      const auto& op = instruction(*commit).operation;
+      const bool method = defines_method(op);
+      if (!method && !std::holds_alternative<DefineAccessor>(op)) break;
       const auto event = before[flow.nodes[commit->value].instruction.value];
       Require(event.has_value(),Error::kOwnership);
       quota.Step(lookup_work);
-      const auto home = ssa->Reads(*event);
-      if (home.size()!=1) return false;
-      const auto base = roots.roots[home.front().value.value];
-      return base && prototypes[base->value] &&
-          prototypes[base->value]->klass==receiver.klass && prototypes[base->value]->key==receiver.key;
+      const auto args = ssa->Reads(*event);
+      Require(!args.empty() && args.front().ordinal==0,Error::kOwnership);
+      const auto base = roots.roots[args.front().value.value];
+      if (!base) break;
+      quota.Append(pending,HomeLink{value,method});
+      value = *base;
+    }
+    for (const auto& link : pending | std::views::reverse) {
+      quota.Step();
+      if (link.method && home.kind != HomeKind::kUnknown)
+        home.kind = home.kind==HomeKind::kPrototype ? HomeKind::kMethod : HomeKind::kNestedMethod;
+      homes[link.value.value] = home;
+    }
+    return home;
+  };
+  if (!prototypes.empty()) {
+    quota.Size(homes,values.size());
+    struct MemberOperands { std::uint8_t first, count, arity; bool allow_absent; };
+    const auto descriptor = [](const SemanticOperation& op) -> std::optional<MemberOperands> {
+      if (std::holds_alternative<DefineAccessor>(op)) return MemberOperands{2,2,5,true};
+      if (const auto* named = std::get_if<OwnWrite>(&op); named && named->kind==OwnWriteKind::kStore)
+        return MemberOperands{1,1,2,false};
+      if (const auto* indexed = std::get_if<IndexedWrite>(&op); indexed && indexed->kind==IndexedDefinition::kOwnStore)
+        return MemberOperands{1,1,2,false};
+      if (const auto* computed = std::get_if<ComputedOwnWrite>(&op); computed && computed->kind==OwnWriteKind::kStore)
+        return MemberOperands{2,1,3,false};
+      return {};
+    };
+    const auto same_prototype = [](const Prototype& a, const Prototype& b) {
+      return a.klass==b.klass && a.key==b.key;
+    };
+    const auto absent_accessor = [&](SsaValueId root) {
+      const auto commit = defining_commit(root);
+      if (!commit) return false;
+      const auto* scalar = std::get_if<ScalarAssignment>(&instruction(*commit).operation);
+      const auto* input = scalar ? std::get_if<ScalarValue>(&scalar->expression) : nullptr;
+      const auto* literal = input ? std::get_if<SpecialValue>(input) : nullptr;
+      return literal && *literal==SpecialValue::kUndefined;
+    };
+    // Lexical storage may retain a member for the constructor without letting
+    // this invocation read it back. Capturing closures are separate observers.
+    // Index only frame observations already resolved by EnvironmentFrames.
+    using CellRead = std::pair<std::uint16_t,std::optional<ExceptionNodeId>>;
+    std::optional<std::vector<CellRead>> cell_reads;
+    bool exposes_frame = false;
+    const auto by_cell = [&](const CellRead& a, const CellRead& b) {
+      quota.Step();
+      return a < b;
+    };
+    const auto local_allocation = [&](EnvironmentFrameAncestor ancestor) -> std::optional<ExceptionNodeId> {
+      if (ancestor.depth.value) return {};
+      const auto* push = std::get_if<EnvironmentFramePush>(&frames.Definition(ancestor.frame));
+      return push ? std::optional{push->phase} : std::nullopt;
+    };
+    const auto member_storage = [&](const Prototype& receiver, ExceptionNodeId phase) {
+      const auto observations = frames.Observations();
+      quota.Step(std::bit_width(observations.size())+1);
+      const auto written = std::ranges::lower_bound(observations,phase,{},&EnvironmentFrameObservation::phase);
+      if (written==observations.end() || written->phase!=phase) return false;
+      const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&written->operation);
+      if (!cell || cell->kind!=EnvironmentFrameAccessKind::kWrite) return false;
+      const auto retained = local_allocation(written->ancestor);
+      const auto created = before[flow.nodes[receiver.klass.value].instruction.value];
+      if (!retained || !created) return false;
+      quota.Step(std::numeric_limits<std::uint32_t>::digits);
+      if (frames.AllocationBefore(*created)!=retained) return false;
+      if (!cell_reads) {
+        cell_reads.emplace();
+        for (const auto& observation : observations) {
+          quota.Step();
+          const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observation.operation);
+          if (access && access->kind!=EnvironmentFrameAccessKind::kWrite)
+            quota.Append(*cell_reads,CellRead{access->address.slot.value,local_allocation(observation.ancestor)});
+          if (const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation))
+            exposes_frame |= *kind==EnvironmentFrameObserver::kCurrentEnvironment ||
+                             *kind==EnvironmentFrameObserver::kDebugger;
+        }
+        std::sort(cell_reads->begin(),cell_reads->end(),by_cell);
+      }
+      const auto slot = cell->address.slot.value;
+      return !exposes_frame &&
+          !std::binary_search(cell_reads->begin(),cell_reads->end(),CellRead{slot,{}},by_cell) &&
+          !std::binary_search(cell_reads->begin(),cell_reads->end(),CellRead{slot,retained},by_cell);
     };
     for (const auto& read : reads) {
       quota.Step();
       const auto root = roots.roots[read.value.value];
-      if (!root || !prototypes[root->value]) continue;
+      if (!root) continue;
       const ExceptionNodeId observer{read.instruction.value};
       const auto& op = instruction(observer).operation;
       if (analysis::detail::RegisterTransport(op)) continue;
-      const auto& receiver = *prototypes[root->value];
-      const auto receiver_use = [&] {
-        if (read.ordinal) return false;
-        if (const auto* method = std::get_if<FunctionCreation>(&op))
-          return method->kind==CreationKind::kMethod && method->home_object==HomeObjectInput::kAccumulator;
+      const auto home = home_of(*root);
+      if (home.kind==HomeKind::kUnknown) continue;
+      const auto& receiver = *prototypes[home.seed.value];
+      if (!read.ordinal && defines_method(op)) continue;
+      const auto installation = [&] {
+        const auto members = descriptor(op);
+        if (!members) return false;
         quota.Step(lookup_work);
         const auto args = ssa->Reads(observer);
-        if (std::holds_alternative<DefineAccessor>(op))
-          return args.size()==5 && method_for(args[2].value,receiver,true) && method_for(args[3].value,receiver,true);
-        if (const auto* named = std::get_if<OwnWrite>(&op); named && named->kind==OwnWriteKind::kStore)
-          return args.size()==2 && method_for(args[1].value,receiver,false);
-        if (const auto* indexed = std::get_if<IndexedWrite>(&op); indexed && indexed->kind==IndexedDefinition::kOwnStore)
-          return args.size()==2 && method_for(args[1].value,receiver,false);
-        if (const auto* computed = std::get_if<ComputedOwnWrite>(&op); computed && computed->kind==OwnWriteKind::kStore)
-          return args.size()==3 && method_for(args[2].value,receiver,false);
-        return false;
+        if (args.size()!=members->arity) return false;
+        const auto slots = args.subspan(members->first,members->count);
+        if (home.kind==HomeKind::kPrototype) {
+          if (read.ordinal) return false;
+          return std::ranges::all_of(slots,[&](const auto& member) {
+            const auto id = roots.roots[member.value.value];
+            if (!id) return false;
+            const auto origin = home_of(*id);
+            return (origin.kind==HomeKind::kMethod &&
+                    same_prototype(receiver,*prototypes[origin.seed.value])) ||
+                   (members->allow_absent && absent_accessor(*id));
+          });
+        }
+        if (home.kind!=HomeKind::kMethod || read.ordinal<members->first ||
+            read.ordinal>=members->first+members->count) return false;
+        const auto base = roots.roots[args.front().value.value];
+        if (!base) return false;
+        const auto origin = home_of(*base);
+        return origin.kind==HomeKind::kPrototype && same_prototype(receiver,*prototypes[origin.seed.value]);
       };
-      if (!receiver_use()) add_prototype_use(receiver,observer);
+      if (installation()) continue;
+      if (home.kind!=HomeKind::kPrototype && std::holds_alternative<LexicalStore>(op) &&
+          member_storage(receiver,observer)) continue;
+      add_prototype_use(receiver,observer);
     }
   }
-  // A mixed Phi can still transmit a class. Walk each demanded operand once
+  // A mixed Phi can transmit a class or a value that retains its prototype.
+  // Walk each demanded operand once
   // over the existing Phi and copy relations, without crossing other effects.
   const auto phi_work = std::bit_width(ssa->AllInputs().size())+1;
   for (std::size_t n=0; n<mixed.size(); ++n) {
     quota.Step();
     const auto id = mixed[n];
     if (const auto root = roots.roots[id.value]) {
-      if (!prototypes.empty() && prototypes[root->value] &&
-          (!marked[root->value] || id==*root)) {
-        add_prototype_use(*prototypes[root->value],{});
+      const auto home = home_of(*root);
+      if (home.kind!=HomeKind::kUnknown && (!marked[root->value] || id==*root)) {
+        add_prototype_use(*prototypes[home.seed.value],{});
         marked[root->value] = 1;
       }
       if (const auto commit = class_commit(*root)) {
@@ -342,7 +458,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   for (const auto& site : sites)
     for (std::uint16_t slot = 0; slot < site.frame->slots; ++slot)
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
-  auto class_uses = FindClassUses(flow,before,module_stores,quota);
+  auto class_uses = FindClassUses(flow,frames,before,module_stores,quota);
   auto writes = Take<EnvironmentSlotWrites>(
       AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
