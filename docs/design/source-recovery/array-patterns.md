@@ -80,7 +80,12 @@ and assigns the certified protocol effects.
 Exit liveness tracks normal and exceptional writes separately. An exceptional
 edge sees the frame before a potentially throwing instruction writes its
 result. The incoming single-entry corridor establishes exact identities for
-transparent register copies. The acquisition can omit a copy only when it leaves
+register and accumulator copies. One forward cursor serves replay attempts in
+instruction order. A normal-completion write replaces the version of its
+destination, so a getter or call can change the accumulator without discarding
+identities of saved registers. Branch targets, handlers, suspension and unknown
+effects end the corresponding facts. An identity whose representative has been
+overwritten cannot discharge a restore. The acquisition can omit a copy only when it leaves
 both the register and accumulator unchanged. Step replay borrows the same
 identities, invalidates facts affected by earlier writes and retains any changed
 values for liveness. At the shared catch entry, close replay may also use the
@@ -98,7 +103,10 @@ binding writes require separate proofs. The default-optimized loop fixture
 compares calls, getters, throws and small iterables against native JavaScript.
 The O0/O2 async loop fixtures also compare explicit catches, rejected awaits,
 early exhaustion and both iterators' close effects. Replacing a restored value
-with a different live snapshot in the O2 fixture prevents the fold.
+with a different live snapshot in the O2 fixture prevents the fold. The projected
+loop fixtures place a throwing property read, argument evaluation and a receiver
+call between the outer saves and inner acquisition. Mutation checks replace a
+save source or overwrite the saved version before that call.
 
 ## Increment 1b (source)
 

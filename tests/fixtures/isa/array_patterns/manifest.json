@@ -78,5 +78,45 @@
    ],
    "profile": 6
   }
+ ],
+ "projected_loop": [
+  {
+   "source": "tests/fixtures/isa/array_patterns/projected-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/projected-loop-O0.abc",
+   "sha256": "6adb5104cb98acb7fbf45c6150143a0a93466b8b6241488c397cd5818f8ee65f",
+   "source_sha256": "ff8bea31214f0cdfb10639c27fb27db81a66bd3d41249483d7408b940cc1bdc1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_projected",
+    "--source-file=projected-loop.js",
+    "--target-api-version=18",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/array_patterns/projected-loop-O0.abc",
+    "tests/fixtures/isa/array_patterns/projected-loop.js"
+   ],
+   "profile": 5
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/projected-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/projected-loop-O2.abc",
+   "sha256": "db689bad055ccb3504d76255a137d92f396d8298bd984d96643b1e1c90dd6221",
+   "source_sha256": "ff8bea31214f0cdfb10639c27fb27db81a66bd3d41249483d7408b940cc1bdc1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_projected",
+    "--source-file=projected-loop.js",
+    "--target-api-version=18",
+    "--opt-level=2",
+    "--output=tests/fixtures/isa/array_patterns/projected-loop-O2.abc",
+    "tests/fixtures/isa/array_patterns/projected-loop.js"
+   ],
+   "profile": 5
+  }
  ]
 }

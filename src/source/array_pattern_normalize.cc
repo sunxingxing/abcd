@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <map>
 #include <memory_resource>
 #include <new>
 #include <optional>
@@ -41,11 +40,63 @@ struct PatternMatch {
   std::size_t close = 0;
 };
 struct ReplayContext {
-  explicit ReplayContext(std::size_t bytes) : memory(bytes), entries(&memory) {}
+  explicit ReplayContext(std::size_t bytes) : memory(bytes), entries(&memory), aliases(&memory) {}
+
+  const ArrayPatternIncomingAliases& AliasesBefore(const abc::MethodBody& body,
+      const abc::FrameLayout& frame, std::size_t begin) {
+    Require(cursor <= begin && begin < body.instructions.size());
+    if (entries.empty()) {
+      entries.push_back(body.instructions.front().offset);
+      for (const auto& site : body.instructions) {
+        MethodTiming::Poll();
+        if (site.branch_target) entries.push_back(*site.branch_target);
+      }
+      for (const auto& handler : body.handlers) entries.push_back(handler.offset);
+      std::sort(entries.begin(), entries.end());
+    }
+    // Advance once for the method. Reaching a target or a handler starts
+    // with unrelated versions; the old linear prefix does not dominate it.
+    for (; cursor <= begin; ++cursor) {
+      MethodTiming::Poll();
+      const auto& site = body.instructions[cursor];
+      while (entry < entries.size() && entries[entry] <= site.offset) {
+        if (entries[entry] == site.offset) aliases.Clear();
+        ++entry;
+      }
+      if (cursor == begin) break;
+      if (abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough) {
+        aliases.Clear();
+        continue;
+      }
+      const auto scalar = analysis::LiftScalarInstruction(site.decoded, frame.registers);
+      if (const auto* copy = std::get_if<analysis::ScalarAssignment>(&scalar);
+          copy && copy->completion == analysis::CompletionEffect::kNormal) {
+        if (const auto* input = std::get_if<analysis::ScalarValue>(&copy->expression)) {
+          if (const auto* reg = std::get_if<abc::RegisterId>(input)) {
+            aliases.Copy(copy->destination, *reg, cursor + 1);
+            continue;
+          }
+          if (std::holds_alternative<analysis::Accumulator>(*input)) {
+            aliases.Copy(copy->destination, analysis::Accumulator{}, cursor + 1);
+            continue;
+          }
+        }
+        aliases.Define(copy->destination, cursor + 1);
+        continue;
+      }
+      const auto lifted = analysis::LiftRegisterEffect(site.decoded, frame.registers);
+      if (const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted)) {
+        if (effect->write) aliases.Define(*effect->write, cursor + 1);
+      } else aliases.Clear();
+    }
+    return aliases;
+  }
 
   analysis::detail::IdfScratch memory;
   std::optional<analysis::ExceptionDispatch> dispatch;
   std::pmr::vector<abc::CodeOffset> entries;
+  ArrayPatternIncomingAliases aliases;
+  std::size_t cursor = 0, entry = 0;
 };
 
 // One es2panda DestructuringIterator/Context occurrence.
@@ -257,8 +308,8 @@ class PatternParser {
     const auto* scalar = std::get_if<analysis::ScalarValue>(&copy.expression);
     const auto* source = scalar ? std::get_if<abc::RegisterId>(scalar) : nullptr;
     if (!target || !source || Protocol(*target) || Protocol(*source)) return false;
-    const auto& aliases = IncomingAliases();
-    return ArrayPatternAliasOrigin(aliases, *target) == ArrayPatternAliasOrigin(aliases, *source);
+    const auto& aliases = replay_->AliasesBefore(body_, frame_, begin_);
+    return aliases.Origin(*target) == aliases.Origin(*source);
   }
   void SkipStableCopies() {
     if (!replay_) return;
@@ -312,54 +363,8 @@ class PatternParser {
     }
     return *replay_->dispatch;
   }
-  const std::pmr::vector<ArrayPatternAlias>& IncomingAliases() {
-    // Derive identities in the incoming single-entry corridor. No alias
-    // introduced by the part being folded can stand in for a user binding.
-    if (incoming_aliases_) return *incoming_aliases_;
-    if (replay_->entries.empty()) {
-      replay_->entries.push_back(body_.instructions.front().offset);
-      for (const auto& site : body_.instructions) {
-        MethodTiming::Poll();
-        if (site.branch_target) replay_->entries.push_back(*site.branch_target);
-      }
-      for (const auto& handler : body_.handlers) replay_->entries.push_back(handler.offset);
-      std::sort(replay_->entries.begin(), replay_->entries.end());
-    }
-    std::pmr::vector<std::pair<abc::RegisterId, abc::RegisterId>> copies(&replay_->memory);
-    for (auto i = begin_; i != 0;) {
-      MethodTiming::Poll();
-      if (std::binary_search(replay_->entries.begin(), replay_->entries.end(), body_.instructions[i].offset)) break;
-      const auto& site = body_.instructions[--i];
-      if (abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough) break;
-      const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
-      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
-      if (!instruction || instruction->effects.normal != analysis::LanguageEffect::kNone ||
-          instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) break;
-      if (std::holds_alternative<analysis::NoOperation>(instruction->operation)) continue;
-      const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
-      if (!assignment || assignment->completion != analysis::CompletionEffect::kNormal) break;
-      if (std::holds_alternative<analysis::Accumulator>(assignment->destination)) continue;
-      const auto* value = std::get_if<analysis::ScalarValue>(&assignment->expression);
-      const auto* source = value ? std::get_if<abc::RegisterId>(value) : nullptr;
-      if (!source) break;
-      copies.emplace_back(std::get<abc::RegisterId>(assignment->destination), *source);
-    }
-    std::pmr::map<abc::RegisterId, abc::RegisterId> origins(&replay_->memory);
-    const auto origin = [&](auto reg) {
-      const auto at = origins.find(reg);
-      return at == origins.end() ? reg : at->second;
-    };
-    for (auto copy = copies.rbegin(); copy != copies.rend(); ++copy) {
-      MethodTiming::Poll();
-      origins.insert_or_assign(copy->first, origin(copy->second));
-    }
-    auto& aliases = incoming_aliases_.emplace(&replay_->memory);
-    for (const auto [slot, root] : origins)
-      if (slot != root && origin(root) == root) aliases.push_back({slot, root});
-    return aliases;
-  }
   ArrayPatternAliases ReplayAliases() {
-    return {IncomingAliases(), registers_, retained_writes_};
+    return {replay_->AliasesBefore(body_, frame_, begin_), registers_, retained_writes_};
   }
   void ReplayClose(PatternMatch& match) {
     const auto aliases = ReplayAliases();
@@ -487,7 +492,6 @@ class PatternParser {
   abc::RegisterId method_{}, closed_{}, done_{}, result_{};
   std::vector<abc::RegisterId> registers_;
   ReplayContext* replay_;
-  std::optional<std::pmr::vector<ArrayPatternAlias>> incoming_aliases_;
   std::vector<abc::RegisterId> exhausted_;
   std::pmr::vector<ArrayPatternAlias> abrupt_aliases_;
   std::pmr::set<abc::RegisterId> retained_writes_;

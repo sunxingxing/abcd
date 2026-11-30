@@ -2649,7 +2649,8 @@ if(BUILD_TESTING)
   target_link_libraries(array_pattern_acquisition_test PRIVATE abcd_source abcd_corpus)
   add_test(NAME array_pattern_acquisition_test COMMAND array_pattern_acquisition_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/patterns-O0.abc
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/async-loop-O2.abc)
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/async-loop-O2.abc
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/projected-loop-O2.abc)
   add_executable(concurrent_completion_test tests/unit/source/concurrent_completion_test.cc)
   target_link_libraries(concurrent_completion_test PRIVATE abcd_source)
   add_test(NAME concurrent_completion_test COMMAND concurrent_completion_test)
