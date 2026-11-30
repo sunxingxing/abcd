@@ -30,6 +30,7 @@ struct InstallRead {
   ExceptionNodeId origin;
   InstallDemandKind kind;
   EnvironmentFrameId frame;
+  std::optional<LexicalSlot> retained_slot;
   InstructionId site{};
 };
 struct Reset {
@@ -145,10 +146,18 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       return id.value < flow.nodes.size() && flow.nodes[id.value].phase == phase &&
           flow.nodes[id.value].instruction.value < flow.instructions.size() && frames.Before(id);
     };
-    const auto add_install = [&](ExceptionNodeId observer, ExceptionNodeId origin, InstallDemandKind kind) {
+    bool observes_retained_slot = false;
+    const auto add_install = [&](ExceptionNodeId observer, ExceptionNodeId origin, InstallDemandKind kind,
+                                 std::optional<LexicalSlot> retained_slot = {}) {
       if (const auto owner = local_frame(origin)) {
-        install_reads.push_back({observer, origin, kind, *owner});
+        install_reads.push_back({observer, origin, kind, *owner, retained_slot});
         cells.push_back({*owner, 0, CellKind::kInstallation});
+        if (retained_slot) {
+          const auto& allocation = std::get<EnvironmentFramePush>(frames.Definition(*owner));
+          if (retained_slot->value >= allocation.slots) throw Error::kInput;
+          cells.push_back({*owner, retained_slot->value});
+          observes_retained_slot = true;
+        }
       }
     };
     for (const auto& check : install_checks) {
@@ -166,7 +175,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           !std::holds_alternative<ClassCreation>(
               flow.instructions[flow.nodes[observation.class_commit.value].instruction.value].operation))
         return Error::kInput;
-      add_install(observation.observer, observation.class_commit, InstallDemandKind::kClass);
+      add_install(observation.observer, observation.class_commit, InstallDemandKind::kClass, observation.retained_slot);
     }
     std::sort(install_reads.begin(), install_reads.end(), [&](const auto& a, const auto& b) {
       step();
@@ -304,6 +313,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         auto& demand = install_reads[next_install++];
         RegisterEffect read;
         read.reads[read.read_count++] = *reg({demand.frame, 0, CellKind::kInstallation});
+        if (demand.retained_slot) read.reads[read.read_count++] = *reg({demand.frame, demand.retained_slot->value});
         demand.site = {static_cast<std::uint32_t>(sites.size())};
         site(instruction.pc, read);
       }
@@ -440,6 +450,15 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       result.observed_installations.reserve(class_observations.size());
       memory.Retain(result.observed_installations.capacity() * sizeof(PrivateNameClassInstallation));
     }
+    // Exact ordinary stores share the same reaching-Commit lattice as the
+    // class and installation cells. Before checks also exclude unknown
+    // private writes, while a post-installation read awaits the layout proof.
+    const auto unique_store = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
+      const auto sources = reaching[value.value];
+      if ((sources & kCommit) && !(sources & (kFresh | kEntry)))
+        if (const auto* writer = std::get_if<ExceptionNodeId>(&commit_origins[value.value])) return *writer;
+      return {};
+    };
     next_install = 0;
     const auto installations_before_next_slot = [&] {
       while (next_install < install_reads.size() && read_index < reads.size() &&
@@ -448,11 +467,18 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         const auto& demand = install_reads[next_install++];
         const auto& read = reads[read_index++];
         if (read.ordinal != 0) throw Error::kCorrespondence;
+        std::optional<ExceptionNodeId> retained_write;
+        if (demand.retained_slot) {
+          if (read_index == reads.size() || reads[read_index].instruction != demand.site ||
+              reads[read_index].ordinal != 1) throw Error::kCorrespondence;
+          retained_write = unique_store(reads[read_index++].value);
+        }
         if (unresolved_private_write || reaching[read.value.value] != kCommit) continue;
         const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[read.value.value]);
         if (!commit) continue;
         if (demand.kind == InstallDemandKind::kClass) {
-          result.observed_installations.push_back({{demand.origin, demand.observer}, demand.frame, *commit});
+          result.observed_installations.push_back(
+              {{demand.origin, demand.observer, demand.retained_slot}, demand.frame, *commit, retained_write});
         } else if (flow.nodes[commit->value].instruction == flow.nodes[demand.origin.value].instruction) {
           result.private_installed.push_back({{demand.origin, demand.observer}, demand.frame, *commit});
         }
@@ -494,9 +520,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       }
       if (use.use == EnvironmentSlotUse::kCheck) {
         if (sources == kFresh) use.writer = EnvironmentSlotWriter::kAllocation;
-        if (use.overwritten && (reaching_sources & kCommit))
-          if (const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[read.value.value]))
-            use.unique_write = *commit;
+        use.unique_write = unique_store(read.value);
       }
       if (sources == static_cast<std::uint8_t>(WriteSource::kSelected))
         use.writer = EnvironmentSlotWriter::kSelected;

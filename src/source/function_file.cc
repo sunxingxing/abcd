@@ -12,24 +12,26 @@
 
 namespace abcd::source {
 namespace {
-bool HasPrivateNameCandidate(const corpus::AbcFile& file, const abc::Header& header,
+std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     const PrivateNamePreparation& site, analysis::SemanticBudget budget) {
   const auto reference = abc::ResolvePoolReference(file,header,index,method,
       site.creation.methods,abc::PoolEntityKind::kLiteralArray);
   const auto* pool = std::get_if<abc::PoolReference>(&reference);
-  if (!pool) return false;
+  if (!pool) return {};
   const auto literal = abc::ReadLiteralArray(file,header,pool->offset,{budget.bytes});
   const auto* array = std::get_if<abc::LiteralArray>(&literal);
   if (!array || array->entries.size() > budget.work ||
-      array->entries.capacity() > budget.bytes / sizeof(abc::LiteralEntry)) return false;
+      array->entries.capacity() > budget.bytes / sizeof(abc::LiteralEntry)) return {};
   budget.bytes -= array->entries.capacity() * sizeof(abc::LiteralEntry);
   budget.work -= array->entries.size();
-  if (site.direct_domains.size() > budget.work) return false;
+  if (site.direct_domains.size() > budget.work) return {};
   const auto layout = abc::DecodePrivateClassBuffer(*array,{budget.bytes});
   const auto* buffer = std::get_if<abc::PrivateClassBuffer>(&layout);
-  return buffer && std::holds_alternative<analysis::PrivateNameWindow>(
-      analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains));
+  if (!buffer) return {};
+  const auto proof = analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains);
+  const auto* window = std::get_if<analysis::PrivateNameWindow>(&proof);
+  return window ? std::optional{*window} : std::nullopt;
 }
 
 enum class ClassDirectUses { kUnproved, kPrototype, kMemberReceivers };
@@ -205,7 +207,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
           cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
-        if (site && HasPrivateNameCandidate(file,header,index,method.offset,*site,{bytes,budget.work})) {
+        const auto window = site ? ReadPrivateNameWindow(file,header,index,method.offset,*site,{bytes,budget.work})
+                                 : std::nullopt;
+        if (window) {
           failure->kind = analysis::SemanticError::kUnprovedPrivateNameLifetime;
           if (!site->module_stores.empty()) {
             failure->kind = analysis::SemanticError::kUnprovedPrivateNameObservers;
@@ -218,6 +222,15 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               case ClassDirectUses::kMemberReceivers:
                 // Member home/receiver identity leaves key evaluation, method
                 // lifetimes, and indirect capture effects to the source owner.
+                if (site->retained_member_slot) {
+                  const auto slot = site->retained_member_slot->value;
+                  const auto end = std::size_t{window->first.value}+window->fields+window->methods+
+                      window->instance_brand.has_value();
+                  if (slot>=window->first.value && slot<end) {
+                    failure->kind = analysis::SemanticError::kUnprovedPrivateNameMemberEffects;
+                    break;
+                  }
+                }
                 failure->kind = analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes;
                 break;
             }
