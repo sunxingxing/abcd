@@ -560,6 +560,7 @@ class TreePrinter {
       Array(Result().property_extents, Tree().properties.size());
       Array(Result().statement_extents, Tree().statements.size());
       Array(Result().anchors, Tree().anchors.size()); PrepareAnchors();
+      if (script_body_ && ProgramBody()) CheckPrivateScriptScope();
       for (const auto& node : Tree().expressions) {
         Step();
         if (Tree().generator_method_entry) {
@@ -806,6 +807,52 @@ class TreePrinter {
     const auto& check = std::get<DefaultExportCheck>(checked);
     if (!check.eligible) throw Error::kUnsupportedContext;
     Admit(check.allocated_bytes, 1); Step(check.work);
+  }
+  void CheckPrivateScriptScope() {
+    Site(TreePrintSite::kVariableProjection);
+    TreeCheckBudget budget(remaining_);
+    try {
+      script_private_ = PlanScriptPrivateBlocks(Tree(), Initializers(), budget);
+    } catch (TreeStructureError error) {
+      const auto kind = error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
+          error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kUnsupportedContext;
+      TreePrintFailure failure{kind};
+      failure.cause = error;
+      failure.site = TreePrintSite::kVariableProjection;
+      failure.obligation = TreeObligation::kBindings;
+      failure.location.method = Tree().method;
+      failure.owner = Tree().owner;
+      throw failure;
+    }
+    Admit(budget.Bytes(), 1);
+    remaining_.bytes += budget.Bytes() - budget.ActiveBytes();
+    Step(budget.Work());
+  }
+  bool ScriptPrivateBlock(BlockCursor at) {
+    if (!script_body_ || !ProgramBody() || at.id != Tree().body ||
+        script_block_ == script_private_.blocks.size()) return false;
+    const auto& block = script_private_.blocks[script_block_];
+    if (at.index == block.end) {
+      Run(Indent{at.depth});
+      Append("}\n");
+      ++script_block_;
+      return false;
+    }
+    if (at.index == block.begin) {
+      Run(Indent{at.depth});
+      Append("{\n");
+      for (; script_move_ < script_private_.declarations.size() &&
+             script_private_.declarations[script_move_].block == block.begin; ++script_move_) {
+        Step();
+        const auto base = actions_.size();
+        const auto declaration = script_private_.declarations[script_move_].statement;
+        Push(std::string_view("\n"));
+        Push(Statement{declaration, at.depth + 1});
+        Push(Indent{at.depth + 1});
+        Drain(base);
+      }
+    }
+    return at.index >= block.begin;
   }
   void CheckScriptBody() {
     const auto& tree=Tree();
@@ -3284,6 +3331,7 @@ class TreePrinter {
   }
   void Run(EndStatement end) { Result().statements[end.id.value].end = written_; }
   void Run(BlockCursor at) {
+    const auto private_scope = ScriptPrivateBlock(at);
     if (!generator_method_body_ && generator_invocation_cut_ && ClassRoot() && at.id == Tree().body &&
         at.index == generator_invocation_cut_) return;
     const auto& block = std::get<BlockStmt>(Tree().statements[at.id.value].statement);
@@ -3322,6 +3370,8 @@ class TreePrinter {
     const auto child = Tree().children[block.first_child + at.index];
     // A continuation program can own later siblings as well as descendants.
     // Its retained expression/transfer ranges must not be erased a second time.
+    if (script_body_ && ProgramBody() && at.id == Tree().body && !script_private_.moved.empty() &&
+        script_private_.moved[child.value]) return;
     if(Nullish().Omission(child))return;
     if (const auto read = DiscardedInvocationRead(Tree(), child)) {
       Result().statements[child.value] = {written_, written_};
@@ -3352,7 +3402,7 @@ class TreePrinter {
       return;
     }
     if(at.form==BlockForm::kElseIf){Push(Statement{child,at.depth});return;}
-    const auto depth = root ? at.depth : at.depth + 1;
+    const auto depth = !root || private_scope ? at.depth + 1 : at.depth;
     if(Variables().braces.statements[child.value]==BraceReason::kStatementList){
       Push(Statement{child,depth,BlockForm::kList});return;
     }
@@ -3627,6 +3677,8 @@ class TreePrinter {
   std::uint32_t generator_invocation_cut_ = 0;
   std::size_t generator_invocation_end_ = 0;
   std::vector<OwnedAction> actions_;
+  ScriptPrivateBlocks script_private_;
+  std::size_t script_block_ = 0, script_move_ = 0;
   bool script_body_ = false;
   bool module_body_ = false;
   std::optional<ModuleDefaultExport> default_export_;
