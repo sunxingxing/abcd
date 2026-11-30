@@ -5,6 +5,14 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 主线合入（2026-11-30）
+
+`feat/abc-foundation` 快进合入 `codex/sendable-storage-review` 至 `53bbcc66`，
+包含 Sendable 类型、Bundle 模块归属和本轮顺序恢复。六处旧 stash 冲突涉及
+循环清理的 preserving completion 与生成器回归。主线已经包含这些修复与测试，
+并在其上继续实现共享循环出口，因此保留主线版本。原 stash 和无关本地修改均
+保留。后续在主工作树的 `feat/abc-foundation` 开发，每次合入验证后推送。
+
 ## 顺序修复 · `f0779/10657` 的对象访问器与调用引用（2026-11-30）
 
 - **首个失败与共性。** `PasteboardSwitch` 方法 13719 在 PC 96 读取成员，
