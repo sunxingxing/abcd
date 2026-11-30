@@ -3,18 +3,19 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <optional>
 #include <vector>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include "abcd/abc/control_transfer.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/await_catch.h"
 #include "abcd/analysis/branch_condition.h"
 #include "abcd/analysis/lexical.h"
-#include "abcd/analysis/normal_flow.h"
 #include "abcd/analysis/transparent_rethrow.h"
 #include "async_handlers.h"
 #include "generator_async_yield.h"
@@ -69,6 +70,7 @@ struct ResumeRegion {
   // cannot be observed by any retained instruction.
   std::optional<std::size_t> discarded_accumulator;
   bool reads_cleanup_mode = false;
+  bool has_local_handler = false;
 };
 struct ResumeSlots { abc::RegisterId result, mode; };
 ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
@@ -87,55 +89,82 @@ ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
   Require(result != mode && result != state && (synchronous || mode != state) && result.value < frame.locals && mode.value < frame.locals);
   return {result, mode};
 }
+analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flow, std::size_t instruction,
+                                      analysis::ExceptionPhase phase) {
+  const auto id = instruction * 2 + (phase == analysis::ExceptionPhase::kCommit);
+  Require(id < flow.nodes.size() && flow.nodes[id].instruction.value == instruction && flow.nodes[id].phase == phase);
+  return {static_cast<std::uint32_t>(id)};
+}
 // HandleCompletion emits its preserving tail even after Compile(finalizer)
 // returned/threw. Reachability is confined to this owned RETURN corridor;
-// external entries are rejected separately, never silently pruned. The common
-// normal CFG owns transfer semantics. Disjoint slices cost O(I + B log I).
+// external entries are rejected separately. Borrow original instruction edges
+// and the shared raw graph for internal catches, without slicing the body.
 std::vector<std::uint8_t> ReachableCleanup(const abc::MethodBody& body,
-    std::size_t begin, std::size_t count, std::uint64_t registers, std::size_t bytes) {
+    std::size_t begin, std::size_t count, std::uint64_t registers, std::size_t bytes,
+    const analysis::ExceptionFlow* original) {
   enum class Accumulator : std::uint8_t { kUnseen, kDefined, kUndefined };
   constexpr std::size_t kVisits = 2; // Unseen -> Defined -> Undefined, never back.
-  constexpr auto kScratch = sizeof(abc::BodyInstruction) + sizeof(std::uint8_t) +
-      sizeof(Accumulator) + kVisits * sizeof(analysis::BlockId);
+  constexpr auto kScratch = sizeof(std::uint8_t) + sizeof(Accumulator) + kVisits * sizeof(std::size_t);
   if (count > bytes / kScratch) throw Error::kResourceLimit;
-  bytes -= count * kScratch;
-  abc::MethodBody slice;
-  slice.instructions.assign(body.instructions.begin() + begin, body.instructions.begin() + begin + count);
-  const auto base = slice.instructions.front().offset.value;
-  for (auto& site : slice.instructions) {
-    site.offset.value -= base;
-    if (site.branch_target) site.branch_target->value -= base;
-  }
-  auto built = analysis::BuildNormalFlow(slice, {bytes});
-  if (const auto* failure = std::get_if<analysis::FlowFailure>(&built))
-    throw failure->kind == analysis::FlowError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
-  const auto& graph = std::get<analysis::NormalFlow>(built);
+  const auto end = begin + count;
   std::vector<std::uint8_t> retained(count);
-  std::vector<Accumulator> incoming(graph.blocks.size(), Accumulator::kUnseen);
-  std::vector<analysis::BlockId> queue;
-  queue.reserve(kVisits * graph.blocks.size()); queue.push_back({0}); incoming.front() = Accumulator::kUndefined;
-  // Must-availability on normal Commit edges: a throwing call never reaches
-  // its normal successor. Native RETURN has no dispatch acc at slice entry.
-  // A later undefined predecessor invalidates an earlier defined input. Each
-  // block/edge is processed at most twice; SSA still owns values/phi copies.
-  for (std::size_t head = 0; head < queue.size(); ++head) {
-    const auto id = queue[head]; const auto& block = graph.blocks[id.value];
-    bool accumulator = incoming[id.value] == Accumulator::kDefined;
-    for (std::size_t i = block.first_instruction; i < block.first_instruction + block.instruction_count; ++i) {
-      const auto access = abc::GetRegisterAccesses(slice.instructions[i].decoded, registers);
-      const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
-      Require(accumulator || !known->accumulator_read);
-      accumulator |= known->accumulator_write;
+  std::vector<Accumulator> incoming(count, Accumulator::kUnseen);
+  std::vector<std::size_t> queue;
+  queue.reserve(kVisits * count);
+  if (retained.capacity() > count || incoming.capacity() > count || queue.capacity() > kVisits * count)
+    throw Error::kResourceLimit;
+  const auto add = [&](std::size_t target, Accumulator value) {
+    Require(target >= begin && target < end);
+    auto& prior = incoming[target - begin];
+    if (prior == Accumulator::kUnseen || (prior == Accumulator::kDefined && value == Accumulator::kUndefined)) {
+      prior = value;
+      queue.push_back(target);
     }
-    std::fill(retained.begin() + block.first_instruction,
-        retained.begin() + block.first_instruction + block.instruction_count, 1);
-    for (std::size_t i = 0; i < block.successor_count; ++i) {
-      const auto target = block.successors[i].target;
-      auto& state = incoming[target.value];
-      const auto out = accumulator ? Accumulator::kDefined : Accumulator::kUndefined;
-      if (state == Accumulator::kUnseen || (state == Accumulator::kDefined && out == Accumulator::kUndefined)) {
-        state = out; queue.push_back(target);
+  };
+  add(begin, Accumulator::kUndefined);
+  for (std::size_t head = 0; head < queue.size(); ++head) {
+    MethodTiming::Poll();
+    const auto i = queue[head];
+    const auto& site = body.instructions[i];
+    const auto access = abc::GetRegisterAccesses(site.decoded, registers);
+    const auto* known = std::get_if<abc::RegisterAccesses>(&access); Require(known != nullptr);
+    Require(incoming[i - begin] == Accumulator::kDefined || !known->accumulator_read);
+    retained[i - begin] = 1;
+    const auto out = known->accumulator_write ? Accumulator::kDefined : incoming[i - begin];
+    if (original) {
+      using enum analysis::ExceptionPhase;
+      const auto& before = original->nodes[OriginalNode(*original, i, kBefore).value];
+      for (std::size_t edge = 0; edge < before.successor_count; ++edge) {
+        const auto& arc = before.successors[edge];
+        const auto& target = original->nodes[arc.target.value];
+        if (arc.kind == analysis::ExceptionArcKind::kException) {
+          Require(target.phase == kCatch);
+          // A catch receives the thrown value even when no normal commit exists.
+          if (target.instruction.value >= begin && target.instruction.value < end)
+            add(target.instruction.value, Accumulator::kDefined);
+          continue;
+        }
+        Require(target.phase == kCommit && target.instruction.value == i);
+        for (std::size_t next = 0; next < target.successor_count; ++next) {
+          const auto& destination = original->nodes[target.successors[next].target.value];
+          Require(destination.phase == kBefore);
+          add(destination.instruction.value, out);
+        }
       }
+      continue;
+    }
+    const auto transfer = abc::GetControlTransfer(site.decoded.opcode);
+    Require(transfer.has_value());
+    if (*transfer == abc::ControlTransfer::kReturn || *transfer == abc::ControlTransfer::kThrow) continue;
+    if (*transfer != abc::ControlTransfer::kJump) add(i + 1, out);
+    if (*transfer == abc::ControlTransfer::kJump || *transfer == abc::ControlTransfer::kBranch) {
+      Require(site.branch_target.has_value());
+      const auto first = body.instructions.begin() + begin;
+      const auto last = body.instructions.begin() + end;
+      const auto target = std::lower_bound(first, last, *site.branch_target,
+          [](const auto& candidate, auto pc) { return candidate.offset < pc; });
+      Require(target != last && target->offset == *site.branch_target);
+      add(static_cast<std::size_t>(target - body.instructions.begin()), out);
     }
   }
   return retained;
@@ -209,19 +238,11 @@ ResumeRegion Resume(const abc::MethodBody& body, std::size_t begin,
       returns.value_proof, throws.value_proof, reload ? std::nullopt : std::optional{throws.branch - 1}};
 }
 struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
-// Extended dispatch erases real raw definitions. Prove their provenance and
-// observability before normalization, using the existing raw observation
-// graph and one exception SSA. The normalized source graph has already lost
-// the mode tests, register stores and private RETURN/THROW paths.
-analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
-    abc::ProfileId profile, std::size_t state_store, const YieldProtocol& entry,
-    std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
-    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
-    std::size_t bytes, GeneratorCompletionFailure& failure,
-    analysis::ExceptionDispatch* dispatch) {
+analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    abc::ProfileId profile, std::size_t bytes, GeneratorCompletionFailure& failure,
+    analysis::ExceptionDispatch& dispatch) {
   using namespace analysis;
-  failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
-  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, dispatch);
+  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, &dispatch);
   if (const auto* error = std::get_if<SemanticFailure>(&built)) {
     failure.pc = error->pc;
     const auto* ssa_error = std::get_if<SsaError>(&error->ssa_cause);
@@ -234,12 +255,18 @@ analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const
     throw Error::kResourceLimit;
   auto* flow = std::get_if<ExceptionFlow>(&built);
   Require(flow != nullptr);
-  if (flow->allocated_bytes > bytes) throw Error::kResourceLimit;
-  bytes -= flow->allocated_bytes;
-  if (dispatch) {
-    if (dispatch->spans.capacity() > bytes / sizeof(DispatchSpan)) throw Error::kResourceLimit;
-    bytes -= dispatch->spans.capacity() * sizeof(DispatchSpan);
-  }
+  return std::move(*flow);
+}
+// Extended dispatch erases real raw definitions. The shared original graph
+// and exception SSA prove provenance before publishing the source body.
+void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const analysis::ExceptionFlow& original, std::size_t state_store, const YieldProtocol& entry,
+    std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
+    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
+    std::size_t bytes, GeneratorCompletionFailure& failure) {
+  using namespace analysis;
+  failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
+  const auto* flow = &original;
   IdfQuota quota{kDefaultSemanticWork};
   const auto renamed = ExceptionSsa::Build(*flow, frame.registers, quota, {bytes});
   const auto* ssa = std::get_if<ExceptionSsa>(&renamed);
@@ -269,9 +296,7 @@ analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const
     throw Error::kResourceLimit;
   // ExceptionFlow pairs Before and Commit in original instruction order.
   const auto node = [&](std::size_t pc, ExceptionPhase phase) {
-    const auto id = pc * 2 + (phase == ExceptionPhase::kCommit);
-    Require(id < flow->nodes.size() && flow->nodes[id].instruction.value == pc && flow->nodes[id].phase == phase);
-    return ExceptionNodeId{static_cast<std::uint32_t>(id)};
+    return OriginalNode(original, pc, phase);
   };
   const auto read = [&](std::size_t i, const auto& slot) -> std::optional<SsaValueId> {
     for (const auto& use : ssa->Reads(node(i, ExceptionPhase::kBefore))) {
@@ -425,11 +450,11 @@ analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const
     }
     for (const auto& incoming : ssa->Inputs(value)) queue(incoming.value, kRetainedUse);
   }
-  return std::move(*flow);
 }
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
-    std::span<const ProtocolPart> protocol, std::size_t bytes) {
+    std::span<const ProtocolPart> protocol, std::size_t bytes,
+    const analysis::ExceptionFlow* original) {
   const auto state = resume.origin.state, result = resume.origin.result, mode = resume.origin.resume_mode;
   std::vector<std::uint8_t> retained;
   if (resume.cleanup) {
@@ -456,7 +481,7 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
     }
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
-    bool accumulator = false, start = true, needs_flow = abrupt;
+    bool accumulator = false, start = true, needs_flow = abrupt || original;
     std::size_t entry = 0;
     for (std::size_t i = begin + resume.return_body; i < begin + resume.return_body + cleanup; ++i) {
       const auto& site = body.instructions[i];
@@ -486,9 +511,10 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
             window.access != abc::OperandAccess::kWrite && covers(mode);
       }
     }
+    Require(entry == entries.size() || (entry + 1 == entries.size() && entries.back() == region.return_route->payload));
     if (needs_flow) {
       retained = ReachableCleanup(body, begin + resume.return_body, cleanup + kPreservingTailSize,
-          frame.registers, bytes - entries.capacity() * sizeof(abc::CodeOffset));
+          frame.registers, bytes - entries.capacity() * sizeof(abc::CodeOffset), original);
       if (!retained.back()) region.return_route->completion.reset();
     }
   }
@@ -976,6 +1002,66 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
           protocol.begin() + suspend + resume.protocol_size, ProtocolPart::kResume);
       yields.push_back({i, suspend, std::move(resume)});
     }
+    // Only an owned handler can enter the otherwise sealed RETURN corridor.
+    // Index the already parsed disjoint intervals, and check actual throwing
+    // edges on the original graph. A covering try may overlap the corridor
+    // without creating an incoming exception from the overlap.
+    std::vector<ResumeRegion*> cleanup_owners;
+    if (!asynchronous && body.handlers.size() > 1) {
+      const auto count = static_cast<std::size_t>(std::count_if(yields.begin(), yields.end(),
+          [](const auto& yield) { return yield.resume.cleanup != 0; }));
+      if (count > bytes / sizeof(ResumeRegion*)) throw Error::kResourceLimit;
+      cleanup_owners.reserve(count);
+      storage(cleanup_owners.capacity(), sizeof(ResumeRegion*));
+      for (auto& yield : yields) if (yield.resume.cleanup) cleanup_owners.push_back(&yield.resume);
+    }
+    const auto cleanup_owner = [&](abc::CodeOffset pc) -> ResumeRegion* {
+      const auto after = std::upper_bound(cleanup_owners.begin(), cleanup_owners.end(), pc,
+          [](auto target, const auto* resume) { return target < resume->origin.return_route->cleanup; });
+      if (after == cleanup_owners.begin()) return nullptr;
+      auto* owner = *std::prev(after);
+      return pc < owner->origin.return_route->payload ? owner : nullptr;
+    };
+    std::optional<analysis::ExceptionFlow> original_flow;
+    analysis::ExceptionDispatch original_dispatch;
+    std::size_t original_bytes = 0;
+    const auto original = [&]() -> const analysis::ExceptionFlow& {
+      if (!original_flow) {
+        const auto available = bytes;
+        original_flow.emplace(ReadOriginalFlow(body, frame, profile, bytes, failure, original_dispatch));
+        storage(original_flow->allocated_bytes, 1);
+        storage(original_dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
+        original_bytes = available - bytes;
+      }
+      return *original_flow;
+    };
+    if (!cleanup_owners.empty()) {
+      bool has_local_handlers = false;
+      for (const auto& caught : body.handlers) {
+        auto* owner = cleanup_owner(caught.offset);
+        if (!owner) continue;
+        failure = {Error::kKind, Check::kReturnCleanup, caught.offset};
+        const auto target = std::lower_bound(code.begin(), code.end(), caught.offset,
+            [](const auto& site, auto pc) { return site.offset < pc; });
+        Require(target != code.end() && target->offset == caught.offset &&
+            protocol[target - code.begin()] == ProtocolPart::kSource &&
+            std::uint64_t(caught.offset.value) + caught.length <= owner->origin.return_route->payload.value);
+        owner->has_local_handler = true;
+        has_local_handlers = true;
+      }
+      if (has_local_handlers) {
+        const auto& graph = original();
+        for (const auto& node : graph.nodes) {
+          if (!node.exception || !node.exception->target) continue;
+          MethodTiming::Poll();
+          const auto target = node.exception->target->handler_pc;
+          if (const auto* owner = cleanup_owner(target)) {
+            failure = {Error::kKind, Check::kReturnCleanup, node.exception->before};
+            Require(cleanup_owner(node.exception->before) == owner);
+          }
+        }
+      }
+    }
     std::fill(retained.begin() + enter, retained.begin() + first, 0);
     std::fill(retained.begin() + handler, retained.end(), 0);
     for (auto& parsed : yields) {
@@ -987,7 +1073,8 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         Require(nested == delegates.end() || nested->begin >= suspend + resume.return_body + resume.cleanup);
       }
       failure = {Error::kKind, Check::kReturnCleanup, resume.origin.suspend};
-      const auto cleanup = ValidateCleanup(body, suspend, resume, frame, protocol, bytes);
+      const auto cleanup = ValidateCleanup(body, suspend, resume, frame, protocol, bytes,
+          resume.has_local_handler ? &*original_flow : nullptr);
       const bool reachable = retained[i];
       const auto protocol_end = suspend + resume.protocol_size;
       // Leave the ordinary continuation to its enclosing region. In nested
@@ -1098,25 +1185,26 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     // result/mode writes lost on native THROW must be dead at handler entry.
     const auto catch_inputs = [&] {
       if (entry_resume && (needs_original || reused_state)) {
-        // The direct handshakes already need raw SSA. Keep its graph and
-        // dispatch just through the catch-input proof, after releasing SSA.
-        // Delegation has additional private slots and different native routes.
-        const bool share_catch = delegates.empty() && body.handlers.size() > 1 && !result.yields.empty();
-        analysis::ExceptionDispatch dispatch;
-        const auto flow = VerifyResumeRegisters(body, frame, profile, enter + 1,
-            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, bytes, failure,
-            share_catch ? &dispatch : nullptr);
-        if (share_catch) {
-          failure = {Error::kKind, Check::kCatchInput, {}};
-          const auto remaining = bytes - flow.allocated_bytes - dispatch.spans.capacity() * sizeof(analysis::DispatchSpan);
-          return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
-              code[handler].offset, {flow, dispatch, retained, interior}, {remaining});
-        }
+        failure = {Error::kKind, Check::kOriginalRegisters, entry_resume->origin.suspend};
+        const auto& graph = original();
+        VerifyResumeRegisters(body, frame, graph, enter + 1,
+            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, bytes, failure);
       }
       failure = {Error::kKind, Check::kCatchInput, {}};
+      // Release SSA before checking catch inputs and reuse its original graph.
+      // Delegation has separate private slots and different native routes.
+      if (original_flow && delegates.empty() && body.handlers.size() > 1 && !result.yields.empty())
+        return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
+            code[handler].offset, {*original_flow, original_dispatch, retained, interior}, {bytes});
+      original_flow.reset();
+      original_dispatch = {};
+      bytes += std::exchange(original_bytes, 0);
       return analysis::ProveYieldCatchInputs(body, result.yields, profile, frame.registers, code[handler].offset, {bytes},
           asynchronous ? std::optional{code[handler - kAsyncExitSize].offset} : std::nullopt, await_regions);
     }();
+    original_flow.reset();
+    original_dispatch = {};
+    bytes += original_bytes;
     if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs)) {
       failure.pc = error->pc;
       throw error->kind == analysis::AwaitCatchError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
@@ -1167,7 +1255,9 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       failure.pc = target;
       const auto site = std::lower_bound(code.begin(), code.end(), target,
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
-      Require(site != code.end() && site->offset == target && !interior[site - code.begin()]);
+      const auto* owner = cleanup_owner(target);
+      Require(site != code.end() && site->offset == target &&
+          (!interior[site - code.begin()] || (owner && owner->has_local_handler && retained[site - code.begin()])));
     }
     std::uint32_t pc = 0;
     std::size_t next_yield = 0, next_mode = 0, next_await = 0, next_await_mode = 0;

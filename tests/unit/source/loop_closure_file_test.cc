@@ -82,7 +82,7 @@ struct ResumeEncoding {
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
-enum class CleanupControl { kSequence, kModeScratch, kModeScratchWrite, kModeScratchMerge, kLoop, kSelect, kConditionCall, kLoopConditionCall, kLoopOverride, kNestedLoopOverride, kPostLoop, kPostLoopOverride };
+enum class CleanupControl { kSequence, kModeScratch, kModeScratchWrite, kModeScratchMerge, kLocalCatch, kLoop, kSelect, kConditionCall, kLoopConditionCall, kLoopOverride, kNestedLoopOverride, kPostLoop, kPostLoopOverride };
 enum class ChildShape {
   kPlain, kException, kNested, kForwarded, kForwardedNormal, kForwardedLocal,
   kForwardedWriter, kForwardedThrowWriter, kOuterContinue, kOuterBreak, kSharedFinally, kSharedFinallyNested,
@@ -106,7 +106,8 @@ enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitS
                          kYieldResumeConstant, kYieldResumeScratch, kYieldResumeStateReuse, kYieldResumeAccumulator, kYieldRethrowIdentity,
                          kYieldReturnReadResult, kYieldReturnWriteResult, kYieldReturnReadMode, kYieldReturnModeBypass,
                          kYieldReturnReadState, kYieldReturnWriteState, kYieldReturnReadAccumulator,
-                         kYieldCleanupEscape, kYieldCleanupExternalEntry, kYieldCleanupDeadEntry, kYieldInnerState, kYieldInnerResult, kYieldInnerMode,
+                         kYieldCleanupEscape, kYieldCleanupExternalEntry, kYieldCleanupDeadEntry, kYieldCleanupOutsideCatch,
+                         kYieldInnerState, kYieldInnerResult, kYieldInnerMode,
                          kYieldInnerReturnBranch, kYieldInnerThrowBranch, kYieldInnerEntry,
                          kDelegateName, kDelegatePool, kDelegateNext, kDelegateReceiver, kDelegateState,
                          kDelegateMode, kDelegateBranch, kDelegateEntry, kDelegateResultLeak,
@@ -600,6 +601,9 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       mode_scratch = {Op(abc::Opcode::kJEQZ_IMM8), 6, Op(abc::Opcode::kSTA_V8), mode,
           Op(abc::Opcode::kJMP_IMM8), 4, Op(abc::Opcode::kSTA_V8), mode, Op(abc::Opcode::kLDA_V8), mode};
     }
+    const bool local_catch = cleanup_control == CleanupControl::kLocalCatch;
+    struct CleanupHandler { std::uint32_t begin, end, target; };
+    std::vector<CleanupHandler> cleanup_handlers;
     const auto resume = [&](bool source_yield) {
       const auto mode_register = (source_yield && resume_encoding.reuse_final_state) ||
           (!source_yield && missing == MissingCell::kYieldResumeStateReuse) ? state : mode;
@@ -615,10 +619,12 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         constexpr unsigned kLoadBytes = 2, kReturnBytes = 1, kThrowBytes = 2, kOpcodeBytes = 1;
         const bool wrong_target = source_yield && missing == (returning ? MissingCell::kYieldReturnTarget : MissingCell::kYieldThrowTarget);
         constexpr unsigned kCallCleanupBytes = 4; // LDA v8; CALLARG0 imm8.
+        constexpr unsigned kCleanupCatchBytes = 3; // JMP imm8; RETURN.
         constexpr unsigned kCellArgumentBytes = 5; // LDLEXVAR; STA v8; extra CALLARG1 operand.
         constexpr unsigned kConditionalBytes = 4; // LDLEXVAR; JEQZ imm8.
         const auto cleanup = source_yield && returning && suspended_return ? static_cast<unsigned>(suspended_cleanup.size()) :
             source_yield && returning && injected_return ? (kCallCleanupBytes +
+            (local_catch ? kCleanupCatchBytes : 0U) +
             static_cast<unsigned>(mode_scratch.size()) +
             (yield_finalizer == YieldFinalizer::kInjectedCellRead ? kCellArgumentBytes :
              conditional_return ? kConditionalBytes : 0U) +
@@ -680,6 +686,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           const auto input = missing == MissingCell::kYieldReturnReadResult ? result : missing == MissingCell::kYieldReturnReadMode ? mode :
               missing == MissingCell::kYieldReturnReadState ? state :
               static_cast<std::uint8_t>(yield_finalizer == YieldFinalizer::kInjectedDifferentCallee ? parameter : parameter + 1);
+          const auto call_begin = static_cast<std::uint32_t>(code.size());
           code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), input});
           code.insert(code.end(), mode_scratch.begin(), mode_scratch.end());
           if (missing == MissingCell::kYieldReturnWriteResult || missing == MissingCell::kYieldReturnWriteState)
@@ -687,6 +694,11 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
                 state)});
           else if (yield_finalizer == YieldFinalizer::kInjectedCellRead) code.insert(code.end(), {Op(abc::Opcode::kCALLARG1_IMM8_V8), 0, 5});
           else code.insert(code.end(), {Op(abc::Opcode::kCALLARG0_IMM8), 0});
+          if (local_catch) {
+            const auto end = static_cast<std::uint32_t>(code.size());
+            cleanup_handlers.push_back({call_begin, end, end + 2});
+            code.insert(code.end(), {Op(abc::Opcode::kJMP_IMM8), 3, Op(abc::Opcode::kRETURN)});
+          }
           if (select_cleanup)
             code.insert(code.end(), {Op(abc::Opcode::kJMP_IMM8), 6, Op(abc::Opcode::kLDA_V8), parameter,
                 Op(abc::Opcode::kCALLARG0_IMM8), 0});
@@ -861,8 +873,13 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         const auto handler = static_cast<std::uint32_t>(code.size());
         code.insert(code.end(), {static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> kByteBits)});
         std::vector<std::uint8_t> table;
+        for (const auto& local : cleanup_handlers) {
+          const auto begin = missing == MissingCell::kYieldCleanupOutsideCatch && &local == &cleanup_handlers.front()
+              ? try_begin : local.begin;
+          for (const auto operand : {begin, local.end - begin, 1U, 0U, local.target, 1U}) Uleb(table, operand);
+        }
         for (const auto operand : {entry, handler - entry, 1U, 0U, handler, 2U}) Uleb(table, operand);
-        return AppendEncodedCode(bytes, locals, getter_parameters, code, table, 1);
+        return AppendEncodedCode(bytes, locals, getter_parameters, code, table, 1 + cleanup_handlers.size());
       }
       const auto catch_begin = static_cast<std::uint32_t>(code.size());
       code.insert(code.end(), {Op(abc::Opcode::kSTA_V8), kPending});
@@ -1289,7 +1306,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
   auto identity = source::MakeRouteInputIdentity(
       std::get<corpus::FileFingerprint>(file.Fingerprint()), header);
   if (child_shape == ChildShape::kAwaitArguments) identity.contract = source::SourceContract::kLanguageSourceV5;  // Pinned ABI oracle.
-  if (child_shape == ChildShape::kAwaitArguments || verify_preservation) {
+  if (child_shape == ChildShape::kAwaitArguments || verify_preservation || cleanup_control == CleanupControl::kLocalCatch) {
     using namespace source;
     auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(file, header, index, lookup));
     auto sites = std::get<analysis::FunctionCreationSites>(analysis::FunctionCreationSites::Build(file, header, index, lookup));
@@ -1297,6 +1314,34 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         file, header, index, lookup, roles, sites, sites.Find({kParent}).first, identity))};
     auto input = ReadFunctionFamily(file, header, index, lookup, roles, sites, {1}, identity, {}, nullptr, &owner,
         {}, FamilyClassMode::kReject, nullptr, {37});
+    if (cleanup_control == CleanupControl::kLocalCatch) {
+      if (missing == MissingCell::kYieldCleanupOutsideCatch) {
+        const auto* failure = std::get_if<FamilyFileFailure>(&input);
+        test::Check(failure && failure->method == abc::EntityOffset{kGetter});
+        const auto* cause = std::get_if<PhasedFileFailure>(&failure->cause);
+        const auto* generator = cause ? std::get_if<GeneratorCompletionFailure>(cause) : nullptr;
+        test::Check(generator && generator->cause == GeneratorCompletionCheck::kReturnCleanup && generator->pc);
+      } else {
+        test::Check(std::holds_alternative<FileFamily>(input));
+        const auto& members = std::get<FileFamily>(input).members;
+        test::Check(members.size() == 3 && members[1].function.Method() == abc::EntityOffset{kGetter});
+        const auto* phase = members[1].function.Phase();
+        test::Check(phase && phase->Body().handlers.size() == yield_count);
+        const auto& flow = phase->Phases().TreeInput(phase->Body()).input.flow;
+        for (const auto& handler : phase->Body().handlers) {
+          test::Check(std::any_of(flow.nodes.begin(), flow.nodes.end(), [&](const auto& site) {
+            return site.phase == analysis::ExceptionPhase::kCatch && flow.instructions[site.instruction.value].pc == handler.offset &&
+                phase->Body().instructions[site.instruction.value].decoded.opcode == abc::Opcode::kRETURN;
+          }));
+          test::Check(std::any_of(flow.nodes.begin(), flow.nodes.end(), [&](const auto& site) {
+            return site.exception && site.exception->target && site.exception->target->handler_pc == handler.offset &&
+                phase->Body().instructions[site.instruction.value].decoded.opcode == abc::Opcode::kCALLARG0_IMM8;
+          }));
+        }
+      }
+      test::Check(unlink(path) == 0);
+      return {};
+    }
     test::Check(std::holds_alternative<FileFamily>(input));
     auto built = BuildFileFamilyTrees(file, header, index, std::get<FileFamily>(std::move(input)),
         owner, {}, nullptr, {}, &lookup);
@@ -1668,6 +1713,18 @@ int main(int argc, char** argv) {
           std::cout << nlohmann::json{{"source", Emit(profile, ParentShape::kNormal, ChildShape::kYieldFinallyReturn,
               MissingCell::kNone, false, 2, CopyEncoding::kV8, 1, YieldFinalizer::kInjectedUncaught,
               {branch, branch}, 1, YieldOverride::kNone, control)}}.dump() << '\n';
+    }
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--yield-return-local-catch") {
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+      for (const auto branch : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
+        Emit(profile, ParentShape::kNormal, ChildShape::kYieldFinallyReturn,
+            MissingCell::kNone, false, 2, CopyEncoding::kV8, 1, YieldFinalizer::kInjectedUncaught,
+            {branch, branch}, 1, YieldOverride::kNone, CleanupControl::kLocalCatch);
+      Emit(profile, ParentShape::kNormal, ChildShape::kYieldFinallyReturn,
+          MissingCell::kYieldCleanupOutsideCatch, false, 2, CopyEncoding::kV8, 1, YieldFinalizer::kInjectedUncaught,
+          {}, 1, YieldOverride::kNone, CleanupControl::kLocalCatch);
     }
     return 0;
   }

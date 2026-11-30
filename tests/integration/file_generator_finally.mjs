@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 const scratchMethods = execFileSync(process.argv[2], ['--yield-return-mode-scratch-json'],
   {encoding: 'utf8', timeout: 60_000}).trim().split('\n').map(line => JSON.parse(line));
 assert.equal(scratchMethods.length, 27);
+execFileSync(process.argv[2], ['--yield-return-local-catch'], {timeout: 60_000});
 for (const {source} of scratchMethods) {
   const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${source};`).toString('base64')}`);
   let entered = false, get;
