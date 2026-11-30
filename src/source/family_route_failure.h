@@ -8,6 +8,12 @@
 #include <variant>
 
 namespace abcd::source {
+inline bool HasClassPreparationInput(const FamilyFileFailure& failure) {
+  return failure.family_creation &&
+      failure.family_creation->reason == FamilyCreationCheck::kClassPreparationInput &&
+      std::holds_alternative<FunctionFileFailure>(failure.cause);
+}
+
 // Records every typed enum on a failure path into the bounded chain, outermost
 // first, through the typed envelopes (kind, cause/error/reason, variants and
 // the optional nested errors). A nested RouteFailure contributes its chain.
@@ -21,6 +27,10 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
   } else if constexpr (requires { std::variant_size<T>::value; }) {
     std::visit([&](const auto& nested) { CollectFailureCauses(nested, out); }, error);
   } else {
+    if constexpr (std::is_same_v<T, FamilyFileFailure>) if (HasClassPreparationInput(error)) {
+      CollectFailureCauses(FamilyFileError::kCreation, out);
+      CollectFailureCauses(error.family_creation->reason, out);
+    }
     if constexpr (std::is_same_v<T, EvaluationFailure>) if(error.evaluation.protocol_region) {
       CollectFailureCauses(PhasedMethodError::kControl,out);
       CollectFailureCauses(ExceptionControlError::kMultipleExits,out);
@@ -45,7 +55,8 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
     if constexpr (requires { error.concurrent; }) if (error.concurrent) CollectFailureCauses(*error.concurrent, out);
     if constexpr (std::is_same_v<T, ConcurrentFailure>) if (error.metadata) CollectFailureCauses(*error.metadata, out);
     if constexpr (std::is_same_v<T, FamilyFileFailure>) {
-      if (error.family_creation) CollectFailureCauses(error.family_creation->reason, out);
+      if (error.family_creation && !HasClassPreparationInput(error))
+        CollectFailureCauses(error.family_creation->reason, out);
       CollectFailureCauses(error.creation_cause, out);
       if (error.class_self_initialization) {
         const auto& self = *error.class_self_initialization;

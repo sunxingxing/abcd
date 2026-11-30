@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0519` Sendable 静态初始化诊断（2026-11-30）
+
+- **首个失败。** 记录 1660 的静态初始化器方法 1918 和记录 4307 的方法
+  4651 均在 PC 0 读深度 0 的 Sendable 槽 0，普通输入验证在 PC 3 拒绝
+  该值。此前类准备只留下创建方法 1863、4488 的 PC 6，丢失了
+  `SemanticProofError::kInternalValue > InternalValueReason::kMixed >
+  InternalValueInput::kUnprovedSendableRead`。
+- **共性和适用范围。** 普通输入以 `FunctionInputFailure` 生成证据。
+  子类、初始化器等经过同一类准备转发时共用现有 `FamilyFileFailure`
+  容器和路由诊断。读取种类不参与选择。复用原始输入诊断和已有类创建
+  信息，未增加图、求解或失败容器尺寸。原成员省略准入接收的是文件读取
+  结果，本次保留的原因仍包在类树失败中。
+- **等价类和反例。** 独立 es2abc 编译的私有 Sendable 类，其静态字段
+  初始化读取 `Chain.head` 时，O0/O2 在修改前均丢失同一诊断，修改后均
+  保留输入槽位、读取方法和类创建位置。只改初值为 `undefined` 的两个
+  对照保持完整。`family_creation_failure_test` 验证 receipt 和两种
+  JSON 投影，三个定向测试通过。对 `f0519` 重验 18 条记录，状态相同，
+  7 份完整源码逐字节一致。
+- **剩余义务。** 槽位仍未被输入验证采纳，1660 和 4307 仍为拒绝。
+  两个模块入口均在 PC 19 存槽、PC 29 调静态初始化器。现有
+  `ClassProjection::sendable_stores` 已能用 `initializer_call` 为同类
+  store 和调用证明顺序。接下来核对此证明与读取的模块环境身份、调用
+  接收者和源码类绑定的交接，并验证先读后写、其他槽和初始化异常路径。
+  已编译的公开同名导出变体仍停在更早的模块绑定检查，未覆盖此交接。
+
 ## 顺序修复 · `f0519` Sendable 类字段的类型引用（2026-11-30）
 
 - **处理原则。** 从本轮起按 ABC 文件顺序、文件内记录顺序逐个修复失败，
