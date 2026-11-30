@@ -66,10 +66,16 @@ struct PrivateClassUses {
   std::vector<PrivateNameClassObservation> observations;
   std::vector<ExceptionNodeId> class_module_stores;
   std::vector<PrivateClassDirectUse> unresolved;
+  struct MemberStore {
+    ExceptionNodeId klass;
+    ExceptionNodeId commit;
+    auto operator<=>(const MemberStore&) const = default;
+  };
   struct PrototypeUse {
     abc::CodeOffset read;
     abc::CodeOffset class_site;
     std::optional<abc::CodeOffset> observer;
+    std::optional<MemberStore> retained;
   };
   std::vector<PrototypeUse> unresolved_prototype_uses;
 };
@@ -99,7 +105,7 @@ PrivateClassUses FindClassUses(
   quota.Admit(ssa->AllocatedBytes(),1); quota.Step(ssa_work.Consumed());
   const auto reads = ssa->AllReads();
   const auto values = ssa->Values();
-  const auto write_of = [&](ExceptionNodeId event) -> std::optional<SsaValueId> {
+  const auto commit_of = [&](ExceptionNodeId event) -> std::optional<ExceptionNodeId> {
     for (const auto& arc : std::span(flow.nodes[event.value].successors)
         .first(flow.nodes[event.value].successor_count)) {
       quota.Step();
@@ -107,10 +113,15 @@ PrivateClassUses FindClassUses(
       const auto& next = flow.nodes[arc.target.value];
       Require(next.phase==ExceptionPhase::kCommit &&
           next.instruction==flow.nodes[event.value].instruction,Error::kOwnership);
-      quota.Step(std::bit_width(values.size())+1);
-      return ssa->Write(arc.target);
+      return arc.target;
     }
     return {};
+  };
+  const auto write_of = [&](ExceptionNodeId event) -> std::optional<SsaValueId> {
+    const auto commit = commit_of(event);
+    if (!commit) return {};
+    quota.Step(std::bit_width(values.size())+1);
+    return ssa->Write(*commit);
   };
   std::vector<std::optional<SsaValueId>> copies;
   quota.Size(copies,values.size());
@@ -199,10 +210,11 @@ PrivateClassUses FindClassUses(
       prototypes[write->value] = Prototype{*commit,observer,*key};
     }
   }
-  const auto add_prototype_use = [&](const Prototype& prototype, std::optional<ExceptionNodeId> observer) {
+  const auto add_prototype_use = [&](const Prototype& prototype, std::optional<ExceptionNodeId> observer,
+                                     std::optional<PrivateClassUses::MemberStore> retained = {}) {
     const auto pc = observer ? std::optional{instruction(*observer).pc} : std::nullopt;
     quota.Append(result.unresolved_prototype_uses,PrivateClassUses::PrototypeUse{
-        instruction(prototype.read).pc,instruction(prototype.klass).pc,pc});
+        instruction(prototype.read).pc,instruction(prototype.klass).pc,pc,retained});
     if (observer) quota.Append(result.observations,PrivateNameClassObservation{prototype.klass,*observer});
   };
   enum class HomeKind : std::uint8_t { kUnseen, kUnknown, kPrototype, kMethod, kNestedMethod };
@@ -367,8 +379,13 @@ PrivateClassUses FindClassUses(
       };
       if (installation()) continue;
       if (home.kind!=HomeKind::kPrototype && std::holds_alternative<LexicalStore>(op) &&
-          member_storage(receiver,observer)) continue;
-      add_prototype_use(receiver,observer);
+          member_storage(receiver,observer)) {
+        const auto commit = commit_of(observer);
+        Require(commit.has_value(),Error::kOwnership);
+        add_prototype_use(receiver,observer,PrivateClassUses::MemberStore{receiver.klass,*commit});
+      } else {
+        add_prototype_use(receiver,observer);
+      }
     }
   }
   // A mixed Phi can transmit a class or a value that retains its prototype.
@@ -488,33 +505,6 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     return std::binary_search(covered.begin(),covered.end(),std::pair(klass,observer),
         [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
   };
-  std::vector<abc::CodeOffset> unresolved_prototypes;
-  for (const auto& use : class_uses.unresolved_prototype_uses) {
-    quota.Step();
-    if (!use.observer || !is_covered(use.class_site,*use.observer)) quota.Append(unresolved_prototypes,use.read);
-  }
-  std::sort(unresolved_prototypes.begin(),unresolved_prototypes.end(),[&](auto a, auto b) {
-    quota.Step(); return a < b;
-  });
-  std::erase_if(class_uses.unresolved,[&](const auto& item) {
-    quota.Step();
-    return item.observer && is_covered(item.class_site,*item.observer);
-  });
-  for (auto& use : class_uses.unresolved) {
-    quota.Step();
-    if (!use.prototype_key || !use.observer) continue;
-    use.prototype_receivers_closed = !std::binary_search(unresolved_prototypes.begin(),unresolved_prototypes.end(),
-        *use.observer,[&](auto a, auto b) { quota.Step(); return a < b; });
-  }
-  std::sort(class_uses.unresolved.begin(),class_uses.unresolved.end(),[&](const auto& a, const auto& b) {
-    quota.Step();
-    return std::tuple(a.class_site,a.prototype_key,a.observer) < std::tuple(b.class_site,b.prototype_key,b.observer);
-  });
-  // Retain only unresolved uses. Keep the larger intermediate vector local
-  // so the cleanup proof does not retain storage for covered observations.
-  quota.Reserve(direct_uses,class_uses.unresolved.size());
-  quota.Step(class_uses.unresolved.size());
-  direct_uses.assign(class_uses.unresolved.begin(),class_uses.unresolved.end());
   std::sort(publications.begin(),publications.end(),[&](const auto& a, const auto& b) {
     quota.Step(); return a < b;
   });
@@ -525,6 +515,13 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   auto site = sites.begin();
   auto use = writes.uses.begin();
   auto publication = publications.begin();
+  const bool has_retained = std::ranges::any_of(class_uses.unresolved_prototype_uses,[&](const auto& use) {
+    quota.Step();
+    return use.retained.has_value();
+  });
+  std::vector<ExceptionNodeId> installations;
+  std::vector<PrivateClassUses::MemberStore> reaching_stores;
+  if (has_retained) quota.Reserve(installations,writes.private_classes.size());
   for (const auto& candidate : writes.private_classes) {
     quota.Step();
     while (site != sites.end() && site->before < candidate.installation) {
@@ -551,15 +548,59 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     // These domains describe direct effects only. Calling a closure that
     // can write the frame would invalidate the installation premise.
     prepared.direct_domains.resize(site->frame->slots,ValueKinds::Unknown());
+    if (has_retained) installations.push_back(candidate.class_commit);
     while (use != writes.uses.end() && use->phase <= candidate.installation) {
       quota.Step();
       if (use->phase == candidate.installation && use->frame == candidate.frame &&
-          use->use == EnvironmentSlotUse::kCheck &&
-          use->writer == EnvironmentSlotWriter::kAllocation)
-        prepared.direct_domains[use->slot.value] = ValueKinds::Hole();
+          use->use == EnvironmentSlotUse::kCheck) {
+        if (use->writer == EnvironmentSlotWriter::kAllocation)
+          prepared.direct_domains[use->slot.value] = ValueKinds::Hole();
+        if (has_retained && use->unique_write)
+          quota.Append(reaching_stores,PrivateClassUses::MemberStore{candidate.class_commit,*use->unique_write});
+      }
       ++use;
     }
   }
+  // A retained member reaches every matched installation of this class.
+  // The same numeric slot or a different write in that frame grants no fact.
+  const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
+  std::sort(installations.begin(),installations.end(),ordered);
+  std::sort(reaching_stores.begin(),reaching_stores.end(),ordered);
+  const auto reaches_installations = [&](const PrivateClassUses::MemberStore& storage) {
+    const auto matches = std::equal_range(reaching_stores.begin(),reaching_stores.end(),storage,ordered);
+    if (matches.first == matches.second) return false;
+    const auto owning = std::equal_range(installations.begin(),installations.end(),storage.klass,ordered);
+    return matches.second-matches.first == owning.second-owning.first;
+  };
+  std::vector<abc::CodeOffset> unresolved_prototypes;
+  for (const auto& use : class_uses.unresolved_prototype_uses) {
+    quota.Step();
+    const bool observed_after_installation = use.observer && is_covered(use.class_site,*use.observer);
+    if (!observed_after_installation && (!use.retained || !reaches_installations(*use.retained)))
+      quota.Append(unresolved_prototypes,use.read);
+  }
+  std::sort(unresolved_prototypes.begin(),unresolved_prototypes.end(),[&](auto a, auto b) {
+    quota.Step(); return a < b;
+  });
+  std::erase_if(class_uses.unresolved,[&](const auto& item) {
+    quota.Step();
+    return item.observer && is_covered(item.class_site,*item.observer);
+  });
+  for (auto& use : class_uses.unresolved) {
+    quota.Step();
+    if (!use.prototype_key || !use.observer) continue;
+    use.prototype_receivers_closed = !std::binary_search(unresolved_prototypes.begin(),unresolved_prototypes.end(),
+        *use.observer,[&](auto a, auto b) { quota.Step(); return a < b; });
+  }
+  std::sort(class_uses.unresolved.begin(),class_uses.unresolved.end(),[&](const auto& a, const auto& b) {
+    quota.Step();
+    return std::tuple(a.class_site,a.prototype_key,a.observer) < std::tuple(b.class_site,b.prototype_key,b.observer);
+  });
+  // Retain only unresolved uses. Keep the larger intermediate vector local
+  // so the cleanup proof does not retain storage for covered observations.
+  quota.Reserve(direct_uses,class_uses.unresolved.size());
+  quota.Step(class_uses.unresolved.size());
+  direct_uses.assign(class_uses.unresolved.begin(),class_uses.unresolved.end());
   std::sort(result.begin(),result.end(),[&](const auto& a, const auto& b) {
     quota.Step(); return a.installation.value < b.installation.value;
   });

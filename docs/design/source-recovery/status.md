@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 私有类实例初始化器的槽写入（2026-12-01）
+
+- **证明。** `AnalyzeEnvironmentSlotWrites` 对显式 Before 检查返回唯一
+  到达的普通写入 Commit，与分配、选定写入和其他写入的原分类共用一次
+  槽 SSA。类恢复用这个身份核对本地保留的成员值，要求同一写入到达归属
+  同一个类的各个匹配安装点。槽被替换或多路径写入有分歧时会撤回这个身份。
+  没有新增 CFG、路径遍历或求解。
+- **复现与边界。** `yocto-queue` 在 PC 133 把实例初始化器写入类帧槽 3，
+  唯一写入到达 PC 135 的安装。对原始构造器 `99217` 复用
+  `ProjectInstanceInitialization` 的独立探针，确认 PC 0 读取槽 3，
+  PC 2 以构造中的 `this` 调用。O0/O2 的等价构造器读取不同槽或在不同 PC
+  处调用，也通过同一个验证器。错误的槽编号、合流中的独立写入和同帧覆盖
+  都有反例。不同写入携带同一值仍需共同的槽值身份证明。Release 定向 5 项通过。
+- **匹配对照。** 目标文件 1/8 worker 的 245 份完整源码、257 条记录状态
+  和 23 阶段调用及校验次数一致。峰值 RSS 分别为 48,185,344 和
+  66,486,272 B。方法 `99298` 七轮交错单 worker 的线程 CPU 中位数
+  为 0.3038→0.3110 ms。O0/O2 夹具与提前发布反例的拒绝链一致。
+- **剩余。** `yocto-queue` 仍拒绝。已核对的直接前驱与构造器调用需要
+  接入同一个类家族，证明安装成功后的槽内容、跨闭包观察和间接写入，
+  并保持计算属性键和异常顺序。
+
+[构造器探针](../../../artifacts/build/private-constructor-witness/constructor.log) ·
+[定向导出对照](../../../artifacts/decompile/repo-dynamic-097-private-initializer-commit/compare.txt) ·
+[私有名设计](private-names.md)
+
 ## 外部动态语料 · f0952 PushMessageParser 的分相调用尾部（2026-12-01）
 
 - `68599/PushMessageParser` 的方法 `68751` 先在 PC 422 读取成员引用，再在

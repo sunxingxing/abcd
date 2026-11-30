@@ -1328,6 +1328,20 @@ void CheckSlotWriterProvenance(std::size_t padding) {
   test::Check(writes[1].writer == EnvironmentSlotWriter::kUnproved && writes[1].overwritten);
   test::Check(writes[2].writer == EnvironmentSlotWriter::kOther && writes[3].writer == EnvironmentSlotWriter::kOther);
   test::Check(writes[3].use == EnvironmentSlotUse::kCapture);
+  const auto single = phase(3, ExceptionPhase::kCommit);
+  const auto later = phase(static_cast<std::uint32_t>(padding + 18), ExceptionPhase::kCommit);
+  const EnvironmentSlotCheck exact[]{
+      {frames.Observations()[2].phase, {}, {0}},
+      {frames.Observations()[4].phase, {}, {0}},
+      {frames.Observations()[6].phase, {}, {0}}};
+  const auto identified = AnalyzeEnvironmentSlotWrites(flow, frames, capture, {}, single, exact);
+  const auto& uses = std::get<EnvironmentSlotWrites>(identified).uses;
+  std::vector<std::optional<ExceptionNodeId>> writers;
+  for (const auto& use : uses) {
+    if (use.use == EnvironmentSlotUse::kCheck) writers.push_back(use.unique_write);
+    else test::Check(!use.unique_write);
+  }
+  test::Check(writers == decltype(writers){single, std::nullopt, later});
   test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentSlotWrites(flow, frames, capture, {},
       phase(3, ExceptionPhase::kBefore))) == EnvironmentFrameError::kInput);
 }
