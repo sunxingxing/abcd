@@ -20,10 +20,10 @@ enum class PhasedFileError : std::uint8_t {
 };
 using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
     abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError, GeneratorCompletionFailure>;
-// Family-owned premise for one native module's Sendable environment. Ordinary
-// functions and verified Sendable creations share the original head reference.
-// A single entry allocation and the write census bound cells to Hole or a
-// language class value. This input fact grants no source binding or elision.
+// Family-owned premise for one synchronous ESM Sendable environment. Ordinary
+// functions and verified Sendable creations share the original head reference
+// in both shared and isolated modules. A single entry allocation and the write
+// census bound cells to Hole or a class. Binding and elision need separate proof.
 struct SendableClassSlots {
   struct Census {
     std::vector<std::uint8_t> slots;
@@ -32,9 +32,6 @@ struct SendableClassSlots {
   RouteInputIdentity identity;
   abc::EntityOffset record;
   std::uint16_t count;
-  // Only ordinary modules can use the module-name adapter. Shared modules
-  // use this census for the exact receiver of a verified static invocation.
-  bool module_bindings;
   std::shared_ptr<const Census> readers;
   bool Reads(abc::MethodPosition method) const {
     return readers && std::binary_search(readers->methods.begin(), readers->methods.end(), method);

@@ -794,8 +794,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       class_scope.module_enclosure = enclosure;
       class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
       class_scope.module_local_evidence = local_names->evidence;
-      if (family->sendable_slots && family->sendable_slots->module_bindings &&
-          family->sendable_slots->readers &&
+      if (family->sendable_slots && family->sendable_slots->readers &&
           std::ranges::any_of(family->sendable_slots->readers->slots, [](auto read) { return read != 0; })) {
         const auto& module_slots = *family->sendable_slots;
         const auto& member = family->members.front();
@@ -807,18 +806,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         const auto count = module_slots.count;
         const auto base = class_scope.module_local_names.size();
         if (names.size() > UINT32_MAX - count) return fail(Error::kRecordBudget);
-        retain(count * (sizeof(SendableModuleBinding) + sizeof(std::u16string_view)) +
-            (base + count) * (sizeof(std::u16string) + sizeof(NameEvidence)));
-        class_slots.resize(count);
-        class_local_names.reserve(base + count);
-        class_local_evidence.reserve(base + count);
-        for (const auto& name : class_scope.module_local_names) {
-          retain((name.size() + 1) * sizeof(char16_t));
-          class_local_names.push_back(name);
-        }
-        class_local_evidence.assign(local_names->evidence.begin(), local_names->evidence.end());
         std::vector<std::u16string_view> used;
-        used.reserve(count);
         for (const auto& store : stores) {
           if (store.slot.value >= count) return fail(Error::kInitializer);
           if (!module_slots.readers->slots[store.slot.value]) continue;
@@ -829,14 +817,32 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           const auto position = reference ? lookup.Find(reference->offset) : std::nullopt;
           const auto runtime = position ? RuntimeName(index.methods[position->value]) : std::nullopt;
           if (!runtime || index.methods[position->value].owner_offset != record.offset) return fail(Error::kInitializer);
-          retain((runtime->size() + 1) * sizeof(char16_t));
+          const auto name_bytes = (runtime->size() + 1) * sizeof(char16_t);
+          retain(name_bytes);
           std::u16string name(runtime->begin(), runtime->end());
           if (!IsSourceIdentifier(name)) return fail(Error::kInitializer);
           const auto found = std::lower_bound(order.begin(), order.end(), name,
               [&](auto i, const auto& key) { return names[i] < key; });
-          // An ESM export with the same spelling has independent storage and
-          // may have its own writes. Only private slots can use this inventory.
-          if (found != order.end() && names[*found] == name) return fail(Error::kInitializer);
+          // An exported binding may use distinct storage and have other writes.
+          // Leave this slot unbound. Only an independently proved initializer
+          // receiver can still publish its own load as `this`.
+          if (found != order.end() && names[*found] == name) {
+            budget.bytes += name_bytes;
+            continue;
+          }
+          if (class_slots.empty()) {
+            retain(count * (sizeof(SendableModuleBinding) + sizeof(std::u16string_view)) +
+                (base + count) * (sizeof(std::u16string) + sizeof(NameEvidence)));
+            class_slots.resize(count);
+            class_local_names.reserve(base + count);
+            class_local_evidence.reserve(base + count);
+            for (const auto& local : class_scope.module_local_names) {
+              retain((local.size() + 1) * sizeof(char16_t));
+              class_local_names.push_back(local);
+            }
+            class_local_evidence.assign(local_names->evidence.begin(), local_names->evidence.end());
+            used.reserve(count);
+          }
           const auto slot = external + class_local_names.size();
           class_local_names.push_back(std::move(name));
           class_local_evidence.push_back(NameEvidence::kMetadata);
@@ -846,11 +852,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           binding = {store.creation, store.store, ModuleSymbol{owner, {static_cast<std::uint32_t>(slot)}}, spelling};
           used.push_back(spelling);
         }
-        std::sort(used.begin(), used.end());
-        if (std::adjacent_find(used.begin(), used.end()) != used.end()) return fail(Error::kInitializer);
-        class_scope.module_local_names = class_local_names;
-        class_scope.module_local_evidence = class_local_evidence;
-        class_scope.sendable_module_bindings = class_slots;
+        if (!class_slots.empty()) {
+          std::sort(used.begin(), used.end());
+          if (std::adjacent_find(used.begin(), used.end()) != used.end()) return fail(Error::kInitializer);
+          class_scope.module_local_names = class_local_names;
+          class_scope.module_local_evidence = class_local_evidence;
+          class_scope.sendable_module_bindings = class_slots;
+        }
       }
       if (!class_slots.empty()) {
         retain(class_slots.size() * (sizeof(std::string) + sizeof(std::string_view)));

@@ -170,8 +170,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     if (const auto& initializer = context.InitializerSite(); initializer && initializer->sendable_receiver)
       Require(sendable_slots && initializer->kind == ClassInitializerKind::kStatic &&
           initializer->sendable_receiver->value < sendable_slots->count, Error::kIdentity);
-    const auto slot_count = sendable_slots && sendable_slots->module_bindings
-        ? std::optional{sendable_slots->count} : std::nullopt;
+    const auto slot_count = sendable_slots ? std::optional{sendable_slots->count} : std::nullopt;
     if (modules) {
       // One reader/binder transaction. A descriptor from another file or
       // metadata snapshot must not smuggle unrelated module aliases into it.
