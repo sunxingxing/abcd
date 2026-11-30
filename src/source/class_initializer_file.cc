@@ -87,7 +87,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
     const SendableClassStore* receiver, const SendableClassSlots* slots) {
   using Error = ClassInitializerError;
   // The creator's calls are found on this same graph (sorted by method).
-  if (parent.Normal() && parent.Normal()->values.initializers.revision != parent.Graph().revision)
+  if (parent.Normal() && !parent.Normal()->values.initializers.Matches(parent.Graph()))
     return ClassInitializerReadFailure{Error::kInput};
   const auto calls = parent.Initializers();
   const auto found = std::lower_bound(calls.begin(), calls.end(), call.method,
@@ -122,7 +122,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
   const auto instances = InstanceInitializersAt(values.initializers.instances, instance.creation);
   const auto found = std::lower_bound(instances.begin(), instances.end(), instance.method,
       [](const auto& item, auto method) { return item.method < method; });
-  if (values.initializers.revision != values.graph.revision ||
+  if (!values.initializers.Matches(values.graph) ||
       found == instances.end() || *found != instance)
     return ClassInitializerReadFailure{Error::kInput};
   return ResolveInitializer(file, header, index, lookup, roles,

@@ -616,7 +616,8 @@ class FamilyReader {
     const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
         phase && phase->IsModuleEntry() ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
     auto projected = ProjectClassMembers(creator.Graph(), creator.Initializers(), Remaining(),
-        creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(), storage);
+        creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(), storage,
+        creator.InitializerFacts());
     if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
     member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
     Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);
@@ -1023,7 +1024,9 @@ class FamilyReader {
       SelfOrder(member.function.Normal(),id);
       const auto& values = member.function.Normal().values;
       const auto& order = member.function.Normal().self_order;
-      auto projected = ProjectClassMembers(values.graph, values.initializers.calls, Remaining(), values.definitions.sites, order ? &*order : nullptr);
+      auto projected = ProjectClassMembers(values.graph, values.initializers.calls, Remaining(),
+          values.definitions.sites, order ? &*order : nullptr, {}, nullptr, ClassStorageSource::kExplicit,
+          ClassCreator{member.function.Normal()}.InitializerFacts());
       if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
       member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
       Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);

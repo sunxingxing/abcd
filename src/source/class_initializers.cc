@@ -13,6 +13,15 @@ using namespace analysis;
 using Error = ClassInitializerError;
 void Require(bool condition, Error error = Error::kInput) { if (!condition) throw error; }
 }
+ClassInitializerCalls::ClassInitializerCalls(const ValueProgram& graph)
+    : operations_(graph.ops), values_(graph.values), uses_(graph.uses),
+      revision_(graph.revision), cfg_revision_(graph.cfg_revision), bound_(true) {}
+bool ClassInitializerCalls::Matches(const ValueProgram& graph) const {
+  return bound_ && revision_ == graph.revision && cfg_revision_ == graph.cfg_revision &&
+      operations_.data() == graph.ops.data() && operations_.size() == graph.ops.size() &&
+      values_.data() == graph.values.data() && values_.size() == graph.values.size() &&
+      uses_.data() == graph.uses.data() && uses_.size() == graph.uses.size();
+}
 std::span<const ClassInstanceInitializer> InstanceInitializersAt(
     std::span<const ClassInstanceInitializer> instances, analysis::OpId creation) {
   const auto range = std::ranges::equal_range(instances, creation, {}, &ClassInstanceInitializer::creation);
@@ -33,7 +42,7 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
     admit(graph.uses.size(), sizeof(std::uint8_t));
     const auto links = VerifyValueUses(graph, graph.uses.size());
     if (links) return *links == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInput;
-    ClassInitializerCalls result{graph.revision};
+    ClassInitializerCalls result{graph};
     std::size_t methods = 0;
     for (const auto& op : graph.ops) {
       step(); const auto* method = std::get_if<ValueFunctionCreation>(&op.operation);

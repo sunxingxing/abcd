@@ -887,7 +887,26 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
   const auto found = FindClassInitializerCalls(graph);
   test::Check(std::holds_alternative<ClassInitializerCalls>(found));
   const auto& calls = std::get<ClassInitializerCalls>(found);
-  test::Check(calls.revision == graph.revision);
+  test::Check(calls.Matches(graph));
+  if (kind == Case::kSingle && count == 1) {
+    const auto scanned = std::get<ClassDefinitionSites>(FindClassDefinitions(graph));
+    const auto retained = std::get<ClassDefinitionSites>(FindClassDefinitions(graph, {}, &calls));
+    test::Check(scanned.sites == retained.sites && retained.work < scanned.work);
+    const auto original = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls));
+    const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, calls.calls,
+        {}, {}, nullptr, {}, nullptr, ClassStorageSource::kExplicit, &calls));
+    test::Check(original.owners == reused.owners && original.prototypes == reused.prototypes &&
+        reused.work < original.work);
+    const auto other = graph;
+    test::Check(!calls.Matches(other));
+    test::Check(std::get<ClassDefinitionError>(FindClassDefinitions(other, {}, &calls)) ==
+        ClassDefinitionError::kInput);
+    ++graph.cfg_revision.value;
+    test::Check(!calls.Matches(graph));
+    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(graph, calls.calls,
+        {}, {}, nullptr, {}, nullptr, ClassStorageSource::kExplicit, &calls)) == ClassInitializerError::kInput);
+    --graph.cfg_revision.value;
+  }
   SemanticBudget exact; exact.work = calls.work;
   test::Check(std::holds_alternative<ClassInitializerCalls>(FindClassInitializerCalls(graph, exact)));
   --exact.work;

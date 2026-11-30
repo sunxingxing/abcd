@@ -148,7 +148,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   auto initializers = std::get<ClassInitializerCalls>(std::move(initializer_calls));
   if (!admit(initializers.allocated_bytes, 1)) return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kTransformStage);
   work -= initializers.work;
-  auto member_sites = FindClassDefinitions(*graph, {remaining, work});
+  auto member_sites = FindClassDefinitions(*graph, {remaining, work}, &initializers);
   if (const auto* error = std::get_if<ClassDefinitionError>(&member_sites)) {
     const auto kind = *error == ClassDefinitionError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         *error == ClassDefinitionError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kInvariantViolation;

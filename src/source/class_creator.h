@@ -23,6 +23,7 @@ struct MemberDefinitionSite;
 using ClassDefinitionSite = MemberDefinitionSite;
 struct ClassInitializerCall;
 struct ClassInstanceInitializer;
+struct ClassInitializerCalls;
 struct FileFunction;
 class FilePhasedFunction;
 struct ClassSelfDeferred;
@@ -81,6 +82,7 @@ class ClassCreator {
   std::span<const ClassDefinitionSite> Definitions() const;
   std::span<const ClassInitializerCall> Initializers() const;
   std::span<const ClassInstanceInitializer> Instances() const;
+  const ClassInitializerCalls* InitializerFacts() const;
   std::span<const analysis::InstructionId> Children() const;
   const ClassSelfOrder* SelfOrder() const;
   ClassSelfDeferred* Self(analysis::OpId creation) const;

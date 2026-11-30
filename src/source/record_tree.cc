@@ -334,7 +334,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::erase_if(prototype_reads->reads, [&](const auto& site) {
       return !HasClassPrototypeKey(site, constants->View(), constants->names, constants->texts);
     });
-    auto projected = ProjectClassMembers(graph, function->values.initializers.calls, {budget.bytes}, function->values.definitions.sites, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads);
+    auto projected = ProjectClassMembers(graph, function->values.initializers.calls, {budget.bytes},
+        function->values.definitions.sites, function->self_order ? &*function->self_order : nullptr,
+        prototype_reads->reads, nullptr, ClassStorageSource::kExplicit, ClassCreator{*function}.InitializerFacts());
     const auto* projection = std::get_if<ClassProjection>(&projected);
     if (!projection) {
       const auto error = std::get<ClassInitializerError>(projected);

@@ -55,6 +55,11 @@ std::span<const ClassInitializerCall> ClassCreator::Initializers() const {
   return Phase() ? std::span<const ClassInitializerCall>{Phase()->Phases().Classes().initializers}
                  : Normal()->values.initializers.calls;
 }
+const ClassInitializerCalls* ClassCreator::InitializerFacts() const {
+  const auto* normal = Normal();
+  return normal && normal->values.initializers.Matches(normal->values.graph)
+      ? &normal->values.initializers : nullptr;
+}
 std::span<const ClassInstanceInitializer> ClassCreator::Instances() const {
   return Phase() ? std::span<const ClassInstanceInitializer>{}
                  : Normal()->values.initializers.instances;

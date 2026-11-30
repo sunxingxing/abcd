@@ -235,7 +235,7 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     q.Require(raw.call.creation.value < order->after.size() &&
               order->after[raw.call.creation.value] == raw.store, Error::kOrder);
   }
-  auto defined = FindClassDefinitions(graph, q.left);
+  auto defined = FindClassDefinitions(graph, q.left, input.creator.InitializerFacts());
   const auto* definitions = std::get_if<ClassDefinitionSites>(&defined);
   q.Require(definitions,
             ClassSelfResource(defined).value_or(Error::kCorrespondence));
