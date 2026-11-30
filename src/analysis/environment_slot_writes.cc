@@ -1,6 +1,7 @@
 #include "abcd/analysis/environment_slot_writes.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -16,7 +17,11 @@ struct Cell {
   EnvironmentFrameId frame;
   std::uint16_t slot;
   CellKind kind = CellKind::kSlot;
-  auto operator<=>(const Cell&) const = default;
+  bool retained = false;
+  auto operator<=>(const Cell& other) const {
+    return std::tie(frame, slot, kind) <=> std::tie(other.frame, other.slot, other.kind);
+  }
+  bool operator==(const Cell& other) const { return (*this <=> other) == 0; }
 };
 struct CommitWrite {
   InstructionId site;
@@ -155,7 +160,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         if (retained_slot) {
           const auto& allocation = std::get<EnvironmentFramePush>(frames.Definition(*owner));
           if (retained_slot->value >= allocation.slots) throw Error::kInput;
-          cells.push_back({*owner, retained_slot->value});
+          cells.push_back({*owner, retained_slot->value, CellKind::kSlot, true});
           observes_retained_slot = true;
         }
       }
@@ -199,7 +204,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       if (!private_creations || checks.empty()) class_creations = 0;
     }
     std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a < b; });
-    cells.erase(std::unique(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a == b; }), cells.end());
+    std::size_t distinct = 0;
+    for (const auto cell : cells) {
+      step();
+      if (distinct && cells[distinct - 1] == cell) cells[distinct - 1].retained |= cell.retained;
+      else cells[distinct++] = cell;
+    }
+    cells.resize(distinct);
     const auto reg = [&](Cell key) -> std::optional<abc::RegisterId> {
       const auto it = std::lower_bound(cells.begin(), cells.end(), key,
           [&](Cell a, Cell b) { step(); return a < b; });
@@ -224,11 +235,12 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     if (site_count > UINT32_MAX) return Error::kResourceLimit;
     std::pmr::vector<RegisterSite> sites(&memory);
     enum class WriteSource : std::uint8_t {
-      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8, kCommit = 16
+      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8, kCommit = 16, kReplaced = 32
     };
-    const bool identify_writers = !checks.empty();
+    const bool identify_writers = !checks.empty() || observes_retained_slot;
     const bool track_writers = selected_write.has_value() || identify_writers;
     constexpr auto kCommit = static_cast<std::uint8_t>(WriteSource::kCommit);
+    constexpr auto kReplaced = static_cast<std::uint8_t>(WriteSource::kReplaced);
     std::pmr::vector<WriteSource> writers(&memory);
     sites.reserve(static_cast<std::size_t>(site_count));
     writers.reserve(static_cast<std::size_t>(site_count));
@@ -240,6 +252,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     };
     std::pmr::vector<CommitWrite> commit_writes(&memory);
     commit_writes.reserve(class_creations + (install_reads.empty() ? 0 : private_creations));
+    std::pmr::vector<std::uint16_t> unresolved_retained_writes(&memory);
     std::size_t next_read = 0, next_reset = 0, next_install = 0;
     bool unresolved_private_write = false, unresolved_class = false;
     const auto mark_commit = [&](ExceptionNodeId phase, WriteSource writer) {
@@ -270,7 +283,17 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
             const auto resolved = frames.ResolveCell({*before, {}}, {store->address.depth.value}, store->address.slot);
             if (const auto* error = std::get_if<Error>(&resolved)) return *error;
             const auto owner = std::get<EnvironmentFrameAncestor>(resolved);
-            if (!owner.depth.value) effect.write = reg({owner.frame, store->address.slot.value});
+            const auto local = owner.depth.value ? std::nullopt : reg({owner.frame, store->address.slot.value});
+            if (local) {
+              effect.write = *local;
+              // Query the version replaced by this successful store in the
+              // same SSA build. Allocation resets have no prior-version use.
+              if (cells[local->value].retained) effect.reads[effect.read_count++] = *local;
+            } else if (observes_retained_slot &&
+                !std::holds_alternative<EnvironmentFrameEntry>(frames.Definition(owner.frame)) &&
+                !std::holds_alternative<EnvironmentFramePush>(frames.Definition(owner.frame))) {
+              unresolved_retained_writes.push_back(store->address.slot.value);
+            }
           }
       auto writer = WriteSource::kNone;
       if (track_writers && effect.write) {
@@ -432,6 +455,34 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       }
     }
     const auto reads = ssa->AllReads();
+    const auto replaces_slot = [&](const SsaRead& use) { return sites[use.instruction.value].effect.write.has_value(); };
+    const auto slot_before = [&](auto a, auto b) { step(); return a < b; };
+    if (observes_retained_slot) {
+      std::sort(unresolved_retained_writes.begin(), unresolved_retained_writes.end(), slot_before);
+      // A replacement may consume a Phi of several writes. Mark every
+      // reaching input once on the pinned SSA input edges. A fresh frame
+      // definition has no inputs and stops the propagation.
+      pending.clear();
+      for (const auto& use : reads) {
+        step();
+        if (replaces_slot(use)) enqueue(use.value, WriteSource::kReplaced);
+      }
+      const auto phi_lookup = 1 + std::bit_width(inputs.size());
+      for (std::size_t i = 0; i < pending.size(); ++i) {
+        const auto value = pending[i].value;
+        step();
+        const auto& origin = values[value.value].origin;
+        if (const auto* definition = std::get_if<InstructionValue>(&origin)) {
+          auto& writer = writers[definition->instruction.value];
+          writer = static_cast<WriteSource>(static_cast<std::uint8_t>(writer) | kReplaced);
+        }
+        if (!std::holds_alternative<PhiValue>(origin)) continue;
+        step(phi_lookup);
+        for (const auto& edge : ssa->Inputs(value)) {
+          step(); enqueue(edge.value, WriteSource::kReplaced);
+        }
+      }
+    }
     std::size_t read_index = 0;
     constexpr auto kFresh = static_cast<std::uint8_t>(WriteSource::kFresh);
     constexpr auto kEntry = static_cast<std::uint8_t>(WriteSource::kEntry);
@@ -459,10 +510,22 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         if (const auto* writer = std::get_if<ExceptionNodeId>(&commit_origins[value.value])) return *writer;
       return {};
     };
+    const auto stable_store = [&](SsaValueId value, LexicalSlot slot) -> std::optional<ExceptionNodeId> {
+      const auto writer = unique_store(value);
+      if (!writer || std::binary_search(unresolved_retained_writes.begin(), unresolved_retained_writes.end(),
+          slot.value, slot_before)) return {};
+      const auto status = static_cast<std::uint8_t>(writers[site_offsets[writer->value]]);
+      return status & kReplaced ? std::nullopt : writer;
+    };
     next_install = 0;
     const auto installations_before_next_slot = [&] {
-      while (next_install < install_reads.size() && read_index < reads.size() &&
-             reads[read_index].instruction == install_reads[next_install].site) {
+      while (read_index < reads.size()) {
+        // The preceding walk has already consumed these inputs as lifetime
+        // facts. Only the remaining reads can supply reported observations.
+        if (observes_retained_slot && replaces_slot(reads[read_index])) {
+          step(); ++read_index; continue;
+        }
+        if (next_install == install_reads.size() || reads[read_index].instruction != install_reads[next_install].site) break;
         step();
         const auto& demand = install_reads[next_install++];
         const auto& read = reads[read_index++];
@@ -471,7 +534,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         if (demand.retained_slot) {
           if (read_index == reads.size() || reads[read_index].instruction != demand.site ||
               reads[read_index].ordinal != 1) throw Error::kCorrespondence;
-          retained_write = unique_store(reads[read_index++].value);
+          retained_write = stable_store(reads[read_index++].value, *demand.retained_slot);
         }
         if (unresolved_private_write || reaching[read.value.value] != kCommit) continue;
         const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[read.value.value]);
@@ -491,7 +554,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       if (read_index == reads.size() || reads[read_index].ordinal != 0) return Error::kCorrespondence;
       const auto read = reads[read_index++];
-      const auto reaching_sources = reaching[read.value.value];
+      const auto reaching_sources = reaching[read.value.value] & ~kReplaced;
       const auto sources = reaching_sources & ~kCommit;
       use.overwritten = !(sources & (kFresh | kEntry));
       if (private_creations && use.use == EnvironmentSlotUse::kCheck) {

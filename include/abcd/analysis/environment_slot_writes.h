@@ -57,8 +57,9 @@ struct PrivateNameClassInstallation {
   PrivateNameClassObservation observation;
   EnvironmentFrameId frame;
   ExceptionNodeId commit;
-  // Exact ordinary write at the observer. The caller independently proves
-  // that the decoded private-name installation does not write this slot.
+  // Exact ordinary write at the observer, stable against this invocation's
+  // ordinary stores. Private installations and indirect writes remain the
+  // caller's obligations.
   std::optional<ExceptionNodeId> retained_write;
 };
 struct EnvironmentSlotWrites {

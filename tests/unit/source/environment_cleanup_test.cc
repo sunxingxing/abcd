@@ -38,7 +38,8 @@ enum class ReceiverUse {
   kNestedMemberEscape, kMemberCall, kMixedMemberEscape, kAccessorResultEscape, kAccessorResultHome,
   kLocalMemberStore, kLocalMemberRead, kMemberStoreToAncestor, kReplacedMemberStore, kMemberOverwrittenAfterInstall,
   kPrototypePublishedFirst, kPrototypePublishesReplacedInitializer,
-  kConstructorCalledFirst, kConstructorCallsReplacedInitializer
+  kConstructorCalledFirst, kConstructorCallsReplacedInitializer,
+  kWriteAfterPublication, kWriteToFreshFrameAfterPublication, kWriteBeforeInitializer
 };
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
@@ -62,7 +63,9 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
   const bool constructor_called_first = use == ReceiverUse::kConstructorCalledFirst ||
       use == ReceiverUse::kConstructorCallsReplacedInitializer;
   const bool early_observer = prototype_published_first || constructor_called_first;
-  const bool lexical_member = early_observer || use == ReceiverUse::kLocalMemberStore || use == ReceiverUse::kLocalMemberRead ||
+  const bool late_write = use == ReceiverUse::kWriteAfterPublication || use == ReceiverUse::kWriteToFreshFrameAfterPublication;
+  const bool lexical_member = early_observer || late_write || use == ReceiverUse::kWriteBeforeInitializer ||
+      use == ReceiverUse::kLocalMemberStore || use == ReceiverUse::kLocalMemberRead ||
       use == ReceiverUse::kMemberStoreToAncestor || use == ReceiverUse::kReplacedMemberStore ||
       use == ReceiverUse::kMemberOverwrittenAfterInstall;
   constexpr std::uint8_t kLocalMemberCell = 0x10, kAncestorMemberCell = 0x11;
@@ -140,6 +143,8 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
   for (unsigned i = 0; i < count; ++i) {
     if (mutation != Mutation::kOuterPop)
       bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),static_cast<std::uint8_t>(lexical_member ? 2 : 1)});
+    if (use == ReceiverUse::kWriteBeforeInitializer)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),kLocalMemberCell});
     if (mutation == Mutation::kDoublePop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     const auto class_pc = bytes.size();
     if (mutation == Mutation::kPrivateClass || mutation == Mutation::kPrivateOverwrite) {
@@ -182,6 +187,14 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
     if (use == ReceiverUse::kLatePrototypeEscape || use == ReceiverUse::kLateMemberEscape)
       bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kSTMODULEVAR_IMM8),1,
           op(abc::Opcode::kLDA_V8),1});
+    if (late_write) {
+      store_module();
+      if (use == ReceiverUse::kWriteToFreshFrameAfterPublication)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kPOPLEXENV),op(abc::Opcode::kNEWLEXENV_IMM8),2});
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),kLocalMemberCell,
+          op(abc::Opcode::kPOPLEXENV)});
+      continue;
+    }
     if (mutation == Mutation::kEntry) {
       test::Check(count == 1);
       constexpr std::uint8_t kJumpSize = 2;
@@ -499,6 +512,19 @@ int main(int argc, char** argv) {
       test::Check(site->retained_member_slot==analysis::LexicalSlot{1});
     else
       test::Check(!site->retained_member_slot);
+  }
+  for (const auto use : {ReceiverUse::kWriteBeforeInitializer,ReceiverUse::kWriteToFreshFrameAfterPublication,
+      ReceiverUse::kWriteAfterPublication}) {
+    const auto body = Body(1,Mutation::kPrivateClass,Publication::kAfterPop,use);
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5,0,{false,false,false,false}));
+    const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+    const auto& proof = std::get<EnvironmentCleanup>(result);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site && site->module_stores.size()==1);
+    if (use == ReceiverUse::kWriteAfterPublication)
+      test::Check(!site->retained_member_slot);
+    else
+      test::Check(site->retained_member_slot==analysis::LexicalSlot{1});
   }
   {
     const auto body = Body(1,Mutation::kPrivateClass,Publication::kNone,ReceiverUse::kLatePrototypeEscape);
