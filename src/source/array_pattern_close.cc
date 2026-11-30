@@ -102,7 +102,7 @@ class CloseReplay {
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input),
         memory_(bytes), slots_(&memory_), visited_(&memory_),
         writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
-        regions_(&memory_), names_cache_(&memory_) {}
+        regions_(&memory_), names_cache_(&memory_), exit_differences_(&memory_) {}
 
   ArrayCloseProof Prove() {
     Require(input_.begin < input_.abrupt && input_.abrupt < body_.instructions.size());
@@ -124,11 +124,13 @@ class CloseReplay {
     CheckAccumulator();
     IndexRegions();
     memory_.Observe(regions_.size() * sizeof(std::size_t) +
-        (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId));
-    ArrayCloseProof proof{*end_, {}, {}, {}};
+        (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId) +
+        exit_differences_.size() * sizeof(ArrayCloseExitDifference));
+    ArrayCloseProof proof{*end_, {}, {}, {}, {}};
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.removed_writes.assign(changed_.begin(), changed_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
+    proof.exit_differences.assign(exit_differences_.begin(), exit_differences_.end());
     return proof;
   }
 
@@ -250,6 +252,48 @@ class CloseReplay {
     if (!name) throw std::get<abc::MetadataError>(text);
     Require(*name == u"return");
   }
+  void VerifyRetainedContinuation(std::size_t arrival) {
+    // Run the retained prefix on the state left by the native pattern. The
+    // original close route may have overwritten temporary inputs to this
+    // prefix, so its live versions must be compared at its actual exit.
+    std::pmr::map<abc::RegisterId, Value> original(&memory_);
+    original.swap(slots_);
+    const auto accumulator = acc_;
+    acc_ = {Kind::kUnknown};
+    for (auto i = *end_; i != arrival;) {
+      MethodTiming::Poll();
+      Require(i >= *end_ && i < arrival && visited_.insert(i).second);
+      const auto lifted = LiftSemanticInstruction(body_.instructions[i], names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
+      Require(instruction && instruction->effects.normal == LanguageEffect::kNone &&
+          instruction->effects.exceptional == ExceptionalCompletion::kImpossible);
+      const auto& operation = instruction->operation;
+      auto next = i + 1;
+      if (const auto* branch = std::get_if<BranchOperation>(&operation)) {
+        if (Truth(Unary(branch->predicate))) next = Site(branch->target);
+      } else if (const auto* jump = std::get_if<JumpOperation>(&operation)) {
+        next = Site(jump->target);
+      } else if (const auto* assignment = std::get_if<ScalarAssignment>(&operation)) {
+        const auto* source = std::get_if<ScalarValue>(&assignment->expression);
+        Require(source);
+        const auto value = Read(*source);
+        if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination))
+          slots_.insert_or_assign(*reg, value);
+        else acc_ = value;
+      } else Require(std::holds_alternative<NoOperation>(operation));
+      i = next;
+    }
+    if (acc_ != accumulator) accumulator_exits_.insert(arrival);
+    for (const auto& [reg, value] : original) {
+      MethodTiming::Poll();
+      if (Read(reg) != value) exit_differences_.push_back({arrival, reg});
+    }
+    for (const auto& [reg, value] : slots_) {
+      MethodTiming::Poll();
+      if (!original.contains(reg) && Initial(reg, route_) != value)
+        exit_differences_.push_back({arrival, reg});
+    }
+  }
   void Replay(Route route) {
     route_ = route;
     event_ = Event::kLookup;
@@ -262,9 +306,10 @@ class CloseReplay {
       MethodTiming::Poll();
       Require(i < body_.instructions.size());
       if (!end_ && i > input_.abrupt) end_ = i;
-      if (i == end_) {
+      if (end_ && i >= *end_) {
         Require(!raised_ && ExpectedError(route) == Kind::kUnknown && event_ == ExpectedEvent(route));
-        AtExit(true);
+        if (i != *end_) VerifyRetainedContinuation(i);
+        else AtExit(true);
         return;
       }
       Require(Inside(i) && (i != input_.abrupt || route == Route::kStepError) && visited_.insert(i).second);
@@ -336,6 +381,7 @@ class CloseReplay {
     // copies before defining acc; prove deadness on its actual normal edges.
     std::pmr::vector<std::size_t> pending(&memory_);
     pending.push_back(*end_);
+    pending.insert(pending.end(), accumulator_exits_.begin(), accumulator_exits_.end());
     visited_.clear();
     while (!pending.empty()) {
       MethodTiming::Poll();
@@ -389,6 +435,8 @@ class CloseReplay {
   std::pmr::set<abc::RegisterId> writes_, changed_, normal_writes_;
   std::pmr::set<std::size_t> regions_;
   std::pmr::set<std::uint32_t> names_cache_;
+  std::pmr::vector<ArrayCloseExitDifference> exit_differences_;
+  std::pmr::set<std::size_t> accumulator_exits_{&memory_};
   std::optional<std::size_t> end_;
   std::optional<DispatchTarget> enclosing_;
   Value acc_{Kind::kUnknown};

@@ -8,6 +8,52 @@
 using namespace abcd;
 using test::Check;
 
+void SplitCloseContinuation(abc::MethodBody& body, abc::CodeOffset end,
+                            std::uint8_t destination, std::uint8_t retained_source) {
+  const auto position = [&](abc::CodeOffset pc) {
+    const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
+        [](const auto& site, auto offset) { return site.offset < offset; });
+    Check(at != body.instructions.end() && at->offset == pc);
+    return at;
+  };
+  const auto handler = std::find_if(body.handlers.begin(), body.handlers.end(),
+      [&](const auto& candidate) { return candidate.offset.value + candidate.length == end.value; });
+  Check(handler != body.handlers.end());
+  const auto abrupt = position(handler->offset);
+  Check(abrupt - body.instructions.begin() >= 2);
+  const auto bypass = abrupt - 1;
+  Check(bypass->branch_target == end && (bypass - 1)->decoded.opcode == abc::Opcode::kLDA_V8);
+  const auto mov = static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4);
+  const auto move = [&](std::uint8_t source) {
+    const auto operands = static_cast<std::uint8_t>(destination | (source << 4));
+    return test::Body({mov, operands}).instructions.front();
+  };
+  constexpr std::uint8_t kFirst = 4;
+  const auto copy = move(kFirst).decoded;
+  auto canonical = move(retained_source);
+  Check(copy.size == (bypass - 1)->decoded.size);
+  (bypass - 1)->decoded = copy;
+  canonical.offset = end;
+  const auto shift_target = [&](abc::CodeOffset pc) -> abc::CodeOffset {
+    return {pc.value + (pc > end ? canonical.decoded.size : 0)};
+  };
+  for (auto& site : body.instructions) {
+    if (site.offset >= end) site.offset.value += canonical.decoded.size;
+    if (!site.branch_target) continue;
+    site.branch_target = &site == &*bypass ? abc::CodeOffset{end.value + canonical.decoded.size}
+                                          : shift_target(*site.branch_target);
+    site.decoded.branch_delta = static_cast<std::int64_t>(site.branch_target->value) - site.offset.value;
+  }
+  const auto shift_range = [&](auto& range) {
+    const auto last = shift_target({range.offset.value + range.length});
+    range.offset = shift_target(range.offset);
+    range.length = last.value - range.offset.value;
+  };
+  for (auto& region : body.tries) shift_range(region);
+  for (auto& entry : body.handlers) shift_range(entry);
+  body.instructions.insert(position({end.value + canonical.decoded.size}), canonical);
+}
+
 void Acquisition(const char* path) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -26,6 +72,25 @@ void Acquisition(const char* path) {
   };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
+  const auto unmodified = body;
+  const auto end = original.folds.front().end;
+  constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
+  const auto same_join = [&] {
+    const auto joined = fold();
+    const auto* joined_body = std::get_if<source::ArrayPatternBody>(&joined);
+    Check(joined_body && joined_body->folds.size() == 1 && joined_body->folds.front().end == end);
+    Check(std::find(joined_body->source_pcs.begin(), joined_body->source_pcs.end(), end) != joined_body->source_pcs.end());
+  };
+  // Both routes may write the same live value or different dead values.
+  SplitCloseContinuation(body, end, kSecond, kFirst);
+  same_join();
+  body = unmodified;
+  SplitCloseContinuation(body, end, kUnused, kOther);
+  same_join();
+  body = unmodified;
+  SplitCloseContinuation(body, end, kSecond, kOther);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = unmodified;
   const auto acquire = std::find_if(body.instructions.begin(), body.instructions.end(), [](const auto& site) {
     return site.decoded.opcode == abc::Opcode::kGETITERATOR_IMM8;
   });
