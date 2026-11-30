@@ -29,12 +29,20 @@
   构建路径失效，用当前受管理二进制重跑同一测试通过。下一条是 `f0780/15562`
   （`RecordUtil`），方法 16159 在关闭入口分析报 `CloseEntryError::kLoop`。
 
+定向追踪显示，`RecordUtil` 在 PC 142 开始的数组解构已通过重放解析，随后被
+外层异常处理器的活跃寄存器检查拒绝。处理器 PC 471 读取 `v5` 和 `v6`，即外层
+迭代器与关闭状态。未折叠的内层解构保留 PC 172 和 250 两次推进，进入只接受
+单个推进位置的关闭入口分析。O0/O2 的普通二、三元素解构已经完整，带默认值和
+嵌套的探针也会报 `kLoop`。它们是否在同一道活跃性检查遭拒仍需分别验证。
+
 [真实记录、编译探针和阶段计数](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/verify.log)
 · [O0/O2 行为测试](../../../tests/integration/logical_reference_ownership.mjs)
 · [规模探针](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/scale.log)
 · [定向 CTest](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/ctest.log)
 · [基线单测](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/logical-regions-baseline.log)
 · [ISA 同测试重跑](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/isa-object-methods-current.log)
+· [下一条的活跃性追踪](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/recordutil-trace.log)
+· [解构对照](../../../artifacts/build/sendable-type-review/f0777-array/next-pasteboard/recordutil-probes.log)
 
 ## 顺序修复 · `f0777/19103` 的数组与对象字面量（2026-11-30）
 
