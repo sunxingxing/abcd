@@ -30,8 +30,10 @@ struct Dependency {
   abc::MethodPosition parent, child;
   analysis::CaptureChain chain;
 };
-struct Write {
+enum class CellAccessKind { kWrite, kRead };
+struct CellAccess {
   abc::MethodPosition method;
+  CellAccessKind kind;
   analysis::CapturedSlot cell;
 };
 auto Key(analysis::CapturedSlot cell) {
@@ -105,13 +107,13 @@ struct CaptureTargetOrder {
     --*work; return left < right;
   }
 };
-struct WriteOrder {
+struct CellAccessOrder {
   std::uint64_t* work;
-  bool operator()(const Write& left, const Write& right) const {
+  bool operator()(const CellAccess& left, const CellAccess& right) const {
     if (*work == 0) throw Resource();
     --*work;
-    return std::tuple(left.method, Key(left.cell)) <
-           std::tuple(right.method, Key(right.cell));
+    return std::tuple(left.method, left.kind, Key(left.cell)) <
+           std::tuple(right.method, right.kind, Key(right.cell));
   }
 };
 
@@ -122,7 +124,7 @@ class CaptureProof {
       : constants_(constants), methods_(methods), detail_(detail), bytes_(budget.bytes),
         work_(budget.work), initial_work_(budget.work), state_memory_(bytes_),
         states_(CaptureTargetOrder{&work_}, &state_memory_),
-        writes_(WriteOrder{&work_}, &state_memory_) {}
+        accesses_(CellAccessOrder{&work_}, &state_memory_) {}
 
   CapturePreservations Build(const abc::MethodBody& body) {
     Reserve(roots_, body.instructions.size());
@@ -182,18 +184,18 @@ class CaptureProof {
       Charge(); if (state == State::kUnknown) Append(pending_, target);
     }
     PropagateUnknown();
-    // Each (method, depth, slot) is propagated once. A child write landing
+    // Each (method, access, depth, slot) is propagated once. A child access landing
     // in its creator's private invocation does not escape to that
     // creator's caller. An unknown child still invalidates the summary.
-    for (std::size_t cursor = 0; cursor < write_queue_.size(); ++cursor) {
-      const auto write = write_queue_[cursor];
-      if (states_.at(write.method) == State::kUnknown) continue;
-      for (auto edge = Parents(write.method);
-           edge != edges_.end() && edge->child == write.method; ++edge) {
+    for (std::size_t cursor = 0; cursor < access_queue_.size(); ++cursor) {
+      const auto access = access_queue_[cursor];
+      if (states_.at(access.method) == State::kUnknown) continue;
+      for (auto edge = Parents(access.method);
+           edge != edges_.end() && edge->child == access.method; ++edge) {
         Charge();
         if (states_.at(edge->parent) == State::kUnknown ||
-            write.cell.depth.value < edge->chain.locals) continue;
-        const auto remaining = write.cell.depth.value - edge->chain.locals;
+            access.cell.depth.value < edge->chain.locals) continue;
+        const auto remaining = access.cell.depth.value - edge->chain.locals;
         // Increasing offsets also compose. Sparse work/output admission bounds
         // recursive templates that keep generating new depths.
         if (remaining > UINT32_MAX - edge->chain.outer.value) {
@@ -202,7 +204,7 @@ class CaptureProof {
           continue;
         }
         const auto depth = remaining + edge->chain.outer.value;
-        RecordWrite({edge->parent, {{depth}, write.cell.slot}});
+        RecordAccess({edge->parent, access.kind, {{depth}, access.cell.slot}});
       }
     }
     PropagateUnknown();
@@ -232,10 +234,11 @@ class CaptureProof {
           if (found != result.private_accesses.end() && found->method == target)
             Append(result.private_targets,PrivateCaptureTarget{root.pc,target});
         }
-        for (auto at = writes_.lower_bound({target, {}});
-             at != writes_.end() && at->method == target; ++at) {
+        for (auto at = accesses_.lower_bound({target, CellAccessKind::kWrite, {}});
+             at != accesses_.end() && at->method == target; ++at) {
           Charge();
-          Append(effect.writes, at->cell);
+          if (at->kind == CellAccessKind::kWrite) Append(effect.writes, at->cell);
+          else Append(result.lexical_reads,CapturedLexicalRead{root.pc,at->cell});
         }
       }
       std::sort(effect.writes.begin(), effect.writes.end(), [&](auto a, auto b) {
@@ -251,6 +254,11 @@ class CaptureProof {
     const auto duplicates = std::ranges::unique(result.private_targets,
         [&](auto a, auto b) { Charge(); return a == b; },target_key);
     result.private_targets.erase(duplicates.begin(),duplicates.end());
+    const auto read_key = [](const auto& read) { return std::tuple(read.creation,Key(read.cell)); };
+    std::ranges::sort(result.lexical_reads,[&](auto a, auto b) { Charge(); return a < b; },read_key);
+    const auto repeated = std::ranges::unique(result.lexical_reads,
+        [&](auto a, auto b) { Charge(); return a == b; },read_key);
+    result.lexical_reads.erase(repeated.begin(),repeated.end());
     result.work_units = initial_work_ - work_;
     return result;
   }
@@ -273,8 +281,8 @@ class CaptureProof {
     }
     pending_.clear();
   }
-  void RecordWrite(Write write) {
-    if (writes_.insert(write).second) Append(write_queue_, write);
+  void RecordAccess(CellAccess access) {
+    if (accesses_.insert(access).second) Append(access_queue_, access);
   }
   void Charge(std::uint64_t amount = 1) {
     if (amount > work_) throw Resource();
@@ -667,9 +675,12 @@ class CaptureProof {
       const auto site = original_site(analysis::InstructionId{binding.instruction});
       if (!site) return false;
       const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
-      if (depth && std::holds_alternative<analysis::LexicalStore>(
-                       instructions[site->value].operation))
-        RecordWrite({target, {*depth, binding.binding.slot}});
+      if (!depth) continue;
+      const auto& operation = instructions[site->value].operation;
+      if (std::holds_alternative<analysis::LexicalStore>(operation))
+        RecordAccess({target,CellAccessKind::kWrite,{*depth,binding.binding.slot}});
+      else if (detail_ == CaptureDetail::kPrivateAccesses && std::holds_alternative<analysis::LexicalLoad>(operation))
+        RecordAccess({target,CellAccessKind::kRead,{*depth,binding.binding.slot}});
     }
     const auto exposed = [&](analysis::SsaValueId id) {
       if (id.value >= ssa.Values().size()) return true;
@@ -742,9 +753,9 @@ class CaptureProof {
   std::uint64_t initial_work_;
   CaptureStateMemory state_memory_;
   std::pmr::map<abc::MethodPosition, State, CaptureTargetOrder> states_;
-  std::pmr::set<Write, WriteOrder> writes_;
+  std::pmr::set<CellAccess, CellAccessOrder> accesses_;
   std::vector<abc::MethodPosition> pending_;
-  std::vector<Write> write_queue_;
+  std::vector<CellAccess> access_queue_;
   std::vector<Dependency> edges_;
   std::vector<Root> roots_;
   std::vector<abc::MethodPosition> root_targets_;

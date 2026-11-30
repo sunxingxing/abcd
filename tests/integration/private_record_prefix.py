@@ -27,6 +27,8 @@ sources = {
     "closed": prefix + private_class + "export { Hidden as default };\n",
     "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
               "export { Hidden as default };\n",
+    "getter_only": prefix + private_class.replace("read()", "get secret()") +
+                   "export { Hidden as default };\n",
     "same_receiver": prefix + private_class.replace("read() { return this.#secret; }", """read(test) {
     let receiver;
     if (test) receiver = this; else receiver = this;
@@ -52,6 +54,28 @@ def observe_module(path):
         text=True, timeout=20,
     )
     return json.loads(result)
+
+
+def check_ordinary_observer(abc, output, record, slot):
+    image = bytearray(abc.read_bytes())
+    # Replace the sole depth-0 private read with an ordinary lexical load.
+    # Keep the instruction range, branches, handlers and the input file intact.
+    private_read = bytes.fromhex("d80000000000")
+    assert image.count(private_read) == 1, abc
+    at = image.index(private_read)
+    assert 0 <= slot < 16
+    image[at:at + len(private_read)] = bytes((0x3c, slot << 4)) + bytes((0xd5,)) * 4
+    image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+    changed = abc.with_stem(abc.stem + "-lexical-observer")
+    changed.write_bytes(image)
+    target = output.with_name(output.name + "-lexical-observer")
+    subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "1"],
+                   check=True, capture_output=True, timeout=30)
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    recovered, = [row for row in manifest["records"] if row["entity"] == record["entity"]]
+    contents = (target / recovered["incomplete_source"]).read_text(encoding="utf-8")
+    assert "Recovered instance field declarations" not in contents, contents
+    assert observe_module(target / recovered["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
 
 
 def check_private_capture_slots(work):
@@ -127,6 +151,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             bound = 3 if name == "getter" else 2
             on_receiver = 1 if name == "mixed_receiver" else bound
             assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
+            assert "Recovered instance field declarations" in contents, contents
             assert "class Visible" in contents and "class Hidden" not in contents, contents
             # Compare the retained public behavior only. The private class and
             # its local export have no synthesized declaration or executable body.
@@ -134,3 +159,12 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             after = observe_module(partial)
             assert before["prior"] == after["prior"] == 6, (before, after)
             assert before["keys"] == ["default", "prior"] and after["keys"] == ["prior"], (before, after)
+            if name == "closed":
+                check_ordinary_observer(abc, output, record, 0)
+            if name == "getter_only":
+                metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
+                entry, = [method["entity"] for method in metadata["methods"]
+                          if method["encoded_name"] == "func_main_0"]
+                retained, = subprocess.check_output([capture_probe, str(abc), str(entry), "private-retained-member"],
+                                                     text=True, timeout=30).splitlines()
+                check_ordinary_observer(abc, output, record, int(retained.split()[4]))

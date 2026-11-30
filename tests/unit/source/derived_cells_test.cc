@@ -347,9 +347,11 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       return proof.work_units;
     }
     if (child == Child::kEscape) {
-      Check(proof.sites.empty());
+      Check(proof.sites.empty() && proof.lexical_reads.empty());
     } else {
       Check(proof.sites.size() == 1);
+      Check(proof.lexical_reads.size() == 1 && proof.lexical_reads.front().creation == proof.sites.front().pc);
+      Check(proof.lexical_reads.front().cell.depth.value == 0 && proof.lexical_reads.front().cell.slot.value == 0);
       const auto& writes = proof.sites.front().writes;
       if (child == Child::kReadOnly) Check(writes.empty());
       else {
