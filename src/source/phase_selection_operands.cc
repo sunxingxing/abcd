@@ -697,6 +697,19 @@ class OperandSelections {
             RecordCompletedOperand(reference->callee, graph_.ops[reference->call.value].first_use);
             IndexLaterReference(*reference, *execution, group_index);
           }
+          for (const auto& ancestor : first_operand.ancestors) {
+            budget_.Step();
+            auto& owner = calls[ancestor.call.value];
+            // An ancestor with its own selection group needs that group's
+            // completed interval. Its callee proof alone cannot seal it.
+            if (owner && owner != group_index) break;
+            if (owner) continue;
+            // The enclosed call is already inline at the exact argument.
+            // Publish the ancestor's existing interval to the prefix walk
+            // and its dependency closure alongside the selected inner call.
+            owner = group_index;
+            RecordCompletedOperand(ancestor.callee, graph_.ops[ancestor.call.value].first_use);
+          }
         } else if (!calls.empty() && !group.parent) {
           IndexEarlierSelection(*execution, group_index, std::span(selected).subspan(base), region_indices);
           IndexLaterSelection(operands[first].consumer, group_index, std::span(selected).subspan(base), region_indices);
