@@ -460,6 +460,64 @@ void BufferedArraySuffix(bool print = false) {
     }
   }
 }
+void SparseArrayGaps(bool print = false) {
+  for (const std::uint32_t prefix : {0U, 2U}) for (const auto count : {2U, 200U, 201U, 402U}) {
+    auto graph = Graph(count);
+    graph.ops[0].operation = ValueArrayAllocation{prefix ? std::optional{abcd::abc::PoolIndex{0}} : std::nullopt};
+    FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction;
+    syntax.strictness = Strictness::kStrict;
+    std::vector<ExpressionConstant> constants(graph.ops.size());
+    if (prefix) constants[0] = AggregateConstant{0, prefix, AggregateKind::kArray};
+    syntax.names = {u"0", u"1"};
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto index = prefix + 3 * i + 1 + i % 2;
+      graph.ops[i + 1].operation = ValueIndexedWrite{index, 0};
+      constants[i + 1] = NameId{static_cast<std::uint32_t>(syntax.names.size())};
+      const auto name = std::to_string(index);
+      syntax.names.emplace_back(name.begin(), name.end());
+    }
+    const std::vector<ConstantProperty> properties{{NameId{0}, NullLiteral{}}, {NameId{1}, NullLiteral{}}};
+    const ExpressionConstants resolved{constants, syntax.names.size(), 0, {}, properties};
+    const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+    const auto built = BuildFunctionTree(graph, control, evaluation, syntax, resolved);
+    const auto* result = std::get_if<ConstructedFunction>(&built);
+    Check(result && result->tree.properties.size() == count + prefix);
+    std::ostringstream output;
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(result->tree, output)));
+    Check(output.str().find(prefix ? "[null, null, , 1" : "[, 1") != std::string::npos);
+    if (print) std::cout << output.str() << ",\n";
+    auto changed = result->tree;
+    auto& entry = changed.properties[prefix];
+    Check(entry.elisions_before == 1);
+    entry.elisions_before = 0;
+    Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(changed)));
+    // Move the first own property onto the hole and keep every later index.
+    // The result is valid syntax, so original-operand verification must reject it.
+    const auto earlier_key = std::to_string(prefix);
+    changed.names[entry.key->value].assign(earlier_key.begin(), earlier_key.end());
+    ++changed.properties[prefix + 1].elisions_before;
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(changed)));
+    Check(std::holds_alternative<TreeSemanticError>(
+        VerifyTreeSemantics(graph, control, evaluation, changed, resolved)));
+    auto impossible = graph;
+    std::get<ValueIndexedWrite>(impossible.ops[count].operation).index = UINT32_MAX;
+    Check(std::get<LiteralError>(BuildLiteralPlan(impossible)) == LiteralError::kDefinition);
+    if (count == 2) {
+      // A legal but enormous index fits in the compact tree. Printing the
+      // commas must hit the ordinary output budget rather than allocate slots.
+      std::get<ValueIndexedWrite>(impossible.ops[count].operation).index = UINT32_MAX - 1;
+      const auto key = std::to_string(UINT32_MAX - 1);
+      syntax.names.back().assign(key.begin(), key.end());
+      const auto wide_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(impossible));
+      const auto wide_result = BuildFunctionTree(impossible, control, wide_evaluation, syntax, resolved);
+      const auto* wide = std::get_if<ConstructedFunction>(&wide_result);
+      Check(wide && wide->tree.properties.size() == count + prefix);
+      std::ostringstream limited;
+      Check(std::get<TreePrintFailure>(PrintFunctionTree(wide->tree, limited, {1024})) == TreePrintError::kOutputLimit);
+    }
+  }
+}
 void SourceTree(bool buffered, bool array = false, bool print = false) {
   for (const std::uint32_t count : {1U, 2U, 200U, 201U}) {
     auto graph = Graph(count);
@@ -522,19 +580,11 @@ void SourceTree(bool buffered, bool array = false, bool print = false) {
         if (auto* aggregate = std::get_if<ObjectExpr>(&expression.expression)) aggregate->kind = AggregateKind::kObject;
       Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(graph, control, *evaluation, wrong_kind, resolved)));
       auto sparse = graph;
-      ++std::get<ValueIndexedWrite>(sparse.ops[1].operation).index;
-      if (buffered && count == 1) {
-        // Index beyond the buffered prefix would introduce a hole; reject at
-        // the constant-aware AST boundary, even though ordering alone is valid.
-        std::get<ValueIndexedWrite>(sparse.ops[1].operation).index = 2;
-        auto gap_constants = constants;
-        auto gap_syntax = syntax; gap_syntax.names.push_back(u"2");
-        gap_constants[1] = NameId{static_cast<std::uint32_t>(gap_syntax.names.size() - 1)};
-        const ExpressionConstants gap_resolved{gap_constants, gap_syntax.names.size(), 0, {}, properties};
-        const auto gap_evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(sparse));
-        Check(std::holds_alternative<FunctionTreeFailure>(BuildFunctionTree(sparse, control,
-            gap_evaluation, gap_syntax, gap_resolved)));
-      } else Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(sparse)));
+      if (count > 1) {
+        // A second write to the same index cannot be folded as an elision.
+        ++std::get<ValueIndexedWrite>(sparse.ops[1].operation).index;
+        Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(sparse)));
+      }
       sparse = graph; sparse.ops[0].operation = ValueObjectAllocation{};
       Check(std::holds_alternative<LiteralError>(BuildLiteralPlan(sparse)));
     }
@@ -1240,6 +1290,7 @@ void ObjectSpreads(bool prototype = false) {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--sparse-array-source") { SparseArrayGaps(true); return 0; }
   if(argc==2 && std::string_view(argv[1])=="--object-prototypes"){ObjectSpreads(true);return 0;}
   if(argc==2 && std::string_view(argv[1])=="--object-spreads"){ObjectSpreads();return 0;}
   if (argc == 2 && std::string_view(argv[1]) == "--indexed-activations") {
@@ -1259,4 +1310,4 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--late-string-source") { LateStringLeaves(true); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--late-read-source") { LateModuleProperties(true); return 0; }
   if (argc > 1) { SourceTree(false, true, true); return 0; }
-  LateMemberCalls(); ReadOrderBoundaries(); LateModuleProperties(); LateStringLeaves(); LiteralConsumers(); BufferedArraySuffix(); BufferedOverwrites(); NestedLiterals(); MixedNestedTrees(); SourceTree(false, true); SourceTree(true, true); ArrayBoundaries(); Mutations(); Budgets(); SourceTree(false); SourceTree(true); RhsSnapshot(); }
+  LateMemberCalls(); ReadOrderBoundaries(); LateModuleProperties(); LateStringLeaves(); LiteralConsumers(); BufferedArraySuffix(); SparseArrayGaps(); BufferedOverwrites(); NestedLiterals(); MixedNestedTrees(); SourceTree(false, true); SourceTree(true, true); ArrayBoundaries(); Mutations(); Budgets(); SourceTree(false); SourceTree(true); RhsSnapshot(); }
