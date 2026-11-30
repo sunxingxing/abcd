@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 的 Ark 运行对照（2026-12-01）
+
+- 通过 DevEco macOS Previewer `26.0.0.105` 的 JSNApi 运行自编译 ABC 和真实
+  `&yocto-queue/index&1.2.2`。该 record 没有模块请求，运行对照只执行指定入口。
+  夹具的 O0/O2 及私有名重命名四组轨迹一致。该 Ark 运行时的私有字段会出现于
+  own keys；一般子对象的私有 `in` 为真；冻结后的私有写入完成但保留原值。
+  Node 在这三项给出不同结果。测试记录预览器与编译器的二进制哈希。
+- 原 `Queue` 的三处私有字段是可枚举、可配置、可写的符号属性。`constructor`
+  调用可覆盖的 `clear()`，覆盖方法在构造中观察到三个字段均为 `undefined`。
+  两个生成器入口是普通方法、没有 own `prototype`，返回对象使用 intrinsic
+  generator prototype。这些实例化及反射义务与原来的数据队列读写同样需要保留。
+- 从原指令手工重建了供验证的完整稿。编译为 O0 和 O2 后，在同一 Ark 运行时的
+  轨迹都与原 ABC 一致。将普通方法改成原生 `*` 方法会改变反射结果；将 `#size`
+  提前初始化为 `0` 会改变派生类覆盖 `clear()` 时的观察。正式反编译仍为部分恢复，
+  固定 OpenHarmony 提交的 VM 仍需直接验证。现有生成器打印路径可复用，私有名
+  的图到类字段及成员绑定仍须接入源码树。
+
+[复验用例和运行方式](../../../tests/integration/fixtures/private_field_runtime/README.md) ·
+[手工重建验证稿](../../../artifacts/decompile/repo-dynamic-097-queue-runtime-reference/yocto-queue/index.mjs) ·
+[运行轨迹及反例](../../../artifacts/decompile/repo-dynamic-097-queue-runtime-reference/runtime-compare.json)
+
 ## 仓库动态语料 · 私有类初始化器的发布后写入（2026-12-01）
 
 - 旧版在类发布时确认了隐藏槽的初始化器写入，但随后仍可能改写同一动态帧。
