@@ -74,6 +74,107 @@ function run(make, count, input, fail, mode) {
   }
 }
 
+async function checkConditionDependencies(directory) {
+  const full = '("ready=" + !!item + " title=" + !!item?.label + " ")'
+    + ' + ("body=" + !!(item?.body || item?.summary) + " link=" + !!item?.href + "")';
+  const load = source => new Function("logger", source.replace(/^import [^\n]+$/m, "")
+    .replace("export async function run", "async function run")
+    .replace(/^export \{ run as (?:"run"|run) \};$/m, "") + "\nreturn run;");
+  const observe = async (make, itemKind, body, fault, replaced) => {
+    const events = [];
+    const marker = {};
+    let href;
+    const mark = (event, value) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return value;
+    };
+    const original = {
+      get label() {
+        if (replaced) Object.defineProperty(logger, "info", {value() { mark("second logger"); }});
+        return mark("label", "title");
+      },
+      get body() { return mark("body", body); },
+      get summary() { return mark("summary", "fallback"); },
+      get text() { return mark("text", "primary text"); },
+      get href() { return mark("href", "destination"); },
+    };
+    const item = itemKind === "object" ? original : itemKind === "null" ? null : undefined;
+    const logger = { get info() {
+      return mark("logger getter", function (tag, message) {
+        assert.equal(this, logger);
+        assert.equal(tag, "topic");
+        events.push(["message", message]);
+        mark("logger call");
+      });
+    } };
+    const owner = {
+      async wait() { mark("wait"); },
+      parse() { return mark("parse", item); },
+      get tag() { return mark("tag", "topic"); },
+      async send(result, packet) {
+        assert.equal(result, item);
+        assert.equal(packet, input);
+        return mark("send", "sent");
+      },
+    };
+    const input = {
+      set href(value) { href = mark("store", value); },
+      failed(error) { assert.equal(error, marker); return mark("caught", "caught"); },
+    };
+    let completion;
+    try { completion = await make(logger)(owner, input); }
+    catch (error) { assert.equal(error, marker); completion = "rejected"; }
+    return {events, href, completion};
+  };
+  let comparisons = 0;
+  for (const [kind, expression, levels] of [
+    ["boolean", "!!(item?.body || item?.summary)", [2]],
+    ["infix", full, [2]],
+    ["negated", full.replaceAll("!!", "!"), [2]],
+    ["conditional", full.replace("item?.body || item?.summary", "item?.body ? item.text : item?.summary"), [0, 2]],
+    ["nullish", full.replace("item?.body || item?.summary", "item?.body ?? item?.summary"), [2]],
+    ["single", full.replace("(item?.body || item?.summary)", "item?.body"), [0, 2]],
+  ]) for (const explicitCatch of [false, true]) {
+    const statements = `
+      await owner.wait();
+      const item = owner.parse(packet);
+      logger.info(owner.tag, ${expression});
+      if (item?.href) packet.href = item.href;
+      return await owner.send(item, packet);`;
+    const source = `import { logger } from "./report.mjs";
+      export async function run(owner, packet) {
+        ${explicitCatch ? "try {" + statements + "} catch (error) { return packet.failed(error); }" : statements}
+      }`;
+    const expected = load(source);
+    const input = join(directory, `demand-${kind}-${explicitCatch}.ts`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of levels) {
+      const output = join(directory, `demand-${kind}-${explicitCatch}-${api}-O${opt}`);
+      const abc = output + ".abc";
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts", `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+      const {records} = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const actual = load(readFileSync(join(output, record.source), "utf8"));
+      for (const item of ["object", "null", "undefined"]) {
+        const bodies = item === "object" ? [undefined, null, 0, false, "body"] : [undefined];
+        for (const body of bodies) for (const replaced of [false, true]) {
+          const result = await observe(expected, item, body, null, replaced);
+          for (const fault of [null, ...new Set(result.events.filter(event => typeof event === "string"))]) {
+            assert.deepEqual(await observe(actual, item, body, fault, replaced),
+              await observe(expected, item, body, fault, replaced), `${output}/${item}/${body}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 function eagerFixture(argument, reuse) {
   return `export async function compute(receiver, source, earlier) {
     try {
@@ -1075,6 +1176,7 @@ try {
     }
   }
   console.log(`${toleranceComparisons} shared-test behavior comparisons`);
+  console.log(`${await checkConditionDependencies(scratch)} condition dependency behavior comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
