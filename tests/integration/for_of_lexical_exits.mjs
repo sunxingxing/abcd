@@ -102,6 +102,110 @@ async function observe(run, length, mode, failure, closeThrows, asyncIterator) {
   }
 }
 
+async function checkJoinedPayloads(directory) {
+  const observe = (run, values, failure, close) => {
+    const events = [];
+    const marker = new Error('original failure');
+    const closing = new Error('closing failure');
+    const payload = {};
+    const mark = (event, value) => {
+      events.push(event);
+      if (event === failure) throw marker;
+      return value;
+    };
+    let i = 0;
+    const iterator = {
+      next() {
+        mark(`next ${i}`);
+        if (i === values.length) return {done: true};
+        const index = i++;
+        const value = values[index];
+        return { get value() {
+          mark(`value ${index}`);
+          return {
+            startsWith() { return mark('prefix ' + index, value === 'value'); },
+            indexOf() { return mark('separator ' + index, 1); },
+            substring() { return {trim() { return mark('trim ' + index, payload); }}; },
+            includes() { return mark('ready ' + index, value === 'ready'); },
+          };
+        }};
+      },
+      get return() {
+        mark('read return');
+        if (close === 'getter throws') throw closing;
+        if (close === 'absent') return undefined;
+        return function () {
+          assert.equal(this, iterator);
+          mark('call return');
+          if (close === 'call throws') throw closing;
+          return close === 'primitive' ? 0 : {};
+        };
+      },
+    };
+    const items = {[Symbol.iterator]() { return mark('open', iterator); }};
+    const explain = error => {
+      if (error === marker) return 'original';
+      if (error === closing) return 'closing';
+      if (error === payload) return 'payload';
+      assert.ok(error instanceof TypeError);
+      return 'TypeError';
+    };
+    try {
+      const result = run(items, 'label', {
+        message() { mark('message'); },
+        error(error) { mark('catch'); return explain(error); },
+      });
+      return {completion: 'return', result: result === payload ? 'payload' : result, events};
+    } catch (error) {
+      return {completion: 'throw', result: explain(error), events};
+    }
+  };
+  let checks = 0;
+  for (const abrupt of ['return', 'throw']) for (const caught of [false, true]) {
+    const body = `
+      let chosen = ""; let found = false; let ready = false;
+      for (const element of input) {
+        if (element.startsWith(prefix) && element.indexOf(":") !== -1) {
+          found = true;
+          chosen = element.substring(element.indexOf(":") + 1).trim();
+        } else if (element.includes("OK")) {
+          consumer.message(element);
+          ready = true;
+        }
+        if (found && ready) ${abrupt} chosen;
+      }
+      return "";`;
+    const code = `export function run(input, prefix, consumer) {
+      ${caught ? "try {" + body + "} catch (error) { return consumer.error(error); }" : body}
+    }`;
+    const label = `joined-payload-${abrupt}-${caught}`;
+    const input = join(directory, label + '.ts');
+    writeFileSync(input, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(directory, `${label}-${api}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const values of [[], ['value'], ['ready', 'value'], ['value', 'ready'], ['none', 'value', 'ready']])
+        for (const close of ['object', 'absent', 'getter throws', 'call throws', 'primitive']) {
+          const expected = observe(original, values, null, close);
+          for (const failure of [null, ...new Set(expected.events.filter(event => event !== 'catch'))]) {
+            assert.deepEqual(observe(run, values, failure, close), observe(original, values, failure, close),
+              `${label}/${api}/O${level}/${values}/${failure}/${close}`);
+            ++checks;
+          }
+        }
+    }
+  }
+  return checks;
+}
+
 try {
   for (const {name, body, suspended, asyncLoop} of cases) {
     const input = join(root, `${name}.js`);
@@ -132,6 +236,7 @@ try {
               `${label} ${length} ${mode} ${failure} ${closeThrows} ${asyncIterator}`);
     }
   }
+  console.log(`${await checkJoinedPayloads(root)} joined close payload behavior comparisons`);
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
