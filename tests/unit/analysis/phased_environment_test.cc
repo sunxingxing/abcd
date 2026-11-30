@@ -1198,6 +1198,47 @@ void CheckRebasedFrameSelection(std::size_t padding) {
       EnvironmentFrameError::kCorrespondence);
 }
 
+void CheckCaptureDistanceToAllocation() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  std::vector<std::uint8_t> bytes;
+  const auto push = [&] { bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1}); };
+  const auto function = [&] {
+    bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+  };
+  push();
+  function();
+  push();
+  function();
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  function();
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  push();
+  function();
+  bytes.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(test::Body(bytes), abc::ProfileId::kDynamic1301, 5));
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  std::vector<ExceptionNodeId> captures;
+  for (const auto& observation : frames.Observations()) {
+    const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation);
+    if (kind && *kind == EnvironmentFrameObserver::kCreateFunction) captures.push_back(observation.phase);
+  }
+  test::Check(captures.size() == 4);
+  const auto outer = frames.AllocationBefore(captures.front());
+  const auto inner = frames.AllocationBefore(captures[1]);
+  const auto sibling = frames.AllocationBefore(captures[3]);
+  test::Check(outer && inner && sibling && outer != inner && outer != sibling);
+  test::Check(frames.DistanceToAllocation(captures[0], *outer) == CapturedDepth{0});
+  test::Check(frames.DistanceToAllocation(captures[1], *outer) == CapturedDepth{1});
+  test::Check(frames.DistanceToAllocation(captures[1], *inner) == CapturedDepth{0});
+  test::Check(frames.DistanceToAllocation(captures[2], *outer) == CapturedDepth{0});
+  test::Check(!frames.DistanceToAllocation(captures[2], *inner));
+  test::Check(!frames.DistanceToAllocation(captures[3], *outer));
+  test::Check(frames.DistanceToAllocation(captures[3], *sibling) == CapturedDepth{0});
+  test::Check(!frames.DistanceToAllocation(captures[0], captures[0]));
+}
+
 void CheckAllocationAbsenceAtJoin() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1213,6 +1254,7 @@ void CheckAllocationAbsenceAtJoin() {
   const ExceptionNodeId allocation{static_cast<std::uint32_t>(target - flow.nodes.begin())};
   const auto selected = frames.Observations().front().ancestor;
   test::Check(std::holds_alternative<EnvironmentFramePhi>(frames.Definition(selected.frame)));
+  test::Check(!frames.DistanceToAllocation(frames.Observations().front().phase, allocation));
   const EnvironmentFrameAncestor tail{selected.frame, {1}};
   test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyAllocationAbsent(allocation, std::span(&tail, 1))));
   const EnvironmentFrameAncestor mixed[]{tail, selected};
@@ -1717,6 +1759,7 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
 }  // namespace
 int main() {
   CheckPairedCatchPayloads();
+  CheckCaptureDistanceToAllocation();
   CheckAllocationAbsenceAtJoin();
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();

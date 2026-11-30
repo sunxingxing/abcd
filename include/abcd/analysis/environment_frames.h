@@ -114,6 +114,11 @@ class EnvironmentFrames {
   // Identity of a known local frame at this use, after normalizing earlier
   // pops. A phi or caller-owned ancestor supplies no allocation witness.
   [[nodiscard]] std::optional<ExceptionNodeId> AllocationBefore(ExceptionNodeId phase) const;
+  // A creator can capture the installation frame through a known local
+  // prefix. An unknown join or entry-relative tail supplies no distance.
+  // The caller still matches dynamic visits to the allocation and creation.
+  [[nodiscard]] std::optional<CapturedDepth> DistanceToAllocation(
+      ExceptionNodeId before, ExceptionNodeId allocation) const;
   [[nodiscard]] const EnvironmentFrameDefinition& Definition(EnvironmentFrameId id) const {
     return definitions_[id.value];
   }

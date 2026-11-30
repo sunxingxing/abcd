@@ -242,7 +242,10 @@ analysis::ExceptionFlow ReadOriginalFlow(const abc::MethodBody& body, const abc:
     abc::ProfileId profile, std::size_t bytes, GeneratorCompletionFailure& failure,
     analysis::ExceptionDispatch& dispatch) {
   using namespace analysis;
-  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, &dispatch);
+  // Original register/suspend correspondence also needs private operands
+  // and their throw edges. Binding those names remains a separate source gate.
+  auto built = BuildCaptureFlow(body, profile, frame.registers, {bytes}, &frame, &dispatch,
+      PrivateNameUse::kObserve);
   if (const auto* error = std::get_if<SemanticFailure>(&built)) {
     failure.pc = error->pc;
     const auto* ssa_error = std::get_if<SsaError>(&error->ssa_cause);
