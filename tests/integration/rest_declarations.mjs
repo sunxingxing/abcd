@@ -15,6 +15,73 @@ const exported=(abc,out)=>{
  const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
  assert.ok(record);return record;
 };
+async function checkIndependentInvocationObjects(compiler) {
+ const cases = [
+  ['ordinary', 'export function gather(first, ...tail) { return [first, arguments, tail]; }', 1],
+  ['no-fixed', 'export function gather(...tail) { return [undefined, arguments, tail]; }', 0],
+  ['captured', 'export function gather(first, ...tail) { const saved = arguments; return () => [first, saved, tail]; }', 1],
+  ['changed', `export function gather(first, ...tail) {
+    first = 'changed'; tail[0] = 'tail changed'; return [first, arguments, tail];
+  }`, 1],
+  ['method', `export class Runner {
+    gather(first, ...tail) { return [first, arguments, tail]; }
+  }`, 1],
+  ['async', `export async function gather(first, ...tail) {
+    await first; return [first, arguments, tail];
+  }`, 1],
+ ];
+ const object = {};
+ const receiver = {};
+ const argsList = [[], [undefined], [1, undefined], [0, false, object], [object, null, 0, 'extra']];
+ const result = async (module, label, fixed, values) => {
+  const method = label === 'method' ? new module.Runner() : receiver;
+  const gather = label === 'method' ? method.gather : module.gather;
+  assert.equal(gather.length, fixed);
+  let pair = await gather.apply(method, values);
+  if (label === 'captured') {
+   const read = pair;
+   pair = read();
+   const repeated = read();
+   assert.equal(pair[1], repeated[1]);
+   assert.equal(pair[2], repeated[2]);
+  }
+  const [first, snapshot, tail] = pair;
+  assert.ok(!Array.isArray(snapshot));
+  assert.ok(Array.isArray(tail));
+  assert.notEqual(snapshot, tail);
+  assert.equal(snapshot.length, values.length);
+  for (const [index, argument] of values.entries()) assert.equal(snapshot[index], argument);
+  const tailValues = values.slice(fixed);
+  if (label === 'changed') tailValues[0] = 'tail changed';
+  assert.deepEqual(tail, tailValues);
+  assert.equal(first, label === 'changed' ? 'changed' : fixed ? values[0] : undefined);
+  snapshot[fixed] = receiver;
+  assert.deepEqual(tail, tailValues);
+  tail[0] = object;
+  assert.equal(snapshot[fixed], receiver);
+  return {first, initial: values.length, tail: tailValues};
+ };
+ let comparisons = 0;
+ for (const [label, source, fixed] of cases) {
+  const input = join(dir, `combined-${label}.js`);
+  writeFileSync(input, source);
+  const expected = await import('data:text/javascript,' + encodeURIComponent(source));
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+   const output = join(dir, `combined-${label}-${api}-O${level}`);
+   const abc = output + '.abc';
+   run(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+     `--opt-level=${level}`, `--output=${abc}`, input]);
+   const record = exported(abc, output);
+   assert.equal(record.source_status, 0, JSON.stringify({label, api, level, record}));
+   const actual = await import(join(output, record.source));
+   for (const args of argsList) {
+    assert.deepEqual(await result(actual, label, fixed, args), await result(expected, label, fixed, args));
+    ++comparisons;
+   }
+  }
+ }
+ return comparisons;
+}
 try {
  const manifest=JSON.parse(readFileSync(join(fixture,'manifest.json')));
  for(const [file,hash] of Object.entries(manifest.hashes))
@@ -64,6 +131,7 @@ console.log(JSON.stringify(results));`);
  // Compare the signature against the pinned compiler, using identical real
  // exports. String export aliases are adapted to identifier aliases only.
  if(mode==='--round-trip') {
+ assert.equal(await checkIndependentInvocationObjects(manifest.compiler), 120);
  assert.equal(createHash('sha256').update(readFileSync(manifest.compiler)).digest('hex'),manifest.compiler_sha256);
  const recompiled=join(dir,'recompiled.abc'),input=join(dir,'rest.js');
  writeFileSync(input,source.replace(/as "([A-Za-z_$][\w$]*)"/g,'as $1'));
@@ -80,5 +148,5 @@ console.log(JSON.stringify(results));`);
   assert.deepEqual(rest(instructions(abc,before)),[1]);assert.deepEqual(rest(instructions(recompiled,after)),[1]);
  }
  }
- console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots':''));
+ console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots; 120 arguments-and-rest comparisons':''));
 } finally {rmSync(dir,{recursive:true,force:true});}

@@ -29,8 +29,9 @@ struct RestOwnership {
 // Native rest hoists one allocation across unobservable argument transport or verified
 // private declaration instantiation. Residual declaration/capture order is
 // unchanged. Private scalar stores require same-cell rest overwrite before
-// observation. Other original scalar uses, slot overwrites, snapshots and
-// repeated allocation stay distinct. The optional environment owner is already
+// observation. Argument snapshots read the checked original scalar slot and
+// still need their own native-source proof. Ordinary scalar uses, slot writes
+// and repeated allocation stay distinct. The optional environment owner is already
 // verified for this graph and remains alive/charged through the call. It is
 // required only for declaration prefixes. No register numbering, prologue
 // length or instruction-adjacency template.
