@@ -33,6 +33,55 @@ const independentVariants = {
   independentConstructor: `return new sink.View(choose, ${independentObject});`,
 };
 
+async function checkSendableClassReads() {
+  const source = `"use shared";
+export class Probe {
+  static get x() { return 4; }
+  static get y() { return 9; }
+  constructor() { "use sendable"; }
+  array() { return [Probe.x, Probe.y, Probe.x, Probe.y, Probe.x]; }
+  object() { return {x: Probe.x, y: Probe.y}; }
+}`;
+  const input = join(root, 'sendable-class-reads.ts');
+  writeFileSync(input, source);
+  const load = async text => (await import('data:text/javascript,' + encodeURIComponent(text))).Probe;
+  const expected = await load(source);
+  const observe = (Probe, method, failAt) => {
+    const events = [];
+    const marker = {};
+    for (const key of ['x', 'y']) Object.defineProperty(Probe, key, {configurable: true, get() {
+      assert.equal(this, Probe);
+      events.push(key);
+      if (events.length === failAt) throw marker;
+      return events.length;
+    }});
+    try {
+      const result = new Probe()[method]();
+      return {events, keys: Reflect.ownKeys(result), descriptors: Object.getOwnPropertyDescriptors(result)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  };
+  let cases = 0;
+  for (const optimization of [0, 2]) {
+    const output = join(root, `sendable-class-reads-O${optimization}`);
+    const abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = manifest.records.find(entry => entry.source_status !== 2);
+    assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+    const actual = await load(readFileSync(join(output, record.source), 'utf8'));
+    for (const [method, calls] of [['array', 5], ['object', 2]]) for (let fault = 0; fault <= calls; ++fault) {
+      assert.deepEqual(observe(actual, method, fault), observe(expected, method, fault));
+      ++cases;
+    }
+  }
+  return cases;
+}
+
 async function traceSpreadFields(run, fault) {
   const events = [];
   const sentinel = {};
@@ -326,6 +375,7 @@ try {
         }
     }
   }
+  cases += await checkSendableClassReads();
   console.log(JSON.stringify({cases}));
 } finally {
   rmSync(root, {recursive: true, force: true});

@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0808/15276` 的字面量操作数（2026-11-30）
+
+- `KSOAccJSHandler.defaultCommonMethods`（方法 15892）在 PC 60 报
+  `kLiteralNesting > kLateValue`。属性读取可以作为字面量表达式，但它
+  的接收者在分配后才由另一个操作产生。该操作需要独立的 Sendable 类
+  槽绑定证明，原生字面量候选无法直接承载。独立编译的 API 18 O0/O2
+  数组与对象夹具同样触发该条件。
+- 对这样的语言值依赖，`BuildLiterals` 交由现有 `LiteralStaging` 保留
+  原位置。暂存校验继续核对对象私有性、写入次数、元素提交顺序和最早
+  观察点。源码发布仍验证独立的类名绑定、属性定义与异常语义。嵌套
+  候选不按操作码或字段数量选择回退。内联、暂存重试和内部校验共享
+  同一份 `LiteralPath` 的支配、别名和效果顺序，独立的最终验证按
+  原入口重查。见[恢复条件审计](shape-restrictions-audit.md)。
+- O0/O2 数组和对象的 18 组 Node 对照覆盖每一次 getter 的调用顺序、
+  接收者、异常身份与最终自有属性的描述符。普通调用链对照原本可恢复。
+  现有测试继续覆盖提前观察和假造的元素提交。数组与对象彼此嵌套的
+  两个编译探针通过此次修复的条件后，仍在原生字段发布的
+  `kProjection > kLiteralStagedStorage` 被拒绝。验证范围为定向语料、
+  源码对照与 es2abc 重编译，真实应用的 Ark VM 行为待验证。
+- `f0808` 为 35 完整、10 仅结构、1 拒绝。原有 34 份完整源码逐字节
+  一致。新恢复的 15,211 字节正式源码与调试输出一致，通过 es2abc
+  O0/O2 重编译。独立复测原有 34 条时，效果顺序构建 1,233 → 1,205，
+  投影构图 960、初始化 959、活跃求解 1,361 次保持一致。整文件单
+  worker 峰值 RSS 31,457,280 字节，单次墙钟从 468 到 537 毫秒。
+- 17 项定向 CTest 中 12 项通过。三个 C++ 断言及两个调用这些断言的
+  源码测试失败，已以 `6c74a242` 重新链接复现相同 C++ 断言。按记录
+  顺序下一条为 `20608`，方法 20907 在 PC 718 的调用引用跨区。
+
+[定向记录与性能对照](../../../artifacts/decompile/f0808-literal-bkk9erbo/comparison.log)
+· [独立编译探针](../../../artifacts/decompile/f0808-literal-bkk9erbo/oracle/results.log)
+· [定向回归](../../../artifacts/build/f0808-literal-w7znf0l4/final-ctest.log)
+· [基线重测](../../../artifacts/build/f0808-literal-w7znf0l4/baseline-tests.log)
+
 ## 顺序修复 · `f0808/10034` 的 TDZ 读取与异常暂存（2026-11-30）
 
 - `KSOCookieManager.x6`（方法 10839）在 PC 704 的异常边 619 报
