@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0936 记录 `50542/CommandUtil`（2026-12-01）
+
+- **首个失败事实。** `getBoundWatchDevice`（`50979`）在原 PC 650
+  有一个长度为零的异常保护区间。异步归一化重映射该边界之后，旧门要求结束
+  严格大于起点，报 `AsyncCompletionCheck::kTryBoundary`。独立编译的
+  `await` 后 `for…of` 加外层 `catch` 在 API 12、18 的 O2 都出现相同失败。
+- **共享证明。** Pinned Ark 的 `Method::FindCatchBlock` 使用半开区间。已验证
+  空区间没有可分发的指令。重映射只查询一次这个边界，保留零长度、区间顺序及
+  handler 索引。正长度区间仍需映射到两个有序且不同的端点。边界存在性、原
+  catch 的范围与后续图上的分发检查沿既有路由复用。无新增图、邻接复制或求解。
+- **等价类与反例。** 单测分别覆盖空区间落在原样保留的指令和移除的 settlement
+  上，重映射后原有效的下一条分发规则仍获选。正长度的区间若坍缩到同一指令
+  仍拒绝。API 12、18 的 O0 对照原本完整，O2 恢复完整。432 组 Node 行为核对
+  await 拒绝、迭代器接收者、取值与耗尽、异常及外层 catch 看到的最后一次赋值。
+  嵌套循环和 `try/finally` 组合也通过原空区间门，随后仍有独立的树流归属
+  拒绝。8 项定向 CTest 通过。4 项 ISA 测试经受管 Release 路径重放通过。
+- **匹配验证。** 96→97 完整、11 仅结构、0 拒绝。旧 96 份源码与单选旧记录的
+  23 个阶段调用及校验计数全部一致。97 份源码在调试 1/8 worker 和正式 8 worker
+  间逐字节相同。新增 5,610 B 的 ArkTS 源码由 SDK `es2abc --parse-only` 验证；
+  保留原来的延迟导入。新增发布使全文件 `projection_graph` 1,925→1,965、
+  `close_entries` 31→34、`close_solve` 23→25，`port_solve` 保持 2。
+  单次匹配导出阶段为 1.000→1.019 s（1 worker）、0.569→0.672 s（8 worker），
+  新版本 8 worker 峰值 RSS 62,849,024 B。未重跑全语料或做 Ark VM 差分。
+- **顺序进度。** f0937 的两个历史拒绝在当前引擎已完整，整文件 57 完整、10 仅结构；f0938 的四个历史拒绝也已完整，整文件 101 完整、9 仅结构。
+
+[匹配验证](../../../artifacts/decompile/f0936-cross-device.3jcLGvDO/compare-final-exact.log) ·
+[编译形状对照](../../../artifacts/decompile/f0936-cross-device.3jcLGvDO/watch-matrix.log) ·
+[组合探针](../../../artifacts/decompile/f0936-cross-device.3jcLGvDO/forms-matrix.log) ·
+[定向 CTest](../../../artifacts/decompile/f0936-cross-device.3jcLGvDO/targeted-ctest.log) ·
+[ISA 对照](../../../artifacts/decompile/f0936-cross-device.3jcLGvDO/isa-portable-final.log) ·
+[Node 对照](../../../artifacts/decompile/f0936-cross-device.3jcLGvDO/async-empty-green.log)
+
 ## 外部动态语料 · f0933 记录 `27391/v1`（2026-12-01）
 
 - **首个失败事实。** `getTimestamps`（`27656`）的数组解构关闭路径在

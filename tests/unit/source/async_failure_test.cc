@@ -29,6 +29,38 @@ const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,1,{}));
 AsyncCompletion Run(const abc::MethodBody& body,std::size_t bytes=SemanticBudget{}.bytes) {
   return ProveAsyncCompletion(body,frame,bytes,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
+
+void EmptyTryBoundaries() {
+  const auto original = [&](abc::CodeOffset begin) {
+    auto body = Body();
+    body.tries.insert(body.tries.begin(), {{begin, 0, 0, 1}, {{3}, 4, 1, 1}});
+    body.tries.back().first_handler = 2;
+    body.handlers.insert(body.handlers.begin(), {{{}, {6}, 0}, {{}, {6}, 0}});
+    return body;
+  };
+  const std::array<abc::CodeOffset, 2> origins{{{3}, {6}}};
+  for (const auto offset : {abc::CodeOffset{3}, abc::CodeOffset{4}}) {
+    auto normalized = std::get<abc::MethodBody>(Run(Body()));
+    auto body = original(offset);
+    test::Check(!RebaseAsyncHandlers(body, origins, normalized, SemanticBudget{}.bytes));
+    test::Check(normalized.tries.size() == 2 && normalized.handlers.size() == 2);
+    const auto& empty = normalized.tries.front();
+    test::Check(empty.offset == normalized.instructions[offset.value - 3].offset && empty.length == 0);
+    const auto dispatch = std::get<ExceptionDispatch>(BuildExceptionDispatch(normalized, abc::ProfileId::kDynamic1206));
+    for (const auto& instruction : normalized.instructions) {
+      const auto handler = dispatch.Find(instruction.offset);
+      test::Check(handler && handler->region == TryId{1} && handler->handler == HandlerId{1});
+    }
+  }
+  auto normalized = std::get<abc::MethodBody>(Run(Body()));
+  auto body = original({4});
+  body.tries.front().length = 2;  // Real protection aliases the following RETURN after rebasing.
+  AsyncCompletionEvidence evidence;
+  test::Check(RebaseAsyncHandlers(body, origins, normalized, SemanticBudget{}.bytes, &evidence) ==
+      FunctionEmitError::kKind);
+  test::Check(evidence.check == AsyncCompletionCheck::kTryBoundary && evidence.location.pc == abc::CodeOffset{4});
+}
+
 enum class ResolveTailEntry { kIndependentSettlement, kCopy, kReturn };
 void ResolveSpillCopies() {
   using Op = abc::Opcode;
@@ -494,6 +526,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  EmptyTryBoundaries();
   ResolveSpillCopies();
   AwaitSpillCopies();
   BackwardAwaitContinuation();

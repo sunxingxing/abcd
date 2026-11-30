@@ -107,8 +107,11 @@ std::optional<FunctionEmitError> RebaseAsyncHandlers(
   for (std::size_t i = 0; i < try_count; ++i) {
     auto region = original.tries[i];
     const auto begin = boundary(region.offset.value);
-    const auto end = boundary(std::uint64_t(region.offset.value) + region.length);
-    if (!begin || !end || *end <= *begin) return failure(AsyncCompletionCheck::kTryBoundary, region.offset, begin);
+    // The VM uses half-open coverage. Preserve a decoded empty range and
+    // its handler index, while rejecting collapse of real protection.
+    const auto end = region.length ? boundary(std::uint64_t(region.offset.value) + region.length) : begin;
+    if (!begin || !end || (region.length && *end <= *begin))
+      return failure(AsyncCompletionCheck::kTryBoundary, region.offset, begin);
     region.offset = *begin;
     region.length = end->value - begin->value;
     source.tries.push_back(region);
