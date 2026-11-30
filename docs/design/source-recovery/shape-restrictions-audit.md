@@ -6322,6 +6322,22 @@ computed references, loops, closures and suspension with a catch. The certificat
 currently covers ordinary register arguments. A discarded predicate normalized
 to branch edges needs an independent proof of equivalence at its join.
 
+## Async settlement tails and projected statement effects (2026-11-30)
+
+The terminal-copy proof accepts register-only copies that execute between
+settlement and the return carrying its accumulator result. No branch or
+handler may enter the copies or the return. A candidate can exist with or
+without a private Promise-register alias, await or preceding exception
+handler. The completion normalizer discovers candidates in its existing
+register scan and uses the same relocation for removed instructions.
+
+Nullish projection retains the owner of a complete expression statement.
+Copy and lifetime analysis can omit that statement after the optional
+reference was selected. The printer uses the owner's existing binding
+projection, including its assigned temporary lifetime and statement origin.
+A detached expression uses its own expression proof, and a nested statement
+program still requires its normal-completion certificate.
+
 ## Elisions in fixed-index array literals (2026-11-30)
 
 A fresh array with independently verified own-index definitions admits

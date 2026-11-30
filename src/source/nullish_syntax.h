@@ -4,9 +4,10 @@
 namespace abcd::source {
 struct NullishEffectId {std::uint32_t value;bool operator==(const NullishEffectId&)const=default;};
 struct NullishEffectSequence {NullishEffectId first,second;};
-// Leaves retain original expression effects or normal-completion statement
-// programs. Concatenation shares summaries without copying their prefixes.
-using NullishEffect=std::variant<ExprId,StmtId,NullishEffectSequence>;
+// Keep the owner of a full expression statement so later binding projection
+// can apply its statement-level replacement or omission at this occurrence.
+struct NullishExpressionEffect { ExprId expression; StmtId statement; };
+using NullishEffect = std::variant<ExprId, StmtId, NullishEffectSequence, NullishExpressionEffect>;
 // Keep the whole original postfix spine, including calls. Only access begins
 // optional evaluation; later links remain mandatory (x?.f().a must throw when
 // f returns nullish). Access may be a member or an indirect value invocation.

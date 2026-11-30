@@ -2200,17 +2200,28 @@ class TreePrinter {
   }
   void Run(QuotedKey key) {Quoted(Tree().names[key.name.value]);}
   void Run(NullishEffects effects) {
-    const auto& effect=Nullish().effects[effects.id.value];
-    if(const auto* expression=std::get_if<ExprId>(&effect)) {
-      if (effects.trailing_separator) Push(std::string_view(", "));
-      Push(ExpressionOperand{*expression,{ExpressionGrammar::kAssignmentValue},{},ExpressionObservation::kDiscarded});
-    } else if(const auto* statement=std::get_if<StmtId>(&effect)) {
-      if (effects.trailing_separator) Push(std::string_view(", "));
-      Push(LoopHeader{*statement,{},true,false});
-    } else {
-      const auto pair=std::get<NullishEffectSequence>(effect);
-      Push(NullishEffects{pair.second,effects.trailing_separator});Push(NullishEffects{pair.first});
+    const auto& effect = Nullish().effects[effects.id.value];
+    if (const auto* pair = std::get_if<NullishEffectSequence>(&effect)) {
+      Push(NullishEffects{pair->second, effects.trailing_separator});
+      Push(NullishEffects{pair->first});
+      return;
     }
+    if (const auto* expression = std::get_if<ExprId>(&effect)) {
+      if (effects.trailing_separator) Push(std::string_view(", "));
+      Push(ExpressionOperand{*expression, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
+      return;
+    }
+    const auto* owned = std::get_if<NullishExpressionEffect>(&effect);
+    const auto statement = owned ? owned->statement : std::get<StmtId>(effect);
+    // The binding planner can remove a statement and its only snapshot
+    // definition after this guard was planned. Never replay the old read.
+    if (Initializers().omitted[statement.value]) {
+      if (!effects.trailing_separator) Push(std::string_view("void 0"));
+      Push(ElideStatement{statement});
+      return;
+    }
+    if (effects.trailing_separator) Push(std::string_view(", "));
+    Push(LoopHeader{statement, {}, true, owned != nullptr});
   }
   void Run(NullishValue value) {
     PrintNullishStatementResult(value.root,value.observation);

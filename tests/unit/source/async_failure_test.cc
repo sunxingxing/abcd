@@ -29,6 +29,59 @@ const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,1,{}));
 AsyncCompletion Run(const abc::MethodBody& body,std::size_t bytes=SemanticBudget{}.bytes) {
   return ProveAsyncCompletion(body,frame,bytes,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
+enum class ResolveTailEntry { kIndependentSettlement, kCopy, kReturn };
+void ResolveSpillCopies() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto check = [&](std::size_t count, bool early, ResolveTailEntry entry, bool overwrites_result) {
+    std::vector<std::uint8_t> code{byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0,
+        byte(Op::kLDTRUE), byte(Op::kSTA_V8), 1};
+    const auto branch = code.size();
+    if (early) code.insert(code.end(), {byte(Op::kJEQZ_IMM16), 0, 0});
+    code.insert(code.end(), {byte(Op::kLDUNDEFINED), byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0});
+    const auto first_copy = code.size();
+    for (std::size_t i = 0; i < count; ++i)
+      code.insert(code.end(), {byte(Op::kMOV_V8_V8), 2, 1});
+    if (overwrites_result) code.insert(code.end(), {byte(Op::kLDA_V8), 2});
+    const auto returned = code.size();
+    code.push_back(byte(Op::kRETURN));
+    const auto fallthrough = code.size();
+    if (early) {
+      const auto target = entry == ResolveTailEntry::kCopy ? first_copy :
+          entry == ResolveTailEntry::kReturn ? returned : fallthrough;
+      const auto delta = target - branch;
+      code[branch + 1] = static_cast<std::uint8_t>(delta);
+      code[branch + 2] = static_cast<std::uint8_t>(delta >> 8);
+      code.insert(code.end(), {byte(Op::kLDUNDEFINED), byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN)});
+    }
+    const auto handler = static_cast<std::uint32_t>(code.size());
+    code.insert(code.end(), {byte(Op::kSTA_V8), 1, byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
+    auto body = test::Body(code);
+    body.tries = {{{3}, handler - 3, 0, 1}};
+    body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(code.size()) - handler}};
+
+    std::vector<abc::CodeOffset> origins;
+    const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes, &origins, nullptr,
+        abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+    if (entry != ResolveTailEntry::kIndependentSettlement || overwrites_result) {
+      const auto* failure = std::get_if<AsyncCompletionFailure>(&result);
+      test::Check(failure && failure->async.check == AsyncCompletionCheck::kResolveSuccessor);
+      return;
+    }
+    test::Check(std::holds_alternative<abc::MethodBody>(result));
+    test::Check(std::ranges::none_of(origins, [&](auto pc) {
+      return pc.value >= first_copy && pc.value < returned;
+    }));
+    test::Check(std::ranges::binary_search(origins, abc::CodeOffset{static_cast<std::uint32_t>(returned)}));
+  };
+  for (const auto count : {1U, 200U, 201U, 402U}) {
+    check(count, true, ResolveTailEntry::kIndependentSettlement, false);
+    check(count, false, ResolveTailEntry::kIndependentSettlement, false);
+  }
+  check(2, true, ResolveTailEntry::kCopy, false);
+  check(2, true, ResolveTailEntry::kReturn, false);
+  check(2, true, ResolveTailEntry::kIndependentSettlement, true);
+}
 void AwaitSpillCopies() {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -441,6 +494,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  ResolveSpillCopies();
   AwaitSpillCopies();
   BackwardAwaitContinuation();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) UnreachableAsyncCopies(count, false);
