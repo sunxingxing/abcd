@@ -571,8 +571,9 @@ class FamilyReader {
   }
   analysis::SemanticBudget Remaining() const { return {bytes_, work_}; }
   // Transient decode within the remaining byte budget; nothing is retained.
-  bool TransparentRegionsOnly(const abc::MethodInfo& method, const FunctionContext* owner) {
-    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_});
+  bool TransparentRegionsOnly(const abc::MethodInfo& method, const FunctionContext* owner,
+      std::uint32_t instruction_count_hint) {
+    auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_, instruction_count_hint});
     auto* body = std::get_if<abc::MethodBody>(&decoded);
     const auto* member = owner ? owner->ClassContext() : nullptr;
     // The original completion catch is an input to generator normalization,
@@ -794,8 +795,9 @@ class FamilyReader {
       bool carried_environment, std::optional<CaptureCreation> occurrence) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
+    const auto count_hint = sites_.InstructionCount(position);
     const bool regions = index_.methods[position.value].code->try_count &&
-        !TransparentRegionsOnly(index_.methods[position.value], owner);
+        !TransparentRegionsOnly(index_.methods[position.value], owner, count_hint);
     const bool cleanup_entry = !owner && modules_ && class_mode_ == FamilyClassMode::kRetainRoot && regions;
     // The phase graph retains an original exceptional port even for a guard
     // which propagates to the caller. A native binding's implicit TDZ cannot
@@ -812,7 +814,7 @@ class FamilyReader {
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
-            result_.lexical_bindings, slots, entry_frames);
+            result_.lexical_bindings, slots, entry_frames, count_hint);
       };
       auto read = read_body(sendable);
       if (!sendable) {
@@ -871,7 +873,7 @@ class FamilyReader {
         owner->ClassContext() && !owner->ClassContext()->InstanceInitializer())
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
-        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_);
+        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_, count_hint);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();

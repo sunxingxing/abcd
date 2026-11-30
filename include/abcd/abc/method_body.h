@@ -75,6 +75,9 @@ struct BodyFailure {
 
 struct BodyBudget {
   std::size_t bytes = 64 * 1024 * 1024;
+  // Optional sizing information from an earlier scan of the unchanged file.
+  // Decode still checks every actual instruction and branch boundary.
+  std::uint32_t instruction_count_hint = 0;
 };
 
 using BodyResult = std::variant<MethodBody, BodyFailure>;

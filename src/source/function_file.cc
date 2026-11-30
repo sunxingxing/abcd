@@ -259,7 +259,8 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     abc::MethodPosition position, RouteInputIdentity identity, InputCaptureMode mode,
     analysis::SemanticBudget budget, const RecordModuleContext* modules, const FunctionContext* owner,
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
-    const InheritedModuleInput* inherited, const abc::MethodLookup* lookup) {
+    const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
+    std::uint32_t instruction_count_hint) {
   using Error = FunctionFileError;
   try {
     auto bytes = budget.bytes;
@@ -280,7 +281,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         abc::DecodeCallFlags(std::get<abc::CallType>(call).value));
     if (const auto* error = std::get_if<abc::FrameError>(&framed)) return FunctionFileFailure{*error};
     const auto frame = std::get<abc::FrameLayout>(framed);
-    auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {bytes});
+    auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {bytes, instruction_count_hint});
     if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
     auto body = std::get<abc::MethodBody>(std::move(decoded));
     // Exception-transparent rethrow regions are semantically absent; the
