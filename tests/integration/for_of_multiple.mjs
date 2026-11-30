@@ -25,8 +25,7 @@ try {
   const modes = ['normal', 'break', 'return', 'throw', 'continue'];
   const outcomes = ['object', 'missing', 'null', 'getter-throw', 'call-throw', 'primitive'];
   let cases = 0;
-  function run(fn, values, mode, outcome, throwAt) {
-    const log = [];
+  function run(fn, values, mode, outcome, throwAt, log = []) {
     const body = new RangeError('body');
     const saved = globalThis.bodyError;
     globalThis.bodyError = body;
@@ -92,14 +91,14 @@ try {
     for(const outcome of outcomes)for(const at of [0,1,2])for(const rejected of [false,true]) {
       assert.deepEqual(await traceAsyncForOf(asyncActual,values,mode,outcome,at,rejected),await traceAsyncForOf(asyncExpected,values,mode,outcome,at,rejected),`async/${values}/${mode}/${outcome}/${at}/${rejected}`);++cases;
     }
-  async function liveout(name, exported) {
+  async function liveout(name, exported, source = name + '.js') {
     const output = join(root, name);
     execFileSync(engine, [join(fixtures, name + '.abc'), output, '--value-source', '--language-source']);
     const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
     const file = join(output, record.source);
     execFileSync(process.execPath, ['--check', file]);
-    const original = join(fixtures, name + '.js');
+    const original = join(fixtures, source);
     return {
       output, original, actual: (await import(pathToFileURL(file)))[exported],
       expected: (await import('data:text/javascript;base64,' + readFileSync(original).toString('base64')))[exported],
@@ -125,9 +124,77 @@ try {
     }
   cases += lastCases + severalCases;
 
+  const provider = fn => (iterable, visit, mode) => {
+    const receiver = {
+      get rows() {
+        visit('rows:get');
+        return function() {
+          visit(['rows:call', this === receiver]);
+          if (mode === 'rows-throw') throw new RangeError('rows');
+          if (mode === 'acquire-throw') return {[Symbol.iterator]() { throw new TypeError('acquire'); }};
+          return iterable;
+        };
+      },
+    };
+    return fn(receiver, error => visit(['caught', error.message]));
+  };
+  for (const opt of [0, 2]) {
+    const name = `saved_iterable-O${opt}`;
+    const saved = await liveout(name, 'read', 'saved_iterable.js');
+    let savedCases = 0;
+    for (const values of [[], [3], [3, 8]]) for (const mode of ['normal', 'rows-throw', 'acquire-throw'])
+      for (const at of [0, 1, 2]) {
+        assert.deepEqual(run(provider(saved.actual), values, mode, 'object', at),
+            run(provider(saved.expected), values, mode, 'object', at), `${name}/${values}/${mode}/${at}`);
+        ++savedCases;
+      }
+    cases += savedCases;
+    recordNodeEvidence({abc:join(fixtures,name+'.abc'),output:saved.output,original:saved.original,
+      producer:import.meta.url,cases:savedCases,engine});
+  }
+
+  const nested = await liveout('nested', 'scan');
+  function runNested(fn, outer, inner, mode, close) {
+    const log = [];
+    const saved = globalThis.innerIterable;
+    globalThis.innerIterable = {
+      [Symbol.iterator]() {
+        log.push('inner:acquire');
+        let index = 0;
+        return {
+          next() {
+            log.push('inner:next');
+            return index < inner.length ? {done: false, value: inner[index++]} : {done: true};
+          },
+          return() {
+            log.push('inner:return');
+            if (close === 'throw') throw new TypeError('inner close');
+            return {};
+          },
+        };
+      },
+    };
+    try {
+      return run((rows, visit) => fn(rows, (a, b) => visit([a, b]), mode),
+          outer, mode, 'object', 0, log);
+    } finally {
+      globalThis.innerIterable = saved;
+    }
+  }
+  let nestedCases = 0;
+  for (const outer of [[], [1, 2]]) for (const inner of [[], [3, 4]])
+    for (const mode of ['normal', 'return', 'throw']) for (const close of ['object', 'throw']) {
+      assert.deepEqual(runNested(nested.actual, outer, inner, mode, close),
+          runNested(nested.expected, outer, inner, mode, close), `nested/${outer}/${inner}/${mode}/${close}`);
+      ++nestedCases;
+    }
+  cases += nestedCases;
+  recordNodeEvidence({abc:join(fixtures,'nested.abc'),output:nested.output,original:nested.original,
+    producer:import.meta.url,cases:nestedCases,engine});
+
   // The remaining admission limits are asserted, not counted as semantic passes.
   const gaps = {};
-  for (const name of ['labelled', 'nested']) {
+  for (const name of ['labelled']) {
     const dest = join(root, name);
     execFileSync(engine, [join(fixtures, name + '.abc'), dest, '--value-source', '--language-source']);
     const record = JSON.parse(readFileSync(join(dest, 'manifest.json'))).records.find(r => r.source_status !== 2);
@@ -142,5 +209,5 @@ try {
   recordNodeEvidence({abc:join(fixtures,'async.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:324,engine});
   recordNodeEvidence({abc:join(fixtures,'liveout.abc'),output:last.output,original:last.original,producer:import.meta.url,cases:lastCases,engine});
   recordNodeEvidence({abc:join(fixtures,'several_breaks.abc'),output:several.output,original:several.original,producer:import.meta.url,cases:severalCases,engine});
-  console.log(JSON.stringify({published: 5, differential_cases: cases, refused: gaps}));
+  console.log(JSON.stringify({published: 8, differential_cases: cases, refused: gaps}));
 } finally { rmSync(root, {recursive: true, force: true}); }
