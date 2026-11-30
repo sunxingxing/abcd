@@ -5,6 +5,7 @@
 #include <bit>
 #include <new>
 #include <stdexcept>
+#include <tuple>
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
 #include "abcd/source/method_context.h"
@@ -155,6 +156,22 @@ std::optional<RecordPrefixGap> ProjectRecordPrefix(abc::MethodBody& body,
 }
 
 enum class ClassDirectUses { kUnproved, kPrototype, kMemberReceivers };
+bool CheckPrototypeKey(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method, abc::PoolIndex key,
+    analysis::SemanticBudget& budget) {
+  const auto resolved = abc::ResolvePoolReference(file,header,index,method,key,abc::PoolEntityKind::kString);
+  const auto* pool = std::get_if<abc::PoolReference>(&resolved);
+  if (!pool) return false;
+  abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
+  std::uint32_t units = 0;
+  std::size_t spent = 0;
+  const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
+  const auto* spelling = std::get_if<std::string>(&text);
+  if (!spelling || spelling->size() > budget.work) return false;
+  budget.work -= spelling->size();
+  return IsClassPrototypeKey(std::string_view{*spelling});
+}
+
 ClassDirectUses CheckClassPrototypeReads(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     std::span<const PrivateClassDirectUse> reads, analysis::SemanticBudget budget) {
@@ -165,21 +182,75 @@ ClassDirectUses CheckClassPrototypeReads(const corpus::AbcFile& file, const abc:
     receivers_closed &= read.prototype_receivers_closed;
     --budget.work;
     if (read.prototype_key == checked) continue;
-    const auto resolved = abc::ResolvePoolReference(file,header,index,method,
-        *read.prototype_key,abc::PoolEntityKind::kString);
-    const auto* pool = std::get_if<abc::PoolReference>(&resolved);
-    if (!pool) return ClassDirectUses::kUnproved;
-    abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
-    std::uint32_t units = 0;
-    std::size_t spent = 0;
-    const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
-    const auto* spelling = std::get_if<std::string>(&text);
-    if (!spelling || spelling->size() > budget.work ||
-        !IsClassPrototypeKey(std::string_view{*spelling})) return ClassDirectUses::kUnproved;
-    budget.work -= spelling->size();
+    if (!CheckPrototypeKey(file,header,index,method,*read.prototype_key,budget)) return ClassDirectUses::kUnproved;
     checked = read.prototype_key;
   }
   return receivers_closed ? ClassDirectUses::kMemberReceivers : ClassDirectUses::kPrototype;
+}
+
+// Join occurrence/home evidence from the entry with relative addresses from
+// the already-inspected templates. No lookup by source name or private PC
+// pattern. This identifies a field, independently of receiver and effect proof.
+std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodInfo& creator, const EnvironmentCleanup& cleanup,
+    const PrivateNamePreparation& site, const analysis::PrivateNameWindow& window,
+    analysis::SemanticBudget& budget) {
+  TreeCheckBudget check(budget);
+  try {
+    std::vector<BoundPrivateFieldUse> bound;
+    const auto add = [&](abc::CodeOffset pc, analysis::CapturedDepth depth) {
+      for (const auto& target : cleanup.PrivateTargetsAt(pc)) {
+        check.Step();
+        const auto& method = index.methods[target.method.value];
+        if (method.owner_offset != creator.owner_offset) continue;
+        for (const auto& use : cleanup.PrivateAccessesFor(target.method)) {
+          check.Step();
+          if (use.cell.depth != depth || use.cell.slot.value < window.first.value) continue;
+          const auto field = static_cast<std::uint16_t>(use.cell.slot.value - window.first.value);
+          if (field >= window.fields) continue;
+          if (bound.size() == bound.capacity()) {
+            const auto old = bound.capacity();
+            const auto next = old + old/2 + 1;
+            check.Admit(next,sizeof(BoundPrivateFieldUse));
+            bound.reserve(next);
+            check.Admit(bound.capacity()-next,sizeof(BoundPrivateFieldUse));
+            check.Release(old*sizeof(BoundPrivateFieldUse));
+          }
+          bound.push_back({pc,method.offset,use.pc,field});
+        }
+      }
+    };
+    add(site.class_site,{});
+    add(site.installation,{});
+    if (site.retained_member) add(site.retained_member->creation,site.retained_member->class_depth);
+    const auto proved = cleanup.PrivateClassUsesAt(site.class_site);
+    std::optional<abc::PoolIndex> last;
+    bool prototype = false;
+    for (const auto& member : cleanup.PrivateMemberCreationsAt(site.class_site)) {
+      check.Step();
+      if (last != member.prototype_key) {
+        check.Step(std::bit_width(proved.size())+1);
+        prototype = std::ranges::binary_search(proved,std::optional{member.prototype_key},{},
+            &PrivateClassDirectUse::prototype_key);
+        if (!prototype) {
+          auto remaining = check.Remaining();
+          prototype = CheckPrototypeKey(file,header,index,creator.offset,member.prototype_key,remaining);
+          check.Step(check.Remaining().work-remaining.work);
+        }
+        last = member.prototype_key;
+      }
+      if (prototype) add(member.creation,member.class_depth);
+    }
+    const auto key = [](const auto& use) { return std::tuple(use.creation,use.method,use.pc,use.field); };
+    std::ranges::sort(bound,[&](auto a, auto b) { check.Step(); return a < b; },key);
+    const auto duplicates = std::ranges::unique(bound,[&](auto a, auto b) { check.Step(); return a == b; },key);
+    bound.erase(duplicates.begin(),duplicates.end());
+    budget.work -= check.Work();
+    return bound;
+  } catch (TreeStructureError) {
+    budget.work -= check.Work();
+    return {};
+  }
 }
 
 // The normal reaching-cell proof needs an acyclic activation order. When
@@ -399,6 +470,14 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               }
             }
           }
+          if (prefix && prefix->private_slots_preserved_by_captures &&
+              prefix->private_slots_preserved_by_entry &&
+              failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
+            auto bound = BindPrivateFields(file,header,index,method,cleanup->Proof(),*site,*window,input_budget);
+            arena(bound);
+            input_budget.bytes = bytes;
+            prefix->private_field_uses = std::move(bound);
+          }
         }
       }
       if (!prefix) return FunctionFileFailure{*error};
@@ -433,7 +512,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     }
     if (file.CheckUnchanged()) throw Error::kChanged;
     return FileFunction{std::move(body), frame, std::move(input), std::move(values),
-        budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup), {}, {}, prefix};
+        budget.bytes - bytes, std::move(module_reads), {}, std::move(cleanup), {}, {}, std::move(prefix)};
   } catch (TreeStructureError error) {
     return FunctionFileFailure{error == TreeStructureError::kWorkLimit
         ? FunctionInputFailure{FunctionInputError::kWorkLimit}

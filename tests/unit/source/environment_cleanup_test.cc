@@ -736,6 +736,14 @@ int main(int argc, char** argv) {
         use==ReceiverUse::kAccessorResultHome || retains_member;
     for (const auto& read : uses)
       if (read.prototype_key) test::Check(read.prototype_receivers_closed==expected);
+    const auto members = proof.PrivateMemberCreationsAt(site->class_site);
+    if (use == ReceiverUse::kPrototypeMethod || use == ReceiverUse::kNestedCaptureHome ||
+        use == ReceiverUse::kRepeatedReadHome) {
+      test::Check(members.size() == 1 && members.front().prototype_key == abc::PoolIndex{9});
+      test::Check(members.front().class_depth.value == (use == ReceiverUse::kNestedCaptureHome ? 1 : 0));
+    } else if (use == ReceiverUse::kForeignHome) {
+      test::Check(members.empty());
+    }
     test::Check(site->retained_member.has_value() == retains_member);
     if (site->retained_member) {
       const auto& member = *site->retained_member;

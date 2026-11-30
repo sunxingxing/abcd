@@ -25,6 +25,8 @@ private_class = """class Hidden {
 """
 sources = {
     "closed": prefix + private_class + "export { Hidden as default };\n",
+    "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
+              "export { Hidden as default };\n",
     "crossing": prefix + "let hidden;\nif (globalThis.makeSecret) {\n" +
                 private_class + "hidden = Hidden;\n}\nexport { hidden as default };\n",
 }
@@ -112,6 +114,8 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
             assert "Verified no captured writes to private name slots" in contents, contents
             assert "Verified private slots are preserved by the entry" in contents, contents
+            bound = 3 if name == "getter" else 2
+            assert f"Bound {bound} private field references" in contents, contents
             assert "class Visible" in contents and "class Hidden" not in contents, contents
             # Compare the retained public behavior only. The private class and
             # its local export have no synthesized declaration or executable body.

@@ -81,6 +81,7 @@ struct PrivateClassUses {
   std::vector<ExceptionNodeId> class_module_stores;
   std::vector<ExceptionNodeId> base_constructors;
   std::vector<PrivateClassDirectUse> unresolved;
+  std::vector<PrivateMemberCreation> members;
   struct MemberStore {
     using Identity = std::tuple<ExceptionNodeId,std::uint16_t,ExceptionNodeId>;
     ExceptionNodeId klass;
@@ -424,7 +425,12 @@ PrivateClassUses FindClassUses(
         const auto origin = home_of(*base);
         return origin.kind==HomeKind::kPrototype && same_prototype(receiver,*prototypes[origin.seed.value]);
       };
-      if (installation()) continue;
+      if (installation()) {
+        if (home.kind == HomeKind::kMethod && home.capture)
+          quota.Append(result.members,PrivateMemberCreation{instruction(receiver.klass).pc,
+              instruction(home.capture->creation).pc,home.capture->depth,receiver.key});
+        continue;
+      }
       const auto storage = home.capture && std::holds_alternative<LexicalStore>(op)
           ? member_storage(receiver,observer) : std::nullopt;
       if (storage) {
@@ -491,6 +497,7 @@ PrivateClassUses FindClassUses(
   owner.Admit(result.base_constructors.capacity(),sizeof(ExceptionNodeId));
   owner.Admit(result.observations.capacity(),sizeof(PrivateNameClassObservation));
   owner.Admit(result.unresolved.capacity(),sizeof(PrivateClassDirectUse));
+  owner.Admit(result.members.capacity(),sizeof(PrivateMemberCreation));
   owner.Admit(result.unresolved_prototype_uses.capacity(),sizeof(PrivateClassUses::PrototypeUse));
   return result;
 }
@@ -498,7 +505,8 @@ PrivateClassUses FindClassUses(
 std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flow,
     const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
     std::size_t creation_count, std::size_t module_stores,
-    std::vector<PrivateClassDirectUse>& direct_uses, PrivateNameDirectEffects& direct_effects, Quota& quota) {
+    std::vector<PrivateClassDirectUse>& direct_uses, PrivateNameDirectEffects& direct_effects,
+    std::vector<PrivateMemberCreation>& members, Quota& quota) {
   struct Site { ExceptionNodeId before; abc::CodeOffset allocation; const PushEnvironment* frame; };
   std::vector<Site> sites;
   std::vector<EnvironmentFrameId> tracked_frames;
@@ -731,6 +739,14 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   quota.Reserve(direct_uses,class_uses.unresolved.size());
   quota.Step(class_uses.unresolved.size());
   direct_uses.assign(class_uses.unresolved.begin(),class_uses.unresolved.end());
+  const auto member_key = [](const auto& member) {
+    return std::tuple(member.class_site,member.prototype_key.value,member.creation,member.class_depth.value);
+  };
+  std::ranges::sort(class_uses.members,ordered,member_key);
+  const auto repeated_members = std::ranges::unique(class_uses.members,
+      [&](const auto& a,const auto& b) { quota.Step(); return a == b; },member_key);
+  class_uses.members.erase(repeated_members.begin(),repeated_members.end());
+  members = std::move(class_uses.members);
   std::sort(result.begin(),result.end(),[&](const auto& a, const auto& b) {
     quota.Step(); return a.installation.value < b.installation.value;
   });
@@ -896,9 +912,10 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
         result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     if (frames) {
       result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,
-          result.direct_class_uses_,result.direct_effects_,quota);
+          result.direct_class_uses_,result.direct_effects_,result.private_members_,quota);
       result.bytes_ += result.private_names_.capacity()*sizeof(PrivateNamePreparation);
       result.bytes_ += result.direct_class_uses_.capacity()*sizeof(PrivateClassDirectUse);
+      result.bytes_ += result.private_members_.capacity()*sizeof(PrivateMemberCreation);
       result.bytes_ += result.direct_effects_.accesses.capacity()*sizeof(PrivateSlotUse) +
           result.direct_effects_.reinstalled_frames.capacity()*sizeof(abc::CodeOffset);
       for (const auto& site : result.private_names_) {
@@ -907,8 +924,11 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       }
       if (captures && !result.private_names_.empty()) {
         quota.Step(result.PrepareCapturedWrites(body, flow, *frames, *captures, quota.Remaining()));
-        if (result.captured_writes_)
+        if (result.captured_writes_) {
           result.bytes_ += result.captured_writes_->capacity() * sizeof(PrivateSlotUse);
+          result.bytes_ += result.private_targets_.capacity() * sizeof(PrivateCaptureTarget) +
+              result.private_accesses_.capacity() * sizeof(CapturedPrivateAccess);
+        }
       }
     }
     result.work_ = quota.Work(); return result;
@@ -921,8 +941,8 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     const CleanupCaptureContext& captures, SemanticBudget budget) {
   Quota quota(budget);
-  const auto preserve = ProveCapturePreservation(body, captures.constants, &captures.methods, budget);
-  const auto* summary = std::get_if<CapturePreservations>(&preserve);
+  auto preserve = ProveCapturePreservation(body, captures.constants, &captures.methods, budget, CaptureDetail::kPrivateAccesses);
+  auto* summary = std::get_if<CapturePreservations>(&preserve);
   if (!summary) return 0;
   try {
     quota.Step(summary->work_units);
@@ -966,6 +986,8 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
         [&](const auto& a, const auto& b) { quota.Step(); return a == b; });
     writes.erase(duplicates.begin(), duplicates.end());
     captured_writes_.emplace(std::move(writes));
+    private_targets_ = std::move(summary->private_targets);
+    private_accesses_ = std::move(summary->private_accesses);
   } catch (Error) {
     // This evidence is optional for an incomplete prefix.
   }
@@ -987,6 +1009,18 @@ bool EnvironmentCleanup::EntryPreserves(const PrivateNamePreparation& site, cons
       !std::ranges::binary_search(direct_effects_.reinstalled_frames,site.allocation_site) &&
       !UsesPrivateWindow(direct_effects_.accesses,{},window) &&
       !UsesPrivateWindow(direct_effects_.accesses,site.allocation_site,window);
+}
+
+std::span<const PrivateMemberCreation> EnvironmentCleanup::PrivateMemberCreationsAt(abc::CodeOffset klass) const {
+  return std::ranges::equal_range(private_members_,klass,{},&PrivateMemberCreation::class_site);
+}
+
+std::span<const PrivateCaptureTarget> EnvironmentCleanup::PrivateTargetsAt(abc::CodeOffset creation) const {
+  return std::ranges::equal_range(private_targets_,creation,{},&PrivateCaptureTarget::creation);
+}
+
+std::span<const CapturedPrivateAccess> EnvironmentCleanup::PrivateAccessesFor(abc::MethodPosition target) const {
+  return std::ranges::equal_range(private_accesses_,target,{},&CapturedPrivateAccess::method);
 }
 
 const PrivateNamePreparation* EnvironmentCleanup::PrivateNamesAt(abc::CodeOffset pc) const {

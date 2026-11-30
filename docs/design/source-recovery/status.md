@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 私有字段成员绑定（2026-12-01）
+
+- 捕获分析在原已检查的普通及相位方法上，保存私有访问相对于方法入口的槽。
+  入口已有的寄存器与环境证明识别类缓冲成员、动态安装成员和保留初始化器的
+  真实创建点。文件阶段核对原型键、同一 record 和类帧，并绑定到已验证字段区间。
+  模板地址只保留一次，没有为成员绑定重建图。
+- `yocto-queue` 的 25 个访问完成词法绑定，含 19 个类缓冲成员访问、三个动态
+  原型成员访问及三个实例初始化器字段定义。三个字段仍以部分声明发布，
+  record 保留 `INCOMPLETE`。首次执行、接收者和异常仍须由成员源码路径校验。
+- API 24 O0/O2 编译夹具校验普通方法、动态 getter 和初始化器的字段绑定次数。
+  独立的 Node 对照验证保留的公开前缀。单测区分穿过本地帧的捕获与本地同号槽，
+  核对嵌套创建深度和错误 home。Release 9 项定向回归通过。
+- 单文件 1/8 worker 各 245 完整、11 仅结构、1 部分。245 份完整源码逐字节
+  一致，23 个现有阶段调用和校验次数一致。导出耗时 2.366/1.265 秒，峰值 RSS
+  47,972,352/64,782,336 字节。覆盖范围为定向复验。
+
+[设计](private-names.md#私有名归属与接收者验证) ·
+[编译回归](../../../tests/integration/private_record_prefix.py) ·
+[导出对照](../../../artifacts/decompile/repo-dynamic-097-private-member-1/compare.txt) ·
+[部分源码](../../../artifacts/decompile/repo-dynamic-097-private-member-1/sources/yocto-queue/index.mjs)
+
 ## 仓库动态语料 · `yocto-queue` 私有槽的入口寿命（2026-12-01）
 
 - 入口直接词法访问提交到已有的槽 SSA，和私有安装、普通槽的到达定义共享
