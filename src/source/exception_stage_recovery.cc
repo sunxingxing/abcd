@@ -355,9 +355,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       const auto owner = flow.expression_owners[stage.root.value]; need(owner.has_value());
       need(flow.events[before.value].owner == owner);
       need(stage.root.value < flow.expressions.size());
-      // A certified invocation tail commits after the selected argument's
-      // edge schedule. Count it against the original invocation's Before
-      // event. A save at expression entry still precedes every operand.
+      // A checked tail runs after the original operands' evaluation, before
+      // the invocation or definition itself. A prefix still precedes its RHS.
       if (stage.after_operands) need(stage.entry == stage.operation);
       const auto entry = stage.after_operands ? before : flow.expressions[stage.root.value];
       need(order.Dominates(definition.point, entry));

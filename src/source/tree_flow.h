@@ -114,6 +114,7 @@ struct TreeFlow {
   std::vector<std::optional<SymbolId>> catch_parameters; // ValueId indexed.
   std::vector<std::optional<SymbolId>> catch_slots; // CatchSlotId indexed.
   std::vector<std::optional<ExprId>> staged_values; // Checked prefix/normal-save value identity, ExprId indexed.
+  std::vector<std::uint8_t> field_snapshot_uses; // Authorized writes and reads of private field RHS snapshots.
   std::optional<ExceptionResultStageIndex> result_stages;
   std::vector<ExprId> result_assignments; // Freshly recovered, physical normal-write order.
   std::vector<std::optional<ExprId>> close_assignments; // Checked ForOfCloseStages ordinal.

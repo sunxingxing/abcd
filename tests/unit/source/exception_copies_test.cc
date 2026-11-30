@@ -15,6 +15,8 @@
 #include "../../../src/source/family_print.h"
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/tree_flow.h"
+#include "../../../src/source/tree_edge_flow.h"
+#include "../../../src/source/completion_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "analysis/ssa_fixture.h"
 
@@ -26,6 +28,88 @@ namespace {
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
+void FieldStaging() {
+  enum class Placement { kOperandPrefix, kDefinitionTail, kEarlyDefinitionSave, kWrongResult, kWrongEdge };
+  for (const auto placement : {Placement::kOperandPrefix, Placement::kDefinitionTail,
+                               Placement::kEarlyDefinitionSave, Placement::kWrongResult,
+                               Placement::kWrongEdge}) {
+    constexpr OpId load{0}, definition{1};
+    constexpr EdgeId edge{0};
+    constexpr CatchSlotId catch_slot{0};
+    constexpr WorkBlockId handler{1};
+    constexpr SymbolId captured{0}, snapshot{1};
+    constexpr TreeOriginId field_origin{0}, edge_origin{1};
+    constexpr auto operand = SpecialValue::kUndefined;
+    const bool prefix = placement == Placement::kOperandPrefix;
+    const auto entry = prefix ? load : definition;
+    ValueProgram graph;
+    graph.ops.resize(2);
+    graph.ops[definition.value].origin = OriginId{field_origin.value};
+    graph.edges = {{{0}, handler, FlowEdgeKind::kException, 0}};
+    EvaluationPlan plan;
+    auto& phis = plan.phis.emplace();
+    phis.copies.push_back({ValueId{0}, operand});
+    phis.bundles.push_back({edge, 0, 1});
+    phis.projection.push_back(PhiCopyUse::kRetained);
+    auto& exceptions = plan.exceptions.emplace();
+    exceptions.slots.push_back({handler, ValueId{0}});
+    exceptions.staging.push_back(catch_slot);
+    exceptions.placements.push_back(ThrowCopies{edge, entry, handler});
+    if (prefix) {
+      auto& emission = plan.exception_emission;
+      emission.groups.push_back({definition, entry, handler, 0, 0, 1});
+      emission.assignments.push_back({catch_slot, operand});
+      emission.bundles = {0};
+      emission.entries = {0, std::nullopt};
+    }
+    FunctionTree tree;
+    tree.origins = {OriginalSite{}, EdgeOrigin{placement == Placement::kWrongEdge ? EdgeId{1} : edge}};
+    tree.symbols.push_back({tree.body_scope, NameId{}, BindingKind::kCompilerTemporary,
+        DeclarationKind::kLet, NameEvidence::kSynthesized, TemporaryReason::kExceptionSnapshot});
+    tree.symbols.push_back({tree.body_scope, NameId{}, BindingKind::kCompilerTemporary,
+        DeclarationKind::kLet, NameEvidence::kSynthesized, TemporaryReason::kFieldSnapshot});
+    const auto add = [&](TreeExpression expression, TreeOriginId origin) {
+      const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
+      tree.expressions.push_back({std::move(expression), origin});
+      return id;
+    };
+    const auto rhs = add(ObjectExpr{{0, 0}}, field_origin);
+    const auto input = add(TreeLiteral{UndefinedLiteral{}}, edge_origin);
+    const auto stage = add(AssignmentExpr{SymbolTarget{captured}, input}, edge_origin);
+    ExprId value;
+    if (prefix || placement == Placement::kEarlyDefinitionSave) {
+      value = add(SequenceExpr{stage, rhs}, field_origin);
+    } else {
+      const auto save = add(AssignmentExpr{SymbolTarget{snapshot}, rhs}, field_origin);
+      const auto result = add(SymbolExpr{placement == Placement::kWrongResult ? captured : snapshot}, field_origin);
+      value = add(SequenceExpr{save, add(SequenceExpr{stage, result}, field_origin)}, field_origin);
+    }
+    tree.properties.push_back({.key = NameId{}, .value = value, .origin = field_origin});
+    TreeFlow flow;
+    flow.expressions = {std::nullopt, value};
+    flow.initializers = {std::nullopt, PropertyId{0}};
+    flow.definitions.resize(tree.expressions.size());
+    std::vector<std::uint8_t> declared{1, 1}, assigned{0, 0};
+    TreeCheckBudget budget({});
+    CompletionTreeView sequences(tree, CompletionPlan{}, budget);
+    TreeEdgeFlow checker(graph, plan, tree, flow, declared, assigned, budget, sequences);
+    bool accepted = false;
+    try {
+      checker.EmbeddedStages([](OpId, ExprId) { test::Check(false); });
+      checker.Finish();
+      accepted = true;
+    } catch (TreeFlowError error) {
+      test::Check(error == TreeFlowError::kSnapshot || error == TreeFlowError::kSequence);
+    }
+    test::Check(accepted == (prefix || placement == Placement::kDefinitionTail));
+    if (accepted) {
+      test::Check(flow.expressions[definition.value] == rhs && flow.staged_values[value.value] == rhs);
+      test::Check(flow.copies[0].embedded_stage == !prefix && flow.copies[0].stage_after_operands == !prefix);
+      test::Check(flow.definitions[stage.value] &&
+          std::get<OpId>(std::get<OriginalSavedDefinition>(flow.definitions[stage.value]->origin).placement) == entry);
+    }
+  }
+}
 std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, bool bypass) {
   RecoveryFlow flow;
   const FlowPoint end{distance + 2}, repeat{distance + 3};
@@ -997,6 +1081,7 @@ int main(int argc, char** argv) {
     Decoded(profile, ThrowingSite::kCall, emit_results ? &std::cout : nullptr, true);
   }
   MixedPlacements();
+  FieldStaging();
   ProjectedLoopCopies();
   CatchCarriesCurrentLoopValue();
   NativePhiAliasActivation();

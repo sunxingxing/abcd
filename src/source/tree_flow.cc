@@ -525,6 +525,7 @@ class FlowCheck {
     ExpressionScopes();
     NumericUpdates();
     PrivateBindingUses(TemporaryReason::kEnvironmentCarry, carry_pending_uses_);
+    PrivateBindingUses(TemporaryReason::kFieldSnapshot, flow_.field_snapshot_uses);
     Require(next_carry_declaration_ == flow_.carried_declarations.size() &&
         next_carry_seed_ == flow_.carried_seeds.size(), Error::kPlacement);
     std::sort(flow_.carried_declarations.begin(), flow_.carried_declarations.end(),
@@ -1984,7 +1985,8 @@ class FlowCheck {
         if(id.value<evaluation_.literal_fields.fields.size()) {
           const auto range=evaluation_.literal_fields.fields[id.value];
           const auto property_value=tree_.properties[actual->value].value;
-          auto value=property_value;
+          const auto unstaged=StageValue(property_value);
+          auto value=unstaged;
           for(std::size_t p=0;p<range.count;++p){
             budget_.Step();const auto root=evaluation_.literal_fields.prefixes[range.first+p];
             const auto& node=tree_.expressions[value.value];const auto* sequence=std::get_if<SequenceExpr>(&node.expression);
@@ -2003,8 +2005,10 @@ class FlowCheck {
             // The prefix has its own verified operations. Consumers of the
             // field operand need the value it yields, preserving provenance.
             if(flow_.staged_values.empty())budget_.Array(flow_.staged_values,tree_.expressions.size());
-            Require(!flow_.staged_values[property_value.value],Error::kPlacement);
-            flow_.staged_values[property_value.value]=StageValue(value);
+            Require(!flow_.staged_values[unstaged.value],Error::kPlacement);
+            flow_.staged_values[unstaged.value]=StageValue(value);
+            if (unstaged != property_value)
+              flow_.staged_values[property_value.value]=flow_.staged_values[unstaged.value];
           }
         }
       }
