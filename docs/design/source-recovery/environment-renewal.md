@@ -287,6 +287,14 @@ changed here.
 
 ## Catch re-entry with observable frame ancestry
 
+The capture transition lattice tracks whether any selected exceptional edge
+has executed. Subsequent crossings stay in that state. Actual frame pushes
+and pops still participate in a bounded join, so a repeated close can prove
+the same chain at an observation while a changing ancestor remains varying.
+The source marker and receiver checks skip the same comparison edges that
+the close proof established as inactive. A Phi operand on such an edge can
+be ignored only after checking its physical source, ordinal, and target.
+
 The demand proof for unobserved environments applies to a suffix that can exit
 without using the frame. A handler that pops an environment and continues the
 loop can leave a different parent for the next allocation. The next lexical

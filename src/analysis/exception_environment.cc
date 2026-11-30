@@ -276,7 +276,9 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, Capt
   table.before_transition.front().state = DepthState::kFixed;
   pending.push_back({{0}, false});
   // A phase changes on its first arrival and at most once on disagreement,
-  // within each state. A stack-changing backedge never has to be unfolded.
+  // within each state. The after state includes repeated transitions. Their
+  // physical pushes and pops still update the chain, so a stack-changing
+  // backedge degrades to varying rather than being unfolded.
   for (std::size_t i = 0; i < pending.size(); ++i) {
     quota.Step();
     const auto [phase, transitioned] = pending[i];
@@ -306,10 +308,9 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, Capt
       if (!table.inactive_edges.empty() && (table.inactive_edges[phase.value] & bit)) continue;
       const auto target = node.successors[j].target;
       if (target.value >= table.before_transition.size()) throw CaptureRouteError::kInput;
-      const bool changes = !table.transition_edges.empty() && (table.transition_edges[phase.value] & bit);
-      const bool next_state = transitioned || changes;
+      const bool crosses = !table.transition_edges.empty() && (table.transition_edges[phase.value] & bit);
+      const bool next_state = transitioned || crosses;
       if (next_state && table.blocked_commits[target.value]) continue;
-      if (transitioned && changes) throw CaptureRouteError::kCorrespondence;
       auto& incoming = (next_state ? table.after_transition : table.before_transition)[target.value];
       if (incoming.state == DepthState::kUnreached) {
         incoming = outgoing;

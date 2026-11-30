@@ -79,6 +79,7 @@ bool TraceMarkers(const ExceptionFlow& flow, std::span<CloseFramePhase> routes,
     const auto& node = flow.nodes[phase.value];
     const auto& route = routes[phase.value];
     for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+      if (route.Inactive(e)) continue;
       const auto dest = node.successors[e].target;
       if ((state & kTransition) && routes[dest.value].blocked_commit) continue;
       unsigned next = state;
@@ -122,14 +123,30 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     }
   }
   std::pmr::vector<CloseFramePhase> routes(flow.nodes.size(), {}, &scratch);
-  std::pmr::vector<EnvironmentFrameEdge> transitions(&scratch);
+  std::pmr::vector<EnvironmentFrameEdge> transitions(&scratch), inactive(&scratch);
   transitions.reserve(tree.conditional_binding_join->arrivals.size());
   for (const auto& arrival : tree.conditional_binding_join->arrivals) {
     budget.Step();
-    transitions.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
-    routes[arrival.source.value].transition_edges |= 1U << arrival.successor;
-    routes[flow.nodes[arrival.source.value].successors[arrival.successor].target.value].transition_target = true;
+    if (arrival.source.value >= flow.nodes.size()) return false;
+    const auto& node = flow.nodes[arrival.source.value];
+    if (arrival.successor >= node.successor_count || arrival.successor >= node.successors.size()) return false;
+    const auto& arc = node.successors[arrival.successor];
+    if (arc.kind != ExceptionArcKind::kException || arc.target.value >= routes.size()) return false;
+    const EnvironmentFrameEdge edge{arrival.source, arrival.successor, arc.kind};
+    auto& route = routes[arrival.source.value];
+    switch (arrival.kind) {
+      case FrameCloseArrivalKind::kNonThrowingComparison:
+        inactive.push_back(edge);
+        route.inactive_edges |= 1U << arrival.successor;
+        break;
+      case FrameCloseArrivalKind::kCloseFailure:
+        transitions.push_back(edge);
+        route.transition_edges |= 1U << arrival.successor;
+        routes[arc.target.value].transition_target = true;
+        break;
+    }
   }
+  if (transitions.empty()) return false;
   std::pmr::vector<ExceptionNodeId> observations(&scratch), blocked(&scratch);
   std::pmr::vector<CloseReceiverUse> cuts(&scratch);
   const auto receiver = [&](const ValueOp& op) {
@@ -158,7 +175,7 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       blocked.push_back(*commit);
     }
   }
-  auto traced = ProveEnvironmentCaptureTransition(flow, transitions, blocked, observations, budget.Remaining());
+  auto traced = ProveEnvironmentCaptureTransition(flow, transitions, blocked, observations, budget.Remaining(), inactive);
   const auto* proof = std::get_if<EnvironmentCaptureTransitionProof>(&traced);
   if (!proof) return false;
   budget.Admit(proof->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
