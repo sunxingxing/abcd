@@ -100,7 +100,7 @@ class CloseReplay {
       const GeneratorNames& names, const ExceptionDispatch& dispatch,
       ArrayCloseInput input, std::size_t bytes)
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input),
-        memory_(bytes), aliases_(&memory_), slots_(&memory_), visited_(&memory_),
+        memory_(bytes), slots_(&memory_), visited_(&memory_),
         writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
         regions_(&memory_), names_cache_(&memory_) {}
 
@@ -114,13 +114,6 @@ class CloseReplay {
       MethodTiming::Poll();
       Require(reg != input_.iterator && reg != input_.closed && reg.value < frame_.locals);
     }
-    for (const auto alias : input_.incoming_aliases) {
-      MethodTiming::Poll();
-      Require(alias.slot.value < frame_.registers && alias.origin.value < frame_.registers &&
-          alias.slot != alias.origin && !Role(alias.slot) && !Role(alias.origin));
-      Require(aliases_.emplace(alias.slot, alias.origin).second);
-    }
-    for (const auto& [slot, origin] : aliases_) Require(!aliases_.contains(origin));
     enclosing_ = dispatch_.Find(body_.instructions[input_.begin].offset);
     Replay(Route::kDone);
     Require(end_ && (!enclosing_ || !Inside(Site(enclosing_->handler_pc))));
@@ -140,10 +133,6 @@ class CloseReplay {
   }
 
  private:
-  bool Role(abc::RegisterId reg) const {
-    return reg == input_.iterator || reg == input_.done || reg == input_.closed ||
-        std::binary_search(input_.exhausted_on_throw.begin(), input_.exhausted_on_throw.end(), reg);
-  }
   Value Initial(abc::RegisterId reg, Route route) const {
     if (reg == input_.iterator) return {Kind::kIterator};
     if (reg == input_.closed) return {Kind::kFalse};
@@ -153,8 +142,11 @@ class CloseReplay {
     } else if (reg == input_.done) {
       return {route == Route::kDone ? Kind::kTruthy : Kind::kFalsy};
     }
-    const auto alias = aliases_.find(reg);
-    return {Kind::kExternal, alias == aliases_.end() ? reg : alias->second};
+    if (route == Route::kStepError) {
+      const auto origin = ArrayPatternAliasOrigin(input_.abrupt_aliases, reg);
+      if (origin != reg) return {Kind::kExternal, origin};
+    }
+    return {Kind::kExternal, input_.aliases.Origin(reg)};
   }
   Value Read(abc::RegisterId reg) const {
     const auto found = slots_.find(reg);
@@ -294,7 +286,11 @@ class CloseReplay {
             value->effects.exceptional == ExceptionalCompletion::kImpossible);
         const auto result = scalar ? Read(*scalar) : unary ? Unary(*unary) : Compare(*binary);
         if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
-          Require(reg->value < frame_.locals);
+          // Compiler snapshots may restore a frame slot. Only discard writes
+          // outside the locals when replay proves they preserve the slot value.
+          if (reg->value >= frame_.locals) {
+            Require(scalar && result.kind == Kind::kExternal && result == Read(*reg));
+          }
           writes_.insert(*reg);
           slots_.insert_or_assign(*reg, result);
         } else acc_ = result;
@@ -387,7 +383,6 @@ class CloseReplay {
   const ExceptionDispatch& dispatch_;
   ArrayCloseInput input_;
   detail::IdfScratch memory_;
-  std::pmr::map<abc::RegisterId, abc::RegisterId> aliases_;
   std::pmr::map<abc::RegisterId, Value> slots_;
   std::pmr::set<std::size_t> visited_;
   std::pmr::set<abc::RegisterId> writes_, changed_, normal_writes_;

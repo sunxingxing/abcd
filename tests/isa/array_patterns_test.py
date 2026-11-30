@@ -16,7 +16,7 @@ class ArrayPatterns(unittest.TestCase):
    root=Path(d)
    for i,e in enumerate(manifest['fixtures']):
     abc=ROOT/e['path'];source=ROOT/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-    out=root/str(i);subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+    out=root/str(i);subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source','--debug-artifacts'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=out/record['source'];text=emitted.read_text()
     subprocess.run(['node','--check',emitted],check=True,capture_output=True)
@@ -26,20 +26,29 @@ class ArrayPatterns(unittest.TestCase):
     record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[HARNESS])
 
  def test_optimized_iterator_loop(self):
-  fixture=json.loads((FIX/'manifest.json').read_text())['optimized_loop']
+  manifest=json.loads((FIX/'manifest.json').read_text())
+  self.check_iterator_loop(manifest['optimized_loop'], 1152)
+
+ def test_async_iterator_loop(self):
+  manifest=json.loads((FIX/'manifest.json').read_text())
+  for fixture in manifest['async_loop']:
+   with self.subTest(fixture=fixture['path']):
+    self.check_iterator_loop(fixture, 1344, '--async')
+
+ def check_iterator_loop(self, fixture, cases, *options):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))
   self.assertEqual(sha(abc),fixture['sha256'])
   self.assertEqual(sha(source),fixture['source_sha256'])
   with tempfile.TemporaryDirectory() as directory:
    out=Path(directory)/'recovered'
-   subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source'],check=True,capture_output=True)
+   subprocess.run([ABC_STRUCTURE,abc,out,'--value-source','--language-source','--debug-artifacts'],check=True,capture_output=True)
    record=json.loads((out/'manifest.json').read_text())['records'][-1]
    self.assertEqual(record['source_status'],0,record)
    emitted=out/record['source']
    subprocess.run(['node','--check',emitted],check=True,capture_output=True)
    self.assertIn('for (',emitted.read_text())
    self.assertIn('] = ',emitted.read_text())
-   observed=json.loads(subprocess.check_output(['node',LOOP_HARNESS,source,emitted],text=True))
-   self.assertEqual(observed['cases'],1152)
+   observed=json.loads(subprocess.check_output(['node',LOOP_HARNESS,source,emitted,*options],text=True))
+   self.assertEqual(observed['cases'],cases)
    record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[LOOP_HARNESS])
 if __name__=='__main__':unittest.main()

@@ -7,22 +7,19 @@
 #include <vector>
 
 #include "abcd/analysis/exception_dispatch.h"
+#include "array_pattern_replay.h"
 #include "generator_delegate.h"
 
 namespace abcd::source {
-
-// Equal versions at both close entries, independently established by the
-// caller. Origin is a canonical external register, not a protocol slot.
-struct ArrayCloseAlias {
-  abc::RegisterId slot, origin;
-};
 
 struct ArrayCloseInput {
   std::size_t begin, abrupt;
   abc::RegisterId iterator, done, closed;
   // Sorted register identities proven true on every suppressed-step throw.
   std::span<const abc::RegisterId> exhausted_on_throw;
-  std::span<const ArrayCloseAlias> incoming_aliases;
+  ArrayPatternAliases aliases;
+  // Additional facts present only on the shared step-error entry.
+  std::span<const ArrayPatternAlias> abrupt_aliases;
 };
 
 struct ArrayCloseProof {
