@@ -25,9 +25,14 @@ enum class CallSpreadError : std::uint8_t {
   kOrder, kCatchState, kCorrespondence, kPremise
 };
 enum class EvaluationShapeError : std::uint8_t { kMissingShape };
+enum class ArrayInitializationError : std::uint8_t {
+  kContract, kDestination, kEscape, kCursor, kDefinition, kOrder, kCatch,
+  kCorrespondence, kResourceLimit, kWorkLimit, kOperand, kSharedOperand, kCatchStaging
+};
 enum class EvaluationInputCheck : std::uint8_t {
   kHoleTransport, kHoleUse, kCellIdentity, kLiteralAllocation,
-  kLiteralRhsAvailability, kLiteralOrder, kLiteralNesting, kLiteralUse, kLiteralStagedStorage, kLiteralStagedAcyclic, kWideRangePremise, kDynamicImportPremise
+  kLiteralRhsAvailability, kLiteralOrder, kLiteralNesting, kLiteralUse, kLiteralStagedStorage, kLiteralStagedAcyclic, kWideRangePremise, kDynamicImportPremise,
+  kArrayOperandNesting, kArrayOperandUse
 };
 struct EvaluationInputSite {
   std::optional<EvaluationInputCheck> check;
@@ -37,6 +42,6 @@ struct EvaluationInputSite {
   bool operator==(const EvaluationInputSite&) const = default;
 };
 using EvaluationPlanCause = std::variant<std::monostate, HoleProtocolError,
-    CellEvaluationError, LiteralError, EvaluationShapeError, CallSpreadError>;
+    CellEvaluationError, LiteralError, EvaluationShapeError, CallSpreadError, ArrayInitializationError>;
 } // namespace abcd::source
 #endif

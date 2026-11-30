@@ -82,8 +82,8 @@ namespace {
 class Construction {
  public:
   Construction(const ValueProgram& graph, SourceContract contract, const ArrayInitializationMetadata& metadata,
-      Budget& budget, const EvaluationPlan* phases)
-      : g_(graph), contract_(contract), metadata_(metadata), b_(budget), evaluation_(phases) {}
+      Budget& budget, const EvaluationPlan* phases, EvaluationInputSite* failure = nullptr)
+      : g_(graph), contract_(contract), metadata_(metadata), b_(budget), evaluation_(phases), failure_(failure) {}
   ArrayInitializationPlan Run(const ArrayInitializationPlan* supplied) {
     Require(IsSourceContract(contract_), Error::kContract);
     Require(metadata_.buffers.size() == g_.ops.size() && metadata_.length_reads.size() == g_.ops.size(), Error::kCorrespondence);
@@ -448,6 +448,13 @@ class Construction {
         !g_.values[value.value].domain.IsLanguage() || Early(ValueOperand{value}, array)) return {};
     return value;
   }
+  [[noreturn]] void SharedOperand(EvaluationInputCheck check, UseId use, ValueId value) const {
+    if (failure_) {
+      const auto* owner = std::get_if<OpId>(&g_.uses[use.value].owner);
+      *failure_ = {check, owner ? std::optional{*owner} : std::nullopt, use, value};
+    }
+    throw Error::kSharedOperand;
+  }
   void Operands(ArrayInitializationPlan& plan) {
     b_.Array(plan.nested, g_.ops.size()); b_.Array(plan.guards, g_.ops.size());
     b_.Array(guard_reads_, g_.ops.size()); b_.Array(operand_arrays_, g_.ops.size());
@@ -517,7 +524,7 @@ class Construction {
         case SourceEvaluation::kInvocation:
         case SourceEvaluation::kUnsupported: throw Error::kOperand;
       }
-      Require(!plan.nested[id.value], Error::kSharedOperand);
+      if (plan.nested[id.value]) SharedOperand(EvaluationInputCheck::kArrayOperandNesting, use, canonical);
       plan.nested[id.value] = use; operand_arrays_[id.value] = array;
       if (plan.guards[id.value]) {
         const auto guard = *plan.guards[id.value];
@@ -578,7 +585,9 @@ class Construction {
         if (plan.owners[user->value] == origin->op && u == op.first_use.value) continue;
         if (plan.nested[user->value] && Receiver({static_cast<std::uint32_t>(u)})) continue;
       } else if (const auto* phi = std::get_if<ValueId>(&use.owner); phi && Canonical(*phi) == canonical) continue;
-      Require(*plan.nested[origin->op.value] == UseId{static_cast<std::uint32_t>(u)}, Error::kSharedOperand);
+      const UseId observation{static_cast<std::uint32_t>(u)};
+      if (plan.nested[origin->op.value] != observation)
+        SharedOperand(EvaluationInputCheck::kArrayOperandUse, observation, canonical);
     }
     // Store only actually consumed guard peers in the certificate.
     for (std::size_t i = 0; i < plan.guards.size(); ++i) { b_.Step(); if (!plan.nested[i]) plan.guards[i].reset(); }
@@ -697,6 +706,7 @@ class Construction {
   }
   const ValueProgram& g_; SourceContract contract_; const ArrayInitializationMetadata& metadata_;
   Budget& b_; const EvaluationPlan* evaluation_;
+  EvaluationInputSite* failure_;
   ValueIdentities identity_; EffectOrder effects_;
   struct Visit { OpId operation; bool finish; };
   std::vector<Visit> stack_;
@@ -745,11 +755,13 @@ bool PrivateArrayIndexDefinition(const analysis::ValueProgram& graph, analysis::
 }
 std::variant<ArrayInitializationPlan, ArrayInitializationError> BuildArrayInitializations(
     const analysis::ValueProgram& graph, SourceContract contract, ExpressionConstants constants,
-    std::span<const std::u16string> names, analysis::SemanticBudget quota, const EvaluationPlan* phases) {
+    std::span<const std::u16string> names, analysis::SemanticBudget quota, const EvaluationPlan* phases,
+    EvaluationInputSite* failure) {
+  if (failure) *failure = {};
   try { Budget budget(quota);
     Require(IsSourceContract(contract), Error::kContract);
     const auto metadata = Metadata(graph, constants, names, budget);
-    return Construction(graph, contract, metadata, budget, phases).Run(nullptr); }
+    return Construction(graph, contract, metadata, budget, phases, failure).Run(nullptr); }
   catch (Error error) { return error; }
   catch (EvaluationError error) { return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
       error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCatch; }

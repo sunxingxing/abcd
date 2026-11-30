@@ -413,7 +413,6 @@ struct ArraySourceInput {
   SourceContract contract = kSourceContract;
   ExpressionConstants constants;
   std::span<const std::u16string> names;
-  std::optional<ArrayInitializationError>* failure = nullptr;
 };
 inline bool TemplateOwned(const EvaluationPlan& p, analysis::OpId op) { return p.templates && p.templates->owners[op.value].has_value(); }
 inline bool TemplateHidden(const EvaluationPlan& p, analysis::UseId use) { return p.templates && p.templates->hidden[use.value]; }

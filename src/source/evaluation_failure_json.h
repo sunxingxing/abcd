@@ -16,6 +16,7 @@ inline nlohmann::json EvaluationFailureJson(const EvaluationEvidence& v) {
       else if constexpr (std::is_same_v<T, LiteralError>) domain = "LiteralError";
       else if constexpr (std::is_same_v<T, CallSpreadError>) domain = "CallSpreadError";
       else if constexpr (std::is_same_v<T, EvaluationShapeError>) domain = "EvaluationShapeError";
+      else if constexpr (std::is_same_v<T, ArrayInitializationError>) domain = "ArrayInitializationError";
       j["plan_cause"] = {{"domain", domain}, {"value", static_cast<unsigned>(cause)}};
     }
   }, v.plan_cause);
@@ -78,6 +79,7 @@ inline std::optional<EvaluationEvidence> ParseEvaluationFailure(const nlohmann::
     else if (domain == "LiteralError" && n <= static_cast<unsigned>(LiteralError::kNameSettingProof)) v.plan_cause = static_cast<LiteralError>(n);
     else if (domain == "CallSpreadError" && n <= static_cast<unsigned>(CallSpreadError::kPremise)) v.plan_cause = static_cast<CallSpreadError>(n);
     else if (domain == "EvaluationShapeError" && n <= static_cast<unsigned>(EvaluationShapeError::kMissingShape)) v.plan_cause = static_cast<EvaluationShapeError>(n);
+    else if (domain == "ArrayInitializationError" && n <= static_cast<unsigned>(ArrayInitializationError::kCatchStaging)) v.plan_cause = static_cast<ArrayInitializationError>(n);
     else return {};
   }
   if (j.contains("protocol_context")) {
@@ -116,7 +118,7 @@ inline std::optional<EvaluationEvidence> ParseEvaluationFailure(const nlohmann::
   }
   if(j.contains("for_of")){if(!FailureNumber(j,"for_of",n)||n>static_cast<unsigned>(ForOfIterationError::kWorkLimit))return {};v.for_of=static_cast<ForOfIterationError>(n);}
   if(j.contains("protocol_region")){v.protocol_region=ParseExceptionRegionJson(j["protocol_region"]);if(!v.protocol_region)return {};}
-  if (j.contains("input_check")) { if (!FailureNumber(j,"input_check",n) || n > static_cast<unsigned>(EvaluationInputCheck::kDynamicImportPremise)) return {}; v.input_check = static_cast<EvaluationInputCheck>(n); }
+  if (j.contains("input_check")) { if (!FailureNumber(j,"input_check",n) || n > static_cast<unsigned>(EvaluationInputCheck::kArrayOperandUse)) return {}; v.input_check = static_cast<EvaluationInputCheck>(n); }
   if (!FailureOptionalId(j,"use",v.use) || !FailureOptionalId(j,"value",v.value) ||
       !FailureOptionalId(j,"selection_edge",v.selection_edge) || !FailureOptionalId(j,"expected_consumer",v.expected_consumer) || !FailureOptionalId(j,"actual_consumer",v.actual_consumer)) return {};
   if (j.contains("selection_exit")) { if (!FailureNumber(j,"selection_exit",n) || n > static_cast<unsigned>(SelectionExitReason::kKeepEdge)) return {}; v.selection_exit = static_cast<SelectionExitReason>(n); }

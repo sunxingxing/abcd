@@ -643,17 +643,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
               deferred.insert(deferred.end(), captures->deferred.begin(), captures->deferred.end());
       }
     }
-    std::optional<ArrayInitializationError> array_error;
     const auto host_operations = AvailableHostOperations(&class_scope);
     auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
-        {identity.contract, constants->View(), constants->names, &array_error}, nullptr, deferred, object_definitions,
+        {identity.contract, constants->View(), constants->names}, nullptr, deferred, object_definitions,
         {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations));
     auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
-    if (!evaluation) {
-      if (array_error) return fail_with(Error::kValue, *array_error);
-      return fail_from(Error::kValue, evaluated);
-    }
+    if (!evaluation) return fail_from(Error::kValue, evaluated);
     retain(evaluation->allocated_bytes);
     if (!deferred.empty()) {
       const auto count = deferred.size();
