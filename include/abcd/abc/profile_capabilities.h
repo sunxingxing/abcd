@@ -12,7 +12,10 @@ namespace abcd::abc {
 // docs/reference/openharmony-v7.0-release.lock.json):
 // - runtime_core isa/isa.yaml:109-120: current dynamic version 24.0.0.0
 //   (API 24+); API 18-23 map to 13.0.1.0, API 12-17 to 12.0.6.0;
-//   11.0.0.0/11.0.1.0 are incompatible.
+//   API 11 maps to 11.0.2.0; 11.0.0.0/11.0.1.0 are incompatible.
+// - OpenHarmony-v4.1-Release runtime_core ISA defines 11.0.2.0. All its
+//   public encodings retain their operands and formats in the pinned ISA.
+//   The instruction decoder rejects the later encodings for this profile.
 // - ets_runtime: the interpreter dispatches by opcode only. The file-version
 //   dependent behaviours are JSPandaFile::IsNewVersion (versions above
 //   0.0.0.2) and libpandafile ContainsLiteralArrayInHeader (file.h:546,
@@ -33,6 +36,7 @@ struct ProfileCapabilities {
 
 constexpr ProfileCapabilities CapabilitiesOf(ProfileId profile) {
   switch (profile) {
+    case ProfileId::kDynamic1102:
     case ProfileId::kDynamic1202:
     case ProfileId::kDynamic1206:
       return {true, true, true};
@@ -42,7 +46,6 @@ constexpr ProfileCapabilities CapabilitiesOf(ProfileId profile) {
     // Decoded, but historical lowering is not evidenced against the pinned
     // runtime: semantic recovery stays refused (typed kProfile failure).
     case ProfileId::kDynamic9:
-    case ProfileId::kDynamic1102:
       return {true, false, true};
     case ProfileId::kStatic0107:
     case ProfileId::kUnknown:

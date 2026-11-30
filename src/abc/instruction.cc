@@ -56,6 +56,44 @@ bool IsSupported(ProfileId profile) {
   return false;
 }
 
+// Compare the public encodings in OpenHarmony-v4.1-Release isa/isa.yaml
+// (runtime_core 0bd49e3846601fc9ed673b7ef9e4c40187aeb73e) with the pinned
+// ISA. Only these encodings were added. Reuse the same operand table for the
+// 306 shared encodings. See docs/reference/historical-dynamic-isa.md.
+constexpr bool IsApi11Encoding(Opcode opcode) {
+  switch (opcode) {
+    case Opcode::kDEFINEPROPERTYBYNAME_IMM8_ID16_V8:
+    case Opcode::kCALLTHIS0WITHNAME_IMM8_ID16_V8:
+    case Opcode::kCALLTHIS1WITHNAME_IMM8_ID16_V8_V8:
+    case Opcode::kCALLTHIS2WITHNAME_IMM8_ID16_V8_V8_V8:
+    case Opcode::kCALLTHIS3WITHNAME_IMM8_ID16_V8_V8_V8_V8:
+    case Opcode::kCALLTHISRANGEWITHNAME_IMM8_IMM8_ID16_V8:
+    case Opcode::kWIDE_CALLTHISRANGEWITHNAME_PREF_IMM16_ID16_V8:
+    case Opcode::kCALLRUNTIME_LDSENDABLEEXTERNALMODULEVAR_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_WIDELDSENDABLEEXTERNALMODULEVAR_PREF_IMM16:
+    case Opcode::kCALLRUNTIME_NEWSENDABLEENV_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_WIDENEWSENDABLEENV_PREF_IMM16:
+    case Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM4_IMM4:
+    case Opcode::kCALLRUNTIME_STSENDABLEVAR_PREF_IMM8_IMM8:
+    case Opcode::kCALLRUNTIME_WIDESTSENDABLEVAR_PREF_IMM16_IMM16:
+    case Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM4_IMM4:
+    case Opcode::kCALLRUNTIME_LDSENDABLEVAR_PREF_IMM8_IMM8:
+    case Opcode::kCALLRUNTIME_WIDELDSENDABLEVAR_PREF_IMM16_IMM16:
+    case Opcode::kCALLRUNTIME_ISTRUE_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_ISFALSE_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_LDLAZYMODULEVAR_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_WIDELDLAZYMODULEVAR_PREF_IMM16:
+    case Opcode::kCALLRUNTIME_LDLAZYSENDABLEMODULEVAR_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_WIDELDLAZYSENDABLEMODULEVAR_PREF_IMM16:
+    case Opcode::kCALLRUNTIME_SUPERCALLFORWARDALLARGS_PREF_V8:
+    case Opcode::kCALLRUNTIME_LDSENDABLELOCALMODULEVAR_PREF_IMM8:
+    case Opcode::kCALLRUNTIME_WIDELDSENDABLELOCALMODULEVAR_PREF_IMM16:
+      return false;
+    default:
+      return true;
+  }
+}
+
 std::uint64_t ExtractBits(std::span<const std::uint8_t> bytes,
                           std::uint16_t offset, std::uint8_t width) {
   std::uint64_t value = 0;
@@ -92,6 +130,8 @@ InstructionResult DecodeInstruction(std::span<const std::uint8_t> remaining,
   if (ordinal == kInvalidInstructionOrdinal)
     return InstructionError::kInvalidOpcode;
   const InstructionSpec* spec = &kInstructionSpecs[ordinal];
+  if (profile == ProfileId::kDynamic1102 && !IsApi11Encoding(spec->opcode))
+    return InstructionError::kInvalidOpcode;
   if (remaining.size() < spec->size) return InstructionError::kTruncated;
   if (spec->operand_count > kMaxInstructionOperands)
     return InstructionError::kInvalidEncoding;

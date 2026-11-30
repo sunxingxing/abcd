@@ -171,6 +171,7 @@ async function recover(name, source, api, level) {
     `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
   execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  if (api === 11) assert.deepEqual(manifest.abc_version, [11, 0, 2, 0]);
   const record = manifest.records.find(item => item.source_status !== 2);
   assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
   return load(readFileSync(join(output, record.source), 'utf8'));
@@ -183,7 +184,7 @@ try {
       try {${body}} catch (error) { return host.fail(error); }
     }`;
     const original = await load(source);
-    for (const api of [13, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [11, 13, 18, 24]) for (const level of [0, 2]) {
       const recovered = await recover(name, source, api, level);
       const failures = [undefined, 'flag', 'left', 'right', 'a', 'b', 'observe', 'c', 'd', 'convert'];
       for (const flag of [false, true]) for (const left of [undefined, null, false, 0, 'left']) {

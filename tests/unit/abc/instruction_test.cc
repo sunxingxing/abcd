@@ -31,6 +31,8 @@ int main() {
   using abcd::abc::DecodedInstruction;
   using abcd::abc::InstructionError;
   using abcd::abc::OperandKind;
+  using abcd::abc::Opcode;
+  using abcd::abc::ProfileId;
   const auto no_operands = Decode(std::array<std::uint8_t, 1>{0x00});
   Check(std::holds_alternative<DecodedInstruction>(no_operands));
   Check(std::get<DecodedInstruction>(no_operands).size == 1);
@@ -103,6 +105,7 @@ int main() {
                                          abcd::abc::ProfileId::kStatic0107)) ==
         InstructionError::kUnsupportedProfile);
 
+  std::size_t api11_encodings = 0;
   for (const EncodingCase encoding : kEncodingCases) {
     std::array<std::uint8_t, abcd::abc::kMaxInstructionBytes> bytes{};
     bytes[0] = static_cast<std::uint8_t>(encoding.opcode);
@@ -114,6 +117,25 @@ int main() {
                                      abcd::abc::ProfileId::kDynamic1206);
     Check(std::holds_alternative<DecodedInstruction>(valid));
     Check(std::get<DecodedInstruction>(valid).size == encoding.size);
+    const auto api11 = abcd::abc::DecodeInstruction(
+        std::span(bytes).first(encoding.size), ProfileId::kDynamic1102);
+    switch (static_cast<Opcode>(encoding.opcode)) {
+      case Opcode::kCALLTHIS0WITHNAME_IMM8_ID16_V8:
+      case Opcode::kWIDE_CALLTHISRANGEWITHNAME_PREF_IMM16_ID16_V8:
+      case Opcode::kCALLRUNTIME_LDLAZYMODULEVAR_PREF_IMM8:
+        Check(std::get_if<InstructionError>(&api11) &&
+              std::get<InstructionError>(api11) == InstructionError::kInvalidOpcode);
+        break;
+      default:
+        break;
+    }
+    if (const auto* decoded = std::get_if<DecodedInstruction>(&api11)) {
+      ++api11_encodings;
+      Check(decoded->opcode == static_cast<Opcode>(encoding.opcode));
+      Check(decoded->size == encoding.size);
+    } else {
+      Check(std::get<InstructionError>(api11) == InstructionError::kInvalidOpcode);
+    }
     for (std::size_t length = 0; length < encoding.size; ++length) {
       const auto truncated = abcd::abc::DecodeInstruction(
           std::span(bytes).first(length), abcd::abc::ProfileId::kDynamic1206);
@@ -121,6 +143,8 @@ int main() {
             InstructionError::kTruncated);
     }
   }
+  // Complete public inventory in OpenHarmony-v4.1-Release isa/isa.yaml.
+  Check(api11_encodings == 306);
 
   std::array<bool, UINT16_MAX + 1> valid_opcodes{};
   for (const EncodingCase encoding : kEncodingCases) {
