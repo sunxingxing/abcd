@@ -1731,6 +1731,10 @@ class TreePrinter {
       if (Tree().conditional_binding_join) {
         Append("/* INCOMPLETE: lexical binding after caught iterator close, input PC ");
         Append(std::to_string(Tree().conditional_binding_join->join.value));
+        if (const auto access = Tree().close_frame_entry_access) {
+          Append(". A close path accesses the module entry environment at input PC ");
+          Append(std::to_string(access->value));
+        }
         Append(". */");
       } else {
         Append("/* INCOMPLETE: partial decompilation; not executable-equivalent. */");

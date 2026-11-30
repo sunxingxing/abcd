@@ -98,9 +98,53 @@ std::optional<ExceptionNodeId> Commit(const ValueProgram& graph, const ValueOp& 
   return graph.phases[def->commit->value].input;
 }
 
+std::optional<std::uint32_t> ModuleCreatorFrames(const ExternalFamilyCapture& parent) {
+  const auto creator = parent.creator;
+  if (!parent.source.tree.module_entry || parent.source.tree.tree.method != creator.Method()) return {};
+  const auto creation = parent.source.creation;
+  const auto& graph = creator.Graph();
+  if (creation.value >= graph.ops.size()) return {};
+  const auto* operation = std::get_if<ValueClassCreation>(&graph.ops[creation.value].operation);
+  if (!operation || operation->kind != abc::ClassKind::kOrdinary) return {};
+  // The pinned GenerateProgram passes GlobalEnv to the module function.
+  // Ordinary ClassCreation captures its current chain unchanged. Its final
+  // parent is therefore outside the LexicalEnv chain used by LD/STLEXVAR.
+  const auto chain = creator.CaptureChainAt(creation);
+  if (!chain || chain->outer.value) return {};
+  return chain->locals;
+}
+
+std::optional<abc::CodeOffset> FindModuleEntryAccess(const ExceptionFlow& flow,
+    std::span<const EnvironmentCaptureTransitionSite> sites,
+    const ExternalFamilyCapture& parent, TreeCheckBudget& budget) {
+  const auto creator_frames = ModuleCreatorFrames(parent);
+  if (!creator_frames) return {};
+  std::optional<abc::CodeOffset> entry_access;
+  std::uint32_t closest = UINT32_MAX;
+  for (const auto& site : sites) {
+    budget.Step();
+    const auto* chain = site.after_transition.Witness();
+    if (!chain || site.after_transition.hops >= closest) continue;
+    const auto& insn = flow.instructions[flow.nodes[site.phase.value].instruction.value];
+    const auto* load = std::get_if<LexicalLoad>(&insn.operation);
+    const auto* store = std::get_if<LexicalStore>(&insn.operation);
+    if (!load && !store) continue;
+    const auto depth = load ? load->address.depth.value : store->address.depth.value;
+    if (depth >= chain->locals &&
+        std::uint64_t{chain->outer.value} + depth - chain->locals >= *creator_frames) {
+      // Every retained witness extends earlier witnesses. Prefer the first
+      // invalid access along a retained path, even across a loop backedge.
+      entry_access = insn.origin.value_or(insn.pc);
+      closest = site.after_transition.hops;
+    }
+  }
+  return entry_access;
+}
+
 bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
                    const OriginalFlow& original, std::vector<SourceRead>& reads,
-                   std::vector<StmtId>& returns, TreeCheckBudget& budget) {
+                   std::vector<StmtId>& returns, const ExternalFamilyCapture& parent,
+                   std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   const auto& graph = method.Phases().Graph();
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
   const auto& canonical = original.canonical_values;
@@ -175,18 +219,24 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
       blocked.push_back(*commit);
     }
   }
-  auto traced = ProveEnvironmentCaptureTransition(flow, transitions, blocked, observations, budget.Remaining(), inactive);
-  const auto* proof = std::get_if<EnvironmentCaptureTransitionProof>(&traced);
-  if (!proof) return false;
-  budget.Admit(proof->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
-  budget.Step(proof->work);
+  auto traced = AnalyzeEnvironmentCaptureTransitions(flow, transitions, blocked, observations, budget.Remaining(), inactive);
+  const auto* trace = std::get_if<EnvironmentCaptureTransitions>(&traced);
+  if (!trace) return false;
+  budget.Admit(trace->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
+  budget.Step(trace->work);
+  if (!trace->exact) {
+    entry_access = FindModuleEntryAccess(flow, trace->sites, parent, budget);
+    return false;
+  }
   if (!TraceMarkers(flow, routes, *original.iterations, tree, returns, budget)) return false;
-  Reserve(reads, proof->sites.size(), budget);
-  for (const auto& site : proof->sites) {
+  Reserve(reads, trace->sites.size(), budget);
+  for (const auto& site : trace->sites) {
     budget.Step();
-    if (!site.after_transition) continue;
+    const auto* after = site.after_transition.Fixed();
+    if (!after) continue;
+    const auto* before = site.before_transition.Fixed();
     const auto n = site.phase.value;
-    if (!phases[n] || !site.before_transition) return false;
+    if (!phases[n] || !before) return false;
     const auto id = *phases[n];
     const auto* load = std::get_if<ValueLexicalLoad>(&graph.ops[id.value].operation);
     const auto& ref = original.cells->references[id.value];
@@ -196,12 +246,12 @@ bool ReadSelection(const FilePhasedFunction& method, const FunctionTree& tree,
     const auto* captured = std::get_if<CapturedDepth>(&binding.storage.environment);
     const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[ref->expression.value].expression);
     if (!captured || !symbol || symbol->symbol != binding.binding || addr.slot.value != binding.storage.slot.value ||
-        addr.depth.value < site.before_transition->locals || addr.depth.value < site.after_transition->locals) return false;
+        addr.depth.value < before->locals || addr.depth.value < after->locals) return false;
     const auto depth = [&](const CaptureChain& chain) {
       return std::uint64_t{chain.outer.value} + addr.depth.value - chain.locals;
     };
-    const auto shifted = depth(*site.after_transition);
-    if (depth(*site.before_transition) != captured->value || shifted > UINT32_MAX ||
+    const auto shifted = depth(*after);
+    if (depth(*before) != captured->value || shifted > UINT32_MAX ||
         (routes[n].reached & ~(kBefore | kAfter))) return false;
     routes[n].selected_read = true;
     reads.push_back({ref->expression, {{static_cast<std::uint32_t>(shifted)}, addr.slot}});
@@ -377,11 +427,13 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
 }  // namespace
 
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
-    const FunctionTree& tree, const TreeFlow& flow, const ExternalFamilyCapture& parent, TreeCheckBudget& budget) {
+    const FunctionTree& tree, const TreeFlow& flow, const ExternalFamilyCapture& parent,
+    std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
   if (!tree.conditional_binding_join || !flow.original || !flow.original->iterations) return {};
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
-  if (!ReadSelection(method, tree, *flow.original, reads, selection.returns, budget) ||
+  if (!ReadSelection(method, tree, *flow.original, reads, selection.returns,
+          parent, entry_access, budget) ||
       !ProveCreatorCells(parent, reads, selection, budget)) return {};
   const auto before = budget.ActiveBytes();
   auto proof = std::allocate_shared<CloseFrameSelection>(RecoveryAllocator<CloseFrameSelection>{budget},

@@ -570,6 +570,7 @@ struct FunctionTree {
   // It cannot certify lexical reads after a caught iterator-close failure.
   std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
   std::shared_ptr<const CloseFrameSelection> close_frame_selection;
+  std::optional<abc::CodeOffset> close_frame_entry_access;
   // Block-indexed physical slot order for native Ark lexical capture.
   std::vector<std::vector<SymbolId>> native_capture_slots;
   std::optional<ScopeId> module_scope;

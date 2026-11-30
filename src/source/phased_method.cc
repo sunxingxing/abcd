@@ -372,24 +372,29 @@ std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlo
     scratch.Step();
     observations.push_back({binding.instruction});
   }
-  auto traced = ProveEnvironmentCaptureTransition(flow, transitions, {}, observations, scratch.Remaining(), inactive);
-  const auto* proof = std::get_if<EnvironmentCaptureTransitionProof>(&traced);
+  auto traced = AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, observations, scratch.Remaining(), inactive);
+  const auto* proof = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!proof) return {};
   scratch.Admit(proof->sites.capacity(), sizeof(EnvironmentCaptureTransitionSite));
   scratch.Step(proof->work);
+  if (!proof->exact) {
+    owner.Step(scratch.Work());
+    return {};
+  }
 
   std::vector<CloseCaptureDemand> reads;
   reserve(reads, proof->sites.size());
   for (std::size_t i = 0; i < proof->sites.size(); ++i) {
     scratch.Step();
     const auto& site = proof->sites[i];
-    if (!site.after_transition) continue;
+    const auto* after = site.after_transition.Fixed();
+    if (!after) continue;
     const auto& insn = flow.instructions[flow.nodes[site.phase.value].instruction.value];
     const auto* load = std::get_if<LexicalLoad>(&insn.operation);
     const auto* store = std::get_if<LexicalStore>(&insn.operation);
     if (!load && !store) return {};
     const auto& address = load ? load->address : store->address;
-    const auto [locals, outer] = *site.after_transition;
+    const auto [locals, outer] = *after;
     if (address.depth.value < locals) continue;
     const auto selected = std::uint64_t{outer.value} + address.depth.value - locals;
     const auto* nominal = std::get_if<CapturedDepth>(&view.Bindings()[i].binding.environment);

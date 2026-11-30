@@ -1061,7 +1061,8 @@ class FamilyTrees {
       if(!class_plans.creators.empty() && class_plans.creators[i]){
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
         Require(ClassStackAvailable(), FamilyTreeError::kResourceLimit);
-        const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried};
+        const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried,
+            context.IsModuleEntry()};
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_,left_);
         if(const auto* error=std::get_if<FamilyTreeFailure>(&finished))throw *error;
         account_finished_classes(std::get<CreatorClassCost>(finished));
@@ -1234,7 +1235,8 @@ class FamilyTrees {
       if (constructed.tree.conditional_binding_join && external && i == family.kRoot.value) {
         TreeCheckBudget budget(left_);
         try {
-          constructed.tree.close_frame_selection = ProveCloseFrameSelection(*phase, constructed.tree, flow, *external, budget);
+          constructed.tree.close_frame_selection = ProveCloseFrameSelection(
+              *phase, constructed.tree, flow, *external, constructed.tree.close_frame_entry_access, budget);
         } catch (TreeStructureError failure) {
           if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
         }
