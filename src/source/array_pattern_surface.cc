@@ -79,6 +79,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
+      std::uint32_t discard_count = 0;
       std::uint32_t j = i + 1;
       for (; j < block->child_count; ++j) {
         budget.Step();
@@ -93,7 +94,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             const auto storage = bindings.Storage(*current->target);
             distinct &= !bound[storage.value];
             bound[storage.value] = 1;
-          }
+          } else ++discard_count;
           out.targets.push_back({member, current->target});
           continue;
         }
@@ -112,8 +113,10 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         continue;
       }
       ArrayPatternSurface surface{acquire, *close, acquisition->operand, first,
-          static_cast<std::uint32_t>(out.targets.size() - first), {}};
+          static_cast<std::uint32_t>(out.targets.size() - first), discard_count, {}};
       if (declared) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
+      else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;
+      out.needs_discard_bindings |= discard_count != 0;
       out.statements[acquire.value] = static_cast<std::uint32_t>(out.patterns.size());
       out.patterns.push_back(surface);
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {

@@ -363,15 +363,20 @@ class PatternParser {
     }
     return *replay_->dispatch;
   }
-  ArrayPatternAliases ReplayAliases() {
-    return {replay_->AliasesBefore(body_, frame_, begin_), registers_, retained_writes_};
+  ArrayPatternAliases ReplayAliases(std::span<const abc::RegisterId> replaced) {
+    return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_};
   }
   void ReplayClose(PatternMatch& match) {
-    const auto aliases = ReplayAliases();
-    std::erase_if(abrupt_aliases_, [&](const auto& alias) { return aliases.Invalidated(alias.origin); });
+    const auto normal = ReplayAliases(match.normal_writes);
+    const auto abrupt = ReplayAliases(registers_);
+    // Each replayed step proves its own abrupt aliases at the actual rethrow.
+    // A change exclusive to a failing step cannot reach a later normal step
+    // and cannot invalidate the external version saved before that failure.
+    std::erase_if(abrupt_aliases_, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
     const auto& dispatch = Dispatch();
     const auto proof = ProveArrayPatternClose(body_, frame_, names_, dispatch,
-        {next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, aliases, abrupt_aliases_}, replay_->memory.Available());
+        {next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, normal, abrupt, abrupt_aliases_},
+        replay_->memory.Available());
     Require(proof.has_value());
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
@@ -402,7 +407,7 @@ class PatternParser {
     const auto* following = jump->target == outer_.end ? nullptr : RegionAt(jump->target, true);
     const bool next_step = following && following->end < outer_.end;
     const auto& dispatch = Dispatch();
-    const auto aliases = ReplayAliases();
+    const auto aliases = ReplayAliases(match.normal_writes);
     const auto proof = ProveArrayPatternStep(body_, frame_, names_, dispatch,
         {next_, end, Target(region), Target(outer_), iterator(), method_, done_, closed_, jump->target != outer_.end, aliases},
         replay_->memory.Available());

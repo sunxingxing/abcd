@@ -145,8 +145,9 @@ class CloseReplay {
     if (route == Route::kStepError) {
       const auto origin = ArrayPatternAliasOrigin(input_.abrupt_aliases, reg);
       if (origin != reg) return {Kind::kExternal, origin};
+      return {Kind::kExternal, input_.abrupt_incoming.Origin(reg)};
     }
-    return {Kind::kExternal, input_.aliases.Origin(reg)};
+    return {Kind::kExternal, input_.normal_aliases.Origin(reg)};
   }
   Value Read(abc::RegisterId reg) const {
     const auto found = slots_.find(reg);

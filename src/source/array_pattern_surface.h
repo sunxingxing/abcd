@@ -7,22 +7,23 @@ namespace abcd::source {
 class TreeCheckBudget;
 struct ArrayPatternTarget {
   StmtId statement;
-  // Absent: elision (the step result is never read).
+  // Absent: the printer supplies private storage to preserve IteratorValue.
   std::optional<SymbolId> symbol;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of retained ExpressionStmts in one block (array-patterns.md). It prints as
-// native `[t_0, , t_n] = e` or, when every bound target is a declaration
+// native `[t_0, t_1, t_n] = e` or, when every bound target is a declaration
 // initializer, as one `let`/`const` pattern declaration at the acquire.
 struct ArrayPatternSurface {
   StmtId acquire, close;
   ExprId iterable;
-  std::uint32_t first_target = 0, target_count = 0;
+  std::uint32_t first_target = 0, target_count = 0, discard_count = 0;
   std::optional<DeclarationKind> declaration;
 };
 struct ArrayPatternSurfaces {
   std::vector<ArrayPatternSurface> patterns;
   std::vector<ArrayPatternTarget> targets;
+  bool needs_discard_bindings = false;
   // Statement indexed: acquire statement -> pattern; folded step/close members.
   std::vector<std::optional<std::uint32_t>> statements;
   std::vector<std::uint8_t> members;

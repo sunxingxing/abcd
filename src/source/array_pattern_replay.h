@@ -80,15 +80,15 @@ class ArrayPatternIncomingAliases {
   std::optional<Version> accumulator_;
 };
 
-// Borrow the index derived before acquisition. A replay may use a fact only
-// while no earlier folded step or retained binding has replaced either slot.
+// Borrow the index derived before acquisition. An incoming fact is usable
+// only if neither slot can be replaced on the paths reaching this replay.
 struct ArrayPatternAliases {
   const ArrayPatternIncomingAliases& incoming;
-  std::span<const abc::RegisterId> protocol;
+  std::span<const abc::RegisterId> replaced;
   const std::pmr::set<abc::RegisterId>& retained_writes;
 
   bool Invalidated(abc::RegisterId reg) const {
-    return std::find(protocol.begin(), protocol.end(), reg) != protocol.end() ||
+    return std::find(replaced.begin(), replaced.end(), reg) != replaced.end() ||
         retained_writes.contains(reg);
   }
   abc::RegisterId Origin(abc::RegisterId slot) const {

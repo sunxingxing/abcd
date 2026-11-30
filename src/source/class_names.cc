@@ -55,7 +55,15 @@ class NamePlan {
       }
     }
     if (candidates_.empty()) {
-      ClassNames result;result.scope=scope_;result.allocated_bytes=budget_.Bytes();result.work=budget_.Work();return result;
+      ClassNames result;
+      result.scope = scope_;
+      for (const auto& plan : supplied_) {
+        budget_.Step();
+        needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
+      }
+      if (needs_array_discards_) AssignPrivateNames(result);
+      result.allocated_bytes = budget_.Bytes(); result.work = budget_.Work();
+      return result;
     }
     if (ownership_ == Ownership::kPrinted) {
       // Borrow the printing owner's immutable projection. Nested class bodies
@@ -75,10 +83,12 @@ class NamePlan {
         if(found!=supplied.end()&&(*found)->tree==&tree) {
           RequireTree(!trees_[i].original||(*found)->original==trees_[i].original,Error::kOwnership);
           projections_[i]=&(*found)->bindings;
+          needs_array_discards_ |= (*found)->array_patterns.needs_discard_bindings;
         }
         else {
           prepared_[i]=Consume(PrepareSourceVariables(tree,budget_.Remaining(),trees_[i].original));
           projections_[i]=&prepared_[i].bindings;
+          needs_array_discards_ |= prepared_[i].array_patterns.needs_discard_bindings;
         }
       }
     }
@@ -152,7 +162,7 @@ class NamePlan {
     else Push(EnterClass{Find(*root_class), {}});
     while (pending_) { budget_.Step(); const auto task = tasks_[--pending_]; std::visit([&](auto at) { Walk(at); }, task); }
     ClassNames result;result.scope=scope_;
-    if (needs_sendable_storage_ || needs_sendable_reference_) AssignSendableTypeNames(result);
+    if (needs_sendable_storage_ || needs_sendable_reference_ || needs_array_discards_) AssignPrivateNames(result);
     budget_.Array(result.entries, candidates_.size());
     for (std::size_t i = 0; i < candidates_.size(); ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
@@ -237,32 +247,39 @@ class NamePlan {
         Grow(trees_, TreeView{&tree.instance_fields->Tree(), tree.instance_fields->Flow().original.get()});
     }
   }
-  void AssignSendableTypeNames(ClassNames& result) {
+  template <class Text> void ReserveNumber(const Text& name, std::string_view prefix, char separator,
+      std::vector<std::size_t>& used) {
+    if (name.size() <= prefix.size()) return;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+      budget_.Step(); if (name[i] != prefix[i]) return;
+    }
+    auto at = prefix.size();
+    std::size_t number = 0;
+    for (; at < name.size() && name[at] != separator; ++at) {
+      budget_.Step();
+      if (name[at] < '0' || name[at] > '9') return;
+      if (at > prefix.size() && name[prefix.size()] == '0') return;
+      const auto digit = static_cast<std::size_t>(name[at] - '0');
+      if (number > (std::numeric_limits<std::size_t>::max() - digit) / 10) return;
+      number = number * 10 + digit;
+    }
+    if (at != prefix.size() && (at == name.size()) == (separator == '\0')) Grow(used, number);
+  }
+  void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
-    std::vector<std::size_t> used;
+    std::vector<std::size_t> sendable, discards;
     bool reference_shadowed = false;
     const auto remember = [&]<class Text>(const Text& name) {
-      constexpr auto prefix = kSendableStorageNamespace;
       budget_.Step();
       if (needs_sendable_reference_ && !reference_shadowed && name.size() == kSendableReferenceName.size()) {
         budget_.Step(kSendableReferenceName.size());
         reference_shadowed = std::ranges::equal(name, kSendableReferenceName);
       }
-      if (name.size() <= prefix.size()) return;
-      for (std::size_t i = 0; i < prefix.size(); ++i) {
-        budget_.Step(); if (name[i] != prefix[i]) return;
-      }
-      if (name.size() > prefix.size() + 1 && name[prefix.size()] == '0') return;
-      std::size_t number = 0;
-      for (std::size_t i = prefix.size(); i < name.size(); ++i) {
-        budget_.Step();
-        if (name[i] < '0' || name[i] > '9') return;
-        const auto digit = static_cast<std::size_t>(name[i] - '0');
-        if (number > (std::numeric_limits<std::size_t>::max() - digit) / 10) return;
-        number = number * 10 + digit;
-      }
-      Grow(used, number);
+      if (needs_sendable_storage_ || needs_sendable_reference_)
+        ReserveNumber(name, kSendableStorageNamespace, '\0', sendable);
+      if (needs_array_discards_)
+        ReserveNumber(name, kDiscardedPatternElement, '_', discards);
     };
     for (const auto& view : trees_) for (const auto& name : view.tree->names) remember(name);
     for (const auto& candidate : candidates_) remember(candidate.definition->name);
@@ -277,21 +294,41 @@ class NamePlan {
       remember(scope_->self_binding);
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
+      if (needs_array_discards_) {
+        if (scope_->realm_binding) remember(scope_->realm_binding->name);
+        if (scope_->symbol_binding) remember(scope_->symbol_binding->name);
+        if (scope_->argument_snapshot_binding) remember(scope_->argument_snapshot_binding->name);
+        if (scope_->receiver_call_binding) remember(scope_->receiver_call_binding->name);
+        if (scope_->construct_apply_binding) remember(scope_->construct_apply_binding->name);
+        if (scope_->iterator_bindings) {
+          remember(scope_->iterator_bindings->acquire);
+          remember(scope_->iterator_bindings->check_object);
+        }
+      }
     }
     result.sendable_reference_types = needs_sendable_reference_;
-    if (!needs_sendable_storage_ && !reference_shadowed) return;
-    std::sort(used.begin(), used.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
-    std::size_t name = 0;
-    auto reserved = used.begin();
-    const auto next_name = [&] {
-      while (reserved != used.end() && *reserved <= name) {
+    const auto sort = [&](auto& used) {
+      std::sort(used.begin(), used.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
+    };
+    const auto next_name = [&](auto& reserved, auto end, std::size_t& name) {
+      while (reserved != end && *reserved <= name) {
         budget_.Step();
         if (*reserved++ == name) ++name;
       }
       return name++;
     };
-    if (needs_sendable_storage_) result.sendable_storage_namespace = next_name();
-    if (reference_shadowed) result.sendable_reference_alias = next_name();
+    if (needs_array_discards_) {
+      sort(discards);
+      auto reserved = discards.begin();
+      std::size_t name = 0;
+      result.discarded_pattern_group = next_name(reserved, discards.end(), name);
+    }
+    if (!needs_sendable_storage_ && !reference_shadowed) return;
+    sort(sendable);
+    std::size_t name = 0;
+    auto reserved = sendable.begin();
+    if (needs_sendable_storage_) result.sendable_storage_namespace = next_name(reserved, sendable.end(), name);
+    if (reference_shadowed) result.sendable_reference_alias = next_name(reserved, sendable.end(), name);
   }
   bool Less(std::u16string_view a, std::u16string_view b) {
     budget_.Step(std::min(a.size(), b.size()) + 1); return a < b;
@@ -467,6 +504,7 @@ class NamePlan {
   std::optional<std::size_t> tail_;
   std::size_t pending_ = 0, depth_ = 0;
   bool needs_sendable_storage_ = false;
+  bool needs_array_discards_ = false;
   bool needs_sendable_reference_ = false;
 };
 template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {

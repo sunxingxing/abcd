@@ -250,6 +250,7 @@ class TreePrinter {
     Array(Result().statement_extents, Tree().statements.size());
     Array(Result().anchors, Tree().anchors.size());
     PrepareAnchors();
+    if (Variables().array_patterns.needs_discard_bindings) PrepareClassNames();
     switch (function_->ClassCreation()->placement) {
       case abc::ClassPlacement::kStatic: Append("static "); break;
       case abc::ClassPlacement::kPrototype: break;
@@ -2448,6 +2449,11 @@ class TreePrinter {
       const bool snapshot=std::holds_alternative<SymbolExpr>(Tree().expressions[excluded_key.value].expression);
       Push(std::string_view(snapshot?")]":"]"));Push(ExpressionOperand{excluded_key,{ExpressionGrammar::kAssignmentValue}});Push(std::string_view(snapshot?"[(0, ":"["));}
   }
+  void DiscardedPatternElement(std::uint32_t index) {
+    const auto group = Names().discarded_pattern_group;
+    if (!group) throw Error::kUnsupportedContext;
+    Append(kDiscardedPatternElement); Numeric(*group); Append("_"); Numeric(index);
+  }
   void StatementNode(ExpressionStmt node, Statement at) {
     if (const auto* created = std::get_if<ClassExpr>(&Tree().expressions[node.expression.value].expression);
         created && created->definition && created->definition->sendable_module_declaration) {
@@ -2458,6 +2464,22 @@ class TreePrinter {
     if(!Variables().array_patterns.statements.empty()&&Variables().array_patterns.statements[at.id.value]) {
       const auto& patterns=Variables().array_patterns;
       const auto& pattern=patterns.patterns[*patterns.statements[at.id.value]];
+      const bool local_discards = pattern.discard_count && !pattern.declaration;
+      if (local_discards) {
+        // Real assignment targets still refer to their outer bindings. Each
+        // additional target is a private, initialized writable local.
+        Append("{ let ");
+        bool first = true;
+        for (std::uint32_t k = 0; k < pattern.target_count; ++k) {
+          Step();
+          const auto index = pattern.first_target + k;
+          if (patterns.targets[index].symbol) continue;
+          if (!first) Append(", ");
+          DiscardedPatternElement(index);
+          first = false;
+        }
+        Append("; ");
+      }
       // Folded step/close statements keep their origins at the following
       // boundary; this acquisition owns the native pattern text.
       BeginExpression(node.expression);
@@ -2469,10 +2491,9 @@ class TreePrinter {
         Step();
         if(k) Append(", ");
         if(const auto symbol=patterns.targets[pattern.first_target+k].symbol) Name(*symbol);
-        // A trailing elision needs its own comma: `[a, ,]` has two elements.
-        else if(k+1==pattern.target_count) Append(",");
+        else DiscardedPatternElement(pattern.first_target + k);
       }
-      Push(std::string_view(";"));
+      Push(std::string_view(local_discards ? "; }" : ";"));
       Push(ExpressionOperand{pattern.iterable,{ExpressionGrammar::kAssignmentValue}});
       Push(std::string_view("] = "));
       return;

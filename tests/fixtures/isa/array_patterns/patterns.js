@@ -12,3 +12,10 @@ export function looped(source) {
   return total;
 }
 export async function awaited(p) { const [a, b] = await p; return a + b; }
+export const $discardedElement0_1 = 73;
+export function assignedHoles(p, repeat) {
+  let a = 1;
+  while (repeat()) { [a, ,] = p; }
+  return [a, $discardedElement0_1];
+}
+export function discarded(p) { const [, ,] = p; return $discardedElement0_1; }

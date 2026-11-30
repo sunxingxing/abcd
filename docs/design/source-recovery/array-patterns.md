@@ -20,7 +20,9 @@ es2panda `compiler/base/destructuring.cpp` `GenArray` and
    next; ldobjbyname "value"; sta result; jmp end; noClose: ldundefined; jmp end`
    whose handler is `sta result; ldtrue; sta done; lda result; throw`. Then the
    element's default (`BranchIfStrictUndefined` …) and its target `SetValue`.
-   A hole is a bare `Step`.
+   A hole is a bare `Step`. The pinned frontend calls the same
+   `DestructuringIterator::Step` for omitted and bound elements. It reads
+   `IteratorValue` on a nonexhausted result in both cases.
 3. Context end: normal completion `lda done; istrue; jnez end; Close(false)`;
    its handler `sta result; lda done; istrue; jnez rethrow; Close(true);
    rethrow: lda result; throw`.
@@ -43,8 +45,9 @@ left the iterator not done. Under these conditions the protocol is
     v_k = Step(r)          // one IteratorStep with done tracking (may throw)
     Close(r)               // IteratorClose(normal) unless done (may throw)
 
-with the binding stores of each `v_k` in between, which is exactly native
-`[t0, …, tn] = rhs`.
+with the binding stores of each `v_k` in between. Native `[t0, …, tn] = rhs`
+represents this sequence when each step has a binding target, including a
+private binding when its result is discarded.
 
 `NormalizeArrayPatterns` (source layer, like `NormalizeGenerator`) matches the
 exact pinned sequence with register-slot discipline, string keys resolved from
@@ -87,10 +90,12 @@ identities of saved registers. Branch targets, handlers, suspension and unknown
 effects end the corresponding facts. An identity whose representative has been
 overwritten cannot discharge a restore. The acquisition can omit a copy only when it leaves
 both the register and accumulator unchanged. Step replay borrows the same
-identities, invalidates facts affected by earlier writes and retains any changed
-values for liveness. At the shared catch entry, close replay may also use the
-snapshot identities proved by every throwing outcome of every step. A restore
-of an outer-frame slot is removable only when the original value is preserved.
+identities and retains any changed values for liveness. Only a write reaching
+the next normal step invalidates the incoming identity there. At the shared
+catch entry, close replay first uses snapshot identities proved by every
+throwing outcome of every step. Other incoming facts conservatively account
+for writes on either completion. A restore of an outer-frame slot is removable
+only when the original value is preserved.
 The raw CFG still supplies interior entry and enclosing catch checks. Replay uses a
 constant number of protocol outcomes and indexed lookups over each region.
 Exit liveness reuses a bounded register bitset and walks CFG predecessors only
@@ -118,9 +123,15 @@ in one block, `r = Acquire(e)`, then each `t_k = Step(r)` / `Step(r)`, then
 `Close(r)`, none of them omitted, moved, replaced or printed in a loop header.
 Since nothing else executes between those statements and the targets are local
 bindings, the run is exactly `[t_0, …, t_n] = e` under the approved premise.
-It prints as an assignment pattern, or as one declaration when every bound
-target is a `let`/`const` initializer of distinct storage (`const` only if all
-are `const`). Any other run leaves its nodes unprintable (typed refusal).
+Each discarded step gets a private name through the existing family naming
+plan. ECMAScript elision skips `IteratorValue`, so printing a comma would lose
+the Ark getter and its exceptional completion. The targets print as one
+declaration when every bound target is a `let`/`const` initializer of distinct
+storage (`const` only if all are `const`). With existing assignment targets,
+a private block supplies initialized `let` bindings for discarded steps.
+The name plan reserves the generated prefix against existing names in the
+family and its enclosure. Any other run leaves its nodes unprintable (typed
+refusal).
 
 ## Protocol coordinate composition (2026-10-26)
 
