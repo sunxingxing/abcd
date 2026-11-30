@@ -962,9 +962,11 @@ class OperandCheck {
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
               property.name_setting == operation.name_setting, Error::kOperator);
           const bool late_key = HasLateComputedKey(evaluation_.literals ? &*evaluation_.literals : nullptr, current_);
-          RequireMeaning(property.key_coercion == (late_key ? PropertyKeyCoercion::kAfterValue :
-                         PropertyKeyCoercion::kBeforeValue) &&
-              (!late_key || (definition && constants_.ark_recompile)), Error::kOperator);
+          const auto coercion = !late_key ? PropertyKeyCoercion::kBeforeValue :
+              constants_.ark_recompile ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
+          RequireMeaning(property.key_coercion == coercion &&
+              (!late_key || (definition && (constants_.ark_recompile || ObjectSpreads(tree_.identity.contract)))),
+              Error::kOperator);
           original_.operations[i].intrinsic_property = property_id;
           const auto previous = input_position_;
           input_position_ = InputPosition::kInitializer;

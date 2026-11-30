@@ -978,3 +978,32 @@ O0 and O2 fixture covers signed zero, other primitive lengths, BigInt,
 effectful and throwing numeric coercion, getter and proxy order, original
 exception identity, consumer receiver, and descriptors under an inherited
 indexed setter.
+## Computed data definitions with post-value key coercion
+
+`DEFINEFIELDBYVALUE` receives an already evaluated key and value. A computed
+property in standard JavaScript converts the key before evaluating the value.
+When `LiteralPlan` establishes observable post-value conversion, the source
+tree retains the verified order and the two original operands. The existing
+Ark recompilation destination keeps its original property syntax. A strict
+JavaScript destination with object-spread support can spell the same action as
+`...(($key, $value) => ({[$key]: $value}))(key, value)`.
+
+The original operands remain call arguments in the surrounding execution and
+scope. The private arrow receives their completed values, then converts the
+key in its single computed data definition. The temporary ordinary object
+owns one enumerable data property. Its spread defines the same writable,
+enumerable, configurable data property on the verified literal without a
+second coercion, prototype mutation, inherited setter or ambient `Object`
+lookup. The inner parameter names do not bind either original operand.
+The existing source contract excludes observable allocation failure. Error-stack
+formatting and frame text depend on recompilation.
+
+The general action is only available for a checked own data definition with
+no function-name setting. Accessors, methods, prototype assignment and
+name-bearing writes keep their separate semantic obligations. Tree operand
+verification checks the original values and definition, TreeStructure checks
+the destination prerequisites, and RecoveryFlow retains the original
+post-value callback and exceptional completion. The compact representation
+reuses the original CFG, literal plan, bindings and traversal.
+[ECMAScript object definitions](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-object-initializer)
+and [CopyDataProperties](https://tc39.es/ecma262/2024/multipage/abstract-operations.html#sec-copydataproperties).
