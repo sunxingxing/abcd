@@ -1662,7 +1662,10 @@ class FlowCheck {
     declared_[symbol.value] = 1;
     actual = symbol;
     const auto& storage = evaluation_.cells->cells.cells[cell.value].storage;
-    flow_.cell_bindings[cell.value] = {CellStorageIdentity(storage), symbol, binding.scope, site, {}};
+    const auto* local = std::get_if<AllocatedCell>(&storage);
+    Require(local, Error::kPlacement);
+    flow_.cell_bindings[cell.value] = {CellStorageIdentity(storage), symbol, binding.scope, site,
+                                      OriginalCellActivation{local->allocation, {}}};
     flow_.expressions[id.value] = *declaration->initializer;
   }
   void CellDeclarations(analysis::OpId allocation, const BlockStmt& block, std::uint32_t& child, StmtId owner) {

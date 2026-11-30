@@ -144,7 +144,8 @@ bool NativeDeferredDeclaration(CaptureTree parent, CellId cell) {
   if (cell.value >= CellBindings(parent.flow).size() || cell.value >= parent.flow.cells.size() ||
       !parent.flow.cells[cell.value]) return false;
   const auto& binding = CellBindings(parent.flow)[cell.value];
-  if (binding.activation || !binding.declaration || binding.binding != *parent.flow.cells[cell.value] ||
+  if (!binding.activation || binding.activation->marker || !binding.declaration ||
+      binding.binding != *parent.flow.cells[cell.value] ||
       binding.declaration->value >= parent.tree.statements.size() || binding.binding.value >= parent.tree.symbols.size()) return false;
   const auto& symbol = parent.tree.symbols[binding.binding.value];
   const auto* declaration = std::get_if<DeclarationStmt>(&parent.tree.statements[binding.declaration->value].statement);

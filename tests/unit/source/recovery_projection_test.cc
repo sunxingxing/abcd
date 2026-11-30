@@ -892,11 +892,18 @@ void OriginalCellReferences(bool reverse) {
   f.original.cells->bindings[0].activation.reset();
   auto incomplete=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
   Check(!FindFlowOriginalCellReference(incomplete.flow,operation));
-  f.original.cells->bindings[0].activation=OriginalCellActivation{allocation,f.declarations[0]};
+  f.original.cells->bindings[0].activation=OriginalCellActivation{allocation,{}};
+  const auto deferred=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
+  Check(FindFlowOriginalCellReference(deferred.flow,operation) && deferred.initialized_reads[read.value]);
+  f.original.cells->bindings[0].activation=OriginalCellActivation{operation,{}};
+  incomplete=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
+  Check(!FindFlowOriginalCellReference(incomplete.flow,operation));
+  f.original.cells->bindings[0].activation=OriginalCellActivation{allocation,{}};
   environments->normal_after[allocation.value].reset();
   incomplete=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
   Check(!FindFlowOriginalCellReference(incomplete.flow,operation));
   environments->normal_after[allocation.value]=analysis::EnvironmentId{0};
+  f.original.cells->bindings[0].activation=OriginalCellActivation{allocation,f.declarations[0]};
   // A literal is a value, not an access to the original unit. A candidate
   // must withdraw the physical proof and effect cap.
   f.plan.read_literals[read.value]=PrimitiveId{1};

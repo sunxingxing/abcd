@@ -122,11 +122,13 @@ void Run(unsigned count, bool split, bool copy = false) {
   request.deferred.insert(request.deferred.end(),deferred.begin(),deferred.end());
   Check(Take<std::uint64_t>(valid(request,tree,flow))==2*count);
   const auto variables=Take<SourceVariables>(PrepareSourceVariables(tree,{},flow.original.get()));
-  // An absent activation is not upgraded by an external request. The canonical
-  // declaration remains anchored to its original store even after recovery.
+  // The declaration remains anchored to the original store. Its allocation
+  // identity is retained separately from an eager source allocation marker.
   for (const auto& entry:deferred) {
     const auto& binding=flow.original->cells->bindings[entry.cell.value];
-    Check(!binding.activation && binding.declaration==flow.statements[entry.store.value]);
+    const auto* local=std::get_if<AllocatedCell>(&evaluation.cells->cells.cells[entry.cell.value].storage);
+    Check(local && binding.activation && binding.activation->operation==local->allocation &&
+        !binding.activation->marker && binding.declaration==flow.statements[entry.store.value]);
   }
 }
 // The immutable working graph is well-formed; only the proposed storage owner
