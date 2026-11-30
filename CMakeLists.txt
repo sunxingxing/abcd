@@ -278,6 +278,9 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
   add_test(NAME commonjs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/commonjs.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME bundle_entry_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/bundle_entry.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
   add_test(NAME shared_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_literal.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")

@@ -117,18 +117,13 @@ ModuleCounts InspectModules(const corpus::AbcFile& file,
   };
   if (std::get<abc::FilePackaging>(packaging) == abc::FilePackaging::kBundle) {
     ++counts.bundle_files;
-    // No module fields means descriptor-independent selection. Otherwise do
-    // not silently substitute a host path for the runtime constructor argument.
-    if (!bundle_descriptor) {
-      for (const auto& record : index.records) {
-        if (record.descriptor == "L_ESModuleRecord;" && record.field_count != 0) {
-          fail(ModuleFault::kDescriptorRequired, record.offset, 0);
-          return counts;
-        }
-      }
+    const auto attributes = abc::ReadBundleRecordAttributes(file, header, index, bundle_descriptor);
+    if (const auto* failure = std::get_if<abc::AttributeFailure>(&attributes);
+        failure && failure->kind == abc::AttributeError::kDescriptorRequired) {
+      fail(ModuleFault::kDescriptorRequired, failure->field, 0);
+    } else {
+      inspect(attributes);
     }
-    inspect(abc::ReadBundleRecordAttributes(
-        file, header, index, bundle_descriptor.value_or(std::string_view{})));
   } else {
     ++counts.merged_files;
     for (const auto& record : index.records)

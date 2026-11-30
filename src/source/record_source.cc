@@ -26,32 +26,18 @@ RecordSourceResult BuildRecordSource(
   const auto fail_with = [&](Error kind, auto cause) {
     auto result = fail(kind); AppendFailureCause(result.causes, cause); return result;
   };
-  const auto metadata = [&](abc::MetadataError kind) {
-    switch (kind) {
-      case abc::MetadataError::kResourceLimit: return fail_with(Error::kResourceLimit, kind);
-      case abc::MetadataError::kRead: return fail_with(Error::kRead, kind);
-      case abc::MetadataError::kFileChanged: return fail_with(Error::kFileChanged, kind);
-      default: return fail_with(Error::kModule, kind);
-    }
-  };
   try {
     if (header.kind != abc::AbcKind::kDynamic ||
         !SupportsRecordProgramProfile(header.profile)) return fail(Error::kProfile);
+    if (file.Size() != header.file_size || file.CheckUnchanged())
+      return fail_with(Error::kFileChanged, abc::MetadataError::kFileChanged);
+    const auto* flags = context.Attributes(file, record.offset);
+    if (!flags) return fail_with(Error::kModule, RecordModuleProofError::kOwner);
     const auto module = context.ForOwner(file, record.offset);
-    const auto attributes = abc::ReadMergedRecordAttributes(file, header, index,
-        record, {std::min(budget.strings.bytes, budget.bytes)});
-    const auto* flags = std::get_if<abc::RecordAttributes>(&attributes);
-    if (!flags) {
-      const auto& error = std::get<abc::AttributeFailure>(attributes);
-      if (error.metadata_error) return metadata(*error.metadata_error);
-      return fail_with(error.kind == abc::AttributeError::kFileChanged
-          ? Error::kFileChanged : Error::kModule, error.kind);
-    }
     const bool common_js = flags->common_js.value_or(false);
     if (mode == RecordSourceMode::kBindingDraft && (common_js || !module))
       return fail(Error::kModule);
-    if (common_js && (!context.Attributes(file, record.offset) || flags->module ||
-                      flags->shared.value_or(false)))
+    if (common_js && (flags->module || flags->shared.value_or(false)))
       return fail_with(Error::kModule, RecordModuleKindError::kCommonJs);
     if (!module && !common_js && !GlobalScripts(identity.contract))
       return fail_with(Error::kModule, RecordModuleProofError::kOwner);
@@ -68,12 +54,10 @@ RecordSourceResult BuildRecordSource(
         record.method_count > index.methods.size() - record.first_method)
       return fail(Error::kEntry);
     const abc::MethodInfo* entry = nullptr;
-    // Pinned PandaFileTranslator record-entry wire name, not semantic dispatch.
-    constexpr std::string_view kEntryName = "func_main_0";
     for (const auto& method : std::span(index.methods).subspan(
              record.first_method, record.method_count)) {
       if (method.owner_offset != record.offset) return fail(Error::kEntry);
-      if (method.name != kEntryName) continue;
+      if (method.name != abc::kDefaultEntryMethod) continue;
       if (entry) return fail(Error::kEntry);
       entry = &method;
     }

@@ -195,7 +195,7 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
 AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
                                            const Header& header,
                                            const MetadataIndex& index,
-                                           std::string_view runtime_descriptor,
+                                           std::optional<std::string_view> runtime_descriptor,
                                            StringBudget name_budget) {
   const auto fail = [](AttributeError kind, EntityOffset field) {
     return AttributeFailure{kind, field, std::nullopt};
@@ -216,6 +216,8 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
       if (record.first_field > index.fields.size() ||
           record.field_count > index.fields.size() - record.first_field)
         return fail(AttributeError::kFieldRange, record.offset);
+      if (record.field_count && (!runtime_descriptor || runtime_descriptor->empty()))
+        return fail(AttributeError::kDescriptorRequired, record.offset);
       for (const auto& field :
            std::span(index.fields)
                .subspan(record.first_field, record.field_count)) {
@@ -236,7 +238,7 @@ AttributeResult ReadBundleRecordAttributes(const corpus::AbcFile& file,
         // Pinned VM compares a MUTF-8 byte view whose length is utf16_length.
         // Do not normalize or replace this with decoded Unicode comparison.
         if (std::string_view(std::get<std::string>(name)).substr(0, units) ==
-            runtime_descriptor)
+            *runtime_descriptor)
           continue;
         if (!field.value)
           return fail(AttributeError::kMissingValue, field.offset);

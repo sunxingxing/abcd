@@ -24,6 +24,25 @@ struct RecordModuleBudget {
   abc::ModuleBudget module;
 };
 
+// The default Bundle entry is selected once per file. Translators use the
+// bare entry name across local records, so conflicting entries cannot safely
+// lend the same file-level scope to several physical records.
+class BundleSourceEntry {
+ public:
+  [[nodiscard]] static BundleSourceEntry Find(const abc::MetadataIndex& index);
+
+  const abc::MetadataIndex* index() const { return index_; }
+  std::optional<abc::EntityOffset> owner() const { return owner_; }
+  bool ambiguous() const { return ambiguous_; }
+
+ private:
+  explicit BundleSourceEntry(const abc::MetadataIndex& index) : index_(&index) {}
+
+  const abc::MetadataIndex* index_;
+  std::optional<abc::EntityOffset> owner_;
+  bool ambiguous_ = false;
+};
+
 // Shares the module table for one record. The returned handle keeps that table
 // alive across deferred work, but the borrowed AbcFile still needs an owner in
 // the task. File identity and indexed method owner must both match.
@@ -49,7 +68,8 @@ class RecordModuleContext {
   friend std::variant<RecordModuleContext, RecordModuleFailure>
   ReadRecordModuleContext(const corpus::AbcFile&, const abc::Header&,
                           const abc::MetadataIndex&, const abc::RecordInfo&,
-                          abc::FilePackaging, RecordModuleBudget);
+                          abc::FilePackaging, RecordModuleBudget,
+                          const BundleSourceEntry*, std::optional<std::string_view>);
   RecordModuleContext(const corpus::AbcFile& file, abc::EntityOffset record,
                       std::shared_ptr<const abc::ModuleInfo> module, bool ordinary_synchronous = false,
                       abc::RecordAttributes attributes = {})
@@ -63,13 +83,15 @@ class RecordModuleContext {
 using RecordModuleResult =
     std::variant<RecordModuleContext, RecordModuleFailure>;
 
-// Merged records own their module fields. Bundle module ownership requires a
-// runtime descriptor and is deliberately rejected until that proof is carried
-// by this API. The caller reserves both budgets within the process cap.
+// Merged records own their module fields. A Bundle lends file-level attributes
+// only to the proved default entry owner. Supply a previously selected entry
+// when iterating records. A local file path is not a runtime descriptor.
 [[nodiscard]] RecordModuleResult ReadRecordModuleContext(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
-    abc::FilePackaging packaging, RecordModuleBudget budget = {});
+    abc::FilePackaging packaging, RecordModuleBudget budget = {},
+    const BundleSourceEntry* bundle_entry = nullptr,
+    std::optional<std::string_view> runtime_descriptor = {});
 
 }  // namespace abcd::source
 

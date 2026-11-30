@@ -1,6 +1,7 @@
 #ifndef ABCD_STRUCTURE_RECORD_PATH_H_
 #define ABCD_STRUCTURE_RECORD_PATH_H_
 
+#include <optional>
 #include <span>
 #include <string>
 #include <variant>
@@ -9,7 +10,7 @@
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::structure {
-enum class SourcePathOrigin { kRecordDescriptor, kPackageIdentity };
+enum class SourcePathOrigin { kRecordDescriptor, kPackageIdentity, kBundleFileName };
 struct RecordPath {
   std::string stem;
   SourcePathOrigin origin = SourcePathOrigin::kRecordDescriptor;
@@ -47,11 +48,13 @@ PlanRecordSourcePaths(const corpus::AbcFile& file, const abc::Header& header,
 // collision group (kCollision, every member). A record whose evidence failed
 // is excluded from namespace qualification and never names a file. Whether a
 // read failure is process-level is the caller's decision
-// (corpus::AbcFile::ReadFailed).
+// (corpus::AbcFile::ReadFailed). A proved Bundle entry may also use the
+// basename of its unique embedded source filename.
 using RecordSourcePath = std::variant<RecordPath, PathError>;
 [[nodiscard]] std::variant<std::vector<RecordSourcePath>, PathError>
 PlanRecordSourcePathSet(const corpus::AbcFile& file, const abc::Header& header,
                         const abc::MetadataIndex& index,
-                        std::size_t budget_bytes = 16 * 1024 * 1024);
+                        std::size_t budget_bytes = 16 * 1024 * 1024,
+                        std::optional<abc::EntityOffset> bundle_owner = {});
 }  // namespace abcd::structure
 #endif

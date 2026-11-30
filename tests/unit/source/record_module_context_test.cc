@@ -145,10 +145,58 @@ int main() {
   const auto foreign = read();
   Check(std::holds_alternative<abc::AttributeFailure>(
       std::get<source::RecordModuleFailure>(foreign).reason));
-  const auto bundle = source::ReadRecordModuleContext(
-      file, header, index, record, abc::FilePackaging::kBundle);
-  Check(std::get<source::RecordModuleError>(
-            std::get<source::RecordModuleFailure>(bundle).reason) ==
+  abc::MetadataIndex bundle;
+  abc::RecordInfo entry_record;
+  entry_record.offset = {kRecord};
+  entry_record.method_count = 1;
+  abc::MethodInfo entry_method;
+  entry_method.owner_offset = entry_record.offset;
+  entry_method.name = abc::kDefaultEntryMethod;
+  entry_method.code = abc::CodeInfo{};
+  bundle.records.push_back(entry_record);
+  bundle.methods.push_back(entry_method);
+  abc::RecordInfo auxiliary;
+  auxiliary.offset = {kRecord + 1};
+  bundle.records.push_back(auxiliary);
+  auto read_bundle = [&](const auto& owner, const auto& entry,
+                         std::optional<std::string_view> descriptor = {}) {
+    return source::ReadRecordModuleContext(file, header, bundle, owner,
+        abc::FilePackaging::kBundle, {}, &entry, descriptor);
+  };
+  const auto bundle_entry = source::BundleSourceEntry::Find(bundle);
+  const auto script = read_bundle(entry_record, bundle_entry);
+  const auto& script_context = std::get<source::RecordModuleContext>(script);
+  Check(script_context.Attributes(file, entry_record.offset)->common_js == false);
+  Check(!script_context.ForOwner(file, entry_record.offset));
+  const auto metadata = read_bundle(auxiliary, bundle_entry);
+  Check(!std::get<source::RecordModuleContext>(metadata)
+             .Attributes(file, auxiliary.offset)->common_js.has_value());
+
+  auto module_record = auxiliary;
+  module_record.descriptor = "L_ESModuleRecord;";
+  module_record.field_count = 1;
+  bundle.records.back() = module_record;
+  bundle.fields.push_back({{300}, module_record.offset, {kRequest}, {}, 0,
+      abc::FieldValue{abc::FieldValueEncoding::kSignedLeb, kModule}});
+  const auto undecided = read_bundle(entry_record, bundle_entry);
+  Check(std::get<abc::AttributeFailure>(std::get<source::RecordModuleFailure>(undecided).reason).kind ==
+        abc::AttributeError::kDescriptorRequired);
+  const auto bundle_module = read_bundle(entry_record, bundle_entry, "bundle.abc");
+  Check(std::get<source::RecordModuleContext>(bundle_module)
+            .ForOwner(file, entry_record.offset)->requests[0].value == kRequest);
+  const auto excluded = read_bundle(entry_record, bundle_entry, "./dependency.mjs");
+  Check(!std::get<source::RecordModuleContext>(excluded).ForOwner(file, entry_record.offset));
+
+  auto other_entry = entry_method;
+  other_entry.owner_offset = {kRecord + 2};
+  bundle.methods.push_back(other_entry);
+  const auto ambiguous = source::BundleSourceEntry::Find(bundle);
+  const auto duplicate = read_bundle(entry_record, ambiguous);
+  Check(std::get<source::RecordModuleError>(std::get<source::RecordModuleFailure>(duplicate).reason) ==
+        source::RecordModuleError::kBundleOwnership);
+  const auto foreign_entry = source::BundleSourceEntry::Find(index);
+  const auto wrong = read_bundle(entry_record, foreign_entry);
+  Check(std::get<source::RecordModuleError>(std::get<source::RecordModuleFailure>(wrong).reason) ==
         source::RecordModuleError::kBundleOwnership);
   Check(unlink(path) == 0);
 }

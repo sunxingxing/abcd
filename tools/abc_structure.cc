@@ -327,6 +327,8 @@ int Export(const std::filesystem::path& input,
   const auto packed = abc::DetectFilePackaging(file, *header, *index);
   const auto* packaging = std::get_if<abc::FilePackaging>(&packed);
   if (!packaging) return Fail(ExportError::kPackaging);
+  const auto bundle_entry = (emit_source || debug_artifacts) && *packaging == abc::FilePackaging::kBundle ?
+      std::optional{source::BundleSourceEntry::Find(*index)} : std::nullopt;
   // Process-level faults are observed out of band, never inferred from how a
   // stage folded its typed error (S3): a sticky real allocation failure, a
   // sticky input read failure, or an input change. They are rechecked around
@@ -340,6 +342,16 @@ int Export(const std::filesystem::path& input,
     if (file.CheckUnchanged()) return Fail(ExportError::kChanged, entity);
     return std::nullopt;
   };
+  const auto bundle_owner = bundle_entry ? bundle_entry->owner() : std::nullopt;
+  std::optional<source::RecordModuleResult> bundle_context;
+  if (bundle_owner) {
+    const auto record = std::lower_bound(index->records.begin(), index->records.end(), *bundle_owner,
+        [](const auto& record, auto offset) { return record.offset < offset; });
+    if (record != index->records.end() && record->offset == *bundle_owner)
+      bundle_context = source::ReadRecordModuleContext(file, *header, *index, *record, *packaging, {}, &*bundle_entry);
+    if (const auto code = process_failed(bundle_owner->value)) return *code;
+  }
+  const abc::RecordAttributes auxiliary_bundle_attributes{};
   // Whole-file source indexes. Their failure is reported per record with
   // typed causes (kFileIndex) unless a process-level fault was observed.
   std::optional<source::RecordProgramFailure> file_failure;
@@ -395,7 +407,7 @@ int Export(const std::filesystem::path& input,
   if (emit_source) {
     // Plan the shared file namespace once, before starting record workers.
     constexpr std::size_t kSourcePathBytes = 32 * 1024 * 1024;
-    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, kSourcePathBytes);
+    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, kSourcePathBytes, bundle_owner);
     if (const auto code = process_failed(0)) return *code;
     if (const auto* error = std::get_if<structure::PathError>(&planned)) {
       if (!file_failure) {
@@ -445,8 +457,12 @@ int Export(const std::filesystem::path& input,
     const auto& record = index->records[i];
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
+    if (bundle_context && bundle_owner != record.offset) return std::monostate{};
     abc::MetadataReadWindow metadata(file);
-    const auto context = source::ReadRecordModuleContext(file, *header, *index, record, *packaging);
+    const auto local = bundle_context ? std::nullopt : std::optional{
+        source::ReadRecordModuleContext(file, *header, *index, record, *packaging, {},
+            bundle_entry ? &*bundle_entry : nullptr)};
+    const auto& context = bundle_context ? *bundle_context : *local;
     if (const auto* failure = std::get_if<source::RecordModuleFailure>(&context)) return *failure;
     const auto& ready = std::get<source::RecordModuleContext>(context);
     const auto module = ready.ForOwner(file, record.offset);
@@ -459,7 +475,7 @@ int Export(const std::filesystem::path& input,
           record.method_count <= index->methods.size() - record.first_method &&
           std::any_of(index->methods.begin() + record.first_method,
                       index->methods.begin() + record.first_method + record.method_count,
-                      [](const auto& method) { return method.name == "func_main_0"; });
+                      [](const auto& method) { return method.name == abc::kDefaultEntryMethod; });
       if (!script) return std::monostate{};
       language = SourceLanguage::kScript;
     }
@@ -534,9 +550,18 @@ int Export(const std::filesystem::path& input,
       std::ofstream declarations(tree.path / declaration_path, std::ios::binary);
       if (!metadata || !declarations)
         return Fail(ExportError::kOutput, record.offset.value);
+      std::optional<structure::RecordModuleStructure> resolved_module;
+      if (bundle_context) {
+        if (bundle_owner != record.offset) {
+          resolved_module.emplace(auxiliary_bundle_attributes);
+        } else if (const auto* context = std::get_if<source::RecordModuleContext>(&*bundle_context)) {
+          resolved_module.emplace(*context->Attributes(file, record.offset),
+              context->ForOwner(file, record.offset).get());
+        }
+      }
       const auto result =
           structure::WriteRecordStructure(file, *header, *index, *lookup, record,
-                                          *packaging, metadata, declarations);
+              *packaging, metadata, declarations, {}, resolved_module ? &*resolved_module : nullptr);
       const auto* counts = std::get_if<structure::RecordCounts>(&result);
       if (!counts) {
         const auto& failure = std::get<structure::StructureFailure>(result);
