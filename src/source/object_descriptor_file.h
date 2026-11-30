@@ -1,5 +1,7 @@
 #ifndef ABCD_SOURCE_OBJECT_DESCRIPTOR_FILE_H_
 #define ABCD_SOURCE_OBJECT_DESCRIPTOR_FILE_H_
+#include <utility>
+
 #include "object_buffer.h"
 #include "object_descriptors.h"
 #include "object_property_order.h"
@@ -10,6 +12,7 @@ struct ObjectDescriptorBuffer {
 };
 struct ObjectDescriptorPlan {
   analysis::IrRevision revision;
+  analysis::CfgRevision cfg_revision;
   std::vector<MemberDefinitionSite> sites;
   MemberDefinitionProjection projection;
   std::vector<ObjectDescriptorBuffer> buffers;
@@ -17,6 +20,15 @@ struct ObjectDescriptorPlan {
   ObjectPropertyOrder property_order;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+
+  // Signature projection can retain the same immutable buffer identities in
+  // a new body revision. Only the constants cross this handoff. Evaluation
+  // checks the member occurrences and their effect corridor on the new graph.
+  [[nodiscard]] bool BindResidualConstants(const analysis::ValueProgram& original,
+      const analysis::ValueProgram& residual);
+  [[nodiscard]] bool MatchesConstants(const analysis::ValueProgram&) const;
+ private:
+  std::optional<std::pair<analysis::IrRevision, analysis::CfgRevision>> residual_revision_;
 };
 struct ObjectDescriptorReadFailure {
   std::variant<ObjectDescriptorError, MemberDefinitionError, BodyEmitFailure,
