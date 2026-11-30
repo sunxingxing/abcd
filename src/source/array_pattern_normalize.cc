@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <map>
 #include <memory_resource>
 #include <new>
 #include <optional>
@@ -40,6 +41,139 @@ struct PatternMatch {
   std::vector<ArrayCloseExitDifference> close_exit_differences;
   std::size_t close = 0;
 };
+
+// One index over the original instruction edges serves all checked patterns.
+// A catch edge observes the register file before the normal write.
+class ReplayTopology {
+ public:
+  struct Node {
+    std::array<std::size_t, 2> normal{};
+    std::uint8_t count = 0;
+    std::optional<std::size_t> raised, predecessor;
+  };
+  struct Incoming {
+    std::size_t source;
+    std::optional<std::size_t> previous;
+    bool abrupt;
+  };
+
+  ReplayTopology(const abc::MethodBody& body, const abc::FrameLayout& frame,
+      abc::ProfileId profile, const analysis::ExceptionDispatch& dispatch,
+      analysis::detail::IdfScratch& memory)
+      : body_(body), frame_(frame), memory_(memory),
+        nodes_(body.instructions.size(), {}, &memory), incoming_(&memory), aliases_(&memory) {
+    const auto find = [&](abc::CodeOffset pc) {
+      const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
+          [](const auto& site, auto key) { return site.offset < key; });
+      Require(at != body.instructions.end() && at->offset == pc);
+      return static_cast<std::size_t>(at - body.instructions.begin());
+    };
+    const auto add = [&](std::size_t i, std::size_t target, bool abrupt) {
+      Require(target < nodes_.size());
+      incoming_.push_back({i, nodes_[target].predecessor, abrupt});
+      nodes_[target].predecessor = incoming_.size() - 1;
+    };
+    for (std::size_t i = nodes_.size(); i-- > 0;) {
+      MethodTiming::Poll();
+      auto& node = nodes_[i];
+      const auto& site = body.instructions[i];
+      const auto flow = abc::GetControlTransfer(site.decoded.opcode);
+      complete_ &= flow.has_value();
+      if (flow == abc::ControlTransfer::kBranch || flow == abc::ControlTransfer::kJump)
+        complete_ &= site.branch_target.has_value();
+      const auto normal = [&](std::size_t target) { node.normal[node.count++] = target; add(i, target, false); };
+      if (i + 1 < nodes_.size() && (flow == abc::ControlTransfer::kFallthrough ||
+          flow == abc::ControlTransfer::kBranch || flow == abc::ControlTransfer::kSuspend)) normal(i + 1);
+      if (site.branch_target) normal(find(*site.branch_target));
+      const auto lifted = analysis::LiftSemanticInstruction(site, profile, frame.registers, &frame);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) {
+        if (const auto target = dispatch.Find(site.offset)) {
+          node.raised = find(target->handler_pc);
+          add(i, *node.raised, true);
+        }
+      }
+    }
+  }
+
+  std::span<const Node> Nodes() const { return nodes_; }
+  std::span<const Incoming> Predecessors() const { return incoming_; }
+
+  bool SameEntryValue(std::size_t entry, abc::RegisterId left, abc::RegisterId right) {
+    if (!complete_) return false;
+    const Alias state{entry, std::min(left.value, right.value), std::max(left.value, right.value)};
+    const auto found = aliases_.find(state);
+    if (found != aliases_.end()) return found->second;
+    return aliases_.emplace(state, Prove(state)).first->second;
+  }
+
+ private:
+  struct Alias {
+    std::size_t instruction;
+    std::uint32_t left, right;
+    auto operator<=>(const Alias&) const = default;
+  };
+
+  std::uint32_t Slot(const analysis::ScalarSlot& slot) const {
+    const auto* reg = std::get_if<abc::RegisterId>(&slot);
+    return reg ? reg->value : frame_.registers;
+  }
+
+  bool Transfer(const Incoming& edge, Alias& state) const {
+    state.instruction = edge.source;
+    if (edge.abrupt) return state.right != frame_.registers;
+    const auto& decoded = body_.instructions[edge.source].decoded;
+    if (state.right == frame_.registers &&
+        abc::GetControlTransfer(decoded.opcode) == abc::ControlTransfer::kSuspend) return false;
+    const auto lifted = analysis::LiftRegisterEffect(decoded, frame_.registers);
+    const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
+    if (!effect) return false;
+    if (!effect->write) return true;
+    const auto written = Slot(*effect->write);
+    if (written != state.left && written != state.right) return true;
+    const auto scalar = analysis::LiftScalarInstruction(decoded, frame_.registers);
+    const auto* assignment = std::get_if<analysis::ScalarAssignment>(&scalar);
+    const auto* value = assignment ? std::get_if<analysis::ScalarValue>(&assignment->expression) : nullptr;
+    if (!value || assignment->completion != analysis::CompletionEffect::kNormal ||
+        Slot(assignment->destination) != written) return false;
+    const auto* source = std::get_if<abc::RegisterId>(value);
+    if (!source && !std::holds_alternative<analysis::Accumulator>(*value)) return false;
+    (written == state.left ? state.left : state.right) = source ? source->value : frame_.registers;
+    if (state.left > state.right) std::swap(state.left, state.right);
+    return true;
+  }
+
+  bool Prove(Alias entry) const {
+    std::pmr::set<Alias> seen(&memory_);
+    std::pmr::vector<Alias> pending(&memory_);
+    pending.push_back(entry);
+    while (!pending.empty()) {
+      MethodTiming::Poll();
+      const auto current = pending.back(); pending.pop_back();
+      if (current.left == current.right || !seen.insert(current).second) continue;
+      const auto predecessor = nodes_[current.instruction].predecessor;
+      // Distinct frame slots have no equality premise on invocation. In a
+      // loop, revisit the same obligation only after checking its other edges.
+      if (!current.instruction || !predecessor) return false;
+      for (auto at = predecessor; at; at = incoming_[*at].previous) {
+        MethodTiming::Poll();
+        auto earlier = current;
+        if (!Transfer(incoming_[*at], earlier)) return false;
+        pending.push_back(earlier);
+      }
+    }
+    return true;
+  }
+
+  const abc::MethodBody& body_;
+  const abc::FrameLayout& frame_;
+  analysis::detail::IdfScratch& memory_;
+  std::pmr::vector<Node> nodes_;
+  std::pmr::vector<Incoming> incoming_;
+  std::pmr::map<Alias, bool> aliases_;
+  bool complete_ = true;
+};
+
 struct ReplayContext {
   explicit ReplayContext(std::size_t bytes) : memory(bytes), entries(&memory), aliases(&memory) {}
 
@@ -93,8 +227,16 @@ struct ReplayContext {
     return aliases;
   }
 
+  ReplayTopology& Flow(const abc::MethodBody& body, const abc::FrameLayout& frame,
+                       abc::ProfileId profile) {
+    Require(dispatch.has_value());
+    if (!topology) topology.emplace(body, frame, profile, *dispatch, memory);
+    return *topology;
+  }
+
   analysis::detail::IdfScratch memory;
   std::optional<analysis::ExceptionDispatch> dispatch;
+  std::optional<ReplayTopology> topology;
   std::pmr::vector<abc::CodeOffset> entries;
   ArrayPatternIncomingAliases aliases;
   std::size_t cursor = 0, entry = 0;
@@ -381,6 +523,15 @@ class PatternParser {
     Require(proof.has_value());
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
+    for (const auto& restore : proof->restores) {
+      if (replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, restore.before, restore.after))
+        continue;
+      Use(restore.slot);
+      if (restore.normal) {
+        const std::array writes{restore.slot};
+        NormalWrites(match, writes);
+      }
+    }
     for (const auto& difference : proof->exit_differences) Use(difference.slot);
     match.close_exit_differences = std::move(proof->exit_differences);
     match.regions.insert(match.regions.end(), proof->regions.begin(), proof->regions.end());
@@ -574,67 +725,37 @@ struct ReplayExitLiveness {
   bool observes_abrupt_write;
 };
 ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
-    const abc::FrameLayout& frame, abc::ProfileId profile, const analysis::ExceptionDispatch& dispatch,
+    const abc::FrameLayout& frame, const ReplayTopology& topology,
     const PatternMatch& match, std::size_t bytes) {
   const auto& registers = match.registers;
-  struct Node {
-    std::array<std::size_t, 2> normal{};
-    std::uint8_t count = 0;
-    std::optional<std::size_t> raised;
-    std::uint32_t reads = 0, writes = 0;
-    std::optional<std::size_t> predecessor;
-  };
-  struct Incoming { std::size_t source; std::optional<std::size_t> previous; };
+  struct Access { std::uint32_t reads = 0, writes = 0; };
   analysis::detail::IdfScratch memory(bytes);
   const auto count = body.instructions.size();
-  std::pmr::vector<Node> nodes(count, {}, &memory);
-  std::pmr::vector<Incoming> incoming(&memory);
+  const auto nodes = topology.Nodes();
+  const auto incoming = topology.Predecessors();
+  std::pmr::vector<Access> access(count, {}, &memory);
   std::pmr::vector<std::size_t> work(&memory);
   std::pmr::vector<bool> queued(count, true, &memory);
   work.reserve(count);
-  const auto find = [&](abc::CodeOffset pc) {
-    const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
-        [](const auto& site, auto key) { return site.offset < key; });
-    Require(at != body.instructions.end() && at->offset == pc);
-    return static_cast<std::size_t>(at - body.instructions.begin());
-  };
-  const auto add = [&](std::size_t source, std::size_t target) {
-    Require(target < count);
-    incoming.push_back({source, nodes[target].predecessor});
-    nodes[target].predecessor = incoming.size() - 1;
-  };
   for (std::size_t i = count; i-- > 0;) {
     MethodTiming::Poll();
     work.push_back(i);
-    auto& node = nodes[i];
+    auto& slots = access[i];
     const auto& site = body.instructions[i];
-    const auto flow = abc::GetControlTransfer(site.decoded.opcode);
-    const auto normal = [&](std::size_t target) { node.normal[node.count++] = target; add(i, target); };
-    if (i + 1 < count && (flow == abc::ControlTransfer::kFallthrough || flow == abc::ControlTransfer::kBranch ||
-        flow == abc::ControlTransfer::kSuspend)) normal(i + 1);
-    if (site.branch_target) normal(find(*site.branch_target));
-    const auto lifted = analysis::LiftSemanticInstruction(site, profile, frame.registers, &frame);
-    const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
-    if (!instruction || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) {
-      if (const auto target = dispatch.Find(site.offset)) {
-        node.raised = find(target->handler_pc);
-        add(i, *node.raised);
-      }
-    }
     const auto effects = analysis::LiftRegisterEffect(site.decoded, frame.registers);
     const auto* effect = std::get_if<analysis::RegisterEffect>(&effects);
     for (std::size_t r = 0; r < registers.size(); ++r) {
       const auto reg = registers[r];
       const auto bit = std::uint32_t{1} << r;
-      if (!effect) { node.reads |= bit; continue; }
+      if (!effect) { slots.reads |= bit; continue; }
       for (std::size_t j = 0; j < effect->read_count; ++j)
         if (const auto* read = std::get_if<abc::RegisterId>(&effect->reads[j]); read && *read == reg)
-          node.reads |= bit;
+          slots.reads |= bit;
       if (effect->range && reg.value >= effect->range->first.value &&
-          reg.value - effect->range->first.value < effect->range->count) node.reads |= bit;
+          reg.value - effect->range->first.value < effect->range->count) slots.reads |= bit;
       if (effect->write) {
         const auto* written = std::get_if<abc::RegisterId>(&*effect->write);
-        if (written && *written == reg) node.writes |= bit;
+        if (written && *written == reg) slots.writes |= bit;
       }
     }
   }
@@ -646,7 +767,8 @@ ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
     const auto& node = nodes[i];
     std::uint32_t normal = 0;
     for (std::size_t j = 0; j < node.count; ++j) normal |= live[node.normal[j]];
-    const auto before = node.reads | (normal & ~node.writes) | (node.raised ? live[*node.raised] : 0);
+    const auto& slots = access[i];
+    const auto before = slots.reads | (normal & ~slots.writes) | (node.raised ? live[*node.raised] : 0);
     if (before == live[i]) continue;
     live[i] = before;
     for (auto link = node.predecessor; link; link = incoming[*link].previous) {
@@ -719,9 +841,11 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
         }
         if (!closed) continue;
         // Removed register writes must be dead at the pattern's exits.
-        const auto exits = checked_replay ? ReplayLiveness(body, frame, names.header.profile,
-            *replay.dispatch, match, replay.memory.Available()) :
-            ReplayExitLiveness{Liveness(body, match.registers).Compute(), false};
+        const auto exits = [&] {
+          if (!checked_replay) return ReplayExitLiveness{Liveness(body, match.registers).Compute(), false};
+          const auto& topology = replay.Flow(body, frame, names.header.profile);
+          return ReplayLiveness(body, frame, topology, match, replay.memory.Available());
+        }();
         if (exits.observes_abrupt_write) continue;
         const auto& live = exits.live;
         auto remaining_live = live[match.end];

@@ -78,6 +78,45 @@ void AppendNestedRethrow(abc::MethodBody& body, std::uint8_t observed,
   body.handlers.push_back({{}, outer, last.offset.value + last.decoded.size - outer.value});
 }
 
+std::size_t SplitPatternEntry(abc::MethodBody& body, std::vector<abc::CodeOffset>& origins,
+                              abc::CodeOffset entry, std::uint8_t slot, std::uint8_t source) {
+  const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), entry,
+      [](const auto& site, auto pc) { return site.offset < pc; });
+  Check(at != body.instructions.end() && at->offset == entry);
+  const auto index = static_cast<std::size_t>(at - body.instructions.begin());
+  // A common save and a self-copy in one path leave both values unchanged
+  // at the join. The caller can change just the self-copy's source.
+  constexpr std::uint8_t kJoin = 5, kBytes = 8;
+  constexpr auto mov = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+  auto prefix = test::Body({mov, slot, source,
+      static_cast<std::uint8_t>(abc::Opcode::kJEQZ_IMM8), kJoin, mov, slot, slot});
+  const auto relocate = [&](abc::CodeOffset pc) -> abc::CodeOffset {
+    return {pc.value + (pc >= entry ? kBytes : 0)};
+  };
+  for (auto& site : body.instructions) {
+    site.offset = relocate(site.offset);
+    if (!site.branch_target) continue;
+    site.branch_target = relocate(*site.branch_target);
+    site.decoded.branch_delta = static_cast<std::int64_t>(site.branch_target->value) - site.offset.value;
+  }
+  const auto relocate_range = [&](auto& range) {
+    const auto last = relocate({range.offset.value + range.length});
+    range.offset = relocate(range.offset);
+    range.length = last.value - range.offset.value;
+  };
+  for (auto& region : body.tries) relocate_range(region);
+  for (auto& handler : body.handlers) relocate_range(handler);
+  for (auto& site : prefix.instructions) {
+    site.offset.value += entry.value;
+    if (site.branch_target) site.branch_target->value += entry.value;
+  }
+  body.instructions.insert(body.instructions.begin() + index,
+      prefix.instructions.begin(), prefix.instructions.end());
+  const auto origin = origins[index];
+  origins.insert(origins.begin() + index, prefix.instructions.size(), origin);
+  return index + prefix.instructions.size() - 1;
+}
+
 void Acquisition(const char* path) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -194,6 +233,31 @@ void AsyncSnapshot(const char* path) {
   const auto fold = [&] { return source::NormalizeArrayPatterns(body, origins, frame, names, bytes); };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
+  const auto original_body = body;
+  const auto original_origins = origins;
+  const auto find = [&](abc::CodeOffset pc) {
+    return std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
+        [](const auto& site, auto key) { return site.offset < key; });
+  };
+  constexpr std::uint8_t kRestored = 22, kSaved = 37, kOther = 36;
+  const auto continuation = find(original.folds.front().end);
+  Check(body.instructions.end() - continuation > 2);
+  auto& observed = (continuation + 2)->decoded;
+  Check(observed.opcode == abc::Opcode::kLDA_V8 && observed.operands[0].raw_bits == kSaved);
+  observed.operands[0].raw_bits = kRestored;
+  // The close replay writes v37 into v22 on some routes. Put both values
+  // equal at acquisition, across the two incoming paths, and observe v22
+  // in the retained continuation. Existing saves for other slots still run.
+  const auto acquire = find(original.folds.front().begin);
+  Check(acquire - body.instructions.begin() >= 3);
+  const auto fallthrough = SplitPatternEntry(body, origins, (acquire - 3)->offset, kRestored, kSaved);
+  const auto joined = fold();
+  const auto* joined_body = std::get_if<source::ArrayPatternBody>(&joined);
+  Check(joined_body && joined_body->folds.size() == 1 && joined_body->sites.size() == 4);
+  body.instructions[fallthrough].decoded.operands[1].raw_bits = kOther;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = original_body;
+  origins = original_origins;
 
   // At the rethrow from IteratorClose, v9 must still hold its saved value.
   // Substituting the other snapshot changes the outer catch frame.

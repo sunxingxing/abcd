@@ -96,19 +96,29 @@ register and accumulator copies. One forward cursor serves replay attempts in
 instruction order. A normal-completion write replaces the version of its
 destination, so a getter or call can change the accumulator without discarding
 identities of saved registers. Branch targets, handlers, suspension and unknown
-effects end the corresponding facts. An identity whose representative has been
-overwritten cannot discharge a restore. The acquisition can omit a copy only when it leaves
-both the register and accumulator unchanged. Step replay borrows the same
+effects end the cursor's facts. When those facts are insufficient, checked
+replay can prove an equality between two entry slots along all original
+predecessors. It follows typed copies backward, treats exceptional edges as
+observing pre-write registers, and requires a grounding copy on incoming
+paths. Distinct invocation slots and unproved writes cannot supply equality.
+An identity whose representative has been overwritten cannot discharge a
+restore. The acquisition can omit a register copy only when it leaves both
+the register and accumulator unchanged. Step replay borrows the cursor's
 identities and retains any changed values for liveness. Only a write reaching
 the next normal step invalidates the incoming identity there. At the shared
 catch entry, close replay first uses snapshot identities proved by every
 throwing outcome of every step. Other incoming facts conservatively account
 for writes on either completion. A restore of an outer-frame slot is removable
-only when the original value is preserved.
+only when the original value is preserved. When the close replay sees two
+different external origins, it can use the all-predecessor proof only if both
+origins still refer to unchanged entry values. Otherwise the original liveness
+obligation remains.
 The raw CFG still supplies interior entry and enclosing catch checks. Replay uses a
 constant number of protocol outcomes and indexed lookups over each region.
-Exit liveness reuses a bounded register bitset and walks CFG predecessors only
-when liveness changes. Candidate discovery and exit checks still run per fold.
+The entry equality query and exit liveness share one lazily indexed original
+topology per method, with results memoized by entry and slot pair. Exit
+liveness reuses a bounded register bitset and walks predecessors only when
+liveness changes. Candidate discovery and exit checks still run per fold.
 Optimized replay queries only the actual selected exception edges that leave
 the removed range. A retained catch may restore an outer slot before rethrowing
 to a catch that reads it. Its earlier liveness already includes that overwrite.

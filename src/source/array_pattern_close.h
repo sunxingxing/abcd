@@ -27,6 +27,13 @@ struct ArrayCloseExitDifference {
   abc::RegisterId slot;
 };
 
+struct ArrayCloseRestore {
+  abc::RegisterId slot;
+  abc::RegisterId before, after;
+  bool normal;
+  auto operator<=>(const ArrayCloseRestore&) const = default;
+};
+
 struct ArrayCloseProof {
   std::size_t end;
   // Internal close catches. The caller separately owns the context catch.
@@ -38,6 +45,9 @@ struct ArrayCloseProof {
   std::vector<abc::RegisterId> normal_writes;
   // Normal routes bypassing the retained entry compare at their true exit.
   std::vector<ArrayCloseExitDifference> exit_differences;
+  // Both versions come from unchanged slots at the pattern entry. Their
+  // equality is checked against the original predecessors before folding.
+  std::vector<ArrayCloseRestore> restores;
 };
 
 // Replay IteratorClose outcomes and the enclosing array-pattern handler.
