@@ -1,6 +1,7 @@
 #include "concurrent_print.h"
 #include "member_key.h"
 #include "tree_print_trace.h"
+#include "tree_print_tokens.h"
 #include "borrowed_print_trees.h"
 #include "record_print_sink.h"
 #include "record_positions.h"
@@ -248,6 +249,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (record_gap->verified_private_initializer_call)
         gap_notice += ". Verified constructor initializer call at PC " +
             std::to_string(record_gap->verified_private_initializer_call->value);
+      AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
+          std::min(budget.bytes, budget.output.bytes));
       gap_notice += " */\n";
       retain(gap_notice.capacity()+1);
     }

@@ -11,6 +11,8 @@
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
+#include "../analysis/register_value_rule.h"
+#include "flow_cycles.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -63,6 +65,27 @@ template<class T> FieldError FieldFailure(const T& error) {
 const analysis::DefinePrivateProperty* PrivateDefinition(const analysis::SemanticOperation& operation) {
   const auto* name = std::get_if<analysis::PrivateNameOperation>(&operation);
   return name ? std::get_if<analysis::DefinePrivateProperty>(name) : nullptr;
+}
+
+std::optional<PrivateFieldLiteral> FieldLiteral(const analysis::SemanticOperation& operation) {
+  using namespace analysis;
+  const auto* assignment = std::get_if<ScalarAssignment>(&operation);
+  const auto* scalar = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+  if (!scalar || assignment->completion != CompletionEffect::kNormal) return {};
+  if (const auto* special = std::get_if<SpecialValue>(scalar)) return *special;
+  if (const auto* integer = std::get_if<analysis::IntegerLiteral>(scalar)) return *integer;
+  if (const auto* number = std::get_if<Float64Bits>(scalar); number && detail::FloatNumberKinds(*number).IsNumber())
+    return *number;
+  return {};
+}
+
+bool SameFieldLiteral(const PrivateFieldLiteral& a, const PrivateFieldLiteral& b) {
+  return std::visit([&](const auto& x) {
+    const auto* y = std::get_if<std::decay_t<decltype(x)>>(&b);
+    if (!y) return false;
+    if constexpr (std::is_same_v<std::decay_t<decltype(x)>, analysis::SpecialValue>) return x == *y;
+    else return x.value == y->value;
+  }, a);
 }
 
 // The pre-invocation accumulator can survive NOPs, moves, and jumps after
@@ -209,12 +232,21 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
     arrivals.front() = 0;
     pending.push_back({0});
     std::optional<std::uint32_t> returned;
+    bool closed = true;
+    bool backward_edge = false;
     for (std::size_t i = 0; i < pending.size(); ++i) {
       check.Step();
       const auto site = pending[i];
       auto prefix = *arrivals[site.value];
       const auto& node = flow->nodes[site.value];
-      const auto& semantic = operation(site).operation;
+      const auto& instruction = operation(site);
+      const auto& semantic = instruction.operation;
+      if (node.phase == ExceptionPhase::kCatch) closed = false;
+      if (node.phase == ExceptionPhase::kBefore && !PrivateDefinition(semantic)) {
+        const auto& effects = instruction.effects;
+        closed &= effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
+            effects.exceptional == ExceptionalCompletion::kImpossible;
+      }
       if (node.phase == ExceptionPhase::kCommit) {
         if (const auto* field = PrivateDefinition(semantic)) {
           const LexicalSlot slot{field->lexical_slot};
@@ -236,6 +268,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       }
       for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
         check.Step();
+        backward_edge |= edge.target <= site;
         auto& arrival = arrivals[edge.target.value];
         if (arrival) {
           if (*arrival != prefix) return FieldError::kOrder;
@@ -246,6 +279,47 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       }
     }
     if (returned != result.order.size()) return FieldError::kOrder;
+    if (!closed) return result;
+
+    // The fragment must account for the whole initializer, not just the
+    // values at the last writes. Only inert paths plus the field events may
+    // disappear. A backward edge may be an acyclic compiler layout.
+    if (backward_edge) {
+      const auto cycles = AnalyzeFlowCycles(*flow, check.Remaining());
+      const auto* proven = std::get_if<FlowCycles>(&cycles);
+      if (!proven || std::ranges::any_of(pending, [&](auto site) { return proven->cyclic[site.value] != 0; }))
+        return result;
+      check.Step(proven->work);
+    }
+    try {
+      std::vector<std::optional<PrivateFieldLiteral>> literals;
+      check.Size(literals, names.fields);
+      for (const auto& observed : frames->Observations()) {
+        check.Step();
+        const auto* field = PrivateDefinition(operation(observed.phase).operation);
+        if (!field) continue;
+        check.Step(lookup);
+        const auto input = ssa->Reads(observed.phase)[1].value;
+        const auto root = identities.roots[input.value];
+        const auto* def = root ? std::get_if<InstructionValue>(&ssa->Values()[root->value].origin) : nullptr;
+        const auto literal = def ? FieldLiteral(operation({def->instruction.value}).operation) : std::nullopt;
+        auto& stored = literals[field->lexical_slot - names.first.value];
+        if (!literal || (stored && !SameFieldLiteral(*stored, *literal))) return result;
+        stored = *literal;
+      }
+      check.Reserve(result.declarations, result.order.size());
+      for (const auto slot : result.order) {
+        check.Step();
+        const auto ordinal = static_cast<std::uint16_t>(slot.value - names.first.value);
+        result.declarations.push_back({ordinal, *literals[ordinal]});
+      }
+    } catch (TreeStructureError) {
+      result.declarations = {};
+    } catch (const std::bad_alloc&) {
+      result.declarations = {};
+    } catch (const std::length_error&) {
+      result.declarations = {};
+    }
     return result;
   } catch (const TreeStructureError& error) { return FieldFailure(error); }
     catch (const std::bad_alloc&) { return FieldError::kResourceLimit; }

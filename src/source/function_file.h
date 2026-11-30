@@ -19,6 +19,7 @@ struct RecordPrefixGap {
   abc::CodeOffset failed_pc;
   std::optional<std::size_t> verified_private_fields;
   std::optional<abc::CodeOffset> verified_private_initializer_call;
+  std::vector<PrivateFieldDeclaration> private_field_declarations;
 };
 struct FileFunction {
   abc::MethodBody body;

@@ -8,6 +8,7 @@
 #include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/closed_class_fields.h"
 #include "../../../src/source/instruction_sources.h"
+#include "../../../src/source/tree_print_tokens.h"
 #include "../../../tools/tree_position_json.h"
 #include <nlohmann/json.hpp>
 #include <sstream>
@@ -46,6 +47,9 @@ void CheckPrivateInitializerTargets() {
   const auto proven = prove(normal);
   const auto* fields = std::get_if<PrivateFieldInitialization>(&proven);
   test::Check(fields && fields->order == std::vector<LexicalSlot>{{3}, {1}} && fields->sites.size() == 2);
+  test::Check(fields->declarations.size() == 2 && fields->declarations[0].ordinal == 2 &&
+      fields->declarations[1].ordinal == 0 &&
+      std::get<SpecialValue>(fields->declarations[0].value) == SpecialValue::kUndefined);
 
   std::vector<std::uint8_t> local{byte(Op::kNEWLEXENV_IMM8), 4};
   field(local, 2, 3, 2);
@@ -67,8 +71,36 @@ void CheckPrivateInitializerTargets() {
   const auto merged = prove(split);
   const auto* shared = std::get_if<PrivateFieldInitialization>(&merged);
   test::Check(shared && shared->order == std::vector<LexicalSlot>{{1}} && shared->sites.size() == 2);
+  test::Check(shared->declarations.size() == 1 && shared->declarations[0].ordinal == 0);
+  auto differing_value = split;
+  differing_value[other] = byte(Op::kLDNULL);
+  const auto differing = prove(differing_value);
+  test::Check(std::get<PrivateFieldInitialization>(differing).declarations.empty());
   split[3] = static_cast<std::uint8_t>(join - 2);
   test::Check(std::get<PrivateFieldInitializationError>(prove(split)) == PrivateFieldInitializationError::kOrder);
+
+  std::vector<std::uint8_t> effect{byte(Op::kLDA_V8), 0, byte(Op::kCALLARG0_IMM8), 0};
+  field(effect, 0, 1, 2);
+  effect.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto effect_order = prove(effect);
+  test::Check(std::get<PrivateFieldInitialization>(effect_order).declarations.empty());
+
+  std::vector<std::uint8_t> integer;
+  field(integer, 0, 1, 2);
+  integer[0] = byte(Op::kLDAI_IMM32);
+  integer.insert(integer.begin() + 1, {7, 0, 0, 0});
+  integer.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto literal = prove(integer);
+  const auto& declarations = std::get<PrivateFieldInitialization>(literal).declarations;
+  test::Check(declarations.size() == 1);
+  const auto& declaration = declarations.front();
+  test::Check(std::get<analysis::IntegerLiteral>(declaration.value).value == 7);
+  std::string fragment = "prefix";
+  AppendPrivateFieldFragment(fragment, declarations, 1024);
+  test::Check(fragment.ends_with("  #field0 = 7;\n"));
+  fragment = "prefix";
+  AppendPrivateFieldFragment(fragment, declarations, fragment.size() + 16);
+  test::Check(fragment == "prefix");
 
   for (const bool defines_on_catch : {true, false}) {
     std::vector<std::uint8_t> protected_field;
@@ -82,10 +114,12 @@ void CheckPrivateInitializerTargets() {
     body.tries.push_back({def.offset, def.decoded.size, 0, 1});
     body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(protected_field.size()) - catch_pc.value});
     const auto result = ProvePrivateFieldInitialization(body, abc::ProfileId::kDynamic1301, frame, names, {});
-    if (defines_on_catch)
-      test::Check(std::get<PrivateFieldInitialization>(result).order == std::vector<LexicalSlot>{{1}});
-    else
+    if (defines_on_catch) {
+      const auto& checked = std::get<PrivateFieldInitialization>(result);
+      test::Check(checked.order == std::vector<LexicalSlot>{{1}} && checked.declarations.empty());
+    } else {
       test::Check(std::get<PrivateFieldInitializationError>(result) == PrivateFieldInitializationError::kOrder);
+    }
   }
 
   for (const auto [slot, receiver, error] : {

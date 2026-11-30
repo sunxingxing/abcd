@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 私有字段声明片段（2026-12-01）
+
+- `yocto-queue` 的部分源码现在保留三条私有字段声明 `#field0;`、`#field1;`
+  和 `#field2;`，使用生成的名称。它们来自 `99407` 的原始字段顺序和 SSA 值，
+  初值均为 `undefined`。保持 `INCOMPLETE`，缺失的 `Queue` 类体和成员访问均未
+  作为可执行代码发布。
+- 声明片段要求所有正常路径依序产生同一批字段和值，且没有独立的副作用、
+  Catch 或循环。复用原相位边、帧证据和寄存器来源。仅可能含回路的图使用既有
+  SCC 求解。用例覆盖搬运、相同值的分支、整数初值和打印限额，并核对不同值、
+  调用副作用和 Catch 不生成片段。正式数字及字段片段共用字面量格式化。
+- 将导出的字段声明嵌入先前独立编写的验证用类后重编译，DevEco Ark Previewer
+  O0/O2 与原 ABC 的字段反射、构造时观察、队列和生成器轨迹一致。源码发布仍需
+  解决私有槽生命周期、成员读写和类体组合。验证用类没有作为反编译输入。
+- 最终 10 项定向回归通过。扩大到 11 项时，已有的
+  `class_initializer_composition_source_test` 计算键诊断断言失败；冻结的改动前
+  导出器在 default 和 O0 产生同样的拒绝链。
+- 单文件 1/8 worker 各验证 257 条记录，245 份完整源码逐字节一致，11 仅结构、
+  1 部分。只有 `yocto-queue` 的部分声明片段变化，23 个阶段调用及校验次数一致。
+  峰值 RSS 均低于 70 MB。本轮没有重跑全量语料。
+
+[源片段](../../../artifacts/decompile/repo-dynamic-097-private-field-fragment/final-one/sources/yocto-queue/index.mjs) ·
+[Ark 对照](../../../artifacts/decompile/repo-dynamic-097-private-field-fragment/field-runtime-compare.json) ·
+[最终回归](../../../artifacts/decompile/repo-dynamic-097-private-field-fragment/final-ctest.log) ·
+[计算键基线](../../../artifacts/decompile/repo-dynamic-097-private-field-fragment/computed-baseline.json) ·
+[单文件对照](../../../artifacts/decompile/repo-dynamic-097-private-field-fragment/compare.txt)
+
 ## 外部动态语料 · f0975 数组剩余元素收集（2026-12-01）
 
 - `stateMgmt.abc` 的 record `98078` 原先在 `runIdleTasks`（方法 `122202`，

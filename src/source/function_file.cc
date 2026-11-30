@@ -77,16 +77,16 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
   }
 }
 
-std::optional<std::size_t> ReadPrivateFieldInitialization(const corpus::AbcFile& file,
+std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::MethodInfo& creator, const RetainedPrivateClassMember& member,
     const analysis::PrivateNameWindow& window, analysis::SemanticBudget budget) {
   if (!window.fields) return {};
   const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, member.method, budget);
   if (!method) return {};
-  const auto proven = ProvePrivateFieldInitialization(method->body, header.profile, method->frame,
+  auto proven = ProvePrivateFieldInitialization(method->body, header.profile, method->frame,
       window, member.class_depth, method->remaining);
-  if (const auto* fields = std::get_if<PrivateFieldInitialization>(&proven)) return fields->order.size();
+  if (auto* fields = std::get_if<PrivateFieldInitialization>(&proven)) return std::move(*fields);
   return {};
 }
 
@@ -369,11 +369,25 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           prefix = ProjectRecordPrefix(body,*cleanup,*site,input_budget);
           if (prefix && lookup && site->retained_member &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
-            prefix->verified_private_fields = ReadPrivateFieldInitialization(file, header, index, *lookup, method,
+            auto fields = ReadPrivateFieldInitialization(file, header, index, *lookup, method,
                 *site->retained_member, *window, input_budget);
-            if (prefix->verified_private_fields)
+            if (fields) {
+              prefix->verified_private_fields = fields->order.size();
+              auto declarations = std::move(fields->declarations);
+              fields.reset();
+              auto call_budget = input_budget;
+              // The field proof already admitted this vector. Keep its live
+              // storage charged while reading the constructor.
+              call_budget.bytes -= declarations.capacity() * sizeof(PrivateFieldDeclaration);
               prefix->verified_private_initializer_call = ReadPrivateInitializerCall(file, header, index, *lookup,
-                  method, *site, input_budget);
+                  method, *site, call_budget);
+              if (prefix->verified_private_initializer_call && !declarations.empty() &&
+                  declarations.capacity() <= bytes / sizeof(PrivateFieldDeclaration)) {
+                arena(declarations);
+                input_budget.bytes = bytes;
+                prefix->private_field_declarations = std::move(declarations);
+              }
+            }
           }
         }
       }
