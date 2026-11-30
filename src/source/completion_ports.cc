@@ -1,4 +1,5 @@
 #include "completion_ports.h"
+#include "completion_activation.h"
 #include "protocol_performance.h"
 
 #include <algorithm>
@@ -356,7 +357,6 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
     q.Step(); covered |= r.region == refused.region &&
         r.role == IteratorRegionRole::kReturnProtection;
   }
-  Need(covered, Error::kCoverage);
   const auto check_obligations = [&](const CloseCompletionSummary& summary) {
     for (const auto& entry : summary.entries) {
       q.Step();
@@ -450,6 +450,10 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   for (std::size_t i = 1; i < out.entries.size(); ++i) {
     q.Step(); Need(out.entries[i-1].original.edge != out.entries[i].original.edge, Error::kEntry);
   }
+  Need(covered || std::ranges::any_of(refused.exits, [&](const auto& witness) {
+    return ActivatesAbruptClose(graph, std::get<EdgeId>(witness.source), out.entries,
+        [&](std::size_t steps) { q.Step(steps); });
+  }), Error::kCoverage);
   for (const auto& r : summary.regions) for (const auto& p : r.outcomes->leaving) {
     q.Step(); const auto source = std::visit([](const auto& x) { return x.source; }, p.exit);
     CompletionPortExit port{r.protocol, r.read, p, out.contexts[source.value], {0}};

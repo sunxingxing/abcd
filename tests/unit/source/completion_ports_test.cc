@@ -1,4 +1,5 @@
 #include "../../../src/source/completion_ports.h"
+#include "../../../src/source/completion_activation.h"
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/phased_body.h"
 
@@ -30,8 +31,56 @@ template<class T, class... U> T Take(std::variant<U...> result, std::source_loca
   }, result);
   std::cerr << '\n'; std::abort();
 }
+void OrdinaryCloseActivation() {
+  for (const auto count : {2U, 200U, 201U, 400U, 800U}) {
+    ValueProgram graph;
+    // A reverse storage order and unrelated original node IDs exercise the
+    // edge mapping, including a normal Commit edge following the try exit.
+    for (std::uint32_t b = 0; b < count; ++b) {
+      graph.phases.emplace_back(ExceptionNodeId{b + count}, InputSiteId{b}, ExceptionPhase::kCommit);
+      graph.blocks.push_back({{}, 0, {static_cast<std::uint32_t>(graph.edges.size())},
+          static_cast<std::uint8_t>(b != 0)});
+      if (b) graph.edges.push_back({{b}, {b - 1}, FlowEdgeKind::kTaken, 0});
+    }
+    EdgeId witness{count - 2};
+    CompletionPortEntry entry{};
+    entry.original.edge = {graph.phases[1].input, 0};
+    const auto matches = [&] {
+      std::size_t work = 0;
+      const auto result = ActivatesAbruptClose(graph, witness, {&entry, 1}, [&](auto steps) { work += steps; });
+      Check(work <= 2 * count);
+      return result;
+    };
+    for (const auto kind : {PendingCompletionKind::kReturn, PendingCompletionKind::kBreak,
+        PendingCompletionKind::kContinue, PendingCompletionKind::kNormal, PendingCompletionKind::kThrow}) {
+      entry.original.pending.kind = kind;
+      Check(matches() == (kind != PendingCompletionKind::kNormal && kind != PendingCompletionKind::kThrow));
+    }
+    entry.original.pending.kind = PendingCompletionKind::kReturn;
+    entry.original.edge.successor = 1;
+    Check(!matches());
+    graph.blocks[0].edge_count = 1;
+    graph.blocks[0].first_edge = {static_cast<std::uint32_t>(graph.edges.size())};
+    graph.edges.push_back({{0}, {count - 1}, FlowEdgeKind::kTaken, 0});
+    Check(!matches()); // The non-activating cycle is bounded without a graph copy.
+    entry.original.edge.successor = 0;
+    graph.edges.front().kind = FlowEdgeKind::kResume;
+    Check(!matches());
+    graph.edges.front().kind = FlowEdgeKind::kException;
+    Check(!matches());
+    graph.edges.front().kind = FlowEdgeKind::kTaken;
+    if (count > 2) {
+      graph.edges.insert(graph.edges.begin() + 1, {{1}, {0}, FlowEdgeKind::kFallthrough, 1});
+      ++witness.value;
+      for (auto& block : graph.blocks) if (block.first_edge.value) ++block.first_edge.value;
+      graph.blocks[1].edge_count = 2;
+      Check(!matches());
+    }
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 1) OrdinaryCloseActivation();
   auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(
       argc > 1 ? argv[1] : ABCD_COMPLETION_PORTS_FIXTURE));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());
