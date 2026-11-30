@@ -216,9 +216,10 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
-    PrivateNameUse private_names) {
-  return Build(body, profile, frame_size, budget, awaits, frame, yields,
-               patterns, private_names == PrivateNameUse::kObserve ? FlowUse::kPrivateNames : FlowUse::kSource);
+    PrivateNameUse private_names, ExceptionDispatch* retained_dispatch) {
+  const auto use = private_names == PrivateNameUse::kObserve ? FlowUse::kPrivateNames : FlowUse::kSource;
+  return Build(body, profile, frame_size, budget, awaits, frame, yields, patterns, use,
+               retained_dispatch);
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,

@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 namespace abcd::source {
-std::variant<CleanupBody, CleanupFailure> CleanupBody::Build(const abc::MethodBody& body,
+std::variant<CleanupBody, CleanupFailure> CleanupBody::Project(abc::MethodBody& body,
     abc::ProfileId profile, const abc::FrameLayout& frame, analysis::SemanticBudget budget) {
   using Error = CleanupError;
   try {
@@ -22,18 +22,18 @@ std::variant<CleanupBody, CleanupFailure> CleanupBody::Build(const abc::MethodBo
       admit(to.capacity()-from.size(),sizeof(T)); to.assign(from.begin(),from.end());
     };
     admit(1,sizeof(CleanupBody));
-    abc::MethodBody original, normal;
-    copy(original.instructions,body.instructions); copy(original.tries,body.tries); copy(original.handlers,body.handlers);
-    copy(normal.instructions,body.instructions);
+    auto built = EnvironmentCleanup::Build(body,profile,frame,remaining);
+    auto* proof = std::get_if<EnvironmentCleanup>(&built);
+    if (!proof) return std::get<CleanupFailure>(std::move(built));
+    work(proof->Work()); admit(proof->AllocatedBytes(),1);
+    abc::MethodBody original;
+    copy(original.instructions,body.instructions);
+    copy(original.tries,body.tries);
+    copy(original.handlers,body.handlers);
     std::vector<std::optional<CleanupInstructionKind>> kinds;
     work(body.instructions.size()); admit(body.instructions.size(),sizeof(decltype(kinds)::value_type));
     kinds.resize(body.instructions.size());
     admit(kinds.capacity()-body.instructions.size(),sizeof(decltype(kinds)::value_type));
-    const auto retained = budget.bytes-remaining.bytes;
-    auto built = EnvironmentCleanup::Build(original,profile,frame,remaining);
-    auto* proof = std::get_if<EnvironmentCleanup>(&built);
-    if (!proof) return std::get<CleanupFailure>(std::move(built));
-    work(proof->Work()); admit(proof->AllocatedBytes(),1);
     for (const auto& pop : proof->Pops()) {
       work(1);
       if (pop.instruction.value >= kinds.size() || kinds[pop.instruction.value]) throw Error::kHandler;
@@ -49,8 +49,11 @@ std::variant<CleanupBody, CleanupFailure> CleanupBody::Build(const abc::MethodBo
       if (handler.rethrow.value >= kinds.size() || kinds[handler.rethrow.value]) throw Error::kHandler;
       kinds[handler.rethrow.value] = CleanupInstructionKind::kRethrow;
     }
-    const auto bytes = retained+proof->AllocatedBytes();
-    return CleanupBody{std::move(original),std::move(normal),std::move(*proof),std::move(kinds),bytes,budget.work-remaining.work};
+    const auto bytes = budget.bytes-remaining.bytes;
+    CleanupBody result{std::move(original),std::move(*proof),std::move(kinds),bytes,budget.work-remaining.work};
+    body.tries = std::vector<abc::TryRegion>{};
+    body.handlers = std::vector<abc::CatchHandler>{};
+    return result;
   } catch (Error error) { return CleanupFailure{error};
   } catch (const std::bad_alloc&) { return CleanupFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return CleanupFailure{Error::kResourceLimit}; }

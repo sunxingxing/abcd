@@ -90,6 +90,12 @@
 
 ## 依赖
 
-静态私有字段与类的静态初始化器共用同一条路径。当类位于带环境清理 handler 的模块
-入口时，这条路径受 [phased-class-members.md](phased-class-members.md) 中的缺口影响。
-record 路线（cleanup-entry 擦除）不受影响，因此可以先在 record 路线上交付。
+静态私有字段与类的静态初始化器共用同一条路径。模块入口的
+`EnvironmentCleanup` 现在保留私有操作和原异常边，以现有规则核对清理和重抛。
+收集清理证据后，正常输入沿用解码指令缓冲，保留一份带异常表的原始快照供验证。
+类自绑定复用该快照的清理证明和异常查找表，核对原始位置、profile 和帧布局。
+
+`yocto-queue` 的两个处理器通过清理验证，去除异常表后的正常输入仍在 PC 135
+等待私有名归属证明。模块根尚无经验证的 ClassTree，已有的成员缺口输出只能在
+根和类声明成立后使用。真正把异常区域保留到源码时，类成员路径的其它要求见
+[phased-class-members.md](phased-class-members.md)。

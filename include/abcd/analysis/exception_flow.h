@@ -67,7 +67,9 @@ struct ExceptionFlowBudget {
 // RETURN leaves the native yield; this API alone does not prove the original
 // completion routing. kObserve preserves unbound private operations and their
 // exceptional edges for analyses that model them explicitly. That graph
-// cannot be used as a source-admission certificate.
+// cannot be used as a source-admission certificate. On success an optional
+// dispatch output takes ownership of the lookup used to build those edges.
+// Its storage is separate from ExceptionFlow::allocated_bytes.
 // Retained inline RETURN cleanup is ordinary value/effect
 // flow; CompletionPlan and FunctionTree separately route it at native yield.
 [[nodiscard]] ExceptionFlowResult BuildExceptionFlow(
@@ -77,6 +79,7 @@ struct ExceptionFlowBudget {
     const abc::FrameLayout* frame = nullptr,
     std::span<const YieldSite> yields = {},
     std::span<const PatternSite> patterns = {},
-    PrivateNameUse private_names = PrivateNameUse::kRejectUnproved);
+    PrivateNameUse private_names = PrivateNameUse::kRejectUnproved,
+    ExceptionDispatch* retained_dispatch = nullptr);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_EXCEPTION_FLOW_H_

@@ -826,21 +826,19 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
             Error::kCatchState);
   if (normal.cleanup) {
     const auto& original = normal.cleanup->Original();
-    auto rebuilt = EnvironmentCleanup::Build(
-        original, parent.Identity().profile, normal.frame, q.left);
-    q.Get<EnvironmentCleanup>(rebuilt, Error::kCatchState);
-    const auto& cleanup = std::get<EnvironmentCleanup>(rebuilt);
-    q.Admit(cleanup.AllocatedBytes());
-    q.Step(cleanup.Work());
-    q.Step(std::uint64_t(original.instructions.size()) *
-           (std::bit_width(original.tries.size() + 1) + 1));
-    const auto dispatch_result = BuildExceptionDispatch(
-        original, parent.Identity().profile, {q.left.bytes});
-    const auto* dispatch =
-        q.Get<ExceptionDispatch>(dispatch_result, Error::kCatchState);
-    q.Admit(dispatch->spans.capacity(), sizeof(DispatchSpan));
-    result.initializer_exception =
-        dispatch->Find(graph.origins[invocation.origin.value].pc);
+    const auto& cleanup = normal.cleanup->Proof();
+    q.Require(cleanup.Matches(parent.Identity().profile, normal.frame) &&
+                  normal.body.tries.empty() && normal.body.handlers.empty() &&
+                  original.instructions.size() == normal.body.instructions.size(),
+              Error::kCatchState);
+    const auto& invocation_origin = graph.origins[invocation.origin.value];
+    q.Require(invocation_origin.site.value < original.instructions.size() &&
+                  original.instructions[invocation_origin.site.value].offset == invocation_origin.pc &&
+                  normal.body.instructions[invocation_origin.site.value].offset == invocation_origin.pc,
+              Error::kCatchState);
+    const auto& dispatch = cleanup.Dispatch();
+    q.Step(std::bit_width(dispatch.spans.size()) + 1);
+    result.initializer_exception = dispatch.Find(invocation_origin.pc);
     q.Require(result.initializer_exception.has_value(), Error::kCatchState);
     const auto allocation_site =
         graph.origins[graph.ops[store.allocation.value].origin.value].site;
