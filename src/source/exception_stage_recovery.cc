@@ -27,6 +27,7 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
   std::size_t used = 0;
   for (const auto row : rows) {
     budget.Step(); need(row.point.value < flow.events.size() && row.result.value < flow.events.size());
+    need(!row.start || row.point == row.result);
     if (used && key(rows[used - 1]) == key(row)) {
       rows[used - 1].start |= row.start; rows[used - 1].write |= row.write;
     } else rows[used++] = row;
@@ -57,6 +58,7 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
   // This checks execution count, not a claim that arbitrary code motion is safe.
   for (const auto& row : rows) {
     budget.Step();
+    if (!motion.reachable[row.point.value]) continue;
     if (row.write && !row.start) {
       const auto* previous = find(motion.previous[row.point.value], row.result);
       need(previous && motion.next[previous->point.value] == row.point);
@@ -67,7 +69,8 @@ void VerifyResultStageCounts(const RecoveryFlow& flow, std::vector<ResultStageBo
     if (row.write && !continues) ++ends[row.result.value];
   }
   for (const auto& row : rows) {
-    budget.Step(); if (row.start) need(row.point == row.result && ends[row.result.value] == 1);
+    budget.Step();
+    if (row.start && motion.reachable[row.point.value]) need(ends[row.result.value] == 1);
   }
 }
 }  // namespace
@@ -725,7 +728,11 @@ void VerifyExceptionStageCounts(const RecoveryFlow& flow, TreeCheckBudget& budge
   const auto& motion = std::get<FlowMotion>(counted);
   budget.Admit(motion.allocated_bytes, 1); budget.Step(motion.work);
   for (std::size_t i = 0; i < query_count; ++i) {
-    budget.Step(); const auto point = queries[i]; const auto here = *boundaries[point.value];
+    budget.Step(); const auto point = queries[i];
+    // Correspondence still covers the original bytecode. Pair only the
+    // execution boundaries that survive completion refinement.
+    if (!motion.reachable[point.value]) continue;
+    const auto here = *boundaries[point.value];
     if (here.kind == BoundaryKind::kStage) {
       const auto next = motion.next[point.value]; need(next.has_value());
       need(boundaries[next->value] && boundaries[next->value]->root == here.root &&

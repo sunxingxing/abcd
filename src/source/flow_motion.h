@@ -11,6 +11,8 @@ struct FlowMotion {
   // seeds invocation history; unreachable structural exits cannot add history.
   // Pairing next[write]==read with previous[read]==write prevents replay.
   std::vector<std::optional<FlowPoint>> previous;
+  // Boundary counts keep the invocation reachability used by the solver.
+  std::vector<std::uint8_t> reachable;
   std::size_t allocated_bytes=0;
   std::uint64_t work=0;
 };
@@ -26,7 +28,8 @@ struct FlowMotion {
     const RecoveryFlow&,const FlowLiveness&,analysis::SemanticBudget = {});
 // Execution-count queries only: supplied boundaries, invocation entry and
 // terminal sinks anchor the universal equations. Reads/effects still execute
-// on the unchanged full-completion graph; this grants no effect-motion proof.
+// on the unchanged full-completion graph. Counts apply to invocation-reachable
+// boundaries; this grants no effect-motion proof.
 [[nodiscard]] std::variant<FlowMotion,TreeStructureError> AnalyzeFlowBoundaryMotion(
     const RecoveryFlow&,std::span<const FlowPoint>,analysis::SemanticBudget = {});
 }

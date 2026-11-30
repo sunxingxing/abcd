@@ -294,6 +294,43 @@ void StageCounts() {
     }
   }
 }
+void StageCountsOnExecutablePaths() {
+  enum class Reach { kNeither, kFirst, kSecond };
+  for (const bool result_stage : {false, true}) {
+    for (const auto reach : {Reach::kNeither, Reach::kFirst, Reach::kSecond}) {
+      RecoveryFlow flow;
+      flow.events.resize(6);
+      flow.entry = {0};
+      flow.terminal = {5};
+      const auto edge = [&](FlowPoint from, FlowPoint to, FlowCompletion completion) {
+        const auto id = flow.edges.size();
+        flow.edges.push_back({from, to, completion, flow.events[to.value].incoming, flow.events[from.value].outgoing});
+        flow.events[to.value].incoming = flow.events[from.value].outgoing = id;
+      };
+      edge({0}, {1}, FlowCompletion::kNormal);
+      edge({1}, {2}, FlowCompletion::kNormal);
+      edge({2}, {5}, FlowCompletion::kNormal);
+      edge({3}, {5}, FlowCompletion::kThrow);
+      edge({4}, {5}, FlowCompletion::kNormal);
+      edge({4}, {4}, FlowCompletion::kNormal);
+      if (reach == Reach::kFirst) edge({0}, {3}, FlowCompletion::kNormal);
+      if (reach == Reach::kSecond) edge({0}, {4}, FlowCompletion::kNormal);
+      if (result_stage) {
+        flow.result_stage_boundaries = {{{1}, {1}, true, false}, {{2}, {1}, false, true},
+                                        {{3}, {3}, true, false}, {{4}, {3}, false, true}};
+      } else {
+        using Kind = FlowStageBoundaryKind;
+        flow.stage_boundaries = {{{1}, {0}, Kind::kStage}, {{2}, {0}, Kind::kExpression},
+                                 {{3}, {1}, Kind::kStage}, {{4}, {1}, Kind::kExpression}};
+      }
+      TreeCheckBudget budget({});
+      bool accepted = false;
+      try { VerifyExceptionStageCounts(flow, budget); accepted = true; }
+      catch (TreeStructureError error) { test::Check(error == TreeStructureError::kOwnership); }
+      test::Check(accepted == (reach == Reach::kNeither));
+    }
+  }
+}
 void BoundaryCounts() {
   for (const bool repeated_stage : {false, true}) {
     RecoveryFlow flow; flow.events.resize(5); flow.entry = {0}; flow.terminal = {4};
@@ -780,6 +817,7 @@ int main() {
   PredicateAncestry();
   BoundaryCounts();
   StageCounts();
+  StageCountsOnExecutablePaths();
   for (const auto variant : {Variant::kCondition, Variant::kConditionCopies, Variant::kConditionForeign, Variant::kConditionEscape,
                              Variant::kMixedCondition, Variant::kMixedCopies, Variant::kMixedSplit, Variant::kMixedForeign, Variant::kMixedEscape,
                              Variant::kMixedSpan, Variant::kMixedSpanCopies, Variant::kMixedSpanSplit}) {

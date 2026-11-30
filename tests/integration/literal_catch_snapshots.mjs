@@ -66,6 +66,16 @@ export function nested(input) {
     return [state, error];
   }
 }`;
+const prunedStageSource = (suspends) => `
+export ${suspends ? 'async ' : ''}function run(first, next, consume, x) {
+  let opened = false;
+  let state;
+  try {
+    if (opened) { state = first(); return [x, state, next()]; }
+    ${suspends ? 'await next(); state = first(); opened = true;' : 'state = next();'}
+    return consume(state);
+  } catch (error) { return {state, opened, error}; }
+}`;
 const spreadCases = {
   spread: 'return [...input.values()];',
   mixed: 'return [input.head(), ...input.values(), input.tail()];',
@@ -153,6 +163,28 @@ function observeObject(fn, fault) {
   const [state, caught] = result;
   assert.equal(caught, error);
   return {events, state: state === input ? 'input' : state === next ? 'next' : state};
+}
+
+async function observePrunedStage(run, fault) {
+  const events = [];
+  const marker = new Error('stage fault');
+  const at = (name, value) => {
+    events.push(name);
+    if (fault === name) throw marker;
+    return value;
+  };
+  const result = await run(
+    () => at('first', 17),
+    () => at('next', fault === 'resume' ? Promise.reject(marker) : 23),
+    state => at('consume', state),
+    41,
+  );
+  if (result && typeof result === 'object') {
+    assert.equal(result.error, marker);
+    const {state, opened} = result;
+    return {events, state, opened};
+  }
+  return {events, result};
 }
 
 function observeSpread(fn, mode, fault, shadowIterator) {
@@ -288,7 +320,7 @@ try {
   const spreadOracle = await import('data:text/javascript,' + encodeURIComponent(spreadSource));
   const crossingSpreadOracle = await import('data:text/javascript,' + encodeURIComponent(crossingSpreadSource));
   const importedKeysOracle = await loadImportedKeys(join(directory, 'keys-oracle.mjs'), importedKeysSource);
-  let comparisons = 0, spreadComparisons = 0, objectComparisons = 0;
+  let comparisons = 0, spreadComparisons = 0, objectComparisons = 0, prunedComparisons = 0;
   for (const api of [12, 18]) for (const optimize of [0, 2]) {
     const importedKeys = decompile('imported-keys', importedKeysSource, api, optimize);
     assert.ok(importedKeys.row?.source_complete, JSON.stringify(importedKeys.row));
@@ -349,6 +381,21 @@ try {
       }
     }
 
+    for (const suspends of [false, true]) {
+      const name = suspends ? 'async-pruned-stage' : 'pruned-stage';
+      const text = prunedStageSource(suspends);
+      const oracle = await import('data:text/javascript,' + encodeURIComponent(text));
+      const pruned = decompile(name, text, api, optimize);
+      assert.ok(pruned.row?.source_complete, JSON.stringify(pruned.row));
+      const actual = await import(pathToFileURL(join(pruned.output, pruned.row.source)).href);
+      const faults = suspends ? [undefined, 'next', 'resume', 'first', 'consume'] : [undefined, 'next', 'consume'];
+      for (const fault of faults) {
+        assert.deepEqual(await observePrunedStage(actual.run, fault), await observePrunedStage(oracle.run, fault),
+          `${name} API${api} O${optimize} ${fault}`);
+        ++prunedComparisons;
+      }
+    }
+
     const spreads = decompile('spreads', spreadSource, api, optimize);
     assert.ok(spreads.row?.source_complete && spreads.row.method_positions, JSON.stringify(spreads.row));
     const spreadActual = await import(pathToFileURL(join(spreads.output, spreads.row.source)).href);
@@ -383,6 +430,7 @@ try {
   console.log(`${comparisons} native literal catch comparisons and four crossing snapshot checks`);
   console.log(`${spreadComparisons} native spread catch comparisons`);
   console.log(`${objectComparisons} staged object catch comparisons`);
+  console.log(`${prunedComparisons} catch comparisons with unreachable stage boundaries`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
