@@ -32,7 +32,10 @@ struct ArrayPatternBody {
 // removed register write is live at the pattern's normal or exceptional
 // exits. Unmatched acquisitions are left untouched (for-of, defaults, rest...).
 // `pcs` maps the input body to original PCs (empty: identity).
-// O(I + H + P·R·(I+H)) for P folded patterns and R ≤ 12 protocol registers.
+// Checked replay shares one raw edge index for all candidates. Per candidate,
+// liveness propagates at most one change per tracked register per edge.
+// A demanded copy equality visits each reachable (instruction, slot pair)
+// once and shares repeated requests at that entry. Both use bounded scratch.
 [[nodiscard]] std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
     const abc::FrameLayout& frame, const GeneratorNames& names, std::size_t bytes);

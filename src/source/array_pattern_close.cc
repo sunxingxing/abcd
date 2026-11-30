@@ -102,7 +102,7 @@ class CloseReplay {
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input),
         memory_(bytes), slots_(&memory_), visited_(&memory_),
         writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
-        regions_(&memory_), names_cache_(&memory_), exit_differences_(&memory_) {}
+        regions_(&memory_), names_cache_(&memory_), exit_differences_(&memory_), restores_(&memory_) {}
 
   ArrayCloseProof Prove() {
     Require(input_.begin < input_.abrupt && input_.abrupt < body_.instructions.size());
@@ -125,12 +125,13 @@ class CloseReplay {
     IndexRegions();
     memory_.Observe(regions_.size() * sizeof(std::size_t) +
         (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId) +
-        exit_differences_.size() * sizeof(ArrayCloseExitDifference));
-    ArrayCloseProof proof{*end_, {}, {}, {}, {}};
+        exit_differences_.size() * sizeof(ArrayCloseExitDifference) + restores_.size() * sizeof(ArrayCloseRestore));
+    ArrayCloseProof proof{*end_, {}, {}, {}, {}, {}};
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.removed_writes.assign(changed_.begin(), changed_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
     proof.exit_differences.assign(exit_differences_.begin(), exit_differences_.end());
+    proof.restores.assign(restores_.begin(), restores_.end());
     return proof;
   }
 
@@ -216,9 +217,16 @@ class CloseReplay {
     return site >= input_.begin && (!end_ || site < *end_);
   }
   void AtExit(bool normal) {
+    const auto& incoming = route_ == Route::kStepError ? input_.abrupt_incoming : input_.normal_aliases;
     for (const auto reg : writes_) {
       MethodTiming::Poll();
-      if (Read(reg) == Initial(reg, route_)) continue;
+      const auto before = Initial(reg, route_), after = Read(reg);
+      if (before == after) continue;
+      if (before.kind == Kind::kExternal && after.kind == Kind::kExternal &&
+          !incoming.Invalidated(before.external) && !incoming.Invalidated(after.external)) {
+        restores_.insert({reg, before.external, after.external, normal});
+        continue;
+      }
       changed_.insert(reg);
       if (normal) normal_writes_.insert(reg);
     }
@@ -436,6 +444,7 @@ class CloseReplay {
   std::pmr::set<std::size_t> regions_;
   std::pmr::set<std::uint32_t> names_cache_;
   std::pmr::vector<ArrayCloseExitDifference> exit_differences_;
+  std::pmr::set<ArrayCloseRestore> restores_;
   std::pmr::set<std::size_t> accumulator_exits_{&memory_};
   std::optional<std::size_t> end_;
   std::optional<DispatchTarget> enclosing_;
