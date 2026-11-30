@@ -308,6 +308,14 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     const auto resolved = ResolveEvaluationOperand(evaluation, operand);
     const auto* value = std::get_if<ValueId>(&resolved);
     if (!value) return resolved;
+    // An implicit close owns these operations and offers no source position
+    // for their results. A checked immediate copy supplies the same value at
+    // the close entry. Effectful producers and other values still need the
+    // original availability and retained-storage proofs below.
+    if (const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
+        result && view.close_blocks[graph.ops[result->op.value].block.value]) {
+      if (const auto immediate = ImmediateCopyOperand(graph, result->op)) return *immediate;
+    }
     if (!known_identities.empty())
       return ResolveEvaluationOperand(evaluation, ValueOperand{known_identities[value->value]});
     if (!identities) {

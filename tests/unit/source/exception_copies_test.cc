@@ -237,6 +237,63 @@ void Append(ValueProgram& graph, OperandUse use) {
   value.first_use = id;
   graph.uses.push_back(use);
 }
+void CatchSnapshotsFromMixedPhi() {
+  enum class Case { kSameValue, kBypass, kChangedValue, kRefinement };
+  constexpr WorkBlockId entry{0}, header{1}, first_read{2}, first_commit{3},
+      later_read{4}, later_commit{5}, latch{6};
+  constexpr ValueId initial{0}, updated{1}, carried{2}, first{3}, later{4};
+  const auto language = ValueKinds::Language();
+  for (const auto sample : {Case::kSameValue, Case::kBypass, Case::kChangedValue, Case::kRefinement}) {
+    ValueProgram graph;
+    graph.blocks.resize(latch.value + 1);
+    graph.blocks[first_read.value].op_count = graph.blocks[later_read.value].op_count = 1;
+    graph.blocks[later_read.value].first_op = OpId{1};
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[first_commit.value].phase = graph.phases[later_commit.value].phase = ExceptionPhase::kCommit;
+    graph.values = {{EntryDefinition{ParameterEntry{0}}, language, {}},
+        {EntryDefinition{ParameterEntry{1}}, language, {}}, {PhiDefinition{header}, language, {}},
+        {OpResult{{0}, first_commit}, language, {}},
+        {OpResult{{1}, later_commit}, sample == Case::kRefinement ? ValueKinds::Defined() : language, {}}};
+    constexpr auto none = LanguageEffect::kNone;
+    graph.ops = {{ValueCopy{}, first_read, 0, {0}, 1, first, none, none, ExceptionalCompletion::kImpossible, {0}},
+        {ValueCopy{}, later_read, 0, {1}, 1, later, none, none, ExceptionalCompletion::kImpossible, {1}}};
+    Append(graph, {OpId{0}, OperandRole::kInput, ReadPurpose::kOperand, carried});
+    Append(graph, {OpId{1}, OperandRole::kInput, ReadPurpose::kOperand,
+        sample == Case::kChangedValue ? updated : carried});
+    const auto input = [&](WorkBlockId source, ValueId value, std::uint8_t successor) {
+      const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
+      graph.edges.push_back({source, header, FlowEdgeKind::kFallthrough, successor});
+      Append(graph, {carried, OperandRole::kPhiInput, ReadPurpose::kOperand, value, IncomingKey{edge}});
+    };
+    input(entry, initial, 0);
+    graph.edges.push_back({header, first_read, FlowEdgeKind::kFallthrough, 0});
+    if (sample == Case::kBypass) graph.edges.push_back({header, later_read, FlowEdgeKind::kTaken, 1});
+    graph.edges.push_back({first_read, first_commit, FlowEdgeKind::kFallthrough, 0});
+    graph.edges.push_back({first_commit, later_read, FlowEdgeKind::kFallthrough, 0});
+    graph.edges.push_back({later_read, later_commit, FlowEdgeKind::kFallthrough, 0});
+    graph.edges.push_back({later_commit, latch, FlowEdgeKind::kFallthrough, 0});
+    // Distinct possible loop updates prevent the global SCC from choosing one
+    // root, even though both copies read the same phi within an activation.
+    input(latch, first, 0);
+    input(latch, later, 1);
+    input(latch, updated, 2);
+    const auto order = IndexFixtureEdges(graph);
+    const auto roots = std::get<ValueIdentities>(AnalyzeValueIdentities(graph)).canonical;
+    if (sample == Case::kSameValue) test::Check(roots[first.value] == first && roots[later.value] == later);
+
+    // The snapshot index consumes only validated SSA operands, dominance and
+    // these already classified exceptional copy sources.
+    EvaluationPlan plan;
+    plan.operations.resize(graph.ops.size());
+    for (auto& operation : plan.operations) operation.kind = EvaluationKind::kRoot;
+    plan.phis.emplace().copies = {{carried, first}, {carried, later}};
+    plan.exceptions.emplace().staging = {CatchSlotId{0}, CatchSlotId{0}};
+    const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, plan, {}, &order));
+    if (sample == Case::kSameValue)
+      test::Check(snapshots.values.size() == graph.values.size() && snapshots.values[later.value] == first);
+    else test::Check(snapshots.values.empty());
+  }
+}
 std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry,
     bool catch_source = false) {
   constexpr WorkBlockId entry{0}, anchor{1};
@@ -1085,6 +1142,7 @@ int main(int argc, char** argv) {
   ProjectedLoopCopies();
   CatchCarriesCurrentLoopValue();
   NativePhiAliasActivation();
+  CatchSnapshotsFromMixedPhi();
   SnapshotVersions(2, true, false);
   SnapshotVersions(2, false, true);
   std::uint64_t previous_version = 0;
