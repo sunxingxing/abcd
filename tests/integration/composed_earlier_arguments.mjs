@@ -34,6 +34,59 @@ export async function resumed(logger, item, action, report, fallback) {
   try {
     return logger.info('tag', '' + ((await item.id) ?? -fallback) + '', item.extra ?? String(item));
   } catch (error) { return report(error); }
+}
+export function nested(logger, item, action, report, fallback, key) {
+  try {
+    const start = Date.now();
+    const response = item.prepare();
+    return logger.info(item.first, item.context,
+      'id ' + (response.id ?? 0) + ': ' + (response.more ?? '') + '',
+      undefined, response.id?.toString(), key());
+  } catch (error) { return report(error); }
+}
+export async function nestedResumed(logger, item, action, report, fallback, key) {
+  try {
+    const start = Date.now();
+    const response = await item.prepare();
+    return logger.info(item.first, item.context,
+      'id ' + (response.id ?? 0) + ': ' + (response.more ?? '') + '',
+      undefined, response.id?.toString(), key());
+  } catch (error) { return report(error); }
+}`;
+
+const optional = `
+export async function nestedResumedOptional(logger, item, action, report, fallback, key) {
+  try {
+    const start = Date.now();
+    const response = await item.prepare();
+    return logger.info(item.first, item.context,
+      'id ' + (response.id ?? 0) + ': ' + (response?.more ?? '') + '',
+      undefined, response.id?.toString(), key());
+  } catch (error) { return report(error); }
+}
+export function nestedChain(logger, item, action, report, fallback, key) {
+  try {
+    const response = item.prepare();
+    return logger.info(item.first, item.context,
+      'id ' + (response.id ?? 0) + ': ' + (response.more ?? '') + response.context +
+      (response.extra ?? 'extra') + response.context + (response.tail ?? 'tail') + '',
+      undefined, response.id?.toString(), key());
+  } catch (error) { return report(error); }
+}`;
+
+// A retained subexpression is evaluated first, although its use is on the
+// right of another selection. Moving it to that use reverses the getters and
+// which fault reaches catch. This lowering needs a retained save.
+const reversed = `
+export function f(tracker, input, effects, terminal) {
+  try {
+    let saved;
+    const response = input.prepare();
+    return tracker.dot(effects.first, input.context,
+      (saved = 'first' + (response.code ?? 0) + ': ',
+       (response.other ?? 'other') + saved + (response.message ?? '') + ''),
+      undefined, response.code?.toString(), terminal());
+  } catch (error) { return effects.catch(error); }
 }`;
 
 async function observe(run, form, present, failure, actionFails) {
@@ -50,7 +103,15 @@ async function observe(run, form, present, failure, actionFails) {
       return event('call', values.map(value => value === fallback ? 'fallback identity' : value));
     });
   }};
-  const coercible = { [Symbol.toPrimitive](hint) { return event('id convert ' + hint, 'chosen'); } };
+  const coercible = {
+    [Symbol.toPrimitive](hint) { return event('id convert ' + hint, 'chosen'); },
+    get toString() {
+      return event('toString read', function () {
+        assert.equal(this, coercible);
+        return event('toString call', 'converted');
+      });
+    },
+  };
   const fallback = { [Symbol.toPrimitive](hint) { return event('fallback convert ' + hint, 17); } };
   const item = {
     get ok() { return event('test', present); },
@@ -62,6 +123,12 @@ async function observe(run, form, present, failure, actionFails) {
     get extra() { return event('extra', present ? 'extra value' : undefined); },
     get more() { return event('more', present ? 0 : null); },
     get tail() { return event('tail', present ? false : undefined); },
+    get first() { return event('first', 'first value'); },
+    get context() { return event('context', 'context value'); },
+    prepare() {
+      event('prepare');
+      return form.startsWith('nestedResumed') ? Promise.resolve().then(() => event('resume', item)) : item;
+    },
     [Symbol.toPrimitive](hint) { return event('item convert ' + hint, 'item'); },
   };
   function action() {
@@ -73,6 +140,7 @@ async function observe(run, form, present, failure, actionFails) {
     return event('catch', 'caught');
   }
   function key() {
+    if (form.startsWith('nested')) return event('key', 'trailing result');
     return event('key', { [Symbol.toPrimitive](hint) { return event('key convert ' + hint, 'info'); } });
   }
   try {
@@ -85,12 +153,13 @@ async function observe(run, form, present, failure, actionFails) {
 
 try {
   const input = join(directory, 'input.js');
-  const reference = join(directory, 'reference.mjs');
-  writeFileSync(input, source);
-  writeFileSync(reference, source);
-  const expected = await import(pathToFileURL(reference));
   for (const level of [0, 2]) {
     const out = join(directory, 'O' + level);
+    const reference = out + '-reference.mjs';
+    const original = level === 2 ? source + optional : source;
+    writeFileSync(input, original);
+    writeFileSync(reference, original);
+    const expected = await import(pathToFileURL(reference));
     const abc = out + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       '--opt-level=' + level, '--output=' + abc, input]);
@@ -104,7 +173,8 @@ try {
     let cases = 0;
     const faults = [undefined, 'callee', 'id', 'extra', 'more', 'tail', 'resume', 'test',
       'key', 'key convert string', 'fallback convert number', 'id convert default',
-      'item convert default', 'item convert string', 'call'];
+      'item convert default', 'item convert string', 'call', 'first', 'context',
+      'prepare', 'toString read', 'toString call'];
     for (const form of Object.keys(expected)) {
       for (const present of [false, true]) for (const actionFails of [false, true]) {
         for (const fault of faults) {
@@ -117,6 +187,17 @@ try {
     }
     console.log(`O${level}: ${cases} argument-order comparisons`);
   }
+  writeFileSync(input, reversed);
+  const out = join(directory, 'reversed');
+  const abc = out + '.abc';
+  execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+    '--opt-level=2', '--output=' + abc, input]);
+  execFileSync(engine, [abc, out, '--value-source']);
+  const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
+  const record = records.find(row => row.source_status !== 2);
+  assert.equal(record?.source_status, 3);
+  assert.equal(record.source, undefined);
+  assert.deepEqual(record.source_failure.causes[0], {domain: 'abcd::source::EvaluationError', value: 6});
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

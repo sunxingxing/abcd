@@ -1676,9 +1676,9 @@ class OperandSelections {
           at ? std::optional{BeforeLogicalFusion(graph_, plan_, at->value).kind} : std::nullopt};
     return false;
   }
-  // A saved root has one original argument use. The surrounding Reference
-  // interval must separately prove its order and exception correspondence.
-  std::optional<UseId> SavedArgument(OpId id, bool checked, std::optional<OpId> eager_consumer = {}) {
+  // Find the sole original occurrence of a saved root. The consuming
+  // expression still proves placement, order and exception correspondence.
+  std::optional<UseId> SavedUse(OpId id, bool checked) {
     const auto& op = graph_.ops[id.value];
     const auto placement = BeforeLogicalFusion(graph_, plan_, id.value);
     if (placement.kind != EvaluationKind::kRoot || (!checked && placement.temporary != TemporaryReason::kCrossRegionValue) ||
@@ -1691,6 +1691,10 @@ class OperandSelections {
       input = corridors_.UniqueUse(*op.result);
     else if (checked && GuardedInput(plan_, id))
       input = uses_of(graph_, plan_, id);
+    return input;
+  }
+  std::optional<UseId> SavedArgument(OpId id, bool checked, std::optional<OpId> eager_consumer = {}) {
+    const auto input = SavedUse(id, checked);
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
@@ -1742,9 +1746,74 @@ class OperandSelections {
     }
   }
   struct EarlierSelectionStep {
-    OpId argument;
+    OpId root, argument;
     std::optional<WorkBlockId> join;
   };
+  struct EarlierLink {
+    enum class State : std::uint8_t { kUnseen, kActive, kResolved };
+    std::optional<UseId> input;
+    std::optional<OpId> argument;
+    State state = State::kUnseen;
+  };
+  std::optional<UseId> EarlierLinkInput(OpId root) {
+    const auto input = SavedUse(root, true);
+    if (!input) return {};
+    const auto& use = graph_.uses[input->value];
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner || std::holds_alternative<ValueInvoke>(graph_.ops[owner->value].operation)) return {};
+    const auto& consumer = graph_.ops[owner->value];
+    const auto shape = DescribeEvaluation(consumer.operation);
+    if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *owner, use.role) ||
+        use.role == OperandRole::kReceiver || PredicateSnapshot(graph_, consumer, use.operand) ||
+        !corridors_.FuseSemantics(root, *owner, *input)) return {};
+    return input;
+  }
+  // Follow the existing sole-use and inline-root indexes to an exact
+  // argument. Resolve each saved-root link once, including failed routes.
+  // These links propose placement; the original interval and composition
+  // replay still check execution order and catch state.
+  std::optional<OpId> EarlierArgumentRoot(OpId root) {
+    if (SavedArgument(root, true)) return root;
+    if (earlier_links_.empty()) {
+      if (!EarlierLinkInput(root)) return {};
+      budget_.Array(earlier_links_, graph_.ops.size());
+    }
+    const auto next = [&](UseId input) {
+      return roots_[std::get<OpId>(graph_.uses[input.value].owner).value];
+    };
+    auto at = root;
+    std::optional<OpId> argument;
+    for (;;) {
+      budget_.Step();
+      auto& link = earlier_links_[at.value];
+      if (link.state != EarlierLink::State::kUnseen) {
+        argument = link.argument;
+        break;
+      }
+      if (SavedArgument(at, true)) {
+        argument = at;
+        link.argument = argument;
+        link.state = EarlierLink::State::kResolved;
+        break;
+      }
+      link.input = EarlierLinkInput(at);
+      if (!link.input) {
+        link.state = EarlierLink::State::kResolved;
+        break;
+      }
+      link.state = EarlierLink::State::kActive;
+      at = next(*link.input);
+    }
+    at = root;
+    while (earlier_links_[at.value].state == EarlierLink::State::kActive) {
+      budget_.Step();
+      auto& link = earlier_links_[at.value];
+      link.argument = argument;
+      link.state = EarlierLink::State::kResolved;
+      at = next(*link.input);
+    }
+    return argument;
+  }
   struct LaterSelectionStep {
     UseId argument;
     OpId execution;
@@ -1792,12 +1861,8 @@ class OperandSelections {
   void IndexEarlierSelection(OpId root, std::size_t group,
       std::span<const PhaseSelectionOperand> selected,
       std::span<const std::optional<std::size_t>> region_indices) {
-    const auto value = graph_.ops[root.value].result;
-    if (!value || uses_[value->value].multiple || !uses_[value->value].first) return;
-    const auto& use = graph_.uses[uses_[value->value].first->value];
-    const auto* call = std::get_if<OpId>(&use.owner);
-    if (!call || use.role != OperandRole::kArgument ||
-        !std::holds_alternative<ValueInvoke>(graph_.ops[call->value].operation)) return;
+    const auto argument = EarlierArgumentRoot(root);
+    if (!argument) return;
     if (earlier_steps_.empty()) {
       budget_.Array(earlier_steps_, graph_.ops.size());
       budget_.Array(earlier_groups_, graph_.ops.size());
@@ -1809,8 +1874,8 @@ class OperandSelections {
     // still has to reach the unique, complete argument and preserve its order.
     const auto record = [&](OpId step, std::optional<WorkBlockId> join = {}) {
       budget_.Step();
-      Require(!earlier_steps_[step.value] || earlier_steps_[step.value]->argument == root);
-      earlier_steps_[step.value] = EarlierSelectionStep{root, join};
+      Require(!earlier_steps_[step.value] || earlier_steps_[step.value]->root == root);
+      earlier_steps_[step.value] = EarlierSelectionStep{root, *argument, join};
     };
     for (const auto& selection : selected) {
       budget_.Step();
@@ -1919,20 +1984,21 @@ class OperandSelections {
     const auto dispatch = exception_owner.value_or(call);
     bool chain_entry = false;
     bool ordered = true, checked_operand = false, predicate_started = false;
+    bool composed_prefix = false;
     std::optional<LiteralPrefix> literal;
     std::optional<OpId> prefix_guard;
-    std::optional<OpId> earlier_result;
+    std::optional<OpId> earlier_result, earlier_argument;
     std::optional<OpId> chained_consumer;
     std::optional<OpId> saved_root;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
         ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
-    const auto record = [&](OpId id, UseId input, bool checked) {
+    const auto record = [&](OpId id, UseId input, bool checked, bool composed = false) {
       // The original corridor must visit complete earlier operands in source
       // order, before the first event owned by this selection's predicate.
       ordered &= (!previous_input || *previous_input < input) && !predicate_started && count == 0;
       previous_input = input;
       checked_operand |= checked;
-      operands_[operand_count_++] = {id, input};
+      operands_[operand_count_++] = {id, input, composed};
     };
     const auto add_prefix = [&](OpId id) {
       if (sibling_predicates) {
@@ -1952,7 +2018,7 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && !prefix_guard && !earlier_result && !saved_root &&
+      if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !saved_root &&
           (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
@@ -2004,11 +2070,13 @@ class OperandSelections {
         if (!earlier_steps_.empty() && earlier_steps_[id.value]) {
           const auto& step = *earlier_steps_[id.value];
           if (earlier(step.argument, true)) {
-            if ((earlier_result && *earlier_result != step.argument) ||
+            if ((earlier_result && *earlier_result != step.root) ||
+                (earlier_argument && *earlier_argument != step.argument) ||
                 corridors_.NeedsLocalStage(id) ||
                 (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch)))
               return Refuse(call, CallRouteGate::kPrefixEvent, id);
-            earlier_result = step.argument;
+            earlier_result = step.root;
+            earlier_argument = step.argument;
             if (step.join) chained = step.join;
             continue;
           }
@@ -2090,13 +2158,26 @@ class OperandSelections {
         }
         if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
+        if (earlier_result == id && earlier_argument && id != *earlier_argument) {
+          const auto& link = earlier_links_[id.value];
+          if (link.argument != earlier_argument || !link.input || operand_count_ >= operands_.size())
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          operands_[operand_count_++] = {id, *link.input};
+          earlier_result.reset();
+          composed_prefix = true;
+          continue;
+        }
         // Module loads, including the paired guard when present, must stay
         // among the earlier arguments in their original evaluation order.
         const bool checked = earlier_result == id || checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
         if (const auto input = earlier(id, checked)) {
-          if (earlier_result && earlier_result != id) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          if ((earlier_result && earlier_result != id) || (earlier_argument && earlier_argument != id))
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
           earlier_result.reset();
-          record(id, *input, checked); continue;
+          earlier_argument.reset();
+          record(id, *input, checked, composed_prefix);
+          composed_prefix = false;
+          continue;
         }
         if (kind != EvaluationKind::kRoot || !op.result ||
             (!PhaseCorridors::Expression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
@@ -2414,6 +2495,7 @@ class OperandSelections {
   std::vector<std::optional<OpId>> chained_consumers_;
   std::vector<std::optional<EagerSuffix>> eager_suffixes_;
   std::vector<std::optional<EarlierSelectionStep>> earlier_steps_;
+  std::vector<EarlierLink> earlier_links_;
   std::vector<std::optional<LaterSelectionStep>> later_steps_;
   std::vector<std::optional<UseId>> later_roots_;
   std::vector<std::optional<std::size_t>> earlier_groups_, earlier_next_;
