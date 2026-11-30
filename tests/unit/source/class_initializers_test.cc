@@ -3,6 +3,7 @@
 #include "../../../src/source/class_definitions.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_members.h"
+#include "../../../src/source/instance_initialization.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "abcd/analysis/value_import.h"
@@ -17,6 +18,39 @@ using namespace abcd::source;
 enum class AccessorCase { kValid, kWrongHome, kEscape, kNameFlag, kClassEscape, kPrototypeEscape, kBarrier, kUsedResult, kLaterClassUse, kLaterPrototypeUse, kPair, kEnvironment, kLaterBlock, kLaterPhi, kLaterLoop, kSplitInstall, kPureDiamond, kEffectDiamond, kPureLoop, kRepeatedInstall, kConditionalInstall, kBalancedEffects, kComputedPair };
 enum class StaticTail { kNone, kValid, kSplit, kBarrier, kEscape, kWrongReceiver };
 enum class KeyCase { kValid, kCopies, kBranchEffects, kLoop, kReversed, kObserved, kShared, kImplicit, kBypass, kProtected };
+
+void InstanceInitializerResultUses() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op value) { return static_cast<std::uint8_t>(value); };
+  constexpr auto call = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 1, {.this_slot = true}));
+  const auto constructor = [&](std::initializer_list<std::uint8_t> tail, bool derived = false) {
+    std::vector<std::uint8_t> bytes;
+    if (derived) bytes = {byte(Op::kSUPERCALLTHISRANGE_IMM8_IMM8_V8), 0, 0, 0, byte(Op::kSTA_V8), 2};
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3,
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), 0, 2});
+    bytes.insert(bytes.end(), tail);
+    return test::Body(bytes);
+  };
+  auto observed = constructor({byte(Op::kNOP), byte(Op::kRETURN)});
+  const auto refused = ProjectInstanceInitialization(observed, frame, {3});
+  test::Check(std::get_if<InstanceInitializationError>(&refused) &&
+      std::get<InstanceInitializationError>(refused) == InstanceInitializationError::kAccumulator);
+  test::Check(observed.instructions.front().decoded.opcode == Op::kLDLEXVAR_IMM8_IMM8);
+  auto ignored = constructor({byte(Op::kNOP), byte(Op::kLDUNDEFINED), byte(Op::kRETURN)});
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(ignored, frame, {3})) == 1);
+  test::Check(ignored.instructions.front().decoded.opcode == Op::kNOP);
+  auto jumped = constructor({byte(Op::kJMP_IMM8), 3, byte(Op::kRETURN), byte(Op::kRETURNUNDEFINED)});
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(jumped, frame, {3})) == 1);
+  auto jumped_read = constructor({byte(Op::kJMP_IMM8), 3, byte(Op::kLDUNDEFINED), byte(Op::kRETURN)});
+  test::Check(std::get<InstanceInitializationError>(ProjectInstanceInitialization(jumped_read, frame, {3})) ==
+      InstanceInitializationError::kAccumulator);
+  auto derived = constructor({byte(Op::kNOP), byte(Op::kRETURN)}, true);
+  test::Check(std::get<InstanceInitializationError>(ProjectDerivedInstanceInitialization(derived, {3})) ==
+      InstanceInitializationError::kAccumulator);
+  auto ignored_derived = constructor({byte(Op::kNOP), byte(Op::kLDUNDEFINED), byte(Op::kRETURN)}, true);
+  test::Check(std::get<std::size_t>(ProjectDerivedInstanceInitialization(ignored_derived, {3})) == 1);
+}
 template<class Project>
 std::size_t ProjectionAdmission(Project project, std::size_t retained, std::uint64_t work) {
   auto low = retained;
@@ -976,6 +1010,7 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 }
 int main(int argc, char** argv) {
   if (argc == 1) {
+    InstanceInitializerResultUses();
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
         SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot, SendableOrderCase::kSlotRead,

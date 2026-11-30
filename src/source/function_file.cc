@@ -35,15 +35,21 @@ std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::A
   return window ? std::optional{*window} : std::nullopt;
 }
 
-std::optional<std::size_t> ReadPrivateFieldInitialization(const corpus::AbcFile& file,
+struct PrivateMethodBody {
+  abc::MethodBody body;
+  abc::FrameLayout frame;
+  abc::FunctionKind kind;
+  analysis::SemanticBudget remaining;
+};
+
+std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    const abc::MethodInfo& creator, const RetainedPrivateClassMember& member,
-    const analysis::PrivateNameWindow& window, analysis::SemanticBudget budget) {
-  const auto reference = abc::ResolvePoolReference(file, header, index, creator.offset, member.method,
+    const abc::MethodInfo& creator, abc::PoolIndex method_operand, analysis::SemanticBudget budget) {
+  const auto reference = abc::ResolvePoolReference(file, header, index, creator.offset, method_operand,
       abc::PoolEntityKind::kMethod);
   const auto* target = std::get_if<abc::PoolReference>(&reference);
   const auto position = target ? lookup.Find(target->offset) : std::nullopt;
-  if (!position || position->value >= index.methods.size() || !window.fields) return {};
+  if (!position || position->value >= index.methods.size()) return {};
   const auto& method = index.methods[position->value];
   if (!method.code || method.owner_offset != creator.owner_offset) return {};
   const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
@@ -57,19 +63,43 @@ std::optional<std::size_t> ReadPrivateFieldInitialization(const corpus::AbcFile&
   const auto* frame = std::get_if<abc::FrameLayout>(&framed);
   if (!frame || !frame->this_value) return {};
   auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.bytes});
-  const auto* body = std::get_if<abc::MethodBody>(&decoded);
+  auto* body = std::get_if<abc::MethodBody>(&decoded);
   if (!body) return {};
   try {
     TreeCheckBudget checked(budget);
     checked.Admit(body->instructions.capacity(), sizeof(abc::BodyInstruction));
     checked.Admit(body->tries.capacity(), sizeof(abc::TryRegion));
     checked.Admit(body->handlers.capacity(), sizeof(abc::CatchHandler));
-    const auto proven = ProvePrivateFieldInitialization(*body, header.profile, *frame, window,
-        member.class_depth, checked.Remaining());
-    if (const auto* fields = std::get_if<PrivateFieldInitialization>(&proven)) return fields->order.size();
+    return PrivateMethodBody{std::move(*body), *frame, flags->kind, checked.Remaining()};
   } catch (const TreeStructureError&) {
     // Failure to retain optional field evidence cannot invalidate the prefix.
+    return {};
   }
+}
+
+std::optional<std::size_t> ReadPrivateFieldInitialization(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const abc::MethodInfo& creator, const RetainedPrivateClassMember& member,
+    const analysis::PrivateNameWindow& window, analysis::SemanticBudget budget) {
+  if (!window.fields) return {};
+  const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, member.method, budget);
+  if (!method) return {};
+  const auto proven = ProvePrivateFieldInitialization(method->body, header.profile, method->frame,
+      window, member.class_depth, method->remaining);
+  if (const auto* fields = std::get_if<PrivateFieldInitialization>(&proven)) return fields->order.size();
+  return {};
+}
+
+std::optional<abc::CodeOffset> ReadPrivateInitializerCall(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const abc::MethodInfo& creator, const PrivateNamePreparation& site, analysis::SemanticBudget budget) {
+  if (!site.base_constructor || !site.retained_member) return {};
+  const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, *site.base_constructor, budget);
+  if (!method || (method->kind != abc::FunctionKind::kBaseConstructor && method->kind != abc::FunctionKind::kNone))
+    return {};
+  const auto matched = FindBaseInstanceInitialization(method->body, method->frame,
+      site.retained_member->slot, method->remaining);
+  if (const auto* call = std::get_if<std::size_t>(&matched)) return method->body.instructions[*call].offset;
   return {};
 }
 
@@ -255,6 +285,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     // Exception-transparent rethrow regions are semantically absent; the
     // method then takes the normal route (analysis/transparent_rethrow.h).
     static_cast<void>(analysis::EraseTransparentRethrowRegions(body));
+    arena(body.instructions); arena(body.tries); arena(body.handlers);
     // A certified stored instance initializer runs as native class fields:
     // its base-constructor entry (or derived post-super) event becomes class
     // syntax, not a statement.
@@ -264,11 +295,10 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (callable != CallableKind::kBaseConstructor && callable != CallableKind::kDerivedConstructor)
         return FunctionFileFailure{InstanceInitializationError::kCall};
       const auto projected = callable == CallableKind::kBaseConstructor
-          ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer())
-          : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer());
+          ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work})
+          : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer(), {bytes, budget.work});
       if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
     }
-    arena(body.instructions); arena(body.tries); arena(body.handlers);
     std::optional<CleanupBody> cleanup;
     bool module_cleanup = false;
     if (body_mode == FunctionBodyMode::kCleanupEntry) {
@@ -341,6 +371,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
             prefix->verified_private_fields = ReadPrivateFieldInitialization(file, header, index, *lookup, method,
                 *site->retained_member, *window, input_budget);
+            if (prefix->verified_private_fields)
+              prefix->verified_private_initializer_call = ReadPrivateInitializerCall(file, header, index, *lookup,
+                  method, *site, input_budget);
           }
         }
       }

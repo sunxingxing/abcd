@@ -245,6 +245,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (record_gap->verified_private_fields)
         gap_notice += ". Verified receiver and slot order for " +
             std::to_string(*record_gap->verified_private_fields) + " private fields";
+      if (record_gap->verified_private_initializer_call)
+        gap_notice += ". Verified constructor initializer call at PC " +
+            std::to_string(record_gap->verified_private_initializer_call->value);
       gap_notice += " */\n";
       retain(gap_notice.capacity()+1);
     }

@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 构造器与保留初始化器（2026-12-01）
+
+- 原始 SSA 从同一普通类的 heritage 证明 VM Hole，区分无 `extends` 和
+  `extends null`。槽版本证据把类创建、私有名安装和保留成员接在同一类帧上。
+  文件层复用已有方法索引和基类构造器识别器，确认 `99217` 的 PC 2 在入口
+  `this` 上调用槽 3 中的 `99407`。后续 PC 8 才读取 `this.clear`。该查询保持
+  原始构造器和原图完整，部分输出仅补充已验证的调用位置。
+- `CALLINIT` 的结果不能只查下一条指令。旧实现会误删 `nop; return` 前产生的
+  活值，新增回归在旧版复现。基类和派生类共用一次正常后继遍历，查到明确覆盖或
+  退出才结束；不复制 CFG，原始下一条已覆盖时无需分配工作队列。测试同时覆盖
+  无条件跳转到覆盖、跳转到实际读取和派生调用后的结果使用。`extends null`
+  不获得基类调用证据。
+- Release 定向 CTest 9 项通过。公开字段 O0 编译夹具恢复 native `x = 7`，在 Node
+  下与原源码的 8 项行为一致。该 ABC 用 1 与 8 worker 各验证 257 条记录，245 份
+  完整源码逐字节一致，11 仅结构、1 部分。只有 `yocto-queue` 的部分提示变动。
+  23 个阶段的调用与校验计数一致，耗时分别为 2.420 和 1.293 秒，峰值 RSS 为
+  48,250,880 和 67,420,160 字节。本轮没有重跑全量语料。
+- `yocto-queue` 仍只发布已验证的源码前缀。已绑定的构造器调用和字段定义需接到
+  私有名、字段值和成员读写的源码表示，并核对间接观察和效果次序。
+
+[定向回归](../../../artifacts/decompile/repo-dynamic-097-private-constructor-call/ctest.log) ·
+[实际调用证据](../../../artifacts/decompile/repo-dynamic-097-private-constructor-call/record-98993.json) ·
+[公开字段运行对照](../../../artifacts/decompile/repo-dynamic-097-private-constructor-call/public-fields.txt) ·
+[单文件导出对比](../../../artifacts/decompile/repo-dynamic-097-private-constructor-call/compare.txt)
+
 ## 仓库动态语料 · `yocto-queue` 私有字段接收者和顺序（2026-12-01）
 
 - 入口通过现有方法索引读取隐藏槽中已证明的成员。真实 record `98993` 的成员

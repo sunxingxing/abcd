@@ -1,11 +1,13 @@
 #include "instance_initialization.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <iterator>
 #include <utility>
 #include <vector>
 
+#include "abcd/abc/control_transfer.h"
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
@@ -61,6 +63,61 @@ template<class T> FieldError FieldFailure(const T& error) {
 const analysis::DefinePrivateProperty* PrivateDefinition(const analysis::SemanticOperation& operation) {
   const auto* name = std::get_if<analysis::PrivateNameOperation>(&operation);
   return name ? std::get_if<analysis::DefinePrivateProperty>(name) : nullptr;
+}
+
+// The pre-invocation accumulator can survive NOPs, moves, and jumps after
+// projection. A catch receives the pending exception, so only successful
+// transfers can expose this result. Walk the decoded targets without making
+// a CFG copy, once across all calls. A definite write needs no traversal.
+std::optional<Error> CheckInitializerResultUses(const abc::MethodBody& body,
+    std::span<const std::size_t> calls, FieldCheck& check) {
+  using Transfer = abc::ControlTransfer;
+  const auto& code = body.instructions;
+  const auto kill = [](const abc::DecodedInstruction& insn) {
+    const auto control = abc::GetControlTransfer(insn.opcode);
+    return insn.accumulator_write || control == Transfer::kReturn || control == Transfer::kThrow;
+  };
+  std::vector<std::uint8_t> seen;
+  std::vector<std::size_t> pending;
+  const auto add = [&](std::size_t index) {
+    if (index >= code.size()) throw Error::kReentry;
+    const auto& insn = code[index].decoded;
+    if (insn.accumulator_read) throw Error::kAccumulator;
+    if (kill(insn)) return;
+    if (seen.empty()) {
+      check.Size(seen, code.size());
+      check.Reserve(pending, code.size());
+    }
+    if (seen[index]) return;
+    seen[index] = 1;
+    pending.push_back(index);
+  };
+  try {
+    for (const auto call : calls) {
+      check.Step();
+      add(call + 1);
+    }
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      check.Step();
+      const auto index = pending[i];
+      const auto& instruction = code[index];
+      const auto control = abc::GetControlTransfer(instruction.decoded.opcode);
+      if (!control || control == Transfer::kSuspend) return Error::kAccumulator;
+      if (control == Transfer::kJump || control == Transfer::kBranch) {
+        if (!instruction.branch_target) return Error::kReentry;
+        const auto target = std::ranges::lower_bound(code, *instruction.branch_target,
+            [&](auto a, auto b) { check.Step(); return a < b; }, &abc::BodyInstruction::offset);
+        if (target == code.end() || target->offset != *instruction.branch_target) return Error::kReentry;
+        add(static_cast<std::size_t>(target - code.begin()));
+      }
+      if (control != Transfer::kJump) add(index + 1);
+    }
+    return {};
+  } catch (Error error) { return error; }
+    catch (TreeStructureError error) {
+      return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+    } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+      catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
 std::variant<PrivateFieldInitialization, PrivateFieldInitializationError>
@@ -196,7 +253,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
 }
 
 std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
-    abc::MethodBody& body, analysis::LexicalSlot slot) {
+    abc::MethodBody& body, analysis::LexicalSlot slot, analysis::SemanticBudget budget) {
   auto& code = body.instructions;
   std::vector<std::size_t> calls;  // CALLINIT indices, each preceded by its load.
   std::size_t loads = 0;
@@ -239,7 +296,6 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
     const auto& call = code[at + 1].decoded;
     if (call.opcode != abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 || call.operand_count != 2) return Error::kCall;
     if (call.operands[1].kind != abc::OperandKind::kRegister || !holds(call.operands[1].raw_bits)) return Error::kReceiver;
-    if (code[at + 2].decoded.accumulator_read) return Error::kAccumulator;
     calls.push_back(at + 1);
   }
   if (calls.empty() || loads != calls.size()) return calls.empty() ? Error::kLoad : Error::kDuplicate;
@@ -263,11 +319,14 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
     if (inside(region.offset.value) || inside(region.offset.value + region.length)) return Error::kReentry;
   for (const auto& handler : body.handlers)
     if (inside(handler.offset.value)) return Error::kReentry;
+  FieldCheck check(budget);
+  if (const auto error = CheckInitializerResultUses(body, calls, check)) return *error;
   for (const auto call : calls) { Erase(code[call - 1]); Erase(code[call]); }
   return calls.size();
 }
-std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
-    abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot) {
+std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
+    analysis::SemanticBudget budget) {
   if (!frame.this_value) return Error::kReceiver;
   // Registers known to hold the entry this; the accumulator separately.
   std::vector<std::uint8_t> holds(frame.registers, 0);
@@ -315,7 +374,6 @@ std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitializa
   if (call.opcode != abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 || call.operand_count != 2) return Error::kCall;
   const auto receiver = reg(call.operands[1]);
   if (!receiver || !holds[*receiver]) return Error::kReceiver;
-  if (body.instructions[at + 2].decoded.accumulator_read) return Error::kAccumulator;
   const auto call_pc = body.instructions[at + 1].offset.value;
   for (const auto& instruction : body.instructions) {
     if (instruction.branch_target && instruction.branch_target->value <= call_pc) return Error::kReentry;
@@ -327,12 +385,19 @@ std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitializa
     if (region.offset.value <= call_pc) return Error::kReentry;
   for (const auto& handler : body.handlers)
     if (handler.offset.value <= call_pc) return Error::kReentry;
-  for (const auto i : {at, at + 1}) {
-    auto& decoded = body.instructions[i].decoded;
-    const auto size = decoded.size;
-    decoded = abc::DecodedInstruction{};
-    decoded.opcode = abc::Opcode::kNOP; decoded.size = size;
-  }
+  FieldCheck check(budget);
+  if (const auto error = CheckInitializerResultUses(body, std::array{at + 1}, check)) return *error;
   return at + 1;
+}
+
+std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
+    abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
+    analysis::SemanticBudget budget) {
+  const auto position = FindBaseInstanceInitialization(body, frame, slot, budget);
+  if (const auto* at = std::get_if<std::size_t>(&position)) {
+    Erase(body.instructions[*at - 1]);
+    Erase(body.instructions[*at]);
+  }
+  return position;
 }
 }  // namespace abcd::source
