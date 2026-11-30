@@ -1,5 +1,6 @@
 #include "literal_event_view.h"
 #include "evaluation_plan.h"
+#include <algorithm>
 
 namespace abcd::source {
 namespace {
@@ -48,22 +49,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
       parents[definition.value] = object.allocation;
     }
   }
-  const auto attach_operands = [&](std::span<const std::optional<UseId>> nested) {
-    Require(nested.empty() || nested.size() == graph.ops.size(), LiteralEventError::kCoverage);
-    for (std::size_t i = 0; i < nested.size(); ++i) {
-      budget.Step();
-      if (!nested[i]) continue;
-      valid(OpId{static_cast<std::uint32_t>(i)});
-      const auto use = *nested[i];
-      Require(use.value < graph.uses.size() && graph.uses[use.value].life == ValueLife::kLive,
-          LiteralEventError::kCoverage);
-      const auto* owner = std::get_if<OpId>(&graph.uses[use.value].owner);
-      Require(owner && !parents[i], LiteralEventError::kOwnership);
-      valid(*owner);
-      parents[i] = *owner;
-      if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
-    }
-  };
   const auto* arrays = plan.arrays ? &*plan.arrays : nullptr;
   if (arrays) {
     Require(arrays->revision == graph.revision && arrays->cfg_revision == graph.cfg_revision,
@@ -83,7 +68,6 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
         parents[step.value] = array.allocation;
       }
     }
-    attach_operands(arrays->nested);
     Require(arrays->guards.empty() || arrays->guards.size() == graph.ops.size(), LiteralEventError::kCoverage);
     for (std::size_t i = 0; i < arrays->guards.size(); ++i) {
       budget.Step();
@@ -95,7 +79,27 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
       }
     }
   }
-  attach_operands(plan.nested);
+  const auto array_nested = arrays ? std::span(arrays->nested) : std::span<const std::optional<UseId>>{};
+  Require((plan.nested.empty() || plan.nested.size() == graph.ops.size()) &&
+      (array_nested.empty() || array_nested.size() == graph.ops.size()), LiteralEventError::kCoverage);
+  for (std::size_t i = 0; i < std::max(plan.nested.size(), array_nested.size()); ++i) {
+    budget.Step();
+    const auto field_use = plan.nested.empty() ? std::nullopt : plan.nested[i];
+    const auto array_use = array_nested.empty() ? std::nullopt : array_nested[i];
+    // An enclosing array can replay a field operand with the same original
+    // occurrence. A different occurrence, even under the same op, conflicts.
+    Require(!field_use || !array_use || field_use == array_use, LiteralEventError::kOwnership);
+    const auto use = field_use ? field_use : array_use;
+    if (!use) continue;
+    valid(OpId{static_cast<std::uint32_t>(i)});
+    Require(use->value < graph.uses.size() && graph.uses[use->value].life == ValueLife::kLive,
+        LiteralEventError::kCoverage);
+    const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
+    Require(owner && !parents[i], LiteralEventError::kOwnership);
+    valid(*owner);
+    parents[i] = *owner;
+    if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
+  }
   if (evaluation) {
     const auto attach_guard = [&](OpId read, OpId guard) {
       budget.Step();

@@ -456,19 +456,67 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     admit(alias_cost.bytes, 1); step(alias_cost.work);
     std::optional<ArrayInitializationPlan> arrays;
     std::vector<std::optional<analysis::OpId>> literal_projection;
-    auto projected_literals = EvaluationMemberOwners(plan);
-    if(has_template) {
-      TreeCheckBudget tpl_budget({bytes,work});
-      auto proof=std::allocate_shared<TemplateConstructions>(RecoveryAllocator<TemplateConstructions>{tpl_budget},BuildTemplateConstructions(graph,plan.aliases,array_source.contract,tpl_budget));
-      plan.templates=std::move(proof);admit(tpl_budget.Bytes(),1);step(tpl_budget.Work());
-      admit(graph.ops.size(),sizeof(std::optional<analysis::OpId>));literal_projection.resize(graph.ops.size());
-      for(std::size_t i=0;i<graph.ops.size();++i){step();literal_projection[i]=plan.templates->owners[i]?plan.templates->owners[i]:(EvaluationMemberOwners(plan).empty()?std::nullopt:EvaluationMemberOwners(plan)[i]);}
-      projected_literals=literal_projection;
+    const auto member_owners = EvaluationMemberOwners(plan);
+    if (has_template) {
+      TreeCheckBudget tpl_budget({bytes, work});
+      auto proof = std::allocate_shared<TemplateConstructions>(
+          RecoveryAllocator<TemplateConstructions>{tpl_budget},
+          BuildTemplateConstructions(graph, plan.aliases, array_source.contract, tpl_budget));
+      plan.templates = std::move(proof);
+      admit(tpl_budget.Bytes(), 1);
+      step(tpl_budget.Work());
     }
+    if (has_template || has_spread) {
+      admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>));
+      literal_projection.resize(graph.ops.size());
+      admit(literal_projection.capacity() - graph.ops.size(), sizeof(std::optional<analysis::OpId>));
+    }
+    const auto project_literals = [&](std::span<const std::optional<analysis::OpId>> owners) {
+      bool changed = false;
+      for (std::size_t i = 0; i < literal_projection.size(); ++i) {
+        auto owner = member_owners.empty() ? std::nullopt : member_owners[i];
+        if (plan.templates && plan.templates->owners[i]) owner = plan.templates->owners[i];
+        if (!owners.empty() && owners[i]) owner = owners[i];
+        changed |= literal_projection[i] != owner;
+        literal_projection[i] = owner;
+      }
+      return changed;
+    };
+    const auto build_fields = [&](std::span<const std::optional<std::uint32_t>> buffers,
+                                  analysis::SemanticBudget allowance) {
+      const auto projected = literal_projection.empty() ? member_owners : std::span<const std::optional<analysis::OpId>>(literal_projection);
+      EvaluationInputSite failure;
+      auto built = flow == EvaluationFlow::kPhased ?
+          BuildPhasedLiteralPlan(graph, plan, allowance, module_index.peers, projected, &failure, buffers) :
+          BuildLiteralPlan(graph, allowance, module_index.peers, projected, plan.receiver_guards,
+              plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract, buffers);
+      if (const auto* error = std::get_if<LiteralError>(&built)) {
+        witness.Edit().plan_cause = *error;
+        witness.Edit().input_check = failure.check;
+        witness.Use(failure.use);
+        witness.Edit().value = failure.value;
+        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
+        const auto kind = *error == LiteralError::kResourceLimit ? Error::kResourceLimit :
+            *error == LiteralError::kWorkLimit ? Error::kWorkLimit : Error::kUnsupportedOperation;
+        throw EvaluationFailure{kind, witness.Get()};
+      }
+      plan.literals = std::get<LiteralPlan>(std::move(built));
+    };
     if (has_spread) {
       EvaluationInputSite failure;
+      const auto prepare_fields = [&](std::span<const std::optional<analysis::OpId>> owners,
+          std::span<const std::optional<std::uint32_t>> buffers, analysis::SemanticBudget allowance)
+          -> const LiteralPlan& {
+        Require(literal_projection.size() <= allowance.work, Error::kWorkLimit);
+        allowance.work -= literal_projection.size();
+        step(literal_projection.size());
+        project_literals(owners);
+        build_fields(buffers, allowance);
+        return *plan.literals;
+      };
+      const PrepareLiteralFields fields = std::cref(prepare_fields);
       auto built = BuildArrayInitializations(graph, array_source.contract, array_source.constants, array_source.names,
-          {bytes, work}, &plan, &failure);
+          {bytes, work}, &plan, &failure, fields);
       if (const auto* error = std::get_if<ArrayInitializationError>(&built)) {
         EvaluationEvidence evidence;
         evidence.plan_cause = *error;
@@ -480,44 +528,42 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             *error == ArrayInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kUnsupportedOperation;
         return EvaluationFailure{kind, evidence};
       }
-      arrays = std::get<ArrayInitializationPlan>(std::move(built)); admit(arrays->allocated_bytes, 1); step(arrays->work);
-      admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>)); literal_projection.resize(graph.ops.size());
-      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        step(); literal_projection[i] = arrays->owners[i] ? arrays->owners[i] :
-            (TemplateOwned(plan,{static_cast<std::uint32_t>(i)}) ? plan.templates->owners[i] : (EvaluationMemberOwners(plan).empty() ? std::nullopt : EvaluationMemberOwners(plan)[i]));
+      arrays = std::get<ArrayInitializationPlan>(std::move(built));
+      admit(arrays->allocated_bytes, 1);
+      step(arrays->work);
+      step(literal_projection.size());
+      if (project_literals(arrays->owners)) {
+        // Discarded inactive array writes change the field proof's inputs.
+        // Fresh array verification will check the replay against the final plan.
+        plan.literals.reset();
       }
-      projected_literals = literal_projection;
+    } else if (has_template) {
+      step(literal_projection.size());
+      project_literals({});
     }
     if (has_definitions || has_spread) {
-      EvaluationInputSite failure;
-      // Buffered array literal prefix lengths for staged (late) definitions.
-      std::vector<std::optional<std::uint32_t>> buffers;
-      if (arrays) buffers = arrays->metadata.buffers;
-      else if (array_source.constants.operations.size() == graph.ops.size() &&
-          std::any_of(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
-            const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
-            return op.life == analysis::ValueLife::kLive && array && array->literal; })) {
-        auto counted = ArrayBufferCounts(graph, array_source.constants, array_source.names, {bytes, work});
-        if (auto* counts = std::get_if<std::vector<std::optional<std::uint32_t>>>(&counted)) buffers = std::move(*counts);
-        else if (const auto* error = std::get_if<ArrayInitializationError>(&counted);
-            *error == ArrayInitializationError::kResourceLimit || *error == ArrayInitializationError::kWorkLimit)
-          return *error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kWorkLimit;
+      if (!plan.literals) {
+        // Buffered prefix lengths for staged definitions. The array proof
+        // already owns these when spreads are present.
+        std::vector<std::optional<std::uint32_t>> buffers;
+        if (!arrays && array_source.constants.operations.size() == graph.ops.size() &&
+            std::any_of(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
+              const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
+              return op.life == analysis::ValueLife::kLive && array && array->literal;
+            })) {
+          auto counted = ArrayBufferCounts(graph, array_source.constants, array_source.names, {bytes, work});
+          if (auto* counts = std::get_if<std::vector<std::optional<std::uint32_t>>>(&counted)) buffers = std::move(*counts);
+          else if (const auto error = std::get<ArrayInitializationError>(counted);
+              error == ArrayInitializationError::kResourceLimit || error == ArrayInitializationError::kWorkLimit)
+            return error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kWorkLimit;
+        }
+        step(graph.ops.size());
+        admit(buffers.capacity(), sizeof(std::optional<std::uint32_t>));
+        build_fields(arrays ? std::span<const std::optional<std::uint32_t>>(arrays->metadata.buffers) : std::span(buffers), {bytes, work});
+        step(plan.literals->work);
       }
-      step(graph.ops.size()); admit(buffers.capacity(), sizeof(std::optional<std::uint32_t>));
-      auto built = flow == EvaluationFlow::kPhased ? BuildPhasedLiteralPlan(graph, plan, {bytes, work}, module_index.peers, projected_literals, &failure, buffers) :
-          BuildLiteralPlan(graph, {bytes, work}, module_index.peers, projected_literals, plan.receiver_guards, plan.cells ? &*plan.cells : nullptr, &failure, plan.call_spread_contract, buffers);
-      const auto* error = std::get_if<LiteralError>(&built);
-      if (error) {
-        witness.Edit().plan_cause = *error;
-        witness.Edit().input_check = failure.check; witness.Use(failure.use); witness.Edit().value = failure.value;
-        if (failure.operation) witness.Edit().location = OperationLocation(graph, *failure.operation);
-        if (*error == LiteralError::kResourceLimit) return EvaluationFailure{Error::kResourceLimit, witness.Get()};
-        if (*error == LiteralError::kWorkLimit) return EvaluationFailure{Error::kWorkLimit, witness.Get()};
-        return EvaluationFailure{Error::kUnsupportedOperation, witness.Get()};
-      }
-      plan.literals = std::get<LiteralPlan>(std::move(built));
       plan.literals->arrays = std::move(arrays);
-      admit(plan.literals->allocated_bytes, 1); step(plan.literals->work);
+      admit(plan.literals->allocated_bytes, 1);
       if (plan.literals->arrays) {
         const auto& array_immediates = plan.literals->arrays->repeated_immediates;
         if (!array_immediates.empty()) {

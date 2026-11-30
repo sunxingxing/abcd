@@ -33,6 +33,88 @@ const independentVariants = {
   independentConstructor: `return new sink.View(choose, ${independentObject});`,
 };
 
+async function traceSpreadFields(run, fault) {
+  const events = [];
+  const sentinel = {};
+  const note = (event, value) => {
+    events.push(event);
+    if (event === fault) throw sentinel;
+    return value;
+  };
+  const items = {
+    [Symbol.iterator]() {
+      note('iterator');
+      let done = false;
+      return {next() {
+        note('next');
+        if (done) return {done};
+        done = true;
+        return {get value() { return note('value', 7); }};
+      }};
+    },
+  };
+  const data = {
+    get key() { return note('key', { [Symbol.toPrimitive]() { return note('coerce key', 'label'); } }); },
+    get label() { return note('label', 11); },
+    get tail() { return note('tail', 13); },
+    get props() { return note('props', {get field() { return note('field', 19); }}); },
+    make() { assert.equal(this, data); return Promise.resolve().then(() => note('resume', 17)); },
+  };
+  try {
+    const result = await run(items, data);
+    return {events, result: result === sentinel ? 'caught' : result};
+  } catch (error) {
+    return {events, thrown: error === sentinel ? 'sentinel' : error.name};
+  }
+}
+
+async function checkSpreadFields() {
+  const bodies = {
+    afterSpread: 'return [...items, {label: data.label}, data.tail];',
+    beforeSpread: 'return [{label: data.label}, ...items, data.tail];',
+    insideObject: 'return [...items, {child: {label: data.label}}, data.tail];',
+    insideTry: 'try { return [...items, {label: data.label}, data.tail]; } catch (error) { return error; }',
+    computedField: 'return [...items, {[data.key]: data.label}, data.tail];',
+    spreadField: 'return [...items, {...data.props, child: {label: data.label}}, data.tail];',
+    siblings: 'return [{label: data.label}, ...items, {tail: data.tail}, {label: data.label}];',
+    suspendedField: 'return [...items, {label: await data.make()}, data.tail];',
+    caughtObservation: `let entry; try { return [...items, (entry = {label: data.label}), data.tail]; }
+      catch (error) { return [error, entry]; }`,
+  };
+  let cases = 0;
+  for (const [name, body] of Object.entries(bodies)) {
+    const source = `export ${name === 'suspendedField' ? 'async ' : ''}function run(items, data) { ${body} }`;
+    const input = join(root, `${name}.js`);
+    writeFileSync(input, source);
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const optimization of [0, 2]) {
+      const output = join(root, `${name}-API18-O${optimization}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      if (name === 'caughtObservation') {
+        // A catch read is a separate observation of the allocation identity.
+        assert.equal(record?.source_status, 3);
+        assert.ok(record.source_failure?.causes.some(cause =>
+          cause.domain === 'abcd::source::ArrayInitializationError' && cause.value === 11));  // kSharedOperand
+        cases++;
+        continue;
+      }
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = readFileSync(join(output, record.source), 'utf8');
+      const actual = (await import('data:text/javascript,' + encodeURIComponent(emitted))).run;
+      for (const fault of [null, 'iterator', 'next', 'value', 'key', 'coerce key', 'label', 'tail', 'props', 'field', 'resume']) {
+        assert.deepEqual(await traceSpreadFields(actual, fault), await traceSpreadFields(expected, fault), `${output}/${fault}`);
+        cases++;
+      }
+    }
+  }
+  return cases;
+}
+
 function observeFallthrough(run, kind, fault) {
   const events = [];
   const marker = new Error('marker');
@@ -178,7 +260,7 @@ function trace(run, choose, fault, early, caption) {
 }
 
 try {
-  let cases = await checkFallthrough();
+  let cases = await checkSpreadFields() + await checkFallthrough();
   const fixtures = new Map(Object.entries(variants).map(([name, details]) =>
     [name, `export function run(sink, service, choose, left, right, mark) {
       try {

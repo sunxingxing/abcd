@@ -8,6 +8,7 @@
 #include "../../../src/source/array_allocation_motion.h"
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/effect_order.h"
+#include "../../../src/source/literal_event_view.h"
 #include <iostream>
 #include <cstdlib>
 #include <source_location>
@@ -491,6 +492,59 @@ void NestedArrays() {
   }
 }
 
+void MixedEventOwnership() {
+  Fixture f;
+  const ValueId input{0};
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  f.Add(ValueArrayAllocation{}, true, {});
+  auto& array_allocation = f.graph.ops.back();
+  array_allocation.normal = LanguageEffect::kAllocation;
+  const auto array = *array_allocation.result;
+  f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, array},
+      {OperandRole::kIndex, abcd::analysis::IntegerLiteral{0}}, {OperandRole::kSource, input}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+  const auto cursor = *f.graph.ops.back().result;
+  f.Add(ValueObjectAllocation{}, true, {});
+  f.graph.ops.back().normal = LanguageEffect::kAllocation;
+  const auto object = *f.graph.ops.back().result;
+  const auto field = f.ReadLength(input);
+  f.graph.ops.back().exceptional = ExceptionalCompletion::kImpossible;
+  f.graph.ops.back().before_throw = LanguageEffect::kNone;
+  f.Add(ValueOwnWrite{OwnWriteKind::kDefineField, {0}, 0}, false,
+      {{OperandRole::kBase, object}, {OperandRole::kStoredValue, field}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+  const auto base_use = f.graph.ops.back().first_use;
+  const UseId field_use{base_use.value + 1};
+  f.Add(ValueComputedOwnWrite{}, false, {{OperandRole::kBase, array},
+      {OperandRole::kKey, cursor}, {OperandRole::kStoredValue, object}});
+  f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+  f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+  f.graph.blocks = {{{0}, static_cast<std::uint32_t>(f.graph.ops.size()), {0}, 0}};
+
+  const auto read = std::get<OpResult>(f.graph.values[field.value].origin).op;
+  Sample sample{std::move(f.graph)};
+  sample.constants.resize(sample.graph.ops.size());
+  sample.constants[read.value] = NameId{0};
+  auto built = BuildEvaluationPlan(sample.graph, {}, IncomingCells::kReject, {}, {}, {}, {},
+      ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {kSourceContract, sample.Constants(), sample.names});
+  Check(std::holds_alternative<EvaluationPlan>(built));
+  auto& literals = *std::get<EvaluationPlan>(built).literals;
+  Check(literals.arrays && literals.arrays->nested[read.value] == field_use && literals.nested[read.value] == field_use);
+  TreeCheckBudget budget({});
+  const auto events = BuildLiteralEventView(sample.graph, literals, budget);
+  Check(events.events[read.value] && events.events[read.value]->allocation == OpId{0} &&
+      events.events[read.value]->consumer == field_use);
+
+  literals.arrays->nested[read.value] = base_use;
+  TreeCheckBudget changed_budget({});
+  try {
+    static_cast<void>(BuildLiteralEventView(sample.graph, literals, changed_budget));
+    Check(false);
+  } catch (LiteralEventError error) {
+    Check(error == LiteralEventError::kOwnership);
+  }
+}
+
 void AnchorOrder() {
   std::uint64_t previous = 0;
   for (unsigned count : {1U, 200U, 201U, 400U, 800U}) {
@@ -708,6 +762,7 @@ int main() {
   AnchorOrder();
   EffectCacheScaling();
   NestedArrays();
+  MixedEventOwnership();
   LateCounterexamples();
   Trees();
   Counterexamples();

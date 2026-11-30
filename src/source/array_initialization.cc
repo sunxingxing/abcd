@@ -3,6 +3,7 @@
 #include "effect_order.h"
 #include "phase_corridor.h"
 #include "evaluation_liveness.h"
+#include "literal_plan.h"
 #include "../analysis/value_phi.h"
 #include "../analysis/value_edits.h"
 #include <algorithm>
@@ -82,8 +83,10 @@ namespace {
 class Construction {
  public:
   Construction(const ValueProgram& graph, SourceContract contract, const ArrayInitializationMetadata& metadata,
-      Budget& budget, const EvaluationPlan* phases, EvaluationInputSite* failure = nullptr)
-      : g_(graph), contract_(contract), metadata_(metadata), b_(budget), evaluation_(phases), failure_(failure) {}
+      Budget& budget, const EvaluationPlan* phases, EvaluationInputSite* failure = nullptr,
+      const PrepareLiteralFields* prepare_fields = nullptr)
+      : g_(graph), contract_(contract), metadata_(metadata), b_(budget), evaluation_(phases), failure_(failure),
+        prepare_fields_(prepare_fields), fields_(phases && phases->literals ? &*phases->literals : nullptr) {}
   ArrayInitializationPlan Run(const ArrayInitializationPlan* supplied) {
     Require(IsSourceContract(contract_), Error::kContract);
     Require(metadata_.buffers.size() == g_.ops.size() && metadata_.length_reads.size() == g_.ops.size(), Error::kCorrespondence);
@@ -191,7 +194,7 @@ class Construction {
     }
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step();
-      if (result.nested[i] || guard_reads_[i]) anchors[i] = ExecutionAnchor::kRequired;
+      if (operand_arrays_[i]) anchors[i] = ExecutionAnchor::kRequired;
     }
     auto ordered = BuildEffectOrder(g_, b_.Remaining(), {}, anchors);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered))
@@ -455,6 +458,28 @@ class Construction {
     }
     throw Error::kSharedOperand;
   }
+  const ObjectInit* ObjectFields(OpId allocation) {
+    if (!fields_) return nullptr;
+    Require(fields_->revision == g_.revision && fields_->cfg_revision == g_.cfg_revision &&
+        (fields_->nested.empty() || fields_->nested.size() == g_.ops.size()), Error::kCorrespondence);
+    const auto found = std::lower_bound(fields_->objects.begin(), fields_->objects.end(), allocation,
+        [&](const ObjectInit& object, OpId id) { b_.Step(); return object.allocation < id; });
+    return found != fields_->objects.end() && found->allocation == allocation &&
+        found->form == LiteralForm::kExpression ? &*found : nullptr;
+  }
+  std::span<const OpId> Definitions(const ObjectInit& object) const {
+    auto definitions = std::span(fields_->definitions);
+    Require(object.first <= definitions.size() && object.count <= definitions.size() - object.first,
+        Error::kCorrespondence);
+    return definitions.subspan(object.first, object.count);
+  }
+  bool LiteralOperand(UseId use) const {
+    if (fields_->nested.empty()) return false;
+    const auto* value = std::get_if<ValueId>(&g_.uses[use.value].operand);
+    if (!value) return false;
+    const auto* origin = std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin);
+    return origin && fields_->nested[origin->op.value] == use;
+  }
   void Operands(ArrayInitializationPlan& plan) {
     b_.Array(plan.nested, g_.ops.size()); b_.Array(plan.guards, g_.ops.size());
     b_.Array(guard_reads_, g_.ops.size()); b_.Array(operand_arrays_, g_.ops.size());
@@ -558,6 +583,30 @@ class Construction {
           b_.Step(); own_definition(write->value);
         }
       }
+      if (std::holds_alternative<ValueObjectAllocation>(op.operation)) {
+        if (!fields_ && prepare_fields_ && *prepare_fields_) {
+          fields_ = &(*prepare_fields_)(plan.owners, plan.metadata.buffers, b_.Remaining());
+          b_.Admit(fields_->allocated_bytes);
+          b_.Step(fields_->work);
+        }
+        if (const auto* object = ObjectFields(id)) for (const auto field : Definitions(*object)) {
+          b_.Step();
+          Require(field.value < g_.ops.size() && !operand_arrays_[field.value] && !plan.owners[field.value],
+              Error::kCorrespondence);
+          const auto& definition = g_.ops[field.value];
+          Role(definition, 0, OperandRole::kBase);
+          const auto* base = std::get_if<ValueId>(&Input(definition, 0));
+          Require(base && IsLiteralDefinition(definition.operation) &&
+              Canonical(*op.result) == Canonical(*base), Error::kCorrespondence);
+          // Field bases are internal uses only under LiteralPlan's ownership.
+          // Borrow its exact operand occurrences and replay the whole object.
+          operand_arrays_[field.value] = id;
+          for (std::uint32_t i = 1; i < definition.use_count; ++i) {
+            b_.Step(); const UseId use{definition.first_use.value + i};
+            if (LiteralOperand(use)) own(use, *operand_arrays_[id.value]);
+          }
+        }
+      }
       const auto shape = *DescribeEvaluation(op.operation);
       for (std::uint32_t n = 0; n < op.use_count; ++n) {
         const UseId use{op.first_use.value + n}; b_.Step();
@@ -583,6 +632,8 @@ class Construction {
         if (op.result && std::holds_alternative<ValueCopy>(op.operation) && Canonical(*op.result) == canonical) continue;
         if (plan.guards[origin->op.value] == *user) continue;
         if (plan.owners[user->value] == origin->op && u == op.first_use.value) continue;
+        if (operand_arrays_[user->value] == origin->op && u == op.first_use.value &&
+            use.role == OperandRole::kBase && IsLiteralDefinition(op.operation)) continue;
         if (plan.nested[user->value] && Receiver({static_cast<std::uint32_t>(u)})) continue;
       } else if (const auto* phi = std::get_if<ValueId>(&use.owner); phi && Canonical(*phi) == canonical) continue;
       const UseId observation{static_cast<std::uint32_t>(u)};
@@ -663,6 +714,17 @@ class Construction {
           component[nested_count++] = index;
         }
         push_steps(plan.arrays[index]);
+      } else if (const auto* object = std::holds_alternative<ValueObjectAllocation>(g_.ops[id.value].operation)
+                     ? ObjectFields(id) : nullptr) {
+        Event(id, sequence, corridors);
+        const auto fields = Definitions(*object);
+        for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
+          b_.Step(); const auto& definition = g_.ops[it->value];
+          schedule(*it, true);
+          for (std::uint32_t n = definition.use_count; n-- > 1;) {
+            b_.Step(); push({definition.first_use.value + n});
+          }
+        }
       } else {
         schedule(id, true);
         const auto& op = g_.ops[id.value];
@@ -707,6 +769,8 @@ class Construction {
   const ValueProgram& g_; SourceContract contract_; const ArrayInitializationMetadata& metadata_;
   Budget& b_; const EvaluationPlan* evaluation_;
   EvaluationInputSite* failure_;
+  const PrepareLiteralFields* prepare_fields_;
+  const LiteralPlan* fields_;
   ValueIdentities identity_; EffectOrder effects_;
   struct Visit { OpId operation; bool finish; };
   std::vector<Visit> stack_;
@@ -756,12 +820,12 @@ bool PrivateArrayIndexDefinition(const analysis::ValueProgram& graph, analysis::
 std::variant<ArrayInitializationPlan, ArrayInitializationError> BuildArrayInitializations(
     const analysis::ValueProgram& graph, SourceContract contract, ExpressionConstants constants,
     std::span<const std::u16string> names, analysis::SemanticBudget quota, const EvaluationPlan* phases,
-    EvaluationInputSite* failure) {
+    EvaluationInputSite* failure, const PrepareLiteralFields& fields) {
   if (failure) *failure = {};
   try { Budget budget(quota);
     Require(IsSourceContract(contract), Error::kContract);
     const auto metadata = Metadata(graph, constants, names, budget);
-    return Construction(graph, contract, metadata, budget, phases, failure).Run(nullptr); }
+    return Construction(graph, contract, metadata, budget, phases, failure, &fields).Run(nullptr); }
   catch (Error error) { return error; }
   catch (EvaluationError error) { return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
       error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCatch; }
