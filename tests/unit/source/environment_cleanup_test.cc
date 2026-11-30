@@ -14,6 +14,7 @@
 #include "abcd/abc/call_type.h"
 #include "abcd/source/method_context.h"
 #include <algorithm>
+#include <ranges>
 #include <limits>
 #include <string>
 
@@ -100,12 +101,12 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
           1, 0, 0, 0});
     } else {
       if (use == ReceiverUse::kLateNamed) observe();
-      if (use == ReceiverUse::kLatePrototypeEscape)
-        bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kSTMODULEVAR_IMM8),1,
-            op(abc::Opcode::kLDA_V8),1});
       bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
     }
     tries.push_back({{begin},static_cast<std::uint32_t>(bytes.size()-begin),i,1});
+    if (use == ReceiverUse::kLatePrototypeEscape)
+      bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kSTMODULEVAR_IMM8),1,
+          op(abc::Opcode::kLDA_V8),1});
     if (mutation == Mutation::kEntry) {
       test::Check(count == 1);
       constexpr std::uint8_t kJumpSize = 2;
@@ -389,6 +390,11 @@ int main(int argc, char** argv) {
     const auto& proof = std::get<EnvironmentCleanup>(result);
     const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
     test::Check(site && site->module_stores.size()==1);
+    const auto last_store = std::ranges::find_if(body.instructions | std::views::reverse,[](const auto& instruction) {
+      return instruction.decoded.opcode == abc::Opcode::kSTMODULEVAR_IMM8;
+    });
+    test::Check(last_store != (body.instructions | std::views::reverse).end() &&
+        site->module_stores.front() == last_store->offset);
     const auto uses = proof.PrivateClassUsesAt(site->class_site);
     const auto prototype = std::ranges::find_if(uses,[](const auto& read) {return read.prototype_key.has_value();});
     test::Check(prototype != uses.end());
@@ -396,6 +402,16 @@ int main(int argc, char** argv) {
         use==ReceiverUse::kLatePrototypeEscape;
     for (const auto& read : uses)
       if (read.prototype_key) test::Check(read.prototype_receivers_closed==expected);
+  }
+  {
+    const auto body = Body(1,Mutation::kPrivateClass,Publication::kNone,ReceiverUse::kLatePrototypeEscape);
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,0,{false,false,false,false}));
+    const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+    const auto& proof = std::get<EnvironmentCleanup>(result);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site && site->module_stores.empty());
+    const auto uses = proof.PrivateClassUsesAt(site->class_site);
+    test::Check(uses.size()==1 && uses.front().prototype_key && uses.front().prototype_receivers_closed);
   }
   {
     const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));
