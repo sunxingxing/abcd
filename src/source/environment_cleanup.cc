@@ -156,6 +156,7 @@ PrivateClassUses FindClassUses(
     ExceptionNodeId klass;
     ExceptionNodeId read;
     abc::PoolIndex key;
+    std::optional<ExceptionNodeId> allocation;
   };
   std::vector<std::optional<Prototype>> prototypes;
   PrivateClassUses result;
@@ -210,7 +211,8 @@ PrivateClassUses FindClassUses(
       const auto write = write_of(observer);
       Require(write.has_value(),Error::kOwnership);
       if (prototypes.empty()) quota.Size(prototypes,values.size());
-      prototypes[write->value] = Prototype{*commit,observer,*key};
+      quota.Step(std::numeric_limits<std::uint32_t>::digits);
+      prototypes[write->value] = Prototype{*commit,observer,*key,frames.AllocationBefore(*commit)};
     }
   }
   const auto add_prototype_use = [&](const Prototype& prototype, std::optional<ExceptionNodeId> observer,
@@ -224,8 +226,12 @@ PrivateClassUses FindClassUses(
   struct HomeValue {
     SsaValueId seed{};
     HomeKind kind = HomeKind::kUnseen;
+    std::optional<CapturedDepth> class_frame;
   };
-  struct HomeLink { SsaValueId value; bool method; };
+  struct HomeLink {
+    SsaValueId value;
+    std::optional<ExceptionNodeId> method_creation;
+  };
   std::vector<HomeValue> homes;
   std::vector<HomeLink> pending;
   const auto lookup_work = std::bit_width(reads.size())+1;
@@ -264,13 +270,17 @@ PrivateClassUses FindClassUses(
       Require(!args.empty() && args.front().ordinal==0,Error::kOwnership);
       const auto base = roots.roots[args.front().value.value];
       if (!base) break;
-      quota.Append(pending,HomeLink{value,method});
+      quota.Append(pending,HomeLink{value,method ? event : std::nullopt});
       value = *base;
     }
     for (const auto& link : pending | std::views::reverse) {
       quota.Step();
-      if (link.method && home.kind != HomeKind::kUnknown)
+      if (link.method_creation && home.kind != HomeKind::kUnknown) {
         home.kind = home.kind==HomeKind::kPrototype ? HomeKind::kMethod : HomeKind::kNestedMethod;
+        const auto allocation = prototypes[home.seed.value]->allocation;
+        quota.Step(std::numeric_limits<std::uint32_t>::digits);
+        home.class_frame = allocation ? frames.DistanceToAllocation(*link.method_creation,*allocation) : std::nullopt;
+      }
       homes[link.value.value] = home;
     }
     return home;
@@ -322,10 +332,7 @@ PrivateClassUses FindClassUses(
       const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&written->operation);
       if (!cell || cell->kind!=EnvironmentFrameAccessKind::kWrite) return {};
       const auto retained = local_allocation(written->ancestor);
-      const auto created = before[flow.nodes[receiver.klass.value].instruction.value];
-      if (!retained || !created) return {};
-      quota.Step(std::numeric_limits<std::uint32_t>::digits);
-      if (frames.AllocationBefore(*created)!=retained) return {};
+      if (!retained || receiver.allocation!=retained) return {};
       if (!cell_reads) {
         cell_reads.emplace();
         for (const auto& observation : observations) {
@@ -355,7 +362,12 @@ PrivateClassUses FindClassUses(
       const auto home = home_of(*root);
       if (home.kind==HomeKind::kUnknown) continue;
       const auto& receiver = *prototypes[home.seed.value];
-      if (!read.ordinal && defines_method(op)) continue;
+      if (!read.ordinal && defines_method(op)) {
+        const auto result = write_of(observer);
+        if (result && home_of(*result).class_frame) continue;
+        add_prototype_use(receiver,observer);
+        continue;
+      }
       const auto installation = [&] {
         const auto members = descriptor(op);
         if (!members) return false;
@@ -369,12 +381,12 @@ PrivateClassUses FindClassUses(
             const auto id = roots.roots[member.value.value];
             if (!id) return false;
             const auto origin = home_of(*id);
-            return (origin.kind==HomeKind::kMethod &&
+            return (origin.kind==HomeKind::kMethod && origin.class_frame &&
                     same_prototype(receiver,*prototypes[origin.seed.value])) ||
                    (members->allow_absent && absent_accessor(*id));
           });
         }
-        if (home.kind!=HomeKind::kMethod || read.ordinal<members->first ||
+        if (home.kind!=HomeKind::kMethod || !home.class_frame || read.ordinal<members->first ||
             read.ordinal>=members->first+members->count) return false;
         const auto base = roots.roots[args.front().value.value];
         if (!base) return false;
@@ -382,7 +394,7 @@ PrivateClassUses FindClassUses(
         return origin.kind==HomeKind::kPrototype && same_prototype(receiver,*prototypes[origin.seed.value]);
       };
       if (installation()) continue;
-      const auto storage = home.kind!=HomeKind::kPrototype && std::holds_alternative<LexicalStore>(op)
+      const auto storage = home.class_frame && std::holds_alternative<LexicalStore>(op)
           ? member_storage(receiver,observer) : std::nullopt;
       if (storage) {
         const auto commit = commit_of(observer);

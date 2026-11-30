@@ -31,6 +31,25 @@ std::optional<ExceptionNodeId> EnvironmentFrames::AllocationBefore(ExceptionNode
   return {};
 }
 
+std::optional<CapturedDepth> EnvironmentFrames::DistanceToAllocation(
+    ExceptionNodeId before, ExceptionNodeId allocation) const {
+  const auto current = Before(before);
+  const auto target = After(allocation);
+  if (!current || !target || !ancestry_) return {};
+  const auto* push = std::get_if<EnvironmentFramePush>(&Definition(*target));
+  if (!push || push->phase != allocation) return {};
+  const auto local = anchors_[current->value].local;
+  const auto wanted = anchors_[target->value].local;
+  if (!local || !wanted) return {};
+  const auto source = ancestry_->Chain(*local);
+  const auto destination = ancestry_->Chain(*wanted);
+  if (!source || !destination || source->locals < destination->locals) return {};
+  const CapturedDepth distance{source->locals-destination->locals};
+  const auto ancestor = ancestry_->AncestorAt(*local,distance);
+  const auto* found = std::get_if<EnvironmentRef>(&ancestor);
+  return found && *found==EnvironmentRef{*wanted} ? std::optional{distance} : std::nullopt;
+}
+
 std::variant<EnvironmentFrameAncestor, EnvironmentFrameError> EnvironmentFrames::ResolveCell(
     EnvironmentFrameAncestor base, CapturedDepth distance, LexicalSlot slot) const {
   auto resolved = SelectAncestor(base, distance);

@@ -5,6 +5,7 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/exception_flow.h"
+#include "../../../src/analysis/capture_flow.h"
 
 #include <algorithm>
 #include <array>
@@ -105,6 +106,28 @@ int main() {
   const abc::MethodBody body{
       {{{}, push, {}}, {creation_pc, create, {}}, {exit_pc, exit, {}}, {catch_pc, exit, {}}},
       {{creation_pc, create.size, 0, 1}}, {{{}, catch_pc, exit.size}}};
+  const auto generator = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+      abc::Opcode::kCREATEGENERATOROBJ_V8), 0});
+  const auto suspend = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+      abc::Opcode::kSUSPENDGENERATOR_V8), 0});
+  const abc::CodeOffset suspend_pc{generator.size};
+  const abc::CodeOffset private_read_pc{suspend_pc.value + suspend.size};
+  const abc::CodeOffset generator_exit{private_read_pc.value + read.size};
+  const abc::MethodBody generator_body{
+      {{{}, generator, {}}, {suspend_pc, suspend, {}}, {private_read_pc, read, {}}, {generator_exit, exit, {}}},
+      {}, {}};
+  const auto default_capture = BuildCaptureFlow(generator_body, abc::ProfileId::kDynamic1301, 2, {});
+  Check(std::get<SemanticFailure>(default_capture).kind == SemanticError::kUnprovedPrivateName);
+  const auto private_capture = BuildCaptureFlow(generator_body, abc::ProfileId::kDynamic1301, 2, {},
+      nullptr, nullptr, PrivateNameUse::kObserve);
+  const auto* private_flow = std::get_if<ExceptionFlow>(&private_capture);
+  Check(private_flow && std::holds_alternative<PrivateNameOperation>(private_flow->instructions[2].operation));
+  const auto raw_read = std::ranges::find_if(private_flow->nodes, [](const auto& node) {
+    return node.instruction.value==2 && node.phase==ExceptionPhase::kBefore;
+  });
+  const auto& private_registers = private_flow->instructions[2].effects.normal_registers;
+  Check(raw_read!=private_flow->nodes.end() && raw_read->exception.has_value() &&
+        private_registers.write && std::holds_alternative<Accumulator>(*private_registers.write));
   const auto source = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2);
   Check(std::get<SemanticFailure>(source).kind == SemanticError::kUnprovedPrivateName);
   const auto observation = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2, {}, {},

@@ -8,11 +8,14 @@ namespace abcd::analysis {
 // Private observation graph for lexical storage and raw register uses.
 // Raw coroutine sites carry their register effects and resume connectivity.
 // The placeholder operations in this projection are not source operations.
+// Opt-in private observation retains typed operations without admitting
+// private bindings or certifying captured lexical writes for the caller.
 [[nodiscard]] ExceptionFlowResult BuildCaptureFlow(
     const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, ExceptionFlowBudget budget,
     const abc::FrameLayout* frame = nullptr,
-    ExceptionDispatch* retained_dispatch = nullptr);
+    ExceptionDispatch* retained_dispatch = nullptr,
+    PrivateNameUse private_names = PrivateNameUse::kRejectUnproved);
 
 struct CaptureEnvironmentBindings {
   EnvironmentIndex environments;

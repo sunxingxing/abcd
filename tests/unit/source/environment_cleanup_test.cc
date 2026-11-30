@@ -33,7 +33,7 @@ enum class Publication {
 };
 enum class ReceiverUse {
   kNone, kNamed, kComputed, kLateNamed, kValue,
-  kPrototypeMethod, kRepeatedReadHome, kForeignHome, kPrototypeEscape,
+  kPrototypeMethod, kNestedCaptureHome, kRepeatedReadHome, kForeignHome, kPrototypeEscape,
   kMixedPrototypeEscape, kLatePrototypeEscape, kMemberEscape, kLateMemberEscape,
   kNestedMemberEscape, kMemberCall, kMixedMemberEscape, kAccessorResultEscape, kAccessorResultHome,
   kLocalMemberStore, kLocalMemberRead, kMemberStoreToAncestor, kReplacedMemberStore, kMemberOverwrittenAfterInstall
@@ -69,7 +69,8 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       bytes.insert(bytes.end(),{op(abc::Opcode::kTYPEOF_IMM8),0});
     else
       bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),0,key,0});
-    if (use == ReceiverUse::kPrototypeMethod || use == ReceiverUse::kRepeatedReadHome ||
+    if (use == ReceiverUse::kPrototypeMethod || use == ReceiverUse::kNestedCaptureHome ||
+        use == ReceiverUse::kRepeatedReadHome ||
         use == ReceiverUse::kForeignHome || member_observed || lexical_member) {
       // Keep a receiver copy across creation. Both variants use the same
       // descriptor write, but only one method captures that receiver.
@@ -78,8 +79,12 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
         bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
       if (use == ReceiverUse::kRepeatedReadHome)
         bytes.insert(bytes.end(),{op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16),1,key,0});
+      if (use == ReceiverUse::kNestedCaptureHome)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1,op(abc::Opcode::kLDA_V8),2});
       bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),0,1,0,0,
           op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8),0,10,0,2});
+      if (use == ReceiverUse::kNestedCaptureHome)
+        bytes.push_back(op(abc::Opcode::kPOPLEXENV));
       if (use == ReceiverUse::kNestedMemberEscape || lexical_member)
         bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),1,2,0,0});
       if (use == ReceiverUse::kMixedMemberEscape) {
@@ -428,7 +433,7 @@ int main(int argc, char** argv) {
           uses.front().prototype_key == abc::PoolIndex{9} && uses.front().prototype_receivers_closed);
     }
   }
-  for (const auto use : {ReceiverUse::kPrototypeMethod,ReceiverUse::kRepeatedReadHome,ReceiverUse::kForeignHome,
+  for (const auto use : {ReceiverUse::kPrototypeMethod,ReceiverUse::kNestedCaptureHome,ReceiverUse::kRepeatedReadHome,ReceiverUse::kForeignHome,
       ReceiverUse::kPrototypeEscape,ReceiverUse::kMixedPrototypeEscape,ReceiverUse::kLatePrototypeEscape,
       ReceiverUse::kMemberEscape,ReceiverUse::kLateMemberEscape,ReceiverUse::kNestedMemberEscape,
       ReceiverUse::kMemberCall,ReceiverUse::kMixedMemberEscape,
@@ -450,7 +455,8 @@ int main(int argc, char** argv) {
     const auto uses = proof.PrivateClassUsesAt(site->class_site);
     const auto prototype = std::ranges::find_if(uses,[](const auto& read) {return read.prototype_key.has_value();});
     test::Check(prototype != uses.end());
-    const bool expected = use==ReceiverUse::kPrototypeMethod || use==ReceiverUse::kRepeatedReadHome ||
+    const bool expected = use==ReceiverUse::kPrototypeMethod || use==ReceiverUse::kNestedCaptureHome ||
+        use==ReceiverUse::kRepeatedReadHome ||
         use==ReceiverUse::kLatePrototypeEscape || use==ReceiverUse::kLateMemberEscape ||
         use==ReceiverUse::kAccessorResultHome || use==ReceiverUse::kLocalMemberStore;
     for (const auto& read : uses)
