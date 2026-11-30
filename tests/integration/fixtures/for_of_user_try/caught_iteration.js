@@ -37,3 +37,17 @@ export function rethrow(items, visit) {
   }
   return 17;
 }
+
+export function mixedSnapshots(input, visit) {
+  let fixed = 0;
+  let carried = 0;
+  try {
+    fixed = input.fixed();
+    for (const value of input.items) {
+      carried = visit(carried, value);
+    }
+  } catch (error) {
+    return [fixed, carried, error];
+  }
+  return [fixed, carried];
+}

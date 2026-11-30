@@ -1142,14 +1142,13 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
       const auto slot = exceptions.staging[c]; if (!slot) continue;
       const auto operand = canonical(copies.copies[c].source);
       const auto* value = std::get_if<ValueId>(&operand);
-      const auto* phi = value ? std::get_if<PhiDefinition>(&graph.values[value->value].origin) : nullptr;
-      if (emission.bundles[b] || view.exit_copies.Private(*slot) || !phi || phi->block != *raw_blocks[loop.header->value] ||
-          view.exit_copies.Private(*value) || ForOfValue(evaluation, *value) ||
-          !HasRetainedEvaluationValue(graph, evaluation, *value)) {
+      if (emission.bundles[b] || view.exit_copies.Private(*slot) ||
+          (value && (view.exit_copies.Private(*value) || ForOfValue(evaluation, *value) ||
+                     !HasRetainedEvaluationValue(graph, evaluation, *value)))) {
         refused[member->protocol.value] = 1;
         continue;
       }
-      sites.push_back({member->protocol.value, *stage, *slot, *value});
+      sites.push_back({member->protocol.value, *stage, *slot, operand});
     }
   }
   if (sites.empty()) return;
@@ -1161,7 +1160,7 @@ void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation
     if (!group) return {};
     const auto& saved = emission.groups[*group];
     if (saved.root != loop.acquisition) return {};
-    return LoopStepSetup{*raw_blocks[loop.header->value], saved.handler, saved.first, saved.count};
+    return LoopStepSetup{*raw_blocks[loop.header->value], saved.handler, loop.acquisition, saved.first, saved.count};
   };
   const auto eligible = [&](EdgeId edge) {
     return !view.close_blocks[graph.edges[edge.value].source.value] &&

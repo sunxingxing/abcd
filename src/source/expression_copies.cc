@@ -61,7 +61,8 @@ class CopyExpressions {
     }
     for (std::uint32_t j = 0; j < step.count; ++j) {
       Step(); const auto& slot = steps->slots[step.first_slot + j];
-      const auto source = Add(SymbolExpr{PhiSymbol(slot.phi)}, origin);
+      Require(slot.repeat_value.has_value(), Error::kOwnership);
+      const auto source = Add(SymbolExpr{PhiSymbol(*slot.repeat_value)}, origin);
       Push(forest_.edge_assignments, Add(AssignmentExpr{SymbolTarget{SlotSymbol(slot.slot)}, source}, origin));
     }
     return {bundle.incoming, first, static_cast<std::uint32_t>(bundle.schedule.steps.size()) + step.count};

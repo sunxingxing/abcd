@@ -36,11 +36,14 @@ const cases = [
     finally { visit(0); }`],
   ['closure', `for (const key in input) { const read = () => key; saved = visit(read()); }`],
   ['two-slots', `for (const key in input) { saved = key; other = visit(key); }`, '[saved, other]'],
+  ['mixed-snapshots', `other = visit('fixed');
+    for (const key in input) { saved = visit(key); }`, '[saved, other]'],
   ['stable', 'for (const key in input) { visit(key); }'],
 ];
 
 const thrown = Object.freeze({kind: 'thrown'});
 const savedResult = Object.freeze({kind: 'saved'});
+const fixedResult = Object.freeze({kind: 'fixed'});
 function trace(run, failure, chooseFirst, length) {
   const events = [];
   function checkpoint(event) {
@@ -64,9 +67,14 @@ function trace(run, failure, chooseFirst, length) {
       assert.equal(key, thrown);
       events.push('caught');
     } else checkpoint(`visit:${key}`);
-    return savedResult;
+    return key === 'fixed' ? fixedResult : savedResult;
   }, key => chooseFirst ? key === 'a' : key === 'b');
-  const observe = value => Array.isArray(value) ? value.map(observe) : value === savedResult ? 'saved identity' : value;
+  const observe = value => {
+    if (Array.isArray(value)) return value.map(observe);
+    if (value === savedResult) return 'saved identity';
+    if (value === fixedResult) return 'fixed identity';
+    return value;
+  };
   return {events, result: observe(value)};
 }
 
@@ -96,7 +104,7 @@ try {
       for (const length of [0, 1, 3])
         for (const choose of [false, true])
           for (const failure of [undefined, 'keys:1', 'descriptor:1:a', 'descriptor:1:b', 'descriptor:1:c',
-            'visit:a', 'visit:b', 'visit:c', 'visit:null', 'keys:2', 'descriptor:2:a', 'descriptor:2:b']) {
+            'visit:a', 'visit:b', 'visit:c', 'visit:fixed', 'visit:null', 'keys:2', 'descriptor:2:a', 'descriptor:2:b']) {
             assert.deepEqual(trace(run, failure, choose, length), trace(expected, failure, choose, length), label);
             ++comparisons;
           }

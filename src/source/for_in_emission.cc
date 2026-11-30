@@ -33,21 +33,19 @@ void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& eval
       const auto slot = exceptions.staging[c]; if (!slot) continue;
       const auto operand = normalize(phis.copies[c].source);
       const auto* value = std::get_if<ValueId>(&operand);
-      const auto* phi = value ? std::get_if<PhiDefinition>(&graph.values[value->value].origin) : nullptr;
       if ((!evaluation.exception_emission.bundles.empty() && evaluation.exception_emission.bundles[b]) ||
-          !phi || phi->block != loop.header || plan.values[value->value] ||
-          !HasRetainedEvaluationValue(graph, evaluation, *value)) {
+          (value && (plan.values[value->value] || !HasRetainedEvaluationValue(graph, evaluation, *value)))) {
         refused[member->loop] = 1;
         continue;
       }
-      sites.push_back({member->loop, *stage, *slot, *value});
+      sites.push_back({member->loop, *stage, *slot, operand});
     }
   }
   const auto setup = [&](std::uint32_t i) -> std::optional<LoopStepSetup> {
     if (refused[i]) return {};
     const auto& loop = plan.loops[i];
     const auto& save = *view.stages.before[loop.acquisition.value];
-    return LoopStepSetup{loop.header, save.handler, save.first, save.count};
+    return LoopStepSetup{loop.header, save.handler, loop.acquisition, save.first, save.count};
   };
   const auto eligible = [&](EdgeId edge) {
     const auto& arc = graph.edges[edge.value];
