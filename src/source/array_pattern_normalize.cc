@@ -569,9 +569,14 @@ class Liveness {
 // The original exceptional edge observes the frame before the instruction's
 // normal write. A fixed-width sparse worklist visits each predecessor once
 // per newly live bit, with actual dispatch rather than all enclosing catches.
-std::vector<std::uint32_t> ReplayLiveness(const abc::MethodBody& body,
+struct ReplayExitLiveness {
+  std::vector<std::uint32_t> live;
+  bool observes_abrupt_write;
+};
+ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
     const abc::FrameLayout& frame, abc::ProfileId profile, const analysis::ExceptionDispatch& dispatch,
-    std::span<const abc::RegisterId> registers, std::size_t bytes) {
+    const PatternMatch& match, std::size_t bytes) {
+  const auto& registers = match.registers;
   struct Node {
     std::array<std::size_t, 2> normal{};
     std::uint8_t count = 0;
@@ -651,7 +656,17 @@ std::vector<std::uint32_t> ReplayLiveness(const abc::MethodBody& body,
       work.push_back(predecessor);
     }
   }
-  return live;
+  // A retained intermediate handler may restore a slot before rethrowing
+  // to an outer catch. Read liveness at the actual outgoing edge, where
+  // the same solution has already accounted for those restorations.
+  bool observes_abrupt_write = false;
+  for (auto i = match.begin; i < match.end && !observes_abrupt_write; ++i) {
+    MethodTiming::Poll();
+    if (const auto target = nodes[i].raised;
+        target && (*target < match.begin || *target >= match.end))
+      observes_abrupt_write = live[*target] != 0;
+  }
+  return {std::move(live), observes_abrupt_write};
 }
 
 bool Inside(abc::CodeOffset pc, abc::CodeOffset begin, abc::CodeOffset end) {
@@ -704,8 +719,11 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
         }
         if (!closed) continue;
         // Removed register writes must be dead at the pattern's exits.
-        const auto live = checked_replay ? ReplayLiveness(body, frame, names.header.profile,
-            *replay.dispatch, match.registers, replay.memory.Available()) : Liveness(body, match.registers).Compute();
+        const auto exits = checked_replay ? ReplayLiveness(body, frame, names.header.profile,
+            *replay.dispatch, match, replay.memory.Available()) :
+            ReplayExitLiveness{Liveness(body, match.registers).Compute(), false};
+        if (exits.observes_abrupt_write) continue;
+        const auto& live = exits.live;
         auto remaining_live = live[match.end];
         if (checked_replay) for (std::size_t r = 0; r < match.registers.size(); ++r) {
           const auto reg = match.registers[r];
@@ -723,7 +741,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
             });
         if (mixed_exit) continue;
         bool dead = true;
-        for (std::size_t r = 0; r < body.tries.size() && dead; ++r) {
+        for (std::size_t r = 0; !checked_replay && r < body.tries.size() && dead; ++r) {
           if (consumed[r]) continue;
           const auto& region = body.tries[r];
           if (region.offset.value > begin.value || region.offset.value + region.length < end.value) continue;

@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料顺序修复 · `f0823/16646 TaskManager`（2026-11-30）
+
+- `processOperationTasks`（16971）公开诊断在外部迭代器区域 PC 356。
+  实际在 PC 156 的双元素解构及关闭均已通过回放。统一出口检查还把
+  最外层 catch PC 706 的 `v5/v6` 当成原折叠范围的直接观察。原异常
+  先到保留的内层 catch，那里会从 `v16/v17` 恢复二者再重新抛出。
+- 优化回放复用已有活跃性拓扑和解，筛出原字节码真正选中且离开折叠
+  的异常边。若中间 catch 没恢复原槽，它在实际出口仍然活跃。用已编译
+  的双元素夹具加入两层 catch，有恢复的等价变异在旧引擎失败、新引擎
+  通过，故意改成恢复另一槽继续拒绝。数组回放、源码轨迹、动态导入
+  以及扩展测试共 4 项 Release CTest 通过。
+- 外部 `f0823` 达到 22 完整、10 仅结构、0 拒绝。新源码 3,477 字节
+  通过 Node 语法检查，已有 21 份源码逐字节一致。旧 21 条同单 worker
+  的投影构图 913、初始化求解 879、活跃求解 1,265、关闭求解 89、
+  完成端口求解 18 均未变化。整文件 8 worker 单轮导出阶段
+  252→242 毫秒，峰值 RSS 63,619,072→61,685,760 字节。
+- 仓内 `26277/processLongUrl` 是另一个异常边条件。`GETITERATOR`
+  PC 346 直接抵达活跃的 PC 797，该路上更晚的 close 写尚未发生，
+  需要独立的逐出口版本证据。旧固定序列适配器也保留原保守检查。
+  外部真实应用未做 Ark VM 行为复验。按既有基线下一文件为 `f0826`。
+
+[实际出口证明](array-patterns.md#optimized-iteratorstep-and-iteratorclose) ·
+[等价与异常反例](../../../tests/unit/source/array_pattern_acquisition_test.cc) ·
+[真实输入对照](../../../artifacts/decompile/f0823-corrected.B8LJw3Ss/final-16646/verification-summary.log)
+
 ## 仓内顺序修复 · `25792` 静态初始化器的计算属性（2026-11-30）
 
 - 仓内 `3997358da760843e15b45132e9d50c30.abc` 的入口在 PC 6

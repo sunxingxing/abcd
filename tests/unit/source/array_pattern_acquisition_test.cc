@@ -54,6 +54,30 @@ void SplitCloseContinuation(abc::MethodBody& body, abc::CodeOffset end,
   body.instructions.insert(position({end.value + canonical.decoded.size}), canonical);
 }
 
+void AppendNestedRethrow(abc::MethodBody& body, std::uint8_t observed,
+                         std::uint8_t restored, std::uint8_t incoming) {
+  const auto start = body.instructions.front().offset;
+  const auto& tail = body.instructions.back();
+  const abc::CodeOffset inner{tail.offset.value + tail.decoded.size};
+  constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
+  const auto handlers = test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8),
+      restored, incoming, static_cast<std::uint8_t>(kThrow & 0xff), static_cast<std::uint8_t>(kThrow >> 8),
+      static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), observed,
+      static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
+  Check(handlers.instructions.size() == 4);
+  const abc::CodeOffset outer{inner.value + handlers.instructions[2].offset.value};
+  for (auto site : handlers.instructions) {
+    site.offset.value += inner.value;
+    body.instructions.push_back(site);
+  }
+  const auto first = static_cast<std::uint32_t>(body.handlers.size());
+  const auto& last = body.instructions.back();
+  body.tries.push_back({start, inner.value - start.value, first, 1});
+  body.tries.push_back({start, outer.value - start.value, first + 1, 1});
+  body.handlers.push_back({{}, inner, outer.value - inner.value});
+  body.handlers.push_back({{}, outer, last.offset.value + last.decoded.size - outer.value});
+}
+
 void Acquisition(const char* path) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -129,8 +153,23 @@ void Acquisition(const char* path) {
   result_load = test::Body({op, result_copy}).instructions.front().decoded;
   const auto stepped = std::get<source::ArrayPatternBody>(fold());
   Check(stepped.folds.size() == original.folds.size() && stepped.source_pcs == original.source_pcs);
+  const auto with_replayed_step = body;
   result_load = old_result;
   result_load.operands[0].raw_bits = wire;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+
+  Check(frame.parameters && frame.first_parameter.value <= UINT8_MAX);
+  const auto observed = static_cast<std::uint8_t>(result);
+  const auto incoming = static_cast<std::uint8_t>(frame.first_parameter.value);
+  body = with_replayed_step;
+  // The selected catch restores the register before rethrowing it to the
+  // enclosing observer. A restore to another slot leaves the write live.
+  AppendNestedRethrow(body, observed, observed, incoming);
+  const auto restored = fold();
+  const auto* restored_body = std::get_if<source::ArrayPatternBody>(&restored);
+  Check(restored_body && restored_body->folds.size() == 1 && restored_body->folds.front().end == end);
+  body = with_replayed_step;
+  AppendNestedRethrow(body, observed, static_cast<std::uint8_t>(wire), incoming);
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 

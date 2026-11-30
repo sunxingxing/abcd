@@ -671,6 +671,11 @@ Before 检查异常状态暂存，按 Commit 消费谓词和正常边复制。�
 经家族名字清单保留的私有目标，保留原 getter 的求值和异常。详见
 [数组解构](array-patterns.md#increment-1b-source)。
 
+2026-11-30 数组解构的异常退出。优化回放直接查询原活跃性解中真正选中且
+离开折叠范围的异常边。经过的保留 catch 可以在重新抛出前恢复寄存器。真实
+外部边一旦仍有相关活槽，就继续拒绝。无需重建图或再次回放。未区分直接异常
+发生前后的槽写入。详见 [数组解构](array-patterns.md#optimized-iteratorstep-and-iteratorclose)。
+
 2026-11-30 分阶段动态导入。导入的原生表达式类型与调用、构造等有序
 表达式共用组合证明。创建 Promise 与入队的原始 Commit 既不代替 await，
 也不授权其后续异常或恢复。已有 `PhaseCorridors` 校验是否可保留作用域、

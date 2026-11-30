@@ -109,6 +109,13 @@ The raw CFG still supplies interior entry and enclosing catch checks. Replay use
 constant number of protocol outcomes and indexed lookups over each region.
 Exit liveness reuses a bounded register bitset and walks CFG predecessors only
 when liveness changes. Candidate discovery and exit checks still run per fold.
+Optimized replay queries only the actual selected exception edges that leave
+the removed range. A retained catch may restore an outer slot before rethrowing
+to a catch that reads it. Its earlier liveness already includes that overwrite.
+An outer catch directly reached from a removed instruction still keeps every
+tracked live slot. Using the exact write set at each such instruction would
+require carrying route-specific completion state. The older fixed-sequence
+adapter retains its existing conservative enclosing-catch test.
 
 Pure local targets are the supported subset. Candidate discovery still needs
 an identifiable protected step continuation and the existing whole-fold
