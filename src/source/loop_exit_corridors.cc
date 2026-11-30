@@ -95,8 +95,13 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     const auto begin = intervals[inner.value].begin;
     return interval.begin <= begin && begin < interval.end;
   };
-  const auto outside = [&](LoopId loop, std::optional<LoopId> owner) {
+  const auto adoptable = [&](LoopId loop, std::optional<LoopId> owner) {
     return !owner || (*owner != loop && encloses(*owner, loop));
+  };
+  // A sibling header is an exit destination even though its independently
+  // owned loop cannot become part of this corridor.
+  const auto leaves_scope = [&](LoopId loop, std::optional<LoopId> owner) {
+    return !owner || !encloses(loop, *owner);
   };
   const auto exit_scope = [&](ControlArcId id, ControlNodeId source) {
     const auto owner = loops.owners[source.value];
@@ -135,7 +140,6 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     predecessor[edge.target.value] = edge.source;
     const auto owner = exit_scope(id, edge.source);
     const auto target = loops.owners[edge.target.value];
-    bool retained = false;
     if (!constrained_sources.empty()) if (const auto c = constrained_sources[edge.source.value]) {
       const auto& cut = constraints[*c];
       if (edge.kind == cut.kind) {
@@ -145,10 +149,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         if (owner != loop || (target && encloses(loop, *target)) || forced[loop.value])
           throw ControlError::kLoopExits;
         forced[loop.value] = id;
-        retained = true;
       }
     }
-    if (owner && (retained || outside(*owner, target))) {
+    if (owner && leaves_scope(*owner, target)) {
       ++exits[owner->value];
       next[e] = seeds[owner->value];
       seeds[owner->value] = id;
@@ -264,7 +267,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       if (derive_follow) {
         const auto edge = graph.Arc(id);
         if (exit_scope(id, edge.source) != loop ||
-            !outside(loop, loops.owners[edge.target.value])) return;
+            !leaves_scope(loop, loops.owners[edge.target.value])) return;
         auto& destination = exit_destinations[edge.target.value];
         if (destination != loop) {
           destination = loop;
@@ -292,7 +295,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto target = edge.target;
       const auto& node = graph.Node(target);
       if (owner != loop || exits[l] < 2 ||
-          !outside(loop, loops.owners[target.value]) || root[target.value] ||
+          !adoptable(loop, loops.owners[target.value]) || root[target.value] ||
           preserving[target.value] || (retained_exit && graph.Arc(*retained_exit).target == target) ||
           (node.arc_count == 0 && node.termination != ControlTermination::kAbrupt))
         continue;
@@ -318,7 +321,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         // The terminal index bounds this to nodes adopted by their only edge.
         for (auto part = target;;) {
           quota.Work();
-          if (!abrupt[part.value] || preserving[part.value] || !outside(*origin, loops.owners[part.value]))
+          if (!abrupt[part.value] || preserving[part.value] || !adoptable(*origin, loops.owners[part.value]))
             throw ControlError::kLoopExits;
           loops.owners[part.value] = origin;
           const auto& step = graph.Node(part);
@@ -340,14 +343,14 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     const auto edge = graph.Arc(*following);
     const auto retained = edge.target;
     if (exit_scope(*following, edge.source) != loop ||
-        !private_step(retained) || !outside(loop, loops.owners[retained.value]))
+        !private_step(retained) || !adoptable(loop, loops.owners[retained.value]))
       continue;
     std::optional<ControlNodeId> other;
     bool single = true;
     const auto visit = [&](ControlArcId id) {
       quota.Work();
       const auto edge = graph.Arc(id);
-      if (exit_scope(id, edge.source) != loop || !outside(loop, loops.owners[edge.target.value]) ||
+      if (exit_scope(id, edge.source) != loop || !leaves_scope(loop, loops.owners[edge.target.value]) ||
           edge.target == retained) return;
       if (other && *other != edge.target) single = false;
       other = edge.target;
@@ -360,7 +363,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       return graph.Arc(graph.Node(block).first_arc).target;
     };
     auto stop = retained;
-    while (corridor_joins[stop.value] == other && outside(loop, loops.owners[stop.value])) {
+    while (corridor_joins[stop.value] == other && adoptable(loop, loops.owners[stop.value])) {
       quota.Work();
       stop = advance(stop);
     }
