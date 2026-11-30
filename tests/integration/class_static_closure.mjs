@@ -142,26 +142,77 @@ console.log(JSON.stringify({events, result}));
       }
     }
   }
-  // A genuine closure read observes the receiver slot after field
-  // publication. If a later projection supports it, require identity in a
-  // detached call. A refused projection must not publish executable source.
-  const liveSource = join(directory, 'liveReceiver.ts');
-  writeFileSync(liveSource, 'export class Config { static convert = () => this; }');
-  for (const level of [0, 2]) {
-    const output = join(directory, `liveReceiver-O${level}`);
-    const abc = output + '.abc';
-    run(compiler, ['--module', '--merge-abc', '--extension=ts', '--record-name=liveReceiver',
-      '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, liveSource]);
-    run(structure, [abc, output, '--value-source']);
-    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-    const row = records.find(record => record.planned_source === 'sources/liveReceiver.mjs');
-    assert.ok(row);
-    if (row.source_complete) {
+  const detached = {};
+  const receiverCases = [
+    ['direct', 'static convert = () => this;', Config => {
+      assert.equal(Config.convert.call(detached), Config);
+    }],
+    ['multiple', 'static first = this; static convert = () => () => this; static last = this;', Config => {
+      assert.equal(Config.first, Config);
+      assert.equal(Config.convert.call(detached)(), Config);
+      assert.equal(Config.last, Config);
+    }],
+    ['asyncCapture', 'static convert = async () => { await 0; return () => this; };', async Config => {
+      assert.equal((await Config.convert.call(detached))(), Config);
+    }],
+    ['defaults', `
+      static wait = 8;
+      static convert = (fn, wait = Config.wait) => {
+        const callback = () => fn();
+        return [this, callback, wait, Config.wait];
+      };
+    `, Config => {
+      assert.equal(Config.convert.length, 1);
+      for (const [given, expected] of [[undefined, 8], [0, 0], [null, null]]) {
+        const [receiver, callback, wait, ownWait] = Config.convert.call(detached, () => detached, given);
+        assert.equal(receiver, Config);
+        assert.equal(callback(), detached);
+        assert.equal(wait, expected);
+        assert.equal(ownWait, 8);
+      }
+    }],
+    ['differentReceiver', 'static convert = () => ({ method() { return this; }, arrow: () => this });', Config => {
+      const {method, arrow} = Config.convert();
+      assert.equal(method.call(detached), detached);
+      assert.equal(arrow.call(detached), Config);
+    }],
+    ['mutableCell', `
+      static convert = (() => {
+        let saved = this;
+        return [() => saved, (value) => { saved = value; }];
+      })();
+    `, Config => {
+      const [read, write] = Config.convert;
+      assert.equal(read(), Config);
+      write(detached);
+      assert.equal(read(), detached);
+    }],
+    ['classBoundary', `
+      static convert = () => {
+        class Inner { static captured = () => this; }
+        return [this, Inner];
+      };
+    `, Config => {
+      const [outer, Inner] = Config.convert.call(detached);
+      assert.equal(outer, Config);
+      assert.equal(Inner.captured.call(detached), Inner);
+    }],
+  ];
+  for (const [name, elements, check] of receiverCases) {
+    const source = join(directory, `${name}.js`);
+    writeFileSync(source, `export class Config { ${elements} }\n`);
+    for (const [api, level] of [[18, 0], [18, 2], [24, 0], [24, 2]]) {
+      const output = join(directory, `${name}-API${api}-O${level}`);
+      const abc = output + '.abc';
+      run(compiler, ['--module', '--merge-abc', '--extension=js', '--record-name=liveReceiver',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, source]);
+      run(structure, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.planned_source === 'sources/liveReceiver.mjs');
+      assert.ok(row?.source_complete, JSON.stringify(row));
       const {Config} = await import(pathToFileURL(join(output, row.source)));
-      assert.equal(Config.convert.call({}), Config);
-    } else {
-      assert.equal(row.source_status, 3);
-      assert.equal(row.executable, false);
+      assert.ok(Config);
+      await check(Config);
     }
   }
 } finally {
