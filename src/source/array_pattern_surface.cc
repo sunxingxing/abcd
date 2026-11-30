@@ -38,9 +38,9 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
   budget.Array(out.members, tree.statements.size());
   std::vector<std::uint8_t> bound;
   budget.Array(bound, tree.symbols.size());
-  // A retained ExpressionStmt printed exactly as its tree: no omission,
-  // motion, replacement, loop-header or snapshot projection touches it.
-  const auto form = [&](StmtId id) -> std::optional<StatementForm> {
+  // A retained binding at its original statement, with either its original
+  // RHS or the exact Step replacement certified by the binding plan.
+  const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}) -> std::optional<StatementForm> {
     const auto s = id.value;
     if (At(loops.initializer_owners, s) || At(bindings.omitted, s) || At(readable.omit_snapshots, s) ||
         At(readable.guards, s) == ReadableGuard::kRemove || At(bindings.statement_values, s) ||
@@ -53,15 +53,17 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (initializer && initializer->assignment != expression) return {};
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression)) {
       const auto* target = std::get_if<SymbolTarget>(&assignment->target);
-      if (!target || At(bindings.replacements, assignment->value.value) ||
+      if (!target || At(bindings.replacements, assignment->value.value) != transferred ||
           At(bindings.transports, assignment->value.value)) return {};
-      if (!initializer) return StatementForm{assignment->value, target->symbol, {}};
+      const auto value = transferred.value_or(assignment->value);
+      if (transferred && (At(bindings.replacements, value.value) || At(bindings.transports, value.value))) return {};
+      if (!initializer) return StatementForm{value, target->symbol, {}};
       if (initializer->symbol != target->symbol ||
           (initializer->declaration != DeclarationKind::kLet &&
            initializer->declaration != DeclarationKind::kConst)) return {};
-      return StatementForm{assignment->value, target->symbol, initializer->declaration};
+      return StatementForm{value, target->symbol, initializer->declaration};
     }
-    if (initializer) return {};
+    if (initializer || transferred) return {};
     return StatementForm{expression, {}, {}};
   };
   for (const auto& node : tree.statements) {
@@ -83,8 +85,23 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       std::uint32_t j = i + 1;
       for (; j < block->child_count; ++j) {
         budget.Step();
-        const auto member = tree.children[block->first_child + j];
-        const auto current = form(member);
+        auto member = tree.children[block->first_child + j];
+        auto current = form(member);
+        if (!current && At(bindings.omitted, member.value) && j + 1 < block->child_count) {
+          // The binding plan may remove a private result slot and transfer the
+          // very same Step to the following real binding. Use that committed
+          // replacement, without rediscovering uses or moving another effect.
+          const auto* producer = std::get_if<ExpressionStmt>(&tree.statements[member.value].statement);
+          const auto* assignment = producer
+              ? std::get_if<AssignmentExpr>(&tree.expressions[producer->expression.value].expression) : nullptr;
+          const auto* step = assignment ? Pattern(tree, assignment->value, PatternAction::kStep) : nullptr;
+          if (step && ReadsRecord(tree, step->operand, record)) {
+            budget.Step();
+            const auto destination = tree.children[block->first_child + j + 1];
+            current = form(destination, assignment->value);
+            if (current) { member = destination; ++j; }
+          }
+        }
         if (!current) break;
         if (const auto* step = Pattern(tree, current->value, PatternAction::kStep)) {
           if (!ReadsRecord(tree, step->operand, record)) break;

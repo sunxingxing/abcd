@@ -74,7 +74,12 @@ property operations. Each step covers an already exhausted iterator, exhaustion,
 an element and throws from `next`, result validation, `done` and `value`. It
 checks the cached method and receiver, getter order, Boolean conversion and
 exception dispatch. A retained element store must receive the step value on
-every normal exit, including `undefined` on exhaustion. Close checks the
+every normal exit, including `undefined` on exhaustion. If the normal join
+passes through pure scalar copies before the store, the same Step replay
+verifies the extended continuation and records any changed slots for the
+existing exit-liveness check. A live following step still requires the cached
+next method. The last binding may reuse its register once no step can read it.
+Close checks the
 equivalent outcomes for the `return` getter, call and result validation, as
 well as the original throw taking priority. The anchor keeps its original
 opcode, size and source PC. The lifter requires a matching fallthrough anchor
@@ -146,7 +151,10 @@ construction and verification (`ArrayPatternExpr`, record operands typed
 `kPatternRecord`). Native syntax is a printer projection only:
 `PlanArrayPatternSurfaces` accepts a run of retained ExpressionStmts, contiguous
 in one block, `r = Acquire(e)`, then each `t_k = Step(r)` / `Step(r)`, then
-`Close(r)`, none of them omitted, moved, replaced or printed in a loop header.
+`Close(r)`. A private Step result store may be omitted when the following
+retained binding consumes its exact RHS through the committed binding plan.
+Other projections that move or replace pattern operations, including loop
+header moves, still prevent the surface from being used.
 Since nothing else executes between those statements and the targets are local
 bindings, the run is exactly `[t_0, …, t_n] = e` under the approved premise.
 Each discarded step gets a private name through the existing family naming
