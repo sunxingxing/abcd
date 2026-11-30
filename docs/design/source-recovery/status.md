@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0766/11430` 的字面量实参引用区间（2026-11-30）
+
+- **首个失败与共性。** `FidoUtil` 的方法 11698 在 PC 125 读取外层成员，
+  PC 365 才调用。期间构造对象实参，其中一个字段里的内层调用含可选实参。
+  旧外层区间只看到已独立发布或直接要求 Reference 的选择。内层选择需要
+  借对象字段连回外层区间，因未独立发布而被遗漏，造成完整区间中间出现缺口。
+  独立 API 18 的 O0/O2 夹具复现 `kNotInline > kCrossRegionValue`。
+- **共用证明。** 在普通流的字面量引用区间发现中，沿已有 SSA 唯一消费者
+  和字段归属纳入尚未发布的选择。`Domain::Build` 核对从成员读取到调用的
+  事件顺序、原选择消费点和全部字段，`Domain::Verify` 独立核对已提交的
+  归属。普通非字面量候选和分相流由原入口处理。没有新增图、索引或求解。
+- **等价与反例。** 已有行为测试新增 3 组独立源文件，在 O0/O2 共查 3,120
+  组轨迹。覆盖普通和计算读取、字段内成员调用、先保留且额外观察的值、
+  getter 替换、转基本类型、副作用次序、接收者和原异常。额外 54 个编译探针
+  中 4 条由拒绝转完整，50 份已完整源码逐字节一致。2 至 201 个选择的
+  9 个规模探针均完整。200/201 个选择的导出分别为 29.30/29.53 ms，
+  峰值 RSS 27,344,896/27,557,888 字节。本轮未运行 Ark VM。
+- **结果与成本。** 8 个文件、257 条记录中，179 份既有源码逐字节一致。
+  `f0766` 从 23 完整、2 拒绝、10 仅结构变为 24 完整、1 拒绝、10 仅结构。
+  `FidoUtil.mjs` 为 8,960 字节，正式和调试结果相同，Node 语法检查通过。
+  新记录走完既有发布校验后整文件投影构图 379 → 398。原 23 条完整记录
+  交错复验三次，投影、初始化、控制、活跃性、效果顺序及关闭求解计数一致。
+  全文件单 worker 峰值 RSS 为 38,043,648 字节。扩展 CTest 13 项中 7 项通过，
+  其余 6 项在修复前重建也在相同断言行失败。未重跑全量语料。
+- **顺序续接。** 同文件 `f0766/12308`（`PushInitializer`）方法 12605
+  在 PC 390（工作 PC 366）仍拒绝。它走分相前缀验证，首因是
+  `CallRouteGate::kPrefixEvent`，保留作下一条。
+
+[真实文件与阶段计数](../../../artifacts/build/sendable-type-review/f0766-reference/verify.log)
+· [O0/O2 行为回归](../../../tests/integration/logical_reference_ownership.mjs)
+· [定向测试](../../../artifacts/build/sendable-type-review/f0766-reference/ctest-final.log)
+· [修复前断言对照](../../../artifacts/build/sendable-type-review/f0766-reference/ctest-baseline.log)
+· [规模探针](../../../artifacts/build/sendable-type-review/f0766-reference/scale.log)
+
 ## 顺序修复 · `f0764/26388` 的 Bundle 模块归属（2026-11-30）
 
 - **首个失败与共性。** `customtitle.abc` 的模块记录含一个名为源码路径的字段。

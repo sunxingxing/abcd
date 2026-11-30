@@ -212,6 +212,15 @@ async function checkSiblingOperands() {
     siblingThree: 'return target.emit(state.skip ? "skip" : select(state.left?.get(), state.middle?.get(), state.right?.get()) ? "yes" : "no");',
     siblingFour: 'return target.emit(state.skip ? "skip" : select(state.left?.get(), state.middle?.get(), state.right?.get(), state.last?.get()) ? "yes" : "no");',
     retainedObservation: 'const left = state.left?.get(); select(left); return target.emit(state.skip ? left : left == state.right?.get() ? 1 : 2);',
+    literalReference: `return target.emit({leading: state.last?.get(),
+      nested: state.inner.get(state.middle?.get()),
+      text: 'prefix:' + state.left?.get() + ';' + state.right?.get() + '.'});`,
+    literalReferenceComputed: `return target.emit({leading: state.last?.get(),
+      nested: state.inner.get(state.middle?.get()),
+      text: 'prefix:' + state.left?.[state.key] + ';' + state.right?.get() + '.'});`,
+    literalReferenceRetained: `const value = state.middle?.get(); select(value);
+      return target.emit({nested: state.inner.get(value),
+      text: 'prefix:' + state.left?.get() + ';' + state.right?.get() + '.'});`,
   };
   const observeSiblings = (run, skip, mask, rightValue, fault) => {
     const events = [];
@@ -229,6 +238,12 @@ async function checkSiblingOperands() {
     }};
     const leftValue = { [Symbol.toPrimitive]() { return at('convert left', 2); } };
     const key = { [Symbol.toPrimitive]() { return at('convert key', 'key'); } };
+    const inner = {get get() {
+      return at('read inner', function (value) {
+        assert.equal(this, inner);
+        return at('call inner', value);
+      });
+    }};
     const inputs = ['left', 'middle', 'right', 'last'].map((name, index) => {
       const object = { get get() {
         return at('read ' + name, function () {
@@ -241,7 +256,12 @@ async function checkSiblingOperands() {
     const state = {
       get skip() { return at('skip', skip); },
       get left() { return at('left', inputs[0]); },
-      get middle() { return at('middle', inputs[1]); },
+      get middle() {
+        if (fault === 'replace inner')
+          Object.defineProperty(inner, 'get', {value: () => at('replacement inner')});
+        return at('middle', inputs[1]);
+      },
+      get inner() { return at('inner', inner); },
       get right() {
         if (fault === 'replace emit')
           Object.defineProperty(target, 'emit', {value: () => at('replacement')});
@@ -284,7 +304,8 @@ async function checkSiblingOperands() {
         for (const right of [2, 3])
           for (const fault of [null, 'read emit', 'skip', 'left', 'read left', 'call left', 'middle',
             'call middle', 'right', 'call right', 'last', 'call last', 'key', 'convert key',
-            'computed read', 'convert left', 'test', 'one', 'two', 'select', 'emit', 'replace emit']) {
+            'computed read', 'convert left', 'test', 'one', 'two', 'select', 'emit', 'replace emit',
+            ...(name.startsWith('literalReference') ? ['inner', 'read inner', 'call inner', 'replace inner'] : [])]) {
             assert.deepEqual(observeSiblings(actual, skip, mask, right, fault),
               observeSiblings(expected, skip, mask, right, fault),
               `${name}/O${optimization}/${skip}/${mask}/${right}/${fault}`);
