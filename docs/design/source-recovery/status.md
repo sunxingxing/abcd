@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · yocto-queue 动态安装的访问器正文（2026-12-01）
+
+- **共性原因。** record `98993` 的 `get size`（方法 99190）已证明安装到
+  `Queue.prototype`。部分发布只有缓冲成员能把字段绑定交给方法体。API 24
+  编译夹具的 getter 单独安装、getter 与 setter 成对安装均有同样的正文缺口。
+- **统一机制。** 原入口的环境清理分析已拥有实际成员创建、安装目标和属性键。
+  在原有文件发生点、原型键、名称和签名校验后，该摘要和缓冲成员建立同一类
+  成员上下文，使用同一个 `VerifiedFunction` 和源码对应校验。字段使用按成员
+  创建点查询，再独立核对字段所属的类创建点和已发布声明。完整类和捕获验证仍
+  要求原图的定义操作，入口图无需保留或重建。
+- **验证及边界。** 八项定向 CTest 通过。O0/O2 夹具核对 getter、setter 和
+  普通成员的行为、借用接收者及描述符，运行时未知键和会暴露私有槽的捕获
+  仍不发布。真实样本多出
+  `get size() { return this.#field2; }`。提取四段已恢复成员重编译，Ark O0/O2
+  各 65 项与原 ABC 一致，其中 14 项检查 getter。构造器、`enqueue` 的外层捕获
+  和 `drain` 的生成器路径仍有缺口，record 保持 `INCOMPLETE`。
+- **性能及原有输出。** 1 和 8 worker 均为 245 完整、11 仅结构、1 部分。
+  245 份既有完整源码与上一版逐字节一致，两种并发下 246 份输出逐字节一致。
+  增加两次成员准备尝试、一次树构建及校验和一次源码投影构图，用于缺失成员
+  正文。关闭及端口求解次数不变。导出用时 2.380/1.334 秒，峰值 RSS
+  47,923,200/66,977,792 字节。数据限于目标样本与定向夹具。
+
+[源码片段](../../../artifacts/decompile/repo-dynamic-097-private-accessor-bodies-1/sources/yocto-queue/index.mjs) ·
+[Ark 差分](../../../artifacts/decompile/repo-dynamic-097-private-accessor-bodies-1/ark-getter-compare.json) ·
+[配对导出](../../../artifacts/decompile/repo-dynamic-097-private-accessor-bodies-1/compare.txt) ·
+[编译夹具](../../../tests/integration/private_record_prefix.py)
+
 ## 外部动态语料 · f0975 脚本暂存的私有块（2026-12-01）
 
 - **共性原因。** 根树里的生成暂存原先一律触发 `kPrivateScope`。短路测试中的

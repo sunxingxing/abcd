@@ -1,6 +1,8 @@
 #ifndef ABCD_SOURCE_CLASS_TREE_CONTEXT_H_
 #define ABCD_SOURCE_CLASS_TREE_CONTEXT_H_
 
+#include <utility>
+
 #include "abcd/abc/call_type.h"
 #include "abcd/analysis/class_method_sites.h"
 #include "abcd/analysis/function_creation_sites.h"
@@ -10,6 +12,7 @@
 
 namespace abcd::source {
 struct FileFunction;
+struct PrivateMemberCreation;
 class ClassCreator;
 class CreationTreeContext;
 enum class ClassContextError : std::uint8_t {
@@ -23,14 +26,23 @@ struct ClassConstructorSite {
   analysis::ClassCreation creation;
   std::optional<abc::CodeOffset> original_pc;
 };
+struct PrivateMemberInstallation {
+  abc::CodeOffset class_site;
+};
 struct ClassDefinedMember {
   analysis::FunctionCreationSite function;
-  analysis::OpId definition;
+  // An operation in the creator's live value graph, or an installation
+  // retained by the cleanup proof after that graph has been released.
+  std::variant<analysis::OpId, PrivateMemberInstallation> definition;
   abc::ClassPlacement placement;
   abc::ClassMethodKind kind;
   // The runtime name is assigned by installation. The method body has no
   // lexical binding for this key and the encoded name cannot print it.
   std::optional<analysis::UseId> computed_key;
+  bool AtOperation(analysis::OpId op) const {
+    const auto* id = std::get_if<analysis::OpId>(&definition);
+    return id && *id == op;
+  }
 };
 struct ClassContextFailure {
   std::variant<ClassContextError, abc::MetadataError,
@@ -83,6 +95,17 @@ class ClassTreeContext {
                        ClassCreator creator, analysis::OpId definition,
                        abc::ClassMethodKind kind, RouteInputIdentity,
                        analysis::SemanticBudget budget = {});
+  // The record has checked the installation's actual prototype key. Join
+  // the cleanup proof with the resolved file occurrence, without a new CFG.
+  [[nodiscard]] static std::optional<ClassTreeContext> ResolvePrivateMember(
+      const CreationTreeContext&, const PrivateMemberCreation&, std::u16string name);
+  [[nodiscard]] std::optional<std::pair<abc::EntityOffset, abc::CodeOffset>> PrivateFieldOwner() const {
+    if (occurrence_) return std::pair{Site().creator, Site().pc};
+    if (const auto* member = DefinedMember())
+      if (const auto* location = std::get_if<PrivateMemberInstallation>(&member->definition))
+        return std::pair{member->function.creator, location->class_site};
+    return std::nullopt;
+  }
   const ClassDefinedMember* DefinedMember() const { return std::get_if<ClassDefinedMember>(&site_); }
   abc::ClassMethodKind MemberKind() const {
     if (const auto* defined = DefinedMember()) return defined->kind;

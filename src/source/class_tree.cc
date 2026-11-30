@@ -181,7 +181,7 @@ bool ClassTree::DraftPrepared() const {
       const auto& context = omitted->context;
       const auto* site = context.DefinedMember();
       if (!site || context.Identity() != identity || site->function.creator != creation.creator ||
-          site->definition != definition.site.definition || site->kind != methods[i].kind ||
+          !site->AtOperation(definition.site.definition) || site->kind != methods[i].kind ||
           site->placement != (definition.site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic) ||
           !omitted->InputGap()) return false;
     }

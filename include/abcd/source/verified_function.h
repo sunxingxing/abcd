@@ -66,6 +66,7 @@ class VerifiedFunction {
   [[nodiscard]] const TreeFlow& Flow() const;
   [[nodiscard]] std::u16string_view Name() const;
   [[nodiscard]] const analysis::ClassMethodSite* ClassCreation() const;
+  [[nodiscard]] const ClassTreeContext* ClassContext() const;
   [[nodiscard]] const analysis::FunctionCreationSite* FunctionCreation() const;
   [[nodiscard]] const MethodRouteReceipt& Receipt() const;
   [[nodiscard]] const abc::FrameLayout& Frame() const;
