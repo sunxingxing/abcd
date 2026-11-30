@@ -984,11 +984,10 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     analysis::SemanticBudget allowance, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure,
     SourceContract contract, LiteralStaging* staging = nullptr,
-    std::vector<std::uint8_t>* built_keys = nullptr) {
+    std::vector<std::uint8_t>* built_keys = nullptr, const LiteralPath* checked_path = nullptr) {
   LiteralBudget budget(allowance);
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
-    const auto dominators = Flow(graph, budget, evaluation, cells);
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
     Require(projected.empty() || projected.size() == graph.ops.size(), Error::kDefinition);
     for (std::size_t i = 0; i < guards.size(); ++i) {
@@ -996,7 +995,14 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
       if (guards[i]) Require(guards[i]->value < graph.ops.size() &&
           guards[guards[i]->value] == analysis::OpId{static_cast<std::uint32_t>(i)}, Error::kDefinition);
     }
-    LiteralPath path(graph, evaluation, budget, dominators, cells);
+    std::optional<analysis::DominatorTree> dominators;
+    std::optional<LiteralPath> owned_path;
+    if (!checked_path) {
+      dominators.emplace(Flow(graph, budget, evaluation, cells));
+      owned_path.emplace(graph, evaluation, budget, *dominators, cells);
+      checked_path = &*owned_path;
+    }
+    const auto& path = *checked_path;
     Require(plan.objects.size() <= graph.ops.size() && plan.definitions.size() <= graph.ops.size(), Error::kCoverage);
     Require(plan.nested.empty() || plan.nested.size() == graph.ops.size(), Error::kCoverage);
     Require(plan.repeated_immediates.empty() ||
@@ -1191,7 +1197,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
 }
 
 std::variant<LiteralPlan, LiteralError> BuildLiterals(
-    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, analysis::SemanticBudget allowance, Guards guards, Guards projected,
+    const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const LiteralPath& path,
+    analysis::SemanticBudget allowance, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers, LiteralStaging* staging = nullptr,
     std::span<const std::uint8_t> staged_literals = {}) {
@@ -1203,7 +1210,6 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       budget.Size(staged_buffers.buffers, buffers.size());
       std::copy(buffers.begin(), buffers.end(), staged_buffers.buffers.begin());
     }
-    const auto dominators = Flow(graph, budget, evaluation, cells);
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
     Require(projected.empty() || projected.size() == graph.ops.size(), Error::kDefinition);
     for (std::size_t i = 0; i < guards.size(); ++i) {
@@ -1211,7 +1217,6 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       if (guards[i]) Require(guards[i]->value < graph.ops.size() &&
           guards[guards[i]->value] == analysis::OpId{static_cast<std::uint32_t>(i)}, Error::kDefinition);
     }
-    LiteralPath path(graph, evaluation, budget, dominators, cells);
     Require(graph.ops.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     std::size_t count = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -1336,8 +1341,16 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
           const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
           if (!result || result->op.value < allocation[i]->value) continue;
           Require(!PredicateSnapshot(graph, op, operand), Error::kLateValue);
-          Require(Aggregate(graph.ops[result->op.value].operation) ||
-              LiteralExpression(graph, graph.ops[result->op.value], result->op.value, guards, contract), Error::kLateValue);
+          const auto& producer = graph.ops[result->op.value];
+          if (!Aggregate(producer.operation) &&
+              !LiteralExpression(graph, producer, result->op.value, guards, contract)) {
+            // The producer has a valid SSA use but cannot be represented as
+            // part of this initializer. Preserve both original evaluation
+            // sites and let staged storage prove the allocation stays private.
+            Require(staging && graph.values[value->value].domain.IsLanguage(), Error::kLateValue);
+            staging->Preserve(*allocation[i], graph.ops.size(), budget);
+            continue;
+          }
           NestUse(graph, plan, result->op, use, budget, allocation, staging);
         }
       }
@@ -1365,7 +1378,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       return Error::kObserved;
     }
     const auto verified = VerifyLiterals(graph, plan, evaluation, budget.Remaining(), guards, projected,
-        receiver_guards, cells, failure, contract, staging, &plan.late_computed_keys);
+        receiver_guards, cells, failure, contract, staging, &plan.late_computed_keys, &path);
     if (const auto* error = std::get_if<Error>(&verified)) {
       if (staging && !staging->allocations.empty()) staging->work += budget.Work();
       return *error;
@@ -1394,20 +1407,33 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells,
     EvaluationInputSite* failure, SourceContract contract,
     std::span<const std::optional<std::uint32_t>> buffers) {
-  LiteralStaging staging;
-  auto original = BuildLiterals(graph, evaluation, budget, guards, projected, receiver_guards, cells, failure, contract, buffers, &staging);
-  const auto* error = std::get_if<LiteralError>(&original);
-  if (!error || *error != LiteralError::kObserved || staging.allocations.empty()) return original;
-  const auto occupied = staging.allocations.capacity() * sizeof(std::uint8_t);
-  if (occupied > budget.bytes) return LiteralError::kResourceLimit;
-  if (staging.work > budget.work) return LiteralError::kWorkLimit;
-  budget.bytes -= occupied;
-  budget.work -= staging.work;
-  if (failure) *failure = {};
-  auto alternative = BuildLiterals(graph, evaluation, budget, guards, projected, receiver_guards,
-      cells, failure, contract, buffers, nullptr, staging.allocations);
-  if (auto* plan = std::get_if<LiteralPlan>(&alternative)) plan->work += staging.work;
-  return alternative;
+  try {
+    // Both forms change only the source plan. The immutable value graph,
+    // checked aliases, dominance and effect order are the same through this
+    // build and verification. A standalone verifier still checks its inputs.
+    LiteralBudget inputs(budget);
+    const auto dominators = Flow(graph, inputs, evaluation, cells);
+    const LiteralPath path(graph, evaluation, inputs, dominators, cells);
+    budget = inputs.Remaining();
+    LiteralStaging staging;
+    auto result = BuildLiterals(graph, evaluation, path, budget, guards, projected,
+        receiver_guards, cells, failure, contract, buffers, &staging);
+    const auto* error = std::get_if<LiteralError>(&result);
+    if (error && *error == LiteralError::kObserved && !staging.allocations.empty()) {
+      const auto occupied = staging.allocations.capacity() * sizeof(std::uint8_t);
+      Require(occupied <= budget.bytes, Error::kResourceLimit);
+      Require(staging.work <= budget.work, Error::kWorkLimit);
+      budget.bytes -= occupied;
+      budget.work -= staging.work;
+      if (failure) *failure = {};
+      result = BuildLiterals(graph, evaluation, path, budget, guards, projected,
+          receiver_guards, cells, failure, contract, buffers, nullptr, staging.allocations);
+    }
+    if (auto* plan = std::get_if<LiteralPlan>(&result)) plan->work += inputs.Work() + staging.work;
+    return result;
+  } catch (Error error) { return error; }
+  catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
 std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
