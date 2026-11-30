@@ -23,6 +23,10 @@ struct EnvironmentSlotOverwrite {
   EnvironmentSlotUse use;
   bool overwritten;
   EnvironmentSlotWriter writer = EnvironmentSlotWriter::kUnproved;
+  // Explicit Before queries share installation state for the same physical
+  // frame. True means no installation has been attempted since allocation,
+  // including on paths that proceeded through a handler.
+  bool fresh_private_state = false;
   // Explicit Before checks report the exact successful lexical store when
   // all modeled direct paths select it. Callers still cover aliasing and
   // interprocedural writes.

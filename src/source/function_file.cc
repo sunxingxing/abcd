@@ -373,7 +373,10 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         if (window) {
           input_budget.work -= std::min<std::uint64_t>(input_budget.work,body.instructions.size());
           prefix = ProjectRecordPrefix(body,*cleanup,*site,input_budget);
-          if (prefix) prefix->private_slots_preserved_by_captures = cleanup->Proof().CapturesPreserve(*site, *window);
+          if (prefix) {
+            prefix->private_slots_preserved_by_captures = cleanup->Proof().CapturesPreserve(*site, *window);
+            prefix->private_slots_preserved_by_entry = cleanup->Proof().EntryPreserves(*site, *window);
+          }
           if (prefix && lookup && site->retained_member &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
             auto fields = ReadPrivateFieldInitialization(file, header, index, *lookup, method,

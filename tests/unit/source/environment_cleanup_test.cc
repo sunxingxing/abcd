@@ -355,9 +355,83 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
   }
   auto body = test::Body(bytes); body.tries = std::move(tries); body.handlers = std::move(handlers); return body;
 }
+
+void CheckPrivateEntryLifetime() {
+  using Op = abc::Opcode;
+  using analysis::PrivateNameWindow;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  enum class Access {
+    kBefore, kAfter, kWrite, kNested, kAncestor, kFresh, kReinstall, kReinstallFresh, kDisjoint, kJoin
+  };
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{}));
+  const auto create = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16);
+  for (const auto access : {Access::kBefore, Access::kAfter, Access::kWrite, Access::kNested, Access::kAncestor,
+      Access::kFresh, Access::kReinstall, Access::kReinstallFresh, Access::kDisjoint, Access::kJoin}) {
+    std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1,
+        byte(Op::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 1, 0, 2, 0, 0, 0, 0};
+    const auto install = [&] {
+      const abc::CodeOffset pc{static_cast<std::uint32_t>(bytes.size())};
+      bytes.insert(bytes.end(), {static_cast<std::uint8_t>(create), static_cast<std::uint8_t>(create >> 8), 1, 0, 0, 0});
+      return pc;
+    };
+    const auto load = [&](std::uint8_t depth) { bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), depth}); };
+    const auto branch = [&](Op opcode) {
+      const auto pc = bytes.size();
+      bytes.insert(bytes.end(), {byte(opcode), 0});
+      return pc;
+    };
+    const auto patch = [&](std::size_t from) { bytes[from + 1] = static_cast<std::uint8_t>(bytes.size() - from); };
+    const bool conditional = access == Access::kDisjoint || access == Access::kJoin;
+    const auto split = conditional ? branch(Op::kJEQZ_IMM8) : 0;
+    if (access == Access::kBefore) load(0);
+    const auto first = install();
+    const auto width = static_cast<std::uint32_t>(bytes.size()) - first.value;
+    switch (access) {
+      case Access::kBefore: break;
+      case Access::kAfter: load(0); break;
+      case Access::kWrite: bytes.insert(bytes.end(), {byte(Op::kLDUNDEFINED), byte(Op::kSTLEXVAR_IMM4_IMM4), 0}); break;
+      case Access::kNested:
+      case Access::kAncestor:
+        bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+        load(access == Access::kAncestor ? 1 : 0);
+        bytes.push_back(byte(Op::kPOPLEXENV));
+        break;
+      case Access::kFresh:
+      case Access::kReinstallFresh:
+        bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1});
+        if (access == Access::kReinstallFresh) install(); else load(0);
+        break;
+      case Access::kReinstall: install(); break;
+      case Access::kDisjoint: {
+        const auto skip = branch(Op::kJMP_IMM8);
+        patch(split);
+        load(0);
+        patch(skip);
+        break;
+      }
+      case Access::kJoin: patch(split); load(0); break;
+    }
+    bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+    const abc::CodeOffset handler{static_cast<std::uint32_t>(bytes.size())};
+    constexpr auto rethrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+    bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), static_cast<std::uint8_t>(rethrow), static_cast<std::uint8_t>(rethrow >> 8)});
+    auto body = test::Body(bytes);
+    body.tries.push_back({first,width,0,1});
+    body.handlers.push_back({{},handler,static_cast<std::uint32_t>(bytes.size()) - handler.value});
+    const auto proof = std::get<EnvironmentCleanup>(EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,frame));
+    const auto* site = proof.PrivateNamesAt(first);
+    test::Check(site != nullptr);
+    const bool expected = access == Access::kBefore || access == Access::kNested || access == Access::kFresh ||
+        access == Access::kReinstallFresh || access == Access::kDisjoint;
+    test::Check(proof.EntryPreserves(*site,PrivateNameWindow{{0},1,0,{}}) == expected);
+  }
+}
 }
 int main(int argc, char** argv) {
-  if (argc == 1) CheckPrivateInitializerTargets();
+  if (argc == 1) {
+    CheckPrivateInitializerTargets();
+    CheckPrivateEntryLifetime();
+  }
   if (argc == 3 || argc == 4) {
     auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
     const auto fingerprint = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -699,6 +773,7 @@ int main(int argc, char** argv) {
     const auto& proof = std::get<EnvironmentCleanup>(result);
     const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
     test::Check(site && site->module_stores.size()==1);
+    test::Check(proof.EntryPreserves(*site,analysis::PrivateNameWindow{{0},1,0,{}}));
     if (use == ReceiverUse::kWriteAfterPublication)
       test::Check(!site->retained_member);
     else

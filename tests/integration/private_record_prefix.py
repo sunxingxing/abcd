@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             contents = partial.read_text(encoding="utf-8")
             assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
             assert "Verified no captured writes to private name slots" in contents, contents
+            assert "Verified private slots are preserved by the entry" in contents, contents
             assert "class Visible" in contents and "class Hidden" not in contents, contents
             # Compare the retained public behavior only. The private class and
             # its local export have no synthesized declaration or executable body.

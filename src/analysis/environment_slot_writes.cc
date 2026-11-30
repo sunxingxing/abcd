@@ -580,6 +580,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           }
         }
         if (unresolved_private_write || observed != kFresh) continue;
+        use.fresh_private_state = true;
       }
       if (use.use == EnvironmentSlotUse::kCheck) {
         if (sources == kFresh) use.writer = EnvironmentSlotWriter::kAllocation;
