@@ -19,13 +19,17 @@ const programs = Object.fromEntries(Object.entries(subclasses).map(([key, member
   [key, `var library; class Reader { ${member} }\n`]));
 const guarded = 'let count = 0; class Reader extends before() { read() { return ++count; } } out = new Reader();';
 const refused = {
-  privateScope: ['class Reader { read() { return Reader; } }', 'ScriptScopeError', 9],
+  privateScope: ['class Reader { read() { return Reader; } }', 'TreePrintError', 0],
   userCatch: [`var out; try { ${guarded} } catch (error) { observe(error); }`, 'CleanupError', 1],
   userFinally: [`var out; try { ${guarded} } finally { observe(); }`, 'CleanupError', 4],
 };
 const privatePrograms = {
   shortCircuit: 'probe.result = probe.sink(probe.flag && probe.left());',
   memberUpdate: 'probe.object[probe.key()] += probe.flag ? probe.left() : probe.right();',
+  capturedClosure: 'var saved; { const reader = () => later; let later = probe.right(); saved = reader; } probe.result = saved();',
+  capturedClass: 'var saved; { class Reader { read() { return later; } } let later = probe.right(); saved = new Reader(); } probe.result = saved.read();',
+  capturedSelf: 'var saved; { class Reader { read() { return Reader; } } saved = new Reader(); } probe.result = saved.read() === saved.constructor;',
+  capturedTdz: 'var saved; { const reader = () => later; saved = reader; probe.result = saved(); let later = probe.right(); }',
   globalInitializer: 'const lexicalFence = probe.object.x += probe.flag ? probe.left() : probe.right();',
 };
 
@@ -119,6 +123,7 @@ try {
         assert.equal(record.source_status, 3, label);
         const cause = (record.source_failure?.causes ?? record.source_causes).at(-1);
         assert.deepEqual(cause, {domain: `abcd::source::${kind}`, value}, label);
+        if (name === 'privateScope') assert.equal(record.source_printing?.structure_error, 2, label);
         continue;
       }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);

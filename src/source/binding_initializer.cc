@@ -2180,13 +2180,34 @@ class Initializers {
       if(use.declaration)use.unlocated=true;
       else use.declaration=definition.declaration;
     }
-    for(const auto& reference:flow.references) {
-      budget_.Step();auto& use=plan_.scope_uses[reference.binding.value];
-      if(reference.kind==FlowReferenceKind::kWrite&&use.declaration&&reference.site==FlowReferenceSite{*use.declaration})continue;
-      if(!reference.owner){use.unlocated=true;continue;}
-      const auto owner=*reference.owner;const auto position=order[owner.value];
-      if(!use.first||position<order[use.first->value])use.first=owner;
-      if(!use.last||position>order[use.last->value])use.last=owner;
+    const auto observe = [&](BindingScopeUse& use, std::optional<StmtId> owner) {
+      if (!owner) { use.unlocated = true; return; }
+      const auto position = order[owner->value];
+      if (!use.first || position < order[use.first->value]) use.first = owner;
+      if (!use.last || position > order[use.last->value]) use.last = owner;
+    };
+    for (const auto& reference : flow.references) {
+      budget_.Step();
+      auto& use = plan_.scope_uses[reference.binding.value];
+      if (reference.kind == FlowReferenceKind::kWrite && use.declaration &&
+          reference.site == FlowReferenceSite{*use.declaration}) continue;
+      observe(use, reference.owner);
+    }
+    if (tree_.script_scope) {
+      // Captured uses start when a closure is created in this script. Future
+      // calls observe the retained cell through that closure, not a new scope.
+      for (const auto& capture : cells_.captures) {
+        budget_.Step();
+        const auto binding = plan_.Storage(capture.binding);
+        if (tree_.symbols[binding.value].scope != tree_.body_scope) continue;
+        auto& use = plan_.scope_uses[binding.value];
+        observe(use, capture.creation.value < flow.expression_owners.size()
+            ? flow.expression_owners[capture.creation.value] : std::nullopt);
+      }
+      if (!cells_.captures_complete) for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
+        budget_.Step();
+        if (tree_.symbols[i].scope == tree_.body_scope) plan_.scope_uses[i].unlocated = true;
+      }
     }
   }
   BindingInitializers Finish() {
