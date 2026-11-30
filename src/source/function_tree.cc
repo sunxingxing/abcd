@@ -1758,17 +1758,17 @@ class TreeBuilder {
     }
     struct MemberStage { ExprId member, first, last; };
     std::vector<MemberStage> member_stages;
-    std::vector<const PhaseSelectionOperand*> invocation_stages;
+    std::vector<const PhaseSelectionOperand*> selection_stages;
     std::size_t trailing_nodes = 0;
     for (const auto& selected : evaluation_.phase_selections) {
       Step();
-      const auto* reference = std::get_if<PhaseCallReference>(&selected.owner);
-      if (!selected.separate_stages || !reference) continue;
-      if (invocation_stages.empty()) {
-        Grow(invocation_stages, graph_.ops.size()); invocation_stages.resize(graph_.ops.size());
+      if (!selected.StagedCall()) continue;
+      if (selection_stages.empty()) {
+        Grow(selection_stages, graph_.ops.size()); selection_stages.resize(graph_.ops.size());
       }
-      Require(!invocation_stages[reference->call.value], Error::kOwnership);
-      invocation_stages[reference->call.value] = &selected;
+      const auto operation = selected.Consumer();
+      Require(!selection_stages[operation.value], Error::kOwnership);
+      selection_stages[operation.value] = &selected;
       trailing_nodes += 2 * selected.trailing.size();
     }
     const auto reference_base = [&](analysis::OpId operation, ExprId root) -> std::optional<ExprId> {
@@ -1785,7 +1785,7 @@ class TreeBuilder {
     };
     Grow(embedded_stage_entries_, graph_.ops.size()); embedded_stage_entries_.resize(graph_.ops.size());
     const auto added = forest_.throw_assignments.size() + trailing_nodes +
-        (invocation_stages.empty() ? 0 : 2 * forest_.throws.size()) + 3 * field_snapshots_;
+        (selection_stages.empty() ? 0 : 2 * forest_.throws.size()) + 3 * field_snapshots_;
     Require(added <= std::numeric_limits<std::uint32_t>::max() - size, Error::kResourceLimit);
     Grow(tree_.expressions, size + added);
     std::vector<ExprId> field_prefixes;
@@ -1797,19 +1797,27 @@ class TreeBuilder {
       const auto entry = range.placement.operation;
       const auto operation = range.root;
       const auto root = forest_.operations[operation.value];
-      const auto* tail = invocation_stages.empty() ? nullptr : invocation_stages[operation.value];
+      const auto* tail = selection_stages.empty() ? nullptr : selection_stages[operation.value];
       if (tail) {
         Require(root && range.count && entry == operation, Error::kOwnership);
-        const auto* call = std::get_if<CallExpr>(&tree_.expressions[root->value].expression);
-        const auto& invoke = graph_.ops[operation.value];
-        Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
-            call->arguments.count == std::get<analysis::ValueInvoke>(invoke.operation).arguments &&
-            tail->input, Error::kOwnership);
-        const auto first = invoke.first_use.value + invoke.use_count - call->arguments.count;
-        Require(tail->input->value >= first && tail->input->value - first < call->arguments.count, Error::kOwnership);
-        const auto slot = call->arguments.first + (tail->input->value - first);
-        const auto condition = tree_.arguments[slot];
-        Require(forest_.operations[tail->branch.value] == condition, Error::kOwnership);
+        auto& syntax = tree_.expressions[root->value].expression;
+        const auto& op = graph_.ops[operation.value];
+        const auto condition = forest_.operations[tail->branch.value];
+        Require(tail->input && condition, Error::kOwnership);
+        ExprId* operand = nullptr;
+        if (tail->StagedCall()->call == operation) {
+          const auto* call = std::get_if<CallExpr>(&syntax);
+          Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
+              call->arguments.count == std::get<analysis::ValueInvoke>(op.operation).arguments, Error::kOwnership);
+          const auto first = op.first_use.value + op.use_count - call->arguments.count;
+          Require(tail->input->value >= first && tail->input->value - first < call->arguments.count, Error::kOwnership);
+          operand = &tree_.arguments[call->arguments.first + (tail->input->value - first)];
+        } else {
+          VisitExpressionChildren(tree_, syntax, [&](ExprId& child) {
+            Step(); operand = &child;
+          });
+        }
+        Require(operand && *operand == condition, Error::kOwnership);
         const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[tail->value.value]);
         Require(symbol, Error::kBinding);
         const TreeOriginId origin{graph_.ops[operation.value].origin.value};
@@ -1825,7 +1833,7 @@ class TreeBuilder {
           const auto root = RootExpression(id, *forest_.operations[id.value]);
           result = AddExpression(SequenceExpr{root, result}, origin);
         }
-        tree_.arguments[slot] = AddExpression(SequenceExpr{condition, result}, origin);
+        *operand = AddExpression(SequenceExpr{*condition, result}, origin);
         embedded_stage_entries_[entry.value] = 1;
         continue;
       }

@@ -58,6 +58,86 @@ async function observe(probe, condition, failure, replacement, original, updates
   }
 }
 
+function observeOperandStages(run, branch, fault, replacement, initialize) {
+  const events = [];
+  const initial = {}, prior = {}, next = {};
+  const expected = {};
+  const step = (event, value) => {
+    events.push(event);
+    if (event === fault) throw reason;
+    return value;
+  };
+  const actual = {
+    get ready() { return step('ready', initialize); },
+    get start() { return step('initial', initial); },
+    get first() { return step('first', 9); },
+    get actual() { return step('actual', branch ? expected : {}); },
+  };
+  const compare = { get target() { return step('target', expected); } };
+  const receiver = {
+    get emit() {
+      if (replacement) Object.defineProperty(this, 'emit', {value() { assert.fail('Read the callee twice'); }});
+      return step('getter', function (...args) {
+        assert.equal(this, receiver);
+        const argument = args[1] === yes ? 'yes' : args[1] === no ? 'no' : args[1];
+        return step('invoke', {first: args[0], argument});
+      });
+    },
+  };
+  const value = label => ({
+    [Symbol.toPrimitive](hint) {
+      assert.equal(hint, 'default');
+      return step('coerce', label);
+    },
+  });
+  const yes = value('yes'), no = value('no');
+  const result = run(receiver, actual, compare, next, prior, yes, no);
+  if (!Array.isArray(result)) return {events, result};
+  assert.equal(result[1], reason);
+  assert.ok(result[0] === initial || result[0] === prior || result[0] === next);
+  return {events, caught: result[0] === initial ? 'initial' : result[0] === prior ? 'prior' : 'next'};
+}
+
+async function checkOperandStages() {
+  let comparisons = 0;
+  const select = '(data.actual === env.target ? (saved = next, yes) : (saved = prior, no))';
+  for (const [name, argument] of [
+    ['reference-argument', select],
+    ['reference-conversion', '"status: " + ' + select],
+  ]) {
+    const source = `export function run(service, data, env, next, prior, yes, no) {
+      let saved = prior;
+      try {
+        if (data.ready) saved = data.start;
+        return service.emit(data.first, ${argument});
+      } catch (error) { return [saved, error]; }
+    }`;
+    const original = (await load(source)).run;
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const prefix = join(root, `${name}-O${opt}`);
+      compile(input, prefix + '.abc', 18, opt);
+      execFileSync(structure, [prefix + '.abc', prefix, '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(prefix, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await load(readFileSync(join(prefix, record.source), 'utf8'))).run;
+      for (const branch of [false, true]) for (const replacement of [false, true]) {
+        for (const initialize of [false, true]) {
+          for (const fault of [null, 'ready', 'initial', 'getter', 'first', 'actual', 'target', 'coerce', 'invoke']) {
+            const args = [branch, fault, replacement, initialize];
+            assert.deepEqual(observeOperandStages(recovered, ...args), observeOperandStages(original, ...args),
+              JSON.stringify({name, opt, branch, fault, replacement, initialize}));
+            comparisons++;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = 0;
   for (const [name, selected, caught, suffix = ''] of cases) {
@@ -99,7 +179,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({comparisons}));
+  console.log(JSON.stringify({comparisons, stagedOperandComparisons: await checkOperandStages()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

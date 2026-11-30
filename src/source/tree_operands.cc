@@ -1612,7 +1612,7 @@ class OperandCheck {
       const auto& group = emission.groups[cover.group];
       RequireMeaning(flow_.expressions[group.root.value].has_value(), Error::kOperand);
       original_.exception_stages[covered++] = {root, *flow_.expressions[group.root.value],
-          group.entry, cover.operation, cover.edge, group.handler};
+          group.entry, cover.operation, cover.edge, group.handler, group.position == StagePosition::kAfterOperands};
     }
     for (std::size_t i = 0; i < flow_.copies.size(); ++i) {
       budget_.Step();

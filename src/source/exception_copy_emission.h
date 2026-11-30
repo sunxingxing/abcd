@@ -22,10 +22,12 @@ struct StageAssignment {
     return slot == other.slot && SameStageOperand(source, other.source);
   }
 };
+enum class StagePosition : std::uint8_t { kPrefix, kAfterOperands };
 struct StageGroup {
   analysis::OpId root, entry;
   analysis::WorkBlockId handler;
   std::uint32_t bundle, first, count;
+  StagePosition position = StagePosition::kPrefix;
   bool operator==(const StageGroup&) const = default;
 };
 struct StageCoverage {

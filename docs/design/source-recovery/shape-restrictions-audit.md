@@ -5973,6 +5973,38 @@ subject to work and memory limits. A predicate receiving independently selected
 operands through a longer arithmetic tree still needs a composed interval
 that attributes every operand and effect to its corresponding use.
 
+## Catch snapshots around a selected eager operand (2026-11-30)
+
+A member Reference, preceding arguments and a later predicate can throw with
+one live catch state before normal transfers on a selected edge. An eager
+consumer of the selected value can have a distinct state at its coercion or
+invocation. The existing corridor checks the Reference and the exact input
+occurrences in evaluation order. It checks prefix throws against the member's
+snapshot and checks the later consumer and invocation for the same dispatch
+and slot values. An already inline member base keeps its existing expression
+owner. Its exception and slot equality are checked with the rest of the
+prefix.
+
+The existing exception copy group records the first late operation and when
+its shared write executes. The selected value's normal transfers establish a
+retained value. Its final eager input can sequence those transfers, the
+snapshot write and the saved result. The source verifier checks the actual
+child occurrence and verifies the reaching definition at every original
+throw, still using the original operation and edge identities. This proof
+uses the existing ownership and effect indexes. The extra tail index has one
+entry for each nested staged selection.
+
+The supported placement requires a retained selection result and a source
+boundary after eager inputs. The current direct consumer route stages its
+call at the selected argument before only already available or effect-free
+later inputs. The nested route stages the last evaluated input of an eager
+consumer and proves an inert corridor to the invocation. Branch-local throws
+after a changed catch value require their own checked stage. A retained late
+save without a materialized selection result and a separately evaluated left
+operand of the later expression still need source placement proofs. The
+compiled comparison covers direct and nested use, with failures before the
+decision, during conversion and during invocation.
+
 ## Discarded results in an eager call operand (2026-11-24)
 
 An invocation can evaluate an expression after acquiring its member Reference
