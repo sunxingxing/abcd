@@ -264,6 +264,24 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         f.statement_semantics[scope.value]->normal_exit);
     return *f.statement_semantics[scope.value]->normal_exit;
   };
+  const auto enclosing_break_exit = [&](StmtId scope) {
+    const auto continuation = scope_exit(scope);
+    if (scope.value >= f.loops.size() || !f.loops[scope.value]) return continuation;
+    const auto exit = f.loops[scope.value]->exit;
+    if (exit == continuation) return exit;
+    // A native for declaration adds a lexical departure before the ordinary
+    // continuation. The original break must close the inner iterator before
+    // leaving that exact activation, just like the ordinary loop exit.
+    Need(exit.value < f.events.size());
+    const auto& event = f.events[exit.value];
+    Need(event.kind == FlowEventKind::kLeaveLoopEnvironment && event.loop_environment == scope &&
+        event.effect == ExpressionEvaluation::kInert && !event.effects && !event.expression && !event.definition);
+    Need(event.outgoing && *event.outgoing < f.edges.size());
+    const auto& successor = f.edges[*event.outgoing];
+    Need(successor.present && !successor.outgoing && successor.from == exit && successor.to == continuation &&
+        successor.completion == FlowCompletion::kNormal);
+    return exit;
+  };
   std::pmr::vector<LiveBinding> writes(&scratch);writes.reserve(native.loops.size());
   std::pmr::vector<std::optional<std::uint32_t>> close_entries(f.events.size(),{},&scratch);
   for(std::uint32_t c=0;c<f.iteration_closes.size();++c){budget.Step();const auto point=f.iteration_closes[c].entry;Need(point.value<close_entries.size()&&!close_entries[point.value]);close_entries[point.value]=c;}
@@ -422,7 +440,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         f.statement_semantics[original.action.value] && f.statement_semantics[original.action.value]->abrupt);
     Need(bound_closes[original.close.value]);
     const auto& tail=tails[*bound_closes[original.close.value]];
-    Need(tail && tail->target==scope_exit(original.target) &&
+    Need(tail && tail->target==enclosing_break_exit(original.target) &&
         f.iteration_closes[tail->close].pending==PendingCompletionKind::kBreak);
     enclosing_breaks[tail->close]=1;
   }
