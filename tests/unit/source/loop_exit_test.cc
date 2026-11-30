@@ -73,6 +73,67 @@ void TerminalBoundaries() {
     test::Check(loops.owners[4] == (boundary == 0 ? std::optional<LoopId>{LoopId{0}} : std::nullopt));
   }
 }
+void NestedPrivateTerminal() {
+  enum class Boundary { kPrivate, kPreserving, kOtherEntry, kProjected };
+  constexpr ControlNodeId outer{0}, inner{1}, continuation{2}, foreign{3}, first{4};
+  constexpr LoopId inner_loop{0}, outer_loop{1};
+  std::optional<std::uint64_t> work_400;
+  for (const auto length : {1U, 200U, 201U, 400U, 800U}) {
+    for (const auto boundary : {Boundary::kPrivate, Boundary::kPreserving, Boundary::kOtherEntry, Boundary::kProjected}) {
+      const ControlNodeId terminal{first.value + length - 1};
+      std::vector<ControlVertex> nodes(terminal.value + 1);
+      std::vector<ControlLink> arcs;
+      std::vector<std::optional<EnclosingLoopExit>> exits;
+      for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+        auto& node = nodes[b];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto add = [&](ControlNodeId to, std::optional<EnclosingLoopExit> crossing = {}) {
+          const auto slot = node.arc_count++;
+          arcs.push_back({{b}, to, slot ? analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken, slot});
+          exits.push_back(crossing);
+        };
+        if (b == outer.value) { add(inner); add(continuation); }
+        else if (b == inner.value) { add(inner); add(first, EnclosingLoopExit{inner_loop, outer_loop}); }
+        else if (b == foreign.value && boundary == Boundary::kOtherEntry) add(terminal);
+        else if (b == terminal.value) {
+          node.termination = ControlTermination::kAbrupt;
+          if (boundary == Boundary::kPreserving) node.completion = ControlCompletion::kPreserving;
+        } else if (b >= first.value) add({b + 1});
+      }
+      ControlLoopLayout loops;
+      loops.loops = {{inner, outer_loop}, {outer, {}}};
+      loops.owners.resize(nodes.size());
+      loops.owners[outer.value] = outer_loop;
+      loops.owners[inner.value] = inner_loop;
+      std::vector<ControlNodeId> roots{outer};
+      if (boundary == Boundary::kOtherEntry) roots.push_back(foreign);
+      analysis::ValueProgram normal;
+      for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+        const auto& node = nodes[b];
+        normal.blocks.push_back({{b}, 1, {node.first_arc.value}, node.arc_count});
+        analysis::ValueOp op;
+        op.operation = node.termination == ControlTermination::kAbrupt
+            ? analysis::ValueOperation{analysis::ValueReturn{}} : analysis::ValueOperation{analysis::ValueNop{}};
+        normal.ops.push_back(op);
+      }
+      for (const auto& arc : arcs)
+        normal.edges.push_back({{arc.source.value}, {arc.target.value}, arc.kind, arc.successor});
+      const auto graph = boundary == Boundary::kPrivate || boundary == Boundary::kOtherEntry
+          ? ControlGraphView{normal} : ControlGraphView{ControlProjection{{}, {}, nodes, arcs}};
+      ControlQuota quota{{}};
+      const auto before = quota.RemainingWork();
+      ExtendLoopExitCorridors(graph, roots, loops, quota, {}, exits);
+      test::Check(!loops.owners[continuation.value]);
+      for (auto b = first.value; b <= terminal.value; ++b)
+        test::Check((loops.owners[b] == inner_loop) == (boundary == Boundary::kPrivate));
+      if (boundary == Boundary::kPrivate) {
+        const auto work = before - quota.RemainingWork();
+        if (length == 400) work_400 = work;
+        if (length == 800) test::Check(work_400 && work < 3 * *work_400);
+      } else if (boundary != Boundary::kProjected) test::Check(!loops.owners[terminal.value]);
+    }
+  }
+}
 void SharedExitCorridor(bool retained) {
   std::optional<std::uint64_t> work_400;
   for (const unsigned boundary : {0U, 1U, 2U})
@@ -536,6 +597,7 @@ int main(int argc, char** argv) {
   }
   PreservingContinuation();
   TerminalBoundaries();
+  NestedPrivateTerminal();
   SharedExitCorridor(false);
   SharedExitCorridor(true);
   NestedSharedExitContinuation();
