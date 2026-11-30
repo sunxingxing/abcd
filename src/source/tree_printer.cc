@@ -50,6 +50,7 @@
 #include "switch_syntax.h"
 #include "member_key.h"
 #include "module_default_export.h"
+#include "instance_initialization.h"
 
 namespace abcd::source {
 namespace {
@@ -64,6 +65,39 @@ bool NativeInitializer(const TreeExpression& expression) {
          std::holds_alternative<FunctionExpr>(expression);
 }
 using Error = TreePrintError;
+template<class T, class Append>
+void WriteNumericText(T value, Append&& append) {
+  // General to_chars produces a shortest round-tripping representation.
+  constexpr std::size_t kNumericBuffer = std::numeric_limits<double>::max_digits10 +
+      std::numeric_limits<int>::digits10 + 8;
+  std::array<char, kNumericBuffer> buffer{};
+  const auto converted = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+  if (converted.ec != std::errc{}) throw Error::kInvalidLiteral;
+  append(std::string_view(buffer.data(), converted.ptr - buffer.data()));
+}
+template<class Append>
+void WriteIntegerLiteral(std::int32_t value, Append&& append) {
+  if (value < 0) append("(");
+  WriteNumericText(value, append);
+  if (value < 0) append(")");
+}
+template<class Append>
+void WriteNumberLiteral(std::uint64_t bits, Append&& append) {
+  const double number = std::bit_cast<double>(bits);
+  if (std::isnan(number)) {
+    // Source exposes native NaN. Private tags never acquire a Number premise.
+    if (bits != std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN()) &&
+        !analysis::detail::FloatNumberKinds({bits}).IsNumber())
+      throw Error::kInvalidLiteral;
+    append("(0 / 0)");
+  } else if (std::isinf(number)) {
+    append(std::signbit(number) ? "(-1 / 0)" : "(1 / 0)");
+  } else {
+    if (std::signbit(number)) append("(");
+    WriteNumericText(number, append);
+    if (std::signbit(number)) append(")");
+  }
+}
 template<class Append>
 void WriteSendablePrimitiveTypes(abc::SendableTypeMask mask, bool first, Append&& append) {
   constexpr std::array<std::pair<abc::SendableFieldType, std::string_view>, 6> types{{
@@ -1092,40 +1126,16 @@ class TreePrinter {
     Identifier(Tree().names[Tree().symbols[stored.value].name.value]);
   }
   template <class T> void Numeric(T value) {
-    // General to_chars uses a shortest round-tripping representation. The fixed
-    // scratch covers sign, max_digits10, exponent marker/sign and decimal exponent.
-    constexpr std::size_t kNumericBuffer = std::numeric_limits<double>::max_digits10 +
-        std::numeric_limits<int>::digits10 + 8;
-    std::array<char, kNumericBuffer> buffer{};
-    const auto converted = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-    if (converted.ec != std::errc{}) throw Error::kInvalidLiteral;
-    Append(std::string_view(buffer.data(), converted.ptr - buffer.data()));
+    WriteNumericText(value, [&](std::string_view text) { Append(text); });
   }
   void Literal(UndefinedLiteral) { Append("(void 0)"); }
   void Literal(NullLiteral) { Append("null"); }
   void Literal(BooleanLiteral value) { Append(value.value ? "true" : "false"); }
   void Literal(IntegerLiteral value) {
-    if (value.value < 0) Append("(");
-    Numeric(value.value);
-    if (value.value < 0) Append(")");
+    WriteIntegerLiteral(value.value, [&](std::string_view text) { Append(text); });
   }
   void Literal(NumberLiteral value) {
-    const double number = std::bit_cast<double>(value.bits);
-    if (std::isnan(number)) {
-      // The explicit numeric contract excludes payload observation. Keep the
-      // original AST bits for origin checks; only this textual boundary uses
-      // native NaN. Private-tag encodings never acquire a Number premise.
-      if (value.bits != std::bit_cast<std::uint64_t>(std::numeric_limits<double>::quiet_NaN()) &&
-          !(analysis::detail::FloatNumberKinds({value.bits}).IsNumber()))
-        throw Error::kInvalidLiteral;
-      Append("(0 / 0)");
-    } else if (std::isinf(number)) {
-      Append(std::signbit(number) ? "(-1 / 0)" : "(1 / 0)");
-    } else {
-      if (std::signbit(number)) Append("(");
-      Numeric(number);
-      if (std::signbit(number)) Append(")");
-    }
+    WriteNumberLiteral(value.bits, [&](std::string_view text) { Append(text); });
   }
   void Literal(TextId id) { Quoted(Tree().texts[id.value]); }
   void ContextLiteral(const TreeLiteral& node,const ExpressionOperand& operand) {
@@ -3592,6 +3602,45 @@ class TreePrinter {
   std::vector<SourceVariables> family_variables_;
 };
 }  // namespace
+
+void AppendPrivateFieldFragment(std::string& output, std::span<const PrivateFieldDeclaration> fields,
+                                std::size_t limit) {
+  if (fields.empty()) return;
+  const auto begin = output.size();
+  const auto append = [&](std::string_view text) {
+    if (output.size() > limit || text.size() > limit - output.size()) throw Error::kOutputLimit;
+    output.append(text);
+  };
+  try {
+    append(". Recovered instance field declarations (synthesized private names):\n");
+    for (const auto& field : fields) {
+      append("  #field");
+      WriteNumericText(field.ordinal, append);
+      const auto* special = std::get_if<analysis::SpecialValue>(&field.value);
+      if (!special || *special != analysis::SpecialValue::kUndefined) {
+        append(" = ");
+        std::visit([&](const auto& value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<T, analysis::IntegerLiteral>) {
+            WriteIntegerLiteral(value.value, append);
+          } else if constexpr (std::is_same_v<T, analysis::Float64Bits>) {
+            WriteNumberLiteral(value.value, append);
+          } else {
+            switch (value) {
+              case analysis::SpecialValue::kUndefined: break;
+              case analysis::SpecialValue::kNull: append("null"); break;
+              case analysis::SpecialValue::kTrue: append("true"); break;
+              case analysis::SpecialValue::kFalse: append("false"); break;
+              case analysis::SpecialValue::kNaN: append("(0 / 0)"); break;
+              case analysis::SpecialValue::kInfinity: append("(1 / 0)"); break;
+            }
+          }
+        }, field.value);
+      }
+      append(";\n");
+    }
+  } catch (Error) { output.resize(begin); }
+}
 
 static std::variant<PrintedFunction, TreePrintFailure> PrintFields(
     const FunctionTree& tree, std::ostream& output, EmitBudget limit, analysis::SemanticBudget budget, std::size_t indent,

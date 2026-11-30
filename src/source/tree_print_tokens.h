@@ -2,11 +2,18 @@
 #define ABCD_SOURCE_TREE_PRINT_TOKENS_H_
 
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 
 #include "abcd/source/source_tree.h"
 
 namespace abcd::source {
+struct PrivateFieldDeclaration;
+// The record keeps this text inside its incomplete-source comment. It is a
+// class-body fragment with synthesized private identifiers, never a class.
+void AppendPrivateFieldFragment(std::string&, std::span<const PrivateFieldDeclaration>, std::size_t limit);
+
 // Ordered by ECMAScript binding strength. Grammar exceptions (exponent bases,
 // adjacent signs and nullish/logical mixing) are checked separately.
 enum class ExpressionPrecedence : std::uint8_t {

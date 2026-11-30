@@ -17,9 +17,17 @@ struct PrivateFieldInitializationSite {
   abc::CodeOffset pc;
   analysis::LexicalSlot slot;
 };
+using PrivateFieldLiteral = std::variant<analysis::SpecialValue, analysis::IntegerLiteral, analysis::Float64Bits>;
+struct PrivateFieldDeclaration {
+  std::uint16_t ordinal;
+  PrivateFieldLiteral value;
+};
 struct PrivateFieldInitialization {
   std::vector<PrivateFieldInitializationSite> sites;
   std::vector<analysis::LexicalSlot> order;
+  // Source fragment only. Published class syntax independently needs the
+  // binding lifetime and the enclosing class's members and effects.
+  std::vector<PrivateFieldDeclaration> declarations;
 };
 
 // The creator owns the supplied field window and the distance from the
