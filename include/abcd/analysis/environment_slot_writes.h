@@ -32,14 +32,27 @@ struct PrivateNameClassSite {
   EnvironmentFrameId frame;
   ExceptionNodeId class_commit;
 };
+// Both sites are Before phases. The observer may use a retained object after
+// the creator frame was popped.
+struct PrivateNameInstallCheck {
+  ExceptionNodeId installation;
+  ExceptionNodeId observer;
+};
+struct PrivateNameInstalled {
+  PrivateNameInstallCheck check;
+  EnvironmentFrameId frame;
+  ExceptionNodeId commit;
+};
 struct EnvironmentSlotWrites {
   std::vector<EnvironmentSlotOverwrite> uses;
   std::vector<PrivateNameClassSite> private_classes;
+  std::vector<PrivateNameInstalled> private_installed;
   std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return uses.capacity() * sizeof(EnvironmentSlotOverwrite) +
-        private_classes.capacity() * sizeof(PrivateNameClassSite);
+        private_classes.capacity() * sizeof(PrivateNameClassSite) +
+        private_installed.capacity() * sizeof(PrivateNameInstalled);
   }
 };
 
@@ -57,11 +70,16 @@ struct EnvironmentSlotWrites {
 // regular reads and captures. kAllocation describes resolved direct writers.
 // At a private installation Before, the same SSA reports a class candidate
 // only for the current frame and a unanimous reaching class Commit.
-// The caller still establishes that no unmodeled writer may alias the slot.
+// Install checks require the same successful raw installation at every
+// reaching path, with no intervening attempt or frame allocation. Results
+// refer to the installation's physical frame, even after a pop. The caller
+// proves the observer refers to the same dynamic class and covers aliasing,
+// earlier escapes, and all other observers.
 [[nodiscard]] std::variant<EnvironmentSlotWrites, EnvironmentFrameError>
 AnalyzeEnvironmentSlotWrites(const ExceptionFlow&, const EnvironmentFrames&,
     std::span<const EnvironmentCaptureSlot> = {}, SemanticBudget = {},
     std::optional<ExceptionNodeId> selected_write = {},
-    std::span<const EnvironmentSlotCheck> checks = {});
+    std::span<const EnvironmentSlotCheck> checks = {},
+    std::span<const PrivateNameInstallCheck> install_checks = {});
 }  // namespace abcd::analysis
 #endif

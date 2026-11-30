@@ -11,19 +11,24 @@
 namespace abcd::analysis {
 namespace {
 using Error = EnvironmentFrameError;
-enum class CellKind : std::uint8_t { kSlot, kPrivateWrite, kClass };
+enum class CellKind : std::uint8_t { kSlot, kPrivateWrite, kClass, kInstallation };
 struct Cell {
   EnvironmentFrameId frame;
   std::uint16_t slot;
   CellKind kind = CellKind::kSlot;
   auto operator<=>(const Cell&) const = default;
 };
-struct ClassWrite {
+struct CommitWrite {
   InstructionId site;
   ExceptionNodeId phase;
 };
-struct AmbiguousClass {};
-using ReachingClass = std::variant<std::monostate, ExceptionNodeId, AmbiguousClass>;
+struct AmbiguousCommit {};
+using ReachingCommit = std::variant<std::monostate, ExceptionNodeId, AmbiguousCommit>;
+struct InstallRead {
+  PrivateNameInstallCheck check;
+  EnvironmentFrameId frame;
+  InstructionId site{};
+};
 struct Reset {
   ExceptionNodeId phase;
   abc::RegisterId cell;
@@ -56,7 +61,8 @@ bool Captures(const EnvironmentFrameOperation& operation) {
 std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlotWrites(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     std::span<const EnvironmentCaptureSlot> captures, SemanticBudget budget,
-    std::optional<ExceptionNodeId> selected_write, std::span<const EnvironmentSlotCheck> checks) {
+    std::optional<ExceptionNodeId> selected_write, std::span<const EnvironmentSlotCheck> checks,
+    std::span<const PrivateNameInstallCheck> install_checks) {
   try {
     detail::IdfScratch memory{budget.bytes};
     auto work = budget.work;
@@ -122,9 +128,35 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       result.work = budget.work - work;
       return std::move(result);
     };
+    const auto local_frame = [&](ExceptionNodeId phase) -> std::optional<EnvironmentFrameId> {
+      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+      const auto allocation = frames.AllocationBefore(phase);
+      return allocation ? frames.After(*allocation) : std::nullopt;
+    };
+    std::pmr::vector<InstallRead> install_reads(&memory);
+    install_reads.reserve(install_checks.size());
+    for (const auto& check : install_checks) {
+      step();
+      const auto before = [&](ExceptionNodeId id) {
+        return id.value < flow.nodes.size() && flow.nodes[id.value].phase == ExceptionPhase::kBefore &&
+            flow.nodes[id.value].instruction.value < flow.instructions.size() && frames.Before(id);
+      };
+      if (!before(check.installation) || !before(check.observer) ||
+          !CreatesPrivateNames(flow.instructions[flow.nodes[check.installation.value].instruction.value]))
+        return Error::kInput;
+      if (const auto owner = local_frame(check.installation)) {
+        install_reads.push_back({check, *owner});
+        cells.push_back({*owner, 0, CellKind::kInstallation});
+      }
+    }
+    std::sort(install_reads.begin(), install_reads.end(), [&](const auto& a, const auto& b) {
+      step();
+      return std::pair(a.check.observer, a.check.installation) <
+          std::pair(b.check.observer, b.check.installation);
+    });
     if (cells.empty()) return finish();
     std::size_t private_creations = 0, class_creations = 0;
-    if (!checks.empty()) {
+    if (!checks.empty() || !install_reads.empty()) {
       for (const auto& instruction : flow.instructions) {
         step();
         private_creations += CreatesPrivateNames(instruction);
@@ -137,7 +169,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           cells.push_back({use.frame, 0, CellKind::kPrivateWrite});
           if (class_creations) cells.push_back({use.frame, 0, CellKind::kClass});
         }
-      else class_creations = 0;
+      if (!private_creations || checks.empty()) class_creations = 0;
     }
     std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a < b; });
     cells.erase(std::unique(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a == b; }), cells.end());
@@ -160,11 +192,12 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       return std::tuple(a.phase, a.frame, a.slot.value, a.use) < std::tuple(b.phase, b.frame, b.slot.value, b.use);
     });
     const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() +
-        result.uses.size() + private_creations + class_creations;
+        result.uses.size() + class_creations + private_creations + install_reads.size() +
+        (install_reads.empty() ? 0 : 2 * std::uint64_t{private_creations});
     if (site_count > UINT32_MAX) return Error::kResourceLimit;
     std::pmr::vector<RegisterSite> sites(&memory);
     enum class WriteSource : std::uint8_t {
-      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8, kClass = 16
+      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8, kCommit = 16
     };
     const bool track_writers = selected_write.has_value() || !checks.empty();
     std::pmr::vector<WriteSource> writers(&memory);
@@ -178,14 +211,15 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       sites.push_back({pc, effect});
       writers.push_back(writer);
     };
-    std::pmr::vector<ClassWrite> class_writes(&memory);
-    class_writes.reserve(class_creations);
-    std::size_t next_read = 0, next_reset = 0;
+    std::pmr::vector<CommitWrite> commit_writes(&memory);
+    commit_writes.reserve(class_creations + (install_reads.empty() ? 0 : private_creations));
+    std::size_t next_read = 0, next_reset = 0, next_install = 0;
     bool unresolved_private_write = false, unresolved_class = false;
-    const auto local_frame = [&](ExceptionNodeId phase) -> std::optional<EnvironmentFrameId> {
-      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
-      const auto allocation = frames.AllocationBefore(phase);
-      return allocation ? frames.After(*allocation) : std::nullopt;
+    const auto write_commit = [&](abc::CodeOffset pc, ExceptionNodeId phase, abc::RegisterId definition) {
+      commit_writes.push_back({{static_cast<std::uint32_t>(sites.size())}, phase});
+      RegisterEffect write;
+      write.write = definition;
+      site(pc, write, WriteSource::kCommit);
     };
     // Follow the original phases and edges. An ordinary write defines its
     // slot at Commit. An unbound private creation may affect any slot of its
@@ -222,12 +256,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           std::holds_alternative<ClassCreation>(instruction.operation)) {
         if (const auto current = frames.Before({n})) {
           if (const auto owner = local_frame({n})) {
-            if (const auto tracked = reg({*owner, 0, CellKind::kClass})) {
-              class_writes.push_back({{static_cast<std::uint32_t>(sites.size())}, {n}});
-              RegisterEffect write;
-              write.write = *tracked;
-              site(instruction.pc, write, WriteSource::kClass);
-            }
+            if (const auto tracked = reg({*owner, 0, CellKind::kClass}))
+              write_commit(instruction.pc, {n}, *tracked);
           } else if (!std::holds_alternative<EnvironmentFrameEntry>(frames.Definition(*current))) {
             // A dynamic selection may include a tracked local allocation.
             unresolved_class = true;
@@ -246,17 +276,35 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           read.reads[read.read_count++] = *reg({use.frame, 0, CellKind::kClass});
         site(instruction.pc, read);
       }
-      // An observation at this Before sees the state prior to the opcode.
-      // A possible partial write must reach both of its outgoing paths.
-      if (private_creations && node.phase == ExceptionPhase::kBefore &&
-          CreatesPrivateNames(instruction) && frames.Before({n})) {
-        const auto owner = local_frame({n});
-        if (!owner) {
-          unresolved_private_write = true;
-        } else if (const auto tracked = reg({*owner, 0, CellKind::kPrivateWrite})) {
-          RegisterEffect write;
-          write.write = *tracked;
-          site(instruction.pc, write, WriteSource::kOther);
+      while (next_install < install_reads.size() && install_reads[next_install].check.observer.value == n) {
+        step();
+        auto& demand = install_reads[next_install++];
+        RegisterEffect read;
+        read.reads[read.read_count++] = *reg({demand.frame, 0, CellKind::kInstallation});
+        demand.site = {static_cast<std::uint32_t>(sites.size())};
+        site(instruction.pc, read);
+      }
+      if (private_creations && CreatesPrivateNames(instruction) && frames.Before({n})) {
+        if (node.phase == ExceptionPhase::kBefore) {
+          // Reads at Before precede the operation. Both outgoing paths
+          // invalidate the old installation before the real Commit.
+          const auto owner = local_frame({n});
+          if (!owner) {
+            unresolved_private_write = true;
+          } else {
+            for (const auto kind : {CellKind::kPrivateWrite, CellKind::kInstallation}) {
+              if (kind == CellKind::kInstallation && install_reads.empty()) continue;
+              if (const auto tracked = reg({*owner, 0, kind})) {
+                RegisterEffect write;
+                write.write = *tracked;
+                site(instruction.pc, write, WriteSource::kOther);
+              }
+            }
+          }
+        } else if (node.phase == ExceptionPhase::kCommit && !install_reads.empty()) {
+          if (const auto owner = local_frame({n}))
+            if (const auto tracked = reg({*owner, 0, CellKind::kInstallation}))
+              write_commit(instruction.pc, {n}, *tracked);
         }
       }
       FlowBlock block;
@@ -273,7 +321,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       }
       graph.blocks.push_back(block);
     }
-    if (next_read != result.uses.size() || next_reset != resets.size()) return Error::kInput;
+    if (next_read != result.uses.size() || next_reset != resets.size() ||
+        next_install != install_reads.size()) return Error::kInput;
     IdfQuota ssa_work{work};
     const auto built = RegisterSsa::BuildSites(sites, graph, cells.size(), ssa_work, {memory.Available()});
     step(ssa_work.Consumed());
@@ -290,8 +339,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     struct ReachingWriter { SsaValueId value; WriteSource source; };
     std::pmr::vector<ReachingWriter> pending(&memory);
     std::pmr::vector<std::uint8_t> reaching(values.size(), 0, &memory);
-    std::pmr::vector<ReachingClass> class_origins(&memory);
-    if (!class_writes.empty()) class_origins.resize(values.size());
+    std::pmr::vector<ReachingCommit> commit_origins(&memory);
+    if (!commit_writes.empty()) commit_origins.resize(values.size());
     for (const auto& edge : inputs) {
       step();
       ++users[edge.value.value + 1];
@@ -305,15 +354,15 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       successors[insertion[edge.value.value]++] = edge.phi;
     }
-    const auto enqueue = [&](SsaValueId value, WriteSource source, ReachingClass incoming = {}) {
+    const auto enqueue = [&](SsaValueId value, WriteSource source, ReachingCommit incoming = {}) {
       const auto bit = static_cast<std::uint8_t>(source);
-      if (source == WriteSource::kClass) {
-        auto& origin = class_origins[value.value];
-        if (std::holds_alternative<AmbiguousClass>(origin)) return;
+      if (source == WriteSource::kCommit) {
+        auto& origin = commit_origins[value.value];
+        if (std::holds_alternative<AmbiguousCommit>(origin)) return;
         if (const auto* previous = std::get_if<ExceptionNodeId>(&origin)) {
           const auto* next = std::get_if<ExceptionNodeId>(&incoming);
           if (next && *next == *previous) return;
-          origin = AmbiguousClass{};
+          origin = AmbiguousCommit{};
         } else {
           origin = incoming;
         }
@@ -331,13 +380,13 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         enqueue({v}, checks.empty() ? WriteSource::kFresh : WriteSource::kEntry);
       else if (definition) {
         const auto source = writers[definition->instruction.value];
-        if (source == WriteSource::kClass) {
-          const auto found = std::lower_bound(class_writes.begin(), class_writes.end(),
+        if (source == WriteSource::kCommit) {
+          const auto found = std::lower_bound(commit_writes.begin(), commit_writes.end(),
               definition->instruction, [&](const auto& event, auto id) {
                 step();
                 return event.site < id;
               });
-          if (found == class_writes.end() || found->site != definition->instruction)
+          if (found == commit_writes.end() || found->site != definition->instruction)
             return Error::kCorrespondence;
           enqueue({v}, source, found->phase);
         } else if (source != WriteSource::kNone) {
@@ -354,23 +403,44 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       for (auto p = users[value.value]; p < users[value.value + 1]; ++p) {
         step();
         enqueue(successors[p], source,
-            source == WriteSource::kClass ? class_origins[value.value] : ReachingClass{});
+            source == WriteSource::kCommit ? commit_origins[value.value] : ReachingCommit{});
       }
     }
     const auto reads = ssa->AllReads();
     std::size_t read_index = 0;
     constexpr auto kFresh = static_cast<std::uint8_t>(WriteSource::kFresh);
     constexpr auto kEntry = static_cast<std::uint8_t>(WriteSource::kEntry);
-    constexpr auto kClass = static_cast<std::uint8_t>(WriteSource::kClass);
-    if (!class_writes.empty() && !unresolved_class) {
+    constexpr auto kCommit = static_cast<std::uint8_t>(WriteSource::kCommit);
+    if (class_creations && !commit_writes.empty() && !unresolved_class) {
       const auto max_candidates = std::min(private_creations, checks.size());
       if (max_candidates > memory.Available() / sizeof(PrivateNameClassSite)) return Error::kResourceLimit;
       result.private_classes.reserve(max_candidates);
       memory.Retain(result.private_classes.capacity() * sizeof(PrivateNameClassSite));
     }
+    if (!install_reads.empty() && !unresolved_private_write) {
+      if (install_reads.size() > memory.Available() / sizeof(PrivateNameInstalled)) return Error::kResourceLimit;
+      result.private_installed.reserve(install_reads.size());
+      memory.Retain(result.private_installed.capacity() * sizeof(PrivateNameInstalled));
+    }
+    next_install = 0;
+    const auto installations_before_next_slot = [&] {
+      while (next_install < install_reads.size() && read_index < reads.size() &&
+             reads[read_index].instruction == install_reads[next_install].site) {
+        step();
+        const auto& demand = install_reads[next_install++];
+        const auto& read = reads[read_index++];
+        if (read.ordinal != 0) throw Error::kCorrespondence;
+        if (unresolved_private_write || reaching[read.value.value] != kCommit) continue;
+        const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[read.value.value]);
+        if (commit && flow.nodes[commit->value].instruction ==
+            flow.nodes[demand.check.installation.value].instruction)
+          result.private_installed.push_back({demand.check, demand.frame, *commit});
+      }
+    };
     std::optional<ExceptionNodeId> current_installation;
     std::optional<EnvironmentFrameId> installation_frame;
     for (auto& use : result.uses) {
+      installations_before_next_slot();
       step();
       if (read_index == reads.size() || reads[read_index].ordinal != 0) return Error::kCorrespondence;
       const auto read = reads[read_index++];
@@ -387,14 +457,14 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
           if (read_index == reads.size() || reads[read_index].instruction != read.instruction ||
               reads[read_index].ordinal != 2) return Error::kCorrespondence;
           const auto class_value = reads[read_index++].value;
-          if (!unresolved_class && reaching[class_value.value] == kClass &&
+          if (!unresolved_class && reaching[class_value.value] == kCommit &&
               (result.private_classes.empty() || result.private_classes.back().installation != use.phase)) {
             if (current_installation != use.phase) {
               current_installation = use.phase;
               installation_frame = local_frame(use.phase);
             }
             if (installation_frame == use.frame)
-              if (const auto* commit = std::get_if<ExceptionNodeId>(&class_origins[class_value.value]))
+              if (const auto* commit = std::get_if<ExceptionNodeId>(&commit_origins[class_value.value]))
                 result.private_classes.push_back({use.phase, use.frame, *commit});
           }
         }
@@ -407,7 +477,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       else if (sources == static_cast<std::uint8_t>(WriteSource::kOther))
         use.writer = EnvironmentSlotWriter::kOther;
     }
-    if (read_index != reads.size()) return Error::kCorrespondence;
+    installations_before_next_slot();
+    if (read_index != reads.size() || next_install != install_reads.size()) return Error::kCorrespondence;
     return finish();
   } catch (Error error) {
     return error;
