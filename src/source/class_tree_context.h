@@ -94,6 +94,10 @@ class ClassTreeContext {
   [[nodiscard]] std::u16string_view Name() const { return name_; }
   [[nodiscard]] bool ArkLiteralName() const { return ark_literal_name_; }
   [[nodiscard]] CallableKind Callable() const { return callable_; }
+  [[nodiscard]] bool MayHavePrivateGeneratorBody() const {
+    return occurrence_ && callable_ == CallableKind::kMethod && MemberKind() == abc::ClassMethodKind::kOrdinary &&
+        Site().creation.kind == abc::ClassKind::kOrdinary;
+  }
   [[nodiscard]] Strictness Mode() const { return Strictness::kStrict; }
   [[nodiscard]] std::size_t AllocatedBytes() const { return sizeof(*this) + (name_.capacity() + 1) * sizeof(char16_t); }
   [[nodiscard]] std::uint64_t Work() const { return work_; }

@@ -20,6 +20,7 @@ struct ExceptionTreeInput {
   const ExceptionControl& control;
   std::optional<ForOfEvaluationInput> for_of;
   std::optional<ResultStageTreeInput> result_stages;
+  std::optional<abc::CodeOffset> generator_method_entry;
 };
 // The evaluation plan owns normal checkpoints for a committed saved-result
 // composition. Explicit caller input remains authoritative and is compared

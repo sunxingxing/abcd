@@ -189,18 +189,31 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::vector<abc::CodeOffset> source_pcs;
     std::vector<analysis::AwaitSite> awaits;
     std::vector<analysis::YieldSite> yields;
-    if (IsGeneratorCallable(context.Callable())) {
+    std::optional<abc::CodeOffset> generator_method_entry;
+    const auto* class_method = context.ClassContext();
+    const bool native_generator = IsGeneratorCallable(context.Callable());
+    // A class buffer's ordinary function remains an ordinary public callable.
+    // Its explicitly allocated generator can be normalized independently.
+    const bool raw_generator = class_method && class_method->MayHavePrivateGeneratorBody() &&
+        !body.tries.empty() && HasRawGeneratorCreation(body);
+    if (native_generator || raw_generator) {
       const GeneratorNames names{file, header, index, method.offset};
       auto normalization = NormalizeGenerator(body, frame, header.profile,
           kSourceResourceFailures, left.bytes, &names,
           context.Callable() == CallableKind::kAsyncGenerator ? GeneratorExecution::kAsynchronous : GeneratorExecution::kSynchronous);
-      if (const auto* error = std::get_if<GeneratorCompletionFailure>(&normalization)) throw PhasedFileFailure{*error};
-      if (const auto* error = std::get_if<abc::MetadataError>(&normalization)) throw PhasedFileFailure{*error};
-      auto normalized = std::get<GeneratorBody>(std::move(normalization));
-      arena(normalized.body.instructions); arena(normalized.source_pcs); arena(normalized.yields); arena(normalized.awaits);
-      arena(normalized.body.tries); arena(normalized.body.handlers);
-      source_pcs = std::move(normalized.source_pcs); yields = std::move(normalized.yields); awaits = std::move(normalized.awaits);
-      original.emplace(std::move(body)); body = std::move(normalized.body);
+      if (const auto* error = std::get_if<GeneratorCompletionFailure>(&normalization)) {
+        // Preserve the existing typed omission for raw protocols whose entry
+        // or continuation has not been proved. Resource failures stay errors.
+        if (native_generator || error->kind != FunctionEmitError::kKind) throw PhasedFileFailure{*error};
+      } else {
+        if (const auto* error = std::get_if<abc::MetadataError>(&normalization)) throw PhasedFileFailure{*error};
+        auto normalized = std::get<GeneratorBody>(std::move(normalization));
+        arena(normalized.body.instructions); arena(normalized.source_pcs); arena(normalized.yields); arena(normalized.awaits);
+        arena(normalized.body.tries); arena(normalized.body.handlers);
+        if (raw_generator) generator_method_entry = normalized.creation;
+        source_pcs = std::move(normalized.source_pcs); yields = std::move(normalized.yields); awaits = std::move(normalized.awaits);
+        original.emplace(std::move(body)); body = std::move(normalized.body);
+      }
     } else if (IsAsyncCallable(context.Callable())) {
       AsyncCompletion completion = FunctionEmitError::kKind;
       if (context.Concurrent()) {
@@ -336,7 +349,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto analyzed = PhasedBody::Build(context, body, left, modules,
         mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
         analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-        carry, iterator_surface, lexical_bindings, slot_count, entry_frames);
+        carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry);
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
@@ -380,7 +393,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       phases = Take<PhasedBody>(PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          carry, iterator_surface, lexical_bindings, slot_count, entry_frames));
+          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry));
       admit(phases.AllocatedBytes()); step(phases.Work());
     }
     const auto input = phases.TreeInput(body).input;

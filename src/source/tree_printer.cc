@@ -172,11 +172,14 @@ struct EndProperty { PropertyId id; };
 // any async/generator prefix and the key in the creating function's context.
 struct BeginFunction { bool grouped = true; std::optional<std::u16string_view> declaration; bool method = false; };
 struct EndFunction { bool grouped = true; bool method = false; };
+struct BeginGeneratorMethodBody {};
+struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
     Statement, EndStatement, BlockCursor, Indent, PropertyKey, SymbolName, ArgumentCursor, GuardedArguments,
-    ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
+    ObjectCursor, ObjectRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody, EndGeneratorMethodBody,
+    ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
 struct LocatedAnchor { BlockBoundary boundary; AnchorId id; };
 struct OwnerTree { FunctionOwnerId owner; std::size_t member; };
@@ -501,6 +504,10 @@ class TreePrinter {
       Array(Result().anchors, Tree().anchors.size()); PrepareAnchors();
       for (const auto& node : Tree().expressions) {
         Step();
+        if (Tree().generator_method_entry) {
+          generator_method_receiver_ |= std::holds_alternative<ThisExpr>(node.expression);
+          generator_method_arguments_ |= std::holds_alternative<ArgumentSnapshotExpr>(node.expression);
+        }
         if (std::holds_alternative<RealmObjectExpr>(node.expression)) RecordRealm();
         if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) RecordSymbol();
         if (const auto operation = HostOperationOf(node.expression)) RecordHostOperation(*operation);
@@ -1194,7 +1201,16 @@ class TreePrinter {
     if (!Result().symbol_binding) throw Error::kUnsupportedContext;
     Identifier(Result().symbol_binding->name);
   }
-  void Expression(ThisExpr) { Append("this"); }
+  bool GeneratorMethodBody() const { return generator_method_body_ && ClassRoot(); }
+  void GeneratorMethodName(std::string_view suffix) {
+    const auto group = Names().private_generator_group;
+    if (!group) throw Error::kUnsupportedContext;
+    Append(kPrivateGenerator); Numeric(*group); Append("_"); Append(suffix);
+  }
+  void Expression(ThisExpr) {
+    if (GeneratorMethodBody()) GeneratorMethodName("receiver");
+    else Append("this");
+  }
   void Expression(HostIteratorExpr node) {
     BeginHostCall(node.operation == IteratorHostOperation::kAcquire ? HostOperation::kAcquireIterator : HostOperation::kCheckObject);
     Push(std::string_view(")"));
@@ -1216,10 +1232,17 @@ class TreePrinter {
     Result().host_operations.Add(operation);
   }
   void Expression(ArgumentSnapshotExpr node) {
-    if(node.form==ArgumentSnapshotForm::kNativeEntry){Append("arguments");return;}
+    if (node.form == ArgumentSnapshotForm::kNativeEntry) {
+      if (GeneratorMethodBody()) GeneratorMethodName("arguments");
+      else Append("arguments");
+      return;
+    }
     if (!Result().argument_snapshot_binding) throw Error::kUnsupportedContext;
     Append("(0, "); Identifier(Result().argument_snapshot_binding->name);
-    Append(")(arguments, [");
+    Append(")(");
+    if (GeneratorMethodBody()) GeneratorMethodName("arguments");
+    else Append("arguments");
+    Append(", [");
     Push(std::string_view("])"));
     Push(SnapshotCursor{node.slots, 0});
   }
@@ -1235,6 +1258,8 @@ class TreePrinter {
     PrintMemberKey(key, optional); Push(ExpressionOperand{base, {context}, {}, ExpressionObservation::kValue, false, statement_start});
   }
   void SuperMember(const MemberExpr& node) {
+    if (generator_method_body_ && (ClassRoot() || Tree().home_object == HomeObjectBinding::kLexicalClass))
+      throw Error::kUnsupportedContext;
     const auto begin = written_; Append("super");
     PrintMemberKey(node.key, false);
     Push(ProjectedExpression{node.base, begin, written_});
@@ -1850,10 +1875,39 @@ class TreePrinter {
           Tree().callable == CallableKind::kGenerator ? "function*(" :
           Tree().callable == CallableKind::kAsyncFunction ? "async function(" : "function(");
     }
-    Push(EndFunction{start.grouped, start.method}); Push(Statement{Tree().body, depth_});
+    Push(EndFunction{start.grouped, start.method});
+    if (Tree().generator_method_entry) {
+      if (!ClassRoot() || !class_root_->MayHavePrivateGeneratorBody() || !Names().private_generator_group)
+        throw Error::kUnsupportedContext;
+      Result().javascript_only = true;
+      Push(BeginGeneratorMethodBody{});
+    } else Push(Statement{Tree().body, depth_});
     Push(std::string_view(IsArrowCallable(Tree().callable) &&
         Tree().invocation == InvocationForm::kDeclared ? ") => " : ") "));
     Push(ParameterCursor{0});
+  }
+  void Run(BeginGeneratorMethodBody) {
+    Append("{\n");
+    if (generator_method_receiver_) {
+      Run(Indent{depth_ + 1}); Append("const "); GeneratorMethodName("receiver"); Append(" = this;\n");
+    }
+    if (generator_method_arguments_) {
+      Run(Indent{depth_ + 1}); Append("const "); GeneratorMethodName("arguments"); Append(" = arguments;\n");
+    }
+    Run(Indent{depth_ + 1}); Append("const "); GeneratorMethodName("body"); Append(" = function*() ");
+    generator_method_body_ = true;
+    Push(EndGeneratorMethodBody{});
+    Push(Statement{Tree().body, depth_ + 1});
+  }
+  void Run(EndGeneratorMethodBody) {
+    generator_method_body_ = false;
+    generator_method_exit_ = written_;
+    Append(";\n");
+    // A fresh generator's own prototype is writable. A non-object value
+    // selects the function realm's intrinsic generator prototype directly.
+    Run(Indent{depth_ + 1}); GeneratorMethodName("body"); Append(".prototype = null;\n");
+    Run(Indent{depth_ + 1}); Append("return "); GeneratorMethodName("body"); Append("();\n");
+    Run(Indent{depth_}); Append("}");
   }
   void Run(EndFunction end) {
     if (CloseSelection()) {
@@ -1871,7 +1925,8 @@ class TreePrinter {
     }
 
     for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {
-      Step(); if (std::holds_alternative<FunctionExit>(Tree().anchors[i].position)) Result().anchors[i] = written_;
+      Step(); if (std::holds_alternative<FunctionExit>(Tree().anchors[i].position))
+        Result().anchors[i] = Tree().generator_method_entry ? generator_method_exit_ : written_;
     }
     // Class-body syntax closes with the block itself, not an expression wrap.
     if (!ClassRoot() && !ProgramBody() && !end.method) {
@@ -3377,6 +3432,10 @@ class TreePrinter {
   std::size_t current_ = 0;
   std::size_t depth_ = 0;
   std::size_t written_ = 0;
+  bool generator_method_body_ = false;
+  bool generator_method_receiver_ = false;
+  bool generator_method_arguments_ = false;
+  std::size_t generator_method_exit_ = 0;
   std::vector<OwnedAction> actions_;
   bool script_body_ = false;
   bool module_body_ = false;

@@ -9,6 +9,7 @@ namespace abcd::source {
 inline constexpr std::string_view kSendableStorageNamespace = "$ArkStorage";
 inline constexpr std::string_view kSendableReferenceName = "ESObject";
 inline constexpr std::string_view kDiscardedPatternElement = "$discardedElement";
+inline constexpr std::string_view kPrivateGenerator = "$generator";
 struct ClassNames {
   struct Entry { const ClassTree* definition; bool named; };
   struct Use { bool named; std::uint64_t work; };
@@ -25,6 +26,7 @@ struct ClassNames {
   // Reserved family-wide stem. Its decimal group followed by an underscore
   // cannot begin an existing name in any enclosing or descendant scope.
   std::optional<std::size_t> discarded_pattern_group;
+  std::optional<std::size_t> private_generator_group;
   // Naming also depends on the caller's immutable external binding context.
   const GlobalScope* scope=nullptr;
   std::size_t allocated_bytes = 0;

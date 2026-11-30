@@ -16,6 +16,7 @@
 #include "class_self_initialization_file.h"
 #include "creator_classes.h"
 #include "family_cells.h"
+#include "generator_completion.h"
 #include "module_aliases.h"
 #include "phased_capture_evaluation.h"
 
@@ -570,9 +571,13 @@ class FamilyReader {
   }
   analysis::SemanticBudget Remaining() const { return {bytes_, work_}; }
   // Transient decode within the remaining byte budget; nothing is retained.
-  bool TransparentRegionsOnly(const abc::MethodInfo& method) {
+  bool TransparentRegionsOnly(const abc::MethodInfo& method, const FunctionContext* owner) {
     auto decoded = abc::DecodeMethodBody(file_, header_.profile, *method.code, {bytes_});
     auto* body = std::get_if<abc::MethodBody>(&decoded);
+    const auto* member = owner ? owner->ClassContext() : nullptr;
+    // The original completion catch is an input to generator normalization,
+    // even if it does nothing but rethrow. Inspect the existing route decode.
+    if (body && member && member->MayHavePrivateGeneratorBody() && HasRawGeneratorCreation(*body)) return false;
     return body && analysis::EraseTransparentRethrowRegions(*body) && body->tries.empty();
   }
   bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
@@ -789,7 +794,7 @@ class FamilyReader {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const bool regions = index_.methods[position.value].code->try_count &&
-        !TransparentRegionsOnly(index_.methods[position.value]);
+        !TransparentRegionsOnly(index_.methods[position.value], owner);
     const bool cleanup_entry = !owner && modules_ && class_mode_ == FamilyClassMode::kRetainRoot && regions;
     // The phase graph retains an original exceptional port even for a guard
     // which propagates to the caller. A native binding's implicit TDZ cannot
