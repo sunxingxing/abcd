@@ -22,7 +22,7 @@
 namespace {
 using namespace abcd;
 using namespace abcd::source;
-enum class Mutation { kNone, kOverwrite, kReturn, kEntry, kOuterPop, kDebugger, kTyped, kDoublePop };
+enum class Mutation { kNone, kOverwrite, kReturn, kEntry, kOuterPop, kDebugger, kTyped, kDoublePop, kPrivateCreate };
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
 abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
@@ -36,7 +36,13 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
     if (mutation != Mutation::kOuterPop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     if (mutation == Mutation::kDoublePop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     const auto begin = static_cast<std::uint32_t>(bytes.size());
-    bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
+    if (mutation == Mutation::kPrivateCreate) {
+      constexpr auto create = static_cast<std::uint16_t>(abc::Opcode::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16);
+      bytes.insert(bytes.end(), {static_cast<std::uint8_t>(create), static_cast<std::uint8_t>(create >> kByteBits),
+          1, 0, 0, 0});
+    } else {
+      bytes.insert(bytes.end(),{op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16),0,0,0});
+    }
     tries.push_back({{begin},static_cast<std::uint32_t>(bytes.size()-begin),i,1});
     if (mutation == Mutation::kEntry) {
       test::Check(count == 1);
@@ -74,7 +80,7 @@ int main(int argc, char** argv) {
     test::Check(method != index.methods.end() && method->code);
     const auto call = std::get<abc::CallType>(abc::ReadCallType(*file,header,index,method->annotations));
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,method->code->arguments,abc::DecodeCallFlags(call.value)));
-    const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method->code));
+    auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method->code));
     const auto proof = EnvironmentCleanup::Build(body,header.profile,frame);
     test::Check(std::holds_alternative<EnvironmentCleanup>(proof));
     const auto& cleanup = std::get<EnvironmentCleanup>(proof);
@@ -84,9 +90,11 @@ int main(int argc, char** argv) {
                 << " allocation PC " << body.instructions[pop.allocation.value].offset.value << '\n';
     for (const auto& handler : cleanup.Handlers())
       std::cout << "handler " << handler.handler.value << " rethrow PC " << body.instructions[handler.rethrow.value].offset.value << '\n';
-    const auto projection = std::get<CleanupBody>(CleanupBody::Build(body,header.profile,frame));
-    const auto& projected = projection.Normal();
-    test::Check(projection.Original().handlers.size() == body.handlers.size());
+    const auto instructions = body.instructions.data();
+    const auto projection = std::get<CleanupBody>(CleanupBody::Project(body,header.profile,frame));
+    const auto& projected = body;
+    test::Check(body.instructions.data() == instructions && projected.handlers.empty());
+    test::Check(projection.Original().handlers.size() == cleanup.Handlers().size());
     for (const auto& pop : cleanup.Pops()) test::Check(projection.Kind(pop.instruction) == CleanupInstructionKind::kPop);
     RouteInputIdentity identity; identity.profile = header.profile; identity.abc_version = header.version; identity.file_size = header.file_size;
     auto input = FunctionInput::Build(identity,method->offset,method->owner_offset,projected,frame,InputCaptureMode::kConditional);
@@ -200,21 +208,36 @@ int main(int argc, char** argv) {
   }
   test::Check(argc == 1);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,0,{false,false,false,false}));
+  {
+    auto private_body = Body(1, Mutation::kPrivateCreate);
+    const auto creation = private_body.tries.front().offset;
+    const auto handler = private_body.handlers.front().offset;
+    const auto profile = abc::ProfileId::kDynamic1301;
+    const auto projection = std::get<CleanupBody>(CleanupBody::Project(private_body, profile, frame));
+    const auto& proof = projection.Proof();
+    test::Check(proof.Dispatch().Find(creation)->handler_pc == handler && proof.Matches(profile, frame));
+    test::Check(!proof.Matches(abc::ProfileId::kDynamic1202, frame));
+    const auto admitted = analysis::BuildSemanticMethod(private_body, profile, frame.registers);
+    const auto& refusal = std::get<analysis::SemanticFailure>(admitted);
+    test::Check(refusal.kind == analysis::SemanticError::kUnprovedPrivateName && refusal.pc == creation);
+  }
   for (const auto profile : {abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301}) {
     std::uint64_t previous = 0;
     for (const auto count : {1U,2U,200U,201U,402U}) {
-      const auto body = Body(count);
+      auto body = Body(count);
       const auto result = EnvironmentCleanup::Build(body,profile,frame);
       test::Check(std::holds_alternative<EnvironmentCleanup>(result));
       const auto& proof = std::get<EnvironmentCleanup>(result);
-      const auto projection = std::get<CleanupBody>(CleanupBody::Build(body,profile,frame));
-      test::Check(projection.Normal().tries.empty() && projection.Normal().handlers.empty());
-      test::Check(projection.Original().tries.size() == body.tries.size() && projection.Normal().instructions.size() == body.instructions.size());
+      const auto instructions = body.instructions.data();
+      const auto projection = std::get<CleanupBody>(CleanupBody::Project(body,profile,frame));
+      const auto& original = projection.Original();
+      test::Check(body.instructions.data() == instructions && body.tries.empty() && body.handlers.empty());
+      test::Check(original.tries.size() == count && original.instructions.size() == body.instructions.size());
       for (std::size_t i = 0; i < body.instructions.size(); ++i) {
-        test::Check(projection.Normal().instructions[i].offset == body.instructions[i].offset &&
-            projection.Normal().instructions[i].branch_target == body.instructions[i].branch_target &&
-            projection.Normal().instructions[i].decoded.opcode == body.instructions[i].decoded.opcode &&
-            projection.Normal().instructions[i].decoded.size == body.instructions[i].decoded.size);
+        test::Check(original.instructions[i].offset == body.instructions[i].offset &&
+            original.instructions[i].branch_target == body.instructions[i].branch_target &&
+            original.instructions[i].decoded.opcode == body.instructions[i].decoded.opcode &&
+            original.instructions[i].decoded.size == body.instructions[i].decoded.size);
       }
       for (const auto& pop : proof.Pops()) test::Check(projection.Kind(pop.instruction) == CleanupInstructionKind::kPop);
       for (const auto& handler : proof.Handlers()) test::Check(projection.Kind(handler.rethrow) == CleanupInstructionKind::kRethrow);
@@ -223,18 +246,18 @@ int main(int argc, char** argv) {
       for (unsigned i = 0; i < count; ++i) {
         test::Check(proof.Handlers()[i].pop_count == 1 && proof.Handlers()[i].first_pop == i);
         test::Check(body.instructions[proof.Pops()[i].allocation.value].decoded.opcode == abc::Opcode::kNEWLEXENV_IMM8);
-        test::Check(body.instructions[proof.Pops()[i].instruction.value].offset == body.handlers[i].offset);
+        test::Check(body.instructions[proof.Pops()[i].instruction.value].offset == original.handlers[i].offset);
         test::Check(body.instructions[proof.Handlers()[i].rethrow.value].decoded.opcode == abc::Opcode::kTHROW_PREF_NONE);
       }
       if (count == 402) test::Check(proof.Work() < 3*previous);
       previous = proof.Work();
     }
     {
-      const auto original = Body(1);
-      const auto projection = std::get<CleanupBody>(CleanupBody::Build(original,profile,frame));
+      auto body = Body(1);
+      const auto projection = std::get<CleanupBody>(CleanupBody::Project(body,profile,frame));
       RouteInputIdentity identity; identity.profile = profile;
-      const auto input = std::get<FunctionInput>(FunctionInput::Build(identity,{1},{2},projection.Normal(),frame,InputCaptureMode::kConditional));
-      const auto values = std::get<FunctionValues>(BuildFunctionValues(input,projection.Normal(),frame));
+      const auto input = std::get<FunctionInput>(FunctionInput::Build(identity,{1},{2},body,frame,InputCaptureMode::kConditional));
+      const auto values = std::get<FunctionValues>(BuildFunctionValues(input,body,frame));
       const auto control = std::get<ControlPlan>(BuildControlPlan(values.graph));
       const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(values.graph));
       FunctionSyntax syntax{}; syntax.identity = identity; syntax.method = {1}; syntax.owner = {0};
@@ -266,19 +289,23 @@ int main(int argc, char** argv) {
       }
       test::Check(mapped == 2);
 
-      const auto other = std::get<CleanupBody>(CleanupBody::Build(Body(1,Mutation::kDoublePop),profile,frame));
+      auto other_body = Body(1,Mutation::kDoublePop);
+      const auto other = std::get<CleanupBody>(CleanupBody::Project(other_body,profile,frame));
       test::Check(std::holds_alternative<InstructionSourceError>(BuildInstructionSources(input,values.graph,tree,{},&other)));
     }
     const auto nested_body = Body(1,Mutation::kDoublePop);
     const auto nested = std::get<EnvironmentCleanup>(EnvironmentCleanup::Build(nested_body,profile,frame));
     test::Check(nested.Handlers().size() == 1 && nested.Handlers()[0].pop_count == 2);
     test::Check(nested.Pops()[0].allocation.value > nested.Pops()[1].allocation.value);
-    const auto bounded_body = Body(1);
-    const auto owned = std::get<CleanupBody>(CleanupBody::Build(bounded_body,profile,frame));
+    auto bounded_body = Body(1);
+    const auto owned = std::get<CleanupBody>(CleanupBody::Project(bounded_body,profile,frame));
     analysis::SemanticBudget projection_budget; projection_budget.work = owned.Work();
-    test::Check(std::holds_alternative<CleanupBody>(CleanupBody::Build(bounded_body,profile,frame,projection_budget)));
+    bounded_body = Body(1);
+    test::Check(std::holds_alternative<CleanupBody>(CleanupBody::Project(bounded_body,profile,frame,projection_budget)));
     --projection_budget.work;
-    test::Check(std::holds_alternative<CleanupFailure>(CleanupBody::Build(bounded_body,profile,frame,projection_budget)));
+    bounded_body = Body(1);
+    test::Check(std::holds_alternative<CleanupFailure>(CleanupBody::Project(bounded_body,profile,frame,projection_budget)));
+    test::Check(bounded_body.tries.size() == 1 && bounded_body.handlers.size() == 1);
     const auto measured = std::get<EnvironmentCleanup>(EnvironmentCleanup::Build(bounded_body,profile,frame));
     analysis::SemanticBudget exact; exact.work = measured.Work();
     test::Check(std::holds_alternative<EnvironmentCleanup>(EnvironmentCleanup::Build(bounded_body,profile,frame,exact)));

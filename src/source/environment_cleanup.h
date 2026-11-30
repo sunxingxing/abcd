@@ -38,13 +38,21 @@ class EnvironmentCleanup {
       const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
       analysis::SemanticBudget = {});
   std::span<const CleanupHandler> Handlers() const { return handlers_; }
+  const analysis::ExceptionDispatch& Dispatch() const { return dispatch_; }
+  bool Matches(abc::ProfileId profile, const abc::FrameLayout& frame) const {
+    return profile_ == profile && frame_ == frame;
+  }
   std::span<const CleanupPop> Pops() const { return pops_; }
   // Handler acc<->register moves around the pops (optimizer form).
   std::span<const analysis::InstructionId> Moves() const { return moves_; }
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
-  EnvironmentCleanup() = default;
+  EnvironmentCleanup(abc::ProfileId profile, const abc::FrameLayout& frame)
+      : profile_(profile), frame_(frame) {}
+  abc::ProfileId profile_;
+  abc::FrameLayout frame_;
+  analysis::ExceptionDispatch dispatch_;
   std::vector<CleanupHandler> handlers_;
   std::vector<CleanupPop> pops_;
   std::vector<analysis::InstructionId> moves_;

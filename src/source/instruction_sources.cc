@@ -20,9 +20,9 @@ class SourceIndex {
     Require(graph.revision == tree.value_revision && graph.cfg_revision == tree.cfg_revision, Error::kRevision);
     Require(graph.origins.size() == graph.ops.size() && tree.origins.size() >= graph.origins.size(), Error::kOrigin);
     if (cleanup) {
-      Require(!before.empty() && cleanup->Normal().instructions.size() == instructions.size(), Error::kIdentity);
+      Require(!before.empty() && cleanup->Original().instructions.size() == instructions.size(), Error::kIdentity);
       for (std::size_t i = 0; i < instructions.size(); ++i) {
-        Step(); Require(cleanup->Normal().instructions[i].offset == instructions[i].pc, Error::kOrigin);
+        Step(); Require(cleanup->Original().instructions[i].offset == instructions[i].pc, Error::kOrigin);
         const auto kind = cleanup->Kind({static_cast<std::uint32_t>(i)});
         if (!kind) continue;
         Require(!before[i], Error::kPlacement);

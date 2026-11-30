@@ -48,9 +48,14 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     Require(!body.tries.empty() && !body.handlers.empty(),Error::kNoRegions);
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     Require(body.instructions.size() <= kMaxId && body.handlers.size() <= kMaxId,Error::kResourceLimit);
+    // Cleanup proves the handler, not the protected operation's source
+    // spelling. An unbound private name keeps its real throw edge here.
+    EnvironmentCleanup result{profile,frame};
     auto flow = Take<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers,
-        {quota.Remaining().bytes,quota.Remaining().work},{},&frame));
+        {quota.Remaining().bytes,quota.Remaining().work},{},&frame,{},{},
+        PrivateNameUse::kObserve,&result.dispatch_));
     quota.Admit(flow.allocated_bytes,1); quota.Step(flow.work_units);
+    quota.Admit(result.dispatch_.spans.capacity(),sizeof(DispatchSpan));
     // The upstream environment adapter is byte-bounded, as in phased input
     // preparation. Charge its reported visits plus this pass's indexed work.
     auto environments = Take<EnvironmentFlow>(AnalyzeExceptionEnvironments(
@@ -85,7 +90,6 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       return std::lower_bound(flow.instructions.begin(),flow.instructions.end(),pc,
           [&](const auto& instruction, auto value) { quota.Step(); return instruction.pc.value < value; });
     };
-    EnvironmentCleanup result;
     quota.Reserve(result.handlers_,body.handlers.size()); quota.Reserve(result.pops_,body.instructions.size());
     quota.Reserve(result.moves_,body.instructions.size());
     for (std::size_t h = 0; h < body.handlers.size(); ++h) {
@@ -168,7 +172,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       }
     }
     result.bytes_ = sizeof(EnvironmentCleanup) + result.handlers_.capacity()*sizeof(CleanupHandler) + result.pops_.capacity()*sizeof(CleanupPop) +
-        result.moves_.capacity()*sizeof(InstructionId);
+        result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     result.work_ = quota.Work(); return result;
   } catch (const CleanupFailure& failure) { return failure;
   } catch (Error error) { return CleanupFailure{error};

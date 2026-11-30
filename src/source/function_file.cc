@@ -132,17 +132,10 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     if (body_mode == FunctionBodyMode::kCleanupEntry) {
       if (owner || !modules || !modules->OrdinarySynchronous(file,method.owner_offset) || frame.parameters ||
           method.name != "func_main_0") throw Error::kIdentity;
-      auto projected = CleanupBody::Build(body,header.profile,frame,{bytes,budget.work});
+      auto projected = CleanupBody::Project(body,header.profile,frame,{bytes,budget.work});
       if (const auto* failure = std::get_if<CleanupFailure>(&projected)) return FunctionFileFailure{*failure};
       cleanup.emplace(std::get<CleanupBody>(std::move(projected)));
       admit(cleanup->AllocatedBytes(),1);
-      // Copy before replacing the decoded body; both storages are admitted.
-      // Original exception metadata remains owned by cleanup through emission.
-      abc::MethodBody normal;
-      admit(cleanup->Normal().instructions.size(),sizeof(abc::BodyInstruction));
-      normal.instructions = cleanup->Normal().instructions;
-      admit(normal.instructions.capacity()-normal.instructions.size(),sizeof(abc::BodyInstruction));
-      body = std::move(normal);
     }
     auto proven = FunctionInput::Build(identity, method.offset, method.owner_offset, body, frame, mode,
         {bytes, budget.work}, owner, modules_input,
