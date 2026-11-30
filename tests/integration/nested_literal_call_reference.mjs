@@ -92,8 +92,88 @@ async function observe(run, mode, fault) {
   }
 }
 
-try {
+function observeConstruction(run, [left, right], fault) {
+  const events = [];
+  const marker = new Error(fault);
+  const event = (name, result) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return result;
+  };
+  const target = {
+    get finish() {
+      return event('lookup', function (result) {
+        assert.equal(this, target);
+        return event('invoke', result.fields);
+      });
+    },
+    error(error) {
+      assert.equal(this, target);
+      assert.equal(error, marker);
+      return event('caught', fault);
+    },
+  };
+  const args = {
+    get left() {
+      return event('left', left === 0 ? null : {get header() { return event('header', left); }});
+    },
+    get right() {
+      return event('right', right === 0 ? undefined : {get timing() { return event('timing', right); }});
+    },
+    get header() { return event('header', left || null); },
+    get timing() { return event('timing', right || undefined); },
+    get between() {
+      Object.defineProperty(target, 'finish', {value() { throw new Error('looked up twice'); }});
+      return event('between', 'middle');
+    },
+    empty(side) { assert.equal(this, args); return event(`${side} fallback`, -1); },
+  };
+  function Result(...fields) {
+    assert.equal(new.target, Result);
+    this.fields = event('construct', fields);
+  }
+  return {value: run(target, args, Result), events};
+}
+
+async function compareConstruction() {
   let comparisons = 0;
+  const cases = [
+    ['optional', 'args.left?.header', 'args.right?.timing', [0, 2]],
+    ['nullish', 'args.header ?? args.empty("left")', 'args.timing ?? args.empty("right")', [0, 2]],
+    ['nested-test', 'args.left?.header ?? args.empty("left")', 'args.right?.timing ?? args.empty("right")', [2]],
+  ];
+  for (const [name, left, right, levels] of cases) {
+    const source = `export function run(target, args, Result) {
+      try { return target.finish(new Result(${left}, args.between, ${right})); }
+      catch (error) { return target.error(error); }
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 24]) for (const level of levels) {
+      const label = `${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = manifest.records.find(entry => entry.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const a of [0, 1]) for (const b of [0, 2]) for (const fault of ['', 'lookup', 'left', 'header',
+        'left fallback', 'between', 'right', 'timing', 'right fallback', 'construct', 'invoke']) {
+        assert.deepEqual(observeConstruction(recovered, [a, b], fault), observeConstruction(original, [a, b], fault),
+          `${label} ${a} ${b} ${fault}`);
+        comparisons++;
+      }
+    }
+  }
+  return comparisons;
+}
+
+try {
+  let comparisons = await compareConstruction();
   for (const [name, argument] of Object.entries(argumentsByShape)) {
     const awaited = name !== 'nativeChild';
     const discarded = name.startsWith('discarded');
