@@ -143,6 +143,66 @@ async function compareStagedObjects() {
   return comparisons;
 }
 
+async function compareRetainedLiteralInputs() {
+  const right = 'const selected = node.name || "fallback";';
+  const variants = {
+    array: `${right} return ["start", "tag:" + saved, "name:" + selected, node.value];`,
+    object: `let selected; if (node.ready) selected = node.name; else selected = "fallback";
+      return {prefix: "start", diag: "tag:" + saved, name: selected, tail: node.value};`,
+    nested: `${right} return [{diag: "tag:" + saved, name: selected}, node.value];`,
+    computed: `let selected; switch (node.ready) { case 1: selected = node.name; break; default: selected = "fallback"; }
+      return {["tag:" + saved]: node.value, name: selected};`,
+    loop: `let selected = "initial"; for (let i = 0; i < node.size; i++) selected = node.name;
+      return ["start", "tag:" + saved, "name:" + selected, node.value];`,
+  };
+  function observeRetained(run, ready, fault) {
+    const trace = [];
+    const failure = {};
+    const mark = (event, value) => {
+      trace.push(event);
+      if (event === fault) throw failure;
+      return value;
+    };
+    const node = {
+      get ready() { return mark('ready', ready); },
+      get size() { return mark('size', ready); },
+      get name() { return mark('name', ready ? 'chosen' : ''); },
+      get value() { return mark('value', 17); },
+      get saved() {
+        return mark('saved getter', {[Symbol.toPrimitive]() { return mark('saved coercion', 'payload'); }});
+      },
+    };
+    try { return {trace, value: run(node)}; }
+    catch (error) { assert.equal(error, failure); return {trace, threw: true}; }
+  }
+  let cases = 0;
+  for (const [name, body] of Object.entries(variants)) for (const property of [false, true]) {
+    const source = `export function run(node) { const saved = ${property ? 'node.saved' : '"Error"'}; ${body} }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    for (const level of [0, 2]) {
+      const label = `retained-${name}-${property}-O${level}`;
+      const input = join(root, label + '.js'), output = join(root, label), abc = output + '.abc';
+      writeFileSync(input, source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      assert.equal(record.source_status, 0, `${label} ${JSON.stringify(record.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const ready of [0, 1, 2]) {
+        const {trace} = observeRetained(expected, ready, null);
+        for (const fault of [null, ...new Set(trace)]) {
+          assert.deepEqual(observeRetained(actual, ready, fault), observeRetained(expected, ready, fault),
+            `${label}/${ready}/${fault}`);
+          ++cases;
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 try {
   let checked = 0;
   for (const [name, body] of Object.entries(cases)) {
@@ -168,7 +228,8 @@ try {
         }
     }
   }
-  console.log(JSON.stringify({cases: checked, staged: await compareStagedObjects()}));
+  console.log(JSON.stringify({cases: checked, staged: await compareStagedObjects(),
+    retained: await compareRetainedLiteralInputs()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
