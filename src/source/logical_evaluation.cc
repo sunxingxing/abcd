@@ -2620,7 +2620,11 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     }
   }
   const ReferenceRouteIndex plain_references(graph,plan,regions,index,budget);
-  const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,false,true);
+  // An argument field can contain a selection whose consumer is another
+  // member call. Its local interval may depend on the enclosing construction,
+  // so propose it here before local publication. Domain proves the entire
+  // reference interval and each literal definition before committing it.
+  const ReferenceRouteIndex literal_references(graph,plan,regions,index,budget,true,true);
   const ReferencePrefixIndex plain_prefixes(graph, regions, plain_references, budget);
   const ReferencePrefixIndex literal_prefixes(graph, regions, literal_references, budget);
   std::vector<SelectionBlock> empty_used; budget.Array(empty_used,graph.blocks.size());
