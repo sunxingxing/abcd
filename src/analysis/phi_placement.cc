@@ -5,6 +5,7 @@
 #include <new>
 
 #include "abcd/analysis/dominators.h"
+#include "register_flow.h"
 
 namespace abcd::analysis {
 std::size_t IdfIndex::AllocatedBytes() const {
@@ -17,19 +18,14 @@ std::size_t IdfIndex::AllocatedBytes() const {
 std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
                                                BlockId entry,
                                                IdfBudget budget) {
-  return Build(graph, entry, budget, nullptr);
-}
-std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
-                                               BlockId entry,
-                                               IdfBudget budget,
-                                               DominatorTree* shared_tree) {
   for (const auto& block : graph.blocks) {
     if (block.successor_count > block.successors.size())
       return IdfError::kInvalidEdge;
     for (std::size_t i = 0; i < block.successor_count; ++i) {
-      if (block.successors[i].target.value >= graph.blocks.size())
+      const auto edge = block.successors[i];
+      if (edge.target.value >= graph.blocks.size())
         return IdfError::kInvalidEdge;
-      switch (block.successors[i].kind) {
+      switch (edge.kind) {
         case FlowEdgeKind::kTaken:
         case FlowEdgeKind::kFallthrough:
           break;
@@ -40,7 +36,15 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
       }
     }
   }
-  auto built = BuildNormalDominators(graph, entry, {budget.bytes});
+  return Build(detail::RegisterFlow{graph}, entry, budget, nullptr);
+}
+std::variant<IdfIndex, IdfError> IdfIndex::Build(const detail::RegisterFlow& graph,
+                                               BlockId entry,
+                                               IdfBudget budget,
+                                               DominatorTree* shared_tree) {
+  // Standalone builds check the edge kinds above. Register SSA has already
+  // checked the same immutable topology while indexing its def/use sites.
+  auto built = graph.Dominators(entry, budget);
   if (const auto* error = std::get_if<DominatorError>(&built)) {
     switch (*error) {
       case DominatorError::kEmptyGraph:
@@ -57,10 +61,10 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
   }
   auto& tree = std::get<DominatorTree>(built);
   const auto retained = tree.nodes.capacity() * sizeof(DominatorNode);
-  const auto count = graph.blocks.size();
+  const auto count = graph.Size();
   std::size_t edges = 0;
   for (std::size_t i = 0; i < count; ++i)
-    if (tree.nodes[i].begin != 0) edges += graph.blocks[i].successor_count;
+    if (tree.nodes[i].begin != 0) edges += graph.Count(i);
   constexpr auto kSnapshotBytes = sizeof(Node) + sizeof(BlockId);
   if (retained > budget.bytes ||
       count > (budget.bytes - retained) / kSnapshotBytes)
@@ -95,14 +99,14 @@ std::variant<IdfIndex, IdfError> IdfIndex::Build(const NormalFlow& graph,
         index.preorder_[node.preorder - 1] = {static_cast<std::uint32_t>(i)};
         ++reachable;
       }
-      node.successor_count = graph.blocks[i].successor_count;
+      node.successor_count = static_cast<std::uint8_t>(graph.Count(i));
       for (std::size_t j = 0; j < node.successor_count; ++j) {
-        node.successors[j] = graph.blocks[i].successors[j].target;
+        node.successors[j] = graph.Target(i, j);
         if (node.preorder != 0)
           ++index.nodes_[node.successors[j].value].pred_count;
       }
     }
-    // BuildNormalDominators admitted fewer than UINT32_MAX total edges, so
+    // The dominator builder admitted fewer than UINT32_MAX total edges, so
     // the reachable subset's CSR offsets/counts cannot overflow this domain.
     std::uint32_t offset = 0;
     for (std::size_t i = 0; i < count; ++i) {

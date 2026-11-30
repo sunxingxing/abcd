@@ -69,9 +69,9 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
     for (auto i = phi_begin[id.value]; i < phi_begin[std::size_t(id.value) + 1];
          ++i)
       assign(phis[i].binding, phis[i].value);
-    const auto& block = graph.blocks[id.value];
-    for (std::size_t i = block.first_instruction;
-         i < std::size_t(block.first_instruction) + block.instruction_count;
+    const auto block = graph.Sites(id.value);
+    for (std::size_t i = block.first;
+         i < std::size_t(block.first) + block.count;
          ++i) {
       Charge();
       ++instructions;
@@ -98,9 +98,9 @@ void RegisterSsa::Builder::Rename(const RegisterUses& uses,
         writes.push_back({instruction, value});
       }
     }
-    for (std::size_t edge = 0; edge < block.successor_count; ++edge) {
+    for (std::size_t edge = 0; edge < graph.Count(id.value); ++edge) {
       Charge();
-      const auto target = block.successors[edge].target.value;
+      const auto target = graph.Target(id.value, edge).value;
       for (auto i = phi_begin[target]; i < phi_begin[std::size_t(target) + 1];
            ++i) {
         Charge();

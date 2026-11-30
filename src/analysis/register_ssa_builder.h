@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/register_ssa.h"
 #include "idf_scratch.h"
+#include "register_flow.h"
 
 namespace abcd::analysis {
 struct RegisterSsa::Builder {
@@ -22,7 +23,7 @@ struct RegisterSsa::Builder {
     Retained(const Retained&) = delete;
     Retained& operator=(const Retained&) = delete;
   };
-  Builder(const abc::MethodBody* input, const NormalFlow& flow,
+  Builder(const abc::MethodBody* input, const detail::RegisterFlow& flow,
           std::uint64_t frame, IdfQuota& work, IdfBudget budget,
           std::span<const SemanticInstruction> lifted,
           std::span<const RegisterSite> effects, SsaPlacement mode)
@@ -52,7 +53,7 @@ struct RegisterSsa::Builder {
   }
   RegisterSsa Publish();
   const abc::MethodBody* body;
-  const NormalFlow& graph;
+  const detail::RegisterFlow& graph;
   std::span<const SemanticInstruction> semantics;
   std::span<const RegisterSite> sites;
   std::uint64_t frame_size;

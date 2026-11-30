@@ -76,8 +76,9 @@ class RegisterUses {
   RegisterUseWork work;
 
  private:
+  friend class RegisterSsa;
   static std::variant<RegisterUses, RegisterUseFailure> BuildImpl(
-      const abc::MethodBody* body, const NormalFlow& graph,
+      const abc::MethodBody* body, const detail::RegisterFlow& graph,
       std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
       std::span<const SemanticInstruction> semantics,
       std::span<const RegisterSite> sites);

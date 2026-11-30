@@ -203,10 +203,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     std::pmr::vector<WriteSource> writers(&memory);
     sites.reserve(static_cast<std::size_t>(site_count));
     writers.reserve(static_cast<std::size_t>(site_count));
-    NormalFlow graph;
-    if (flow.nodes.size() > memory.Available() / sizeof(FlowBlock)) return Error::kResourceLimit;
-    graph.blocks.reserve(flow.nodes.size());
-    memory.Retain(graph.blocks.capacity() * sizeof(FlowBlock));
+    std::pmr::vector<std::uint32_t> site_offsets(&memory);
+    site_offsets.reserve(flow.nodes.size() + 1);
     const auto site = [&](abc::CodeOffset pc, RegisterEffect effect, WriteSource writer = WriteSource::kNone) {
       sites.push_back({pc, effect});
       writers.push_back(writer);
@@ -228,10 +226,10 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
       step();
       const auto& node = flow.nodes[n];
-      if (node.instruction.value >= flow.instructions.size() || node.successor_count > node.successors.size())
+      if (node.instruction.value >= flow.instructions.size())
         return Error::kInput;
       const auto& instruction = flow.instructions[node.instruction.value];
-      const auto first = static_cast<std::uint32_t>(sites.size());
+      site_offsets.push_back(static_cast<std::uint32_t>(sites.size()));
       RegisterEffect effect;
       if (node.phase == ExceptionPhase::kCommit)
         if (const auto* store = std::get_if<LexicalStore>(&instruction.operation))
@@ -307,24 +305,14 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
               write_commit(instruction.pc, {n}, *tracked);
         }
       }
-      FlowBlock block;
-      block.begin = block.end = instruction.pc;
-      block.first_instruction = first;
-      block.instruction_count = static_cast<std::uint32_t>(sites.size() - first);
-      block.successor_count = node.successor_count;
-      for (std::uint8_t i = 0; i < node.successor_count; ++i) {
-        step();
-        const auto& edge = node.successors[i];
-        if (edge.target.value >= flow.nodes.size()) return Error::kInput;
-        block.successors[i] = {BlockId{edge.target.value}, edge.kind == ExceptionArcKind::kFallthrough
-            ? FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken};
-      }
-      graph.blocks.push_back(block);
     }
+    if (sites.size() > UINT32_MAX) return Error::kResourceLimit;
+    site_offsets.push_back(static_cast<std::uint32_t>(sites.size()));
     if (next_read != result.uses.size() || next_reset != resets.size() ||
         next_install != install_reads.size()) return Error::kInput;
     IdfQuota ssa_work{work};
-    const auto built = RegisterSsa::BuildSites(sites, graph, cells.size(), ssa_work, {memory.Available()});
+    const auto built = RegisterSsa::BuildPhases(sites, flow, site_offsets, cells.size(), ssa_work,
+                                               {memory.Available()});
     step(ssa_work.Consumed());
     const auto* ssa = std::get_if<RegisterSsa>(&built);
     if (!ssa) return std::visit([](const auto& failure) { return SsaFailure(failure); }, built);

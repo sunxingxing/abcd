@@ -6,6 +6,7 @@
 
 #include "abcd/analysis/semantic_ir.h"
 #include "idf_scratch.h"
+#include "register_flow.h"
 
 namespace abcd::analysis {
 namespace {
@@ -60,15 +61,15 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::Build(
     const abc::MethodBody& body, const NormalFlow& graph,
     std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
     std::span<const SemanticInstruction> semantics) {
-  return BuildImpl(&body, graph, frame_size, quota, budget, semantics, {});
+  return BuildImpl(&body, detail::RegisterFlow{graph}, frame_size, quota, budget, semantics, {});
 }
 std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildSites(
     std::span<const RegisterSite> sites, const NormalFlow& graph,
     std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget) {
-  return BuildImpl(nullptr, graph, frame_size, quota, budget, {}, sites);
+  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, quota, budget, {}, sites);
 }
 std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
-    const abc::MethodBody* body, const NormalFlow& graph,
+    const abc::MethodBody* body, const detail::RegisterFlow& graph,
     std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
     std::span<const SemanticInstruction> semantics,
     std::span<const RegisterSite> sites) {
@@ -78,6 +79,8 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
   const auto count = body ? body->instructions.size() : sites.size();
   if (count > UINT32_MAX)
     return RegisterUseFailure{Error::kResourceLimit, {}, {}};
+  if (graph.Size() > count || !graph.ValidRanges())
+    return RegisterUseFailure{Error::kInvalidGraph, {}, {}};
   if (!semantics.empty() && semantics.size() != count)
     return RegisterUseFailure{Error::kInvalidEffects, {}, {}};
   try {
@@ -113,34 +116,34 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
         return RegisterUseFailure{Error::kInvalidEffects, pc, {}};
     }
     std::size_t covered = 0;
-    for (const auto& block : graph.blocks) {
+    for (std::size_t i = 0; i < graph.Size(); ++i) {
       charge();
-      if (block.first_instruction != covered || block.instruction_count == 0 ||
-          block.instruction_count > count - covered ||
-          block.successor_count > block.successors.size())
-        return RegisterUseFailure{Error::kInvalidGraph, block.begin, {}};
-      covered += block.instruction_count;
-      for (std::size_t i = 0; i < block.successor_count; ++i) {
+      const auto block = graph.Sites(i);
+      if (block.first != covered || block.count == 0 ||
+          block.count > count - covered || !graph.Valid(i))
+        return RegisterUseFailure{Error::kInvalidGraph, graph.Begin(i), {}};
+      covered += block.count;
+      for (std::size_t j = 0; j < graph.Count(i); ++j) {
         charge();
-        const auto edge = block.successors[i];
-        if (edge.target.value >= graph.blocks.size())
-          return RegisterUseFailure{Error::kInvalidGraph, block.begin, {}};
+        const auto edge = graph.Edge(i, j);
+        if (edge.target.value >= graph.Size())
+          return RegisterUseFailure{Error::kInvalidGraph, graph.Begin(i), {}};
         switch (edge.kind) {
           case FlowEdgeKind::kTaken:
           case FlowEdgeKind::kFallthrough:
             break;
           case FlowEdgeKind::kResume:
-            return RegisterUseFailure{Error::kResumeEdge, block.begin, {}};
+            return RegisterUseFailure{Error::kResumeEdge, graph.Begin(i), {}};
           default:
-            return RegisterUseFailure{Error::kInvalidGraph, block.begin, {}};
+            return RegisterUseFailure{Error::kInvalidGraph, graph.Begin(i), {}};
         }
       }
     }
-    if (graph.blocks.empty() || covered != count)
+    if (graph.Size() == 0 || covered != count)
       return RegisterUseFailure{Error::kInvalidGraph, {}, {}};
     detail::IdfScratch memory{budget.bytes};
-    charge(graph.blocks.size());
-    std::pmr::vector<std::uint8_t> reached(graph.blocks.size(), 0, &memory);
+    charge(graph.Size());
+    std::pmr::vector<std::uint8_t> reached(graph.Size(), 0, &memory);
     std::pmr::vector<BlockId> pending{&memory};
     std::pmr::vector<RegisterEvent> events{&memory};
     reached[0] = 1;
@@ -149,9 +152,9 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       charge();
       const auto id = pending[cursor];
-      const auto& block = graph.blocks[id.value];
-      for (std::size_t pc = block.first_instruction;
-           pc < std::size_t(block.first_instruction) + block.instruction_count;
+      const auto block = graph.Sites(id.value);
+      for (std::size_t pc = block.first;
+           pc < std::size_t(block.first) + block.count;
            ++pc) {
         charge();
         ++result.work.instructions;
@@ -179,9 +182,9 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
         }
         if (effect.write) append(*effect.write, AccessKind::kWrite);
       }
-      for (std::size_t i = 0; i < block.successor_count; ++i) {
+      for (std::size_t i = 0; i < graph.Count(id.value); ++i) {
         charge();
-        const auto target = block.successors[i].target;
+        const auto target = graph.Target(id.value, i);
         if (!reached[target.value]) {
           reached[target.value] = 1;
           pending.push_back(target);

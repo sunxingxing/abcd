@@ -8,6 +8,7 @@
 #include "abcd/analysis/normal_flow.h"
 
 namespace abcd::analysis {
+namespace detail { class RegisterFlow; }
 struct DominatorTree;
 enum class IdfError {
   kEmptyGraph,
@@ -147,7 +148,7 @@ class IdfIndex {
   // SSA renaming can consume the exact tree used to index Phi placement.
   // A standalone placement index retains only the data needed by its queries.
   static std::variant<IdfIndex, IdfError> Build(
-      const NormalFlow&, BlockId, IdfBudget, DominatorTree*);
+      const detail::RegisterFlow&, BlockId, IdfBudget, DominatorTree*);
   IdfIndex() = default;
   static constexpr std::uint32_t kNoDepth = UINT32_MAX;
   struct Node {
