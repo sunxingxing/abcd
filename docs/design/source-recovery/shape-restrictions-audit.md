@@ -4880,6 +4880,13 @@ preserved across edge compaction. Multiple slots, transparent events, repeated
 execution, bypass, real throws and infinite paths have explicit native coverage;
 four pinned compiler configurations independently exercise two await snapshots.
 
+Boundary motion retains the invocation reachability it computes for the solved
+completion graph. Both prefix and normal-result count verifiers use the same
+rule for their respective observations. Physical boundaries still require
+original correspondence, and live boundaries still require their universal
+partner. A retired lane contributes neither an execution nor a terminal write.
+The rule adds no graph, per-slot traversal or bytecode shape restriction.
+
 ## Selection-owned catch-save expressions
 
 A shared save in a selection's operand subtree is emitted at that expression's
