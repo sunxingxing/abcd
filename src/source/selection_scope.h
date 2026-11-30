@@ -3,18 +3,31 @@
 #include "logical_regions.h"
 #include "tree_checks.h"
 #include <algorithm>
+#include <limits>
+#include <variant>
 
 namespace abcd::source {
+using SelectionScopeOrdinal = std::uint32_t;
+struct SelectionScopeParent {
+  std::optional<analysis::OpId> branch;
+  bool completed_call = false;
+};
+struct SelectionScopeInterval {
+  SelectionScopeOrdinal begin = 0, end = 0;
+  std::optional<SelectionScopeOrdinal> call_prefix;
+  bool operator==(const SelectionScopeInterval&) const = default;
+};
 // A verified selection forest view, indexed once independently of arena order.
 // Containment is a source execution domain, not a CFG/block-shape condition.
 struct SelectionScopeTree {
   std::vector<std::uint32_t> indices;
-  std::vector<std::pair<std::size_t, std::size_t>> intervals;
+  std::vector<SelectionScopeInterval> intervals;
   SelectionScopeTree(std::size_t operations, std::span<const SelectionRegion> regions,
-                     TreeCheckBudget& budget, std::span<const std::optional<analysis::OpId>> parents = {}) {
+                     TreeCheckBudget& budget, std::span<const SelectionScopeParent> parents = {}) {
     const auto Need=[](bool value){RequireTree(value,TreeStructureError::kOwnership);};
     Need(parents.empty() || parents.size() == regions.size());
-    const auto parent_of = [&](std::size_t i) { return parents.empty() ? regions[i].parent : parents[i]; };
+    Need(regions.size() <= std::numeric_limits<SelectionScopeOrdinal>::max());
+    const auto parent_of = [&](std::size_t i) { return parents.empty() ? regions[i].parent : parents[i].branch; };
     budget.Array(indices, operations);
     budget.Array(intervals, regions.size());
     std::vector<std::optional<std::size_t>> children, siblings;
@@ -34,30 +47,44 @@ struct SelectionScopeTree {
     }
     struct Frame { std::size_t region; std::optional<std::size_t> next; };
     std::vector<Frame> stack; budget.Array(stack, regions.size());
-    std::size_t ordinal = 0;
+    SelectionScopeOrdinal ordinal = 0;
     for (std::size_t i = 0; i < regions.size(); ++i) {
       budget.Step(); if (parent_of(i) && indices[parent_of(i)->value]) continue;
       std::size_t depth = 1; stack[0] = {i, children[i]};
-      intervals[i].first = ordinal++;
+      intervals[i].begin = ordinal++;
       while (depth) {
         budget.Step(); auto& top = stack[depth - 1];
         if (top.next) {
           const auto child = *top.next; top.next = siblings[child];
           Need(depth < stack.size());
-          intervals[child].first = ordinal++;
+          auto& interval = intervals[child];
+          interval.begin = ordinal++;
+          const auto& parent = intervals[top.region];
+          interval.call_prefix = !parents.empty() && parents[child].completed_call
+              ? std::optional{parent.begin} : parent.call_prefix;
           stack[depth++] = {child, children[child]};
-        } else { intervals[top.region].second = ordinal; --depth; }
+        } else { intervals[top.region].end = ordinal; --depth; }
       }
     }
     Need(ordinal == regions.size());
   }
 };
-using SelectionScopeOwner = std::pair<analysis::OpId, std::size_t>;
+// Both an operation and an exact incoming Phi observation have a source
+// enclosure. An edge alone cannot distinguish the Phi values it carries.
+using SelectionScopeRead = std::variant<analysis::OpId, std::pair<analysis::ValueId, analysis::EdgeId>>;
+struct SelectionScopeOwner {
+  SelectionScopeRead read;
+  // Phi observations enter closure only through the checked call prefix.
+  // The original argument scope stays available for after-join reads.
+  std::optional<SelectionScopeOrdinal> owner;
+  SelectionScopeOrdinal argument = 0;
+  auto operator<=>(const SelectionScopeOwner&) const = default;
+};
 inline bool SelectionOwns(std::span<const SelectionScopeOwner> owners,
-    analysis::OpId root, std::pair<std::size_t,std::size_t> interval, TreeCheckBudget& budget) {
-  const auto found=std::lower_bound(owners.begin(),owners.end(),SelectionScopeOwner{root,interval.first},
-      [&](const auto& a,const auto& b){budget.Step();return a<b;});
-  return found!=owners.end() && found->first==root && found->second<interval.second;
+    const SelectionScopeRead& read, const SelectionScopeInterval& interval, TreeCheckBudget& budget) {
+  const auto found = std::lower_bound(owners.begin(), owners.end(), SelectionScopeOwner{read, interval.begin},
+      [&](const auto& a, const auto& b) { budget.Step(); return a < b; });
+  return found != owners.end() && found->read == read && found->owner && *found->owner < interval.end;
 }
 }  // namespace abcd::source
 #endif

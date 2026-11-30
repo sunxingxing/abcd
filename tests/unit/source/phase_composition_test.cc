@@ -52,7 +52,9 @@ void SparseNestedSelectionStorage() {
     // an empty region result. A longer transparent corridor adds no region.
     TreeCheckBudget budget({count * sizeof(SelectionRegion)});
     const ReferenceArguments references(graph, plan, budget);
-    test::Check(NestedPhaseSelections(graph, plan, {}, {}, references, budget).empty());
+    std::vector<std::uint32_t> normal_incoming(count, 1);
+    normal_incoming.front() = 0;
+    test::Check(NestedPhaseSelections(graph, plan, {}, normal_incoming, {}, references, budget).empty());
   }
 }
 void SelectionMeets() {
@@ -103,7 +105,7 @@ void SelectionScopeDomains() {
     view[1].branch={1};view[1].parent=OpId{0};
     TreeCheckBudget budget({});const SelectionScopeTree tree(3,view,budget);
     test::Check(!tree.indices[2]);
-    test::Check(tree.intervals[0].first<=tree.intervals[1].first && tree.intervals[1].first<tree.intervals[0].second);
+    test::Check(tree.intervals[0].begin <= tree.intervals[1].begin && tree.intervals[1].begin < tree.intervals[0].end);
   }
   for (bool reverse : {false,true}) {
     std::uint64_t previous=0;
@@ -124,12 +126,29 @@ void SelectionScopeDomains() {
       // Its explicit parent view must preserve the same arena-independent
       // enclosure semantics; it does not mutate the discovered regions.
       auto independent = regions;
-      std::vector<std::optional<OpId>> parents;
-      for (auto& region : independent) { parents.push_back(region.parent); region.parent.reset(); }
+      std::vector<SelectionScopeParent> parents;
+      for (auto& region : independent) { parents.push_back({region.parent}); region.parent.reset(); }
       TreeCheckBudget projected_budget({bytes,work});
       const SelectionScopeTree projected(count+1, independent, projected_budget, parents);
       test::Check(tree.indices==projected.indices && tree.intervals==projected.intervals);
-      parents[tree.indices[branch(0).value]-1]=branch(count-1);
+      if (count > 1) {
+        parents[tree.indices[branch(1).value] - 1].completed_call = true;
+        TreeCheckBudget call_budget({bytes, work});
+        const SelectionScopeTree enclosed(count + 1, independent, call_budget, parents);
+        const auto& occurrence = enclosed.intervals[tree.indices[branch(count - 1).value] - 1];
+        const auto owner = interval(0).begin;
+        const SelectionScopeRead phi = std::pair{ValueId{7}, EdgeId{8}};
+        const std::array<SelectionScopeOwner, 2> reads{{
+          {phi, std::nullopt, occurrence.begin}, {phi, occurrence.call_prefix, occurrence.begin}}};
+        test::Check(occurrence.call_prefix == owner);
+        test::Check(SelectionOwns(reads, phi, interval(0), cost));
+        test::Check(!SelectionOwns(reads, phi, occurrence, cost));
+        test::Check(!SelectionOwns(reads, phi, interval(count), cost));
+        test::Check(!SelectionOwns(reads, std::pair{ValueId{6}, EdgeId{8}}, interval(0), cost));
+        test::Check(!SelectionOwns(reads, std::pair{ValueId{7}, EdgeId{9}}, interval(0), cost));
+        test::Check(!SelectionOwns(std::span(reads).first(1), phi, interval(0), cost));
+      }
+      parents[tree.indices[branch(0).value] - 1].branch = branch(count - 1);
       bool bad_parent=false;
       try { TreeCheckBudget denied({}); SelectionScopeTree invalid(count+1, independent, denied, parents); }
       catch(TreeStructureError e){bad_parent=e==TreeStructureError::kOwnership;}
@@ -139,12 +158,14 @@ void SelectionScopeDomains() {
         bool exhausted=false;try{TreeCheckBudget short_budget(limit);SelectionScopeTree denied(count+1,regions,short_budget);}
         catch(TreeStructureError e){exhausted=e==TreeStructureError::kWorkLimit||e==TreeStructureError::kResourceLimit;}test::Check(exhausted);
       }
-      const std::array<SelectionScopeOwner,2> owners{{{{0},interval(count-1).first},{{1},interval(0).first}}};
-      test::Check(SelectionOwns(owners,{0},interval(0),cost));
-      test::Check(SelectionOwns(owners,{0},interval(count-1),cost));
-      test::Check(!SelectionOwns(owners,{0},interval(count),cost));
-      test::Check(!SelectionOwns(owners,{2},interval(0),cost));
-      if(count>1)test::Check(!SelectionOwns(owners,{1},interval(count-1),cost));
+      const std::array<SelectionScopeOwner, 2> owners{{
+        {OpId{0}, interval(count - 1).begin, interval(count - 1).begin},
+        {OpId{1}, interval(0).begin, interval(0).begin}}};
+      test::Check(SelectionOwns(owners, OpId{0}, interval(0), cost));
+      test::Check(SelectionOwns(owners, OpId{0}, interval(count - 1), cost));
+      test::Check(!SelectionOwns(owners, OpId{0}, interval(count), cost));
+      test::Check(!SelectionOwns(owners, OpId{2}, interval(0), cost));
+      if (count > 1) test::Check(!SelectionOwns(owners, OpId{1}, interval(count - 1), cost));
       if(count==402)test::Check(work<previous*3);previous=work;
       // A parent cycle is not a completed source execution domain.
       regions[tree.indices[branch(0).value]-1].parent=branch(count-1);

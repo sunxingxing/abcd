@@ -21,7 +21,7 @@ class SelectionScopeMeet {
     std::vector<std::size_t> order; budget.Array(order, regions.size());
     std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-      budget.Step(); return tree_.intervals[a].first < tree_.intervals[b].first;
+      budget.Step(); return tree_.intervals[a].begin < tree_.intervals[b].begin;
     });
     for (const auto i : order) {
       budget.Step();
