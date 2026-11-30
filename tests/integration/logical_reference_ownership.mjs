@@ -204,6 +204,97 @@ function observe(send, shape, code, fault) {
   return events;
 }
 
+async function checkSiblingOperands() {
+  const sources = {
+    siblingCalls: 'return target.emit(state.skip ? "skip" : state.left?.get() == state.right?.get() ? "same" : "different");',
+    siblingComputed: 'return target.emit(state.skip ? "skip" : state.left?.[state.key] < state.right?.get() ? "less" : "other");',
+    siblingConditional: 'return target.emit(state.skip ? "skip" : state.left?.get() === (state.test ? state.one : state.two) ? "same" : "different");',
+    siblingThree: 'return target.emit(state.skip ? "skip" : select(state.left?.get(), state.middle?.get(), state.right?.get()) ? "yes" : "no");',
+    siblingFour: 'return target.emit(state.skip ? "skip" : select(state.left?.get(), state.middle?.get(), state.right?.get(), state.last?.get()) ? "yes" : "no");',
+    retainedObservation: 'const left = state.left?.get(); select(left); return target.emit(state.skip ? left : left == state.right?.get() ? 1 : 2);',
+  };
+  const observeSiblings = (run, skip, mask, rightValue, fault) => {
+    const events = [];
+    const exception = {};
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw exception;
+      return value;
+    };
+    const target = { get emit() {
+      return at('read emit', function (value) {
+        assert.equal(this, target);
+        return at('emit', value);
+      });
+    }};
+    const leftValue = { [Symbol.toPrimitive]() { return at('convert left', 2); } };
+    const key = { [Symbol.toPrimitive]() { return at('convert key', 'key'); } };
+    const inputs = ['left', 'middle', 'right', 'last'].map((name, index) => {
+      const object = { get get() {
+        return at('read ' + name, function () {
+          assert.equal(this, object);
+          return at('call ' + name, index === 0 ? leftValue : index === 2 ? rightValue : index);
+        });
+      }, get key() { return at('computed read', leftValue); } };
+      return mask & (1 << index) ? object : null;
+    });
+    const state = {
+      get skip() { return at('skip', skip); },
+      get left() { return at('left', inputs[0]); },
+      get middle() { return at('middle', inputs[1]); },
+      get right() {
+        if (fault === 'replace emit')
+          Object.defineProperty(target, 'emit', {value: () => at('replacement')});
+        return at('right', inputs[2]);
+      },
+      get last() { return at('last', inputs[3]); },
+      get key() { return at('key', key); },
+      get test() { return at('test', Boolean(mask & 1)); },
+      get one() { return at('one', leftValue); },
+      get two() { return at('two', undefined); },
+    };
+    const select = (...values) => {
+      events.push(values.map(value => value === leftValue ? '<left>' : value));
+      return at('select', values.every(value => value !== undefined));
+    };
+    try {
+      const result = run(target, state, select);
+      return { events, result: result === leftValue ? '<left>' : result };
+    } catch (error) {
+      assert.equal(error, exception);
+      return { events, threw: true };
+    }
+  };
+  let cases = 0;
+  for (const [name, body] of Object.entries(sources)) {
+    const text = `export function send(target, state, select) { ${body} }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(text))).send;
+    const input = join(root, name + '.js');
+    writeFileSync(input, text);
+    for (const optimization of [0, 2]) {
+      const out = join(root, `${name}-O${optimization}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      const { records } = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).send;
+      for (const skip of [false, true]) for (const mask of [0, 1, 5, 11, 15])
+        for (const right of [2, 3])
+          for (const fault of [null, 'read emit', 'skip', 'left', 'read left', 'call left', 'middle',
+            'call middle', 'right', 'call right', 'last', 'call last', 'key', 'convert key',
+            'computed read', 'convert left', 'test', 'one', 'two', 'select', 'emit', 'replace emit']) {
+            assert.deepEqual(observeSiblings(actual, skip, mask, right, fault),
+              observeSiblings(expected, skip, mask, right, fault),
+              `${name}/O${optimization}/${skip}/${mask}/${right}/${fault}`);
+            ++cases;
+          }
+    }
+  }
+  return cases;
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
@@ -252,7 +343,7 @@ try {
           }
     }
   }
-  console.log(JSON.stringify({cases}));
+  console.log(JSON.stringify({cases, siblingCases: await checkSiblingOperands()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

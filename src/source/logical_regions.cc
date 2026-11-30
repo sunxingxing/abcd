@@ -660,7 +660,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     return reaches_argument;
   };
-  const auto path = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
+  const auto path = [&](std::optional<ControlId> at, EdgeId entry,
+                        std::optional<ValueId> enclosing_value) -> std::optional<Path> {
     const auto original_entry = entry;
     bool effect_path = false;
     if (!at) {
@@ -705,6 +706,21 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           const auto use=value_uses[current->merged.value];
           const auto* owner=use.use?std::get_if<OpId>(&graph.uses[use.use->value].owner):nullptr;
           bool transferred = owner && !use.multiple && predicate_contains(*owner);
+          if (!transferred && owner && !use.multiple && enclosing_value) {
+            const auto& next_use = value_uses[later.merged.value];
+            const auto* next_owner = next_use.use && !next_use.multiple ?
+                std::get_if<OpId>(&graph.uses[next_use.use->value].owner) : nullptr;
+            // Consecutive selections can be eager siblings of the same
+            // later expression. Their scoped interval still has to cover
+            // both complete selections, in original operand order.
+            if (next_owner && candidate_roots[owner->value] &&
+                candidate_roots[owner->value] == candidate_roots[next_owner->value]) {
+              const auto& enclosing_use = value_uses[enclosing_value->value];
+              transferred = enclosing_use.use && !enclosing_use.multiple &&
+                  (references.Contains(graph.uses[enclosing_use.use->value]) ||
+                   nested_argument(*enclosing_value));
+            }
+          }
           // A tested-and-kept phi is evaluated once despite its multiple SSA
           // reads. Discovery retains the original keep owner and every pure
           // test; scoped evaluation and truth verification must still seal it.
@@ -961,6 +977,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // An unrecorded construction remains a proposal until full coverage and
     // movement have been proved by evaluation planning.
     const auto* replay = published.empty() ? nullptr : published[branch_id.value];
+    const auto continuation = node.next ? std::optional{control.nodes[node.next->value].block} : std::nullopt;
+    const auto enclosing_value = continuation && !multiple[continuation->value]
+        ? phis[continuation->value] : std::nullopt;
     const auto select_arm = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
       std::optional<UseId> expected;
       if (replay)
@@ -968,7 +987,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (input && input->entry == entry) expected = input->input;
       std::optional<Path> ordinary;
       if (!expected) {
-        ordinary = path(at, entry);
+        ordinary = path(at, entry, enclosing_value);
         if ((ordinary && !ordinary->effect_path) || !DiscoversCandidates(construction_mode)) return ordinary;
       }
       // A verified literal construction retains first claim over its

@@ -654,19 +654,35 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   std::size_t scoped_bytes = 0;
   {
     std::vector<OpId> scoped_roots;
+    // An earlier sibling may have to cross a later sibling's branch before
+    // its first eager observation. Reuse the exact operand witness only as
+    // a proposal here. Domain checks the shared interval, not this lookup.
+    const auto scoped_use = [&](const SelectionRegion& region) -> std::optional<UseId> {
+      const auto& consumer = index.consumers[region.branch.value];
+      if (const auto use = consumer.InlineUse()) return use;
+      if (consumer.reason != SelectionExitReason::kCrossBlock || !consumer.witness) return {};
+      const auto& use = graph.uses[consumer.witness->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner || use.role == OperandRole::kReceiver ||
+          ReferenceArguments::SoleUse(graph, region.merged, budget) != &use) return {};
+      const auto& op = graph.ops[owner->value];
+      const auto shape = DescribeEvaluation(op.operation);
+      return shape && !shape->NeedsSnapshot(plan, *owner, use.role) &&
+          !PredicateSnapshot(graph, op, use.operand) ? consumer.witness : std::nullopt;
+    };
     for (const auto& region : regions) {
       budget.Step();
       if (!region.prefix_parent) continue;
       const auto continuation = index.continuations[region.branch.value];
-      const auto use = index.consumers[region.branch.value].InlineUse();
       const auto corridor = corridors.corridor[region.join.value];
       const auto end = corridor ? *corridors.tails[corridor->value] : region.join;
       const auto successor = index.headers[end.value];
-      if (!use || !successor || (continuation && continuation != successor) ||
+      if (!successor || (continuation && continuation != successor) ||
           regions[*successor].prefix_parent != region.prefix_parent) continue;
       const auto& following = regions[*successor];
-      const auto later_use = index.consumers[following.branch.value].InlineUse();
-      if (!later_use) continue;
+      const auto use = scoped_use(region);
+      const auto later_use = scoped_use(following);
+      if (!use || !later_use) continue;
       const auto owner = std::get<OpId>(graph.uses[use->value].owner);
       const auto later_owner = std::get<OpId>(graph.uses[later_use->value].owner);
       // A proved predicate continuation can also belong to the same enclosing
@@ -681,6 +697,11 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (index.scoped_continuations.empty()) budget.Array(index.scoped_continuations, graph.ops.size());
       index.continuations[region.branch.value] = successor;
       index.scoped_continuations[region.branch.value] = 1;
+      auto& consumer = index.consumers[region.branch.value];
+      if (!consumer.InlineUse()) {
+        consumer = {SelectionExitKind::kUnique, SelectionExitReason::kNone, use, {}, {}, {}};
+        consumer.reference_only = true;
+      }
     }
     scoped_bytes = scoped_roots.capacity() * sizeof(OpId);
   }
