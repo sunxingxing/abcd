@@ -105,6 +105,45 @@ export function peek() { return [ESObject, $ArkStorage0]; }
   assert.ok(shadowedText.includes(`value: ${storageNamespace}.Generic;`), shadowedText);
   assert.match(shadowedText, /ArkTSUtils as ESObject\b/);
   assert.match(shadowedText, /return \[ESObject, \$ArkStorage0\];/);
+
+  // A private class avoids the independent exported-binding storage check.
+  // With a class-slot read, the refusal must retain both original sites.
+  for (const opt of [0, 2]) {
+    for (const [name, value] of [['class-read', 'Chain.head'], ['literal', 'undefined']]) {
+      const source = join(dir, `${name}.ts`);
+      const abc = join(dir, `${name}-${opt}.abc`);
+      const output = join(dir, `${name}-${opt}`);
+      writeFileSync(source, `class Chain {
+  static head: Chain | undefined = ${value};
+  constructor() { "use sendable"; }
+}
+export function marker() { return 1; }
+`);
+      run(compiler, ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`,
+        `--record-name=${name}`, `--output=${abc}`, source]);
+      run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
+      const result = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(item => item.source_status !== 2);
+      if (name === 'literal') {
+        assert.equal(result.source_complete, true, JSON.stringify(result));
+        continue;
+      }
+      assert.equal(result.source_complete, false);
+      const failure = result.source_failure;
+      assert.notEqual(failure.method, failure.family_creation.location.method);
+      assert.equal(failure.creation_method, failure.family_creation.location.method);
+      assert.equal(failure.creation_pc, failure.family_creation.location.pc);
+      assert.equal(failure.sendable.method, failure.creation_method);
+      assert.equal(failure.sendable.pc, failure.creation_pc);
+      assert.deepEqual(failure.causes.map(({domain}) => domain.split('::').at(-1)),
+        ['FamilyFileError', 'FamilyCreationCheck', 'SemanticProofError', 'InternalValueReason',
+          'InternalValueInput']);
+      // InternalValueInput::kUnprovedSendableRead, depth zero, class slot zero.
+      assert.equal(failure.internal_value.input.kind, 3);
+      assert.equal(failure.internal_value.input.depth, 0);
+      assert.equal(failure.internal_value.input.slot, 0);
+    }
+  }
 } finally {
   rmSync(dir, {recursive: true, force: true});
 }

@@ -97,9 +97,14 @@ RecordSourceResult BuildRecordSource(
           else return failed;
         }();
         if(detail.sendable) { detail.sendable->record=record.offset;return; }
-        if (!detail.method || !detail.pc) return;
+        const auto* creation = detail.family_creation &&
+            detail.family_creation->kind == FamilyCreationKind::kClass
+            ? &detail.family_creation->location : nullptr;
+        const auto method = creation ? creation->method : detail.method;
+        const auto pc = creation ? creation->pc : detail.pc;
+        if (!method || !pc) return;
         const auto read = ReadSendableMetadata(file, header, index, lookup, record.offset,
-            *detail.method, *detail.pc, {budget.bytes > sizeof(result) ? budget.bytes - sizeof(result) : 0, analysis::kDefaultSemanticWork});
+            *method, *pc, {budget.bytes > sizeof(result) ? budget.bytes - sizeof(result) : 0, analysis::kDefaultSemanticWork});
         if (const auto* ready = std::get_if<SendableMetadata>(&read)) {
           detail.sendable = ready->location;
           detail.sendable->kind = SendableOutput(identity.contract) == SendableOutputPolicy::kArkDirectiveV1 ?
@@ -110,7 +115,7 @@ RecordSourceResult BuildRecordSource(
           // decoded. Other failures do not gain a fabricated class diagnosis.
           if (error.pc) detail.sendable = error;
         }
-        if (detail.sendable) detail.sendable->working_pc = detail.working_pc;
+        if (detail.sendable) detail.sendable->working_pc = creation ? creation->working_pc : detail.working_pc;
       }
     }, result);
     return result;

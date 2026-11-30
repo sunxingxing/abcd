@@ -16,7 +16,8 @@ class Preparation {
   FamilyId owner{};
   std::optional<analysis::OpId> operation;
   [[noreturn]] void Fail(FamilyCreationCheck check,
-                        decltype(FamilyFileFailure::creation_cause) leaf = {}) const {
+                        decltype(FamilyFileFailure::creation_cause) leaf = {},
+                        const FunctionInputFailure* input = nullptr) const {
     const auto& function=family.members[owner.value].function;
     FamilyFileFailure cause{FamilyFileError::kCreation,function.Method()};
     FamilyCreationEvidence evidence{check,operation ? OperationLocation(function.Graph(),*operation,function.Method()):TreeLocation{}};
@@ -37,6 +38,13 @@ class Preparation {
     }
     cause.family_creation=evidence;cause.root=evidence.root;cause.creation_pc=evidence.location.pc;
     cause.creation_cause=std::move(leaf);
+    if (input) {
+      // The existing file-error carrier owns the rejected input. Keep its
+      // method separate from the creator and its slot witness unchanged.
+      cause.cause = FunctionFileFailure{*input};
+      cause.method = input->method;
+      cause.parent = evidence.location.method;
+    }
     throw FamilyTreeFailure{owner,std::move(cause)};
   }
   void Require(bool b,FamilyCreationCheck c) const {if(!b)Fail(c);}
@@ -53,6 +61,10 @@ class Preparation {
     else if constexpr(std::is_constructible_v<decltype(FamilyFileFailure::cause),E>)
       throw FamilyTreeFailure{owner,FamilyFileFailure{e,family.members[owner.value].function.Method()}};
     else if constexpr(std::is_same_v<E,SendableFailure>) Fail(FamilyCreationCheck::kClassPreparationInput, e);
+    else if constexpr(std::is_same_v<E,FunctionInputFailure>){
+      Resources(e);
+      Fail(FamilyCreationCheck::kClassPreparationInput, {}, &e);
+    }
     else if constexpr(requires{e.error;})Error(e.error);
     else if constexpr(requires{e.cause;})Error(e.cause);
     else {
