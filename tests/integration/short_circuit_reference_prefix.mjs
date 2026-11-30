@@ -11,6 +11,9 @@ const tests = ['a', 'b', 'c', 'd'].map(key => `(input.read()?.${key} ?? 0) <= 0`
 const cases = [
   {name: 'right', predicate: `input.leading || ${tests[0]}`},
   {name: 'left', predicate: `${tests[0]} || input.leading`},
+  {name: 'and-shared-default', predicate: `input.leading && input.ready && ${tests[0]}`, arms: '100 : 185'},
+  {name: 'and-retained-nullish', predicate: '(input.leading && (input.read()?.a ?? 0)) <= 0'},
+  {name: 'and-effectful-fallback', predicate: `input.leading && ${tests[0]}`},
   {name: 'or', predicate: tests.join(' || ')},
   {name: 'and', predicate: tests.join(' && ')},
   {name: 'computed', predicate: tests.slice(0, 2).join(' || '), callee: 'widget[input.key]'},
@@ -455,9 +458,9 @@ try {
   await checkSavedPredicateOperands();
   await checkSelectionChain();
   await checkImportArguments();
-  for (const {name, predicate, callee = 'widget.render', deferred} of cases) {
+  for (const {name, predicate, callee = 'widget.render', arms = 'input.yes : input.no', deferred} of cases) {
     const input = join(root, `${name}.js`);
-    const expression = `${callee}(${predicate} ? input.yes : input.no, input.tail)`;
+    const expression = `${callee}(${predicate} ? ${arms}, input.tail)`;
     const code = `export function run(widget, input) { return ${deferred ? `() => ${expression}` : expression}; }`;
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));

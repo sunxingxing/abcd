@@ -80,7 +80,8 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
 }  // namespace
 static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgram& graph,
     const EvaluationPlan& plan, const ControlPlan* control, TreeCheckBudget& budget,
-    std::optional<std::span<const JointSelectionUse>> published = {}) {
+    std::optional<std::span<const JointSelectionUse>> published = {},
+    std::span<const SelectionRegion> discovered = {}) {
   using namespace analysis;
   struct Uses {
     std::optional<UseId> only, keep, base, receiver_use, save;
@@ -274,13 +275,13 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       // Use the verified continuation to propose ancestry before either arm
       // has an expression. Requiring completed arm ownership here would
       // prevent an earlier selection from joining an otherwise valid route.
-      std::vector<std::optional<ControlId>> shared_joins;
+      std::vector<std::optional<WorkBlockId>> shared_joins;
       for (const auto& node : control->nodes) {
         budget.Step();
-        if (!node.decision) continue;
+        if (!node.decision || node.decision->join.value >= control->nodes.size()) continue;
         if (shared_joins.empty()) budget.Array(shared_joins, control->nodes.size());
         const auto& decision = *node.decision;
-        shared_joins[decision.predicate.value_or(decision.evaluate).value] = decision.join;
+        shared_joins[decision.predicate.value_or(decision.evaluate).value] = control->nodes[decision.join.value].block;
       }
       std::vector<std::optional<ValueId>> phis;
       std::vector<std::uint8_t> multiple;
@@ -294,10 +295,24 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
         if (phis[phi->block.value]) multiple[phi->block.value] = 1;
         else phis[phi->block.value] = ValueId{i};
       }
+      bool indexed_regions = false;
       for (std::size_t i = 0; i < deciders.size(); ++i) {
         budget.Step();
         if (!deciders[i] || parents[i]) continue;
-        const auto join = SelectionDecisionJoin(graph, *control, *deciders[i], shared_joins);
+        auto join = SelectionDecisionJoin(graph, *control, *deciders[i], shared_joins);
+        if (!join && !indexed_regions && !discovered.empty()) {
+          // A nested condition can reconverge at an enclosing phi without
+          // a local `next` in the control tree. Recover that exit from the
+          // existing candidate regions; the full interval must still seal it.
+          if (shared_joins.empty()) budget.Array(shared_joins, control->nodes.size());
+          for (const auto& region : discovered) {
+            budget.Step();
+            const auto owner = control->edges[graph.blocks[region.header.value].first_edge.value].owner;
+            if (!shared_joins[owner.value]) shared_joins[owner.value] = region.join;
+          }
+          indexed_regions = true;
+          join = SelectionDecisionJoin(graph, *control, *deciders[i], shared_joins);
+        }
         if (join && !multiple[join->value]) parents[i] = phis[join->value];
       }
     }
@@ -367,8 +382,9 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
   return result;
 }
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
-    const EvaluationPlan& plan, const ControlPlan& control, TreeCheckBudget& budget) {
-  return DeriveJointSelectionUses(graph, plan, &control, budget);
+    const EvaluationPlan& plan, const ControlPlan& control, TreeCheckBudget& budget,
+    std::span<const SelectionRegion> discovered) {
+  return DeriveJointSelectionUses(graph, plan, &control, budget, {}, discovered);
 }
 void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const EvaluationPlan& plan,
     std::span<const JointSelectionUse> proofs,TreeCheckBudget& budget) {

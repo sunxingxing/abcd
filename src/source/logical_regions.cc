@@ -525,7 +525,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   }
   std::vector<std::optional<OpId>> condition_owners; if(!joints.empty()) budget.Array(condition_owners, graph.ops.size());
   const auto condition_owner=[&](OpId input)->std::optional<OpId> {
-    if(!condition_owners[input.value])return {};
+    if(condition_owners.empty() || !condition_owners[input.value])return {};
     auto root=input;
     while(condition_owners[root.value] && condition_owners[root.value]!=root) {budget.Step();root=*condition_owners[root.value];}
     if(!condition_owners[root.value])return {};
@@ -607,8 +607,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (use.life != ValueLife::kLive) continue;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto root = predicate_roots[owner->value];
-        if (!root || (candidate.predicate && candidate.predicate != root)) return cached;
-        candidate.predicate = root;
+        if (!root) return cached;
+        if (candidate.predicate && candidate.predicate != root) {
+          // Scalar tests of one retained value can be partitioned across
+          // the branches of the same already discovered decision.
+          const auto shared = condition_owner(*root);
+          if (!shared || condition_owner(*candidate.predicate) != shared) return cached;
+          candidate.predicate = shared;
+        } else candidate.predicate = root;
       } else {
         if (candidate.keep || use.role != OperandRole::kPhiInput ||
             !use.incoming || !std::holds_alternative<EdgeId>(*use.incoming)) return cached;
@@ -749,8 +755,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             if (proof.predicate == later.branch && proof.keep) {
               const auto& kept = graph.uses[proof.keep->value];
               const auto edge = std::get<EdgeId>(*kept.incoming);
+              // A complete decision includes every input of this phi. A
+              // partial one still has to name the actual selected edge.
               transferred = kept.owner == decltype(kept.owner){later.merged} &&
-                  (later.keep_input == edge || later.evaluate_input == edge);
+                  (later.complete_phi || later.keep_input == edge || later.evaluate_input == edge);
             }
           }
           if(!transferred) return {};
@@ -1220,13 +1228,18 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       std::size_t at = 0;
       for (const auto& arm : {yes, no}) if (arm.construction) result.back().constructions[at++] = *arm.construction;
     }
+    const auto shared_phi_child = [&](const Path& arm) {
+      return arm.child && !arm.suffix && result[*arm.child].merged == merged;
+    };
+    if (condition_owners.empty() && (condition_count || shared_phi_child(yes) || shared_phi_child(no)) &&
+        has_member_arguments()) budget.Array(condition_owners, graph.ops.size());
     if(!condition_owners.empty()) {
       condition_owners[branch_id.value]=branch_id;
       for(std::size_t c=0;c<condition_count;++c) {budget.Step(); condition_owners[conditions[c].branch.value]=branch_id;}
       // A shared phi may be partitioned by nested tests as well as a flat
       // decision. Link its actual containment forest; truth projection still
       // proves the kept domain and every original edge independently.
-      for(const auto& arm:{yes,no}) if(arm.child && !arm.suffix && result[*arm.child].merged==merged)
+      for(const auto& arm:{yes,no}) if(shared_phi_child(arm))
         condition_owners[result[*arm.child].branch.value]=branch_id;
     }
     std::size_t chained_count=0;
@@ -1395,7 +1408,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
 }  // namespace
 std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::ValueProgram& graph,
     const ControlPlan& control, analysis::OpId predicate,
-    std::span<const std::optional<ControlId>> shared_joins) {
+    std::span<const std::optional<analysis::WorkBlockId>> shared_joins) {
   const auto source = graph.ops[predicate.value].block;
   const auto& block = graph.blocks[source.value];
   if (block.edge_count != analysis::kMaxNormalSuccessors || block.first_edge.value >= control.edges.size()) return {};
@@ -1405,7 +1418,7 @@ std::optional<analysis::WorkBlockId> SelectionDecisionJoin(const analysis::Value
   if (branch.block != source || !branch.arms) return {};
   auto join = branch.next;
   if (!join && branch.decision) join = branch.decision->join;
-  if (!join && !shared_joins.empty()) join = shared_joins[edge.owner.value];
+  if (!join && edge.owner.value < shared_joins.size()) return shared_joins[edge.owner.value];
   if (!join || join->value >= control.nodes.size()) return {};
   return control.nodes[join->value].block;
 }

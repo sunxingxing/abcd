@@ -25,7 +25,8 @@ struct JointSelectionUse {
   bool operator==(const JointSelectionUse&) const = default;
 };
 std::vector<JointSelectionUse> FindJointSelectionUses(const analysis::ValueProgram&,
-    const EvaluationPlan&, const ControlPlan&, TreeCheckBudget&);
+    const EvaluationPlan&, const ControlPlan&, TreeCheckBudget&,
+    std::span<const SelectionRegion> discovered = {});
 // Replays the original observations. Logical interval verification separately
 // reconstructs the published owner; discovery anchors do not enter replay.
 void VerifyJointSelectionUses(const analysis::ValueProgram&, const EvaluationPlan&,

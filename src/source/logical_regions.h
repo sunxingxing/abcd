@@ -16,7 +16,7 @@ struct ReferenceArguments;
 // join; it does not prove that a predicate or either arm can move.
 std::optional<analysis::WorkBlockId> SelectionDecisionJoin(
     const analysis::ValueProgram&, const ControlPlan&, analysis::OpId,
-    std::span<const std::optional<ControlId>> shared_joins = {});
+    std::span<const std::optional<analysis::WorkBlockId>> shared_joins = {});
 // A value-selection diamond, not permission to move effects across its header.
 // The expression planner must still own the RHS subtree, remove its phi copies,
 // and preserve the order of every surrounding call/reference before emission.
