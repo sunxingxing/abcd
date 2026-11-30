@@ -8,8 +8,10 @@
 #include "expression_children.h"
 #include <array>
 #include <algorithm>
+#include <bit>
 #include <type_traits>
 #include <limits>
+#include <map>
 namespace abcd::source {
 namespace {
 enum class NullishDomain : std::uint8_t { kNull, kUndefined, kOther, kCount };
@@ -60,7 +62,7 @@ ExprId PostfixBase(const FunctionTree& tree, ExprId access) {
 // Shared preorder intervals give O(1) read containment and O(log W) write counts.
 struct PrivateReads {
   std::vector<std::size_t> begin,end;
-  struct Range {std::optional<std::size_t> first,last;bool captured=false;};
+  struct Range {std::optional<std::size_t> first,last;std::uint32_t occurrences=0;bool captured=false;};
   std::vector<Range> reads;
   std::size_t expression_count;
   struct Write {SymbolId symbol;std::size_t ordinal;};
@@ -95,7 +97,7 @@ struct PrivateReads {
           std::optional<SymbolId> symbol;
           if(const auto* read=std::get_if<SymbolExpr>(&expression))symbol=read->symbol;
           else if(const auto* update=std::get_if<UpdateExpr>(&expression))symbol=update->symbol;
-          if(symbol){auto& r=reads[symbol->value];if(!r.first)r.first=begin[at];r.last=begin[at];}
+          if(symbol){auto& r=reads[symbol->value];if(!r.first)r.first=begin[at];r.last=begin[at];++r.occurrences;}
           std::optional<SymbolId> written;
           if(const auto* assignment=std::get_if<AssignmentExpr>(&expression)) {
             if(const auto* target=std::get_if<SymbolTarget>(&assignment->target))written=target->symbol;
@@ -532,7 +534,7 @@ StatementMeaning DecideStatements(const Meaning& condition,const StatementMeanin
 StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
     const std::vector<Meaning>& expressions, const std::vector<StatementMeaning>& statements,
     StatementObservation observation,NullishSyntax& plan,TreeCheckBudget& budget,
-    std::optional<PrivateReads>& reads) {
+    std::optional<PrivateReads>& reads, const StatementMeaning* following = nullptr) {
   StatementMeaning result;
   const auto& node = tree.statements[id.value].statement;
   if (const auto* expression = std::get_if<ExpressionStmt>(&node)) {
@@ -552,10 +554,15 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
     }
     result.evaluation=StatementResult{retained,{},true};
     const auto& meaning = expressions[retained.value];
-    if (meaning.predicate) result.reference = meaning.reference;
+    // A discarded expression in a continuation can form a pending predicate
+    // only when that continuation actually interprets the same reference.
+    // Ordinary branch copies remain in the effect sequence.
+    const bool formation = meaning.predicate &&
+        (!following || (meaning.reference && meaning.reference == following->reference));
+    if (formation) result.reference = meaning.reference;
     for (std::size_t domain=0; domain<kDomains; ++domain)
-      result.results[domain] = {meaning.predicate ? std::nullopt : std::optional{retained},
-        meaning.predicate ? meaning.formations[domain] : Formation{}, true};
+      result.results[domain] = {formation ? std::nullopt : std::optional{retained},
+        formation ? meaning.formations[domain] : Formation{}, true};
   } else if (const auto* block = std::get_if<BlockStmt>(&node)) {
     for(auto& value:result.results)value.valid=true;
     result.evaluation=StatementResult{{},{},true};
@@ -772,10 +779,70 @@ bool SameTailEffect(const FunctionTree& tree, const std::vector<TextId>& texts,
       SameResult(tree, texts, left->value, right->value);
 }
 
+bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& texts,
+    std::span<const NullishEffect> nil, std::span<const NullishEffect> absent,
+    std::span<const NullishEffect> other, const PrivateReads& reads,
+    RecoveryScratch& memory, TreeCheckBudget& budget) {
+  struct Local { std::size_t position; ExprId assignment; std::uint32_t reads = 0; };
+  std::pmr::map<SymbolId, Local> locals(&memory);
+  const std::array rows{nil, absent, other};
+  for (std::size_t i = 0; i < other.size(); ++i) {
+    std::array<SymbolId, kDomains> targets{};
+    std::array<ExprId, kDomains> assignments{};
+    std::array<ExprId, kDomains> inputs{};
+    std::array<std::optional<std::size_t>, kDomains> definitions;
+    for (std::size_t domain = 0; domain < rows.size(); ++domain) {
+      budget.Step();
+      const auto* effect = std::get_if<ExprId>(&rows[domain][i]);
+      const auto* assignment = effect ? std::get_if<AssignmentExpr>(&tree.expressions[effect->value].expression) : nullptr;
+      const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+      if (!target) return false;
+      targets[domain] = target->symbol;
+      assignments[domain] = *effect;
+      inputs[domain] = assignment->value;
+      const auto* input = std::get_if<SymbolExpr>(&tree.expressions[assignment->value.value].expression);
+      if (!input) continue;
+      budget.Step(std::bit_width(locals.size()));
+      if (auto local = locals.find(input->symbol); local != locals.end()) {
+        definitions[domain] = local->second.position;
+        const auto prior = std::span(inputs).first(domain);
+        if (std::ranges::find(prior, inputs[domain]) == prior.end()) ++local->second.reads;
+      }
+    }
+    for (std::size_t domain = 1; domain < rows.size(); ++domain) {
+      budget.Step();
+      if (definitions[0] || definitions[domain]) {
+        if (definitions[0] != definitions[domain]) return false;
+      } else if (!SameResult(tree, texts, inputs[0], inputs[domain])) return false;
+    }
+    if (std::ranges::all_of(targets, [&](SymbolId target) { return target == targets.front(); })) {
+      budget.Step(std::bit_width(locals.size()));
+      if (locals.contains(targets[0])) return false;
+      continue;
+    }
+    for (std::size_t domain = 0; domain < rows.size(); ++domain) {
+      budget.Step(1 + std::bit_width(locals.size()));
+      const auto target = targets[domain];
+      // A row-local name may differ only when this definition supplies all
+      // of its reads. No implicit liveness or cross-region move is assumed.
+      if (!reads.Private(tree, target) || reads.WritesWithin(target, tree.body, budget) != 1) return false;
+      const auto [definition, inserted] = locals.try_emplace(target, Local{i, assignments[domain]});
+      if (!inserted && (definition->second.position != i || definition->second.assignment != assignments[domain]))
+        return false;
+    }
+  }
+  for (const auto& [symbol, local] : locals) {
+    budget.Step();
+    if (local.reads != reads.reads[symbol.value].occurrences) return false;
+  }
+  return true;
+}
+
 struct StatementTailChoice { StatementChoice choice; NullishEffectId tail; };
 std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& tree,
     const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
-    NullishSyntax& plan, std::optional<PrivateReads>& reads, TreeCheckBudget& budget, StmtId label) {
+    NullishSyntax& plan, std::optional<PrivateReads>& reads, TreeCheckBudget& budget,
+    std::optional<StmtId> effect_scope) {
   RecoveryScratch memory(budget);
   std::pmr::vector<NullishEffectId> pending(&memory);
   std::pmr::vector<NullishEffect> nil(&memory), absent(&memory), other(&memory);
@@ -797,10 +864,15 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
   }
   if (nil.size() != absent.size() || other.size() <= nil.size()) return {};
   const auto tail = std::span(other).last(nil.size());
+  bool same = true;
   for (std::size_t i = 0; i < tail.size(); ++i) {
     budget.Step();
     if (!SameTailEffect(tree, texts, tail[i], nil[i]) ||
-        !SameTailEffect(tree, texts, tail[i], absent[i])) return {};
+        !SameTailEffect(tree, texts, tail[i], absent[i])) { same = false; break; }
+  }
+  if (!same) {
+    if (!reads) reads.emplace(tree, budget);
+    if (!EquivalentTailCopies(tree, texts, nil, absent, tail, *reads, memory, budget)) return {};
   }
   const auto guarded = std::span(other).first(other.size() - tail.size());
   const auto* access = std::get_if<ExprId>(&guarded.back());
@@ -815,7 +887,7 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
   auto& kept = prefix.results[static_cast<std::size_t>(NullishDomain::kOther)];
   kept.expression = *access;
   for (const auto& effect : guarded.first(guarded.size() - 1)) AppendResultEffect(kept, effect, plan, budget);
-  auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, &reads, &budget, label);
+  auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, &reads, &budget, effect_scope);
   if (!choice) return {};
   std::optional<NullishEffectId> common;
   for (const auto& effect : tail) common = FollowEffects(plan, common, AppendEffect(plan, effect, budget), budget);
@@ -1076,9 +1148,12 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
           value=successor(node.successors[0],meanings);
           for(auto& outcome:value.results)outcome.transfer_statement=node.statement;
           break;
-        case StatementProgramKind::kExpression:
-          value=FollowStatements(InterpretStatement(tree,*node.statement,expressions,empty,observation,plan,budget,reads),
-            successor(node.successors[0],meanings),plan,budget,tree,reads);break;
+        case StatementProgramKind::kExpression: {
+          const auto following=successor(node.successors[0],meanings);
+          value=FollowStatements(InterpretStatement(tree,*node.statement,expressions,empty,
+              observation,plan,budget,reads,&following),following,plan,budget,tree,reads);
+          break;
+        }
         case StatementProgramKind::kDecision:
           value=DecideStatements(expressions[std::get<IfStmt>(tree.statements[node.statement->value].statement).condition.value],
             successor(node.successors[0],meanings),successor(node.successors[1],meanings));break;
@@ -1095,8 +1170,23 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
     if(!domain.begin || first[id.value]<domain.begin || last[id.value]>=domain.end)continue;
     auto chosen=ChooseStatement(tree,discarded[id.value],texts,paths);
     if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],texts,paths);
+    std::optional<NullishEffectId> tail;
+    if (!chosen) {
+      const auto& branch = std::get<IfStmt>(tree.statements[node.statement->value].statement);
+      if (expressions[branch.condition.value].formations[0].expression) {
+        const auto shared = ChooseStatementWithTail(tree, discarded[id.value], texts, paths, plan, reads, budget, {});
+        if (shared && GuardedAccess(tree, shared->choice.syntax)) {
+          chosen = shared->choice;
+          tail = shared->tail;
+        }
+      }
+    }
     if(!chosen)continue;
     const auto root=*node.statement;plan.statement_projections[root.value]=chosen->syntax;
+    if (tail) {
+      if (plan.statement_tail_effects.empty()) budget.Array(plan.statement_tail_effects, tree.statements.size());
+      plan.statement_tail_effects[root.value] = tail;
+    }
     plan.statement_continuations[root.value]=chosen->continuation;plan.statement_assignments[root.value]=chosen->assignment;plan.statement_transfers[root.value]=chosen->transfer;
     plan.statement_forms[root.value]=NullishStatementForm::kProgram;
     std::size_t size=0;pending[size++]=id;
