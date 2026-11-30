@@ -1,4 +1,7 @@
 #include "analysis/ssa_fixture.h"
+#include "abcd/analysis/exception_flow.h"
+
+#include <array>
 
 using namespace abcd;
 using namespace analysis;
@@ -63,6 +66,77 @@ int main() {
   Check(std::get<SsaEdge>(duplicate_inputs[0].edge).successor == 0);
   Check(std::get<SsaEdge>(duplicate_inputs[1].edge).successor == 1);
   Check(duplicate_inputs[0].value == duplicate_inputs[1].value);
+  // Compare the borrowed phase graph against a copied topology. The Catch
+  // bypasses the write, and Commit's parallel edges keep distinct ordinals.
+  {
+    ExceptionFlow phases;
+    phases.instructions.resize(4);
+    phases.nodes = {{{0}, ExceptionPhase::kBefore},
+                    {{1}, ExceptionPhase::kCommit},
+                    {{2}, ExceptionPhase::kCatch},
+                    {{3}, ExceptionPhase::kBefore}};
+    const auto add = [&](std::uint32_t source, std::uint32_t target, ExceptionArcKind kind) {
+      auto& node = phases.nodes[source];
+      node.successors[node.successor_count++] = {{target}, kind};
+    };
+    add(0, 1, ExceptionArcKind::kNormal);
+    add(0, 2, ExceptionArcKind::kException);
+    add(1, 3, ExceptionArcKind::kTaken);
+    add(1, 3, ExceptionArcKind::kFallthrough);
+    add(2, 3, ExceptionArcKind::kNormal);
+    const std::array<std::uint32_t, 5> offsets{0, 1, 2, 3, 5};
+    std::array<RegisterSite, 5> effects{};
+    const abc::RegisterId local{0};
+    effects[1].effect.write = local;
+    effects[3].effect.read_count = 1;
+    effects[3].effect.reads[0] = local;
+    effects[3].effect.write = local;
+    effects[4].effect.read_count = 1;
+    effects[4].effect.reads[0] = local;
+    NormalFlow copied;
+    for (std::size_t i = 0; i < phases.nodes.size(); ++i) {
+      const auto& phase = phases.nodes[i];
+      auto& block = copied.blocks.emplace_back();
+      block.first_instruction = offsets[i];
+      block.instruction_count = offsets[i + 1] - offsets[i];
+      block.successor_count = phase.successor_count;
+      for (std::size_t e = 0; e < phase.successor_count; ++e)
+        block.successors[e].target = {phase.successors[e].target.value};
+    }
+    IdfQuota legacy_work{UINT64_MAX}, borrowed_work{UINT64_MAX};
+    const auto legacy = std::get<RegisterSsa>(
+        RegisterSsa::BuildSites(effects, copied, 1, legacy_work));
+    const auto borrowed = std::get<RegisterSsa>(
+        RegisterSsa::BuildPhases(effects, phases, offsets, 1, borrowed_work));
+    Check(borrowed.work.phis == 1 && borrowed.work.phis == legacy.work.phis);
+    Check(borrowed.Values().size() == legacy.Values().size());
+    const auto incoming = borrowed.Reads({3})[0].value;
+    Check(incoming == legacy.Reads({3})[0].value &&
+        std::get<PhiValue>(borrowed.Values()[incoming.value].origin).block == BlockId{3});
+    Check(borrowed.Reads({4})[0].value == *borrowed.Write({3}) &&
+        borrowed.Write({3}) == legacy.Write({3}));
+    const auto inputs = borrowed.Inputs(incoming);
+    const auto old_inputs = legacy.Inputs(incoming);
+    Check(inputs.size() == 3 && inputs.size() == old_inputs.size());
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      const auto edge = std::get<SsaEdge>(inputs[i].edge);
+      const auto old_edge = std::get<SsaEdge>(old_inputs[i].edge);
+      Check(edge.source == old_edge.source && edge.successor == old_edge.successor &&
+          inputs[i].value == old_inputs[i].value);
+    }
+    Check(inputs[0].value == *borrowed.Write({1}) && inputs[1].value == inputs[0].value);
+    Check(std::holds_alternative<MethodEntry>(borrowed.Values()[inputs[2].value.value].origin));
+    auto invalid = offsets;
+    invalid[3] = invalid[2];
+    IdfQuota invalid_work{UINT64_MAX};
+    Check(std::get<RegisterUseFailure>(
+        RegisterSsa::BuildPhases(effects, phases, invalid, 1, invalid_work)).kind ==
+        RegisterUseError::kInvalidGraph);
+    phases.nodes[0].successors[1].target = {4};
+    Check(std::get<RegisterUseFailure>(
+        RegisterSsa::BuildPhases(effects, phases, offsets, 1, invalid_work)).kind ==
+        RegisterUseError::kInvalidGraph);
+  }
   // Two-entry SCC: neither cyclic block dominates the other.
   const auto irreducible = build(Body(
       {0x60, 0, 0x4f, 7, 0x45, 1, 0, 0x4d, 2, 0x45, 0, 1, 0x4f, 0xf8, 0x64}));

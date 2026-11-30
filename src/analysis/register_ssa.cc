@@ -129,25 +129,27 @@ RegisterSsa::Build(const abc::MethodBody& body, const NormalFlow& graph,
                    std::uint64_t frame_size, IdfQuota& quota,
                    IdfBudget budget,
                    std::span<const SemanticInstruction> semantics) {
-  return BuildImpl(&body, graph, frame_size, quota, budget, semantics, {});
+  return BuildImpl(&body, detail::RegisterFlow{graph}, frame_size, quota, budget, semantics, {});
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildSites(std::span<const RegisterSite> sites, const NormalFlow& graph,
                        std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget, SsaPlacement placement) {
-  return BuildImpl(nullptr, graph, frame_size, quota, budget, {}, sites, placement);
+  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, quota, budget, {}, sites, placement);
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
-RegisterSsa::BuildImpl(const abc::MethodBody* body, const NormalFlow& graph,
+RegisterSsa::BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
+    std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget) {
+  return BuildImpl(nullptr, detail::RegisterFlow{graph, site_offsets}, frame_size, quota, budget, {}, sites);
+}
+std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
+RegisterSsa::BuildImpl(const abc::MethodBody* body, const detail::RegisterFlow& graph,
     std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget,
     std::span<const SemanticInstruction> semantics,
     std::span<const RegisterSite> sites, SsaPlacement placement) {
   try {
     Builder builder{body, graph, frame_size, quota, budget, semantics, sites, placement};
-    auto used = body
-        ? RegisterUses::Build(*body, graph, frame_size, quota,
-                             {builder.memory.Available()}, semantics)
-        : RegisterUses::BuildSites(sites, graph, frame_size, quota,
-                                  {builder.memory.Available()});
+    auto used = RegisterUses::BuildImpl(body, graph, frame_size, quota,
+        {builder.memory.Available()}, semantics, sites);
     if (const auto* error = std::get_if<RegisterUseFailure>(&used))
       return *error;
     const auto& uses = std::get<RegisterUses>(used);
@@ -156,7 +158,7 @@ RegisterSsa::BuildImpl(const abc::MethodBody* body, const NormalFlow& graph,
     DominatorTree tree;
     std::optional<Builder::Retained> tree_bytes;
     {
-      builder.Charge(graph.blocks.size());
+      builder.Charge(graph.Size());
       auto indexed =
           IdfIndex::Build(graph, {}, {builder.memory.Available()}, &tree);
       if (const auto* error = std::get_if<IdfError>(&indexed)) return *error;
