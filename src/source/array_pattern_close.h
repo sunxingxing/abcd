@@ -22,6 +22,11 @@ struct ArrayCloseInput {
   std::span<const ArrayPatternAlias> abrupt_aliases;
 };
 
+struct ArrayCloseExitDifference {
+  std::size_t instruction;
+  abc::RegisterId slot;
+};
+
 struct ArrayCloseProof {
   std::size_t end;
   // Internal close catches. The caller separately owns the context catch.
@@ -31,6 +36,8 @@ struct ArrayCloseProof {
   std::vector<abc::RegisterId> removed_writes;
   // A throw may replace a version still needed by the normal continuation.
   std::vector<abc::RegisterId> normal_writes;
+  // Normal routes bypassing the retained entry compare at their true exit.
+  std::vector<ArrayCloseExitDifference> exit_differences;
 };
 
 // Replay IteratorClose outcomes and the enclosing array-pattern handler.

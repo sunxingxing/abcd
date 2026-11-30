@@ -80,6 +80,15 @@ well as the original throw taking priority. The anchor keeps its original
 opcode, size and source PC. The lifter requires a matching fallthrough anchor
 and assigns the certified protocol effects.
 
+A normal close route can reach a later continuation after performing its own
+register transfers. Replay the retained prefix from the state left by the
+native pattern, and require it to reach that same continuation using only
+nonthrowing scalar operations and control. The original exit liveness must
+show that any differing slot is dead there. Accumulator differences use the
+same deadness walk as the retained entry. Abrupt routes keep their original
+dispatch and frame checks. This uses the existing liveness solution and
+preserves the original contiguous fold.
+
 Exit liveness tracks normal and exceptional writes separately. An exceptional
 edge sees the frame before a potentially throwing instruction writes its
 result. The incoming single-entry corridor establishes exact identities for

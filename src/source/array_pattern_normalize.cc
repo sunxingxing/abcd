@@ -37,6 +37,7 @@ struct PatternMatch {
   std::vector<abc::RegisterId> registers;  // Protocol registers (with iterator).
   std::vector<abc::RegisterId> normal_writes;
   std::vector<abc::RegisterId> normal_bindings;
+  std::vector<ArrayCloseExitDifference> close_exit_differences;
   std::size_t close = 0;
 };
 struct ReplayContext {
@@ -374,12 +375,14 @@ class PatternParser {
     // and cannot invalidate the external version saved before that failure.
     std::erase_if(abrupt_aliases_, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
     const auto& dispatch = Dispatch();
-    const auto proof = ProveArrayPatternClose(body_, frame_, names_, dispatch,
+    auto proof = ProveArrayPatternClose(body_, frame_, names_, dispatch,
         {next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, normal, abrupt, abrupt_aliases_},
         replay_->memory.Available());
     Require(proof.has_value());
     for (const auto reg : proof->removed_writes) Use(reg);
     NormalWrites(match, proof->normal_writes);
+    for (const auto& difference : proof->exit_differences) Use(difference.slot);
+    match.close_exit_differences = std::move(proof->exit_differences);
     match.regions.insert(match.regions.end(), proof->regions.begin(), proof->regions.end());
     next_ = proof->end;
   }
@@ -711,6 +714,14 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
             remaining_live &= ~(std::uint32_t{1} << r);
         }
         if (remaining_live) continue;
+        const bool mixed_exit = std::any_of(match.close_exit_differences.begin(), match.close_exit_differences.end(),
+            [&](const auto& difference) {
+              const auto slot = std::find(match.registers.begin(), match.registers.end(), difference.slot);
+              Require(slot != match.registers.end() && difference.instruction < live.size());
+              const auto bit = std::uint32_t{1} << (slot - match.registers.begin());
+              return (live[difference.instruction] & bit) != 0;
+            });
+        if (mixed_exit) continue;
         bool dead = true;
         for (std::size_t r = 0; r < body.tries.size() && dead; ++r) {
           if (consumed[r]) continue;
