@@ -525,6 +525,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/grouping_bytecode_test.py)
     add_test(NAME isa_deprecated_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/deprecated_variants_test.py)
+    set_tests_properties(isa_deprecated_evidence_test PROPERTIES
+      ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_current_evidence_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/current_variants_test.py)
     add_test(NAME isa_property_evidence_test COMMAND ${Python3_EXECUTABLE}

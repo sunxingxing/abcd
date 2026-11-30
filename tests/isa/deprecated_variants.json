@@ -10391,6 +10391,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10404,6 +10408,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10425,6 +10433,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10438,6 +10450,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10556,6 +10572,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10569,6 +10589,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10590,6 +10614,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10603,6 +10631,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10721,6 +10753,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10734,6 +10770,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10755,6 +10795,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10768,6 +10812,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10886,6 +10934,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10899,6 +10951,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,
@@ -10920,6 +10976,10 @@
                   {
                     "domain": "abcd::analysis::InternalValueReason",
                     "value": 6
+                  },
+                  {
+                    "domain": "abcd::analysis::InternalValueInput",
+                    "value": 4
                   }
                 ],
                 "causes_truncated": false,
@@ -10933,6 +10993,10 @@
                     4,
                     5
                   ],
+                  "input": {
+                    "kind": 4,
+                    "register": 1
+                  },
                   "observer_instruction": 2,
                   "producer_kind": 0,
                   "read_ordinal": 1,

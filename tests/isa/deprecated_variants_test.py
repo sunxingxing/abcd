@@ -4,6 +4,7 @@ import argparse
 from functools import lru_cache
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,7 +15,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'tests/support/abc'))
 import builder
-BUILD = ROOT/'build/regression'
+BUILD = Path(os.environ.get('ABCD_ISA_BUILD', ROOT/'artifacts/build/release'))
 
 def run(args):
     return subprocess.run([str(a) for a in args], capture_output=True, text=True,
@@ -92,7 +93,7 @@ def measure(path, temp):
     manifests = []
     for flag, options in [('language_source_v10', [])]:
         out = temp/flag
-        result = run([BUILD/'abc_structure', path, out, '--value-source', *options])
+        result = run([BUILD/'abc_structure', path, out, '--debug-artifacts', *options])
         assert result.returncode == 0, (path, result.stderr)
         manifest = out/'manifest.json'
         assert json.loads(manifest.read_text())['source_contract'] == 'language_source_v10'
@@ -139,6 +140,8 @@ def evidence(name):
             'lowering': citation(aot, r'void SlowPathLowering::Lower\(GateRef gate\)')},
         'all_path_non_executable': False,
         'encoding_profiles': [{'profile': PROFILES[p], 'version': list(p.value)} for p in builder.Profile],
+        # This label describes the archived baseline. Tests compare the
+        # now-admitted older profiles with the checked 12.0.6 semantics.
         'profile_semantics': '9/11.0.2 decode only (kUnsupportedProfile); 12.0.2/12.0.6/13.0.1/24 use pinned semantic adapters; no historical frontend-emission claim',
         'execution': {'status': 'not_run', 'reason': 'No ark_js_vm in the pinned DevEco SDK or PATH. ark_aot_compiler is a compiler, not a JS execution oracle.',
             'fixture_scope': 'Initialized scalar v0 and valid container/pool references only. Environment/call/iterator/generator/class/home-object/module operations additionally need their actual dynamic inputs/protocols; no execution validity or source equivalence inferred.'}}
@@ -201,6 +204,8 @@ class Deprecated(unittest.TestCase):
                 self.assertEqual(s['evidence'], evidence(s['name']))
                 self.assertFalse(s['evidence']['all_path_non_executable'])
                 self.assertEqual(len(s['measurements']), 6)
+                pinned = next(e for e in s['measurements']
+                              if e['profile'] == PROFILES[builder.Profile.DYNAMIC1206])
                 for e, profile in zip(s['measurements'], builder.Profile):
                     path = FIX/e['path']
                     self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), e['sha256'])
@@ -224,12 +229,14 @@ class Deprecated(unittest.TestCase):
                     row = hit[0]
                     self.assertEqual(row['decode'], 'ok')
                     self.assertEqual(row['profile'], e['profile'])
-                    for key in ('encoding', 'operands', 'pc', 'lift', 'recovery'):
+                    for key in ('encoding', 'operands', 'pc'):
                         self.assertEqual(row[key], e[key], (s['name'], profile, key))
+                    historical = profile in (builder.Profile.DYNAMIC9, builder.Profile.DYNAMIC1102)
+                    expected = pinned if historical else e
+                    for key in ('lift', 'recovery'):
+                        self.assertEqual(row[key], expected[key], (s['name'], profile, key))
                     self.assertNotIn('non_executable', row['lift'])
-                    if profile in (builder.Profile.DYNAMIC9, builder.Profile.DYNAMIC1102):
-                        self.assertEqual(row['lift']['cause']['value'], 0)  # kUnsupportedProfile
-                    elif row['lift']['status'] == 'refused':
+                    if row['lift']['status'] == 'refused':
                         self.assertEqual(row['lift']['cause']['value'], 1)  # kUnsupportedInstruction
 
     def test_abc_decode_all(self):

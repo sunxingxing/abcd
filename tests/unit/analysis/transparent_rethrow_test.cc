@@ -99,7 +99,7 @@ int main() {
   // Profile capability table rows (abc/profile_capabilities.h).
   static_assert(abc::HasPinnedRuntimeSemantics(abc::ProfileId::kDynamic2400));
   static_assert(abc::HasPinnedRuntimeSemantics(abc::ProfileId::kDynamic1301));
-  static_assert(!abc::HasPinnedRuntimeSemantics(abc::ProfileId::kDynamic9));
+  static_assert(abc::HasPinnedRuntimeSemantics(abc::ProfileId::kDynamic9));
   static_assert(abc::HasPinnedRuntimeSemantics(abc::ProfileId::kDynamic1102));
   static_assert(!abc::CapabilitiesOf(abc::ProfileId::kStatic0107).container_decoding);
   static_assert(abc::CapabilitiesOf(abc::ProfileId::kDynamic1206).literal_arrays_in_header);

@@ -121,11 +121,14 @@ probe includes the fixed-size `non_executable` witness on its refusal row.
 ## Deprecated-profile evidence
 
 `deprecated_variants.json` records all 47 deprecated variants across the six
-explicit `builder.Profile` layouts. Run `ctest --test-dir build/regression -R
+explicit `builder.Profile` layouts. Run `ctest --test-dir artifacts/build/release -R
 isa_deprecated_evidence_test --output-on-failure`; regenerate the 282 ABCs and
 measurements with `python3 tests/isa/deprecated_variants_test.py --generate`.
 The test cross-checks SDK `ark_disasm`, `abc_decode`, and production per-op raw
-lifting/recovery. The registry's Unmeasured assertion does not grant support;
+lifting/recovery. For ABC `9.0.0.0` and `11.0.2.0`, it compares the live lift
+and recovery results with the checked `12.0.6.0` results for the shared
+encodings. The older profiles' recorded semantic refusals document the original
+measurement. The registry's Unmeasured assertion does not grant support;
 the matrix classifies each real `(profile, variant)` observation separately.
 No runtime pass is claimed. Handler, baseline and AOT metadata citations and
 known path differences are in
