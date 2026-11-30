@@ -1,8 +1,14 @@
 #ifndef ABCD_SOURCE_CLASS_PROTOTYPE_H_
 #define ABCD_SOURCE_CLASS_PROTOTYPE_H_
+#include <algorithm>
+#include <string_view>
 #include "abcd/analysis/value_ir.h"
 #include "expression_constants.h"
 namespace abcd::source {
+template<class Char>
+bool IsClassPrototypeKey(std::basic_string_view<Char> text) {
+  return std::ranges::equal(text, std::string_view{"prototype"});
+}
 // Conditional key obligation: named access uses its own NameId; computed
 // access uses the actual SSA String producer's TextId. Never infer a key from
 // a value domain, compiler layout, class name or printed source.

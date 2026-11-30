@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 私有类的直接使用（2026-12-01）
+
+- **首个剩余事实。** `yocto-queue`（record `98993`，method `99298`）的
+  PC 72 直接读取 PC 61 创建的类，文件中的键为 `prototype`。其余直接使用的
+  私有名安装顺序已覆盖。正常源码入口的诊断从
+  `kUnprovedPrivateNameObservers` 收窄为 `kUnprovedPrivateNameMemberEffects`。
+  原型下游的成员定义、别名逃逸和间接槽写入仍待证明。
+- **共享机制。** 在同一次原始寄存器 SSA 枚举直接使用，槽 SSA 批量验证安装
+  顺序。混合 Phi 沿已有定义和输入反向传播一次，保留受影响类的未证明使用。
+  普通和计算属性键沿原语义分辨并共用 `prototype` 键校验。图和 SSA 求解
+  次数均未增加。
+- **反例及验收。** 11 项定向 Release CTest 通过。命名键、计算字符串键、安装后
+  读取、其他直接使用和混合 Phi 覆盖原始准备层。真实文件副本把 PC 72 换成
+  另一个有效键，仍停在直接观察。O0/O2 夹具仍停在直接观察，其词法槽写入
+  尚需捕获和作用域证明。
+- **逐记录对照。** 一致重建后，1/8 worker 的 257 条状态、245 份完整源码和 23 个
+  阶段调用与校验计数一致。诊断只改变目标记录。候选峰值 RSS 分别为
+  47,841,280 和 66,322,432 B。该记录仍未输出私有字段源码。
+
+[私有名设计](private-names.md) ·
+[直接使用和导出证据](../../../artifacts/decompile/repo-dynamic-097-private-class-uses-verified/compare.txt)
+
 ## 外部动态语料 · f0944 录音模型的字面量实参（2026-12-01）
 
 - **首个失败事实。** `40747/MicLoopAudioCaptureModel`（方法 `41189`）与

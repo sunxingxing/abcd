@@ -6,6 +6,8 @@
 #include <new>
 #include <stdexcept>
 #include "abcd/abc/call_type.h"
+#include "../abc/metadata_cursor.h"
+#include "class_prototype.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -28,6 +30,31 @@ bool HasPrivateNameCandidate(const corpus::AbcFile& file, const abc::Header& hea
   const auto* buffer = std::get_if<abc::PrivateClassBuffer>(&layout);
   return buffer && std::holds_alternative<analysis::PrivateNameWindow>(
       analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains));
+}
+
+bool HasOnlyClassPrototypeReads(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method,
+    std::span<const PrivateClassDirectUse> reads, analysis::SemanticBudget budget) {
+  std::optional<abc::PoolIndex> checked;
+  for (const auto& read : reads) {
+    if (budget.work == 0 || !read.prototype_key) return false;
+    --budget.work;
+    if (read.prototype_key == checked) continue;
+    const auto resolved = abc::ResolvePoolReference(file,header,index,method,
+        *read.prototype_key,abc::PoolEntityKind::kString);
+    const auto* pool = std::get_if<abc::PoolReference>(&resolved);
+    if (!pool) return false;
+    abc::MetadataCursor cursor(file,pool->offset.value,header.file_size);
+    std::uint32_t units = 0;
+    std::size_t spent = 0;
+    const auto text = abc::ReadMetadataString(&cursor,&units,&spent,budget.bytes/2);
+    const auto* spelling = std::get_if<std::string>(&text);
+    if (!spelling || spelling->size() > budget.work ||
+        !IsClassPrototypeKey(std::string_view{*spelling})) return false;
+    budget.work -= spelling->size();
+    checked = read.prototype_key;
+  }
+  return true;
 }
 
 // The normal reaching-cell proof needs an acyclic activation order. When
@@ -175,11 +202,17 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
           cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
-        // Explicit module stores are only some of the uses of the class.
-        // Keep the refusal until aliases and earlier observers are covered.
-        if (site && HasPrivateNameCandidate(file,header,index,method.offset,*site,{bytes,budget.work}))
-          failure->kind = site->module_stores.empty() ? analysis::SemanticError::kUnprovedPrivateNameLifetime
-                                                    : analysis::SemanticError::kUnprovedPrivateNameObservers;
+        if (site && HasPrivateNameCandidate(file,header,index,method.offset,*site,{bytes,budget.work})) {
+          failure->kind = analysis::SemanticError::kUnprovedPrivateNameLifetime;
+          if (!site->module_stores.empty()) {
+            failure->kind = analysis::SemanticError::kUnprovedPrivateNameObservers;
+            // Direct receiver uses are covered. Values obtained through the
+            // prototype still need independent member/escape verification.
+            if (HasOnlyClassPrototypeReads(file,header,index,method.offset,
+                cleanup->Proof().PrivateClassUsesAt(site->class_site),{bytes,budget.work}))
+              failure->kind = analysis::SemanticError::kUnprovedPrivateNameMemberEffects;
+          }
+        }
       }
       return FunctionFileFailure{*error};
     }

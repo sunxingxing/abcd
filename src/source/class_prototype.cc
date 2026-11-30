@@ -12,10 +12,12 @@ bool HasClassPrototypeKey(const ClassPrototypeRead& site, ExpressionConstants co
   const auto& constant = constants.operations[id.value];
   if (site.key) {
     const auto* text = std::get_if<TextId>(&constant);
-    return text && text->value < constants.text_count && text->value < texts.size() && texts[text->value] == u"prototype";
+    return text && text->value < constants.text_count && text->value < texts.size() &&
+        IsClassPrototypeKey(std::u16string_view{texts[text->value]});
   }
   const auto* name = std::get_if<NameId>(&constant);
-  return name && name->value < constants.name_count && name->value < names.size() && names[name->value] == u"prototype";
+  return name && name->value < constants.name_count && name->value < names.size() &&
+      IsClassPrototypeKey(std::u16string_view{names[name->value]});
 }
 std::variant<ClassPrototypeReads, ClassPrototypeError> FindClassPrototypeReads(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
