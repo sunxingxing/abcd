@@ -694,6 +694,13 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       analysis::FunctionCreationSites::Build(file, header, index, lookup, {}, &instructions));
   Check(sites.Work() < direct_classes.Work() && functions.Work() < direct_functions.Work());
   Check(functions.Size() == direct_functions.Size());
+  for (std::uint32_t i = 0; i < index.methods.size(); ++i) {
+    Check(direct_functions.InstructionCount({i}) == 0);
+    const auto& code = index.methods[i].code;
+    if (!code) { Check(functions.InstructionCount({i}) == 0); continue; }
+    const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *code));
+    Check(functions.InstructionCount({i}) == body.instructions.size());
+  }
   for (std::uint32_t i = 0; i < functions.Size(); ++i) {
     const auto& a = *functions.At({i});
     const auto& b = *direct_functions.At({i});
@@ -706,6 +713,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
   const auto replayed = std::get<analysis::FunctionCreationSites>(
       analysis::FunctionCreationSites::Build(file, other_header, index, lookup, {}, &instructions));
   Check(replayed.Work() == direct_functions.Work());
+  Check(replayed.InstructionCount({0}) == 0);
   const auto range = sites.Find({kMember});
   Check(range.count == 1 && sites.Find({kConstructor}).count == 0);
   const auto* site = sites.At(range.first);

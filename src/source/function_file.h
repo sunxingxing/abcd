@@ -59,6 +59,7 @@ enum class FunctionBodyMode : std::uint8_t { kOriginal, kCleanupEntry, kSelectRe
     analysis::SemanticBudget budget = {}, const RecordModuleContext* modules = nullptr,
     const FunctionContext* owner = nullptr, const ParentModuleInput* modules_input = nullptr,
     FunctionBodyMode body_mode = FunctionBodyMode::kOriginal,
-    const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr);
+    const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr,
+    std::uint32_t instruction_count_hint = 0);
 }  // namespace abcd::source
 #endif

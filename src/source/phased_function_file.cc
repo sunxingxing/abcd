@@ -46,7 +46,7 @@ std::variant<std::uint64_t, ForOfPlacementFailure> FilePhasedFunction::RetryIter
     const TreeCensusFailure& census, analysis::SemanticBudget budget) {
   const auto bytes = storage_->phases.AllocatedBytes();
   const auto work = storage_->phases.Work();
-  auto result = storage_->phases.RetryIteratorContinuation(storage_->body,census,budget);
+  auto result = storage_->phases.RetryIteratorContinuation(Body(), census, budget);
   storage_->bytes += storage_->phases.AllocatedBytes() - bytes;
   storage_->work += storage_->phases.Work() - work;
   return result;
@@ -56,7 +56,7 @@ const abc::MethodBody& FilePhasedFunction::Body() const {
   return storage_->body;
 }
 const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
-  return storage_->original ? *storage_->original : storage_->body;
+  return storage_->original ? *storage_->original : Body();
 }
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
 std::shared_ptr<const PhasedParameterDefaults> FilePhasedFunction::ParameterDefaults() const { return storage_->parameter_defaults; }
@@ -145,7 +145,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     const FunctionContext& context, analysis::SemanticBudget budget, const PhasedModuleBinding* modules,
     InputCaptureMode mode, const ParentModuleInput* parent_modules, const InheritedModuleInput* inherited,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
-    const SendableClassSlots* sendable_slots, analysis::EntryFrameCount entry_frames) {
+    const SendableClassSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
+    std::uint32_t instruction_count_hint) {
   try {
     auto left = budget;
     const auto admit = [&](std::size_t count, std::size_t width = 1) {
@@ -183,7 +184,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         method.code->arguments, abc::DecodeCallFlags(call.value)));
     Require(frame == context.Frame(), Error::kFrame);
     step(method.code->instruction_bytes);
-    auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code, {left.bytes}));
+    auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code,
+        {left.bytes, instruction_count_hint}));
     arena(body.instructions); arena(body.tries); arena(body.handlers);
     std::optional<abc::MethodBody> original;
     std::vector<abc::CodeOffset> source_pcs;
@@ -525,6 +527,18 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto& states = std::get<analysis::ModuleInitialization>(creations);
     admit(states.allocated_bytes, 1); step(states.work);
     Require(!file.CheckUnchanged(), Error::kChanged);
+    if (phases.ForOfInput()) {
+      // The sealed protocol owns the identical working body already used by
+      // Body(). An independently normalized original snapshot remains owned.
+      const auto release = [&]<class T>(std::vector<T>& items) {
+        const auto bytes = items.capacity() * sizeof(T);
+        std::vector<T>{}.swap(items);
+        left.bytes += bytes;
+      };
+      release(body.instructions);
+      release(body.tries);
+      release(body.handlers);
+    }
     auto storage = std::make_unique<Storage>(Storage{std::move(body), std::move(original), std::move(phases), std::move(parameter_defaults),
         std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
         budget.bytes - left.bytes, budget.work - left.work});

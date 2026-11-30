@@ -10,7 +10,8 @@ namespace abcd::analysis {
 
 CreationSiteInstructions::CreationSiteInstructions(CreationSiteInstructions&& other) noexcept
     : file_(std::exchange(other.file_, nullptr)), header_(other.header_), index_(other.index_),
-      functions_(std::move(other.functions_)), classes_(std::move(other.classes_)) {}
+      functions_(std::move(other.functions_)), classes_(std::move(other.classes_)),
+      instruction_counts_(std::move(other.instruction_counts_)) {}
 
 std::variant<FunctionSiteAction, CreationError> LiftFunctionSiteAction(
     const abc::DecodedInstruction& instruction) {
@@ -47,6 +48,10 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
       budget.work -= count;
       return true;
     };
+    if (charge(index.methods.size(), sizeof(std::uint32_t))) {
+      result.instruction_counts_.resize(index.methods.size());
+      if (!charge(result.instruction_counts_.capacity() - index.methods.size(), sizeof(std::uint32_t))) return {};
+    }
     const auto append = [&](auto& rows, const auto& row) {
       if (rows.size() == rows.capacity()) {
         // A sparse census owns only creation sites. On growth both buffers
@@ -68,12 +73,14 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
       if (!work(1)) return {};
       if (!method.code) continue;
       if (!work(method.code->instruction_bytes)) return {};
+      std::uint32_t instruction_count = 0;
       const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
       const auto failure = abc::VisitMethodInstructions(
           file, header.profile, *method.code, {budget.bytes},
           [&](const abc::BodyInstruction& instruction, std::size_t scratch,
               std::size_t& decoder_limit) {
             if (!work(1)) return false;
+            ++instruction_count;
             const auto lifted_function = LiftFunctionSiteAction(instruction.decoded);
             const auto* function_action = std::get_if<FunctionSiteAction>(&lifted_function);
             if (!function_action &&
@@ -97,6 +104,8 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
             return true;
           });
       if (failure) return {};
+      if (!result.instruction_counts_.empty())
+        result.instruction_counts_[&method - index.methods.data()] = instruction_count;
     }
     if (file.CheckUnchanged()) return {};
     return result;

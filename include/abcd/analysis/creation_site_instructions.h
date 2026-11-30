@@ -44,6 +44,9 @@ class CreationSiteInstructions {
                              const abc::MetadataIndex&) const;
   [[nodiscard]] std::span<const FunctionSiteInstruction> Functions() const { return functions_; }
   [[nodiscard]] std::span<const ClassSiteInstruction> Classes() const { return classes_; }
+  // Indexed by the exact immutable MetadataIndex method order. A zero count
+  // is absent and never authorizes or replaces instruction decoding.
+  [[nodiscard]] std::span<const std::uint32_t> InstructionCounts() const { return instruction_counts_; }
 
  private:
   CreationSiteInstructions(const corpus::AbcFile& file, const abc::Header& header,
@@ -54,6 +57,7 @@ class CreationSiteInstructions {
   const abc::MetadataIndex* index_;
   std::vector<FunctionSiteInstruction> functions_;
   std::vector<ClassSiteInstruction> classes_;
+  std::vector<std::uint32_t> instruction_counts_;
 };
 
 }  // namespace abcd::analysis

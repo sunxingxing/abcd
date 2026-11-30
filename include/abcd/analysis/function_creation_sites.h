@@ -70,6 +70,9 @@ class FunctionCreationSites {
   [[nodiscard]] bool HasOpenLiteralTargets(abc::EntityOffset creator) const;
   [[nodiscard]] std::size_t OpenLiteralCreatorCount() const { return open_literal_creators_.size(); }
   [[nodiscard]] bool HasCreations(abc::EntityOffset creator) const;
+  [[nodiscard]] std::uint32_t InstructionCount(abc::MethodPosition method) const {
+    return method.value < instruction_counts_.size() ? instruction_counts_[method.value] : 0;
+  }
   [[nodiscard]] std::size_t Size() const { return sites_.size(); }
   [[nodiscard]] const FunctionCreationSite* At(FunctionSiteId site) const {
     return site.value < sites_.size() ? &sites_[site.value] : nullptr;
@@ -77,7 +80,8 @@ class FunctionCreationSites {
   [[nodiscard]] std::size_t AllocatedBytes() const {
     return sizeof(*this) + sites_.capacity() * sizeof(FunctionCreationSite) +
            creator_order_.capacity() * sizeof(FunctionSiteId) +
-           open_literal_creators_.capacity() * sizeof(abc::EntityOffset);
+           open_literal_creators_.capacity() * sizeof(abc::EntityOffset) +
+           instruction_counts_.capacity() * sizeof(std::uint32_t);
   }
   [[nodiscard]] std::uint64_t Work() const { return work_; }
  private:
@@ -85,6 +89,7 @@ class FunctionCreationSites {
   std::vector<FunctionCreationSite> sites_;
   std::vector<FunctionSiteId> creator_order_;  // Sorted by (creator, pc, property).
   std::vector<abc::EntityOffset> open_literal_creators_;
+  std::vector<std::uint32_t> instruction_counts_;
   std::uint64_t work_ = 0;
 };
 }  // namespace abcd::analysis

@@ -182,6 +182,13 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
     return Failure(BodyError::kResourceLimit);
   boundaries.resize(word_count);
   MethodBody body;
+  if (!visit && budget.instruction_count_hint && budget.instruction_count_hint <= code.instruction_bytes &&
+      budget.instruction_count_hint <= (budget.bytes - live) / sizeof(BodyInstruction)) {
+    body.instructions.reserve(budget.instruction_count_hint);
+    if (body.instructions.capacity() > (budget.bytes - live) / sizeof(BodyInstruction))
+      return Failure(BodyError::kResourceLimit);
+    live += body.instructions.capacity() * sizeof(BodyInstruction);
+  }
   // Census validates branch destinations without retaining decoded operands.
   struct Branch {
     CodeOffset source;

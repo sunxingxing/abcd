@@ -191,6 +191,21 @@ void VisitsInstructionsWithoutMaterializingBody() {
   const std::uint8_t bad_handler[]{0, 2, 1, 0, 1, 2};
   Fails(scan(branch, visited, bad_handler), BodyError::kExceptionBoundary);
 }
+
+void UsesCensusForExactAllocation() {
+  constexpr std::uint32_t count = 201;
+  std::vector<std::uint8_t> code(count, 0xd5);  // nop
+  code.back() = static_cast<std::uint8_t>(Opcode::kRETURN);
+  const auto geometric = std::get<MethodBody>(Decode(code));
+  constexpr std::size_t budget = count * sizeof(BodyInstruction) + 1024;
+  Fails(Decode(code, {}, 0, 1, 0, {budget}), BodyError::kResourceLimit);
+  const auto sized = std::get<MethodBody>(Decode(code, {}, 0, 1, 0, {budget, count}));
+  Check(sized.instructions.size() == count && sized.instructions.capacity() < geometric.instructions.capacity());
+  const auto low_hint = std::get<MethodBody>(Decode(code, {}, 0, 1, 0, {BodyBudget{}.bytes, 1}));
+  Check(low_hint.instructions.size() == count && low_hint.instructions.back().offset.value == count - 1);
+  const std::uint8_t interior[]{0x4d, 1, 0x64};
+  Fails(Decode(interior, {}, 0, 1, 0, {budget, 2}), BodyError::kBranchBoundary);
+}
 }  // namespace
 
 int main() {
@@ -198,4 +213,5 @@ int main() {
   PreservesExceptionOrderAndChecksRanges();
   HandlesGrowingMethodsAndBudgets();
   VisitsInstructionsWithoutMaterializingBody();
+  UsesCensusForExactAllocation();
 }

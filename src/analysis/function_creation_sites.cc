@@ -267,6 +267,21 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
       const auto& x = result.sites_[a.value]; const auto& y = result.sites_[b.value];
       return std::tuple{x.creator, x.pc, x.property} < std::tuple{y.creator, y.pc, y.property};
     });
+    // Reuse the sizing result after admitting every required occurrence index.
+    // It does not affect semantic admission or the fallback index route.
+    if (instructions) {
+      const auto counts = instructions->InstructionCounts();
+      const auto available = scan.Bytes() / sizeof(std::uint32_t);
+      if (!counts.empty() && counts.size() <= available && counts.size() <= scan.Work()) {
+        try {
+          std::vector<std::uint32_t> exact(counts.begin(), counts.end());
+          if (exact.capacity() <= available) {
+            scan.Step(counts.size());
+            result.instruction_counts_ = std::move(exact);
+          }
+        } catch (const std::bad_alloc&) { }
+      }
+    }
     result.work_ = allowance.work - scan.Work();
     return result;
   } catch (const FunctionSiteFailure& failure) { return failure;
