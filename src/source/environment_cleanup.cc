@@ -63,6 +63,19 @@ const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
   return names ? std::get_if<CreatePrivateNames>(names) : nullptr;
 }
 
+abc::CodeOffset FrameAllocationSite(const ExceptionFlow& flow, const EnvironmentFrames& frames,
+    EnvironmentFrameId frame) {
+  const auto& push = std::get<EnvironmentFramePush>(frames.Definition(frame));
+  return flow.instructions[flow.nodes[push.phase.value].instruction.value].pc;
+}
+
+bool UsesPrivateWindow(std::span<const PrivateSlotUse> accesses, std::optional<abc::CodeOffset> allocation,
+    const PrivateNameWindow& window) {
+  const auto end = std::size_t{window.first.value} + window.fields + window.methods + window.instance_brand.has_value();
+  const auto use = std::ranges::lower_bound(accesses, PrivateSlotUse{allocation, window.first.value});
+  return use != accesses.end() && use->first == allocation && use->second < end;
+}
+
 struct PrivateClassUses {
   std::vector<PrivateNameClassObservation> observations;
   std::vector<ExceptionNodeId> class_module_stores;
@@ -485,10 +498,12 @@ PrivateClassUses FindClassUses(
 std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flow,
     const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
     std::size_t creation_count, std::size_t module_stores,
-    std::vector<PrivateClassDirectUse>& direct_uses, Quota& quota) {
+    std::vector<PrivateClassDirectUse>& direct_uses, PrivateNameDirectEffects& direct_effects, Quota& quota) {
   struct Site { ExceptionNodeId before; abc::CodeOffset allocation; const PushEnvironment* frame; };
   std::vector<Site> sites;
+  std::vector<EnvironmentFrameId> tracked_frames;
   quota.Reserve(sites,creation_count);
+  quota.Reserve(tracked_frames,creation_count);
   std::size_t slot_count = 0;
   for (const auto& observation : frames.Observations()) {
     quota.Step();
@@ -504,6 +519,9 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     slot_count += frame->slots;
     Require(sites.size() < creation_count,Error::kOwnership);
     sites.push_back({observation.phase,flow.instructions[push.instruction.value].pc,frame});
+    const auto owner = frames.After(*allocation);
+    Require(owner.has_value(),Error::kOwnership);
+    tracked_frames.push_back(*owner);
   }
   if (sites.empty()) return {};
   std::vector<EnvironmentSlotCheck> checks;
@@ -512,6 +530,24 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   for (const auto& site : sites)
     for (std::uint16_t slot = 0; slot < site.frame->slots; ++slot)
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
+  const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
+  std::ranges::sort(tracked_frames,ordered);
+  // Ordinary accesses ask the same slot solve whether a private installation
+  // may already have occurred in the selected instance. Unknown selectors
+  // supply no fresh-generation fact, even if their raw slot number is known.
+  for (const auto& observation : frames.Observations()) {
+    quota.Step();
+    const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observation.operation);
+    if (!access || access->kind == EnvironmentFrameAccessKind::kPrivateName) continue;
+    const auto owner = observation.ancestor;
+    const auto& identity = frames.Definition(owner.frame);
+    if (std::holds_alternative<EnvironmentFrameEntry>(identity)) continue;
+    if (owner.depth.value || !std::holds_alternative<EnvironmentFramePush>(identity)) {
+      quota.Append(direct_effects.accesses,PrivateSlotUse{{},access->address.slot.value});
+    } else if (std::binary_search(tracked_frames.begin(),tracked_frames.end(),owner.frame,ordered)) {
+      quota.Append(checks,EnvironmentSlotCheck{observation.phase,{access->address.depth.value},access->address.slot});
+    }
+  }
   auto class_uses = FindClassUses(flow,frames,before,module_stores,quota);
   using MemberStore = PrivateClassUses::MemberStore;
   std::vector<MemberStore> stored_members;
@@ -519,7 +555,6 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     quota.Step();
     if (use.retained) quota.Append(stored_members,*use.retained);
   }
-  const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
   std::sort(class_uses.base_constructors.begin(),class_uses.base_constructors.end(),ordered);
   std::ranges::sort(stored_members,ordered,&MemberStore::Key);
   if (!stored_members.empty())
@@ -534,6 +569,23 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   auto writes = Take<EnvironmentSlotWrites>(
       AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
+  for (const auto& use : writes.uses) {
+    quota.Step();
+    if (use.use != EnvironmentSlotUse::kCheck || use.fresh_private_state) continue;
+    const auto& operation = flow.instructions[flow.nodes[use.phase.value].instruction.value].operation;
+    if (PrivateCreation(operation)) {
+      if (!use.slot.value) quota.Append(direct_effects.reinstalled_frames,FrameAllocationSite(flow,frames,use.frame));
+    } else {
+      quota.Append(direct_effects.accesses,PrivateSlotUse{FrameAllocationSite(flow,frames,use.frame),use.slot.value});
+    }
+  }
+  const auto order_unique = [&](auto& facts) {
+    std::ranges::sort(facts,ordered);
+    const auto duplicates = std::ranges::unique(facts,[&](const auto& a,const auto& b) { quota.Step(); return a == b; });
+    facts.erase(duplicates.begin(),duplicates.end());
+  };
+  order_unique(direct_effects.accesses);
+  order_unique(direct_effects.reinstalled_frames);
   struct ClassObservation {
     ExceptionNodeId installation;
     abc::CodeOffset pc;
@@ -844,9 +896,11 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
         result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     if (frames) {
       result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,
-                                                  result.direct_class_uses_,quota);
+          result.direct_class_uses_,result.direct_effects_,quota);
       result.bytes_ += result.private_names_.capacity()*sizeof(PrivateNamePreparation);
       result.bytes_ += result.direct_class_uses_.capacity()*sizeof(PrivateClassDirectUse);
+      result.bytes_ += result.direct_effects_.accesses.capacity()*sizeof(PrivateSlotUse) +
+          result.direct_effects_.reinstalled_frames.capacity()*sizeof(abc::CodeOffset);
       for (const auto& site : result.private_names_) {
         quota.Step(); result.bytes_ += site.direct_domains.capacity()*sizeof(ValueKinds);
         result.bytes_ += site.module_stores.capacity()*sizeof(abc::CodeOffset);
@@ -854,7 +908,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       if (captures && !result.private_names_.empty()) {
         quota.Step(result.PrepareCapturedWrites(body, flow, *frames, *captures, quota.Remaining()));
         if (result.captured_writes_)
-          result.bytes_ += result.captured_writes_->capacity() * sizeof(CapturedWrite);
+          result.bytes_ += result.captured_writes_->capacity() * sizeof(PrivateSlotUse);
       }
     }
     result.work_ = quota.Work(); return result;
@@ -873,7 +927,7 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
   try {
     quota.Step(summary->work_units);
     quota.Admit(summary->AllocatedBytes(),1);
-    std::vector<CapturedWrite> writes;
+    std::vector<PrivateSlotUse> writes;
     for (const auto& observation : frames.Observations()) {
       quota.Step();
       const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation);
@@ -902,9 +956,9 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
         const auto& identity = frames.Definition(owner->frame);
         if (std::holds_alternative<EnvironmentFrameEntry>(identity)) continue;
         std::optional<abc::CodeOffset> allocation;
-        if (const auto* push = std::get_if<EnvironmentFramePush>(&identity); push && !owner->depth.value)
-          allocation = flow.instructions[flow.nodes[push->phase.value].instruction.value].pc;
-        quota.Append(writes, CapturedWrite{allocation, write.slot.value});
+        if (!owner->depth.value && std::holds_alternative<EnvironmentFramePush>(identity))
+          allocation = FrameAllocationSite(flow,frames,owner->frame);
+        quota.Append(writes, PrivateSlotUse{allocation, write.slot.value});
       }
     }
     std::ranges::sort(writes, [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
@@ -920,15 +974,19 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
 
 bool EnvironmentCleanup::CapturesPreserve(const PrivateNamePreparation& site, const PrivateNameWindow& window) const {
   if (!captured_writes_ || PrivateNamesAt(site.installation) != &site) return false;
-  const auto first = window.first.value;
-  const auto end = std::size_t{first} + window.fields + window.methods + window.instance_brand.has_value();
   const auto writes_to = [&](std::optional<abc::CodeOffset> allocation) {
-    const auto write = std::ranges::lower_bound(*captured_writes_, CapturedWrite{allocation, first});
-    return (write != captured_writes_->end() && write->first == allocation && write->second < end) ||
+    return UsesPrivateWindow(*captured_writes_,allocation,window) ||
         (site.retained_member && std::ranges::binary_search(*captured_writes_,
-            CapturedWrite{allocation, site.retained_member->slot.value}));
+            PrivateSlotUse{allocation, site.retained_member->slot.value}));
   };
   return !writes_to({}) && !writes_to(site.allocation_site);
+}
+
+bool EnvironmentCleanup::EntryPreserves(const PrivateNamePreparation& site, const PrivateNameWindow& window) const {
+  return PrivateNamesAt(site.installation) == &site &&
+      !std::ranges::binary_search(direct_effects_.reinstalled_frames,site.allocation_site) &&
+      !UsesPrivateWindow(direct_effects_.accesses,{},window) &&
+      !UsesPrivateWindow(direct_effects_.accesses,site.allocation_site,window);
 }
 
 const PrivateNamePreparation* EnvironmentCleanup::PrivateNamesAt(abc::CodeOffset pc) const {

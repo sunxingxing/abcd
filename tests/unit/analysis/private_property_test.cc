@@ -170,6 +170,7 @@ int main() {
   Check(slot.size() == 3 && slot[0].writer == EnvironmentSlotWriter::kAllocation);
   Check(slot[1].writer == EnvironmentSlotWriter::kUnproved &&
         slot[2].writer == EnvironmentSlotWriter::kUnproved);
+  Check(slot[0].fresh_private_state && !slot[1].fresh_private_state && !slot[2].fresh_private_state);
   {
     auto merged = body;
     merged.handlers[0].offset = exit_pc;
