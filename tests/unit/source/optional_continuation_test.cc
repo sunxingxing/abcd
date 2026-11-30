@@ -11,6 +11,7 @@ using namespace abcd::source;
 namespace {
 void Check(bool value,const std::source_location at=std::source_location::current()){if(!value){std::cerr<<at.line()<<": check failed\n";std::abort();}}
 enum class Adverse { kNone,kDifferentExit,kExtraEffect,kLaterRead,kSharedEntry };
+enum class CopyTail { kNone, kEquivalent, kSharedNullRoutes, kDifferentValue, kEscapingRead };
 struct Syntax {
   FunctionTree tree{};StmtId loop,root;ExprId call;
   ExprId E(TreeExpression e){const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};tree.expressions.push_back({std::move(e),{0}});return id;}
@@ -21,26 +22,62 @@ struct Syntax {
     return S(BlockStmt{scope,first,static_cast<std::uint32_t>(children.size())});
   }
   ExprId Invoke(unsigned symbol){return E(CallExpr{E(SymbolExpr{{symbol}}),{0,0},CallReference::kValue});}
-  Syntax(unsigned count,bool nested,bool split,bool reverse,Adverse adverse=Adverse::kNone){
+  Syntax(unsigned count,bool nested,bool split,bool reverse,Adverse adverse=Adverse::kNone,
+      CopyTail copies=CopyTail::kNone, unsigned copy_count=0){
     tree.owner={0};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
     tree.parameter_scope={0};tree.body_scope={1};tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
     tree.origins={OriginalSite{{0},{0}}};tree.names={u"object",u"argument",u"tick",u"callee",u"m"};
     for(unsigned i=0;i<3;++i){tree.symbols.push_back({{0},{i},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}});tree.parameters.push_back({{i},{},false});}
     tree.symbols.push_back({{1},{3},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});
     tree.body=S(BlockStmt{{1},0,0});loop=S(LoopStmt{{}});const auto declaration=S(DeclarationStmt{{3},{}});
+    std::vector<StmtId> declarations{declaration};
+    std::optional<SymbolId> state, escaping;
+    const auto binding = [&](std::u16string_view prefix, BindingKind kind) {
+      const auto id = SymbolId{static_cast<std::uint32_t>(tree.symbols.size())};
+      const auto name = NameId{static_cast<std::uint32_t>(tree.names.size())};
+      auto spelling = std::u16string(prefix);
+      for (const char digit : std::to_string(id.value)) spelling.push_back(digit);
+      tree.names.push_back(std::move(spelling));
+      tree.symbols.push_back({{1},name,kind,DeclarationKind::kLet,NameEvidence::kSynthesized,
+          kind == BindingKind::kCompilerTemporary ? std::optional{TemporaryReason::kCrossRegionValue} : std::nullopt});
+      declarations.push_back(S(DeclarationStmt{id,{}}));
+      return id;
+    };
+    if (copies != CopyTail::kNone) state = binding(u"state", BindingKind::kLocal);
+    const auto append_tail = [&](std::vector<StmtId>& list, unsigned arm) {
+      if (!state) return;
+      auto rhs = E(TreeLiteral{IntegerLiteral{copies == CopyTail::kDifferentValue && arm == 0 ? 25 : 24}});
+      for (unsigned i = 0; i < copy_count; ++i) {
+        const auto local = binding(u"copy", BindingKind::kCompilerTemporary);
+        list.push_back(S(ExpressionStmt{E(AssignmentExpr{SymbolTarget{local},rhs})}));
+        rhs = E(SymbolExpr{local});
+        if (arm == 0 && copies == CopyTail::kEscapingRead) escaping = local;
+      }
+      list.push_back(S(ExpressionStmt{E(AssignmentExpr{SymbolTarget{*state},rhs})}));
+    };
     const auto argument=Invoke(1);tree.arguments.push_back(argument);
     call=E(CallExpr{E(SymbolExpr{{3}}),{0,1},CallReference::kGuardedMember});
     std::vector<StmtId> suffix{S(ExpressionStmt{call})};
     if(adverse==Adverse::kExtraEffect)suffix.push_back(S(ExpressionStmt{Invoke(2)}));
     if(adverse==Adverse::kLaterRead)suffix.push_back(S(ExpressionStmt{E(SymbolExpr{{3}})}));
+    append_tail(suffix, 2);
     suffix.push_back(S(ContinueStmt{loop,{}}));
     std::vector<std::pair<ExprId,StmtId>> tests;
     for(unsigned i=0;i<count;++i)for(const bool nil:{true,false}) {
+      if (copies==CopyTail::kSharedNullRoutes && !nil) continue;
       const auto reference=i==0 && nil ? E(AssignmentExpr{SymbolTarget{{3}},E(MemberExpr{E(SymbolExpr{{0}}),NameId{4}})}) : E(SymbolExpr{{3}});
       const auto literal=nil ? E(TreeLiteral{NullLiteral{}}) : E(TreeLiteral{UndefinedLiteral{}});
-      const auto condition=E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,reference,literal});
+      auto condition=E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,reference,literal});
+      if (copies==CopyTail::kSharedNullRoutes) {
+        const auto undefined=E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
+            E(SymbolExpr{{3}}),E(TreeLiteral{UndefinedLiteral{}})});
+        condition=E(LogicalExpr{TreeLogical::kOr,condition,undefined});
+      }
       const auto transfer=adverse==Adverse::kDifferentExit && i==0 && nil ? S(BreakStmt{loop,{}}) : S(ContinueStmt{loop,{}});
-      tests.emplace_back(condition,B({transfer}));
+      std::vector<StmtId> arm;
+      append_tail(arm, nil ? 0 : 1);
+      arm.push_back(transfer);
+      tests.emplace_back(condition,B(arm));
     }
     std::vector<StmtId> body;
     if(nested) {
@@ -54,8 +91,11 @@ struct Syntax {
     }
     const auto header=S(IfStmt{E(UnaryExpr{TreeUnary::kNot,Invoke(2)}),B({S(BreakStmt{loop,{}})}),{}});
     body.insert(body.begin(),header);std::get<LoopStmt>(tree.statements[loop.value].statement).body=B(body);
-    auto& function=std::get<BlockStmt>(tree.statements[tree.body.value].statement);function.first_child=static_cast<std::uint32_t>(tree.children.size());function.child_count=2;
-    tree.children.push_back(declaration);tree.children.push_back(loop);
+    declarations.push_back(loop);
+    if (state) declarations.push_back(S(ReturnStmt{E(SymbolExpr{escaping.value_or(*state)})}));
+    auto& function=std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    function.first_child=static_cast<std::uint32_t>(tree.children.size());function.child_count=static_cast<std::uint32_t>(declarations.size());
+    tree.children.insert(tree.children.end(),declarations.begin(),declarations.end());
     std::vector<std::pair<StmtId,ScopeId>> pending{{tree.body,{0}}};
     for(std::size_t at=0;at<pending.size();++at){const auto [id,scope]=pending[at];const auto& node=tree.statements[id.value].statement;
       if(const auto* block=std::get_if<BlockStmt>(&node)){tree.scopes[block->scope.value].parent=scope;for(unsigned j=0;j<block->child_count;++j)pending.emplace_back(tree.children[block->first_child+j],block->scope);}
@@ -93,6 +133,35 @@ int main(int argc,char**) {
     Syntax syntax(1,false,true,true,adverse);Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
     const auto planned=PlanNullishSyntax(syntax.tree);Check(std::holds_alternative<NullishSyntax>(planned));
     const auto& plan=std::get<NullishSyntax>(planned);Check(std::none_of(plan.statement_forms.begin(),plan.statement_forms.end(),[](auto form){return form==NullishStatementForm::kProgram;}));
+  }
+  // Compiler-private moves can use different slots on each route. The
+  // shared continuation must preserve its observable store and transfer.
+  std::uint64_t copy_work=0;
+  for (const unsigned count : {1u, 3u, 200u, 201u, 402u}) {
+    Syntax syntax(1,count==3,true,count!=1,Adverse::kNone,CopyTail::kEquivalent,count);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]==NullishStatementForm::kProgram);
+    Check(plan.statement_tail_effects[syntax.root.value].has_value());
+    if(count==201)copy_work=plan.work;
+    if(count==402)Check(plan.work<3*copy_work);
+    if(count>3)continue;
+    std::ostringstream text;
+    Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree,text)));
+    if(argc>1)std::cout<<nlohmann::json{{"copyTail",true},{"source",text.str()}}<<'\n';
+  }
+  for(const auto copies:{CopyTail::kDifferentValue,CopyTail::kEscapingRead}) {
+    Syntax syntax(1,false,true,false,Adverse::kNone,copies,2);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]!=NullishStatementForm::kProgram);
+  }
+  {
+    Syntax syntax(1,false,true,false,Adverse::kNone,CopyTail::kSharedNullRoutes,3);
+    Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+    const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+    Check(plan.statement_forms[syntax.root.value]==NullishStatementForm::kProgram);
+    Check(plan.statement_tail_effects[syntax.root.value].has_value());
   }
   // A common break is distinct from an iteration continuation and retains its span.
   {
