@@ -15,6 +15,13 @@ namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 
+bool StoredLiteralField(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
+  const auto& occurrence = graph.uses[input.value];
+  const auto* owner = std::get_if<OpId>(&occurrence.owner);
+  return occurrence.role == OperandRole::kStoredValue && owner &&
+      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner);
+}
+
 // Source ownership is a functional forest, including selected phi arms and
 // native nested initializers. Resolve each parent once; storage/PC order is not
 // an ownership proof, and a cycle cannot become an executable source subtree.
@@ -70,6 +77,21 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step(); if (object.form != LiteralForm::kExpression) continue;
     for (std::uint32_t p = 0; p < object.count; ++p) {
       budget.Step(); parents[plan.literals->definitions[object.first + p].value] = object.allocation;
+    }
+  }
+  if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
+    budget.Step();
+    const auto& placement = plan.operations[array.allocation.value];
+    if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
+        !StoredLiteralField(graph, plan, *placement.consumer)) continue;
+    // Use the array proof's original membership when projecting the enclosing
+    // definition. Its spreads and private cursors remain effects of this exact
+    // operand, with independent array replay and original catch checks.
+    for (const auto& step : std::span(arrays->steps).subspan(array.first, array.count)) {
+      budget.Step();
+      auto& parent = parents[step.operation.value];
+      Require(!parent || parent == array.allocation);
+      parent = array.allocation;
     }
   }
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -243,6 +265,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
           kind == EvaluationKind::kReceiverGuard) continue;
       owner = roots[op->value];
       if (allocations[op->value] && use.role == OperandRole::kBase && u == graph.ops[op->value].first_use.value) continue;
+      // The array proof consumes its allocation and cursor wires. Only the
+      // stored element or spread iterable is a language leaf of this field.
+      if (IsArrayInitialization(plan, *op) &&
+          ArrayInitializationOperand(graph, *op) != UseId{static_cast<std::uint32_t>(u)}) continue;
     } else owner = root_of(std::get<ValueId>(use.owner));
     if (!owner) continue;
     const auto allocation = event_owner(*owner);
@@ -598,6 +624,9 @@ static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPl
   if (!owner) return false;
   const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
   if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan, *owner, use.role)) return false;
+  // A private field can consume a complete array's sole external occurrence.
+  // Composition must still replay every event through the field definition.
+  if (StoredLiteralField(graph, plan, input) && ArrayLiteralFor(plan, allocation)) return true;
   const auto placement = BeforeResultComposition(plan, allocation.value);
   // Borrow the literal's already owned occurrence through an eager wrapper.
   // The final expression must still replay the literal's full event interval.
