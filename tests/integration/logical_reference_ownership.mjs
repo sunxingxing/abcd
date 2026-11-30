@@ -295,6 +295,90 @@ async function checkSiblingOperands() {
   return cases;
 }
 
+async function checkPhasedGuardedArguments() {
+  const observe = async (run, subjectKind, code, fault, replace) => {
+    const events = [];
+    const failure = new Error('sentinel');
+    const at = (name, value) => {
+      events.push(name);
+      if (name === fault) throw failure;
+      return value;
+    };
+    const target = {get emit() {
+      return at('emit getter', function (...args) {
+        assert.equal(this, target);
+        return at('emit', args.map(value => value === key ? 'key' : value));
+      });
+    }};
+    const object = {
+      get child() { return at('child', subjectKind === 'no child' ? null : object); },
+      get pick() {
+        if (replace) Object.defineProperty(target, 'emit', {value: () => at('replacement')});
+        return at('pick getter', subjectKind === 'no method' ? undefined :
+          subjectKind === 'not callable' ? 5 : function () {
+            assert.equal(this, object);
+            return at('pick', 'picked');
+          });
+      },
+    };
+    const key = {[Symbol.toPrimitive]() { return at('key conversion', 'pick'); }};
+    const load = async () => at('load', {
+      get first() { return at('first', 1); },
+      get second() { return at('second', 2); },
+      get keep() { return at('keep', code === undefined ? null : {get code() { return at('code', code); }}); },
+    });
+    try {
+      const value = await run(target, subjectKind === 'no subject' ? null : object, load, key);
+      events.push(['return', value instanceof Error ? [value.name, value === failure] : value]);
+    } catch (error) {
+      events.push(['throw', error.name, error === failure]);
+    }
+    return events;
+  };
+  let cases = 0;
+  for (const {name, pick, tail, protect} of [
+    {name: 'optional-named', pick: 'subject?.pick?.()', tail: 'result.keep?.code || 86400'},
+    {name: 'optional-computed', pick: 'subject?.[extra]?.()', tail: 'result.keep?.code || 86400', protect: true},
+    {name: 'optional-nullish', pick: 'subject?.pick?.()', tail: 'result.keep?.code ?? 86400', protect: true},
+    {name: 'optional-nested-prefix', pick: 'subject?.child?.pick?.()', tail: 'result.keep?.code || 86400', protect: true},
+    {name: 'optional-single-selection', pick: 'subject?.pick?.()', protect: true},
+    {name: 'preserved-early-observation', pick: 'previous', tail: 'result.keep?.code || 86400', protect: true},
+  ]) {
+    const invoke = `return target.emit(${pick}, extra, result.first, result.second${tail ? ', ' + tail : ''});`;
+    const source = `export async function run(target, subject, load, extra) {
+      const result = await load();
+      ${pick === 'previous' ? 'const previous = subject?.pick?.();' : ''}
+      ${protect ? `try { ${invoke} } catch (e) { return e; }` : invoke}
+    }`;
+    const original = join(root, `${name}.mjs`);
+    const input = join(root, `${name}.js`);
+    const abc = join(root, `${name}.abc`);
+    const output = join(root, name);
+    writeFileSync(original, source);
+    writeFileSync(input, source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=2', `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const expected = (await import(pathToFileURL(original))).run;
+    const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+    for (const subject of ['present', 'no subject', 'no child', 'no method', 'not callable']) {
+      for (const code of [undefined, null, false, 0, 'present']) {
+        for (const fault of [undefined, 'load', 'emit getter', 'key conversion', 'child', 'pick getter',
+          'pick', 'first', 'second', 'keep', 'code', 'emit']) {
+          for (const replace of [false, true]) {
+            assert.deepEqual(await observe(actual, subject, code, fault, replace),
+              await observe(expected, subject, code, fault, replace), `${name}/${subject}/${code}/${fault}/${replace}`);
+            cases++;
+          }
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
@@ -343,7 +427,8 @@ try {
           }
     }
   }
-  console.log(JSON.stringify({cases, siblingCases: await checkSiblingOperands()}));
+  console.log(JSON.stringify({cases, siblingCases: await checkSiblingOperands(),
+    phasedGuardedArguments: await checkPhasedGuardedArguments()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0704/5392` 的可选成员调用实参（2026-11-30）
+
+- **共同原因。** `AiConfig` 方法 5967 在 PC 372 读取外层成员，随后在
+  PC 397 读取一个可选调用的成员。后一个读取已有 `kPredicateSnapshot`，
+  其赋值由实际首个测试消费。内层分支发现却把读取当作未归属前缀，外层
+  调用在 PC 507 因缺少完整实参区间而报 `kNotInline > kPrefixEvent`。
+  es2abc API 18 O2 的 async、用户 try 与计算键夹具复现同一拒绝。
+- **共用证明。** 分支发现、谓词前缀归属和发布前的闭合验证都沿已有快照的
+  首个消费点查询执行归属。前缀及其依赖项共用已构建的表达式归属索引。
+  快照照原证明只执行一次。未归属的额外读取、原始属性接收者、Phi 边、
+  异常派发和事件顺序仍需通过各自证明。无新增图、邻接副本或求解。
+- **等价与反例。** [独立夹具](../../../tests/integration/logical_reference_ownership.mjs)
+  新增 3,600 组 Node 行为对照，含命名键、计算键、嵌套可选访问、后续
+  `||` 或 `??` 实参、单个选择、提前求值对照。覆盖空值、非函数、getter
+  改写外层方法、接收者、同步抛出和 await 拒绝的顺序与身份。39 个额外
+  编译探针中 7 条拒绝转完整，12 条拒绝不变，20 条保持完整。20 条中
+  有 1 条把已保存结果的 `let` 和赋值合成同位置的 `const` 初始化，行为
+  对照一致。O0 的第一处内部调用仍留作 `kMultipleUses`，缺单独的引用
+  准入。额外可选属性前缀长度 1、2、3、4、8 通过，16 仍缺完整前缀。
+- **结果与成本。** 16 项定向 CTest 全部通过。三个样本共 83 条记录，
+  54 份原源码逐字节一致。WPS 文件从 24 完整、1 拒绝、10 仅结构转为
+  25 完整、0 拒绝、10 仅结构，新增的 `AiConfig.mjs` 通过 Node 语法
+  检查。单 worker 调试导出峰值 RSS 22,888,448 字节。全文件新增一个
+  完整家族后投影构图 336 → 420。原有 24 条完整记录交错跑三次，投影
+  仍为 336 次、初始化 333 次、效果顺序 72 次、关闭入口 3 次、关闭求解
+  2 次。未运行 Ark VM 或全量语料。
+- **顺序续接。** `f0715/18437`（`UPDbManagerBase`）已复现。方法
+  19075 在打印阶段拒绝于 `TreeStructureError::kOwnership >
+  TreeObligation::kBindings`。
+
+[定向记录对照](../../../artifacts/build/sendable-type-review/f0704-final-comparison.log)
+· [独立编译探针](../../../artifacts/build/sendable-type-review/f0704-fixture-final-compare.log)
+· [定向回归](../../../artifacts/build/sendable-type-review/f0704-final-tests.log)
+· [原先完整记录的性能对照](../../../artifacts/build/sendable-type-review/f0704-existing-perf.log)
+
 ## 顺序修复 · `f0701/5540`、`f0701/7767` 的类捕获转发（2026-11-30）
 
 - **共同原因。** `Pass` 的创建方 7403 在 PC 3 创建捕获外层槽的类，

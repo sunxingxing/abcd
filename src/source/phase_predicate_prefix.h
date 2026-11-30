@@ -11,6 +11,11 @@ std::vector<analysis::OpId> IndexPhaseInlineRoots(const analysis::ValueProgram&,
     const EvaluationPlan&, TreeCheckBudget&,
     std::span<std::optional<analysis::UseId>> root_inputs = {},
     std::span<std::optional<analysis::UseId>> argument_inputs = {});
+// A snapshot's assignment executes at the certified first observation. Its
+// expression dependencies have that test's execution owner, even though the
+// retained value can have other uses.
+analysis::OpId PhasePredicateExecutionRoot(const analysis::ValueProgram&,
+    const EvaluationPlan&, std::span<const analysis::OpId> roots, analysis::OpId);
 struct PhasePredicatePrefixes {
   struct Range { std::size_t first = 0, count = 0; };
   std::vector<Range> ranges;
