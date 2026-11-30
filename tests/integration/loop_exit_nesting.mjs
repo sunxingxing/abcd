@@ -127,12 +127,100 @@ async function compareNestedTerminals(directory) {
   return comparisons;
 }
 
+
+function observeSiblings(fn, [before, middle, after], fault) {
+  const events = [];
+  const marker = new Error(fault);
+  const event = (name, value) => {
+    events.push([name, value]);
+    assert.ok(events.length < 150);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const list = (name, values) => values && new Proxy(values, {
+    get(target, key) {
+      if (typeof key === 'string') event(name + '.' + key);
+      return target[key];
+    },
+  });
+  const input = {
+    get first() { return list('first', event('first', before)); },
+    get list() { return list('list', event('list', middle)); },
+    get last() { return list('last', event('last', after)); },
+  };
+  try {
+    events.push(['return', fn(input, {push(value) { event('log', value); }})]);
+  } catch (error) {
+    assert.equal(error, marker);
+    events.push(['throw', fault]);
+  }
+  return events;
+}
+
+async function compareSiblingContinuations(directory) {
+  const before = `const first = input.first;
+    if (first && first.length > 0) for (let index = 0; index < first.length; index++) {
+      const item = first[index]; if (!item) { log.push("first break"); break; } state = item.value;
+    }`;
+  const variants = [
+    ['counted', 'let state = 2;', `for (let i = 0; i < list.length; ++i) {
+      const a = list[i]; if (!a) { log.push("break"); break; } state = a.value; log.push(state);
+    }`],
+    ['while', 'let state;', `let i = 0; while (i < list.length) {
+      const a = list[i++]; if (!a) { log.push("break"); break; } state = a.value; log.push(state);
+    }`],
+    ['do', 'let state = 2; ' + before, `let i = 0; do {
+      const a = list[i++]; if (!a) { log.push("break"); break; } state = a.value; log.push(state);
+    } while (i < list.length);`],
+    ['twoBreaks', 'let state;', `for (let i = 0; i < list.length; ++i) {
+      const a = list[i]; if (!a) { state = -1; log.push("break"); break; }
+      if (a.skip) { state = -2; log.push("skip"); break; } state = a.value; log.push(state);
+    }`],
+  ];
+  const values = [null, [], [{value: 8}], [{value: 0}, null], [{skip: true}, {value: 1}]];
+  let comparisons = 0;
+  for (const [name, prefix, body] of variants) {
+    const text = `export function run(input, log) {
+      ${prefix}
+      let list = input.list;
+      if (list && list.length > 0) { ${body} }
+      for (let j = 0; j < input.last.length; ++j) { log.push([state, input.last[j]]); }
+      return state;
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
+    const input = join(directory, `sibling-${name}.js`);
+    writeFileSync(input, text);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `${name}-sibling-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const first of values) for (const middle of values) for (const after of [[], [0, 1]]) {
+        const input = [first, middle, after];
+        for (const fault of ['', 'first', 'list.length', 'list.0', 'list.1', 'last', 'last.0', 'log']) {
+          assert.deepEqual(observeSiblings(recovered, input, fault), observeSiblings(original, input, fault),
+            `${label} ${JSON.stringify(input)} ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
   copyFileSync(fixture, source);
   const oracle = await import(pathToFileURL(source));
   let comparisons = await compareNestedTerminals(directory);
+  comparisons += await compareSiblingContinuations(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
