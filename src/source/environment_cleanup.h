@@ -30,6 +30,9 @@ struct PrivateNamePreparation {
   analysis::PushEnvironment allocation;
   std::vector<analysis::ValueKinds> direct_domains;
   abc::CodeOffset class_site;
+  // Explicit stores of this dynamic class preceded by this installation.
+  // Does not cover earlier escapes, transitive observers, or indirect writes.
+  std::vector<abc::CodeOffset> module_stores;
 };
 
 // Proves catch-all, local-environment-only cleanup followed by an unchanged

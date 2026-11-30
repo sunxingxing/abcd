@@ -1,5 +1,6 @@
 #include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
+#include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/environment_frames.h"
 
 #include <algorithm>
@@ -430,78 +431,21 @@ struct Builder {
       }
     Need(!out.events.empty(), Error::kSourceScope);
   }
-  struct ScalarIdentities {
-    std::vector<std::uint32_t> heads, next, targets;
-    std::vector<std::optional<SsaValueId>> roots;
-  };
+  using ScalarIdentities = detail::RegisterIdentities;
   ScalarIdentities IndexScalars() {
-    // Directed copy/phi equations: an unrelated mixed phi must not equate
-    // its distinct inputs. The three-point lattice changes at most twice.
-    const auto count = values.Values().size();
-    ScalarIdentities index;
-    auto& [heads, next, targets, roots] = index;
-    std::vector<std::uint32_t> pending;
-    enum class Identity : std::uint8_t { kUnknown, kValue, kMixed };
-    std::vector<std::uint8_t> derived;
-    std::vector<Identity> kind;
-    q.Size(heads, count);
-    std::fill(heads.begin(), heads.end(), UINT32_MAX);
-    q.Size(derived, count);
-    q.Size(kind, count);
-    q.Size(roots, count);
-    const auto capacity = values.AllInputs().size() + values.AllReads().size();
-    q.Reserve(next, capacity);
-    q.Reserve(targets, capacity);
-    q.Reserve(pending, 2 * count);
-    const auto edge = [&](std::uint32_t source, std::uint32_t target) {
-      q.Step();
-      Need(next.size() < next.capacity(), Error::kResourceLimit);
-      next.push_back(heads[source]);
-      targets.push_back(target);
-      heads[source] = static_cast<std::uint32_t>(next.size() - 1);
-      derived[target] = 1;
-    };
-    for (const auto& input : values.AllInputs())
-      edge(input.value.value, input.phi.value);
-    for (std::uint32_t n = 0; n < f.nodes.size(); ++n)
-      if (f.nodes[n].phase == ExceptionPhase::kBefore) {
-        q.Step();
-        const auto* assignment = std::get_if<ScalarAssignment>(&Op(n));
-        if (!assignment ||
-            !std::holds_alternative<ScalarValue>(assignment->expression))
-          continue;
-        const auto read = values.Reads({n});
-        const auto write = values.Write(commits[f.nodes[n].instruction.value]);
-        if (read.size() == 1 && write) edge(read[0].value.value, write->value);
-      }
-    for (std::uint32_t v = 0; v < count; ++v)
-      if (!derived[v] &&
-          !std::holds_alternative<PhiValue>(values.Values()[v].origin)) {
-        q.Step();
-        kind[v] = Identity::kValue;
-        roots[v] = SsaValueId{v};
-        pending.push_back(v);
-      }
-    for (std::size_t at = 0; at < pending.size(); ++at) {
-      const auto value = pending[at];
-      for (auto e = heads[value]; e != UINT32_MAX; e = next[e]) {
-        q.Step();
-        const auto target = targets[e];
-        if (kind[target] == Identity::kMixed) continue;
-        if (kind[target] == Identity::kUnknown) {
-          kind[target] = kind[value];
-          roots[target] = roots[value];
-          pending.push_back(target);
-        } else if (kind[value] == Identity::kMixed ||
-                   roots[target] != roots[value]) {
-          kind[target] = Identity::kMixed;
-          pending.push_back(target);
+    return detail::IndexRegisterIdentities(values, q, [&](const auto& edge) {
+      for (std::uint32_t n = 0; n < f.nodes.size(); ++n)
+        if (f.nodes[n].phase == ExceptionPhase::kBefore) {
+          q.Step();
+          const auto* assignment = std::get_if<ScalarAssignment>(&Op(n));
+          if (!assignment ||
+              !std::holds_alternative<ScalarValue>(assignment->expression))
+            continue;
+          const auto read = values.Reads({n});
+          const auto write = values.Write(commits[f.nodes[n].instruction.value]);
+          if (read.size() == 1 && write) edge(read[0].value, *write);
         }
-      }
-    }
-    for (std::uint32_t v = 0; v < count; ++v)
-      if (kind[v] != Identity::kValue) roots[v].reset();
-    return index;
+    });
   }
   EnvironmentRef Ref(std::uint32_t n) const {
     if (*depth[n] == 0) return CapturedDepth{0};

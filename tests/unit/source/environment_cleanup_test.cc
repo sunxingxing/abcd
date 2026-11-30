@@ -26,23 +26,34 @@ enum class Mutation {
   kNone, kOverwrite, kReturn, kEntry, kOuterPop, kDebugger, kTyped, kDoublePop,
   kPrivateCreate, kPrivateClass, kPrivateOverwrite
 };
+enum class Publication {
+  kNone, kAfterPop, kCopiedPhi, kMixedPhi, kBeforeInstall, kDifferentClass,
+  kRepeatedClass, kUnrelatedLoop
+};
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
-abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
+abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
+    Publication publication = Publication::kNone) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr unsigned kByteBits = 8;
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
   std::vector<std::uint8_t> bytes;
   std::vector<abc::TryRegion> tries;
   std::vector<abc::CatchHandler> handlers;
+  const auto define_class = [&] {
+    bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,1,0,2,0,0,0,0});
+  };
+  const auto store_module = [&] { bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),0}); };
   for (unsigned i = 0; i < count; ++i) {
     if (mutation != Mutation::kOuterPop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
     if (mutation == Mutation::kDoublePop) bytes.insert(bytes.end(),{op(abc::Opcode::kNEWLEXENV_IMM8),1});
+    const auto class_pc = bytes.size();
     if (mutation == Mutation::kPrivateClass || mutation == Mutation::kPrivateOverwrite) {
-      bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,1,0,2,0,0,0,0});
+      define_class();
       if (mutation == Mutation::kPrivateOverwrite)
         bytes.insert(bytes.end(),{op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),0});
     }
+    if (publication == Publication::kBeforeInstall) store_module();
     const auto begin = static_cast<std::uint32_t>(bytes.size());
     if (mutation == Mutation::kPrivateCreate || mutation == Mutation::kPrivateClass ||
         mutation == Mutation::kPrivateOverwrite) {
@@ -58,8 +69,26 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone) {
       constexpr std::uint8_t kJumpSize = 2;
       bytes.insert(bytes.end(),{op(abc::Opcode::kJMP_IMM8),kJumpSize});
     } else {
+      if (publication == Publication::kDifferentClass) define_class();
+      if (publication == Publication::kRepeatedClass) {
+        const auto displacement = static_cast<std::uint8_t>(class_pc - bytes.size());
+        bytes.insert(bytes.end(),{op(abc::Opcode::kJEQZ_IMM8),displacement});
+      }
       bytes.push_back(op(abc::Opcode::kPOPLEXENV));
       if (mutation == Mutation::kDoublePop) bytes.push_back(op(abc::Opcode::kPOPLEXENV));
+      if (publication == Publication::kCopiedPhi || publication == Publication::kMixedPhi) {
+        // Both arms reload the same value in the positive fixture. The
+        // negative uses a different value on just one incoming Phi edge.
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),1,
+            op(abc::Opcode::kJEQZ_IMM8),6,op(abc::Opcode::kLDA_V8),1,op(abc::Opcode::kJMP_IMM8),4});
+        if (publication == Publication::kCopiedPhi)
+          bytes.insert(bytes.end(),{op(abc::Opcode::kLDA_V8),1});
+        else
+          bytes.insert(bytes.end(),{op(abc::Opcode::kLDUNDEFINED),op(abc::Opcode::kNOP)});
+      }
+      if (publication != Publication::kNone && publication != Publication::kBeforeInstall) store_module();
+      if (publication == Publication::kUnrelatedLoop)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kJEQZ_IMM8),0});
     }
   }
   if (mutation != Mutation::kEntry) bytes.push_back(op(abc::Opcode::kRETURNUNDEFINED));
@@ -94,6 +123,15 @@ int main(int argc, char** argv) {
     test::Check(std::holds_alternative<EnvironmentCleanup>(proof));
     const auto& cleanup = std::get<EnvironmentCleanup>(proof);
     test::Check(cleanup.Handlers().size() == body.handlers.size());
+    if (argc == 4 && std::string_view(argv[3]) == "private-publication") {
+      for (const auto& instruction : body.instructions) {
+        const auto* site = cleanup.PrivateNamesAt(instruction.offset);
+        if (!site) continue;
+        for (const auto observer : site->module_stores)
+          std::cout << site->installation.value << ' ' << site->class_site.value << ' ' << observer.value << '\n';
+      }
+      return 0;
+    }
     for (const auto& pop : cleanup.Pops())
       std::cout << "pop PC " << body.instructions[pop.instruction.value].offset.value
                 << " allocation PC " << body.instructions[pop.allocation.value].offset.value << '\n';
@@ -244,17 +282,37 @@ int main(int argc, char** argv) {
         (mutation == Mutation::kPrivateClass ? analysis::ValueKinds::Hole() : analysis::ValueKinds::Unknown()));
     test::Check(!proof.PrivateNamesAt(class_site));
   }
+  for (const auto publication : {Publication::kAfterPop,Publication::kCopiedPhi,Publication::kMixedPhi,
+      Publication::kBeforeInstall,Publication::kDifferentClass,Publication::kRepeatedClass,Publication::kUnrelatedLoop}) {
+    const auto body = Body(1,Mutation::kPrivateClass,publication);
+    const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2,0,{false,false,false,false}));
+    const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+    test::Check(std::holds_alternative<EnvironmentCleanup>(result));
+    const auto& proof = std::get<EnvironmentCleanup>(result);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site != nullptr);
+    const auto store = std::ranges::find_if(body.instructions,[](const auto& instruction) {
+      return instruction.decoded.opcode == abc::Opcode::kSTMODULEVAR_IMM8;
+    });
+    test::Check(store != body.instructions.end());
+    const bool expected = publication == Publication::kAfterPop ||
+        publication == Publication::kCopiedPhi || publication == Publication::kUnrelatedLoop;
+    test::Check(expected ? site->module_stores.size() == 1 && site->module_stores.front() == store->offset
+                         : site->module_stores.empty());
+  }
   {
     const auto padded_frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(1,0,{false,false,false,false}));
     std::uint64_t previous = 0;
     for (const auto count : {200U, 201U, 402U}) {
-      const auto body = Body(count,Mutation::kPrivateClass);
+      const auto body = Body(count,Mutation::kPrivateClass,Publication::kAfterPop);
       const auto result = EnvironmentCleanup::Build(body,abc::ProfileId::kDynamic1301,padded_frame);
+      test::Check(std::holds_alternative<EnvironmentCleanup>(result));
       const auto& proof = std::get<EnvironmentCleanup>(result);
       for (const auto& region : body.tries) {
         const auto* site = proof.PrivateNamesAt(region.offset);
         test::Check(site && site->direct_domains.size() == 1 &&
-            site->direct_domains.front() == analysis::ValueKinds::Hole());
+            site->direct_domains.front() == analysis::ValueKinds::Hole() &&
+            site->module_stores.size() == 1);
       }
       if (count == 402) test::Check(proof.Work() < 3*previous);
       previous = proof.Work();
