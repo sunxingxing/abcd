@@ -1,6 +1,8 @@
 #include "abcd/analysis/private_property.h"
-#include "abcd/analysis/semantic_ir.h"
+#include "abcd/analysis/environment_slot_writes.h"
+#include "abcd/analysis/exception_flow.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 
@@ -70,7 +72,61 @@ int main() {
         abc::ProfileId::kDynamic1301, 2);
     const auto failure = std::get<SemanticFailure>(result);
     Check(failure.kind == SemanticError::kUnprovedPrivateName && failure.pc.value == 25);
+    const auto observed = std::get<SemanticInstruction>(LiftSemanticInstruction(
+        {{25}, instruction}, abc::ProfileId::kDynamic1301, 2, nullptr, PrivateNameUse::kObserve));
+    Check(std::holds_alternative<PrivateNameOperation>(observed.operation));
+    Check(ObservesCurrentEnvironment(observed.effects.normal));
+    Check(observed.effects.exceptional == ExceptionalCompletion::kMayThrow);
+    Check(observed.pc.value == 25);
+    const auto expected = std::get<RegisterEffect>(LiftRegisterEffect(instruction, 2));
+    const auto& registers = observed.effects.normal_registers;
+    Check(registers.read_count == expected.read_count &&
+          registers.write.has_value() == expected.write.has_value());
+    if (expected.write)
+      Check(std::holds_alternative<Accumulator>(*registers.write));
+    for (std::size_t i = 0; i < expected.read_count; ++i) {
+      const auto* expected_register = std::get_if<abc::RegisterId>(&expected.reads[i]);
+      if (expected_register) Check(std::get<abc::RegisterId>(registers.reads[i]) == *expected_register);
+      else Check(std::holds_alternative<Accumulator>(registers.reads[i]));
+    }
   }
+
+  const auto push = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
+      abc::Opcode::kNEWLEXENV_IMM8), 4});
+  const auto exit = Decode(std::array<std::uint8_t, 1>{static_cast<std::uint8_t>(
+      abc::Opcode::kRETURNUNDEFINED)});
+  const abc::CodeOffset creation_pc{push.size};
+  const abc::CodeOffset exit_pc{static_cast<std::uint32_t>(creation_pc.value + create.size)};
+  const abc::CodeOffset catch_pc{exit_pc.value + exit.size};
+  const abc::MethodBody body{
+      {{{}, push, {}}, {creation_pc, create, {}}, {exit_pc, exit, {}}, {catch_pc, exit, {}}},
+      {{creation_pc, create.size, 0, 1}}, {{{}, catch_pc, exit.size}}};
+  const auto source = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2);
+  Check(std::get<SemanticFailure>(source).kind == SemanticError::kUnprovedPrivateName);
+  const auto observation = BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 2, {}, {},
+      nullptr, {}, {}, PrivateNameUse::kObserve);
+  const auto& flow = std::get<ExceptionFlow>(observation);
+  const auto event = std::ranges::find_if(flow.nodes, [](const auto& node) {
+    return node.instruction.value == 1 && node.phase == ExceptionPhase::kBefore;
+  });
+  Check(event != flow.nodes.end() && event->exception && event->exception->target &&
+        event->exception->target->handler_pc == catch_pc && event->successor_count == 2);
+  Check(event->successors[0].kind == ExceptionArcKind::kNormal &&
+        flow.nodes[event->successors[0].target.value].phase == ExceptionPhase::kCommit);
+  Check(event->successors[1].kind == ExceptionArcKind::kException &&
+        flow.nodes[event->successors[1].target.value].phase == ExceptionPhase::kCatch);
+  const auto& instruction = flow.instructions[1];
+  const auto& operation = std::get<PrivateNameOperation>(instruction.operation);
+  Check(std::get<CreatePrivateNames>(operation).fields == 3);
+  const auto possible_writes = static_cast<std::uint16_t>(instruction.effects.before_throw);
+  Check((possible_writes & static_cast<std::uint16_t>(LanguageEffect::kLexicalWrite)) != 0);
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const ExceptionNodeId site{static_cast<std::uint32_t>(event - flow.nodes.begin())};
+  Check(frames.AllocationBefore(site).has_value());
+  const EnvironmentSlotCheck demand[]{{site, {}, {0}}};
+  const auto writes = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {}, demand);
+  const auto& at_creation = std::get<EnvironmentSlotWrites>(writes).uses;
+  Check(at_creation.size() == 1 && at_creation.front().writer == EnvironmentSlotWriter::kAllocation);
 
   abc::PrivateClassBuffer methods;
   methods.methods.push_back({{100}, abc::ClassMethodKind::kGetter, 0});

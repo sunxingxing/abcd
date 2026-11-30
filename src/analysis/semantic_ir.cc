@@ -29,7 +29,7 @@ bool SupportsSemantics(abc::ProfileId profile) {
 }
 
 std::variant<SemanticOperation, SemanticFailure> LiftOperation(
-    const abc::BodyInstruction& site, std::uint64_t frame_size) {
+    const abc::BodyInstruction& site, std::uint64_t frame_size, PrivateNameUse private_names) {
   const auto& decoded = site.decoded;
   const auto transfer = abc::GetControlTransfer(decoded.opcode);
   if (!transfer) return Fail(SemanticError::kUnsupportedInstruction, site.offset);
@@ -177,8 +177,11 @@ std::variant<SemanticOperation, SemanticFailure> LiftOperation(
   const auto defined = LiftDefineInstruction(decoded, frame_size);
   if (const auto* accessor = std::get_if<DefineAccessor>(&defined))
     return *accessor;
-  if (std::holds_alternative<DefinePrivateProperty>(defined))
-    return Fail(SemanticError::kUnprovedPrivateName, site.offset);
+  if (const auto* field = std::get_if<DefinePrivateProperty>(&defined)) {
+    if (private_names == PrivateNameUse::kRejectUnproved)
+      return Fail(SemanticError::kUnprovedPrivateName, site.offset);
+    return PrivateNameOperation{*field};
+  }
   if (const auto* error = std::get_if<DefineError>(&defined);
       error && *error != DefineError::kUnsupportedOpcode)
     return Fail(SemanticError::kMalformedInstruction, site.offset);
@@ -317,7 +320,14 @@ std::variant<SemanticOperation, SemanticFailure> LiftOperation(
   } else {
     // A valid lexical operand does not establish a source private name or
     // distinguish a symbol, function template, accessor, or brand slot.
-    return Fail(SemanticError::kUnprovedPrivateName, site.offset);
+    if (private_names == PrivateNameUse::kRejectUnproved)
+      return Fail(SemanticError::kUnprovedPrivateName, site.offset);
+    return std::visit([&](const auto& operation) -> std::variant<SemanticOperation, SemanticFailure> {
+      if constexpr (std::is_same_v<std::decay_t<decltype(operation)>, PrivatePropertyError>)
+        return Fail(SemanticError::kMalformedInstruction, site.offset);
+      else
+        return PrivateNameOperation{operation};
+    }, private_property);
   }
   return Fail(SemanticError::kUnsupportedInstruction, site.offset);
 }
@@ -398,6 +408,19 @@ SemanticEffects Effects(const SemanticOperation& operation,
         } else if constexpr (std::is_same_v<T, PopEnvironment>) {
           effects.normal = LanguageEffect::kEnvironmentRead |
                            LanguageEffect::kEnvironmentWrite;
+        } else if constexpr (std::is_same_v<T, PrivateNameOperation>) {
+          // Pinned runtime_stubs-inl.h. Creation can initialize some slots
+          // before it fails. Reads, writes and membership can reach accessors
+          // or proxy prototype queries before their receiver is proved.
+          effects.normal = LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalRead;
+          if (std::holds_alternative<CreatePrivateNames>(value)) {
+            effects.normal = effects.normal | LanguageEffect::kAllocation | LanguageEffect::kLexicalWrite;
+          } else {
+            effects.normal = effects.normal | LanguageEffect::kHeapRead |
+                LanguageEffect::kHeapWrite | LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+          }
+          effects.before_throw = effects.normal;
+          effects.exceptional = ExceptionalCompletion::kMayThrow;
         } else if constexpr (std::is_same_v<T, CurrentEnvironment>) {
           effects.normal = LanguageEffect::kEnvironmentRead;
         } else if constexpr (std::is_same_v<T, PushSendableEnvironment>) {
@@ -641,7 +664,8 @@ bool AcceptsPropertyEnumerator(const SemanticOperation& operation) {
 InstructionLift LiftSemanticInstruction(const abc::BodyInstruction& site,
                                         abc::ProfileId profile,
                                         std::uint64_t frame_size,
-                                        const abc::FrameLayout* frame) {
+                                        const abc::FrameLayout* frame,
+                                        PrivateNameUse private_names) {
   if (!SupportsSemantics(profile))
     return Fail(SemanticError::kUnsupportedProfile, site.offset);
   if (site.decoded.opcode == Opcode::kCREATEGENERATOROBJ_V8 ||
@@ -668,7 +692,7 @@ InstructionLift LiftSemanticInstruction(const abc::BodyInstruction& site,
     SemanticOperation snapshot = ArgumentSnapshot{*window};
     return SemanticInstruction{site.offset, snapshot, Effects(snapshot, registers)};
   }
-  auto operation = LiftOperation(site, frame_size);
+  auto operation = LiftOperation(site, frame_size, private_names);
   if (const auto* failure = std::get_if<SemanticFailure>(&operation)) return *failure;
   const auto registers = LiftRegisterEffect(site.decoded, frame_size);
   if (const auto* error = std::get_if<ScalarError>(&registers))
@@ -819,7 +843,7 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
     const auto effects = Effects(operation, registers);
     return SemanticInstruction{site.offset, std::move(operation), effects};
   }
-  return LiftSemanticInstruction(site, profile_, frame_size_, frame_);
+  return LiftSemanticInstruction(site, profile_, frame_size_, frame_, private_names_);
 }
 
 SemanticResult BuildSemanticMethod(const abc::MethodBody& body,

@@ -37,10 +37,11 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
                          std::is_same_v<T, AwaitValue> || std::is_same_v<T, YieldValue>) {
       return ValueRule{ValueRuleKind::kLanguageOperation, {}};
     } else if constexpr (std::is_same_v<T, AsyncEnter> ||
-                         std::is_same_v<T, AsyncSettle>) {
+                         std::is_same_v<T, AsyncSettle> ||
+                         std::is_same_v<T, PrivateNameOperation>) {
       // Raw protocol lifting is not an owner/state proof. Do not let a
-      // generic Language fact admit an escaping state or an unowned settle
-      // into source recovery before the phased async owner is certified.
+      // generic Language fact admit an escaping async state, an unowned
+      // settle, or a read from an unproved private name.
       return ScalarError::kUnsupportedOpcode;
     } else if constexpr (std::is_same_v<T, ArraySpread>) {
       return ValueRule{ValueRuleKind::kArrayCursor, {}, arithmetic, ArraySpread::kCursorRead};
