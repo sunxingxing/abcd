@@ -7,9 +7,9 @@ import {join} from 'node:path';
 const [structure, semantic, fixtures] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-raw-generator-entry-'));
 const variants = [
-  {name: 'buffer-O0', method: 0x1d0, entry: 0x350, pc: 6},
-  {name: 'parameter-O2', method: 0x1db, entry: 0x37e, pc: 39},
-  {name: 'exception-O0', method: 0x1d7, entry: 0x361, pc: 6},
+  {name: 'buffer-O0', method: 0x1d0, entry: 0x350},
+  {name: 'parameter-O2', method: 0x1db, entry: 0x37e},
+  {name: 'exception-O0', method: 0x1d7, entry: 0x361},
   {name: 'frame-O0', method: 0x1d7, entry: 0x374},
   {name: 'home-O0', method: 0x211, entry: 0x40a},
 ];
@@ -39,7 +39,7 @@ try {
   const text = readFileSync(join(complete.output, complete.row.source), 'utf8');
   const {Sample} = await import(`data:text/javascript,${encodeURIComponent(text)}`);
   assert.deepEqual([...new Sample().iterate()], [3]);
-  for (const {name, method, entry, pc} of variants) {
+  for (const {name, method, entry} of variants) {
     const bytes = readFileSync(join(fixtures, `${name}.abc`));
     // Keep the class member, function length and instructions byte-identical.
     // In the method flags ULEB, replace GENERATOR_FUNCTION with NONE.
@@ -50,7 +50,7 @@ try {
     writeFileSync(input, bytes);
     const {row, output} = exportRecord(input, name);
     const sourceFile = row.source ?? row.incomplete_source;
-    const partial = name === 'parameter-O2' || name === 'home-O0';
+    const partial = name === 'home-O0';
     assert.equal(row.source_status, partial ? 4 : 0, JSON.stringify(row));
     const source = readFileSync(join(output, sourceFile), 'utf8');
     const cli = JSON.parse(execFileSync(semantic, [input, String(method), '--record-source'], {encoding: 'utf8'}));
@@ -63,10 +63,7 @@ try {
       const [gap] = row.source_omitted_members;
       assert.equal(row.source_omitted_members.length, 1);
       assert.equal(gap.method, method);
-      if (name === 'parameter-O2') {
-        assert.equal(gap.pc, pc);
-        assert.equal(gap.working_pc, pc);
-      } else assert.ok(gap.pc > 6);
+      assert.ok(gap.pc > 6);
       assert.deepEqual(gap.causes, [{domain: 'abcd::analysis::SemanticError', value: 8}]);
       assert.match(source, /INCOMPLETE class: unrecovered members/);
       assert.match(source, /UNRECOVERED class member [^\n]*"iterate"/);
@@ -81,8 +78,22 @@ try {
       assert.equal(method.name, 'iterate');
       assert.equal(method.length, name === 'frame-O0' ? 1 : 0);
       assert.throws(() => Reflect.construct(method, []), TypeError);
+      if (name === 'parameter-O2') {
+        const events = [], thrown = {};
+        const receiver = {get fallback() { events.push('fallback'); return 8; }};
+        const input = {get read() { events.push('read'); }};
+        const iteration = Reflect.apply(method, receiver, [input]);
+        assert.deepEqual(events, ['read', 'fallback']);
+        assert.deepEqual(iteration.next(), {value: 8, done: false});
+        assert.deepEqual(events, ['read', 'fallback']);
+        const defaulted = Reflect.apply(method, receiver, []);
+        assert.deepEqual(events, ['read', 'fallback', 'fallback']);
+        assert.deepEqual(defaulted.next(), {value: 8, done: false});
+        assert.throws(() => Reflect.apply(method, receiver, [{get read() { throw thrown; }}]), value => value === thrown);
+        assert.throws(() => Reflect.apply(method, receiver, [null]), TypeError);
+      }
       const token = {};
-      const expected = {read(...args) { assert.equal(this, expected); return name === 'frame-O0' ? args : 3; }};
+      const expected = {fallback: 3, read(...args) { assert.equal(this, expected); return name === 'frame-O0' ? args : 3; }};
       // Creating the private generator must not look up a mutable call helper.
       const call = Function.prototype.call;
       let iteration;

@@ -128,6 +128,7 @@ class PhasedBody {
   abc::EntityOffset Target() const;
   const ControlPlan& Control() const;
   const ExceptionControl& ExceptionControlPlan() const;
+  std::optional<abc::CodeOffset> GeneratorMethodEntry() const;
   const analysis::ExceptionRegions& ExceptionLayout() const;
   ReceiverUses InvocationReceiverUses() const;
   const ModuleAliases* Modules() const;

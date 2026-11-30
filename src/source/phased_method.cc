@@ -448,6 +448,9 @@ const PhasedClassSites& PhasedBody::Classes() const {
 const RouteInputIdentity& PhasedBody::Identity() const { return storage_->identity; }
 abc::EntityOffset PhasedBody::Target() const { return storage_->target; }
 const ControlPlan& PhasedBody::Control() const { return ExceptionControlPlan().skeleton; }
+std::optional<abc::CodeOffset> PhasedBody::GeneratorMethodEntry() const {
+  return storage_->generator_method_entry;
+}
 const ExceptionControl& PhasedBody::ExceptionControlPlan() const {
   return continuation_ ? continuation_->control : storage_->control;
 }
@@ -1458,7 +1461,7 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::E
         aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{},
         {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
         nullptr, {}, {}, {}, {},
-        body.ExceptionControlPlan(),
+        PhaseSelectionDomain{body.ExceptionControlPlan(), body.GeneratorMethodEntry()},
         EvaluationPlan::CellCoverage::kAccesses, body.InvocationReceiverUses(), &body.ExceptionLayout(),
         body.SendableEnvironments());
     if (auto* failure = std::get_if<EvaluationFailure>(&evaluated)) {

@@ -8,6 +8,7 @@
 
 namespace abcd::source {
 enum class GeneratorExecution : std::uint8_t { kSynchronous, kAsynchronous };
+enum class GeneratorEntry : std::uint8_t { kNative, kOrdinaryMethod };
 struct GeneratorBody {
   abc::MethodBody body;
   std::vector<abc::CodeOffset> source_pcs;
@@ -51,6 +52,7 @@ struct GeneratorBody {
 [[nodiscard]] std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> NormalizeGenerator(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, ResourceFailureScope resources, std::size_t bytes, const GeneratorNames* names = nullptr,
-    GeneratorExecution execution = GeneratorExecution::kSynchronous);
+    GeneratorExecution execution = GeneratorExecution::kSynchronous,
+    GeneratorEntry entry = GeneratorEntry::kNative);
 }  // namespace abcd::source
 #endif

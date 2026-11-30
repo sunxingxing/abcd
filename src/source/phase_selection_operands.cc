@@ -325,6 +325,14 @@ class OperandSelections {
     const auto& control = plan_.phase_selection_controls[region.header.value];
     return control && (control->join == region.join || (region.parent && !control->join));
   }
+  bool CrossesInvocation(OpId producer, OpId consumer) const {
+    if (!plan_.invocation_end) return false;
+    const auto before_end = [&](OpId id) {
+      const auto& origin = graph_.origins[graph_.ops[id.value].origin.value];
+      return origin.original.value_or(origin.pc) < *plan_.invocation_end;
+    };
+    return before_end(producer) != before_end(consumer);
+  }
   std::optional<OperandSelection> SaveSelectionAtArgument(const SelectionRegion& region, std::size_t index) {
     if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || region.copy_arms) return {};
     struct SaveSite { UseId input; OpId call; ValueId completed; };
@@ -477,6 +485,9 @@ class OperandSelections {
       // All regions still participate in proving arms, scope and order.
       if (mode == Mode::kReplay && !committed[regions[i].branch.value]) continue;
       if (auto input = Operand(regions[i], i, arguments)) {
+        // An invocation selection can supply a saved value to a resumption.
+        // Its arms cannot execute there as inline operands.
+        if (CrossesInvocation(regions[i].branch, OperandOwner(*input))) continue;
         operands.push_back(*input);
         // A selection used inside an enclosing predicate supplies a complete
         // operand at its original join. Its expression owner can be reached
