@@ -195,7 +195,9 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
       Require(root.Position().value < index.methods.size(), Error::kModules);
       const auto record = index.methods[root.Position().value].owner_offset;
       const auto module = modules->ForOwner(file, record);
-      Require(module && (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
+      const bool script = !module && !enclosure && module_owner.value == record.value &&
+          GlobalScripts(root.Identity().contract) && modules->GlobalScriptOwner(file, record);
+      Require((module || script) && (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
       if (enclosure && record_modules.context)
         Require(record_modules.owner == module_owner &&
             record_modules.context->ForOwner(file, record) == module, Error::kModules);
@@ -283,14 +285,14 @@ FamilyPreparation::BuildFields(const corpus::AbcFile& file, const abc::Header& h
         input_.Input().first_owner == destination.first_owner, Error::kPlacement);
     CheckPlacement(root_, destination);
     const auto* globals = destination.globals;
-    const auto* enclosure = globals ? globals->module_enclosure : nullptr;
+    const auto read_input = FamilyReadInput(globals);
     std::optional<ExternalFamilyCapture> external;
     if (destination.captures)
       external.emplace(ExternalFamilyCapture{creator, *destination.captures, storage,
           destination.class_inner, destination.class_family, destination.class_name});
     auto built = Take<ConstructedFamily, FamilyTreeFailure>(std::move(input_).Build(
-        file, header, index, root_, budget, enclosure ? &enclosure->Context() : nullptr,
-        enclosure ? enclosure->Owner() : ModuleOwnerId{}, &lookup, RecoveryMode::kCompleteOnly,
+        file, header, index, root_, budget, read_input.context,
+        read_input.owner, &lookup, RecoveryMode::kCompleteOnly,
         external ? &*external : nullptr, globals));
     return std::pair{std::move(root_), std::move(built)};
   } catch (const FamilyPrepareFailure& failure) { return failure;
@@ -313,13 +315,9 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     Require(input.first_owner == destination.first_owner, Error::kPlacement);
     Require(!file.CheckUnchanged(), Error::kFileChanged);
     Budget budget(allowance); budget.Account(sizeof(Storage), 0);
-    const RecordModuleContext* modules = nullptr;
-    ModuleOwnerId module_owner{};
-    if (destination.globals && destination.globals->module_enclosure) {
-      const auto& enclosure = *destination.globals->module_enclosure;
-      Require(enclosure.Identity() == root.Identity(), Error::kModules);
-      modules = &enclosure.Context(); module_owner = enclosure.Owner();
-    }
+    const auto read_input = FamilyReadInput(destination.globals);
+    if (destination.globals && destination.globals->module_enclosure)
+      Require(destination.globals->module_enclosure->Identity() == root.Identity(), Error::kModules);
     std::optional<ExternalFamilyCapture> external;
     if (destination.captures) {
       Require(static_cast<bool>(creator), Error::kPlacement);
@@ -332,7 +330,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
         Error::kResourceLimit);
     FamilyInputRetirement retirement{prepaid_input_bytes};
     auto built=std::move(preparation.input_).Build(
-        file, header, index, root, budget.Left(), modules, module_owner, &lookup, recovery,
+        file, header, index, root, budget.Left(), read_input.context, read_input.owner, &lookup, recovery,
         external ? &*external : nullptr, destination.globals, destination.class_name,
         prepaid_input_bytes ? &retirement : nullptr);
     allowance.bytes += retirement.released_bytes;

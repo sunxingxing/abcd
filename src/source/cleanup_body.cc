@@ -1,9 +1,32 @@
 #include "cleanup_body.h"
 
+#include <algorithm>
 #include <new>
 #include <stdexcept>
 
 namespace abcd::source {
+std::variant<std::vector<EnvironmentCleanupSite>, CleanupError> CleanupBody::Sites(
+    std::size_t remaining_bytes, std::optional<abc::CodeOffset> before) const {
+  const auto count = proof_.Pops().size() + proof_.Handlers().size() + proof_.Moves().size();
+  const auto limit = remaining_bytes / sizeof(EnvironmentCleanupSite);
+  if (count > limit) return CleanupError::kResourceLimit;
+  std::vector<EnvironmentCleanupSite> sites;
+  sites.reserve(count);
+  if (sites.capacity() > limit) return CleanupError::kResourceLimit;
+  const auto pc = [&](analysis::InstructionId instruction) {
+    return original_.instructions[instruction.value].offset;
+  };
+  for (const auto& pop : proof_.Pops())
+    sites.push_back({pc(pop.instruction), CleanupInstructionKind::kPop, pc(pop.allocation)});
+  for (const auto& handler : proof_.Handlers())
+    sites.push_back({pc(handler.rethrow), CleanupInstructionKind::kRethrow, {}});
+  for (const auto move : proof_.Moves())
+    sites.push_back({pc(move), CleanupInstructionKind::kMove, {}});
+  if (before) std::erase_if(sites, [&](const auto& site) { return site.pc >= *before; });
+  std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) { return a.pc < b.pc; });
+  return sites;
+}
+
 std::variant<CleanupBody, CleanupFailure> CleanupBody::Project(abc::MethodBody& body,
     abc::ProfileId profile, const abc::FrameLayout& frame, analysis::SemanticBudget budget) {
   using Error = CleanupError;

@@ -15,6 +15,7 @@ enum class GlobalOp;
 namespace abcd::source {
 class ModuleEnclosure;
 class RecordCloseFrames;
+class RecordModuleContext;
 class ScriptScopeProof;
 struct SendableModuleBinding;
 enum class NameEvidence : std::uint8_t;
@@ -87,6 +88,9 @@ struct GlobalScope {
   // Physical Sendable module slots, indexed separately from ESM slots. A
   // populated slot names a candidate in the record's native lexical layer.
   std::span<const SendableModuleBinding> sendable_module_bindings{};
+  // Borrow the script's physical owner while preparing descendant bodies.
+  // `script_scope` still independently seals declarations and global uses.
+  const RecordModuleContext* script_context = nullptr;
 };
 
 struct RealmBindingView {

@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 脚本入口清理和类成员全局归属（2026-12-01）
+
+- **首个失败。** `f0973`、`f0974` 当前分别为 99/21 和 22/9（完整/仅结构）。
+  更早基线把 `f0975/stateMgmt.abc` 的四条记录都记为 `kBundleOwnership`。
+  当前 `_GLOBAL/98078` 已识别为 Script，但实际入口 `107919` 在
+  `FunctionFileError::kIdentity` 拒绝。官方反汇编 4,222 条指令中有 55 个
+  编译器生成的环境清理处理器。共同 `EnvironmentCleanup` 在真实入口校验这些
+  rethrow 和 frame 归属，原来只有普通 ESM 可以将证明带到正常恢复路线。
+- **同一记录的第二个事实。** 入口通过后，`114012/#isObject` 的 PC 45
+  用 `ldglobalvar` 读取 `ObjectVersion`，在 PC 50 做成员读取。成员准备丢失
+  同文件脚本上下文，值流只得到 Unknown。`FamilyReadInput` 将已有记录上下文
+  交给直接和嵌套类成员准备及树生成，仍由 `ScriptScopeProof` 在发布处核对
+  方法属主与 `var` 清单。不创建 ModuleInfo 或快照，不把未知外部全局认作
+  有声明的 `var`。类准备失败保留实际方法和 PC。脚本与模块共用已有清理
+  原始体、证明和位置收集器，脚本另核对 `InstructionSources` 的真实残余位置。
+- **等价与反例。** API 12/18 的 32 份 O0/O2 夹具由拒绝转完整，涵盖普通、
+  静态、计算名、async 和 catch 方法、延迟和立即调用的闭包与嵌套类。160 组
+  Node VM 对照核对两次不同的活全局读取、getter 和异常；快照化变体被检出。
+  用户 catch/finally 仍被清理证明拒绝。带 self 的类经清理入正常分析后保留
+  `kPrivateScope`，现有脚本表示仍需把本应私有的暂存放到非全局作用域，
+  本轮没有放宽这项发布校验。Release 7 项定向通过，含模块/CommonJS 回归。
+- **验证与后续。** f0972 至 f0974 的 281 份原源码与 23 阶段计数一致，
+  18 份既有脚本夹具的状态、字节、阶段计数与 Node 检查一致。`f0975` 仍为
+  3 仅结构、1 拒绝，1/8 worker 的拒绝与阶段计数一致，峰值 RSS 为
+  92,569,600 / 92,372,992 B。新增准备和求解发生在此前未到达的有效输入，旧
+  已发布样本的阶段计数不变。当前首个拒绝是 `122202/runIdleTasks` PC 332
+  的 `CloseEntryError::kLoop`。隔离跟踪定位同一 acquisition PC 136 的首次
+  推进 PC 165 与收集循环推进 PC 246。既有固定元素解构证书未覆盖耗尽收集循环。
+  本轮的 Node 对照没有运行系统脚本或 Ark VM，未跑全量外部语料。
+
+[行为回归](../../../tests/integration/script_class_globals.mjs) ·
+[Release 测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-ctest.log) ·
+[匹配对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-verified-stage.log) ·
+[第一处成员失败位置](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script_error/manifest.json) ·
+[当前迭代推进证据](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-close_trace.err)
+
 ## 仓库动态语料 · `yocto-queue` 的 Ark 运行对照（2026-12-01）
 
 - 通过 DevEco macOS Previewer `26.0.0.105` 的 JSNApi 运行自编译 ABC 和真实

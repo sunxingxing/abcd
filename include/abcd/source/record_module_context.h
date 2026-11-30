@@ -59,6 +59,12 @@ class RecordModuleContext {
   bool OrdinarySynchronous(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     return &file == file_ && owner == record_ && module_ && ordinary_synchronous_;
   }
+  bool GlobalScriptOwner(const corpus::AbcFile& file, abc::EntityOffset owner) const {
+    const auto* attributes = Attributes(file, owner);
+    return attributes && !module_ && !attributes->module && !attributes->common_js.value_or(false) &&
+        !attributes->shared.value_or(false) && !attributes->top_level_await.value_or(false) &&
+        !attributes->json_content;
+  }
   std::shared_ptr<const abc::ModuleInfo> ForOwner(
       const corpus::AbcFile& file, abc::EntityOffset owner) const {
     return &file == file_ && owner == record_ ? module_ : nullptr;
