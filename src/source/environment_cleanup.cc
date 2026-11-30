@@ -923,9 +923,10 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
         result.bytes_ += site.module_stores.capacity()*sizeof(abc::CodeOffset);
       }
       if (captures && !result.private_names_.empty()) {
-        quota.Step(result.PrepareCapturedWrites(body, flow, *frames, *captures, quota.Remaining()));
+        quota.Step(result.PrepareCapturedAccesses(body, flow, *frames, *captures, quota.Remaining()));
         if (result.captured_writes_) {
           result.bytes_ += result.captured_writes_->capacity() * sizeof(PrivateSlotUse);
+          result.bytes_ += result.captured_reads_.capacity() * sizeof(CapturedRead);
           result.bytes_ += result.private_targets_.capacity() * sizeof(PrivateCaptureTarget) +
               result.private_accesses_.capacity() * sizeof(CapturedPrivateAccess);
         }
@@ -937,7 +938,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
   } catch (const std::bad_alloc&) { return CleanupFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return CleanupFailure{Error::kResourceLimit}; }
 }
-std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& body,
+std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody& body,
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     const CleanupCaptureContext& captures, SemanticBudget budget) {
   Quota quota(budget);
@@ -948,6 +949,7 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
     quota.Step(summary->work_units);
     quota.Admit(summary->AllocatedBytes(),1);
     std::vector<PrivateSlotUse> writes;
+    std::vector<CapturedRead> reads;
     for (const auto& observation : frames.Observations()) {
       quota.Step();
       const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation);
@@ -968,24 +970,35 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedWrites(const abc::MethodBody& b
       quota.Step(std::bit_width(summary->sites.size()) + 1);
       const auto effect = std::ranges::lower_bound(summary->sites, pc, {}, &CapturePreservation::pc);
       if (effect == summary->sites.end() || effect->pc != pc) return quota.Work();
-      for (const auto& write : effect->writes) {
-        quota.Step(1 + std::numeric_limits<decltype(write.depth.value)>::digits);
-        const auto selected = frames.ResolveCell(observation.ancestor, write.depth, write.slot);
+      const auto select = [&](CapturedSlot cell) -> std::optional<PrivateSlotUse> {
+        quota.Step(1 + std::numeric_limits<decltype(cell.depth.value)>::digits);
+        const auto selected = frames.ResolveCell(observation.ancestor, cell.depth, cell.slot);
         const auto* owner = std::get_if<EnvironmentFrameAncestor>(&selected);
-        if (!owner) return quota.Work();
+        if (!owner) throw Error::kOwnership;
         const auto& identity = frames.Definition(owner->frame);
-        if (std::holds_alternative<EnvironmentFrameEntry>(identity)) continue;
+        if (std::holds_alternative<EnvironmentFrameEntry>(identity)) return {};
         std::optional<abc::CodeOffset> allocation;
         if (!owner->depth.value && std::holds_alternative<EnvironmentFramePush>(identity))
           allocation = FrameAllocationSite(flow,frames,owner->frame);
-        quota.Append(writes, PrivateSlotUse{allocation, write.slot.value});
-      }
+        return PrivateSlotUse{allocation,cell.slot.value};
+      };
+      for (const auto& write : effect->writes)
+        if (const auto slot = select(write)) quota.Append(writes,*slot);
+      quota.Step(2 * (std::bit_width(summary->lexical_reads.size()) + 1));
+      const auto captures = std::ranges::equal_range(summary->lexical_reads,pc,{},&CapturedLexicalRead::creation);
+      for (const auto& read : captures)
+        if (const auto slot = select(read.cell)) quota.Append(reads,CapturedRead{*slot,pc});
     }
-    std::ranges::sort(writes, [&](const auto& a, const auto& b) { quota.Step(); return a < b; });
-    const auto duplicates = std::ranges::unique(writes,
-        [&](const auto& a, const auto& b) { quota.Step(); return a == b; });
-    writes.erase(duplicates.begin(), duplicates.end());
+    const auto order_unique = [&](auto& uses) {
+      std::ranges::sort(uses, [&](const auto& a,const auto& b) { quota.Step(); return a < b; });
+      const auto duplicates = std::ranges::unique(uses,
+          [&](const auto& a,const auto& b) { quota.Step(); return a == b; });
+      uses.erase(duplicates.begin(), duplicates.end());
+    };
+    order_unique(writes);
+    order_unique(reads);
     captured_writes_.emplace(std::move(writes));
+    captured_reads_ = std::move(reads);
     private_targets_ = std::move(summary->private_targets);
     private_accesses_ = std::move(summary->private_accesses);
   } catch (Error) {
@@ -1002,6 +1015,28 @@ bool EnvironmentCleanup::CapturesPreserve(const PrivateNamePreparation& site, co
             PrivateSlotUse{allocation, site.retained_member->slot.value}));
   };
   return !writes_to({}) && !writes_to(site.allocation_site);
+}
+
+bool EnvironmentCleanup::CapturesKeepNamesPrivate(const PrivateNamePreparation& site,
+    const PrivateNameWindow& window) const {
+  if (!captured_writes_ || PrivateNamesAt(site.installation) != &site) return false;
+  const auto end = std::size_t{window.first.value} + window.fields + window.methods + window.instance_brand.has_value();
+  const auto can_observe = [&](std::optional<abc::CodeOffset> allocation) {
+    const auto private_key = std::ranges::lower_bound(captured_reads_,PrivateSlotUse{allocation,window.first.value},
+        {},&CapturedRead::first);
+    if (private_key != captured_reads_.end() && private_key->first.first == allocation &&
+        private_key->first.second < end) return true;
+    if (!site.retained_member) return false;
+    const auto initializer = std::ranges::equal_range(captured_reads_,
+        PrivateSlotUse{allocation,site.retained_member->slot.value},{},&CapturedRead::first);
+    // Class-buffer callables cannot be reached before the checked class or
+    // one of its members is exposed. An unresolved frame cannot use this
+    // exemption. Other closures have no proven first invocation here.
+    return std::ranges::any_of(initializer,[&](const auto& read) {
+      return !allocation || read.second != site.class_site;
+    });
+  };
+  return !can_observe({}) && !can_observe(site.allocation_site);
 }
 
 bool EnvironmentCleanup::EntryPreserves(const PrivateNamePreparation& site, const PrivateNameWindow& window) const {

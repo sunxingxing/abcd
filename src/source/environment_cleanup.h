@@ -107,6 +107,9 @@ class EnvironmentCleanup {
   // Covers indirect lexical writes only. Direct stores, other installations,
   // and the first execution of class members have independent proofs.
   bool CapturesPreserve(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
+  // Ordinary reads must not reveal private symbols or give another closure
+  // access to the retained initializer outside the checked class creation.
+  bool CapturesKeepNamesPrivate(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   bool EntryPreserves(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
   std::span<const PrivateCaptureTarget> PrivateTargetsAt(abc::CodeOffset creation) const;
@@ -124,10 +127,12 @@ class EnvironmentCleanup {
   std::vector<analysis::InstructionId> moves_;
   std::vector<PrivateNamePreparation> private_names_;
   std::vector<PrivateClassDirectUse> direct_class_uses_;
-  std::uint64_t PrepareCapturedWrites(const abc::MethodBody&, const analysis::ExceptionFlow&,
+  std::uint64_t PrepareCapturedAccesses(const abc::MethodBody&, const analysis::ExceptionFlow&,
       const analysis::EnvironmentFrames&, const CleanupCaptureContext&, analysis::SemanticBudget);
   PrivateNameDirectEffects direct_effects_;
   std::optional<std::vector<PrivateSlotUse>> captured_writes_;
+  using CapturedRead = std::pair<PrivateSlotUse, abc::CodeOffset>;
+  std::vector<CapturedRead> captured_reads_;
   std::vector<PrivateMemberCreation> private_members_;
   std::vector<PrivateCaptureTarget> private_targets_;
   std::vector<CapturedPrivateAccess> private_accesses_;
