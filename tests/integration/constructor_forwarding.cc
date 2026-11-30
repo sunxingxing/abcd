@@ -7,6 +7,7 @@
 #include "../../src/source/tree_structure.h"
 #include "../../src/source/tree_semantics.h"
 #include "analysis/ssa_fixture.h"
+#include "abcd/analysis/exception_ssa.h"
 #include <climits>
 #include "../../src/source/derived_projection.h"
 #include "../../src/source/evaluation_plan.h"
@@ -99,6 +100,23 @@ int main(int argc, char** argv) {
     bytes.push_back(static_cast<std::uint8_t>(function.frame.function->value));
   };
   const auto returned = [&](std::vector<std::uint8_t>& bytes) {emit(bytes, abc::Opcode::kRETURN);};
+  const auto inspect_phases = [&](const FileFunction& candidate) {
+    const auto& frame = candidate.frame;
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(candidate.body, identity.profile,
+        frame.registers, {}, {}, &frame));
+    IdfQuota quota{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, quota));
+    std::vector<std::optional<ExceptionNodeId>> before(flow.instructions.size());
+    for (std::uint32_t i = 0; i < flow.nodes.size(); ++i)
+      if (flow.nodes[i].phase == ExceptionPhase::kBefore) before[flow.nodes[i].instruction.value] = ExceptionNodeId{i};
+    auto inspected = InspectInvocationFrame(flow, ssa, before, candidate.values.graph, context, {});
+    if (const auto* result = std::get_if<InvocationFrameWrites>(&inspected)) {
+      Check(result->changes.size() == flow.nodes.size());
+      for (std::size_t i = 0; i < result->changes.size(); ++i)
+        Check(!result->changes[i] || flow.nodes[i].phase == ExceptionPhase::kCommit);
+    }
+    return inspected;
+  };
   const auto check = [&](const std::vector<std::uint8_t>& bytes, std::optional<DerivedProjectionError> error) {
     auto candidate = build(bytes);
     const auto result = ProveConstructorForwarding(candidate, context);
@@ -117,7 +135,7 @@ int main(int argc, char** argv) {
         ExpressionConstants constants{entries};
         constants.receiver_guards = projection.guards;
         constants.derived_constructor = &candidate;
-        constants.forwarding_owner = &context;
+        constants.invocation_owner = &context;
         auto built = BuildExpressionForest(candidate.values.graph, evaluation, candidate.frame.parameters, {0}, constants,
             {}, {}, RecoveryMode::kCompleteOnly, {}, {}, {}, CallableKind::kDerivedConstructor,
             kSourceArithmetic, ParameterForm::kInvocationRest);
@@ -141,7 +159,7 @@ int main(int argc, char** argv) {
             candidate.body, candidate.values.graph, {0}));
         syntax.syntax.parameter_form = ParameterForm::kInvocationRest;
         auto constants = syntax.View(); constants.receiver_guards = projection.guards;
-        constants.derived_constructor = &candidate; constants.forwarding_owner = &context;
+        constants.derived_constructor = &candidate; constants.invocation_owner = &context;
         const auto built = BuildFunctionTree(candidate.values.graph, control, evaluation, std::move(syntax.syntax), constants);
         if (const auto* failure = std::get_if<FunctionTreeFailure>(&built))
           std::cerr << "tree failure " << static_cast<unsigned>(failure->kind) << '\n';
@@ -165,7 +183,7 @@ int main(int argc, char** argv) {
         Check(std::holds_alternative<FunctionAbiError>(BuildFunctionAbi(candidate.values.graph, forged, candidate.frame, context.Length())));
         forged = tree; forged.parameter_form = ParameterForm::kFrameFormals;
         Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(forged)));
-        auto wrong = constants; wrong.forwarding_owner = nullptr;
+        auto wrong = constants; wrong.invocation_owner = nullptr;
         Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(candidate.values.graph, control, evaluation, tree, wrong)));
       }
       auto forged = proof; forged.calls.clear();
@@ -226,6 +244,14 @@ int main(int argc, char** argv) {
     std::vector<std::uint8_t> bytes;
     emit(bytes, abc::Opcode::kLDUNDEFINED); emit(bytes, abc::Opcode::kSTA_V8); bytes.push_back(static_cast<std::uint8_t>(slot));
     forward(bytes); returned(bytes); check(bytes, DerivedProjectionError::kForwardingFrameChanged);
+    const auto changed = std::get<InvocationFrameWrites>(inspect_phases(build(bytes)));
+    Check(std::ranges::count(changed.changes, true) == 1);
+    bytes.clear();
+    emit(bytes, abc::Opcode::kLDA_V8); bytes.push_back(static_cast<std::uint8_t>(slot));
+    emit(bytes, abc::Opcode::kSTA_V8); bytes.push_back(static_cast<std::uint8_t>(slot));
+    forward(bytes); returned(bytes); check(bytes, {});
+    const auto unchanged = std::get<InvocationFrameWrites>(inspect_phases(build(bytes)));
+    Check(std::ranges::none_of(unchanged.changes, [](bool change) { return change; }));
   }
   {
     std::vector<std::uint8_t> bytes; forward(bytes);
@@ -267,6 +293,9 @@ int main(int argc, char** argv) {
     forward(bytes); returned(bytes);
     check(bytes, slot == function.frame.first_parameter.value ?
         DerivedProjectionError::kForwardingParameters : DerivedProjectionError::kForwardingNewTarget);
+    Check(std::get<DerivedProjectionError>(inspect_phases(build(bytes))) ==
+        (slot == function.frame.first_parameter.value ? DerivedProjectionError::kForwardingParameters :
+            DerivedProjectionError::kForwardingNewTarget));
   }
   for (const bool before : {false, true}) {
     std::vector<std::uint8_t> bytes;

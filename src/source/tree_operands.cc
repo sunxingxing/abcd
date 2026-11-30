@@ -232,7 +232,7 @@ class OperandCheck {
       RequireMeaning(std::holds_alternative<ImplicitConstructorProof>(proof), Error::kOperand);
       budget_.Step(std::get<ImplicitConstructorProof>(proof).work);
     }
-    if (tree_.parameter_form == ParameterForm::kInvocationRest) {
+    if (tree_.parameter_form == ParameterForm::kInvocationRest && graph_.phases.empty()) {
       RequireMeaning(constants_.derived_constructor && constants_.invocation_owner &&
           &constants_.derived_constructor->values.graph == &graph_ &&
           tree_.identity == constants_.derived_constructor->input.Identity() &&
@@ -283,6 +283,8 @@ class OperandCheck {
     if (!graph_.phases.empty() && tree_.callable == CallableKind::kDerivedConstructor) {
       RequireMeaning(phase && phased_derived && phased_derived->Matches(*phase, graph_) &&
           tree_.identity == phase->Phases().Identity() && tree_.method == phase->Phases().Target() &&
+          (tree_.parameter_form == ParameterForm::kInvocationRest) ==
+              (phased_derived->Form() == DerivedConstructorForm::kInvocationRest) &&
           std::ranges::equal(phased_derived->Guards(), tree_.receiver_guards) &&
           constants_.derived_protocol == phased_derived->Native() &&
           tree_.derived_protocol.has_value() == (phased_derived->Native() != nullptr) &&
@@ -1082,7 +1084,8 @@ class OperandCheck {
             if (tree_.parameter_form == ParameterForm::kInvocationRest) {
               const auto* spread = std::get_if<SpreadArguments>(&call.arguments);
               RequireMeaning(spread && tree_.parameters.size() == 1 &&
-                  Node<SymbolExpr>(spread->iterable).symbol == tree_.parameters.front().symbol, Error::kOperand);
+                  Node<SymbolExpr>(spread->iterable).symbol == tree_.parameters.front().symbol &&
+                  (!phased_derived || std::ranges::binary_search(phased_derived->Calls(), current_)), Error::kOperand);
             } else RequireMeaning(tree_.ImplicitConstructor() && std::holds_alternative<ArgumentRange>(call.arguments) &&
                 !std::get<ArgumentRange>(call.arguments).count, Error::kOperand);
           } else {

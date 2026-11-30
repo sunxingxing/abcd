@@ -8,6 +8,7 @@
 
 #include "../analysis/value_phi.h"
 #include "abcd/source/capture_preservation.h"
+#include "constructor_forwarding.h"
 #include "derived_value_states.h"
 #include "evaluation_plan.h"
 #include "phased_function_file.h"
@@ -253,8 +254,9 @@ bool RegisterOperand(const ScalarValue& value) {
   return std::holds_alternative<Accumulator>(value) || std::holds_alternative<abc::RegisterId>(value);
 }
 
-bool ExplicitSuper(const SemanticOperation& operation) {
-  return std::holds_alternative<SuperRange>(operation) || std::holds_alternative<SuperSpread>(operation);
+bool ConstructsReceiver(const SemanticOperation& operation) {
+  return std::holds_alternative<SuperRange>(operation) || std::holds_alternative<SuperSpread>(operation) ||
+      std::holds_alternative<SuperForward>(operation);
 }
 
 class ReceiverProof {
@@ -313,7 +315,7 @@ class ReceiverProof {
       if (flow.nodes[node.value].phase != ExceptionPhase::kCommit) continue;
       const auto site = flow.nodes[node.value].instruction.value;
       const auto& op = instruction.operation;
-      if (std::holds_alternative<SuperRange>(op) || std::holds_alternative<SuperSpread>(op)) {
+      if (ConstructsReceiver(op)) {
         state = State::kSuper;
       } else if (const auto* assignment = std::get_if<ScalarAssignment>(&op)) {
         if (const auto* scalar = std::get_if<ScalarValue>(&assignment->expression)) {
@@ -392,20 +394,29 @@ class ReceiverProof {
     }
   }
 
-  DerivedProjection Check(std::vector<ReceiverCapture>& receiver_captures,
+  DerivedProjection Check(const FunctionContext& owner, std::vector<ReceiverCapture>& receiver_captures,
                           std::vector<UseId>& property_receivers) {
     const auto& flow = input_.flow;
     DerivedProjection result{graph_.revision, graph_.cfg_revision, {}};
-    std::size_t calls = 0, guards = 0, returns = 0, properties = 0;
+    std::size_t calls = 0, forwards = 0, guards = 0, returns = 0, properties = 0;
     for (const auto& instruction : flow.instructions) {
       budget_.Step();
-      calls += std::holds_alternative<SuperRange>(instruction.operation) ||
-          std::holds_alternative<SuperSpread>(instruction.operation);
+      calls += ConstructsReceiver(instruction.operation);
+      forwards += std::holds_alternative<SuperForward>(instruction.operation);
       guards += std::holds_alternative<SuperCheck>(instruction.operation);
       returns += std::holds_alternative<ReturnOperation>(instruction.operation);
       properties += IsSuperProperty(instruction.operation);
     }
     Require(calls != 0, Error::kForwardingMissing);
+    std::vector<bool> frame_changes;
+    if (forwards) {
+      auto inspected = InspectInvocationFrame(flow, input_.ssa, before_, graph_, owner, budget_.Remaining());
+      if (const auto* error = std::get_if<Error>(&inspected)) throw *error;
+      auto frame = std::get<InvocationFrameWrites>(std::move(inspected));
+      budget_.Admit(frame.allocated_bytes, 1); budget_.Step(frame.work);
+      frame_changes = std::move(frame.changes);
+      result.form = DerivedConstructorForm::kInvocationRest;
+    }
     Reserve(result.calls, calls, budget_);
     Reserve(result.guards, guards, budget_);
     Reserve(property_receivers, properties, budget_);
@@ -489,7 +500,16 @@ class ReceiverProof {
           operand(id, 0, reads[0].value, OperandRole::kReturnValue);
         }
       } else if (std::holds_alternative<SuperForward>(op)) {
-        throw Error::kForwardingHandlers;
+        const auto id = actual(site);
+        const auto& work = graph_.ops[id.value];
+        const auto* call = std::get_if<ValueSuperCall>(&work.operation);
+        const auto reads = Reads(site);
+        Require(call && call->source == SuperArgumentSource::kInvocationFrame &&
+            call->callee == SuperCalleeSource::kInvocationFunction && !call->arguments && !call->cache_slot &&
+            work.result && work.use_count == 1 && reads.size() == 1 &&
+            states_[reads.front().value.value] == State::kConstructor, Error::kOperand);
+        operand(id, 0, reads.front().value, OperandRole::kConstructor, ReadPurpose::kProtocol);
+        result.calls.push_back(id);
       } else if (const auto* check = std::get_if<SuperCheck>(&op)) {
         const auto id = actual(site);
         const auto& work = graph_.ops[id.value];
@@ -512,7 +532,7 @@ class ReceiverProof {
           property_receivers.push_back(graph_.ops[id->value].first_use);
       }
     }
-    ProvePaths(result, receiver_captures, returns);
+    ProvePaths(result, receiver_captures, returns, frame_changes);
     std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
@@ -536,7 +556,7 @@ class ReceiverProof {
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
       budget_.Step();
       const auto& op = flow.instructions[site].operation;
-      calls += ExplicitSuper(op);
+      calls += ConstructsReceiver(op);
       if (const auto* check = std::get_if<SuperCheck>(&op);
           check && check->kind == SuperCheckKind::kRequireUninitialized) {
         const auto reads = Reads(site);
@@ -666,7 +686,7 @@ class ReceiverProof {
     };
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
       budget_.Step();
-      if (!ExplicitSuper(flow.instructions[site].operation)) continue;
+      if (!ConstructsReceiver(flow.instructions[site].operation)) continue;
       Require(before_[site] && commits_[site] && graph_.input.sites[site], Error::kOrigin);
       const auto& construction = flow.nodes[before_[site]->value].exception;
       Require(construction && !construction->target, Error::kOperand);
@@ -758,7 +778,7 @@ class ReceiverProof {
   }
 
   void ProvePaths(DerivedProjection& result, std::vector<ReceiverCapture>& receiver_captures,
-                  std::size_t returns) const {
+                  std::size_t returns, const std::vector<bool>& frame_changes) const {
     constexpr auto before = static_cast<std::uint8_t>(ReceiverState::kUninitialized);
     constexpr auto after = static_cast<std::uint8_t>(ReceiverState::kInitialized);
     enum NewTargetState : std::uint8_t { kOriginal = 1, kReplaced = 2 };
@@ -767,16 +787,18 @@ class ReceiverProof {
       std::uint8_t new_target = 0;
       bool past_join = false;
       bool commit_after_join = false;
+      bool frame_changed = false;
       bool operator==(const PathState&) const = default;
     };
     const auto& flow = input_.flow;
     std::vector<PathState> incoming;
     std::vector<ExceptionNodeId> pending;
     budget_.Array(incoming, flow.nodes.size());
-    // Two alternatives per state, plus a mixed receiver and its later commit.
-    constexpr std::size_t kChanges = 6;
-    Require(flow.nodes.size() <= SIZE_MAX / kChanges, Error::kResourceLimit);
-    Reserve(pending, flow.nodes.size() * kChanges, budget_);
+    // Two alternatives per state, a mixed receiver and its later commit,
+    // and one monotone dirty bit when forwarding reads the physical slots.
+    const std::size_t changes = frame_changes.empty() ? 6 : 7;
+    Require(flow.nodes.size() <= SIZE_MAX / changes, Error::kResourceLimit);
+    Reserve(pending, flow.nodes.size() * changes, budget_);
     incoming[0] = {before, kOriginal};
     pending.push_back({0});
     const auto receiver_event = [&](ExceptionNodeId id) {
@@ -786,7 +808,7 @@ class ReceiverProof {
                              std::uint8_t receiver, ExceptionArcKind edge) -> std::uint8_t {
       const auto event = receiver_event(id);
       if (event == ReceiverEvent::kBindingStore ||
-          (lexical_bindings_.empty() && node.phase == ExceptionPhase::kCommit && ExplicitSuper(operation))) return after;
+          (lexical_bindings_.empty() && node.phase == ExceptionPhase::kCommit && ConstructsReceiver(operation))) return after;
       if (event == ReceiverEvent::kBindingCheck)
         return receiver & (edge == ExceptionArcKind::kException ? after : before);
       if (node.phase == ExceptionPhase::kBefore) {
@@ -808,11 +830,15 @@ class ReceiverProof {
       state.past_join |= state.receiver == (before | after);
       if (receiver_event(id) == ReceiverEvent::kEntry || receiver_event(id) == ReceiverEvent::kBindingStore)
         Require(state.receiver == before, Error::kOperand);
-      if (node.phase != ExceptionPhase::kCatch && ExplicitSuper(operation)) {
+      if (node.phase != ExceptionPhase::kCatch && ConstructsReceiver(operation)) {
         Require(!lexical_bindings_.empty() || state.receiver == before, Error::kForwardingRepeated);
         Require(state.new_target == kOriginal, Error::kForwardingNewTarget);
+        if (std::holds_alternative<SuperForward>(operation))
+          Require(!state.frame_changed, Error::kForwardingFrameChanged);
         if (node.phase == ExceptionPhase::kCommit) state.commit_after_join |= state.past_join;
       }
+      if (!frame_changes.empty() && node.phase == ExceptionPhase::kCommit)
+        state.frame_changed |= frame_changes[id.value];
       // The runtime reads the physical new.target slot, even when it is absent
       // from the call's explicit operands. Only a completed write can change
       // it. Copies of the original invocation value can restore it.
@@ -834,7 +860,8 @@ class ReceiverProof {
         const PathState joined{static_cast<std::uint8_t>(target.receiver | receiver),
                                static_cast<std::uint8_t>(target.new_target | state.new_target),
                                target.past_join || state.past_join,
-                               target.commit_after_join || state.commit_after_join};
+                               target.commit_after_join || state.commit_after_join,
+                               target.frame_changed || state.frame_changed};
         if (joined == target) continue;
         target = joined;
         pending.push_back(edge.target);
@@ -916,7 +943,7 @@ class ReceiverProof {
           if (!reached.receiver) continue;
           const auto& operation = Instruction(flow, {source}).operation;
           const bool newer_commit = reached.commit_after_join ||
-              (reached.past_join && node.phase == ExceptionPhase::kCommit && ExplicitSuper(operation));
+              (reached.past_join && node.phase == ExceptionPhase::kCommit && ConstructsReceiver(operation));
           require_value(input.value, on_edge(ExceptionNodeId{source}, node, operation, reached.receiver,
               node.successors[edge->successor].kind), newer_commit);
         }
@@ -1042,7 +1069,7 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
     proof.Index(preserved.sites, cells, children);
     std::vector<ReceiverCapture> receivers;
     std::vector<UseId> property_receivers;
-    auto result = proof.Check(receivers, property_receivers);
+    auto result = proof.Check(owner, receivers, property_receivers);
     result.work = budget.Work();
     return PhasedDerivedProjection(function, std::move(result), std::move(receivers), std::move(property_receivers));
   } catch (Error error) { return error; }

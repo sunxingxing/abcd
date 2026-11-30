@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "evaluation_plan.h"
+#include "evaluation_aliases.h"
 #include "class_inner_scope.h"
 #include "parameter_expression_tree.h"
 #include "tree_checks.h"
@@ -126,7 +127,7 @@ class AbiBuilder {
     // MOVs as source ABI uses or use their register destinations as symbols.
     for (const auto& use : graph_.uses) {
       Step();
-      if (use.life != analysis::ValueLife::kLive) continue;
+      if (use.life != analysis::ValueLife::kLive || (evaluation_ && IsIdentityPhiInput(*evaluation_, use))) continue;
       if (evaluation_)
         if (const auto* owner = std::get_if<analysis::OpId>(&use.owner);
             owner && (evaluation_->operations[owner->value].kind == EvaluationKind::kElidedPure ||

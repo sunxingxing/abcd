@@ -80,6 +80,22 @@ void InvocationRest() {
   const auto uses = std::get<EvaluationPlan>(BuildEvaluationPlan(observed));
   Check(std::get<BindingError>(BuildBindingPlan(observed, uses, 1, {}, ParameterForm::kInvocationRest)) == BindingError::kParameter);
 }
+void ObservedCallableCopy() {
+  using namespace analysis;
+  auto graph = Returning(CallableEntry{});
+  graph.values.push_back({OpResult{OpId{0}, {}}, ValueKinds::Language(), UseId{1}});
+  graph.uses[0] = {OpId{0}, OperandRole::kInput, ReadPurpose::kOperand, ValueId{0}, {}, {}, {}, {}};
+  graph.uses.push_back({OpId{1}, OperandRole::kReturnValue, ReadPurpose::kOperand, ValueId{1}, {}, {}, {}, {}});
+  graph.ops[0] = {ValueCopy{}, {0}, 0, {0}, 1, ValueId{1}, LanguageEffect::kNone,
+      LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {0}};
+  graph.ops.push_back({ValueReturn{}, {0}, 1, {1}, 1, {}, LanguageEffect::kNone,
+      LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {1}});
+  graph.blocks[0] = {{0}, 2, {0}, 0};
+  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+  Check(evaluation.operations[0].kind == EvaluationKind::kAlias);
+  const auto bindings = std::get<BindingPlan>(BuildBindingPlan(graph, evaluation, 0));
+  Check(bindings.self && std::get<SymbolId>(bindings.values[0]) == *bindings.self);
+}
 void SpreadProtocolEntry() {
   using namespace analysis;
   for (EntryDefinition entry : {EntryDefinition{CallableEntry{}},
@@ -118,5 +134,6 @@ int main() {
   ParameterAndUnusedFormals();
   InvocationEntries();
   InvocationRest();
+  ObservedCallableCopy();
   SpreadProtocolEntry();
 }

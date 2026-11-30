@@ -50,7 +50,8 @@ std::optional<ValueId> AliasInput(const ValueProgram& graph, const ValueOp& op) 
   // phase planner may fuse that occurrence after proving scope and the no-write
   // interval. Later copies refer to its immutable SSA result without replay.
   if (const auto* entry = std::get_if<EntryDefinition>(&value.origin)) {
-    if (!std::holds_alternative<ParameterEntry>(*entry) && !std::holds_alternative<ReceiverEntry>(*entry)) return {};
+    if (!std::holds_alternative<ParameterEntry>(*entry) && !std::holds_alternative<ReceiverEntry>(*entry) &&
+        !std::holds_alternative<CallableEntry>(*entry)) return {};
   } else if (!std::holds_alternative<OpResult>(value.origin)) return {};
   // A copy carrying stronger certified facts must not be replaced by a root
   // with a broader domain. Do not manufacture a guard/refinement here.
@@ -363,7 +364,8 @@ bool SourceIdentityRoot(const analysis::ValueProgram& graph, analysis::ValueId r
   const auto& value = graph.values[root.value];
   if (value.life != ValueLife::kLive || !value.domain.IsLanguage()) return false;
   if (const auto* entry = std::get_if<EntryDefinition>(&value.origin))
-    return std::holds_alternative<ParameterEntry>(*entry) || std::holds_alternative<ReceiverEntry>(*entry);
+    return std::holds_alternative<ParameterEntry>(*entry) || std::holds_alternative<ReceiverEntry>(*entry) ||
+        std::holds_alternative<CallableEntry>(*entry);
   return std::holds_alternative<OpResult>(value.origin);
 }
 std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& graph,
