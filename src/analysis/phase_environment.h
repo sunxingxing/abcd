@@ -1,10 +1,18 @@
 #ifndef ABCD_ANALYSIS_PHASE_ENVIRONMENT_H_
 #define ABCD_ANALYSIS_PHASE_ENVIRONMENT_H_
 
+#include "abcd/analysis/environment_flow.h"
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis::detail {
 enum class FrameTransition { kRetain, kPush, kPop };
+enum class EnvironmentPopCheck : std::uint8_t { kRequireFrame, kIgnoreUnobservedFrame };
+
+// Capture summaries may forget an unobserved current pointer across a pop.
+// Source-binding callers use AnalyzeEnvironmentSites and require its frame.
+[[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
+AnalyzeCaptureEnvironmentSites(std::span<const EnvironmentSite>, const NormalFlow&,
+                               EnvironmentBudget, const EnvironmentDemand&);
 
 // The pinned interpreter installs an allocation only on success. Handler
 // dispatch and owner-normalized await/yield retain the frame at their port.

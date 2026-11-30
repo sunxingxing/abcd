@@ -1,6 +1,7 @@
 #ifndef ABCD_ANALYSIS_CAPTURE_FLOW_H_
 #define ABCD_ANALYSIS_CAPTURE_FLOW_H_
 
+#include "abcd/analysis/environment_flow.h"
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
@@ -12,6 +13,19 @@ namespace abcd::analysis {
     std::uint64_t frame_size, ExceptionFlowBudget budget,
     const abc::FrameLayout* frame = nullptr,
     ExceptionDispatch* retained_dispatch = nullptr);
+
+struct CaptureEnvironmentBindings {
+  EnvironmentIndex environments;
+  std::vector<std::optional<EnvironmentRef>> before;
+  std::vector<BoundLexicalSite> bindings;
+  std::size_t allocated_bytes;
+  std::uint64_t instruction_visits;
+};
+// Binds every access and creator that can observe the frame. An otherwise
+// unobserved cleanup may pop caller frames. This view certifies captured
+// writes only and carries no source binding or frame availability proof.
+[[nodiscard]] std::variant<CaptureEnvironmentBindings, EnvironmentFlowFailure>
+AnalyzeCaptureEnvironmentBindings(const ExceptionFlow&, EnvironmentBudget = {});
 }  // namespace abcd::analysis
 
 #endif  // ABCD_ANALYSIS_CAPTURE_FLOW_H_

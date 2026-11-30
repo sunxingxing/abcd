@@ -14,7 +14,6 @@
 #include "abcd/abc/class_buffer.h"
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/method_target.h"
-#include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_ssa.h"
 #include "../analysis/capture_flow.h"
 #include "object_buffer.h"
@@ -498,8 +497,8 @@ class CaptureProof {
       return false;
     }
     scratch.Take(ssa->AllocatedBytes());
-    const auto analyzed = analysis::AnalyzeExceptionEnvironments(*flow, {bytes_});
-    const auto* environments = std::get_if<analysis::EnvironmentFlow>(&analyzed);
+    const auto analyzed = analysis::AnalyzeCaptureEnvironmentBindings(*flow, {bytes_});
+    const auto* environments = std::get_if<analysis::CaptureEnvironmentBindings>(&analyzed);
     if (!environments) {
       if (std::get<analysis::EnvironmentFlowFailure>(analyzed).kind ==
           analysis::EnvironmentFlowError::kResourceLimit) throw Resource();
@@ -521,10 +520,10 @@ class CaptureProof {
           return node.instruction;
         });
   }
-  template <typename Ssa, typename OriginalSite, typename BeforeSite>
+  template <typename Ssa, typename Environments, typename OriginalSite, typename BeforeSite>
   bool InspectCaptures(abc::MethodPosition target,
       std::span<const analysis::SemanticInstruction> instructions,
-      const analysis::EnvironmentFlow& environments, const Ssa& ssa,
+      const Environments& environments, const Ssa& ssa,
       OriginalSite original_site, BeforeSite before_site) {
     const auto& info = constants_.index.methods[target.value];
     for (const auto& binding : environments.bindings) {

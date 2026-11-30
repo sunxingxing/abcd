@@ -1,4 +1,5 @@
 #include "abcd/analysis/environment_flow.h"
+#include "phase_environment.h"
 
 #include <new>
 #include <stdexcept>
@@ -6,9 +7,9 @@
 #include <utility>
 
 namespace abcd::analysis {
-std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
+static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
     std::span<const EnvironmentSite> sites, const NormalFlow& graph,
-    EnvironmentBudget budget, const EnvironmentDemand* demand) {
+    EnvironmentBudget budget, const EnvironmentDemand* demand, detail::EnvironmentPopCheck pop_check) {
   if (sites.size() > UINT32_MAX)
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   std::size_t covered = 0;
@@ -105,16 +106,17 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
         const auto bound = *demand->local_pops[id.value];
         const auto& site = sites[id.value];
         const bool pop = std::holds_alternative<PopEnvironment>(site.operation);
-        // Discarding identity does not discard execution. Replay the proof's
-        // local inequalities on the supplied edges, including exception arcs.
+        const bool consumes_frame = pop && pop_check == detail::EnvironmentPopCheck::kRequireFrame;
+        // Replay the demand on every original edge, including exception
+        // arcs. The capture view tracks observations without moving a pop.
         if (site.observes_environment ||
             (!pop && !std::holds_alternative<std::monostate>(site.operation)) ||
-            bound < pop)
+            bound < consumes_frame)
           return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, site.pc};
         for (std::size_t i = 0; i < block.successor_count; ++i) {
           const auto target = block.successors[i].target;
           const auto next = demand->local_pops[target.value];
-          if (!next || *next > bound - pop)
+          if (!next || *next > bound - consumes_frame)
             return EnvironmentFlowFailure{EnvironmentFlowError::kInvalidGraph, site.pc};
           if (!unobserved[target.value]) {
             if (entries[target.value])
@@ -220,6 +222,18 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
   } catch (const std::bad_alloc&) {
     return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
   }
+}
+
+std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironmentSites(
+    std::span<const EnvironmentSite> sites, const NormalFlow& graph,
+    EnvironmentBudget budget, const EnvironmentDemand* demand) {
+  return AnalyzeSites(sites, graph, budget, demand, detail::EnvironmentPopCheck::kRequireFrame);
+}
+
+std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeCaptureEnvironmentSites(
+    std::span<const EnvironmentSite> sites, const NormalFlow& graph,
+    EnvironmentBudget budget, const EnvironmentDemand& demand) {
+  return AnalyzeSites(sites, graph, budget, &demand, EnvironmentPopCheck::kIgnoreUnobservedFrame);
 }
 
 std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeEnvironments(

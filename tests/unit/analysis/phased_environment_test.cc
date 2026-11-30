@@ -1,3 +1,4 @@
+#include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_operand_correspondence.h"
@@ -1615,6 +1616,20 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
   if (handler == HandlerEnvironment::kRead || handler == HandlerEnvironment::kPopCycle)
     CheckFrameAlternatives(flow, catch_pc, handler == HandlerEnvironment::kPopCycle);
   const auto result = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kSource, entry_frames);
+  if (handler == HandlerEnvironment::kTooManyPops || handler == HandlerEnvironment::kRead ||
+      handler == HandlerEnvironment::kDebugger) {
+    auto capture = AnalyzeCaptureEnvironmentBindings(flow);
+    if (handler == HandlerEnvironment::kTooManyPops) {
+      const auto& view = std::get<CaptureEnvironmentBindings>(capture);
+      test::Check(view.bindings.empty());
+      for (std::size_t n = 0; n < flow.nodes.size(); ++n)
+        if (flow.nodes[n].phase == ExceptionPhase::kCatch) test::Check(!view.before[n]);
+    } else {
+      const auto* failure = std::get_if<EnvironmentFlowFailure>(&capture);
+      test::Check(failure && failure->kind == EnvironmentFlowError::kAmbiguousJoin &&
+                  failure->offset == catch_pc);
+    }
+  }
   const bool covered_pop = handler == HandlerEnvironment::kTooManyPops && entry_frames.value > pop_at_entry;
   if (handler != HandlerEnvironment::kCleanup && handler != HandlerEnvironment::kNeutralCycle && !covered_pop) {
     const auto* failure = std::get_if<EnvironmentFlowFailure>(&result);

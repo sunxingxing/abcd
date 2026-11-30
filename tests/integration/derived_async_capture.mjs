@@ -262,7 +262,84 @@ async function checkSelectedReferences() {
   }
 }
 
+async function checkCleanupCaptures() {
+  const variants = [
+    ['sync-break', '', 'break'],
+    ['async-break', 'async', 'break'],
+    ['async-return', 'async', 'return this.value'],
+  ];
+  const observe = async (Derived, arrival, fault) => {
+    const events = [];
+    const marker = new Error('cleanup');
+    const step = (event, value) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return value;
+    };
+    const held = [];
+    const receiver = new Derived(17, value => {
+      step(`perform-${value}`);
+      if (fault === 'reject') return Promise.reject(marker);
+    }, read => {
+      held.push(read);
+      const value = read();
+      return step(`probe-${value}`, arrival === value);
+    });
+    const items = {
+      [Symbol.iterator]() {
+        let index = 0;
+        return step('iterator', {
+          next() { return step('next', index === 2 ? {done: true} : {value: ++index}); },
+          return() { return step('close', {done: true}); },
+        });
+      },
+    };
+    const resolve = receiver.resolve;
+    try {
+      const value = await resolve(items);
+      return {events, value, saved: held.map(read => read()), done: receiver.done};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, error: true, saved: held.map(read => read()), done: receiver.done};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, modifier, exit] of variants) {
+    const code = `export class Derived extends Object {
+      constructor(value, perform, probe) {
+        super();
+        this.value = value;
+        this.resolve = ${modifier} items => {
+          for (let entry of items) {
+            const read = () => entry;
+            if (probe(read)) ${exit};
+            ${modifier ? 'await ' : ''}perform(read());
+          }
+          return this.value;
+        };
+        this.done = true;
+      }
+    }`;
+    const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `cleanup-${name}-api${api}`;
+      const {row, output} = compile(label, level, code, api);
+      assert.ok(row.source_complete, `${label}/O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
+      const faults = ['', 'iterator', 'next', 'probe-1', 'perform-1', 'close'];
+      if (modifier) faults.push('reject');
+      for (const arrival of [0, 1, 2]) for (const fault of faults) {
+        assert.deepEqual(await observe(recovered, arrival, fault), await observe(original, arrival, fault),
+          `${label}/O${level} arrival=${arrival} fault=${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`Derived capture cleanup: ${await checkCleanupCaptures()} behavior comparisons passed`);
   await checkSelectedReferences();
   let comparisons = 0;
   for (const [name, body, state] of [
