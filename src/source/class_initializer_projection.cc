@@ -319,12 +319,6 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
                       certified[result.owners[id.value]->value],
                   Error::kFlow);
         }
-        for (std::size_t i = 0; i < result.owners.size(); ++i) {
-          step();
-          if (result.owners[i] && certified[result.owners[i]->value] &&
-              HasOrderedEffect(graph.ops[i]))
-            effects[i] = result.owners[i];
-        }
       }
     }
     // Independently proved member installations are part of the same private
@@ -479,8 +473,14 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       }
       require(HasOrderedEffect(creation), Error::kFlow);
     }
+    for (const auto& instance : instances) {
+      step(); claimed[instance.creation.value] = 1;
+    }
+    // The definitions pass already certified classes with no initializer.
+    // Extend that proof only for classes whose initializer is being moved.
+    // Their installations, stores and calls still form one effect chain.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); if (!effects[i]) continue;
+      step(); if (!effects[i] || !claimed[effects[i]->value]) continue;
       const auto* predecessor = std::get_if<OpId>(&order->before[i]);
       require(predecessor && (*predecessor == *effects[i] || effects[predecessor->value] == effects[i]), Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order) &&

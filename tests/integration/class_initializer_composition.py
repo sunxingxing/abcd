@@ -27,7 +27,7 @@ spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base',
-             'instance_derived'}
+             'instance_derived', 'mixed_owners'}
 refusals = {
     'computed': [('abcd::analysis::SemanticError', 1)],
     'static_block': [('abcd::source::TreePrintError', 0)],
@@ -60,13 +60,19 @@ try {
     publicValue:module.originalClass?module.C:undefined,keys:Object.keys(C),descriptor:Object.getOwnPropertyDescriptor(C,'x')};
   if(result.descriptor && result.descriptor.value===C)result.descriptor.value='self';
   if('read' in c){c.value=8;result.after=c.read();}
+  if(module.Early && module.Access){
+    const early=new module.Early(), later=new module.Access();
+    result.otherOwners={before:early.owner===module.Early,after:later.owner===module.Access,
+      initialized:later.initialized,getter:typeof Object.getOwnPropertyDescriptor(module.Access.prototype,'owner').get};
+  }
 } catch(e){result={error:e.constructor.name};}
 console.log(JSON.stringify({result,log}));
 '''
 report = {'compiler': {'path':sdk.ES2ABC,'sha256':sdk.sha(sdk.ES2ABC)},
           'disassembler':{'path':sdk.DISASM,'sha256':sdk.sha(sdk.DISASM)},
           'fixtures':[], 'node_differentials':0}
-for source in sorted(fixtures.glob('*.js')):
+sources = [fixtures] if fixtures.is_file() else sorted(fixtures.glob('*.js'))
+for source in sources:
     name=source.stem
     out=root/name
     out.mkdir()
@@ -133,7 +139,7 @@ for source in sorted(fixtures.glob('*.js')):
         row['compilations'].append(result)
     report['fixtures'].append(row)
 (root/'summary.json').write_text(json.dumps(report,indent=2)+'\n')
-print(json.dumps({'fixtures':len(report['fixtures']),'published':len(published),
-                  'refused':len(refusals),'node_differentials':report['node_differentials'],
+print(json.dumps({'fixtures':len(sources),'published':sum(s.stem in published for s in sources),
+                  'refused':sum(s.stem in refusals for s in sources),'node_differentials':report['node_differentials'],
                   'sdk_exact_records':sum(c.get('identical',False) for r in report['fixtures'] for c in r['compilations']),
                   'report':str(root/'summary.json')}))

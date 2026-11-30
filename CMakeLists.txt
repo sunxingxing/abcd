@@ -1844,6 +1844,11 @@ if(BUILD_TESTING)
       $<TARGET_FILE:abc_structure>
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_initializer_composition"
       "${CMAKE_CURRENT_BINARY_DIR}/class-initializer-composition")
+    add_test(NAME class_initializer_independent_owners_source_test COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"
+      $<TARGET_FILE:abc_structure>
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_initializer_composition/mixed_owners.js"
+      "${CMAKE_CURRENT_BINARY_DIR}/class-initializer-composition")
   endif()
   add_executable(class_prototype_test tests/unit/source/class_prototype_test.cc)
   target_include_directories(class_prototype_test PRIVATE tests/support)
