@@ -208,10 +208,12 @@ void Trees() {
     auto sample = Make(count, true, split, false, late);
     sample.names.push_back(u"input");
     constexpr auto contract = SourceContract::kLanguageSourceV1;
-    std::optional<ArrayInitializationError> cause;
     const auto planned = BuildEvaluationPlan(sample.graph, {}, IncomingCells::kReject, {}, {}, {}, {},
-        ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {contract, sample.Constants(), sample.names, &cause});
-    if (const auto* error = std::get_if<EvaluationFailure>(&planned)) std::cerr << "evaluation " << unsigned(error->kind) << " count=" << count << " split=" << split << " late=" << late << " array=" << (cause ? unsigned(*cause) : 999) << "\n";
+        ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {contract, sample.Constants(), sample.names});
+    if (const auto* error = std::get_if<EvaluationFailure>(&planned)) {
+      const auto* cause = std::get_if<ArrayInitializationError>(&error->evaluation.plan_cause);
+      std::cerr << "evaluation " << unsigned(error->kind) << " count=" << count << " split=" << split << " late=" << late << " array=" << (cause ? unsigned(*cause) : 999) << "\n";
+    }
     Check(std::holds_alternative<EvaluationPlan>(planned));
     const auto& evaluation = std::get<EvaluationPlan>(planned);
     const auto control = std::get<ControlPlan>(BuildControlPlan(sample.graph));
@@ -272,6 +274,15 @@ void LateCounterexamples() {
   rejected(changed, ArrayInitializationError::kCorrespondence); // future SSA definition
   changed = original; Check(!ReplaceUse(changed.graph, rhs[1], first));
   rejected(changed, ArrayInitializationError::kSharedOperand);
+  EvaluationInputSite conflict;
+  const auto shared = BuildArrayInitializations(changed.graph, contract, changed.Constants(), changed.names,
+      {}, nullptr, &conflict);
+  Check(std::get<ArrayInitializationError>(shared) == ArrayInitializationError::kSharedOperand);
+  Check(conflict == EvaluationInputSite{EvaluationInputCheck::kArrayOperandNesting,
+      std::get<OpId>(changed.graph.uses[rhs[1].value].owner), rhs[1], first});
+  Check(std::holds_alternative<ArrayInitializationPlan>(BuildArrayInitializations(original.graph,
+      contract, original.Constants(), original.names, {}, nullptr, &conflict)));
+  Check(conflict == EvaluationInputSite{});
   changed = original; Check(!ReplaceUse(changed.graph, rhs[0], ValueId{0}));
   rejected(changed, ArrayInitializationError::kOrder); // unowned call is still observable
   auto forged = proof;
@@ -471,9 +482,12 @@ void NestedArrays() {
   }
   for (bool mixed : {false, true}) {
     const auto observed = make(2, false, true, mixed);
+    EvaluationInputSite conflict;
     const auto result = BuildArrayInitializations(observed.graph, kSourceContract,
-        observed.Constants(), observed.names);
+        observed.Constants(), observed.names, {}, nullptr, &conflict);
     Check(std::get<ArrayInitializationError>(result) == ArrayInitializationError::kSharedOperand);
+    Check(conflict.check == EvaluationInputCheck::kArrayOperandUse && conflict.use && conflict.value);
+    Check(conflict.operation == std::get<OpId>(observed.graph.uses[conflict.use->value].owner));
   }
 }
 

@@ -1,13 +1,10 @@
 #ifndef ABCD_SOURCE_ARRAY_INITIALIZATION_H_
 #define ABCD_SOURCE_ARRAY_INITIALIZATION_H_
 #include "expression_constants.h"
+#include "abcd/source/evaluation_plan_cause.h"
 #include "abcd/source/source_contract.h"
 namespace abcd::source {
 struct EvaluationPlan;
-enum class ArrayInitializationError : std::uint8_t {
-  kContract, kDestination, kEscape, kCursor, kDefinition, kOrder, kCatch,
-  kCorrespondence, kResourceLimit, kWorkLimit, kOperand, kSharedOperand, kCatchStaging
-};
 // A cursor is the end of a spread followed by a fixed number of own elements;
 // absent spread means an absolute index. It is not an executable source value.
 struct ArrayCursor {
@@ -85,7 +82,8 @@ struct ArrayInitializationPlan {
 [[nodiscard]] std::variant<ArrayInitializationPlan, ArrayInitializationError>
 BuildArrayInitializations(const analysis::ValueProgram&, SourceContract,
     ExpressionConstants, std::span<const std::u16string> names,
-    analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr);
+    analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr,
+    EvaluationInputSite* failure = nullptr);
 // Conditional pool facts only: final tree correspondence must additionally
 // call VerifyArrayInitializations with its independently resolved constants.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>

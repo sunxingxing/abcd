@@ -658,8 +658,7 @@ class FamilyTrees {
       const auto demands = member.function.Cells() ? std::span<const CellDemand>(member.function.Cells()->demands) : std::span<const CellDemand>{};
       // Preserve the phased file input's conditional write domain. The complete
       // family below still discharges every original store and capture barrier.
-      std::optional<ArrayInitializationError> array_error;
-      ArraySourceInput array_source{context.Identity().contract, syntax.View(), syntax.syntax.names, &array_error};
+      ArraySourceInput array_source{context.Identity().contract, syntax.View(), syntax.syntax.names};
       std::optional<IncomingCaptureTree> incoming;
       if (member.incoming) {
         const auto parent = member.incoming->parent.value;
@@ -867,7 +866,6 @@ class FamilyTrees {
                     array_source,
                     derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
                     cell_coverage, receiver_uses));
-      if (array_error) Fail(*array_error);
       MethodTiming::Checkpoint();
       if(auto* error=std::get_if<EvaluationFailure>(&evaluated);error&&error->evaluation.concurrent&&context.Concurrent()) {
         const auto detail=*error->evaluation.concurrent;auto located=context.Concurrent()->location;

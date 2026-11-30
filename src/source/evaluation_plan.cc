@@ -466,12 +466,19 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       projected_literals=literal_projection;
     }
     if (has_spread) {
+      EvaluationInputSite failure;
       auto built = BuildArrayInitializations(graph, array_source.contract, array_source.constants, array_source.names,
-          {bytes, work}, &plan);
+          {bytes, work}, &plan, &failure);
       if (const auto* error = std::get_if<ArrayInitializationError>(&built)) {
-        if (array_source.failure) *array_source.failure = *error;
-        return *error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit :
+        EvaluationEvidence evidence;
+        evidence.plan_cause = *error;
+        evidence.input_check = failure.check;
+        evidence.use = failure.use;
+        evidence.value = failure.value;
+        if (failure.operation) evidence.location = OperationLocation(graph, *failure.operation);
+        const auto kind = *error == ArrayInitializationError::kResourceLimit ? Error::kResourceLimit :
             *error == ArrayInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kUnsupportedOperation;
+        return EvaluationFailure{kind, evidence};
       }
       arrays = std::get<ArrayInitializationPlan>(std::move(built)); admit(arrays->allocated_bytes, 1); step(arrays->work);
       admit(graph.ops.size(), sizeof(std::optional<analysis::OpId>)); literal_projection.resize(graph.ops.size());

@@ -133,6 +133,11 @@ int main() {
   }
   EvaluationEvidence naming; naming.plan_cause=LiteralError::kNameSettingProof;
   Check(ParseEvaluationFailure(EvaluationFailureJson(naming))==naming);
+  EvaluationEvidence array;
+  array.plan_cause = ArrayInitializationError::kSharedOperand;
+  array.input_check = EvaluationInputCheck::kArrayOperandUse;
+  array.location.operation = OpId{5}; array.use = UseId{7}; array.value = ValueId{1};
+  Check(ParseEvaluationFailure(EvaluationFailureJson(array)) == array);
   EvaluationEvidence e; e.plan_cause=EvaluationShapeError::kMissingShape;
   auto j=EvaluationFailureJson(e); Check(ParseEvaluationFailure(j)==e);
   j["plan_cause"]["value"]=99U; Check(!ParseEvaluationFailure(j));

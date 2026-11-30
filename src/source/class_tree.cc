@@ -858,15 +858,12 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           BuildControlPlan(body.function.values.graph, budget));
       admit(control.allocated_bytes, 1);
       step(control.work);
-      std::optional<ArrayInitializationError> array_error;
       auto evaluated = BuildEvaluationPlan(
           body.function.values.graph, budget, incoming ? IncomingCells::kConditional : IncomingCells::kReject, {},
           aliases ? std::span<const ModuleEvaluation>(aliases->evaluations)
                   : std::span<const ModuleEvaluation>{},
           {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {},
-          {body.context.Identity().contract, constants, syntax.syntax.names,
-           &array_error});
-      if (array_error) throw ClassTreeFailure{*array_error};
+          {body.context.Identity().contract, constants, syntax.syntax.names});
       auto evaluation = Take<EvaluationPlan>(std::move(evaluated));
       admit(evaluation.allocated_bytes, 1);
       step(evaluation.work);
