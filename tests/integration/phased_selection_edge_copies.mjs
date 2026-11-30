@@ -60,7 +60,7 @@ async function observe(probe, condition, failure, replacement, original, updates
 
 function observeOperandStages(run, branch, fault, replacement, initialize) {
   const events = [];
-  const initial = {}, prior = {}, next = {};
+  const initial = {}, prior = {}, next = {}, later = {};
   const expected = {};
   const step = (event, value) => {
     events.push(event);
@@ -72,6 +72,8 @@ function observeOperandStages(run, branch, fault, replacement, initialize) {
     get start() { return step('initial', initial); },
     get first() { return step('first', 9); },
     get actual() { return step('actual', branch ? expected : {}); },
+    get after() { return step('new snapshot', later); },
+    get tail() { return step('tail', 13); },
   };
   const compare = { get target() { return step('target', expected); } };
   const receiver = {
@@ -94,16 +96,22 @@ function observeOperandStages(run, branch, fault, replacement, initialize) {
   const result = run(receiver, actual, compare, next, prior, yes, no);
   if (!Array.isArray(result)) return {events, result};
   assert.equal(result[1], reason);
-  assert.ok(result[0] === initial || result[0] === prior || result[0] === next);
-  return {events, caught: result[0] === initial ? 'initial' : result[0] === prior ? 'prior' : 'next'};
+  assert.ok(result[0] === initial || result[0] === prior || result[0] === next || result[0] === later);
+  return {events, caught: result[0] === initial ? 'initial' : result[0] === prior ? 'prior' : result[0] === next ? 'next' : 'later'};
 }
 
 async function checkOperandStages() {
   let comparisons = 0;
   const select = '(data.actual === env.target ? (saved = next, yes) : (saved = prior, no))';
-  for (const [name, argument] of [
+  const conversion = '"status: " + ' + select;
+  for (const [name, argument, snapshotChanges] of [
     ['reference-argument', select],
-    ['reference-conversion', '"status: " + ' + select],
+    ['reference-conversion', conversion],
+    ['reference-suffix', `(${conversion}) + ""`],
+    ['reference-several-effects', `((${conversion}) + "!") + "."`],
+    ['reference-numeric-suffix', `(${conversion}) * 2`],
+    ['reference-getter-suffix', `(${conversion}) + data.tail`],
+    ['reference-new-snapshot', `(${conversion}) + (saved = data.after, data.tail)`, true],
   ]) {
     const source = `export function run(service, data, env, next, prior, yes, no) {
       let saved = prior;
@@ -121,11 +129,16 @@ async function checkOperandStages() {
       execFileSync(structure, [prefix + '.abc', prefix, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(prefix, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
+      if (snapshotChanges && !record?.source_complete) {
+        assert.equal(record?.source_status, 3);
+        continue;
+      }
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
       const recovered = (await load(readFileSync(join(prefix, record.source), 'utf8'))).run;
       for (const branch of [false, true]) for (const replacement of [false, true]) {
         for (const initialize of [false, true]) {
-          for (const fault of [null, 'ready', 'initial', 'getter', 'first', 'actual', 'target', 'coerce', 'invoke']) {
+          for (const fault of [null, 'ready', 'initial', 'getter', 'first', 'actual', 'target', 'coerce',
+            'new snapshot', 'tail', 'invoke']) {
             const args = [branch, fault, replacement, initialize];
             assert.deepEqual(observeOperandStages(recovered, ...args), observeOperandStages(original, ...args),
               JSON.stringify({name, opt, branch, fault, replacement, initialize}));
