@@ -216,6 +216,31 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     q.Work();if(incoming[n]==0 && n!=phase[0]->value)t.entries[roots++]={n};
   }
   t.entries.resize(roots);
+  if (!t.mapping.continuations) {
+    // The verified protocol already identifies normal exhaustion. Retain
+    // that actual arc when assigning loop exits, including a direct edge to
+    // the next loop. Ordinary try composition preserves these phase IDs.
+    q.Size(t.loop_exit_constraints, summary.iterations.size());
+    std::size_t cuts = 0;
+    for (const auto& iteration : summary.iterations) {
+      q.Work();
+      if (!iteration.loop_header) continue;
+      Require(iteration.loop_header->value < raw.size() && iteration.exhausted.source.value < raw.size());
+      const auto header = raw[iteration.loop_header->value];
+      const auto source = raw[iteration.exhausted.source.value];
+      Require(header && source);
+      const auto& node = t.blocks[source->value];
+      for (std::uint8_t i = 0; i < node.arc_count; ++i) {
+        q.Work();
+        const auto arc = node.first_arc.value + i;
+        const auto original = t.mapping.arcs[arc].edge;
+        if (!original || g.edges[original->value].successor != iteration.exhausted.successor) continue;
+        t.loop_exit_constraints[cuts++] = {{header->value}, {source->value}, t.edges[arc].kind};
+        break;
+      }
+    }
+    t.loop_exit_constraints.resize(cuts);
+  }
   return ordinary?ComposeOrdinaryEnclosures(std::move(t),plan,g,q):std::move(t);
 }
 }

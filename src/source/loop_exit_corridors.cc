@@ -90,11 +90,13 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
          child = sibling[child->value])
       visits[size++] = {*child, false};
   }
+  const auto encloses = [&](LoopId outer, LoopId inner) {
+    const auto& interval = intervals[outer.value];
+    const auto begin = intervals[inner.value].begin;
+    return interval.begin <= begin && begin < interval.end;
+  };
   const auto outside = [&](LoopId loop, std::optional<LoopId> owner) {
-    if (!owner) return true;
-    return *owner != loop &&
-           intervals[owner->value].begin <= intervals[loop.value].begin &&
-           intervals[loop.value].begin < intervals[owner->value].end;
+    return !owner || (*owner != loop && encloses(*owner, loop));
   };
   const auto exit_scope = [&](ControlArcId id, ControlNodeId source) {
     const auto owner = loops.owners[source.value];
@@ -132,16 +134,21 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     ++incoming[edge.target.value];
     predecessor[edge.target.value] = edge.source;
     const auto owner = exit_scope(id, edge.source);
+    const auto target = loops.owners[edge.target.value];
+    bool retained = false;
     if (!constrained_sources.empty()) if (const auto c = constrained_sources[edge.source.value]) {
       const auto& cut = constraints[*c];
       if (edge.kind == cut.kind) {
         const auto loop = *headers[cut.header.value];
-        if (owner != loop || !outside(loop, loops.owners[edge.target.value]) || forced[loop.value])
+        // A certified exit may enter another loop at its header. That
+        // destination can be retained even though it cannot be adopted here.
+        if (owner != loop || (target && encloses(loop, *target)) || forced[loop.value])
           throw ControlError::kLoopExits;
         forced[loop.value] = id;
+        retained = true;
       }
     }
-    if (owner && outside(*owner, loops.owners[edge.target.value])) {
+    if (owner && (retained || outside(*owner, target))) {
       ++exits[owner->value];
       next[e] = seeds[owner->value];
       seeds[owner->value] = id;
