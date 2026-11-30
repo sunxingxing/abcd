@@ -2754,12 +2754,18 @@ std::optional<OpId> IndexedElementProducer(const ValueProgram& graph, const Eval
 std::optional<TemporaryReason> RetainIndexedElement(const ValueProgram& graph, const EvaluationPlan& plan,
     const ArrayInitializationStep& step, OpId producer) {
   const auto& placement = plan.operations[producer.value];
-  if (placement.consumer != step.value || AssignmentProducer(plan, *step.value) ||
+  if (!placement.consumer || AssignmentProducer(plan, *step.value) ||
       CrossLogicalInline(graph, plan, producer)) return {};
-  // A saved RHS anchored at its own indexed write would otherwise move that
-  // save to the final commit. Restore its original evaluation and binding.
-  if (plan.flow == EvaluationFlow::kNormal && placement.kind == EvaluationKind::kPredicateSnapshot)
-    return TemporaryReason::kMultipleUses;
+  if (plan.flow == EvaluationFlow::kNormal && placement.kind == EvaluationKind::kPredicateSnapshot &&
+      placement.consumer->value < graph.uses.size()) {
+    const auto* observer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+    // An indexed write moved into the retained literal cannot provide its
+    // own earlier save. A staged field of a nested value also has no
+    // independent save here. Restore the original definition in either case.
+    if (placement.consumer == step.value || (observer && IsStagedLiteral(&*plan.literals, *observer)))
+      return TemporaryReason::kMultipleUses;
+  }
+  if (placement.consumer != step.value) return {};
   if (placement.kind != EvaluationKind::kInline) return {};
   // The verified private definition gives this RHS its original operand
   // occurrence. A native delayed literal may read the value from its original

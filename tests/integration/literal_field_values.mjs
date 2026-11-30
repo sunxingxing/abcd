@@ -53,6 +53,96 @@ async function observe(run, selected, fault) {
   return trace;
 }
 
+function observeStaged(run, input, fault, setter, replace) {
+  let trace = '';
+  let setterHits = 0;
+  const marker = new Error(fault);
+  const event = (name, value) => {
+    trace += name + ';';
+    if (name === fault) throw marker;
+    return value;
+  };
+  const target = {};
+  const reference = {configurable: true, get() {
+    return event('callee', function (value) { return event(this === target ? 'call' : 'wrong receiver', value); });
+  }};
+  Object.defineProperties(target, {m: reference, undefined: reference});
+  const data = {toJSON() { return event('toJSON', 45); }};
+  const request = input === 'null' ? null : input === 'undefined' ? undefined : {
+    get eventId() { return event('eventId', 'changed'); },
+    get key() { return event('key', 'm'); },
+    get options() { return event('options', input === 'missing options' ? null : {get type() { return event('type', 'item'); }}); },
+    get value() {
+      if (replace) Object.defineProperty(target, 'm', {value() { return event('replacement', 'changed'); }});
+      return event('value', data);
+    },
+  };
+  let result, thrown;
+  if (setter) Object.defineProperty(Array.prototype, '0', {configurable: true, set() {
+    ++setterHits;
+    throw new Error('inherited setter');
+  }});
+  try { result = run(request, () => event('earlier element', 7), target); }
+  catch (error) { thrown = [error.name, error === marker]; }
+  finally { if (setter) delete Array.prototype[0]; }
+  assert.equal(setterHits, 0);
+  const inspect = value => {
+    if (value === data) return '<original payload>';
+    if (Array.isArray(value))
+      return value.map((_, i) => {
+        const d = Object.getOwnPropertyDescriptor(value, i);
+        assert.ok(d?.writable && d.enumerable && d.configurable);
+        return inspect(d.value);
+      });
+    if (value && typeof value === 'object')
+      return Object.entries(value).map(([key, child]) => [key, inspect(child)]);
+    return value;
+  };
+  return {result: inspect(result), trace, thrown};
+}
+
+async function compareStagedObjects() {
+  const payload = '{eventId: request?.eventId, type: request?.options?.type, value: CALL}';
+  const row = call => '{header: {name: ""}, payload: ' + payload.replace('CALL', call) + '}';
+  const json = row('JSON.stringify(request?.value)');
+  const method = row('target[request?.key](request?.value)');
+  const bodies = {
+    encode: `const content = {contentData: [${json}]}; return JSON.stringify({session: 1, content});`,
+    nested: `return {contentData: [[${method}]]};`,
+    first: `return {contentData: [first(), ${method}]};`,
+    last: `return [${method}, first()];`,
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(bodies)) {
+    const source = `export function run(request, first, target) { ${body} }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    const input = join(root, 'staged-' + name + '.js');
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `staged-${name}-${api}-O${level}`;
+      const output = join(root, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const observed = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const input of ['null', 'undefined', 'missing options', 'object']) {
+        for (const fault of ['', 'eventId', 'options', 'type', 'callee', 'key', 'value', 'call', 'toJSON', 'earlier element']) {
+          for (const replace of [false, true]) for (const setter of [false, true]) {
+            assert.deepEqual(observeStaged(observed, input, fault, setter, replace),
+              observeStaged(expected, input, fault, setter, replace), `${label}/${input}/${fault}/${setter}/${replace}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let checked = 0;
   for (const [name, body] of Object.entries(cases)) {
@@ -78,7 +168,7 @@ try {
         }
     }
   }
-  console.log(JSON.stringify({cases: checked}));
+  console.log(JSON.stringify({cases: checked, staged: await compareStagedObjects()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
