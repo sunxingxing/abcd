@@ -118,5 +118,23 @@
    ],
    "profile": 5
   }
- ]
+ ],
+ "captured": {
+  "source": "tests/fixtures/isa/array_patterns/captured.js",
+  "path": "tests/fixtures/isa/array_patterns/captured-O2.abc",
+  "sha256": "3bb83b5706d43059d49bb69053009b53ed0d5576b62e6c3e58a1568fa22498f3",
+  "source_sha256": "03defc481f4f4c29bbee71e45f510a9399755f8f7ac51c1e903d87f5e19f38c2",
+  "command": [
+   "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+   "--module",
+   "--merge-abc",
+   "--extension=js",
+   "--record-name=array_pattern_captured",
+   "--source-file=captured.js",
+   "--opt-level=2",
+   "--output=tests/fixtures/isa/array_patterns/captured-O2.abc",
+   "tests/fixtures/isa/array_patterns/captured.js"
+  ],
+  "profile": 6
+ }
 }

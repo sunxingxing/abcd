@@ -78,6 +78,32 @@ void AppendNestedRethrow(abc::MethodBody& body, std::uint8_t observed,
   body.handlers.push_back({{}, outer, last.offset.value + last.decoded.size - outer.value});
 }
 
+void InsertStepJoin(abc::MethodBody& body, abc::CodeOffset entry, abc::MethodBody prefix) {
+  const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), entry,
+      [](const auto& site, auto pc) { return site.offset < pc; });
+  Check(at != body.instructions.end() && at->offset == entry);
+  const auto& last = prefix.instructions.back();
+  const auto size = last.offset.value + last.decoded.size;
+  const auto relocate = [&](abc::CodeOffset pc) -> abc::CodeOffset {
+    return {pc.value + (pc > entry ? size : 0)};
+  };
+  for (auto& site : body.instructions) {
+    if (site.offset >= entry) site.offset.value += size;
+    if (!site.branch_target) continue;
+    site.branch_target = relocate(*site.branch_target);
+    site.decoded.branch_delta = static_cast<std::int64_t>(site.branch_target->value) - site.offset.value;
+  }
+  const auto relocate_range = [&](auto& range) {
+    const auto end = relocate({range.offset.value + range.length});
+    range.offset = relocate(range.offset);
+    range.length = end.value - range.offset.value;
+  };
+  for (auto& region : body.tries) relocate_range(region);
+  for (auto& handler : body.handlers) relocate_range(handler);
+  for (auto& site : prefix.instructions) site.offset.value += entry.value;
+  body.instructions.insert(at, prefix.instructions.begin(), prefix.instructions.end());
+}
+
 std::size_t SplitPatternEntry(abc::MethodBody& body, std::vector<abc::CodeOffset>& origins,
                               abc::CodeOffset entry, std::uint8_t slot, std::uint8_t source) {
   const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), entry,
@@ -193,6 +219,7 @@ void Acquisition(const char* path) {
   const auto stepped = std::get<source::ArrayPatternBody>(fold());
   Check(stepped.folds.size() == original.folds.size() && stepped.source_pcs == original.source_pcs);
   const auto with_replayed_step = body;
+  const auto protected_pc = checked->offset;
   result_load = old_result;
   result_load.operands[0].raw_bits = wire;
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
@@ -209,6 +236,29 @@ void Acquisition(const char* path) {
   Check(restored_body && restored_body->folds.size() == 1 && restored_body->folds.front().end == end);
   body = with_replayed_step;
   AppendNestedRethrow(body, observed, static_cast<std::uint8_t>(wire), incoming);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+
+  body = with_replayed_step;
+  const auto first_step = std::find_if(body.tries.begin(), body.tries.end(), [&](const auto& region) {
+    return region.offset <= protected_pc && protected_pc.value < region.offset.value + region.length;
+  });
+  Check(first_step != body.tries.end());
+  const auto bypass = std::lower_bound(body.instructions.begin(), body.instructions.end(),
+      abc::CodeOffset{first_step->offset.value + first_step->length},
+      [](const auto& site, auto pc) { return site.offset < pc; });
+  Check(bypass != body.instructions.end() && bypass->branch_target);
+  const auto join = *bypass->branch_target;
+  const auto slot_pair = [](std::uint8_t destination, std::uint8_t source) {
+    return static_cast<std::uint8_t>(destination | (source << 4));
+  };
+  // Both the yielded-element and exhausted routes must still deliver their
+  // original accumulator after a normal join with arbitrary pure copies.
+  InsertStepJoin(body, join, test::Body({op, slot_pair(kUnused, kUnused), op, slot_pair(kOther, kOther)}));
+  const auto copied = std::get<source::ArrayPatternBody>(fold());
+  Check(copied.sites.size() == original.sites.size() && copied.folds.front().end.value == end.value + 4);
+  body = with_replayed_step;
+  InsertStepJoin(body, join, test::Body({op, slot_pair(kUnused, kUnused),
+      static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), kOther}));
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 

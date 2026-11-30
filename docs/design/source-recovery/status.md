@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · `DataConvertViewModel/53286`（2026-11-30）
+
+- 方法 53562 的原始 PC 354 和 431 都是同一数组解构的 `next()`。步骤
+  重放原先在汇合处结束，后续寄存器搬运让归一化找不到绑定。最后一个元素
+  还重用了已用完的 `next` 槽。归一化未折叠的步骤才进入关闭入口分析，
+  报 `CloseEntryError::kLoop`。折叠后打印另外暴露了临时值消除导致的
+  `TreePrintError::kUnsupportedContext`。
+- **共性与适用范围。** 数组模式步骤的正常入口可以先搬运，再到局部或
+  词法绑定。沿既有 `ProveArrayPatternStep` 重放全部正常与异常路线，
+  核对所交付的值、已耗尽时的 `undefined`、寄存器写入与缓存方法。
+  打印器消费 `BindingInitializers::replacements` 中已验证的同一 RHS，
+  合并仅有一个有效绑定目标的步骤。入口与关闭验证不变。未新建图、复制
+  邻接或增加单独求解。
+- **等价类与反例。** 单测覆盖同一汇合点的多个纯复制和错误的累加器覆盖。
+  API 18/24 的 12 份独立编译探针中，普通闭包、等待后在 try 内绑定、外层
+  循环捕获这三种 O2 形态共 6 份由拒绝转完整。6 份 O0 仍需单独核对首个
+  未证明事实。永久 O2 组合夹具原版拒绝，新版通过 98 组 Node 行为对照，
+  检查缓存方法、接收者、耗尽、getter、关闭、外层捕获和等待拒绝。默认值、
+  rest 与嵌套目标仍由各自义务约束。定向 CTest 9/9，数组解构集成 5/5。
+- 第 84 个文件从 50→51 完整、10 仅结构、1→0 拒绝。原 50 份完整源码
+  逐字节相同。新增 19,762 字节，通过 Node 语法检查。正式 8 worker 与
+  调试单 worker 的 51 份源码逐字节一致。未重跑全语料或真实应用。
+- 与父提交 `a6d2b661` 的单 worker 对照中，仅选原 50 条时投影与初始化均
+  为 3,107 次，活跃性 3,988 次。含新增记录时投影与初始化均为 3,267 次，
+  活跃性 4,236 次，关闭入口 3→0 次，关闭和端口求解 2→0、1→0 次。单轮
+  整文件 0.983→1.026 秒，峰值 RSS 49,250,304→48,267,264 字节。
+- 第 85 个文件定向导出为 75 完整、12 仅结构、1 拒绝。下一条
+  `TriggerUtil/56377` 涉及方法 56646 的类静态初始化器内闭包
+  `ClassSelfInitializationError::kRecoveryGate`，投影为
+  `kInitializerFamily`。
+
+[步骤语义](array-patterns.md) ·
+[编译夹具的行为验证](../../../tests/integration/array_pattern_captured.mjs) ·
+[定向 CTest](../../../artifacts/build/repo-mixed-loop-stages/convert-ctest.log) ·
+[正反例与定向复验](../../../artifacts/build/repo-mixed-loop-stages/convert-main.log) ·
+[下一条诊断](../../../artifacts/build/repo-mixed-loop-stages/repo85.log)
+
 ## 外部动态语料顺序修复 · `f0857/21652 AckRetryStrategy`（2026-11-30）
 
 - `generateRetryMechanism`（22031）在 `PrepareSourceVariables` 的声明候选重验

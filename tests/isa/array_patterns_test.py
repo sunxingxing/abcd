@@ -9,6 +9,7 @@ ABC_STRUCTURE=Path(os.environ.get('ABCD_STRUCTURE',ROOT/'build/regression'/'abc_
 FIX=ROOT/'tests/fixtures/isa/array_patterns'
 HARNESS=ROOT/'tests/integration/array_patterns.mjs'
 LOOP_HARNESS=ROOT/'tests/integration/array_pattern_iterator_loop.mjs'
+CAPTURE_HARNESS=ROOT/'tests/integration/array_pattern_captured.mjs'
 class ArrayPatterns(unittest.TestCase):
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -41,6 +42,22 @@ class ArrayPatterns(unittest.TestCase):
   for fixture in manifest['projected_loop']:
    with self.subTest(fixture=fixture['path']):
     self.check_iterator_loop(fixture, 1728, '--projected')
+
+ def test_captured_targets(self):
+  fixture=json.loads((FIX/'manifest.json').read_text())['captured']
+  abc,source=(ROOT/fixture[key] for key in ('path','source'))
+  self.assertEqual(sha(abc),fixture['sha256'])
+  self.assertEqual(sha(source),fixture['source_sha256'])
+  with tempfile.TemporaryDirectory() as directory:
+   out=Path(directory)/'recovered'
+   subprocess.run([ABC_STRUCTURE,abc,out,'--debug-artifacts'],check=True,capture_output=True)
+   record=json.loads((out/'manifest.json').read_text())['records'][-1]
+   self.assertEqual(record['source_status'],0,record)
+   emitted=out/record['source']
+   subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+   observed=json.loads(subprocess.check_output(['node',CAPTURE_HARNESS,source,emitted],text=True))
+   self.assertEqual(observed['cases'],98)
+   record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[CAPTURE_HARNESS])
 
  def check_iterator_loop(self, fixture, cases, *options):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))

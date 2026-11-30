@@ -11,7 +11,7 @@ struct ArrayPatternTarget {
   std::optional<SymbolId> symbol;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
-// of retained ExpressionStmts in one block (array-patterns.md). It prints as
+// of effective ExpressionStmts in one block (array-patterns.md). It prints as
 // native `[t_0, t_1, t_n] = e` or, when every bound target is a declaration
 // initializer, as one `let`/`const` pattern declaration at the acquire.
 struct ArrayPatternSurface {

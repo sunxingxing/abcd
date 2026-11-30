@@ -547,6 +547,27 @@ class PatternParser {
       std::erase(match.normal_bindings, reg);
     }
   }
+  std::size_t StepBindingEntry(std::size_t entry, std::size_t limit) const {
+    for (auto i = entry; i < limit; ++i) {
+      MethodTiming::Poll();
+      const auto lifted = analysis::LiftSemanticInstruction(body_.instructions[i],
+          names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+      if (!instruction) break;
+      if (const auto* store = std::get_if<analysis::LexicalStore>(&instruction->operation);
+          store && std::holds_alternative<analysis::Accumulator>(store->value)) return i;
+      const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
+      if (!assignment) break;
+      const auto* source = std::get_if<analysis::ScalarValue>(&assignment->expression);
+      if (!source) break;
+      if (std::holds_alternative<analysis::Accumulator>(*source) &&
+          std::holds_alternative<abc::RegisterId>(assignment->destination)) return i;
+      if (!std::holds_alternative<abc::RegisterId>(*source) ||
+          instruction->effects.normal != analysis::LanguageEffect::kNone ||
+          instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible) break;
+    }
+    return entry;
+  }
   void ReplayStep(Region region, PatternMatch& match) {
     // The original normal exit supplies a candidate continuation. Replay must
     // reach it from every normal outcome, and prove every exceptional outcome
@@ -557,13 +578,20 @@ class PatternParser {
     const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
     const auto* jump = instruction ? std::get_if<analysis::JumpOperation>(&instruction->operation) : nullptr;
     Require(jump && region.handler < jump->target && jump->target <= outer_.end);
-    const auto end = Site(jump->target);
+    auto end = Site(jump->target);
     const auto* following = jump->target == outer_.end ? nullptr : RegionAt(jump->target, true);
     const bool next_step = following && following->end < outer_.end;
+    // A normal join can reorder register copies before the element store.
+    // Replay the same routes through those copies, including the resulting
+    // accumulator and removed writes, before committing to a new boundary.
+    const auto context_end = Site(outer_.end);
+    if (!next_step && end != context_end) end = StepBindingEntry(end, context_end);
+    // The cached next method may become dead after the last element store.
+    const bool needs_next = next_step || (end < context_end && end + 1 < context_end);
     const auto& dispatch = Dispatch();
     const auto aliases = ReplayAliases(match.normal_writes);
     const auto proof = ProveArrayPatternStep(body_, frame_, names_, dispatch,
-        {next_, end, Target(region), Target(outer_), iterator(), method_, done_, closed_, jump->target != outer_.end, aliases},
+        {next_, end, Target(region), Target(outer_), iterator(), method_, done_, closed_, needs_next, aliases},
         replay_->memory.Available());
     Require(proof.has_value());
     for (const auto reg : proof->removed_writes) Use(reg);
