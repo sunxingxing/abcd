@@ -5,6 +5,7 @@
 
 #include "abcd/source/counting_sink.h"
 #include "creator_classes.h"
+#include "descendant_classes.h"
 #include "family_print.h"
 #include "family_route_failure.h"
 #include "family_tree.h"
@@ -135,12 +136,22 @@ RecordSourceResult BuildScriptTree(
       auto prepared = PrepareCreatorClasses(
           class_input, creator, &globals,
           {static_cast<std::uint32_t>(family.members.size())},
-          RecoveryMode::kCompleteOnly, {budget.bytes});
+          RecoveryMode::kCompleteOnly, {budget.bytes}, ClassRootBinding::kRequirements);
       if (const auto* error = std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(*error);
       class_preparation_bytes = std::get<CreatorClassCost>(prepared).allocated_bytes;
       retain(class_preparation_bytes);
     }
+    timing.Finish();
+    auto prepared = PrepareRecordFamilyTrees(file, header, index, family, {budget.bytes}, lookup,
+        &globals, &class_input, creator.tasks.empty() ? nullptr : &creator);
+    if (const auto* error = std::get_if<FamilyTreeFailure>(&prepared))
+      return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+    if (const auto* error = std::get_if<CreatorClassFailure>(&prepared)) return class_failure(*error);
+    auto& prepared_family = std::get<PreparedRecordFamily>(prepared);
+    retain(prepared_family.cost.allocated_bytes);
+    class_preparation_bytes += prepared_family.entry_class_bytes;
+    MethodTiming tree_timing(function.input.Method(), family.members.front().function.Elapsed());
     const auto* cells = family.members.front().function.Cells();
     const auto demands = cells ? std::span<const CellDemand>(cells->demands)
                                : std::span<const CellDemand>{};
@@ -223,14 +234,11 @@ RecordSourceResult BuildScriptTree(
       root.flow = std::move(proof.flow);
     }
     if (!root.flow) return fail(E::kValue);
-    family.next_class_owner = creator.tasks.empty()
-                                  ? family.members.size()
-                                  : creator.tasks.back().owners->end;
     FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, {},
                       record.offset};
-    timing.Finish();
+    tree_timing.Finish();
     auto assembled = BuildRecordFamilyTrees(
-        file, header, index, std::move(family), std::move(seed), {budget.bytes},
+        file, header, index, std::move(family), std::move(seed), prepared_family.classes, {budget.bytes},
         &context, {record.offset.value}, &lookup, &globals);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};

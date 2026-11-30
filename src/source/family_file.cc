@@ -181,51 +181,6 @@ class FamilyReader {
               (std::holds_alternative<analysis::FunctionCreation>(operation) &&
                std::get<analysis::FunctionCreation>(operation).kind == analysis::CreationKind::kMethod), FamilyCreationCheck::kProjectionKind, parent, cursor.member, site, creation);
           AppendRoom(member.classes); member.classes.push_back({site, current, *creation});
-          if(!prepared_record_root && root_binding == ClassRootBinding::kRequirements &&
-              class_mode_ != FamilyClassMode::kRetainDescendants) {
-            const CreatorClassInput input{
-                file_,
-                header_,
-                index_,
-                lookup_,
-                roles_,
-                sites_,
-                *class_sites_,
-                parent.Phase() ? ClassCreator{*parent.Phase()}
-                               : ClassCreator{parent.Normal()},
-                identity_,
-                {*root_, result_.first_owner, {cursor.member.value}}};
-            auto tasks=DiscoverCreatorClasses(input,Remaining());
-            const auto reject=[&](const CreatorClassFailure& error) {
-              const auto failed=error.operation.value_or(*creation);
-              const auto& g=parent.Graph();
-              const auto failed_site=failed.value<g.ops.size() && g.ops[failed.value].origin.value<g.origins.size() ?
-                  analysis::InstructionId{g.origins[g.ops[failed.value].origin.value].site.value} : site;
-              auto failure=CreationFailure(FamilyCreationCheck::kClassPreparationInput,parent,cursor.member,failed_site,failed);
-              failure.creation_pc=failure.family_creation->location.pc;
-              const auto cause=[&](auto&& self,const auto& e)->void {
-                using T=std::decay_t<decltype(e)>;
-                if constexpr(std::is_enum_v<T>) {
-                  if constexpr(requires{T::kResourceLimit;}) if(e==T::kResourceLimit) Fail(Error::kResourceLimit);
-                  if constexpr(requires{T::kWorkLimit;}) if(e==T::kWorkLimit) Fail(Error::kWorkLimit);
-                }
-                if constexpr(std::is_same_v<T,ClassContextFailure>) std::visit([&](const auto& nested){self(self,nested);},e.error);
-                else if constexpr(std::is_assignable_v<decltype(failure.creation_cause)&,T>) failure.creation_cause=e;
-              };
-              std::visit([&](const auto& e){cause(cause,e);},error.cause);
-              throw failure;
-            };
-            if(const auto* error=std::get_if<CreatorClassFailure>(&tasks)) reject(*error);
-            const auto& plan=std::get<CreatorClasses>(tasks);
-            Admit(plan.allocated_bytes,1);Step(plan.work);
-            auto checked=VerifyCreatorClasses(input,plan,Remaining());
-            if(const auto* error=std::get_if<CreatorClassFailure>(&checked)) reject(*error);
-            const auto cost=std::get<CreatorClassCost>(checked);Admit(cost.allocated_bytes,1);Step(cost.work);
-            // Requirements-only member families cannot recursively schedule
-            // more class families. Retain a located representation gap until
-            // the inter-class preparation graph owns that additional level.
-            throw CreationFailure(FamilyCreationCheck::kClassNestedPreparation,parent,cursor.member,site,creation);
-          }
           continue;
         }
       }

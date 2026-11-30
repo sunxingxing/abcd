@@ -278,11 +278,10 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     return q.Cost();
   });
 }
-std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemands(
+std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
     const CreatorClassInput& input, const CreatorClasses& plan, FamilyId creator,
-    analysis::SemanticBudget budget) {
+    std::vector<FamilyCellDemand>& demands, analysis::SemanticBudget budget) {
   return Run(budget,[&](Quota& q) {
-    CreatorClassDemands result;
     q.Require(plan.occurrence == input.occurrence &&
                   creator.value == input.occurrence.member.value &&
                   plan.identity == input.identity &&
@@ -300,7 +299,13 @@ std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemand
         }
       }
     }
-    q.Reserve(result.demands,count);
+    q.Require(count <= demands.max_size() - demands.size(), Error::kResourceLimit);
+    const auto needed = demands.size() + count;
+    if (needed > demands.capacity()) {
+      const auto doubled = demands.capacity() > demands.max_size() / 2
+          ? demands.max_size() : demands.capacity() * 2;
+      q.Reserve(demands, std::max(needed, doubled));
+    }
     const auto& instructions = input.creator.Instructions();
     const auto& graph = input.creator.Graph();
     for(const auto& task:plan.tasks) for(const auto& body:task.preparation->MemberBodies()) {
@@ -321,11 +326,11 @@ std::variant<CreatorClassDemands, CreatorClassFailure> CollectCreatorClassDemand
       const auto id = site->value;
       q.Require(id<graph.input.sites.size() && graph.input.sites[id],Error::kCreation);
       for(const auto& use:family->RootUses()) {
-        q.Step();result.demands.push_back({creator,{*graph.input.sites[id],use.cell,use.domain,
+        q.Step();demands.push_back({creator,{*graph.input.sites[id],use.cell,use.domain,
             use.source?use.source:std::optional<CaptureOrigin>{{context.Target(),{}, {}}}}});
       }
     }
-    result.allocated_bytes=q.Cost().allocated_bytes;result.work=q.Cost().work;return result;
+    return q.Cost();
   });
 }
 std::variant<CreatorClassCost, CreatorClassFailure> BindCreatorClasses(

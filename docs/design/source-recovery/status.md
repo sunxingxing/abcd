@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0701/5540`、`f0701/7767` 的类捕获转发（2026-11-30）
+
+- **共同原因。** `Pass` 的创建方 7403 在 PC 3 创建捕获外层槽的类，
+  自己没有读该槽。成员 6059 绑定到一个未经过创建方存储转发的槽，
+  `kClassCaptureRequirements` 因此拒绝。先合并类成员需求的对照也被拒绝，
+  因为父入口 5921 的源码树早已把方法 7403 的捕获范围固定为空。
+  `TransitCard` 在方法 8938 复现同样两层义务。独立编译的普通函数创建
+  两个共享外层变量的类，在旧引擎复现第一个拒绝。
+- **共用证明。** 类成员的要求和普通闭包要求现在进入同一份残余家族单元
+  计划。按真实创建位置解析槽并合并需求后，重新绑定普通子边和实际类成员，
+  再构造模块或脚本入口。入口树和后续家族构建共用同一套捕获范围和符号。
+  转发槽的读取域、初始化次序、TDZ、实际创建边和源码对应继续分别验证。
+  沿用默认参数投影之后原有的一次存储计划和绑定通道。同一次类发现保留到
+  构建阶段，无新增控制图、邻接副本或支配求解。入口适配器在家族准备期间
+  结束计时，在树构建前恢复同一个方法的累计计时。
+- **等价和反例。** [编译夹具](../../../tests/integration/nested_class_capture.mjs)
+  以 API 12/18 的 O0/O2 对照普通闭包转发、同一工厂多次创建共享的可变槽、
+  不同工厂的独立状态，以及在初始化前经转发调用抛出原生 `ReferenceError`。
+  原有类成员中再创建类的对照保留。跳过初始化的反例仍在树验证时拒绝且
+  无源码，共用同一文件的拒绝断言以是否发布源码和未证明分类为准。未运行
+  Ark VM。脚本顶层首次写入前捕获的分支未单独做行为对照。
+- **结果和性能。** 五个外部动态文件及下一条记录共 113 条定向对照，
+  65 份旧源码逐字节一致。WalletKit 的 25 条记录从 14 完整、2 拒绝、
+  9 仅结构转为 16 完整、0 拒绝、9 仅结构，两份新增源码通过 Node
+  语法检查。单 worker 调试导出峰值 RSS 为 26,951,680 字节。整文件
+  扩展到首次完成的两个家族后，源码投影构图 142 → 461。单独对原 14 条
+  完整记录交错运行三次，投影构图保持 142、初始化保持 141、关闭入口保持
+  3、关闭求解保持 2、控制构建与验证分别保持 92、152。23 项定向 CTest
+  通过。Sendable 独立夹具的模块复验通过，本工作树缺少该测试可选的
+  `PracticalCasesSecond` 应用产物。未重跑全量语料。
+- **顺序续接。** `f0704/5392`（`@wps/ai_base` 的 `AiConfig`）已复现。
+  方法 5967 在 PC 507 停在 `CallReferenceError::kNotInline >
+  EvaluationKind::kRoot > TemporaryReason::kCrossRegionValue`。
+
+[定向源码与计数对照](../../../artifacts/build/sendable-type-review/f0701-verified-comparison.log)
+· [原先完整记录的性能对照](../../../artifacts/build/sendable-type-review/f0701-complete-perf.log)
+· [定向测试](../../../artifacts/build/sendable-type-review/f0701-targeted-ctest.log)
+· [记录入口测试](../../../artifacts/build/sendable-type-review/f0701-built-probes-ctest.log)
+· [访问器测试](../../../artifacts/build/sendable-type-review/f0701-accessor-ctest.log)
+· [Sendable 独立夹具](../../../artifacts/build/sendable-type-review/f0701-sendable-no-optional-app.log)
+
 ## 顺序修复 · `f0696/5618` 实参内并列选择（2026-11-30）
 
 - **首个失败与共性。** `PlaybackChatList` 方法 7236 在 PC 13 读取

@@ -31,6 +31,7 @@
 #include "abcd/analysis/transparent_rethrow.h"
 #include "class_tree.h"
 #include "creator_classes.h"
+#include "descendant_classes.h"
 #include "family_route_failure.h"
 #include "family_print.h"
 #include "function_tree.h"
@@ -510,9 +511,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (is_uninitialized(alias.target.symbol.value)) return fail(Error::kInitializer);
       std::erase_if(syntax.modules, [&](const auto& alias) { return is_uninitialized(alias.target.symbol.value); });
     }
-    const auto children = family ? std::span<const FunctionBinding>(family->members.front().children) : std::span<const FunctionBinding>{};
-    const auto* cells = family ? family->members.front().function.Cells() : nullptr;
-    const auto demands = cells ? std::span<const CellDemand>(cells->demands) : std::span<const CellDemand>{};
     // Class bodies are prepared against this parent's native cells below, just
     // as function families discharge conditional closure writes after building
     // their parent. This fact is provisional: every class body/store/capture must
@@ -582,6 +580,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
     std::size_t class_preparation_bytes = 0;
+    const bool has_children = family && family->members.size() > 1;
     if (!function->values.classes.classes.empty()) {
       if (!functions || !classes) return fail(Error::kClass);
       class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,*function,identity,
@@ -596,12 +595,31 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if(first>UINT32_MAX)return fail(Error::kResourceLimit);
       auto prepared=PrepareCreatorClasses(*class_input,creator_classes,&class_scope,
           {static_cast<std::uint32_t>(first)},RecoveryMode::kAllowPartial,{budget.bytes},
-          ClassRootBinding::kBind, {.lexical_bindings = lexical_bindings});
+          has_children ? ClassRootBinding::kRequirements : ClassRootBinding::kBind,
+          {.lexical_bindings = lexical_bindings});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&prepared))
         return class_failure(failure->cause,failure->operation);
       class_preparation_bytes = std::get<CreatorClassCost>(prepared).allocated_bytes;
       retain(class_preparation_bytes);
     }
+    std::optional<PreparedRecordFamily> prepared_family;
+    std::optional<MethodTiming> entry_tree_timing;
+    if (has_children) {
+      timing.Finish();
+      auto prepared = PrepareRecordFamilyTrees(file, header, index, *family, {budget.bytes}, lookup,
+          &class_scope, class_input ? &*class_input : nullptr, class_input ? &creator_classes : nullptr);
+      if (const auto* error = std::get_if<FamilyTreeFailure>(&prepared))
+        return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+      if (const auto* error = std::get_if<CreatorClassFailure>(&prepared))
+        return class_failure(error->cause, error->operation);
+      prepared_family.emplace(std::get<PreparedRecordFamily>(std::move(prepared)));
+      retain(prepared_family->cost.allocated_bytes);
+      class_preparation_bytes += prepared_family->entry_class_bytes;
+      entry_tree_timing.emplace(function->input.Method(), family->members.front().function.Elapsed());
+    }
+    const auto children = family ? std::span<const FunctionBinding>(family->members.front().children) : std::span<const FunctionBinding>{};
+    const auto* cells = family ? family->members.front().function.Cells() : nullptr;
+    const auto demands = cells ? std::span<const CellDemand>(cells->demands) : std::span<const CellDemand>{};
     auto& pending_classes=creator_classes.tasks;
     std::vector<DeferredCellInitialization> deferred;
     {
@@ -756,16 +774,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // missing realm/intrinsic bindings still fail their existing checks.
     const auto globals = VerifyTreeGlobals(result->tree, &class_scope, {budget.bytes});
     if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
-    timing.Finish();
-    if (!children.empty()) {
+    if (entry_tree_timing) entry_tree_timing->Finish();
+    else timing.Finish();
+    if (prepared_family) {
       // Final construction/default/class correspondence already owns the
       // original facts. Do not replay verification or retain a second copy.
       if(!result->flow)return fail(Error::kValue);
       auto* flow=&*result->flow;
       FamilyMember entry_tree{std::move(result->tree), std::move(*flow), {}, {}, {}, record.offset};
-      family->next_class_owner = pending_classes.empty() ? next_class_owner : pending_classes.back().owners->end;
       auto assembled = BuildRecordFamilyTrees(file, header, index, std::move(*family), std::move(entry_tree),
-          {budget.bytes}, &context, owner, &lookup, &class_scope);
+          prepared_family->classes, {budget.bytes}, &context, owner, &lookup, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(assembled)));

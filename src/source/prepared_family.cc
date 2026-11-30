@@ -235,7 +235,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     budget.Account(input.allocated_bytes, input.work);
     auto prepared = Take<FamilyTreeInput, FamilyTreeFailure>(FamilyTreeInput::Prepare(
         file, header, index, std::move(input), root, budget.Left(), modules, module_owner, &lookup, recovery,
-        creator, creator_storage, destination.globals, class_mode));
+        creator, creator_storage, destination.globals, class_mode, root_binding));
     budget.Account(prepared.AllocatedBytes(), prepared.Work());
     FamilyPreparation result(std::move(root), std::move(prepared), recovery,
         allowance.bytes - budget.Left().bytes, allowance.work - budget.Left().work);

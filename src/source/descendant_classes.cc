@@ -250,7 +250,7 @@ class Preparation {
       throw FamilyTreeFailure{owner, std::move(cause)};
     }
   }
-  DescendantClasses Build(bool entry){
+  DescendantClasses Build(bool entry, std::vector<FamilyCellDemand>& demands){
     DescendantClasses result;
     std::size_t count=0;
     for(std::size_t i=entry?1:0;i<family.members.size();++i){Step();count+=!family.members[i].classes.empty();}
@@ -292,28 +292,42 @@ class Preparation {
         task_start = prepared.next_owner;
         task.preparation.emplace(std::move(prepared));
       }
-      auto summary=Take<CreatorClassDemands>(CollectCreatorClassDemands(input,plan,owner,left));Account(summary);
-      // Creator declarations are never mutated here: a requirement is admitted
-      // only when the existing creator storage binds it unchanged.
-      if(!summary.demands.empty())operation=summary.demands.front().demand.creation;
-      auto binding=BindCreatorClasses(file,header,index,lookup,input.creator,input.storage,plan,left);
-      if(const auto* error=std::get_if<CreatorClassFailure>(&binding)){
-        Resources(*error);
-        if(!summary.demands.empty())Fail(FamilyCreationCheck::kClassCaptureRequirements);
-        Error(*error);
-      }
-      Account(std::get<CreatorClassCost>(binding));
-      // Nonempty demands are admitted only after BindCreatorClasses has bound
-      // every class member against the creator's actual storage (above). A
-      // body's deferred declarations are discharged by the creator's family
-      // tree (MarkDeferredCells), as for ordinary children. A demand the
-      // creator cannot satisfy still fails binding as kClassCaptureRequirements.
+      Account(Take<CreatorClassCost>(CollectCreatorClassDemands(input, plan, owner, demands, left)));
       Account(Take<CreatorClassCost>(VerifyCreatorClassOwners(plan,{static_cast<std::uint32_t>(next)},left)));
       if(!plan.tasks.empty())next=plan.tasks.back().owners->end;
       result.creators[owner.value].emplace(std::move(plan));
     }
     result.owner_end=next;
     result.allocated_bytes=initial.bytes-left.bytes;result.work=initial.work-left.work;return result;
+  }
+  CreatorClassCost Bind(DescendantClasses& classes) {
+    for (std::size_t i = 0; i < classes.creators.size(); ++i) {
+      Step();
+      auto& plan = classes.creators[i];
+      if (!plan) continue;
+      owner = FamilyId{static_cast<std::uint32_t>(i)};
+      operation.reset();
+      const auto input = Input();
+      auto binding = BindCreatorClasses(file, header, index, lookup, input.creator, input.storage, *plan, left);
+      if (const auto* error = std::get_if<CreatorClassFailure>(&binding)) {
+        Resources(*error);
+        if (error->operation) operation = error->operation;
+        for (const auto& task : plan->tasks) {
+          Step();
+          if (task.operation != operation) continue;
+          for (const auto& body : task.preparation->MemberBodies()) {
+            Step();
+            if (const auto* member = std::get_if<FamilyPreparation>(&body);
+                member && !member->RootUses().empty())
+              Fail(FamilyCreationCheck::kClassCaptureRequirements);
+          }
+          break;
+        }
+        Error(*error);
+      }
+      Account(std::get<CreatorClassCost>(binding));
+    }
+    return {initial.bytes - left.bytes, initial.work - left.work, 0};
   }
   CreatorClassCost Finish(FamilyId id,CreatorClasses& plan,const CaptureTree& parent){
     owner=id;const auto input=Input();Require(!plan.tasks.empty() && plan.tasks.front().owners,FamilyCreationCheck::kClassCompletion);
@@ -327,8 +341,15 @@ class Preparation {
 }
 std::variant<DescendantClasses,FamilyTreeFailure> PrepareDescendantClasses(const corpus::AbcFile& f,const abc::Header& h,
     const abc::MetadataIndex& i,const abc::MethodLookup& l,const FileFamily& family,bool entry,const GlobalScope* globals,
-    RecoveryMode recovery,analysis::SemanticBudget budget){
-  try{return Preparation(f,h,i,l,family,globals,recovery,budget).Build(entry);}
+    RecoveryMode recovery,std::vector<FamilyCellDemand>& demands,analysis::SemanticBudget budget){
+  try{return Preparation(f,h,i,l,family,globals,recovery,budget).Build(entry,demands);}
+  catch(const FamilyTreeFailure& e){return e;}catch(const std::bad_alloc&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
+  catch(const std::length_error&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
+}
+std::variant<CreatorClassCost,FamilyTreeFailure> BindDescendantClasses(const corpus::AbcFile& f,const abc::Header& h,
+    const abc::MetadataIndex& i,const abc::MethodLookup& l,const FileFamily& family,DescendantClasses& classes,
+    analysis::SemanticBudget budget){
+  try{return Preparation(f,h,i,l,family,nullptr,RecoveryMode::kCompleteOnly,budget).Bind(classes);}
   catch(const FamilyTreeFailure& e){return e;}catch(const std::bad_alloc&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
   catch(const std::length_error&){return FamilyTreeFailure{{0},FamilyTreeError::kResourceLimit};}
 }
