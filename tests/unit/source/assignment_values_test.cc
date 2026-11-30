@@ -67,12 +67,14 @@ class Fixture {
   ValueProgram graph;
 };
 
-std::uint64_t Assignments(std::uint32_t count) {
+std::uint64_t Assignments(std::uint32_t count, bool earlier_read = false) {
   Fixture fixture;
   std::vector<OpId> stores;
   for (std::uint32_t i = 0; i < count; ++i) {
     const ValueId rhs{static_cast<std::uint32_t>(fixture.graph.values.size())};
     fixture.graph.values.push_back({EntryDefinition{ParameterEntry{i + 2}}, ValueKinds::Language(), {}});
+    if (earlier_read) fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 1}, true,
+        {{OperandRole::kCallee, ValueId{1}}, {OperandRole::kArgument, rhs}});
     const auto read = fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
     const auto store = fixture.Add(ValueNamedWrite{{1}}, false,
         {{OperandRole::kBase, ValueId{1}}, {OperandRole::kStoredValue, rhs}});
@@ -119,6 +121,18 @@ std::uint64_t Assignments(std::uint32_t count) {
     Check(std::get<EvaluationFailure>(BuildEvaluationPlan(fixture.graph,budget)) == EvaluationError::kResourceLimit);
   }
   return plan.work;
+}
+void CompetingAssignmentConsumers() {
+  Fixture fixture;
+  const ValueId rhs{1};
+  const auto store = fixture.Add(ValueNamedWrite{{0}}, false,
+      {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, rhs}});
+  fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 2}, true,
+      {{OperandRole::kCallee, ValueId{0}}, {OperandRole::kArgument, rhs}, {OperandRole::kArgument, rhs}});
+  const auto plan = fixture.Evaluation();
+  Check(plan.assignment_values.empty());
+  Check(plan.operations[store.value].kind == EvaluationKind::kRoot);
+  Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
 }
 // Assignment value identity does not depend on the consumer being a call.
 void ComposedAssignment(bool intervening) {
@@ -446,6 +460,13 @@ int main(int argc,char** argv) {
     if(n>=201) Check(work<=previous*3);
     previous=work;
   }
+  previous = 0;
+  for (const auto count : {1U, 200U, 201U, 400U}) {
+    const auto work = Assignments(count, true);
+    if (count >= 201) Check(work <= previous * 3);
+    previous = work;
+  }
+  CompetingAssignmentConsumers();
   MultipleArguments(false); MultipleArguments(true);
   for (const auto copies : {0U, 4U, 200U, 201U, 400U, 800U}) Phased(false, false, copies, true);
   for (const auto copies : {0U, 201U}) Phased(false, false, copies, true, true);
