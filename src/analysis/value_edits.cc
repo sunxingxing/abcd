@@ -81,7 +81,7 @@ bool CanErasePureOp(const ValueOp& op) {
                     std::is_same_v<T, PushSendableEnvironment> || std::is_same_v<T, SendableLoad> ||
                     std::is_same_v<T, SendableStore> || std::is_same_v<T, SendableClassLoad> ||
                     std::is_same_v<T, ValueGlobalRead> ||
-                    std::is_same_v<T, ValueNamedWrite> ||
+                    std::is_same_v<T, ValueNamedWrite> || std::is_same_v<T, ValuePrivateField> ||
                     std::is_same_v<T, ValueOwnWrite> || std::is_same_v<T, ValueIndexedWrite> ||
                     std::is_same_v<T, ValueDefineAccessor> || std::is_same_v<T, ValueArraySpread> || std::is_same_v<T, ValueComputedOwnWrite> ||
                     std::is_same_v<T, ValuePropertyRead> ||

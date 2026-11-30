@@ -64,7 +64,8 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
-    FlowUse use, PrivateNameUse private_names, ExceptionDispatch* retained_dispatch) {
+    FlowUse use, PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
+    std::span<const PrivateFieldSite> private_fields = {}) {
   if (frame && frame->registers != frame_size)
     return SemanticFailure{SemanticError::kMalformedInstruction, {}};
   auto normal = BuildNormalFlow(body, {budget.bytes});
@@ -116,7 +117,7 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
     if (result.nodes.capacity() > node_limit ||
         result.instructions.capacity() > count || entries.capacity() > count)
       return Resource();
-    detail::SemanticLifter lifter{profile, frame_size, awaits, frame, yields, patterns, private_names};
+    detail::SemanticLifter lifter{profile, frame_size, awaits, frame, yields, patterns, private_names, private_fields};
     for (std::size_t i = 0; i < count; ++i) {
       charge();
       const auto& site = body.instructions[i];
@@ -141,6 +142,8 @@ ExceptionFlowResult Build(const abc::MethodBody& body,
       result.nodes.push_back({instruction, ExceptionPhase::kBefore});
       result.nodes.push_back({instruction, ExceptionPhase::kCommit});
     }
+    if (const auto unused = lifter.UnusedPrivateField())
+      return SemanticFailure{SemanticError::kPrivateFieldPremise, *unused};
     if (!lifter.Complete())
       return SemanticFailure{SemanticError::kMalformedInstruction, {}};
     const auto find = [&](abc::CodeOffset pc) -> std::optional<std::size_t> {
@@ -214,9 +217,10 @@ ExceptionFlowResult BuildExceptionFlow(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size, ExceptionFlowBudget budget,
     std::span<const AwaitSite> awaits, const abc::FrameLayout* frame,
     std::span<const YieldSite> yields, std::span<const PatternSite> patterns,
-    PrivateNameUse private_names, ExceptionDispatch* retained_dispatch) {
+    PrivateNameUse private_names, ExceptionDispatch* retained_dispatch,
+    std::span<const PrivateFieldSite> private_fields) {
   return Build(body, profile, frame_size, budget, awaits, frame, yields, patterns,
-               FlowUse::kSource, private_names, retained_dispatch);
+               FlowUse::kSource, private_names, retained_dispatch, private_fields);
 }
 
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,

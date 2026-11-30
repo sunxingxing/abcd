@@ -75,6 +75,20 @@ std::variant<ValueOperands, OperandError> DescribeValueOperands(
       if (op.receiver) Append(plan, OperandRole::kBase, *op.receiver);
       else Append(plan, OperandRole::kBase, Accumulator{});
       plan.write = Accumulator{};
+    } else if constexpr (std::is_same_v<T, BoundPrivateField>) {
+      switch (op.action) {
+        case PrivateFieldAction::kRead:
+        case PrivateFieldAction::kHas:
+          if (op.object) return false;
+          Append(plan, OperandRole::kBase, Accumulator{});
+          plan.write = Accumulator{};
+          break;
+        case PrivateFieldAction::kWrite:
+          if (!op.object) return false;
+          Append(plan, OperandRole::kBase, *op.object);
+          Append(plan, OperandRole::kStoredValue, Accumulator{});
+          break;
+      }
     } else if constexpr (std::is_same_v<T, IterResult>) {
       Append(plan, OperandRole::kInput, op.value);
       Append(plan, OperandRole::kCondition, op.done);

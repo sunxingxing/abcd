@@ -87,6 +87,8 @@ std::optional<EnvironmentFrameOperation> EnvironmentFrames::Observe(const Semant
     return EnvironmentFrameCellAccess{Kind::kRead, load->address};
   if (const auto* store = std::get_if<LexicalStore>(&operation))
     return EnvironmentFrameCellAccess{Kind::kWrite, store->address};
+  if (const auto* field = std::get_if<BoundPrivateField>(&operation))
+    return EnvironmentFrameCellAccess{Kind::kPrivateName, field->address};
   if (const auto* private_name = std::get_if<PrivateNameOperation>(&operation))
     return std::visit([](const auto& name) -> EnvironmentFrameOperation {
       using Operation = std::decay_t<decltype(name)>;

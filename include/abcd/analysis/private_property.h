@@ -8,6 +8,7 @@
 
 #include "abcd/abc/class_buffer.h"
 #include "abcd/abc/instruction.h"
+#include "abcd/abc/method_body.h"
 #include "abcd/abc/register_access.h"
 #include "abcd/analysis/define_instruction.h"
 #include "abcd/analysis/lexical.h"
@@ -39,6 +40,34 @@ using PrivatePropertyResult = std::variant<PrivateLoad, PrivateStore,
 // Retains a raw event while its class and lexical slot are unproved.
 using PrivateNameOperation = std::variant<PrivateLoad, PrivateStore,
     PrivateHas, CreatePrivateNames, DefinePrivateProperty>;
+
+enum class PrivateFieldAction : std::uint8_t { kRead, kWrite, kHas };
+// Identity within the unchanged file. A different class creation can have
+// the same lexical address, and a class instantiated twice has distinct keys
+// at runtime. Source ownership must still select the actual class instance.
+struct PrivateFieldId {
+  abc::EntityOffset creator;
+  abc::CodeOffset creation;
+  std::uint16_t ordinal;
+  bool operator==(const PrivateFieldId&) const = default;
+};
+// Borrowed class-owner premise at an exact working instruction, in order.
+// The caller has proved the selected dynamic frame and a live field symbol,
+// rather than a method, accessor or brand slot. A spelling or this-value
+// identity alone cannot supply that evidence.
+struct PrivateFieldSite {
+  abc::CodeOffset pc;
+  LexicalAddress address;
+  PrivateFieldId field;
+  PrivateFieldAction action;
+};
+struct BoundPrivateField {
+  PrivateFieldId field;
+  LexicalAddress address;
+  PrivateFieldAction action;
+  // Only the store has an explicit receiver, separate from its value in acc.
+  std::optional<abc::RegisterId> object;
+};
 
 // The v7 private-name identity is resolved through the current lexical env at
 // (level, slot). These fields are not a source spelling or class-member proof.

@@ -409,12 +409,17 @@ SemanticEffects Effects(const SemanticOperation& operation,
         } else if constexpr (std::is_same_v<T, PopEnvironment>) {
           effects.normal = LanguageEffect::kEnvironmentRead |
                            LanguageEffect::kEnvironmentWrite;
-        } else if constexpr (std::is_same_v<T, PrivateNameOperation>) {
+        } else if constexpr (std::is_same_v<T, PrivateNameOperation> || std::is_same_v<T, BoundPrivateField>) {
           // Pinned runtime_stubs-inl.h. Creation can initialize some slots
           // before it fails. Reads, writes and membership can reach accessors
           // or proxy prototype queries before their receiver is proved.
           effects.normal = LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalRead;
-          if (std::holds_alternative<CreatePrivateNames>(value)) {
+          const bool creates = [&] {
+            if constexpr (std::is_same_v<T, PrivateNameOperation>)
+              return std::holds_alternative<CreatePrivateNames>(value);
+            return false;
+          }();
+          if (creates) {
             effects.normal = effects.normal | LanguageEffect::kAllocation | LanguageEffect::kLexicalWrite;
           } else {
             effects.normal = effects.normal | LanguageEffect::kHeapRead |
@@ -844,7 +849,36 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
     const auto effects = Effects(operation, registers);
     return SemanticInstruction{site.offset, std::move(operation), effects};
   }
-  return LiftSemanticInstruction(site, profile_, frame_size_, frame_, private_names_);
+  if (private_fields_.empty() || site.offset < private_fields_.front().pc)
+    return LiftSemanticInstruction(site, profile_, frame_size_, frame_, private_names_);
+  const auto& fact = private_fields_.front();
+  if (fact.pc < site.offset) return Fail(SemanticError::kPrivateFieldPremise, fact.pc);
+  if (private_names_ != PrivateNameUse::kRejectUnproved)
+    return Fail(SemanticError::kPrivateFieldPremise, site.offset);
+  auto lifted = LiftSemanticInstruction(site, profile_, frame_size_, frame_, PrivateNameUse::kObserve);
+  auto* instruction = std::get_if<SemanticInstruction>(&lifted);
+  if (!instruction) return lifted;
+  const auto* operation = std::get_if<PrivateNameOperation>(&instruction->operation);
+  if (!operation) return Fail(SemanticError::kPrivateFieldPremise, site.offset);
+  const auto bind = [&](const auto* access, std::optional<abc::RegisterId> object = {}) -> InstructionLift {
+    if (!access || access->name.level != fact.address.depth.value || access->name.slot != fact.address.slot.value)
+      return Fail(SemanticError::kPrivateFieldPremise, site.offset);
+    // Refine identity only. Keep the raw operation's reads, write, effects
+    // and throw state until the source destination proves compatible behavior.
+    instruction->operation = BoundPrivateField{fact.field, fact.address, fact.action, object};
+    private_fields_ = private_fields_.subspan(1);
+    return std::move(*instruction);
+  };
+  switch (fact.action) {
+    case PrivateFieldAction::kRead: return bind(std::get_if<PrivateLoad>(operation));
+    case PrivateFieldAction::kWrite: {
+      const auto* store = std::get_if<PrivateStore>(operation);
+      if (!store) return Fail(SemanticError::kPrivateFieldPremise, site.offset);
+      return bind(store, store->object);
+    }
+    case PrivateFieldAction::kHas: return bind(std::get_if<PrivateHas>(operation));
+  }
+  return Fail(SemanticError::kPrivateFieldPremise, site.offset);
 }
 
 namespace {
@@ -853,7 +887,8 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
                                    std::uint64_t frame_size,
                                    SemanticBudget budget,
                                    std::span<const AwaitSite> awaits,
-                                   const abc::FrameLayout* frame, PrivateNameUse private_names) {
+                                   const abc::FrameLayout* frame, PrivateNameUse private_names,
+                                   std::span<const PrivateFieldSite> private_fields = {}) {
   if (!SupportsSemantics(profile))
     return Fail(SemanticError::kUnsupportedProfile);
   if (!body.tries.empty() || !body.handlers.empty())
@@ -882,7 +917,7 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
   // Lift once before SSA. The exact same typed normal effects drive def/use,
   // renaming and subsequent source validation; future recovered operations
   // must not silently revert to the original VM operand effects in SSA.
-  detail::SemanticLifter lifter{profile, frame_size, awaits, frame, {}, {}, private_names};
+  detail::SemanticLifter lifter{profile, frame_size, awaits, frame, {}, {}, private_names, private_fields};
   for (const auto& site : body.instructions) {
     auto lifted = lifter.Lift(site);
     if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
@@ -894,6 +929,8 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
     }
     instructions.push_back(std::get<SemanticInstruction>(std::move(lifted)));
   }
+  if (const auto unused = lifter.UnusedPrivateField())
+    return Fail(SemanticError::kPrivateFieldPremise, *unused);
   if (!lifter.Complete())
     return Fail(SemanticError::kMalformedInstruction);
   const auto instruction_bytes =
@@ -932,9 +969,9 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
 
 SemanticResult BuildSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, SemanticBudget budget, std::span<const AwaitSite> awaits,
-    const abc::FrameLayout* frame) {
+    const abc::FrameLayout* frame, std::span<const PrivateFieldSite> private_fields) {
   return BuildNormalSemanticMethod(body, profile, frame_size, budget, awaits, frame,
-      PrivateNameUse::kRejectUnproved);
+      PrivateNameUse::kRejectUnproved, private_fields);
 }
 
 SemanticResult BuildCaptureSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,

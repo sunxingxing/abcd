@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 私有字段的普通与相位值图（2026-12-01）
+
+- **首个缺失的事实。** 类环境已有字段绑定，但共用的语义提升器原先只能拒绝
+  私有操作或保留未绑定的观察事件。现在可从类所属方接收一个有类型的字段事实，
+  核对实际指令的地址和动作，把同一类创建与字段身份交给两条值图路径。
+- **共享与反例。** 线性消费与原来遍历共用，无新图或求解。读和 `in` 保留正常
+  Commit 的结果，写入保留原累加器和独立接收者。原效果及 Catch 边未收窄。无
+  事实、错误槽或动作、重复及失效位置均拒绝。独立对应校验能检出字段身份篡改。
+  arm64 上语义指令和值操作仍分别为 240 和 156 字节。
+- **定向证据。** Release 三项分析测试及一项部分发布集成测试通过。独立探针用
+  该样本已核对的类位置和槽区间作为输入，`peek`、`clear`、`size`、`enqueue`、
+  `dequeue` 的 20 处操作均通过普通值图对应校验。方法 99109 和 `drain` 经原有
+  生成器归一化，用原坐标映射到工作指令后，各有一处操作通过相位值图对应校验。
+  Ark O0/O2 对同一夹具的观测一致。Ark 可反射出私有符号，原型链继承的对象上
+  `in` 为真，冻结后字段值也保持原值。Node 在对应条件下呈现不同结果。
+- **发布边界。** record 98993 仍为 `INCOMPLETE`。值图证据没有授予源码语法，
+  后续需把真实类所属方及字段声明带进源码树，并校验发布目标的运行时语义。
+- **配对导出。** 目标 ABC 的 1/8 worker 各为 245 完整、11 仅结构、1 部分。
+  含部分记录的 246 份源码逐字节一致，23 项阶段调用与校验计数不变。单次导出
+  2.420/1.273 秒，峰值 RSS 49,152,000/66,125,824 字节。未重跑全量语料。
+
+[设计](private-names.md#私有字段读写的值表示) ·
+[分析回归](../../../tests/unit/analysis/private_property_test.cc) ·
+[样本方法](../../../artifacts/decompile/repo-dynamic-097-defined-signatures-1/private-field-value-probe.txt) ·
+[运行时差异](../../../artifacts/decompile/repo-dynamic-097-defined-signatures-1/private-field-runtime-boundary.json) ·
+[导出对照](../../../artifacts/decompile/repo-dynamic-097-private-value-ir-1/compare.txt)
+
 ## 外部动态语料 · f0975 家族保留空间（2026-12-01）
 
 - **首个缺失的事实。** 家族读取同时计入 `FunctionInput` 的对象大小和包含它的
