@@ -47,6 +47,10 @@ class FamilyTrees {
     Rebind(family, demands);
     return Cost();
   }
+  FamilyCellCost PrepareInitializerSignatures(FileFamily& family) try {
+    if (ProjectDefaults(family, nullptr)) Rebind(family);
+    return Cost();
+  } catch (const MethodTimeout& timeout) { Fail(timeout); }
   void Prepare(FileFamily& family, const FunctionContext* root, ClassCreator creator,
       const CaptureStorage* creator_storage, const GlobalScope* globals, bool entry,
       FamilyClassMode class_mode = FamilyClassMode::kReject,
@@ -1815,7 +1819,8 @@ class FamilyTrees {
     }
     return declares;
   }
-  void ProjectDefaults(FileFamily& family, const FunctionContext* root) {
+  bool ProjectDefaults(FileFamily& family, const FunctionContext* root) {
+    bool changed = false;
     for (std::size_t i = 0; i < family.members.size(); ++i) {
       Step(1); member_ = {static_cast<std::uint32_t>(i)};
       default_candidates_.reset(); defaults_proved_ = false;
@@ -1952,6 +1957,7 @@ class FamilyTrees {
       const auto callable = i == 0 ? root->Callable() : member.context->Callable();
       body.InstallWorkingGraph(values.graph, callable == CallableKind::kDerivedConstructor);
       family.members[i].function.Defaults().emplace(std::move(body));
+      changed = true;
       auto environments = Take<analysis::ValueEnvironments, analysis::ValueEnvironmentError>(
           analysis::BuildValueEnvironments(values.graph, left_));
       Account(environments); values.environments = std::move(environments);
@@ -1967,6 +1973,7 @@ class FamilyTrees {
       Account(modules); values.modules = std::move(modules);
       timing.Finish();
     }
+    return changed;
   }
   void Rebind(FileFamily& family, std::span<const FamilyCellDemand> demands = {}) {
     // Every residual revision is fixed before any creation edge is rebound.
@@ -2333,6 +2340,19 @@ std::variant<ConstructedFamily, FamilyTreeFailure> BuildRecordFamilyTrees(
     return located;
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit};
   } catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
+}
+std::variant<FamilyCellCost, FamilyTreeFailure> PrepareClassInitializerSignatures(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, FileFamily& family, analysis::SemanticBudget budget) {
+  try {
+    FamilyTrees builder(file, header, index, budget, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly);
+    return builder.PrepareInitializerSignatures(family);
+  } catch (FamilyTreeFailure failure) {
+    if (!failure.method && failure.member.value < family.members.size())
+      failure.method = family.members[failure.member.value].function.Method();
+    return failure;
+  } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
+    catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
 }
 std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,

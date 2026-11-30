@@ -10,7 +10,8 @@ engine, fixtures, output, compiler = sys.argv[1:]
 fixtures, output = Path(fixtures).resolve(), Path(output).resolve()
 output.mkdir(parents=True, exist_ok=True)
 published = ("self", "outer", "branches", "constructor_throw", "reentry", "accessors",
-             "copies", "throwing", "initializer_nested", "member_nested", "member_throwing")
+             "copies", "throwing", "initializer_nested", "member_nested", "member_throwing",
+             "initializer_defaults")
 refused = {"outer_tdz": 0}
 runner = r'''
 import {pathToFileURL} from 'node:url';
@@ -22,7 +23,7 @@ if (process.argv[3] === 'setter') Object.defineProperty(Function.prototype, 'x',
 });
 let value;
 try {
-  const {C} = await import(pathToFileURL(process.argv[1]));
+  const {C, D} = await import(pathToFileURL(process.argv[1]));
   const descriptor = Object.getOwnPropertyDescriptor(C, 'x');
   value = {self:C.x === C, name:C.name, length:C.length, value:typeof C.x === 'number' ? C.x : C.x instanceof C,
            own:!!descriptor, writable:descriptor?.writable, configurable:descriptor?.configurable,
@@ -33,6 +34,28 @@ try {
   }
   if (typeof C.x === 'function' && C.x !== C) {
     value.callback = [C.x.name, C.x.length, C.x(), C.x()];
+  }
+  if (D) {
+    const fault = {};
+    value.defaults = [];
+    for (const [owner, key] of [[C, 'withBody'], [D, 'signatureOnly']]) {
+      const wait = owner.wait;
+      let fail = false;
+      Object.defineProperty(owner, 'wait', {get() {
+        log.push('get wait:' + owner.name);
+        if (fail) throw fault;
+        return wait;
+      }});
+      const fn = owner[key];
+      value.defaults.push([fn.name, fn.length]);
+      const callback = () => { log.push('call callback'); return owner.name; };
+      const observe = ([invoke, ...result]) => [invoke(), ...result];
+      for (const args of [[], [undefined], [null], [0]])
+        value.defaults.push(observe(fn(callback, ...args)));
+      fail = true;
+      try { fn(callback); }
+      catch (error) { value.defaults.push(error === fault); }
+    }
   }
 } catch(e) { value = {error:e.constructor.name}; }
 console.log(JSON.stringify({value,log:globalThis.log}));
@@ -63,6 +86,11 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
                 if name in ("constructor_throw", "member_throwing", "throwing"):
                     logs = {"constructor_throw": ["constructor"], "member_throwing": ["member-throw"], "throwing": []}
                     assert result == {"value":{"error":"RangeError"},"log":logs[name]}
+                elif name == "initializer_defaults":
+                    assert result["value"]["defaults"] == [
+                        ["withBody", 1], ["C", 12, 12], ["C", 12, 12], ["C", None, 12], ["C", 0, 12], True,
+                        ["signatureOnly", 1], ["D", 24], ["D", 24], ["D", None], ["D", 0], True,
+                    ], result
                 elif prototype == "plain":
                     assert result["value"]["name"] == "C"
                     assert result["value"]["value"] == (7 if name == "outer" else name not in ("reentry", "member_nested", "copies", "initializer_nested"))

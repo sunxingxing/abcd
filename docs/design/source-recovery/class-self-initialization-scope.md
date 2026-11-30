@@ -1057,3 +1057,14 @@ the actual production exporter independently checks its full recovery.
 The two refused initializer-family cases have Node source-oracle observations,
 not fabricated engine-output differentials. Fixing their family-aware static
 emitter is separate from this member-binding projection.
+
+## Defaults in initializer-owned functions
+
+Before sealing a class initializer family's graph revisions, use the normal
+family parameter projection for its child callables. If a projection changes
+the graph, rebind the existing family capture edges to those revisions. The
+initializer root still has its class-element syntax and no callable signature
+in the output. A child's projected default may be the only use of the captured
+class. The class proof checks the signature capture's storage in the existing
+cell plan, and the existing signature verifier checks its original read, guard,
+default value, and arity. It needs no synthetic body read.

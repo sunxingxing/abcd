@@ -360,6 +360,7 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
       expected.push_back(key);
     }
   bool initializer_seen = false;
+  bool signature_self_read = false;
   std::size_t next_creator = 0;
   std::vector<NestedRootKey> nested_expected, nested_actual;
   std::vector<std::vector<std::vector<bool>>> self_cells;
@@ -721,6 +722,17 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                             *guard, *read.result, exception->handler});
         }
       }
+      if (const auto& defaults = function.Defaults(); defaults && result.reads.empty() && !signature_self_read) {
+        for (const auto& capture : defaults->SignatureCaptures()) {
+          q.Step(1 + std::bit_width(cells->cells.size()));
+          const auto cell = FindCell(*cells, capture.storage);
+          q.Require(cell.has_value(), Error::kStorage);
+          if (self[m][cell->value]) {
+            signature_self_read = true;
+            break;
+          }
+        }
+      }
     }
   }
   const auto by_root = [&](const auto& a, const auto& b) { q.Step(); return a < b; };
@@ -728,7 +740,9 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
   std::sort(nested_actual.begin(), nested_actual.end(), by_root);
   q.Step(nested_expected.size());
   q.Require(next_creator == input.nested_creators.size() && nested_expected == nested_actual, Error::kOccurrence);
-  q.Require(initializer_seen && !result.reads.empty(), Error::kOccurrence);
+  // A projected parameter initializer still reads the same class binding.
+  // Its original read and guard are independently checked by the signature.
+  q.Require(initializer_seen && (!result.reads.empty() || signature_self_read), Error::kOccurrence);
   // A publication is a different event from filling the private self cell.
   // In particular, a module/outer-cell store cannot precede initialization.
   if (const auto result_value = graph.ops[input.call.creation.value].result) {
@@ -910,7 +924,7 @@ VerifyClassSelfInitialization(const ClassSelfInitializationInput& input,
       q.failure.read = read.read;
       q.failure.guard = read.guard;
     };
-    locate_read(expected.reads.front());
+    if (!expected.reads.empty()) locate_read(expected.reads.front());
     q.Require(expected.reads.size() == proposed.reads.size(), Error::kGuard);
     for (std::size_t i = 0; i < expected.reads.size(); ++i) {
       const auto& a = expected.reads[i];
