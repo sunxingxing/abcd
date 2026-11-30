@@ -9,6 +9,7 @@
 #include "family_print.h"
 #include "family_route_failure.h"
 #include "family_tree.h"
+#include "instruction_sources.h"
 #include "record_print_sink.h"
 #include "record_host.h"
 #include "script_scope.h"
@@ -32,19 +33,17 @@ RecordSourceResult BuildScriptTree(
     return failure;
   };
   try {
-    const auto* attributes = context.Attributes(file, record.offset);
     if (!GlobalScripts(identity.contract))
       return script_fail(ScriptScopeError::kContract);
-    if (!attributes || attributes->module ||
-        attributes->common_js.value_or(false) ||
-        attributes->shared.value_or(false) || attributes->json_content ||
-        context.ForOwner(file, record.offset))
+    if (!context.GlobalScriptOwner(file, record.offset))
       return script_fail(ScriptScopeError::kOwner);
     if (entry.value >= index.methods.size() ||
         index.methods[entry.value].owner_offset != record.offset ||
         !functions || !classes)
       return script_fail(ScriptScopeError::kEntry);
-    const auto class_failure = [&](const CreatorClassFailure& error) {
+    const auto class_failure = [&](const CreatorClassFailure& error) -> RecordSourceResult {
+      if (const auto* family = std::get_if<FamilyPrepareFailure>(&error.cause))
+        return RouteRefusal{FamilyRouteFailure(*family)};
       auto result = fail(E::kClass);
       CollectFailureCauses(error.cause, result.causes);
       return result;
@@ -55,6 +54,7 @@ RecordSourceResult BuildScriptTree(
       budget.bytes -= bytes;
     };
     auto globals = RecordHostScope(host);
+    globals.script_context = &context;
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, *functions, entry, identity,
         {budget.bytes}, &context, nullptr, {record.offset.value},
@@ -234,7 +234,24 @@ RecordSourceResult BuildScriptTree(
       root.flow = std::move(proof.flow);
     }
     if (!root.flow) return fail(E::kValue);
-    FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, {},
+    std::optional<InstructionSources> instruction_sources;
+    std::vector<EnvironmentCleanupSite> cleanup_sites;
+    if (function.cleanup) {
+      auto sources = BuildInstructionSources(function.input, graph, root.tree,
+          {budget.bytes}, &*function.cleanup);
+      if (const auto* error = std::get_if<InstructionSourceError>(&sources)) {
+        auto failure = fail(*error == InstructionSourceError::kResourceLimit ? E::kResourceLimit : E::kValue);
+        AppendFailureCause(failure.causes, *error);
+        return failure;
+      }
+      instruction_sources = std::get<InstructionSources>(std::move(sources));
+      retain(instruction_sources->RetainedBytes());
+      auto sites = function.cleanup->Sites(budget.bytes);
+      if (std::holds_alternative<CleanupError>(sites)) return fail(E::kResourceLimit);
+      cleanup_sites = std::get<std::vector<EnvironmentCleanupSite>>(std::move(sites));
+      retain(cleanup_sites.capacity() * sizeof(EnvironmentCleanupSite));
+    }
+    FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, std::move(instruction_sources),
                       record.offset};
     tree_timing.Finish();
     auto assembled = BuildRecordFamilyTrees(
@@ -279,6 +296,7 @@ RecordSourceResult BuildScriptTree(
     source.host_operations = RecordHostRequirements(printed.host_operations, globals, memory.Remaining());
     source.text = sink.Finish();
     source.incomplete = printed.incomplete;
+    source.environment_cleanup = std::move(cleanup_sites);
     return source;
   } catch (const RecordProgramFailure& failure) {
     return failure;

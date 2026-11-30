@@ -14,6 +14,8 @@ class CleanupBody {
   CleanupBody& operator=(CleanupBody&&) noexcept = default;
   static std::variant<CleanupBody, CleanupFailure> Project(abc::MethodBody&,
       abc::ProfileId, const abc::FrameLayout&, analysis::SemanticBudget = {});
+  [[nodiscard]] std::variant<std::vector<EnvironmentCleanupSite>, CleanupError> Sites(
+      std::size_t remaining_bytes, std::optional<abc::CodeOffset> before = {}) const;
   const abc::MethodBody& Original() const { return original_; }
   const EnvironmentCleanup& Proof() const { return proof_; }
   std::optional<CleanupInstructionKind> Kind(analysis::InstructionId id) const {

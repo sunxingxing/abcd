@@ -231,9 +231,13 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     }
     arena(body.instructions); arena(body.tries); arena(body.handlers);
     std::optional<CleanupBody> cleanup;
+    bool module_cleanup = false;
     if (body_mode == FunctionBodyMode::kCleanupEntry) {
-      if (owner || !modules || !modules->OrdinarySynchronous(file,method.owner_offset) || frame.parameters ||
-          method.name != "func_main_0") throw Error::kIdentity;
+      module_cleanup = modules && modules->OrdinarySynchronous(file, method.owner_offset);
+      const bool script_cleanup = modules && GlobalScripts(identity.contract) &&
+          modules->GlobalScriptOwner(file, method.owner_offset);
+      if (owner || (!module_cleanup && !script_cleanup) || frame.parameters ||
+          method.name != abc::kDefaultEntryMethod) throw Error::kIdentity;
       auto projected = CleanupBody::Project(body,header.profile,frame,{bytes,budget.work});
       if (const auto* failure = std::get_if<CleanupFailure>(&projected)) return FunctionFileFailure{*failure};
       cleanup.emplace(std::get<CleanupBody>(std::move(projected)));
@@ -260,7 +264,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         failure->work_units += method.code->instruction_bytes;
       }
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
-          cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
+          module_cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
         const auto window = site ? ReadPrivateNameWindow(file,header,index,method.offset,*site,{bytes,budget.work})
                                  : std::nullopt;

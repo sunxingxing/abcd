@@ -1097,6 +1097,9 @@ FamilyModuleInput FamilyReadInput(const GlobalScope* scope, FamilyModuleInput in
     input.context = &enclosure->Context();
     input.owner = enclosure->Owner();
     input.destination = scope->family_destination;
+  } else if (scope->script_context) {
+    input.context = scope->script_context;
+    input.owner = {input.context->record().value};
   }
   input.iterator_surface = SelectIteratorSurface(scope);
   return input;

@@ -298,23 +298,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const auto& graph = function->values.graph;
     if (function->frame.parameters) return fail(Error::kFrame);
     if (function->cleanup) {
-      const auto& cleanup = *function->cleanup;
-      const auto count = cleanup.Proof().Pops().size() + cleanup.Proof().Handlers().size() + cleanup.Proof().Moves().size();
-      if (count > budget.bytes / sizeof(EnvironmentCleanupSite)) return fail(Error::kRecordBudget);
-      retain(count*sizeof(EnvironmentCleanupSite)); cleanup_sites.reserve(count);
-      retain((cleanup_sites.capacity()-count)*sizeof(EnvironmentCleanupSite));
-      for (const auto& pop : cleanup.Proof().Pops())
-        cleanup_sites.push_back({cleanup.Original().instructions[pop.instruction.value].offset,
-            CleanupInstructionKind::kPop,cleanup.Original().instructions[pop.allocation.value].offset});
-      for (const auto& handler : cleanup.Proof().Handlers())
-        cleanup_sites.push_back({cleanup.Original().instructions[handler.rethrow.value].offset,
-            CleanupInstructionKind::kRethrow,{}});
-      for (const auto move : cleanup.Proof().Moves())
-        cleanup_sites.push_back({cleanup.Original().instructions[move.value].offset,
-            CleanupInstructionKind::kMove,{}});
-      if (record_gap)
-        std::erase_if(cleanup_sites,[&](const auto& item) { return item.pc>=record_gap->begin; });
-      std::sort(cleanup_sites.begin(),cleanup_sites.end(),[](const auto& a,const auto& b) { return a.pc < b.pc; });
+      auto sites = function->cleanup->Sites(budget.bytes, record_gap ? std::optional{record_gap->begin} : std::nullopt);
+      if (std::holds_alternative<CleanupError>(sites)) return fail(Error::kRecordBudget);
+      cleanup_sites = std::get<std::vector<EnvironmentCleanupSite>>(std::move(sites));
+      retain(cleanup_sites.capacity() * sizeof(EnvironmentCleanupSite));
     }
     auto controlled = BuildControlPlan(graph, {budget.bytes});
     auto* control = std::get_if<ControlPlan>(&controlled);
