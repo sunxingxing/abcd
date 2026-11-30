@@ -30,12 +30,17 @@
   本轮验证范围为重点文件和编译夹具。
 - **顺序续接。** `f0722` 至 `f0730` 现有七个文件无拒绝或部分记录。
   下一条为 `f0732/12028`（`ImageUtil`），方法 12471 在原始 PC 671
-  拒绝于 `kLiteralStagedStorage`。
+  拒绝于 `kLiteralStagedStorage`。首个未发布的分配是带缓冲区的数组，
+  常量前缀为 `"duration"`，后续短路选择完成后写入索引 1。分配带实际
+  记录的异常出口，现有延迟提交要求分配无异常。独立编译的 API 18 O0/O2
+  探针用 `||`、`??`、单数组／嵌套数组及普通调用／构造调用复现同一拒绝。
+  下一步需要保留分配与字段求值的先后关系及原异常出口，再复用通用数组证明。
 
 [逐条源码与性能对照](../../../artifacts/build/sendable-type-review/f0721-verify.log)
 · [定向回归](../../../artifacts/build/sendable-type-review/f0721-final-tests.log)
 · [阶段证据](../../../artifacts/build/sendable-type-review/f0721-stage-trace.log)
 · [顺序复核](../../../artifacts/build/sendable-type-review/f0721-order-next.log)
+· [下一条的编译探针](../../../artifacts/build/sendable-type-review/f0732-probes/baseline.log)
 
 ## 顺序修复 · `f0715/f0716` 的类初始化器捕获拼写（2026-11-30）
 
