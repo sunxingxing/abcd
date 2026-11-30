@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0954 PreciousMetalCard 的嵌套调用前缀（2026-12-01）
+
+- **共同原因。** `17788/PreciousMetalCard` 的方法 `23334` 在 PC 611
+  进入调用，前缀 PC 367 读取的是第一实参所需的内层成员。这段读取早于更内层
+  调用的选择实参，读取对应的调用在 PC 568 正常完成。选择计划已给 PC 554 的
+  内层调用和其外层 PC 568 签发引用；旧的前缀回放只查有直接选择实参的调用，
+  丢掉同一份已证嵌套区间。PC 646 和 939 的相邻嵌套同样受影响。
+- **证明与交接。** `OperandSelections` 按既有祖先链登记闭合调用的 callee、
+  原用点和已封闭的依赖组。前缀通过原 `ReferenceCommit` 检查实际实参、
+  正常完成可用性和原 catch。后续组依赖该证明的生命周期，仍独立验证原
+  receiver、求值、异常和树所有权。有自己选择组的祖先继续由该组封闭。
+  登记成本与已有祖先条目数成正比，复用前缀、依赖和可用性索引。
+- **等价与反例。** API 12/18 的 28 份 O0/O2 夹具覆盖普通、计算属性、
+  异接收者、两个祖先、相邻实参选择、短路及 await。旧版在 `kPrefixEvent`
+  复现，候选通过 6,560 组 Node 轨迹，核对 getter 顺序、callee 替换、receiver、
+  不可调用值、原异常和恢复。两个负例保持有类型拒绝，分别是未被接纳的独立副作用
+  和 catch 观察变化的实参写入。去掉 receiver 及推迟成员读取的变异均被检出。
+  1–400 层定向压力夹具全部完整，包含 200/201。更早实参中的独立效果和 O0
+  某些嵌套可选/空值形状仍需各自证明。Release 定向 11 项通过，
+  `phase_reference_test.cc:191` 在同库基线/候选均失败。
+- **匹配对照。** 文件 51 条记录变为 42 完整、9 仅结构；旧 41 份源码和
+  23 阶段计数不变，42 份 1/8 worker 及正式输出逐字节一致。恢复记录使
+  全文件增加 462 次投影和初始化、369 次活跃性及 175 次求值，迭代关闭求解次数
+  不变。1 worker 0.812→0.895 s，8 worker 0.352→0.392 s，候选峰值 RSS
+  分别为 43,745,280 和 94,863,360 B。f0808 整文件和 f0810、f0942、f0952
+  各一条既有见证的源码与阶段计数均不变。
+
+[SDK 行为回归](../../../tests/integration/phased_ancestor_call_prefix.mjs) ·
+[真实样本对照](../../../artifacts/decompile/f0954-reevaluate.6ri8z9cm/matched-exact.log) ·
+[既有见证](../../../artifacts/decompile/f0954-reevaluate.6ri8z9cm/prior-exact.log) ·
+[Release 测试](../../../artifacts/decompile/f0954-reevaluate.6ri8z9cm/ctest-final.log)
+
 ## 仓库动态语料 · 私有类发布时的初始化器槽（2026-12-01）
 
 - **此前缺口。** 安装 Before 的唯一写入无法证明类真正发布时该槽仍有
