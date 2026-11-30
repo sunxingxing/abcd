@@ -455,7 +455,7 @@ class OperandSelections {
       const std::optional<ReferenceArguments>& arguments,
       std::span<const std::optional<WorkBlockId>> argument_joins = {}, Mode mode = Mode::kDiscover) {
     regions_ = regions; headers_.clear();
-    prefix_calls_.clear();
+    completed_operands_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
@@ -678,15 +678,17 @@ class OperandSelections {
           if (!direct) calls[reference->call.value] = group_index;
           Ancestors(first_operand, *reference);
           if (!calls.empty() && calls[reference->call.value]) {
-            if (prefix_calls_.empty()) budget_.Array(prefix_calls_, graph_.ops.size());
-            Require(!prefix_calls_[reference->callee.value] ||
-                prefix_calls_[reference->callee.value] == reference->call);
-            prefix_calls_[reference->callee.value] = reference->call;
+            RecordCompletedOperand(reference->callee, graph_.ops[reference->call.value].first_use);
             IndexLaterReference(*reference, *execution, group_index);
           }
         } else if (!calls.empty() && !group.parent) {
           IndexEarlierSelection(*execution, group_index, std::span(selected).subspan(base), region_indices);
           IndexLaterSelection(operands[first].consumer, group_index, std::span(selected).subspan(base), region_indices);
+        }
+        for (const auto& selection : std::span(selected).subspan(base)) {
+          budget_.Step();
+          for (const auto& input : selection.operands)
+            RecordCompletedOperand(input.producer, input.argument);
         }
       }
       for (auto child = group.child; child; child = groups[*child].sibling) {
@@ -842,7 +844,7 @@ class OperandSelections {
       if (child) add(*child, *parent);
       else closed[*parent] = 0;
     }
-    if (!prefix_calls_.empty() || !earlier_groups_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
+    if (!calls.empty() && (!completed_operands_.empty() || !earlier_groups_.empty())) for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step();
       for (const auto prefix : selected[i].prefix) {
         budget_.Step();
@@ -1391,6 +1393,27 @@ class OperandSelections {
     }
     return valid;
   }
+  void RecordCompletedOperand(OpId producer, UseId input) {
+    budget_.Step();
+    if (completed_operands_.empty()) budget_.Array(completed_operands_, graph_.ops.size());
+    auto& saved = completed_operands_[producer.value];
+    Require(!saved || *saved == input);
+    saved = input;
+  }
+  std::optional<ValueId> RetainedPrefixCompletion(OpId source) const {
+    const auto retained = [&](OpId owner) -> std::optional<ValueId> {
+      const auto result = graph_.ops[owner.value].result;
+      return result && HasRetainedEvaluationValue(graph_, plan_, *result) ? result : std::nullopt;
+    };
+    if (const auto result = retained(source)) return result;
+    if (completed_operands_.empty() || !completed_operands_[source.value]) return {};
+    // The exact input was recertified in an earlier selection group, and its
+    // enclosing expression retains the effects at that original execution.
+    // The caller must still prove the original and enclosing completions.
+    const auto& input = graph_.uses[completed_operands_[source.value]->value];
+    const auto* owner = std::get_if<OpId>(&input.owner);
+    return owner ? retained(roots_[owner->value]) : std::nullopt;
+  }
   std::optional<std::size_t> PredicatePrefix(const SelectionRegion& region, OpId execution, Placement placement = Placement::kConsumer) {
     const auto range = predicates_.ranges[region.branch.value];
     std::size_t count = 0, retained = 0;
@@ -1414,12 +1437,14 @@ class OperandSelections {
           budget_.Step();
           const auto saved = predicates_.operations[range.first + retained];
           if (OwnsTransport(region.branch, saved)) continue;
-          const auto& root = graph_.ops[saved.value];
+          const auto original = graph_.ops[saved.value].result;
+          const auto result = RetainedPrefixCompletion(saved);
           const auto& branch = graph_.ops[region.branch.value];
-          if (!root.result ||
-              !HasRetainedEvaluationValue(graph_, plan_, *root.result) ||
+          if (!original || !result ||
               !ValueAvailableAt(graph_, predicates_.order->dominators,
-                                *root.result, branch.block, branch.order))
+                                *original, branch.block, branch.order) ||
+              (*original != *result && !ValueAvailableAt(graph_, predicates_.order->dominators,
+                                                          *result, branch.block, branch.order)))
             return {};
           if (reference) {
             // The ordinary call interval starts at the saved Reference. Its
@@ -1427,7 +1452,7 @@ class OperandSelections {
             // that interval, even when it was available at the condition.
             const auto& callee = graph_.ops[reference->value];
             if (!ValueAvailableAt(graph_, predicates_.order->dominators,
-                                  *root.result, callee.block, callee.order))
+                                  *result, callee.block, callee.order))
               return {};
           }
         }
@@ -1868,8 +1893,10 @@ class OperandSelections {
   }
   std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
       EvaluationKind placement) {
-    if (prefix_calls_.empty() || !prefix_calls_[callee.value]) return {};
-    const auto call = *prefix_calls_[callee.value];
+    if (completed_operands_.empty() || !completed_operands_[callee.value]) return {};
+    const auto& input = graph_.uses[completed_operands_[callee.value]->value];
+    if (input.role != OperandRole::kCallee) return {};
+    const auto call = std::get<OpId>(input.owner);
     const auto& inner = graph_.ops[call.value];
     const auto& entry = graph_.phases[graph_.ops[callee.value].block.value];
     // Replay consults the original placement even when a published argument
@@ -2370,7 +2397,7 @@ class OperandSelections {
   std::vector<ReferenceExit> reference_exits_;
   std::vector<std::optional<UseId>> heads_, next_;
   std::vector<std::optional<OpId>> transport_owners_;
-  std::vector<std::optional<OpId>> prefix_calls_;
+  std::vector<std::optional<UseId>> completed_operands_;
   std::vector<OpId> trailing_;
   std::vector<std::optional<OpId>> literal_throwers_;
   std::optional<std::vector<std::optional<LiteralReferenceView>>> literal_arguments_;
