@@ -68,6 +68,7 @@ struct ResumeRegion {
   // If NEXT has no payload reload, this removed accumulator definition
   // cannot be observed by any retained instruction.
   std::optional<std::size_t> discarded_accumulator;
+  bool reads_cleanup_mode = false;
 };
 struct ResumeSlots { abc::RegisterId result, mode; };
 ResumeSlots ResumePrefix(const abc::MethodBody& body, std::size_t begin,
@@ -215,7 +216,8 @@ struct YieldProtocol { std::size_t prefix, suspend; ResumeRegion resume; };
 analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile, std::size_t state_store, const YieldProtocol& entry,
     std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
-    std::span<const std::uint8_t> retained, std::size_t bytes, GeneratorCompletionFailure& failure,
+    std::span<const std::uint8_t> retained, std::span<const ProtocolPart> protocol,
+    std::size_t bytes, GeneratorCompletionFailure& failure,
     analysis::ExceptionDispatch* dispatch) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
@@ -282,7 +284,10 @@ analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const
     }
     return {};
   };
-  enum Fact : std::uint8_t { kReturnConstant = 1, kThrowConstant = 2, kErased = 4, kRetainedUse = 8 };
+  enum Fact : std::uint8_t {
+    kReturnConstant = 1, kThrowConstant = 2, kErased = 4, kRetainedUse = 8,
+    kResumeModeDefinition = 16, kCleanupRead = 32
+  };
   const auto queue = [&](SsaValueId id, Fact fact) {
     if (visited[id.value] & fact) return;
     visited[id.value] |= fact;
@@ -361,6 +366,39 @@ analysis::ExceptionFlow VerifyResumeRegisters(const abc::MethodBody& body, const
   };
   verify(entry);
   for (const auto& yield : yields) verify(yield);
+  if (std::any_of(yields.begin(), yields.end(), [](const auto& yield) { return yield.resume.reads_cleanup_mode; })) {
+    // A raw mode register can be reused after the discriminator. The cleanup
+    // executes without the VM's mode store in source, so its ordinary reads
+    // must never depend on that store, including along exceptional Phi inputs.
+    pending.clear();
+    const auto mark_mode = [&](const YieldProtocol& item) {
+      if (const auto id = ssa->Write(node(item.suspend + kStoreMode, ExceptionPhase::kCommit)))
+        visited[id->value] |= kResumeModeDefinition;
+    };
+    mark_mode(entry);
+    for (const auto& yield : yields) {
+      mark_mode(yield);
+      const auto& resume = yield.resume;
+      if (!resume.reads_cleanup_mode) continue;
+      const auto cleanup_begin = yield.suspend + resume.return_body;
+      for (auto i = cleanup_begin; i < cleanup_begin + resume.cleanup; ++i) {
+        MethodTiming::Poll();
+        if (protocol[i] != ProtocolPart::kSource) continue;
+        if (const auto value = read(i, resume.origin.resume_mode)) queue(*value, kCleanupRead);
+      }
+    }
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      MethodTiming::Poll();
+      const auto id = pending[i];
+      if (visited[id.value] & kResumeModeDefinition) {
+        const auto definition = std::get<InstructionValue>(values[id.value].origin);
+        failure = {Error::kKind, Check::kReturnCleanup,
+            flow->instructions[flow->nodes[definition.instruction.value].instruction.value].pc};
+        throw Error::kKind;
+      }
+      for (const auto& incoming : ssa->Inputs(id)) queue(incoming.value, kCleanupRead);
+    }
+  }
   for (const auto& delegate : delegates) {
     for (auto i = delegate.begin; i < delegate.end; ++i) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
@@ -433,14 +471,20 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
       needs_flow |= !accumulator && known->accumulator_read;
       accumulator |= known->accumulator_write;
       start = *control != abc::ControlTransfer::kFallthrough;
-      // Native RETURN bypasses the result/mode commits, and its payload cannot
-      // be read from JS finally. No private resume slot may escape or be clobbered.
-      for (std::size_t w = 0; w < known->count; ++w)
-        for (auto slot : {state, result, mode}) {
-          const auto& window = known->windows[w];
-          Require((slot == state && protocol[i] == ProtocolPart::kResume) || slot.value < window.first.value ||
-              slot.value - window.first.value >= window.count);
-        }
+      // Preserve the pending payload and the generator object. Scratch reads
+      // from the mode register need the original reaching-definition proof.
+      for (std::size_t w = 0; w < known->count; ++w) {
+        const auto& window = known->windows[w];
+        const auto covers = [&](abc::RegisterId slot) {
+          return slot.value >= window.first.value && slot.value - window.first.value < window.count;
+        };
+        Require(!covers(result) && (!covers(state) || protocol[i] == ProtocolPart::kResume));
+        // Nested resume sequences still own independent mode slots. Only a
+        // source cleanup may reuse the outer discriminator's register.
+        Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource);
+        resume.reads_cleanup_mode |= protocol[i] == ProtocolPart::kSource &&
+            window.access != abc::OperandAccess::kWrite && covers(mode);
+      }
     }
     if (needs_flow) {
       retained = ReachableCleanup(body, begin + resume.return_body, cleanup + kPreservingTailSize,
@@ -1003,7 +1047,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       const auto collect = [&](const ResumeRegion& resume) {
         reused_state |= resume.origin.resume_mode == state;
         needs_original |= resume.return_test.has_value() || resume.throw_test.has_value() ||
-            resume.discarded_accumulator.has_value();
+            resume.discarded_accumulator.has_value() || resume.reads_cleanup_mode;
       };
       collect(*entry_resume);
       for (const auto& item : yields) collect(item.resume);
@@ -1060,7 +1104,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
         const bool share_catch = delegates.empty() && body.handlers.size() > 1 && !result.yields.empty();
         analysis::ExceptionDispatch dispatch;
         const auto flow = VerifyResumeRegisters(body, frame, profile, enter + 1,
-            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, bytes, failure,
+            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, bytes, failure,
             share_catch ? &dispatch : nullptr);
         if (share_catch) {
           failure = {Error::kKind, Check::kCatchInput, {}};
