@@ -1,10 +1,12 @@
 #include "../../../src/source/phi_copies.h"
 #include "../../../src/source/binding_plan.h"
+#include "../../../src/source/completion_tree.h"
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../../src/source/tree_checks.h"
+#include "../../../src/source/tree_edge_flow.h"
 
 #include <bit>
 #include <cstdlib>
@@ -596,6 +598,36 @@ void EdgeSyntax() {
   Check(std::holds_alternative<TreeSemanticError>(VerifyTreeSemantics(entry, control,
       std::get<EvaluationPlan>(evaluated), changed, {constants, 2})));
 }
+void EmptyCopyPlacement() {
+  for (const auto count : {1U, 200U, 201U, 400U}) {
+    const auto verify = [count](bool identity, bool visit_first) -> std::optional<TreeFlowError> {
+      auto graph = Graph(count, false, identity);
+      graph.origins = {{{0}, {0}, {}}, {{1}, {1}, {}}};
+      const auto allowance = PhiBudget(graph);
+      const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, allowance));
+      Check(evaluation.phis->bundles.size() == 2);
+      for (const auto& bundle : evaluation.phis->bundles) {
+        Check(bundle.count == count && bundle.schedule.steps.empty() == identity);
+      }
+      FunctionTree tree;
+      TreeFlow flow;
+      TreeCheckBudget budget(allowance);
+      const CompletionPlan completions;
+      const CompletionTreeView sequences(tree, completions, budget);
+      std::vector<std::uint8_t> declared, assigned;
+      TreeEdgeFlow copies(graph, evaluation, tree, flow, declared, assigned, budget, sequences);
+      std::uint32_t child = 0;
+      if (visit_first) copies.Consume(EdgeId{0}, BlockStmt{}, child);
+      Check(child == 0);
+      try { copies.Finish(); }
+      catch (TreeFlowError error) { return error; }
+      return {};
+    };
+    Check(!verify(true, false));
+    Check(!verify(true, true));
+    Check(verify(false, false) == TreeFlowError::kSequence);
+  }
+}
 void DiamondSyntax() {
   ValueProgram graph;
   graph.values = {{EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}},
@@ -652,4 +684,4 @@ void DiamondSyntax() {
       changed, {constants, 2})) == TreeSemanticError::kFlow);
 }
 }  // namespace
-int main() { Mutations(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); EdgeSyntax(); DiamondSyntax(); }
+int main() { Mutations(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); EdgeSyntax(); EmptyCopyPlacement(); DiamondSyntax(); }
