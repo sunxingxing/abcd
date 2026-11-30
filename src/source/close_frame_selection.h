@@ -26,6 +26,6 @@ struct CloseFrameSelection {
 };
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&,
-    const ExternalFamilyCapture&, TreeCheckBudget&);
+    const ExternalFamilyCapture&, std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CLOSE_FRAME_SELECTION_H_

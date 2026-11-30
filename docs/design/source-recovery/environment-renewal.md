@@ -295,6 +295,23 @@ The source marker and receiver checks skip the same comparison edges that
 the close proof established as inactive. A Phi operand on such an edge can
 be ignored only after checking its physical source, ordinal, and target.
 
+A varying observation also retains one path's chain and its traversal length.
+Push and pop transfer that chain together with its widened state. Diagnostics
+prefer the first witnessed invalid access along the path, including when a
+backedge would otherwise give a later access a smaller bytecode PC. Native
+source recovery still requires fixed chains and checks the selected cells and
+effects independently.
+The diagnostic combines the witnessed depth with the original ordinary
+class creation's frame prefix from the creator's existing environment index.
+A module entry identified by the record loader begins at `GlobalEnv` under
+the pinned interpreter (`PandaFileTranslator::GenerateProgramInternal`). An ordinary
+buffered class creation passes its current `state->env` to the member closures.
+A lexical access following that chain as far as `GlobalEnv` violates the
+`LexicalEnv` requirement of the pinned load/store handlers. A static witness
+does not establish that earlier operations complete, or how an unchecked VM
+build responds. Unknown creators and projected creator environments leave this
+diagnostic absent.
+
 The demand proof for unobserved environments applies to a suffix that can exit
 without using the frame. A handler that pops an environment and continues the
 loop can leave a different parent for the next allocation. The next lexical

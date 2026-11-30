@@ -19,24 +19,31 @@ struct EnvironmentCaptureRoutes {
 AnalyzeEnvironmentCaptureRoutes(const ExceptionFlow&, std::span<const BoundLexicalSite>,
     SemanticBudget = {});
 
+struct EnvironmentCaptureObservation {
+  enum class State : std::uint8_t { kUnreached, kFixed, kVarying };
+  CaptureChain chain{};
+  std::uint32_t hops = 0;
+  State state = State::kUnreached;
+  const CaptureChain* Fixed() const { return state == State::kFixed ? &chain : nullptr; }
+  const CaptureChain* Witness() const { return state == State::kUnreached ? nullptr : &chain; }
+};
 struct EnvironmentCaptureTransitionSite {
   ExceptionNodeId phase;
-  std::optional<CaptureChain> before_transition, after_transition;
+  EnvironmentCaptureObservation before_transition, after_transition;
 };
-struct EnvironmentCaptureTransitionProof {
+struct EnvironmentCaptureTransitions {
   std::vector<EnvironmentCaptureTransitionSite> sites;
   std::uint64_t work;
+  bool exact;
 };
-// Resolve each requested phase on paths before and after a transition edge.
-// The caller must prove that the listed Commit phases cannot execute in the
-// second state, e.g. a property access on a proved nullish receiver. All
-// exceptional successors of the corresponding Before phase still participate.
-// Inactive edges require independent evidence that the arc cannot execute.
+// Observe each requested phase on paths before and after a transition edge.
+// For a proof, the caller must establish that the listed Commit phases cannot
+// execute in the second state, and that the inactive arcs cannot execute.
 // Further crossings stay in the after state and participate in chain joins.
-// An ambiguous chain at a requested phase refuses the proof. Slot identities
-// and values remain separate obligations.
-[[nodiscard]] std::variant<EnvironmentCaptureTransitionProof, EnvironmentFrameError>
-ProveEnvironmentCaptureTransition(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
+// A varying observation retains one chain along a graph path and its length
+// for diagnostics. Only a fixed chain holds for every arrival in its state.
+[[nodiscard]] std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
+AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
     SemanticBudget = {}, std::span<const EnvironmentFrameEdge> inactive = {});
 

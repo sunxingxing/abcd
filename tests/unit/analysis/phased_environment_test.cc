@@ -820,39 +820,55 @@ std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
   if (!pop) {
     // Re-entering the loop can encounter the same two throwing operations
     // arbitrarily often without changing the captured chain.
-    const auto replayed = ProveEnvironmentCaptureTransition(flow, transitions, {}, sites);
-    const auto* repeated = std::get_if<EnvironmentCaptureTransitionProof>(&replayed);
-    test::Check(repeated && repeated->sites.size() == 2);
+    const auto replayed = AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites);
+    const auto* repeated = std::get_if<EnvironmentCaptureTransitions>(&replayed);
+    test::Check(repeated && repeated->exact && repeated->sites.size() == 2);
     for (const auto& site : repeated->sites) {
-      test::Check(site.before_transition && site.after_transition &&
-          site.before_transition->locals == 0 && site.after_transition->locals == 0 &&
-          site.before_transition->outer == CapturedDepth{0} && site.after_transition->outer == CapturedDepth{0});
+      const auto* before = site.before_transition.Fixed();
+      const auto* after = site.after_transition.Fixed();
+      test::Check(before && after && before->locals == 0 && after->locals == 0 &&
+          before->outer == CapturedDepth{0} && after->outer == CapturedDepth{0});
     }
     return repeated->work;
   }
-  const auto result = ProveEnvironmentCaptureTransition(flow, transitions, commits, sites);
-  const auto& proof = std::get<EnvironmentCaptureTransitionProof>(result);
-  test::Check(proof.sites.size() == 2 && proof.sites[0].phase == sites[0]);
-  test::Check(proof.sites[0].before_transition && proof.sites[0].before_transition->outer == CapturedDepth{0});
-  test::Check(proof.sites[0].after_transition && proof.sites[0].after_transition->outer == CapturedDepth{1});
-  test::Check(proof.sites[1].before_transition && !proof.sites[1].after_transition);
-  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, {}, sites)) ==
-      EnvironmentFrameError::kCorrespondence);
-  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow,
-      std::span(transitions).first(1), commits, sites)) == EnvironmentFrameError::kCorrespondence);
+  const auto result = AnalyzeEnvironmentCaptureTransitions(flow, transitions, commits, sites);
+  const auto& proof = std::get<EnvironmentCaptureTransitions>(result);
+  test::Check(proof.exact && proof.sites.size() == 2 && proof.sites[0].phase == sites[0]);
+  const auto* before = proof.sites[0].before_transition.Fixed();
+  const auto* after = proof.sites[0].after_transition.Fixed();
+  test::Check(before && before->outer == CapturedDepth{0});
+  test::Check(after && after->outer == CapturedDepth{1});
+  test::Check(proof.sites[1].before_transition.Fixed() && !proof.sites[1].after_transition.Witness());
+
+  const auto repeated = AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, sites);
+  const auto& varying = std::get<EnvironmentCaptureTransitions>(repeated);
+  test::Check(!varying.exact && !varying.sites[0].after_transition.Fixed());
+  const auto* witness = varying.sites[0].after_transition.Witness();
+  // Even after widening, this first path still crosses the handler's pop.
+  test::Check(witness && witness->locals == 0 && witness->outer == CapturedDepth{1});
+  test::Check(varying.sites[0].after_transition.hops < varying.sites[1].after_transition.hops);
+
+  const auto without_second = AnalyzeEnvironmentCaptureTransitions(flow,
+      std::span(transitions).first(1), commits, sites);
+  const auto& unclassified_edge = std::get<EnvironmentCaptureTransitions>(without_second);
+  test::Check(!unclassified_edge.exact && !unclassified_edge.sites[0].before_transition.Fixed());
+  const auto* first = unclassified_edge.sites[0].before_transition.Witness();
+  test::Check(first && first->locals == 0 && first->outer == CapturedDepth{0});
   const auto one = std::span(transitions).first(1);
   const auto inactive = std::span(transitions).last(1);
-  const auto filtered = ProveEnvironmentCaptureTransition(flow, one, commits, sites, {}, inactive);
-  const auto& filtered_proof = std::get<EnvironmentCaptureTransitionProof>(filtered);
+  const auto filtered = AnalyzeEnvironmentCaptureTransitions(flow, one, commits, sites, {}, inactive);
+  const auto& filtered_proof = std::get<EnvironmentCaptureTransitions>(filtered);
   const auto& selected = filtered_proof.sites[0];
-  test::Check(selected.before_transition && selected.before_transition->outer == CapturedDepth{0} &&
-      selected.after_transition && selected.after_transition->outer == CapturedDepth{1});
-  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow,
+  before = selected.before_transition.Fixed();
+  after = selected.after_transition.Fixed();
+  test::Check(filtered_proof.exact && before && before->outer == CapturedDepth{0} &&
+      after && after->outer == CapturedDepth{1});
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureTransitions(flow,
       transitions, commits, sites, {}, inactive)) == EnvironmentFrameError::kInput);
   const ExceptionNodeId not_commit[]{sites[0]};
-  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, not_commit, sites)) ==
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureTransitions(flow, transitions, not_commit, sites)) ==
       EnvironmentFrameError::kInput);
-  test::Check(std::get<EnvironmentFrameError>(ProveEnvironmentCaptureTransition(flow, transitions, commits, sites,
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentCaptureTransitions(flow, transitions, commits, sites,
       {SemanticBudget{}.bytes, proof.work - 1})) == EnvironmentFrameError::kWorkLimit);
   return proof.work;
 }

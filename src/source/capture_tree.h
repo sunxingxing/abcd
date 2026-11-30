@@ -37,6 +37,8 @@ struct CaptureTree {
   // Subset whose earlier owner proved a source carrier and the immediate
   // alias transition. Raw ancestry alone cannot activate source lowering.
   std::span<const CarriedCapture> source_carried{};
+  // Set only by the record loader or a verified module-entry context.
+  bool module_entry = false;
 };
 // Resolve a creation in a verified parent without treating moved signature
 // operations as body evaluations. O(log(defaults)), constant scratch; adds work

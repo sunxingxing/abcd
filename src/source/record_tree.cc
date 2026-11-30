@@ -744,7 +744,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       class_parent_flow.emplace(std::get<TreeFlow>(std::move(checked)));
       retain(class_parent_flow->allocated_bytes);
     }
-    const auto class_parent = class_parent_flow ? std::optional<CaptureTree>{{result->tree, *class_parent_flow}} : std::nullopt;
+    const auto class_parent = class_parent_flow ? std::optional<CaptureTree>{{
+        result->tree, *class_parent_flow, {}, {}, result->tree.method == entry_method.offset}} : std::nullopt;
     if (class_input) {
       if(next_class_owner>UINT32_MAX)return fail(Error::kResourceLimit);
       auto finished=FinishCreatorClasses(*class_input,creator_classes,&class_scope,
@@ -1006,7 +1007,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto& tree = *print_owners[cursor].tree;
       if (tree.conditional_binding_join) {
         grow_omissions(source.conditional_bindings);
-        source.conditional_bindings.push_back(tree.conditional_binding_join);
+        source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
       }
       needs_arkts |= tree.sendable.has_value();
       if (uninitialized_count) for (const auto& alias : tree.modules) {

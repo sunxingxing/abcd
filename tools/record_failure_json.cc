@@ -68,11 +68,12 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
     using T = std::decay_t<decltype(failure)>;
     if constexpr (std::is_same_v<T, source::PrintedSource>) {
       if(failure.arkts)record["source_language"]="arkts";
-      for (const auto& gap : failure.conditional_bindings) {
+      for (const auto& [gap, entry_access] : failure.conditional_bindings) {
         nlohmann::json item{{"method", gap->method.value}, {"pc", gap->join.value},
             {"frame_binding_candidates", gap->bindings},
             {"frame_capture_ancestry_required", gap->preserve_ancestry}};
         DescribeArrivals(item, gap->arrivals);
+        if (entry_access) item["frame_entry_access_pc"] = entry_access->value;
         record["source_conditional_bindings"].push_back(std::move(item));
       }
       if (failure.omitted_members.empty()) return;

@@ -759,18 +759,11 @@ class FamilyReader {
     Step();
     const auto& parent = result_.members[occurrence.parent.value].function;
     const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
-    const auto* environments = creator.Environments();
-    if (!environments || environments->flow.renewal ||
-        (environments->flow.demand && !environments->flow.demand->alternative_arrivals.empty()))
-      return {};
     const auto& sites = creator.Graph().input.sites;
     if (occurrence.site.value >= sites.size() || !sites[occurrence.site.value]) return {};
-    const auto creation = *sites[occurrence.site.value];
-    const auto& flow = environments->flow;
-    if (creation.value >= flow.before.size() || !flow.before[creation.value]) return {};
     // This ordinary creation has already been resolved against its actual
     // creator. Only the physical local prefix establishes entry frames.
-    const auto chain = flow.environments.Chain(*flow.before[creation.value]);
+    const auto chain = creator.CaptureChainAt(*sites[occurrence.site.value]);
     return chain ? analysis::EntryFrameCount{chain->locals} : analysis::EntryFrameCount{};
   }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,

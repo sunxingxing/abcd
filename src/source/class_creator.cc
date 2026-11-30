@@ -76,6 +76,16 @@ const analysis::ValueEnvironments* ClassCreator::Environments() const {
          : Normal()->values.environments ? &*Normal()->values.environments
                                          : nullptr;
 }
+std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpId creation) const {
+  const auto* environments = Environments();
+  if (!environments || environments->flow.renewal ||
+      (environments->flow.demand && !environments->flow.demand->alternative_arrivals.empty()) ||
+      environments->revision != Graph().revision || environments->cfg_revision != Graph().cfg_revision)
+    return {};
+  const auto& flow = environments->flow;
+  if (creation.value >= flow.before.size() || !flow.before[creation.value]) return {};
+  return flow.environments.Chain(*flow.before[creation.value]);
+}
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
   return Phase() ? Phase()->Phases().SendableEnvironments().get() : nullptr;
 }

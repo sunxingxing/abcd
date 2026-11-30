@@ -244,11 +244,8 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget
 
 namespace {
 using CaptureRouteError = EnvironmentFrameError;
-enum class DepthState : std::uint8_t { kUnreached, kFixed, kVarying };
-struct RouteDepth {
-  CaptureChain chain{};
-  DepthState state = DepthState::kUnreached;
-};
+using RouteDepth = EnvironmentCaptureObservation;
+using DepthState = RouteDepth::State;
 struct CaptureRouteQuota {
   explicit CaptureRouteQuota(SemanticBudget limit) : memory(limit.bytes), work(limit.work) {}
   void Step(std::uint64_t count = 1) {
@@ -286,20 +283,22 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, Capt
     if (node.instruction.value >= flow.instructions.size() ||
         node.successor_count > node.successors.size()) throw CaptureRouteError::kInput;
     auto outgoing = (transitioned ? table.after_transition : table.before_transition)[phase.value];
+    if (outgoing.hops == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+    ++outgoing.hops;
     const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
     if (!transition) throw CaptureRouteError::kInput;
-    if (outgoing.state == DepthState::kFixed) {
-      auto& [local, outer] = outgoing.chain;
-      // Pushing after consuming an entry frame cannot restore that frame.
-      if (*transition == FrameTransition::kPush) {
-        if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-        ++local;
-      } else if (*transition == FrameTransition::kPop) {
-        if (local) --local;
-        else {
-          if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-          ++outer.value;
-        }
+    // Even a varying state retains a chain from its first incoming path.
+    // Keep applying frame effects to that witness as it reaches other phases.
+    auto& [local, outer] = outgoing.chain;
+    // Pushing after consuming an entry frame cannot restore that frame.
+    if (*transition == FrameTransition::kPush) {
+      if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+      ++local;
+    } else if (*transition == FrameTransition::kPop) {
+      if (local) --local;
+      else {
+        if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+        ++outer.value;
       }
     }
     for (std::size_t j = 0; j < node.successor_count; ++j) {
@@ -366,8 +365,8 @@ std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironment
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
-std::variant<EnvironmentCaptureTransitionProof, EnvironmentFrameError>
-ProveEnvironmentCaptureTransition(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> transitions,
+std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
+AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> transitions,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations,
     SemanticBudget budget, std::span<const EnvironmentFrameEdge> inactive) {
   using Error = EnvironmentFrameError;
@@ -402,24 +401,22 @@ ProveEnvironmentCaptureTransition(const ExceptionFlow& flow, std::span<const Env
       blocked[phase.value] = 1;
     }
     TraceCaptureRoutes(flow, {before, after, edges, blocked, excluded}, quota);
-    EnvironmentCaptureTransitionProof proof;
+    EnvironmentCaptureTransitions result{{}, 0, true};
     if (observations.size() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
       return Error::kResourceLimit;
-    proof.sites.reserve(observations.size());
-    if (proof.sites.capacity() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
+    result.sites.reserve(observations.size());
+    if (result.sites.capacity() > quota.memory.Available() / sizeof(EnvironmentCaptureTransitionSite))
       return Error::kResourceLimit;
-    const auto fixed = [](const RouteDepth& depth) -> std::optional<CaptureChain> {
-      if (depth.state == DepthState::kVarying) throw Error::kCorrespondence;
-      if (depth.state == DepthState::kUnreached) return {};
-      return depth.chain;
-    };
     for (const auto phase : observations) {
       quota.Step();
       if (phase.value >= count) return Error::kInput;
-      proof.sites.push_back({phase, fixed(before[phase.value]), fixed(after[phase.value])});
+      const auto& first = before[phase.value];
+      const auto& second = after[phase.value];
+      result.exact &= first.state != DepthState::kVarying && second.state != DepthState::kVarying;
+      result.sites.push_back({phase, first, second});
     }
-    proof.work = budget.work - quota.work;
-    return proof;
+    result.work = budget.work - quota.work;
+    return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
