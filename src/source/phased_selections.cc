@@ -351,7 +351,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // predicate prefix (its tested value), executed exactly once here.
         const auto index = header_regions[at.value] - 1; const auto& inner = result[index];
         const auto into = inner.evaluate_input ? inner.evaluate_input : inner.keep_input;
-        if (producer || inner.parent || inner.prefix_parent || inner.copy_arms || !into) return {};
+        if (inner.parent || inner.prefix_parent || inner.copy_arms || !into) return {};
         // A nested selection may be an eager operand of the arm's final
         // producer. Propose the dependency through its sole canonical use.
         // The operand and Reference proofs still own the original effects.
@@ -359,6 +359,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             ? predicate_consumer(inner.merged) : std::nullopt;
         const auto eager = !consumer && inner.complete_phi && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection
             ? phi_producer(inner.merged) : std::nullopt;
+        // Earlier operands can already name the arm's producer through their
+        // inline roots. That producer still needs the inner phi when its sole
+        // observation belongs to the same eager expression.
+        if (producer && producer != eager) return {};
         const auto callee = eager ? MemberProperty(graph, evaluation, *eager) : std::nullopt;
         const auto decides = [&](OpId id) {
           if (id == inner.branch) return true;

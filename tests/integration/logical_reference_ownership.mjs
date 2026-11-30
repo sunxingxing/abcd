@@ -478,6 +478,81 @@ async function checkPhasedGuardedArguments() {
   return cases;
 }
 
+async function checkNestedFallbackOperands() {
+  const observe = async ({run, reporter, masking}, field, hasInput, fault, replace) => {
+    const events = [];
+    const failure = new Error('sentinel');
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw failure;
+      return value;
+    };
+    Object.defineProperty(reporter, 'report', {configurable: true, get() {
+      return at('report getter', function (...args) {
+        assert.equal(this, reporter);
+        return at('report', args);
+      });
+    }});
+    Object.defineProperty(masking, 'hide', {configurable: true, get() {
+      if (replace) Object.defineProperty(reporter, 'report',
+        {value: () => at('replacement'), configurable: true});
+      return at('hide getter', function (value) {
+        assert.equal(this, masking);
+        return at('hide', {[Symbol.toPrimitive]() { return at('conversion', value); }});
+      });
+    }});
+    const state = {
+      get event() { return at('event', 10); },
+      get panel() { return at('panel', 20); },
+      get payload() { return at('payload', 30); },
+      fail(error) { return at('catch', error); },
+    };
+    const request = () => at('request', field === 'absent' ? null :
+      {get description() { return at('description', field); }});
+    const input = hasInput ? {get code() { return at('code', 'checked'); }} : undefined;
+    const result = await run(request, input, state);
+    return [events, result === failure ? 'original exception' : result];
+  };
+  const load = async path => {
+    const dependencies = ['fallback-reporter.mjs', 'fallback-masking.mjs'].map(name => join(dirname(path), name));
+    for (const dep of dependencies) writeFileSync(dep, 'export default {};');
+    const [reporter, masking] = await Promise.all(dependencies.map(dep => import(pathToFileURL(dep))));
+    return {run: (await import(pathToFileURL(path))).run, reporter: reporter.default, masking: masking.default};
+  };
+  let count = 0;
+  for (const asyncCall of [false, true]) {
+    const name = asyncCall ? 'fallback-await' : 'fallback-sync';
+    const input = join(root, name + '.js');
+    const output = join(root, name);
+    writeFileSync(input, `
+      import reporter from './fallback-reporter.mjs';
+      import masking from './fallback-masking.mjs';
+      export ${asyncCall ? 'async ' : ''}function run(request, input, state) {
+        try {
+          const result = ${asyncCall ? 'await ' : ''}request();
+          return reporter.report(state.event, 'context', state.panel,
+            result?.description ?? ('' + ('label ' + masking.hide(input?.code) + '')), state.payload);
+        } catch (error) { return state.fail(error); }
+      }`);
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+      '--opt-level=2', `--output=${output}.abc`, input]);
+    execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '1']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+      .find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    const expected = await load(input);
+    const actual = await load(join(output, record.source));
+    for (const field of ['absent', undefined, null, '', 'kept']) for (const hasInput of [false, true])
+      for (const replace of [false, true]) for (const fault of [null, 'request', 'report getter', 'event', 'panel',
+        'description', 'hide getter', 'code', 'hide', 'conversion', 'payload', 'report']) {
+        assert.deepEqual(await observe(actual, field, hasInput, fault, replace),
+          await observe(expected, field, hasInput, fault, replace), `${name}/${field}/${hasInput}/${fault}/${replace}`);
+        count++;
+      }
+  }
+  return count;
+}
+
 async function checkComposedEarlierArguments() {
   const short = '"x" + data?.a + ":" + data?.b';
   const call = (text, tail = 'data?.nested?.get()') =>
@@ -708,7 +783,7 @@ try {
     }
   }
   console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
-    phasedGuardedArguments: await checkPhasedGuardedArguments(),
+    phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections()}));
 } finally {
   rmSync(root, {recursive: true, force: true});

@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0797/14684` 的回退实参求值（2026-11-30）
+
+- `QrCodeLoginService.queryQrcodeStatus` 方法 15039 的 PC 580 原报
+  `kNotInline > kCrossRegionValue`。查到首个遗漏发生在分相选择的候选
+  发现。回退臂先读到拼接式的先行操作数，随后遇到同一表达式使用的内层
+  可选读取。旧检查因已经找到拼接式的归属就拒绝接入内层选择。
+- `DiscoverPhasedPhiSelections` 复用已有唯一观察和表达式根。先行操作数
+  与内层 phi 的唯一观察都归给同一个最终生产者时，才沿原入边接入内层
+  选择。不同生产者、额外观察、有效 phi 副本仍遵守原条件。发布继续验证
+  原求值次序、异常派发和接收者。无新增图、索引或数据流求解。
+- API 18 的 O2 同步 `try/catch`、`async` 与二者组合均从相同首因恢复。
+  普通流对照本来完整。480 组 Node 对照覆盖空值分支、求值顺序、方法
+  替换、接收者、字符串转换和原异常身份。9 项定向 CTest 通过。
+  O0 对照通过选择发现后有独立的 `kPrefixEvent`，无内层选择的 O0
+  对照也有该拒绝。真实应用未做 Ark VM 差分。
+- `f0797` 的 27 条应用记录全部完整，另 10 条仅结构。新增源码
+  31,181 字节，正式与调试结果逐字节一致，通过 Node 语法检查。4 个
+  文件的 109 份既有源码逐字节一致。单 worker 整文件峰值 RSS
+  41,385,984 字节，投影构图 477 → 537，来自该记录进入原有验证阶段。
+  原 25 条对照记录的投影构图、初始化、控制和迭代器关闭计数全部相同。
+- 顺序复核 `f0799` 至 `f0807` 的七个文件无拒绝或部分记录。下一条为
+  `f0808/6473`（`KSOAcctManager`），方法 6718 在 PC 6 的 Sendable
+  类准备中触发 `ClassContextError::kRole`。
+
+[定向记录与性能对照](../../../artifacts/decompile/f0797-fallback-check.zadj47ii/comparison.log)
+· [修复前回归](../../../artifacts/build/f0797-prefix-probes._3h8ymyl/qr-red.log)
+· [修复后 CTest](../../../artifacts/build/f0797-prefix-probes._3h8ymyl/qr-ctest.log)
+
 ## 顺序修复 · `f0797/9450` 的调用前选择归属（2026-11-30）
 
 - `SelectAccountService.initCurrentAccount` 方法 9732 在 PC 335
