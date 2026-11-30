@@ -400,6 +400,86 @@ async function checkPhasedGuardedArguments() {
   return cases;
 }
 
+async function checkComposedEarlierArguments() {
+  const short = '"x" + data?.a + ":" + data?.b';
+  const call = (text, tail = 'data?.nested?.get()') =>
+    `return target.emit("tag", ${text}, undefined, ${tail}, state.end());`;
+  const variants = {
+    caught: `try { ${call(short)} } catch (error) { return error; }`,
+    suspended: `try { await mutate(); ${call(`${short} + ":" + data?.c`)} } catch (error) { return error; }`,
+    afterCatch: `try { mutate(); } catch (error) { recover(error); } ${call(`${short} + mutate()`)}`,
+    retained: `const text = ${short}; try { ${call('text')} } catch (error) { return error; }`,
+  };
+  const observe = async (run, shape, fault) => {
+    const events = [];
+    const failure = new Error('sentinel');
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw failure;
+      return value;
+    };
+    const target = {get emit() {
+      return at('read emit', function (...values) {
+        assert.equal(this, target);
+        return at('emit', values);
+      });
+    }};
+    const value = name => ({[Symbol.toPrimitive]() { return at('convert ' + name, name); }});
+    const inner = {get get() {
+      return at('read inner', function () {
+        assert.equal(this, inner);
+        return at('inner', 'value');
+      });
+    }};
+    const data = {
+      get a() {
+        if (fault === 'replace emit')
+          Object.defineProperty(target, 'emit', {value: () => at('replacement', ['new'])});
+        return at('read a', value('a'));
+      },
+      get b() { return at('read b', value('b')); },
+      get c() { return at('read c', value('c')); },
+      get nested() { return at('nested', shape === 'no inner' ? null : inner); },
+    };
+    const state = {get end() {
+      return at('read end', function () { assert.equal(this, state); return at('end', -1); });
+    }};
+    try {
+      const result = await run(target, shape === 'no data' ? null : data, state,
+        () => at('mutate', 'after'), error => { assert.equal(error, failure); at('recover'); });
+      return [events, result === failure ? 'caught' : result];
+    } catch (error) {
+      assert.equal(error, failure);
+      return [events, 'escaped'];
+    }
+  };
+  let count = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export ${name === 'suspended' ? 'async ' : ''}function run(target, data, state, mutate, recover) { ${body} }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    const input = join(root, `composed-argument-${name}.js`);
+    writeFileSync(input, source);
+    for (const optimization of [0, 2]) {
+      const out = join(root, `composed-argument-${name}-O${optimization}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      const records = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records;
+      const record = records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(out, record.source)))).run;
+      for (const state of ['all present', 'no data', 'no inner'])
+        for (const fault of [null, 'read emit', 'read a', 'convert a', 'read b', 'convert b', 'read c', 'convert c',
+          'nested', 'read inner', 'inner', 'read end', 'end', 'emit', 'mutate', 'replace emit']) {
+          assert.deepEqual(await observe(actual, state, fault), await observe(expected, state, fault),
+            `${name}/O${optimization}/${state}/${fault}`);
+          ++count;
+        }
+    }
+  }
+  return count;
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
@@ -449,7 +529,8 @@ try {
     }
   }
   console.log(JSON.stringify({cases, siblingCases: await checkSiblingOperands(),
-    phasedGuardedArguments: await checkPhasedGuardedArguments()}));
+    phasedGuardedArguments: await checkPhasedGuardedArguments(),
+    composedEarlierArguments: await checkComposedEarlierArguments()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
