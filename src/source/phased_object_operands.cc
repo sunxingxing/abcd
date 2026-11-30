@@ -140,7 +140,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     budget.Step();
     const auto allocation = object.allocation.value;
     if (RetainedArrayAllocation(plan, object.allocation) ||
-        (mode == ObjectMode::kVerifyPublished && !plan.logical_objects[allocation])) continue;
+        (mode != ObjectMode::kDiscover && !plan.logical_objects[allocation])) continue;
     if (object.form == LiteralForm::kExpression) {
       // An independently proved expression already projects onto its own
       // allocation. Only consider reusing a complete, unowned expression.
@@ -606,7 +606,10 @@ static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPl
       shape->assignment_result == use.role;
 }
 
-// Reuse the complete staged-construction proof for any eager argument.
+// Reuse only published staged-construction proofs for eager arguments.
+// Discovery can find additional objects after an operand changes ownership;
+// those must enter the plan through PublishStagedObjectOperands before a
+// composition can consume them during independent replay.
 // The expression composer must still consume that entire interval in its
 // original position relative to the callee, other arguments and invocation.
 static void IndexStagedLiteralReferences(
