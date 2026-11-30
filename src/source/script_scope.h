@@ -6,6 +6,8 @@
 namespace abcd::source {
 struct ControlPlan;
 struct EvaluationPlan;
+struct BindingInitializers;
+class TreeCheckBudget;
 enum class ScriptScopeError : std::uint8_t {
   kContract,
   kOwner,
@@ -47,6 +49,22 @@ std::variant<std::uint64_t, ScriptScopeError> VerifyScriptScope(
     const analysis::ValueProgram&, const TreeConstants&, const ScriptScope&,
     abc::EntityOffset expected_record, SourceContract,
     analysis::SemanticBudget = {});
+struct ScriptPrivateBlock {
+  std::uint32_t begin, end;  // Consecutive root child positions.
+};
+struct ScriptPrivateDeclaration {
+  std::uint32_t block;
+  StmtId statement;
+};
+struct ScriptPrivateBlocks {
+  std::vector<ScriptPrivateBlock> blocks;
+  std::vector<ScriptPrivateDeclaration> declarations;
+  std::vector<std::uint8_t> moved;
+};
+// Consume the committed binding projection. New blocks have no original
+// control effects, and every original global declaration stays at script root.
+ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree&,
+    const BindingInitializers&, TreeCheckBudget&);
 // The checked scope is sealed only after original event correspondence and
 // syntax position checks. It is not a generic permission to print declarations.
 class ScriptScopeProof {

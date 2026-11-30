@@ -4,6 +4,8 @@
 #include <new>
 
 #include "abcd/source/scalar_expression.h"
+#include "binding_initializer.h"
+#include "statement_children.h"
 #include "tree_semantics.h"
 #include "tree_structure.h"
 namespace abcd::source {
@@ -405,12 +407,13 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
         *tree.script_record != scope.record)
       return E::kOwner;
     // A script is not a function wrapper. Its original global declarations
-    // are explicit global references; private frame/cell temporaries must not
-    // leak into the global lexical record. Block/loop-owned cells stay private.
+    // are explicit global references. Compiler temporaries may still be
+    // eliminated or confined by the final binding projection. A source cell
+    // needs its own proof before it can leave this scope.
     for (const auto& symbol : tree.symbols) {
       ledger.Step();
-      if (symbol.scope == tree.body_scope ||
-          symbol.scope == tree.parameter_scope)
+      if (symbol.scope == tree.parameter_scope ||
+          (symbol.scope == tree.body_scope && symbol.kind != BindingKind::kCompilerTemporary))
         return E::kPrivateScope;
     }
     ledger.Admit(graph.ops.size(), sizeof(std::optional<ExprId>));
@@ -458,6 +461,120 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
     return E::kResourceLimit;
   }
 }
+ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
+    const BindingInitializers& bindings, TreeCheckBudget& budget) {
+  using Error = TreeStructureError;
+  const auto local = [&](SymbolId symbol) {
+    return tree.symbols[symbol.value].scope == tree.body_scope;
+  };
+  std::size_t local_count = 0;
+  for (const auto& symbol : tree.symbols) {
+    budget.Step();
+    if (symbol.scope != tree.body_scope) continue;
+    RequireTree(symbol.kind == BindingKind::kCompilerTemporary, Error::kScope);
+    ++local_count;
+  }
+  ScriptPrivateBlocks result;
+  if (!local_count) return result;
+  const auto& root = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+  const auto children = std::span(tree.children).subspan(root.first_child, root.child_count);
+  RequireTree(!root.label && bindings.scope_uses.size() == tree.symbols.size(), Error::kScope);
+  const auto before = budget.ActiveBytes();
+  {
+    std::vector<std::optional<std::uint32_t>> owner, segments;
+    std::vector<std::optional<StmtId>> declarations;
+    std::vector<StmtId> pending;
+    std::vector<std::uint32_t> ends;
+    budget.Array(owner, tree.statements.size());
+    budget.Array(segments, children.size());
+    budget.Array(declarations, tree.symbols.size());
+    budget.Array(pending, tree.statements.size());
+    budget.Array(ends, children.size());
+    std::uint32_t segment = 0;
+    for (std::uint32_t i = 0; i < children.size(); ++i) {
+      budget.Step();
+      const auto id = children[i];
+      const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
+      const auto* global = statement ? std::get_if<GlobalNameExpr>(&tree.expressions[statement->expression.value].expression) : nullptr;
+      if (global && global->declaration != GlobalDeclaration::kNone) segment = i + 1;
+      else segments[i] = segment;
+      std::size_t count = 1;
+      pending[0] = id;
+      while (count) {
+        budget.Step();
+        const auto node = pending[--count];
+        RequireTree(!owner[node.value], Error::kOwnership);
+        owner[node.value] = i;
+        StatementChildren(tree, node, [&](StmtId child) {
+          budget.Step();
+          RequireTree(count < pending.size(), Error::kOwnership);
+          pending[count++] = child;
+        });
+        if (bindings.omitted[node.value] || bindings.statement_values[node.value] ||
+            bindings.declaration_values[node.value]) continue;
+        std::optional<SymbolId> binding;
+        if (const auto& completion = bindings.declaration_completions[node.value]) {
+          if (completion->kind == DeclarationCompletionKind::kInitialize) binding = completion->binding;
+        } else if (const auto& initialization = bindings.statements[node.value]) binding = initialization->symbol;
+        else if (const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[node.value].statement))
+          binding = bindings.Storage(declaration->symbol);
+        if (binding && local(*binding)) {
+          RequireTree(!declarations[binding->value], Error::kScope);
+          declarations[binding->value] = node;
+        }
+      }
+    }
+    std::size_t moves = 0, groups = 0;
+    for (std::uint32_t i = 0; i < tree.symbols.size(); ++i) {
+      budget.Step();
+      if (!local({i})) continue;
+      const auto& use = bindings.scope_uses[i];
+      const auto declaration = declarations[i];
+      RequireTree(!use.unlocated && use.first.has_value() == use.last.has_value(), Error::kScope);
+      if (!declaration) {
+        RequireTree(!use.first, Error::kScope);
+        continue;
+      }
+      RequireTree(use.private_temporary, Error::kScope);
+      const auto at = *owner[declaration->value];
+      const auto first = use.first ? owner[use.first->value] : std::optional{at};
+      const auto last = use.last ? owner[use.last->value] : std::optional{at};
+      RequireTree(first && last && segments[*first] && segments[*first] == segments[*last], Error::kScope);
+      const auto group = *segments[*first];
+      const bool stays = segments[at] == group;
+      if (!stays) {
+        // Only an empty, unobserved declaration can move. This mirrors the
+        // class-element printer's relocation of a proven private declaration.
+        RequireTree(use.declaration == declaration && at < group && children[at] == *declaration,
+                    Error::kScope);
+        if (result.declarations.empty()) {
+          budget.Array(result.declarations, local_count);
+          budget.Array(result.moved, tree.statements.size());
+        }
+        result.declarations[moves++] = {group, *declaration};
+        result.moved[declaration->value] = 1;
+      }
+      groups += ends[group] == 0;
+      ends[group] = std::max(ends[group], std::max(*last, stays ? at : *first) + 1);
+    }
+    result.declarations.resize(moves);
+    std::sort(result.declarations.begin(), result.declarations.end(), [&](const auto& a, const auto& b) {
+      budget.Step();
+      return a.block != b.block ? a.block < b.block : owner[a.statement.value] < owner[b.statement.value];
+    });
+    budget.Array(result.blocks, groups);
+    std::size_t next = 0;
+    for (std::uint32_t i = 0; i < ends.size(); ++i) {
+      budget.Step();
+      if (ends[i]) result.blocks[next++] = {i, ends[i]};
+    }
+  }
+  const auto retained = result.blocks.capacity() * sizeof(ScriptPrivateBlock) +
+      result.declarations.capacity() * sizeof(ScriptPrivateDeclaration) + result.moved.capacity();
+  budget.Release(budget.ActiveBytes() - before - retained);
+  return result;
+}
+
 bool ScriptScopeProof::Owns(const FunctionTree& tree) const {
   return tree.identity == identity_ && tree.script_record == record_ &&
          std::binary_search(owners_.begin(), owners_.end(), tree.method);

@@ -91,12 +91,32 @@ lexical commits the derivation uses **63,209 admitted bytes / 24,603 work**.
 
 `ScriptScopeProof::Verify` additionally reruns common TreeSemantics, verifies the
 actual record's method owners, original global store/AST correspondence, unique
-root declaration position and tree revisions. A private frame/cell temporary
-cannot leak into the global lexical record: root private symbols refuse with
-`kPrivateScope`; block/loop-owned cells retain their native scope. The sealed
-proof is forwarded to same-record children, not fabricated module bindings.
+root declaration position and tree revisions. Root source cells still require
+a scope proof. Block- and loop-owned cells retain their native scope. The sealed
+proof is forwarded to same-record children.
 New global-var accesses require that proof at printer preflight. The counting
 and real sinks use the same script draft and token stream.
+
+### Scope of compiler temporaries
+
+The script printer consumes the committed binding projection. A temporary
+with no surviving reference or declaration requires no scope in the output.
+Each retained temporary must have its actual declaration and every read and
+write within a consecutive range of root statements between global
+declarations. Source and escaping cells retain their original scope checks.
+An empty private declaration may move into the earlier part of the range
+containing every use. Its original declaration must precede the range, and
+the checked binding projection must prove that its only initializer is
+implicit `undefined`. Other declarations keep their evaluation positions.
+
+The range adds an unlabelled block in the printer and retains all statement
+evaluation order. Global declaration instantiation stays at the script entry.
+The placement proof uses one statement ownership traversal and a sort of
+relocated declarations. It borrows the compiler's existing binding use census
+and uses linear scratch storage. A lexical initializer that observes the same
+temporary on the far side of a global declaration still refuses with a typed
+scope obligation. [GlobalDeclarationInstantiation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-globaldeclarationinstantiation)
+· [BlockDeclarationInstantiation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-blockdeclarationinstantiation)
 
 `script_tree.cc` is a separate entry route. It reuses common family, class,
 evaluation, destination, TreeFlow and recovery verification. It never invokes

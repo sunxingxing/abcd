@@ -23,6 +23,42 @@ const refused = {
   userCatch: [`var out; try { ${guarded} } catch (error) { observe(error); }`, 'CleanupError', 1],
   userFinally: [`var out; try { ${guarded} } finally { observe(); }`, 'CleanupError', 4],
 };
+const privatePrograms = {
+  shortCircuit: 'probe.result = probe.sink(probe.flag && probe.left());',
+  memberUpdate: 'probe.object[probe.key()] += probe.flag ? probe.left() : probe.right();',
+  globalInitializer: 'const lexicalFence = probe.object.x += probe.flag ? probe.left() : probe.right();',
+};
+
+function observePrivate(source, truth, fault, privateNames) {
+  const events = [];
+  const problem = new Error('host fault');
+  const step = (site, value) => {
+    events.push(site);
+    if (site === fault) throw problem;
+    return value;
+  };
+  let stored = 7;
+  let result;
+  const object = {
+    get x() { return step('get', stored); },
+    set x(value) { stored = step('set', value); },
+  };
+  const env = vm.createContext({probe: {
+    get object() { return step('object', object); },
+    key: () => step('key', 'x'),
+    get flag() { return step('flag', truth); },
+    before: () => step('before', 10), after: () => step('after', 20),
+    left: () => step('left', 3), right: () => step('right', 4), sink: value => step('sink', value),
+    set result(value) { result = step('result', value); },
+  }});
+  const run = text => {
+    try { return vm.runInContext(text, env); }
+    catch (error) { return error === problem ? 'host fault' : error.name; }
+  };
+  const completion = run(source);
+  for (const name of privateNames) assert.equal(run(`typeof ${name}`), 'undefined');
+  return {events, stored, result, completion, before: run('beforeFence'), after: run('afterFence')};
+}
 
 async function observe(text, name, fault) {
   const trace = [];
@@ -89,6 +125,36 @@ try {
       const recovered = readFileSync(join(out, record.source), 'utf8');
       for (const fault of [undefined, 'before', 'global', 'entry', 'nullish']) {
         assert.deepEqual(await observe(recovered, name, fault), await observe(source, name, fault), `${label} ${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  for (const [name, body] of Object.entries(privatePrograms)) {
+    const source = `"use strict"; const beforeFence = probe.before();\n${body}\nconst afterFence = probe.after();\nvoid 0;`;
+    const input = join(scratch, `${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `${name}-api${api}-O${opt}`;
+      const out = join(scratch, label);
+      execFileSync(compiler, ['--extension=js', '--merge-abc', `--record-name=${name}`,
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(row => row.source_status !== 2);
+      assert.equal(record.source_language, 'javascript-script', label);
+      if (name === 'globalInitializer') {
+        assert.equal(record.source_status, 3, label);
+        assert.equal(record.source_printing?.structure_error, 2, label); // TreeStructureError::kScope
+        continue;
+      }
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record)}`);
+      const recovered = readFileSync(join(out, record.source), 'utf8');
+      const privateNames = [...recovered.matchAll(/\b(?:let|const) (\$[\w$]+)/g)].map(match => match[1]);
+      if (name === 'memberUpdate') assert.ok(privateNames.length, label);
+      for (const truth of [false, true]) for (const fault of
+        [undefined, 'before', 'object', 'key', 'get', 'flag', 'left', 'right', 'sink', 'result', 'set', 'after']) {
+        assert.deepEqual(observePrivate(recovered, truth, fault, privateNames),
+          observePrivate(source, truth, fault, privateNames), `${label} ${truth} ${fault}`);
         ++comparisons;
       }
     }
