@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "cell_plan.h"
+#include "evaluation_plan.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 #include "abcd/abc/register_access.h"
@@ -43,7 +44,9 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     std::optional<OpId> allocation;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step(); const auto& op = graph.ops[i]; if (op.life != ValueLife::kLive) continue;
-      if (std::holds_alternative<ValueArgumentSnapshot>(op.operation)) return Error::kArgumentUse;
+      if (std::holds_alternative<ValueArgumentSnapshot>(op.operation) &&
+          (CheckArgumentSnapshot(graph, op) || graph.arguments->frame != frame))
+        refuse(Error::kArgumentUse, OpId{static_cast<std::uint32_t>(i)});
       if (const auto* rest = std::get_if<ValueRestArguments>(&op.operation)) {
         if (allocation || rest->first_argument != first) return Error::kAllocation;
         allocation = OpId{static_cast<std::uint32_t>(i)};
@@ -78,11 +81,18 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       return op.life == ValueLife::kLive && before[op.block.value] &&
              (op.block != rest.block || op.order < rest.order);
     };
+    // The arguments object and rest array copy raw invocation slots into
+    // distinct allocations. The snapshot neither executes user code nor
+    // publishes the rest array. The ABI still requires a proved native
+    // arguments spelling when both share the source signature.
+    const auto declaration_prefix = [&](const ValueOp& op) {
+      return prefix(op) && !std::holds_alternative<ValueArgumentSnapshot>(op.operation);
+    };
     bool private_prefix = false;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       step();
       const auto& op = graph.ops[i];
-      if (!prefix(op)) continue;
+      if (!declaration_prefix(op)) continue;
       private_prefix |= op.normal != LanguageEffect::kNone ||
                         op.before_throw != LanguageEffect::kNone ||
                         op.exceptional != ExceptionalCompletion::kImpossible;
@@ -121,7 +131,7 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step();
         const auto& op = graph.ops[i];
-        if (!prefix(op)) continue;
+        if (!declaration_prefix(op)) continue;
         const OpId id{static_cast<std::uint32_t>(i)};
         if (op.normal == LanguageEffect::kNone &&
             op.before_throw == LanguageEffect::kNone &&
@@ -179,8 +189,8 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({id, RestDeclarationRole::kCellStore});
           continue;
         }
-        // Includes calls, lexical reads, guards, argument snapshots, external
-        // writes and classes with effectful heritage. No whitelist of layouts.
+        // Calls, external writes, guards and effectful class heritage can
+        // expose or interrupt initialization of these private cells.
         refuse(Error::kOrder, id);
       }
     }
@@ -351,6 +361,10 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
         const auto& op = graph.ops[owner->value]; if (op.life != ValueLife::kLive) continue;
         if (prefix(op) && std::holds_alternative<ValueLexicalStore>(op.operation) &&
             private_overwrites()[owner->value]) continue;
+        if (std::holds_alternative<ValueArgumentSnapshot>(op.operation) &&
+            use->value == op.first_use.value + first &&
+            occurrence.role == OperandRole::kArgument &&
+            occurrence.purpose == ReadPurpose::kProtocol) continue;
         if (!std::holds_alternative<ValueCopy>(op.operation) || !op.result)
           refuse(Error::kArgumentUse, *owner);
         mark(*op.result);

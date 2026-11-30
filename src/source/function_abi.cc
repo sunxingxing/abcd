@@ -367,6 +367,10 @@ class AbiBuilder {
   void Expression(ArgumentSnapshotExpr node) {
     Require(tree_.parameter_form == ParameterForm::kFrameFormals, Error::kEntry);
     snapshot_ = true;
+    // The rest formal names an array. An explicit factory would evaluate
+    // that symbol in place of the original scalar frame slot.
+    if (result_.layout == ParameterLayout::kRest || result_.layout == ParameterLayout::kDefaultsAndRest)
+      Require(node.form == ArgumentSnapshotForm::kNativeEntry, Error::kParameter);
     Require(graph_.arguments && graph_.arguments->frame == frame_ &&
         node.owner == tree_.owner && tree_.strictness == Strictness::kStrict &&
         (!IsArrowCallable(tree_.callable) || tree_.invocation == InvocationForm::kArrowMethod) &&
