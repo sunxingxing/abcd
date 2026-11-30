@@ -65,7 +65,9 @@ struct OriginalEnumerationInput { std::uint32_t loop; analysis::UseId use; ExprI
 // separate: scope entry allocates a source unit, declaration initializes it.
 struct OriginalCellActivation {
   analysis::OpId operation;
-  StmtId marker; // One success marker shared by every cell of this allocation.
+  // Eager declarations share an explicit success marker. A verified deferred
+  // declaration uses its projected scope's reset for observed cell identity.
+  std::optional<StmtId> marker;
   auto operator<=>(const OriginalCellActivation&)const=default;
 };
 struct OriginalCellBinding {

@@ -664,11 +664,15 @@ class FlowBuilder {
             continue;
           }
         }
-        if (result.original->environment_renewal && cell.declaration &&
-            !cell.activation) {
+        if (!cell.activation || !cell.declaration || cell.declaration->value >= result.statements.size()) continue;
+        const auto [operation, marker] = *cell.activation;
+        const auto family = std::get<analysis::EnvironmentId>(cell.storage.environment);
+        if (operation.value >= allocations.size() || allocations[operation.value] != family) continue;
+        const auto& states = *result.original->environments;
+        if (operation.value >= states.normal_after.size() ||
+            states.normal_after[operation.value] != std::optional{cell.storage.environment}) continue;
+        if (result.original->environment_renewal && !marker) {
           const auto& proof = result.original->environment_renewal->proof;
-          const auto family =
-              std::get<analysis::EnvironmentId>(cell.storage.environment);
           budget_.Step(1 + std::bit_width(proof.resets.size()));
           const auto reset =
               std::lower_bound(proof.resets.begin(), proof.resets.end(),
@@ -684,12 +688,11 @@ class FlowBuilder {
             continue;
           }
         }
-        if(!cell.activation||!cell.declaration||cell.activation->operation.value>=allocations.size()||
-            cell.activation->marker.value>=result.statements.size())continue;
-        const auto& states=*result.original->environments;
-        if(allocations[cell.activation->operation.value]!=std::get<analysis::EnvironmentId>(cell.storage.environment)||
-            states.normal_after[cell.activation->operation.value]!=std::optional{cell.storage.environment})continue;
-        queries.push_back({cell.scope,cell.binding,result.statements[cell.activation->marker.value]});selected.push_back(i);
+        if (marker && marker->value >= result.statements.size()) continue;
+        // TreeFlow checked the deferred declaration's scope and source
+        // occurrences. Replay that scope's observed unit partition here.
+        const auto reset = marker ? std::optional{result.statements[marker->value]} : std::nullopt;
+        queries.push_back({cell.scope, cell.binding, reset}); selected.push_back(i);
       } else if(std::holds_alternative<EnclosingBindingLifetime>(binding.lifetime))
         result.original_cell_units[i]=FlowOriginalUnit{{},binding.lifetime,binding.allocation};
     }

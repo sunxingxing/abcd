@@ -567,9 +567,12 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
     const bool formation = meaning.predicate &&
         (!following || (meaning.reference && meaning.reference == following->reference));
     if (formation) result.reference = meaning.reference;
-    for (std::size_t domain=0; domain<kDomains; ++domain)
-      result.results[domain] = {formation ? std::nullopt : std::optional{retained},
-        formation ? meaning.formations[domain] : Formation{}, true};
+    for (std::size_t domain = 0; domain < kDomains; ++domain) {
+      auto& value = result.results[domain];
+      value = {formation ? std::nullopt : std::optional{retained},
+          formation ? meaning.formations[domain] : Formation{}, true};
+      if (!formation) value.owning_statement = id;
+    }
   } else if (const auto* block = std::get_if<BlockStmt>(&node)) {
     for(auto& value:result.results)value.valid=true;
     result.evaluation=StatementResult{{},{},true};
@@ -670,6 +673,11 @@ void SubstituteBase(NullishProjection& projection,ExprId input) {
       std::visit([&](auto& prefix){prefix.base=input;},tail.prefix);
   },projection);
 }
+std::optional<ExprId> EffectExpression(const NullishEffect& effect) {
+  if (const auto* expression = std::get_if<ExprId>(&effect)) return *expression;
+  if (const auto* owned = std::get_if<NullishExpressionEffect>(&effect)) return owned->expression;
+  return {};
+}
 struct StatementChoice {
   NullishProjection syntax;
   std::optional<ExprId> assignment;
@@ -698,7 +706,7 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
       // SameResult proves value-reference equivalence, not an early snapshot.
       continuation=*value;continued_assignment=common.assignment;
       const auto last=*common.last_effect;
-      if(const auto* expression=std::get_if<ExprId>(&last))common.expression=*expression;
+      if(const auto expression=EffectExpression(last))common.expression=*expression;
       else if(const auto* statement=std::get_if<StmtId>(&last);statement && plan && plan->statement_projections[statement->value])common.expression=ProjectedStatement{*statement};
       else return {};
       common.effects=common.earlier_effects;common.destination.reset();common.assignment.reset();
@@ -772,11 +780,6 @@ std::optional<StatementChoice> ChooseStatement(const FunctionTree& tree,const St
   return StatementChoice{*syntax,continued_assignment ? continued_assignment : assignment,transfer,continuation};
 }
 
-std::optional<ExprId> EffectExpression(const NullishEffect& effect) {
-  if (const auto* expression = std::get_if<ExprId>(&effect)) return *expression;
-  if (const auto* owned = std::get_if<NullishExpressionEffect>(&effect)) return owned->expression;
-  return {};
-}
 bool SameTailEffect(const FunctionTree& tree, const std::vector<TextId>& texts,
                     const NullishEffect& a, const NullishEffect& b) {
   const auto x = EffectExpression(a);
@@ -1181,8 +1184,11 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
     // continuations. Euler extrema summarize the entire forward footprint;
     // an alternative incoming arm cannot lose its effects through this plan.
     if(!domain.begin || first[id.value]<domain.begin || last[id.value]>=domain.end)continue;
-    auto chosen=ChooseStatement(tree,discarded[id.value],texts,paths);
-    if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],texts,paths);
+    // The dominated statement program owns the original effect order. Its
+    // following siblings can hold argument preparations. Reuse the private
+    // read/write index over the function to protect the one saved reference.
+    auto chosen=ChooseStatement(tree,discarded[id.value],texts,paths,&plan,&reads,&budget,tree.body);
+    if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],texts,paths,&plan,&reads,&budget,tree.body);
     std::optional<NullishEffectId> tail;
     if (!chosen) {
       const auto& branch = std::get<IfStmt>(tree.statements[node.statement->value].statement);

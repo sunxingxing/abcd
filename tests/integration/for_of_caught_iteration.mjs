@@ -133,12 +133,111 @@ function observeNested(run, mode, failure, closeFailure) {
   return {events, outcome: [fixed, carried, thrown === primary ? 'primary' : 'closing']};
 }
 
+function observeOptionalLoop(run, kind, values, failure, closeFailure) {
+  const events = [];
+  const primary = new Error('body');
+  const event = (name, value) => {
+    events.push(name);
+    if (name === failure) throw primary;
+    return value;
+  };
+  let current;
+  const items = {[Symbol.iterator]() {
+    event('iterator');
+    let key = 0;
+    return {
+      next() { return event('next', key < values.length ? {done: false, value: key++} : {done: true}); },
+      get return() {
+        events.push('get return');
+        if (closeFailure) throw new RangeError('close');
+        return () => event('close', {});
+      },
+    };
+  }};
+  const receiver = {};
+  Object.defineProperty(receiver, 'run', {configurable: true, get() {
+    event('read callable');
+    const callable = kind === 'mixed' ? (current === 0 ? null : undefined) : kind;
+    if (callable !== 'callable' && !(kind === 'mixed' && current > 1)) return callable;
+    return function (...args) {
+      assert.equal(this, receiver);
+      event('invoke');
+      events.push(args);
+    };
+  }});
+  const model = {
+    get(key) { current = key; return event('get value', values[key]); },
+    has(key) { return event('has value', key !== 3); },
+    arg() { return event('first argument', 19); },
+    finish() { event('tail'); },
+    get left() { return event('left', 1); },
+    get right() { return event('right', 2); },
+  };
+  const target = {get instance() { return event('get receiver', receiver); }};
+  const fallback = () => {
+    if (failure === 'replace') Object.defineProperty(receiver, 'run', {value() { event('replacement'); }});
+    return event('fallback', 21);
+  };
+  try { return {events, value: run(items, model, target, fallback)}; }
+  catch (error) {
+    if (error instanceof assert.AssertionError) throw error;
+    return {events, error: error === primary ? 'body marker' : error.name};
+  }
+}
+
+async function checkOptionalLoop(directory) {
+  const access = 'target.instance.run?.';
+  const forms = [
+    ['fallback', `${access}(key, value ?? fallback());`],
+    ['constructor', `${access}(key, value ?? new Object());`],
+    ['first-argument', `${access}(value ?? fallback(), key);`],
+    ['prior-argument', `${access}(model.arg(), value ?? fallback());`],
+    ['conditional', `${access}(key, value ? model.left : model.right);`],
+    ['shared-tail', `${access}(key, value ?? fallback()); model.finish();`],
+  ];
+  let comparisons = 0;
+  for (const [name, expression] of forms) {
+    const text = `export function run(items, model, target, fallback) {
+      for (const key of items) {
+        if (!model.has(key)) return false;
+        const value = model.get(key);
+        ${expression}
+      }
+      return true;
+    }`;
+    const input = join(directory, `optional-${name}.js`);
+    writeFileSync(input, text);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    for (const api of [12, 18]) {
+      const label = `optional-${name}-${api}`, output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        '--opt-level=2', '--output', abc, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_printing ?? record?.source_failure)}`);
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(recovered));
+      for (const kind of [null, undefined, 0, 'callable', 'mixed'])
+        for (const values of [[], [undefined, null, 0], [0, 7, null, 3]])
+          for (const failure of [undefined, 'next', 'has value', 'get value', 'get receiver', 'read callable',
+            'first argument', 'fallback', 'left', 'right', 'replace', 'invoke', 'tail'])
+            for (const closeFailure of [false, true]) {
+              assert.deepEqual(observeOptionalLoop(run, kind, values, failure, closeFailure),
+                observeOptionalLoop(original, kind, values, failure, closeFailure), `${label}/${kind}/${failure}`);
+              ++comparisons;
+            }
+    }
+  }
+  return comparisons;
+}
+
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-for-of-caught-iteration-'));
 try {
   const oracle = join(temporary, 'oracle.mjs');
   copyFileSync(source, oracle);
   const expected = await import(pathToFileURL(oracle));
-  let comparisons = 0;
+  let comparisons = await checkOptionalLoop(temporary);
   for (const level of [0, 2]) {
     const abc = join(temporary, `O${level}.abc`);
     const output = join(temporary, `O${level}`);

@@ -123,7 +123,89 @@ function observeEarly(setup, left, right, fault) {
   return events;
 }
 
+function observeIteration(scan, count, before, fault, closeFault) {
+  const events = [];
+  const marker = Error('body');
+  const iterable = {[Symbol.iterator]() {
+    events.push('acquire');
+    let index = 0;
+    const iterator = {
+      get next() {
+        events.push('next getter');
+        return function () {
+          assert.equal(this, iterator);
+          events.push('next');
+          if (fault === 'next') throw new URIError('next');
+          if (index >= count) return {done: true};
+          const value = ++index;
+          return {done: false, get value() {
+            events.push('value');
+            if (fault === 'value') throw new RangeError('value');
+            return value;
+          }};
+        };
+      },
+      get return() {
+        events.push('return getter');
+        if (closeFault) throw new SyntaxError('close');
+        return function () { assert.equal(this, iterator); events.push('close'); return {}; };
+      },
+    };
+    return iterator;
+  }};
+  const callback = (value, read) => {
+    events.push(['body', value, read && read() === callback]);
+    if (fault === 'body') throw marker;
+  };
+  const prelude = before ? (read => {
+    events.push('before declaration');
+    try { events.push(['prelude result', read() === callback]); }
+    catch (error) { events.push(['prelude error', error.name]); }
+  }) : undefined;
+  try { events.push(['late read', scan(iterable, callback, prelude)() === callback]); }
+  catch (error) { events.push(['error', error === marker ? 'body marker' : error.name]); }
+  return events;
+}
+
+async function checkIterationReads() {
+  const start = 'const read = () => late;', declaration = 'let late = callback;';
+  const loop = 'for (const item of iterable) late(item);';
+  const fixtures = {
+    direct: `${start} ${declaration} ${loop} return read;`,
+    separated: `${start} for (const item of iterable) callback(item); ${declaration} ${loop} return read;`,
+    early: `${start} if (prelude) prelude(read); ${declaration} ${loop} return read;`,
+    scope: `if (prelude) { ${start} ${declaration} ${loop} return read; } return callback;`,
+    update: `${start} ${declaration} for (const item of iterable) {late(item, read); late = read();} return read;`,
+    initialized: `${declaration} ${start} ${loop} return read;`,
+  };
+  for (const [name, body] of Object.entries(fixtures)) {
+    const input = join(directory, `iteration-${name}.js`);
+    const text = `export function scan(iterable, callback, prelude) { ${body} }`;
+    writeFileSync(input, text);
+    const {scan: original} = await import('data:text/javascript,' + encodeURIComponent(text));
+    if (name === 'early') assert.ok(observeIteration(original, 1, true).some(
+      event => event[0] === 'prelude error' && event[1] === 'ReferenceError'));
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const label = `iteration-${name}-${api}-O${level}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      const {scan} = await import('data:text/javascript,' + encodeURIComponent(recovered));
+      for (const count of [0, 1, 3]) for (const before of [false, true])
+        for (const fault of [undefined, 'next', 'value', 'body']) for (const closeFault of [false, true])
+          assert.deepEqual(observeIteration(scan, count, before, fault, closeFault),
+            observeIteration(original, count, before, fault, closeFault), `${label}/${count}/${before}/${fault}/${closeFault}`);
+    }
+  }
+}
+
 try {
+  await checkIterationReads();
   const input = join(directory, 'input.js');
   const reference = join(directory, 'reference.mjs');
   writeFileSync(input, source);
