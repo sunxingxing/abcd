@@ -21,6 +21,14 @@ export function factory(start, read) {
   }
   return C;
 }`;
+const classStoreSource = ['named', 'computed'].map(kind => `
+export function ${kind}(host, initialize, key) {
+  class C {
+    static value = C.initialize();
+    static initialize() { return initialize(C); }
+  }
+  ${kind === 'named' ? 'host.current' : 'host[key]'} = C;
+}`).join('\n');
 
 function observe({C, events, replace, factory}, shouldThrow) {
   const original = C.captured;
@@ -68,6 +76,38 @@ function observeCapturedLocal(factory, failAt) {
   }
 }
 
+function observeClassStore(publish, failAt) {
+  const marker = {}, value = {}, trace = [];
+  let initializedClass;
+  const host = {set current(klass) {
+    assert.equal(this, host);
+    assert.equal(klass, initializedClass);
+    assert.equal(klass.value, value);
+    trace.push('setter');
+    if (failAt === 'setter') throw marker;
+  }};
+  const key = {[Symbol.toPrimitive]() {
+    trace.push('key');
+    if (failAt === 'key') throw marker;
+    return 'current';
+  }};
+  const initialize = klass => {
+    assert.equal(typeof klass, 'function');
+    assert.equal(Object.hasOwn(klass, 'value'), false);
+    initializedClass = klass;
+    trace.push('initializer');
+    if (failAt === 'initializer') throw marker;
+    return value;
+  };
+  try {
+    assert.equal(publish(host, initialize, key), undefined);
+    return {trace};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {trace, threw: true};
+  }
+}
+
 try {
   let compared = 0;
   const reference = readFileSync(fixture, 'utf8');
@@ -103,6 +143,25 @@ try {
     for (const failAt of [undefined, 2, 10, 20]) {
       assert.deepEqual(observeCapturedLocal(actual.factory, failAt), observeCapturedLocal(oracle.factory, failAt));
       ++compared;
+    }
+  }
+  const classStoreFile = join(directory, 'class-store.js');
+  writeFileSync(classStoreFile, classStoreSource);
+  const classStoreOracle = await import('data:text/javascript,' + encodeURIComponent(classStoreSource));
+  for (const level of [0, 2]) {
+    const output = join(directory, `class-store-O${level}`), abc = output + '.abc';
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, classStoreFile]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const [record] = records.filter(row => row.source_status !== 2);
+    assert.equal(record?.source_complete, true, JSON.stringify(record));
+    const actual = await import(pathToFileURL(join(output, record.source)).href);
+    for (const kind of ['named', 'computed']) {
+      for (const failAt of [undefined, 'initializer', 'key', 'setter']) {
+        assert.deepEqual(observeClassStore(actual[kind], failAt), observeClassStore(classStoreOracle[kind], failAt));
+        ++compared;
+      }
     }
   }
   console.log(`${compared} phased outer capture comparisons`);

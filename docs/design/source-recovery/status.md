@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内顺序修复 · `ExtInterfaceUtil/11824` 的类值属性写入（2026-11-30）
+
+- 仓内第 73 个动态文件 `a5255244db1f00d90764c175cbd2b514.abc`
+  的方法 12433 在树语义验证报 `kOperand`。原始类初始化证明记录了
+  成功初始化后的 `StoredValue` 用途。源码保留阶段把该事实直接
+  当作绑定定义。实际操作 54 是属性写入，源码操作数已验证了属性
+  动作及右值，用途没有对应的绑定定义。
+- `RetainClassInitializationPorts` 读取既有操作数验证记录的
+  `OriginalOperation::write`，据此保留绑定发布或完成后的用值。
+  源码流从同一证明复核类别。绑定发布仍须验证唯一的定义、相同的
+  存入值及初始化提交的顺序。其他用途由已有的 `CompletedClass`
+  校验实际右值的求值点、消费动作和抛出边。没有新增图、回退或求解。
+  见[条件审计](shape-restrictions-audit.md)。
+- 独立编译的 11 个变体各用 O0/O2 运行。16 个原先拒绝的变体都恢复，
+  涵盖命名与计算属性、对象与数组元素、条件分支、异常处理和写入后
+  返回同一类。原本完整的 6 份词法和模块绑定对照逐字节一致。
+  148 组 Node 对照核对类身份、属性描述符、setter 的接收者、键转换
+  顺序及初始化或 setter 抛出的原异常。集成回归还独立断言了初始化
+  抛出时不会求值属性键或调用 setter。真实应用的 Ark VM 行为未复验。
+- 整文件为 52 完整、18 仅结构。51 份既有源码逐字节一致，新恢复的
+  6,789 字节通过 Node 语法检查，正式与调试导出的 52 份源码一致。
+  匹配既有记录的投影构图 1,311、初始化求解 1,300、活跃求解 1,831、
+  效果顺序 1,551、关闭求解 32、完成端口求解 8 次均未变化。整文件
+  单 worker 一次导出 586 毫秒，峰值 RSS 35,127,296 字节。23 项
+  定向 Release CTest 全部通过。
+- 下一条仓内失败为第 75 个文件 `3997358da760843e15b45132e9d50c30.abc`
+  的 `SearchIntentExecutor/20634`。方法 21294 的记录诊断指向
+  PC 304 所在保护区域，独立关闭探针把首处失败缩小到 PC 225
+  的 `CloseEntryError::kLoop`。PC 152 和 225 属于同一迭代器。
+  已定位到更早的数组解构关闭回放从 PC 286 开始后违反路线范围
+  校验。该路线仍待恢复。
+
+[真实记录对照](../../../artifacts/build/repo-ext-interface-trace/record-proof.log)
+· [编译基线](../../../artifacts/build/repo-ext-interface-trace/probe-red.log)
+· [修复后](../../../artifacts/build/repo-ext-interface-trace/probe-green.log)
+· [行为对照](../../../artifacts/build/repo-ext-interface-trace/oracle.log)
+· [定向回归](../../../artifacts/build/repo-ext-interface-trace/final-ctest-inclusive.log)
+
 ## 仓内顺序修复 · `PixelMapUtil/10963` 的挂起实参与异常暂存（2026-11-30）
 
 - 仓内动态文件 `2bb31031960e3876e8ea2af715c4e8e6.abc` 的

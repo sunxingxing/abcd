@@ -44,6 +44,8 @@ enum class ClassSelfPortKind : std::uint8_t {
   kInternalCommit,
   kInitializerBefore,
   kInitializerCommit,
+  // A raw StoredValue use. Source operand verification identifies writes
+  // that also define a source binding.
   kPublicCommit,
   // A use of the retained class after successful static initialization.
   kCompletedClass

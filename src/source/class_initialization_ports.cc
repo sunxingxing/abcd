@@ -12,7 +12,8 @@ namespace abcd::source {
 namespace {
 using Error = TreeStructureError;
 void Need(bool ok) { RequireTree(ok, Error::kOwnership); }
-ClassInitializationPortKind Kind(ClassSelfPortKind kind) {
+ClassInitializationPortKind Kind(ClassSelfPortKind kind,
+                                 const OriginalOperation& operation) {
   switch (kind) {
     case ClassSelfPortKind::kInternalCommit:
       return ClassInitializationPortKind::kClassInnerInitialize;
@@ -21,7 +22,10 @@ ClassInitializationPortKind Kind(ClassSelfPortKind kind) {
     case ClassSelfPortKind::kInitializerCommit:
       return ClassInitializationPortKind::kStaticInitializeCommit;
     case ClassSelfPortKind::kPublicCommit:
-      return ClassInitializationPortKind::kPublicPublish;
+      // StoredValue identifies the use, while the operand proof determines
+      // whether it defines a source binding or consumes the completed class.
+      return operation.write ? ClassInitializationPortKind::kPublicPublish
+                             : ClassInitializationPortKind::kCompletedClass;
     case ClassSelfPortKind::kCompletedClass:
       return ClassInitializationPortKind::kCompletedClass;
     case ClassSelfPortKind::kClassAvailable:
@@ -164,27 +168,29 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
     for (const auto& port : scope.ports) {
       q.Step();
       if (port.kind == ClassSelfPortKind::kClassAvailable) continue;
-      Need(port.operation.value < graph.ops.size());
+      Need(port.operation.value < graph.ops.size() &&
+           port.operation.value < original.operations.size());
       const auto& op = graph.ops[port.operation.value];
+      const auto& native = original.operations[port.operation.value];
+      const auto kind = Kind(port.kind, native);
       Need(op.life == ValueLife::kLive && op.origin == port.origin);
-      record.ports[size++] = {Kind(port.kind), port.operation, port.origin,
-                              port.use, port.value};
-      switch (port.kind) {
-        case ClassSelfPortKind::kInternalCommit:
+      record.ports[size++] = {kind, port.operation, port.origin, port.use, port.value};
+      switch (kind) {
+        case ClassInitializationPortKind::kClassInnerInitialize:
           Need(std::holds_alternative<ValueLexicalStore>(op.operation));
           internal = port.operation;
           ++inner;
           break;
-        case ClassSelfPortKind::kInitializerBefore:
+        case ClassInitializationPortKind::kStaticInitializeBefore:
           Need(std::holds_alternative<ValueInvoke>(op.operation));
           call = port.operation;
           ++before;
           break;
-        case ClassSelfPortKind::kInitializerCommit:
+        case ClassInitializationPortKind::kStaticInitializeCommit:
           ++commit;
           Need(call == port.operation);
           break;
-        case ClassSelfPortKind::kPublicCommit: {
+        case ClassInitializationPortKind::kPublicPublish: {
           ++publish;
           Need(port.use && port.value && port.use->value < graph.uses.size());
           const auto& use = graph.uses[port.use->value];
@@ -193,8 +199,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
                use.role == OperandRole::kStoredValue &&
                std::get_if<ValueId>(&use.operand) &&
                std::get<ValueId>(use.operand) == *port.value);
-          const auto& native = original.operations[port.operation.value];
-          Need(native.write.has_value());
           const OriginalSourceDefinition* definition = nullptr;
           if (const auto* expression = std::get_if<ExprId>(&*native.write)) {
             Need(expression->value < original.definitions.size() &&
@@ -211,7 +215,7 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
               {definition->binding, scope.binding.creation, port.operation});
           break;
         }
-        case ClassSelfPortKind::kCompletedClass: {
+        case ClassInitializationPortKind::kCompletedClass: {
           ++completed;
           Need(port.use && port.value && port.use->value < graph.uses.size());
           const auto& use = graph.uses[port.use->value];
@@ -222,8 +226,6 @@ void RetainClassInitializationPorts(const analysis::ValueProgram& graph,
                std::get<ValueId>(use.operand) == *port.value);
           break;
         }
-        case ClassSelfPortKind::kClassAvailable:
-          break;
       }
     }
     record.ports.resize(size);
@@ -367,9 +369,10 @@ void VerifyClassInitializationRecovery(const FunctionTree& tree,
     for (const auto& port : scope.ports) {
       q.Step();
       if (port.kind == ClassSelfPortKind::kClassAvailable) continue;
+      Need(port.operation.value < flow.original->operations.size());
       Need(expected < raw.ports.size() &&
            raw.ports[expected++] == OriginalClassInitializationPort{
-                                        Kind(port.kind), port.operation,
+                                        Kind(port.kind, flow.original->operations[port.operation.value]), port.operation,
                                         port.origin, port.use, port.value});
     }
     Need(expected == raw.ports.size());
