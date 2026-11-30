@@ -6011,6 +6011,13 @@ class task pays for its new bindings and layout. Tests count actual reads
 and compare execution with async methods, nested classes, closures and
 accessors. Retained input memory is charged through the creator's lifetime.
 
+At late capture binding, synthesized initializer locals may have the same
+spelling as an already resolved outer binding. Reassign the local's `NameId`
+using the existing name arena and keep all `SymbolId` references and capture
+targets. The independent lexical check still proves visibility for each read.
+Native class names and actual module aliases remain fixed. No graph construction
+or new admission rule depends on a name prefix or register allocation.
+
 ## Effects before a composed consumer (2026-11-24)
 
 The phase predicate index still proposes prefix ownership through canonical

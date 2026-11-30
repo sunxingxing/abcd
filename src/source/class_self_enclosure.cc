@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <limits>
 #include <new>
 #include <stdexcept>
 
@@ -274,6 +277,76 @@ std::vector<OuterTarget> ResolveTargets(
   }
   return result;
 }
+void AvoidCaptureShadowing(FunctionTree& tree, Quota& q) {
+  if (tree.captures.empty()) return;
+  const auto spelling = [&](NameId id) -> std::u16string_view {
+    q.Require(id.value < tree.names.size(), Error::kName);
+    return tree.names[id.value];
+  };
+  const auto less = [&](std::u16string_view a, std::u16string_view b) {
+    q.Step(std::min(a.size(), b.size()) + 1);
+    return a < b;
+  };
+  std::vector<NameId> captures;
+  q.Reserve(captures, tree.captures.size());
+  for (const auto& capture : tree.captures) {
+    q.Step();
+    captures.push_back(tree.symbols[capture.symbol.value].name);
+  }
+  std::ranges::sort(captures, less, spelling);
+
+  std::vector<SymbolId> shadowing;
+  for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
+    q.Step();
+    const auto& symbol = tree.symbols[i];
+    if (symbol.evidence != NameEvidence::kSynthesized ||
+        (symbol.kind != BindingKind::kLocal && symbol.kind != BindingKind::kCompilerTemporary &&
+         symbol.kind != BindingKind::kParameter && symbol.kind != BindingKind::kCatchParameter))
+      continue;
+    if (!std::ranges::binary_search(captures, spelling(symbol.name), less, spelling)) continue;
+    if (shadowing.empty()) q.Reserve(shadowing, tree.symbols.size());
+    shadowing.push_back({static_cast<std::uint32_t>(i)});
+  }
+  if (shadowing.empty()) return;
+
+  // The draft chose private spellings before the creator's capture names
+  // were available. Retain the SymbolIds used by declaration, references and
+  // child creation. Reserve the original name arena, including free names.
+  q.Require(shadowing.size() <= UINT32_MAX - tree.names.size(), Error::kResourceLimit);
+  std::vector<NameId> original;
+  q.Reserve(original, tree.names.size());
+  for (std::size_t i = 0; i < tree.names.size(); ++i) {
+    q.Step();
+    original.push_back({static_cast<std::uint32_t>(i)});
+  }
+  std::ranges::sort(original, less, spelling);
+  const auto count = tree.names.size() + shadowing.size();
+  if (tree.names.capacity() < count) q.Reserve(tree.names, count);
+  constexpr std::u16string_view prefix = u"$binding";
+  constexpr auto kDigits = std::numeric_limits<std::size_t>::digits10 + 1;
+  std::array<char, kDigits> digits;
+  std::array<char16_t, prefix.size() + kDigits> candidate;
+  std::ranges::copy(prefix, candidate.begin());
+  std::size_t next = 0;
+  for (const auto symbol : shadowing) {
+    std::u16string_view name;
+    do {
+      q.Step();
+      q.Require(next != std::numeric_limits<std::size_t>::max(), Error::kResourceLimit);
+      const auto formatted = std::to_chars(digits.data(), digits.data() + digits.size(), next++);
+      q.Require(formatted.ec == std::errc{}, Error::kName);
+      const auto length = formatted.ptr - digits.data();
+      q.Step(length);
+      std::copy_n(digits.begin(), length, candidate.begin() + prefix.size());
+      name = {candidate.data(), prefix.size() + length};
+    } while (std::ranges::binary_search(original, name, less, spelling));
+    q.Admit(name.size() + 1, sizeof(char16_t));
+    const NameId id{static_cast<std::uint32_t>(tree.names.size())};
+    tree.names.emplace_back(name);
+    q.Admit(tree.names.back().capacity() - name.size(), sizeof(char16_t));
+    tree.symbols[symbol.value].name = id;
+  }
+}
 }  // namespace
 std::variant<ClassSelfInitializationCost, ClassSelfInitializationFailure>
 VerifyDeferredClassSelf(const corpus::AbcFile& f, const abc::Header& h,
@@ -463,6 +536,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
       p.bindings.push_back(target.binding);
     }
     tree.capture_requirements.clear();
+    AvoidCaptureShadowing(tree, q);
     const auto& function = p.initializer_family.members[0].function;
     const auto* phase = function.Phase();
     if (module_enclosure && !tree.modules.empty()) {
