@@ -172,7 +172,7 @@ async function checkLiteralSnapshots(directory) {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(record => record.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ name, level, failure: record.source_failure }));
@@ -255,7 +255,7 @@ async function checkSeparateFieldSaves(directory) {
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, input]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    execFileSync(engine, [abc, output, '--debug-artifacts']);
     const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
     const record = records.find(record => record.source_status !== 2);
     assert.equal(record.source_status, 0, JSON.stringify({ level, record }));
@@ -263,6 +263,103 @@ async function checkSeparateFieldSaves(directory) {
     for (const failure of [null, 'get', 'last', 'open', 'run', 'result']) {
       assert.deepEqual(await observe(actual, failure), await observe(original, failure));
       ++cases;
+    }
+  }
+  return cases;
+}
+
+async function checkCompletedArguments(directory) {
+  const handlers = [
+    'return error.code;',
+    `const code = String(error.result || error.code || "unknown");
+     sink.trace(JSON.stringify({code, message: error.message ?? ""}));
+     return code;`,
+  ];
+  const observe = async (run, failed, input, fault) => {
+    const events = [];
+    const failure = {code: 'thrown'};
+    const mark = (name, value) => {
+      events.push(name);
+      if (events.length === fault) throw failure;
+      return value;
+    };
+    const answer = {
+      get error() { return mark('error', failed ? details : undefined); },
+      get session() { return mark('session', 'session'); },
+      get cookies() { return mark('cookies', input ? [input] : undefined); },
+    };
+    const details = {
+      code: 'response',
+      get result() { return mark('result', input ? 42 : undefined); },
+      get status() { return mark('status', 17); },
+      get extInfo() { return mark('info', {get url() { return mark('url', input); }}); },
+      get message() { return mark('message', 'details'); },
+      get reason() { return mark('reason', 'reason'); },
+    };
+    const service = {
+      get load() { return mark('load getter', async function () {
+        assert.equal(this, service);
+        return mark('load', answer);
+      }); },
+      get update() { return mark('update getter', async function (session, cookies) {
+        assert.equal(this, service);
+        assert.equal(session, 'session');
+        assert.deepEqual(cookies, input ? [input] : []);
+        return mark('update', input !== 'false');
+      }); },
+      get user() { return mark('user getter', function () {
+        assert.equal(this, service);
+        return mark('user', input ? 6 : null);
+      }); },
+    };
+    function sink(...args) { mark(['sink', args]); }
+    Object.defineProperty(sink, 'trace', { get() { return mark('trace getter', function (payload) {
+      assert.equal(this, sink);
+      mark(['trace', JSON.parse(payload)]);
+    }); } });
+    const callback = code => mark(['callback', code], input !== 'false');
+    try { return { events, value: await run(service, sink, callback) }; }
+    catch (error) { assert.equal(error, failure); return { events, thrown: true }; }
+  };
+  const load = async source => (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
+  let cases = 0;
+  for (const [index, handler] of handlers.entries()) {
+    const source = `export async function run(service, sink, callback) {
+      try {
+        const answer = await service.load();
+        if (answer.error) {
+          const code = String(answer.error.result || answer.error.status);
+          if (callback && callback(code)) {
+            const url = Object.keys(answer.error.extInfo).includes("url") && answer.error.extInfo.url || undefined;
+            sink(url && url.length > 0 ? url : "base", code, answer.error.message, answer.error.reason);
+          }
+          throw answer.error;
+        }
+        const id = await service.update(answer.session, answer.cookies ?? []);
+        sink.trace(JSON.stringify({status: id ? "success" : "fail", id: service.user() ?? -1}));
+        return "ok";
+      } catch (error) { ${handler} }
+    }`;
+    const original = await load(source);
+    const input = join(directory, `completed-arguments-${index}.js`);
+    writeFileSync(input, source);
+    for (const api of [13, 24]) for (const level of [0, 2]) {
+      const output = join(directory, `completed-arguments-${index}-${api}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
+      const record = records.find(record => record.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify({ index, api, level, record }));
+      const actual = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const failed of [false, true]) for (const value of ['', 'true', 'false']) {
+        const expected = await observe(original, failed, value, 0);
+        for (let fault = 0; fault <= expected.events.length; ++fault) {
+          assert.deepEqual(await observe(actual, failed, value, fault), await observe(original, failed, value, fault));
+          ++cases;
+        }
+      }
     }
   }
   return cases;
@@ -280,7 +377,7 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(record => record.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ name, level, failure: record.source_failure }));
@@ -297,7 +394,8 @@ try {
     }
   }
   console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory),
-    separateSaveCases: await checkSeparateFieldSaves(directory) }));
+    separateSaveCases: await checkSeparateFieldSaves(directory),
+    completedArgumentCases: await checkCompletedArguments(directory) }));
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
