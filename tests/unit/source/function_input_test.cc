@@ -781,6 +781,8 @@ void LoaderEntryOccurrence() {
   test::Check(entry.MatchesOwner(common_js));
   test::Check(!entry.MatchesOwner(module));
   const auto creation = entry.Children().front();
+  test::Check(entry.InitializedModulesBefore(creation).Empty());
+  test::Check(entry.AllocatedBytes() == sizeof(FunctionInput) + entry.Proof().allocated_bytes);
   test::Check(!entry.IsCreatorOf(common_js, kRecord, creation));
   test::Check(!entry.IsCreatorOf(module, kRecord, creation));
 }

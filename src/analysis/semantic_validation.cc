@@ -97,6 +97,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     return Fail(SemanticProofError::kSsaMismatch);
   const auto reads = method.ssa.AllReads();
   std::size_t read_cursor = 0;
+  std::size_t module_loads = 0, reachable_module_loads = 0;
+  bool local_reads = false;
   for (std::size_t i = 0; i < body.instructions.size(); ++i) {
     const InstructionId site{static_cast<std::uint32_t>(i)};
     const bool reachable = bound->before[i].has_value();
@@ -104,6 +106,11 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
         method.ssa.Write(site).has_value() !=
             (reachable && method.instructions[i].effects.normal_registers.write.has_value()))
       return Fail(SemanticProofError::kSsaMismatch, body.instructions[i].offset);
+    if (const auto* load = std::get_if<ModuleLoad>(&method.instructions[i].operation)) {
+      ++module_loads;
+      reachable_module_loads += reachable;
+      local_reads |= load->space == ModuleSpace::kLocal;
+    }
     while (read_cursor < reads.size() && reads[read_cursor].instruction == site) {
       if (!reachable) return Fail(SemanticProofError::kSsaMismatch, body.instructions[i].offset);
       ++read_cursor;
@@ -125,32 +132,38 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   if (locals->AllocatedBytes() > remaining)
     return Fail(SemanticProofError::kResourceLimit);
   remaining -= locals->AllocatedBytes();
-  constexpr auto kLoadProofBytes = sizeof(std::uint8_t) +
-      sizeof(LanguageLoadFact) + sizeof(ModuleReadFact) + sizeof(CapturedReadFact);
-  if (method.instructions.size() > remaining / kLoadProofBytes)
-    return Fail(SemanticProofError::kResourceLimit);
-  std::vector<std::uint8_t> language_loads(method.instructions.size());
+  const auto captured_load = [&](const auto& site) -> const CapturedDepth* {
+    return std::holds_alternative<LexicalLoad>(method.instructions[site.instruction].operation)
+        ? std::get_if<CapturedDepth>(&site.binding.environment) : nullptr;
+  };
+  const std::size_t captured_count = captures == CapturedValues::kLanguage
+      ? std::count_if(bound->bindings.begin(), bound->bindings.end(), captured_load) : 0;
+  const auto reserve = [&]<typename T>(std::vector<T>& buffer, std::size_t count) {
+    if (count > remaining / sizeof(T)) return false;
+    buffer.reserve(count);
+    if (buffer.capacity() > remaining / sizeof(T)) return false;
+    remaining -= buffer.capacity() * sizeof(T);
+    return true;
+  };
+  // The two returned ledgers scale with the verified read sites. Reusing the
+  // instruction and lexical censuses avoids carrying unused entries per method.
+  std::vector<std::uint8_t> language_loads;
   std::vector<ModuleReadFact> modules;
   std::vector<LanguageLoadFact> loads;
   std::vector<CapturedReadFact> captured_reads;
-  modules.reserve(method.instructions.size());
-  loads.reserve(method.instructions.size());
-  captured_reads.reserve(method.instructions.size());
-  const auto proof_bytes = language_loads.capacity() +
-      modules.capacity() * sizeof(ModuleReadFact) +
-      loads.capacity() * sizeof(LanguageLoadFact) +
-      captured_reads.capacity() * sizeof(CapturedReadFact);
-  if (proof_bytes > remaining) return Fail(SemanticProofError::kResourceLimit);
-  remaining -= proof_bytes;
+  const auto count = method.instructions.size();
+  const auto language_count = std::min(count, locals->accesses.size() + captured_count + module_loads);
+  if (!reserve(language_loads, count) || !reserve(modules, reachable_module_loads) ||
+      !reserve(loads, language_count) || !reserve(captured_reads, captured_count))
+    return Fail(SemanticProofError::kResourceLimit);
+  language_loads.resize(count);
   for (const auto& access : locals->accesses)
     if (access.kind == LocalAccessKind::kLoad)
       language_loads[access.instruction.value] = 1;
   if (captures == CapturedValues::kLanguage) {
     for (const auto& site : bound->bindings) {
-      const auto* depth = std::get_if<CapturedDepth>(&site.binding.environment);
-      if (!depth || !std::holds_alternative<LexicalLoad>(
-                        method.instructions[site.instruction].operation))
-        continue;
+      const auto* depth = captured_load(site);
+      if (!depth) continue;
       language_loads[site.instruction] = 1;
       captured_reads.push_back({InstructionId{site.instruction},
                                 {*depth, site.binding.slot}});
@@ -169,7 +182,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     previous_module = premise.instruction;
     language_loads[i] = 1;
   }
-  {
+  if (module_loads) {
     struct EntryStore { ModuleSlot slot; InstructionId instruction; };
     if (method.flow.blocks.empty()) return Fail(SemanticProofError::kSsaMismatch);
     const auto& entry = method.flow.blocks.front();
@@ -195,11 +208,6 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     // below checks EVERY store input before any candidate becomes permission;
     // entry-false joins prevent a read/store cycle bootstrapping itself.
     std::optional<ModuleInitialization> candidates;
-    const bool local_reads = std::any_of(method.instructions.begin(), method.instructions.end(),
-        [](const auto& instruction) {
-          const auto* load = std::get_if<ModuleLoad>(&instruction.operation);
-          return load && load->space == ModuleSpace::kLocal;
-        });
     if (local_reads) {
       if (locals->work_units > budget.work) return Fail(SemanticProofError::kResourceLimit);
       auto built = BuildModuleInitialization(method, {}, {remaining, budget.work - locals->work_units});

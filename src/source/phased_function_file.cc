@@ -464,9 +464,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           std::holds_alternative<analysis::BufferedArrayCreation>(op);
     };
     std::size_t count = 0;
+    bool module_stores = false;
     for (std::size_t i = 0; i < input.flow.instructions.size(); ++i) {
       step(1); count += phases.Graph().ops[i].life == analysis::ValueLife::kLive &&
           captures(input.flow.instructions[i].operation);
+      module_stores |= std::holds_alternative<analysis::ModuleStore>(input.flow.instructions[i].operation);
     }
     std::vector<analysis::InstructionId> children;
     admit(count, sizeof(analysis::InstructionId)); children.reserve(count);
@@ -519,13 +521,17 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           CaptureOrigin{method.offset, instruction.origin.value_or(instruction.pc), instruction.pc}});
       accesses.push_back({before.instruction, load ? analysis::LocalAccessKind::kLoad : analysis::LocalAccessKind::kStore});
     }
-    // Children inherit the slots initialized before their own creation.
-    auto creations = analysis::ExceptionCreationModuleStates(input.flow, entry_modules, left);
-    if (const auto* error = std::get_if<analysis::ModuleInitializationError>(&creations))
-      throw PhasedFileFailure{*error == analysis::ModuleInitializationError::kWorkLimit ? Error::kWorkLimit :
-          *error == analysis::ModuleInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kMethod};
-    auto& states = std::get<analysis::ModuleInitialization>(creations);
-    admit(states.allocated_bytes, 1); step(states.work);
+    analysis::ModuleInitialization states;
+    // Empty inherited state with no local stores stays empty on both exits.
+    // The checked creation and Before/Commit correspondence remain in Phases.
+    if (module_stores || !entry_modules.Empty()) {
+      auto creations = analysis::ExceptionCreationModuleStates(input.flow, entry_modules, left);
+      if (const auto* error = std::get_if<analysis::ModuleInitializationError>(&creations))
+        throw PhasedFileFailure{*error == analysis::ModuleInitializationError::kWorkLimit ? Error::kWorkLimit :
+            *error == analysis::ModuleInitializationError::kResourceLimit ? Error::kResourceLimit : Error::kMethod};
+      states = std::get<analysis::ModuleInitialization>(std::move(creations));
+      admit(states.allocated_bytes, 1); step(states.work);
+    }
     Require(!file.CheckUnchanged(), Error::kChanged);
     if (phases.ForOfInput()) {
       // The sealed protocol owns the identical working body already used by

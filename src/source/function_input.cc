@@ -194,8 +194,10 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
         if (creation && creation->kind == abc::ClassKind::kSendable)
           return FunctionInputFailure{analysis::SemanticFailure{analysis::SemanticError::kUnsupportedInstruction, instruction.pc}, method, instruction.pc};
       }
+    bool module_stores = false;
     for (const auto& instruction : input->instructions) {
       quota.Step();
+      module_stores |= std::holds_alternative<analysis::ModuleStore>(instruction.operation);
       // Local and external module loads alike: a sendable owner's loads are the
       // sendable variants and a sendable load needs a sendable owner. This is
       // the sendable-local proof the module enclosure relies on.
@@ -277,43 +279,50 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     // stores initialize a module slot before later creations; no name/metadata
     // inference, branch-local initialization or per-child parent scan.
     std::vector<EntryModuleStore> stores;
-    const auto& entry = input->flow.blocks.front();
-    if (entry.first_instruction != 0 || entry.instruction_count > input->instructions.size())
-      throw Error::kModuleOwner;
-    std::size_t store_count = 0;
-    for (std::size_t i = 0; i < entry.instruction_count; ++i) {
-      quota.Step(); store_count += std::holds_alternative<analysis::ModuleStore>(input->instructions[i].operation);
-    }
-    quota.Reserve(stores, store_count);
-    for (std::size_t i = 0; i < entry.instruction_count; ++i) {
-      quota.Step();
-      if (const auto* store = std::get_if<analysis::ModuleStore>(&input->instructions[i].operation))
-        stores.push_back({store->slot, {static_cast<std::uint32_t>(i)}});
-    }
-    std::sort(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
-      quota.Step(); return a.slot < b.slot || (a.slot == b.slot && a.instruction < b.instruction);
-    });
-    stores.erase(std::unique(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
-      quota.Step(); return a.slot == b.slot;
-    }), stores.end());
-    auto initialized = analysis::BuildModuleInitialization(*input, entry_modules, quota.Remaining());
-    if (const auto* error = std::get_if<ModuleInitializationError>(&initialized)) {
-      switch (*error) {
-        case ModuleInitializationError::kWorkLimit: throw Error::kWorkLimit;
-        case ModuleInitializationError::kResourceLimit: throw Error::kResourceLimit;
-        case ModuleInitializationError::kInput: throw Error::kModuleOwner;
+    if (module_stores) {
+      const auto& entry = input->flow.blocks.front();
+      if (entry.first_instruction != 0 || entry.instruction_count > input->instructions.size())
+        throw Error::kModuleOwner;
+      std::size_t store_count = 0;
+      for (std::size_t i = 0; i < entry.instruction_count; ++i) {
+        quota.Step(); store_count += std::holds_alternative<analysis::ModuleStore>(input->instructions[i].operation);
       }
+      quota.Reserve(stores, store_count);
+      for (std::size_t i = 0; i < entry.instruction_count; ++i) {
+        quota.Step();
+        if (const auto* store = std::get_if<analysis::ModuleStore>(&input->instructions[i].operation))
+          stores.push_back({store->slot, {static_cast<std::uint32_t>(i)}});
+      }
+      std::sort(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
+        quota.Step(); return a.slot < b.slot || (a.slot == b.slot && a.instruction < b.instruction);
+      });
+      stores.erase(std::unique(stores.begin(), stores.end(), [&](const auto& a, const auto& b) {
+        quota.Step(); return a.slot == b.slot;
+      }), stores.end());
     }
-    auto states = std::get<ModuleInitialization>(std::move(initialized));
-    quota.Admit(states.allocated_bytes, 1); quota.Step(states.work);
-    // The common analysis also answers same-body reads. This owner retains
-    // only child-creation snapshots; original read proof lives in SemanticProof.
-    std::erase_if(states.states, [&](const auto& state) {
-      quota.Step(); const auto& operation=input->instructions[state.instruction.value].operation;
-      return !std::holds_alternative<analysis::FunctionCreation>(operation) &&
-          !std::holds_alternative<analysis::ClassCreation>(operation) &&
-          !std::holds_alternative<analysis::BufferedObjectCreation>(operation);
-    });
+    ModuleInitialization states;
+    // No store can add a slot to an empty incoming set. The owner already
+    // checks creation identity and queries an absent snapshot as empty.
+    if (module_stores || !entry_modules.Empty()) {
+      auto initialized = analysis::BuildModuleInitialization(*input, entry_modules, quota.Remaining());
+      if (const auto* error = std::get_if<ModuleInitializationError>(&initialized)) {
+        switch (*error) {
+          case ModuleInitializationError::kWorkLimit: throw Error::kWorkLimit;
+          case ModuleInitializationError::kResourceLimit: throw Error::kResourceLimit;
+          case ModuleInitializationError::kInput: throw Error::kModuleOwner;
+        }
+      }
+      states = std::get<ModuleInitialization>(std::move(initialized));
+      quota.Admit(states.allocated_bytes, 1); quota.Step(states.work);
+      // The common analysis also answers same-body reads. This owner retains
+      // only child-creation snapshots; original read proof lives in SemanticProof.
+      std::erase_if(states.states, [&](const auto& state) {
+        quota.Step(); const auto& operation=input->instructions[state.instruction.value].operation;
+        return !std::holds_alternative<analysis::FunctionCreation>(operation) &&
+            !std::holds_alternative<analysis::ClassCreation>(operation) &&
+            !std::holds_alternative<analysis::BufferedObjectCreation>(operation);
+      });
+    }
     std::vector<CaptureUse> uses;
     std::vector<InputCaptureAccess> accesses;
     std::size_t count = 0;
