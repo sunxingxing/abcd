@@ -589,17 +589,21 @@ static bool EagerArgument(const ValueProgram& graph, UseId input) {
   return shape && shape->inputs == InputEvaluation::kEager && !shape->NeedsSnapshot(use.role);
 }
 
-static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPlan& plan, UseId input) {
+static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPlan& plan, OpId allocation, UseId input) {
   if (EagerArgument(graph, input)) return true;
   const auto& use = graph.uses[input.value];
   const auto* owner = std::get_if<OpId>(&use.owner);
-  if (!owner || owner->value >= plan.assignment_consumers.size() ||
-      !plan.assignment_consumers[owner->value]) return false;
+  if (!owner) return false;
   const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
+  if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan, *owner, use.role)) return false;
+  const auto placement = BeforeResultComposition(plan, allocation.value);
+  // Borrow the literal's already owned occurrence through an eager wrapper.
+  // The final expression must still replay the literal's full event interval.
+  if (placement.kind == EvaluationKind::kInline && placement.consumer == input) return true;
   // The literal feeds the assignment's RHS. The assignment itself is the
   // producer at its consuming operand; both edges keep their original order.
-  return shape && shape->inputs == InputEvaluation::kEager && shape->assignment_result == use.role &&
-      !shape->NeedsSnapshot(plan, *owner, use.role);
+  return owner->value < plan.assignment_consumers.size() && plan.assignment_consumers[owner->value] &&
+      shape->assignment_result == use.role;
 }
 
 // Reuse the complete staged-construction proof for any eager argument.
@@ -705,7 +709,7 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
         ArrayInitializations(plan)->owners[consumer->value] == allocation &&
         graph.ops[consumer->value].first_use == input) continue;
     auto& argument = arguments[allocation->value];
-    if (argument || !LiteralExpressionInput(graph, plan, input)) blocked[allocation->value] = 1;
+    if (argument || !LiteralExpressionInput(graph, plan, *allocation, input)) blocked[allocation->value] = 1;
     else argument = input;
   }
   std::vector<std::optional<OpId>> membership;
