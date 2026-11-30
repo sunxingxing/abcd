@@ -62,12 +62,14 @@ struct DiscardedPhaseOrder {
   }
 };
 // A staged field or enclosing argument selection can consume a value through
-// a phi even when its other uses are tests of that selection. Follow original
-// dependencies once. Discovery does not grant ownership or movement; the
-// phase schedule must still prove every use, effect and exceptional exit.
+// a phi even when its other uses are tests of that selection. Demand
+// follows original inputs and the decisions that choose between them.
+// Discovery proposes operands; scheduling and verification still prove
+// ownership, effects and exceptional exits.
 enum SelectionDependency : std::uint8_t { kArgumentOrField = 1, kRetainedArgument = 2 };
 std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, const ReferenceArguments& arguments, TreeCheckBudget& budget) {
+    const EvaluationPlan& plan, const ReferenceArguments& arguments,
+    std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
   using namespace analysis;
   std::vector<std::uint8_t> seen;
   const bool fields = plan.literals && std::any_of(plan.literals->objects.begin(), plan.literals->objects.end(),
@@ -78,10 +80,28 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
   budget.Array(seen, graph.values.size());
   const auto retained = budget.ActiveBytes();
   {
-    std::vector<std::optional<UseId>> first, next;
+    struct Input { UseId use; std::uint32_t next; };
+    std::vector<std::uint32_t> first;  // Input index + 1. Zero marks the end.
+    RecoveryScratch scratch(budget);
+    std::pmr::vector<Input> inputs(&scratch);
     std::vector<ValueId> queue;
-    budget.Array(first, graph.values.size()); budget.Array(next, graph.uses.size());
+    budget.Array(first, graph.values.size());
     budget.Array(queue, graph.values.size());
+    const auto link = [&](ValueId value, UseId use) {
+      RequireTree(inputs.size() < UINT32_MAX, TreeStructureError::kResourceLimit);
+      auto& head = first[value.value];
+      inputs.push_back({use, head});
+      head = static_cast<std::uint32_t>(inputs.size());
+    };
+    for (const auto& region : regions) {
+      budget.Step(); if (!region.complete_phi) continue;
+      // A complete decision already accounts for the original incoming
+      // edges. Index the conditions in the same input list as those edges.
+      for (const auto& condition : region.conditions) {
+        budget.Step();
+        link(region.merged, graph.ops[condition.branch.value].first_use);
+      }
+    }
     std::size_t size = 0;
     bool has_retained_arguments = false;
     auto domain = kArgumentOrField;
@@ -98,10 +118,8 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
       budget.Step(); const auto& use = graph.uses[i];
       if (use.life != ValueLife::kLive) continue;
       if (use.role == OperandRole::kPhiInput) {
-        if (const auto* owner = std::get_if<ValueId>(&use.owner)) {
-          next[i] = first[owner->value];
-          first[owner->value] = UseId{static_cast<std::uint32_t>(i)};
-        }
+        if (const auto* owner = std::get_if<ValueId>(&use.owner))
+          link(*owner, UseId{static_cast<std::uint32_t>(i)});
       } else if (use.role == OperandRole::kArgument) {
         const auto operand = ResolveEvaluationOperand(plan, use.operand);
         const auto* value = std::get_if<ValueId>(&operand);
@@ -140,8 +158,8 @@ std::vector<std::uint8_t> SelectionDependencies(const analysis::ValueProgram& gr
             }
           }
         }
-        for (auto input = first[value.value]; input; input = next[input->value]) {
-          budget.Step(); add(graph.uses[input->value]);
+        for (auto input = first[value.value]; input; input = inputs[input - 1].next) {
+          budget.Step(); add(graph.uses[inputs[input - 1].use.value]);
         }
       }
     };
@@ -303,7 +321,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   const auto argument_dependency = [&](ValueId value, SelectionDependency demand) {
     if (!selection_dependencies)
-      selection_dependencies = SelectionDependencies(graph, evaluation, references(), budget);
+      selection_dependencies = SelectionDependencies(graph, evaluation, references(), result, budget);
     return ((*selection_dependencies)[value.value] & demand) != 0;
   };
   // An inert arm forwards an original available binding. Resolve verified
