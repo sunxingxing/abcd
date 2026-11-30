@@ -346,6 +346,9 @@ RegisterEffect EffectOf(const PrivateStore& value) {
   effect.reads[effect.read_count++] = Accumulator{};
   return effect;
 }
+RegisterEffect EffectOf(const CreatePrivateNames&) {
+  return {};
+}
 RegisterEffect EffectOf(const CoroutineTransfer& value) {
   // Register effects do not grant a fallthrough edge or classify the result
   // as Language. In particular, suspend's result is not its resumed value.

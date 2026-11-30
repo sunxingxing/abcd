@@ -9,6 +9,7 @@
 #include "abcd/abc/control_transfer.h"
 #include "abcd/analysis/coroutine.h"
 #include "abcd/analysis/constant_object.h"
+#include "abcd/analysis/private_property.h"
 #include "register_copy.h"
 #include "semantic_lifter.h"
 #include "abcd/analysis/regexp.h"
@@ -176,6 +177,8 @@ std::variant<SemanticOperation, SemanticFailure> LiftOperation(
   const auto defined = LiftDefineInstruction(decoded, frame_size);
   if (const auto* accessor = std::get_if<DefineAccessor>(&defined))
     return *accessor;
+  if (std::holds_alternative<DefinePrivateProperty>(defined))
+    return Fail(SemanticError::kUnprovedPrivateName, site.offset);
   if (const auto* error = std::get_if<DefineError>(&defined);
       error && *error != DefineError::kUnsupportedOpcode)
     return Fail(SemanticError::kMalformedInstruction, site.offset);
@@ -307,6 +310,15 @@ std::variant<SemanticOperation, SemanticFailure> LiftOperation(
   if (std::get<GlobalAccessError>(global) !=
       GlobalAccessError::kUnsupportedOpcode)
     return Fail(SemanticError::kMalformedInstruction, site.offset);
+  const auto private_property = LiftPrivateProperty(decoded, frame_size);
+  if (const auto* error = std::get_if<PrivatePropertyError>(&private_property)) {
+    if (*error != PrivatePropertyError::kUnsupportedOpcode)
+      return Fail(SemanticError::kMalformedInstruction, site.offset);
+  } else {
+    // A valid lexical operand does not establish a source private name or
+    // distinguish a symbol, function template, accessor, or brand slot.
+    return Fail(SemanticError::kUnprovedPrivateName, site.offset);
+  }
   return Fail(SemanticError::kUnsupportedInstruction, site.offset);
 }
 

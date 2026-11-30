@@ -28,6 +28,11 @@ struct ClassBuffer {
   ClassKind kind = ClassKind::kOrdinary;
   std::optional<EntityOffset> field_types;
 };
+struct PrivateClassBuffer {
+  std::vector<ClassMethod> methods;
+  // The prefix of templates whose brand is installed on each instance.
+  std::uint32_t instance_methods = 0;
+};
 enum class ClassBufferError {
   kShape,
   kKey,
@@ -48,5 +53,10 @@ struct ClassBufferBudget {
 // LITERALARRAY is a direct entity reference, not a pool slot or member.
 [[nodiscard]] std::variant<ClassBuffer, ClassBufferError> DecodeClassLiteral(
     const LiteralArray&, ClassKind, ClassBufferBudget = {});
+// es2abc's private class buffer is a sequence of method/affiliate pairs and
+// the count of instance templates. The runtime materializes one slot per
+// pair. Unlike public class buffers these entries do not carry string keys.
+[[nodiscard]] std::variant<PrivateClassBuffer, ClassBufferError> DecodePrivateClassBuffer(
+    const LiteralArray&, ClassBufferBudget = {});
 }  // namespace abcd::abc
 #endif

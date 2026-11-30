@@ -83,14 +83,43 @@ int main() {
     kinds.entries[1].tag = tag;
     Check(std::holds_alternative<ClassBuffer>(DecodeClassBuffer(kinds)));
   }
+  const LiteralArray private_members{{
+      ref(LiteralTag::kGetter, 100), bits(LiteralTag::kMethodAffiliate, 0),
+      ref(LiteralTag::kSetter, 101), bits(LiteralTag::kMethodAffiliate, 1),
+      ref(LiteralTag::kMethod, 102), bits(LiteralTag::kMethodAffiliate, 2),
+      bits(LiteralTag::kInteger, 2)}, {}};
+  const auto private_layout = std::get<PrivateClassBuffer>(DecodePrivateClassBuffer(private_members));
+  Check(private_layout.instance_methods == 2 && private_layout.methods.size() == 3);
+  Check(private_layout.methods[0].kind == ClassMethodKind::kGetter &&
+        private_layout.methods[1].kind == ClassMethodKind::kSetter &&
+        private_layout.methods[2].target.value == 102 && private_layout.methods[2].length == 2);
+  Check(std::get<PrivateClassBuffer>(
+            DecodePrivateClassBuffer({{bits(LiteralTag::kInteger, 0)}, {}})).methods.empty());
+  Check(std::get<ClassBufferError>(DecodePrivateClassBuffer(private_members, {2 * sizeof(ClassMethod)})) ==
+        ClassBufferError::kResourceLimit);
+  bad = private_members;
+  bad.entries[1] = bits(LiteralTag::kMethodAffiliate, UINT16_MAX + 1ULL);
+  Check(std::get<ClassBufferError>(DecodePrivateClassBuffer(bad)) == ClassBufferError::kAffiliate);
+  bad = private_members;
+  bad.entries.back() = bits(LiteralTag::kInteger, 4);
+  Check(std::get<ClassBufferError>(DecodePrivateClassBuffer(bad)) == ClassBufferError::kSplit);
+  bad = private_members;
+  bad.entries[0] = ref(LiteralTag::kString, 100);
+  Check(std::get<ClassBufferError>(DecodePrivateClassBuffer(bad)) == ClassBufferError::kValue);
   for (const std::size_t count : {200U, 201U, 8192U}) {
     LiteralArray many;
+    LiteralArray private_many;
     for (std::size_t i = 0; i < count; ++i) {
       many.entries.push_back(ref(LiteralTag::kString, 60));
       many.entries.push_back(bits(LiteralTag::kNull, 0));
+      private_many.entries.push_back(ref(LiteralTag::kMethod, 100));
+      private_many.entries.push_back(bits(LiteralTag::kMethodAffiliate, 0));
     }
     many.entries.push_back(bits(LiteralTag::kInteger, count));
+    private_many.entries.push_back(bits(LiteralTag::kInteger, count));
     Check(std::get<ClassBuffer>(DecodeClassBuffer(many)).properties.size() ==
           count);
+    const auto decoded = std::get<PrivateClassBuffer>(DecodePrivateClassBuffer(private_many));
+    Check(decoded.methods.size() == count && decoded.instance_methods == count);
   }
 }
