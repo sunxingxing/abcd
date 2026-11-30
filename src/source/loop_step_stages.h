@@ -6,7 +6,9 @@
 namespace abcd::source {
 struct LoopStepSlot {
   CatchSlotId slot;
-  analysis::ValueId phi;
+  // A header phi is refreshed on each repeat edge. Otherwise the slot
+  // retains the proved entry save for the entire iterator activation.
+  std::optional<analysis::ValueId> repeat_value;
   std::uint32_t setup_assignment;
   bool operator==(const LoopStepSlot&) const = default;
 };

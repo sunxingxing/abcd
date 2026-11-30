@@ -1777,17 +1777,19 @@ class OperandCheck {
         const auto at = expressions[i];
         RequireMeaning(at.has_value(), Error::kOperand);
         origin_ = tree_.expressions[at->value].origin;
-        Input(plan.slots[edge.first_slot + j].phi, Node<AssignmentExpr>(*at).value);
+        const auto value = plan.slots[edge.first_slot + j].repeat_value;
+        RequireMeaning(value.has_value(), Error::kOperand);
+        Input(*value, Node<AssignmentExpr>(*at).value);
         assignments[i] = *at;
       }
     };
-    if (flow_.for_of && !flow_.for_of->step_assignments.empty()) {
-      RequireMeaning(original_.iterations.has_value(), Error::kOperand);
+    if (original_.iterations && !original_.iterations->view.step_stages.demands.empty()) {
+      RequireMeaning(flow_.for_of.has_value(), Error::kOperand);
       auto& iterations = *original_.iterations;
       save_steps(iterations.view.step_stages, flow_.for_of->step_assignments,
           [&](auto id) { return flow_.shared_stages[id]; }, iterations.step_assignments, iterations.step_setup_assignments);
     }
-    if (!flow_.enumeration_step_assignments.empty()) {
+    if (!original_.enumeration_steps.plan.demands.empty()) {
       auto& steps = original_.enumeration_steps;
       save_steps(steps.plan, flow_.enumeration_step_assignments, [&](auto id) {
         RequireMeaning(flow_.forwarded_stage_assignments[id].has_value(), Error::kOperand);

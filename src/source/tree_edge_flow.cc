@@ -280,8 +280,8 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     const auto destination = std::get<SymbolTarget>(assignment.target).symbol;
     const auto& slot = steps->slots[step.first_slot + j];
     const auto* source = std::get_if<SymbolExpr>(&tree_.expressions[assignment.value.value].expression);
-    Require(source, TreeFlowError::kSnapshot);
-    Bind(flow_.phis[slot.phi.value], source->symbol, TemporaryReason::kPhiJoin);
+    Require(source && slot.repeat_value, TreeFlowError::kSnapshot);
+    Bind(flow_.phis[slot.repeat_value->value], source->symbol, TemporaryReason::kPhiJoin);
     Bind(flow_.catch_slots[slot.slot.value], destination, TemporaryReason::kExceptionSnapshot);
     auto& assignments = enumeration_ && steps == &enumeration_->step_stages ?
         flow_.enumeration_step_assignments : flow_.for_of->step_assignments;
@@ -289,7 +289,7 @@ void TreeEdgeFlow::ConsumeImpl(analysis::IncomingKey incoming, const BlockStmt& 
     Require(!output, TreeFlowError::kSequence);
     output = expression;
     flow_.definitions[expression.value] = OriginalSourceDefinition{
-        OriginalSavedDefinition{slot.phi, incoming}, destination, assignment.value};
+        OriginalSavedDefinition{*slot.repeat_value, incoming}, destination, assignment.value};
   }
 }
 

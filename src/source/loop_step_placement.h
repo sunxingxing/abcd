@@ -4,6 +4,7 @@
 #include "exception_copy_emission.h"
 #include "loop_step_stages.h"
 #include "abcd/analysis/dominators.h"
+#include "../analysis/value_flow.h"
 #include <algorithm>
 #include <memory_resource>
 #include <stdexcept>
@@ -13,16 +14,17 @@ struct LoopStepSite {
   std::uint32_t loop;
   ThrowCopies placement;
   CatchSlotId slot;
-  analysis::ValueId phi;
+  analysis::ValueOperand source;
 };
 struct LoopStepSetup {
   analysis::WorkBlockId header, handler;
+  analysis::OpId acquisition;
   std::uint32_t first, count;
 };
 
-// For each native step, the catch observes the loop-header phi. Outside
-// entries agree with the setup save. Backedges refresh after their ordinary
-// parallel copies, including each distinct continue and split edge.
+// A value available before acquisition can retain its identical setup save.
+// Loop-header phis instead refresh after ordinary copies on each repeat edge.
+// Every original entry must agree with the setup save before a demand is owned.
 template<class Quota, class Setup, class Normalize, class Eligible>
 LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const PhiCopies& phis,
     std::span<const PhiBundle* const> bundles, const analysis::DominatorTree& dominators,
@@ -40,7 +42,9 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
     quota.Step(); const auto target = graph.edges[i].target.value;
     next[i] = first[target]; first[target] = EdgeId{i};
   }
-  std::pmr::vector<LoopStepSlot> slots(&quota.memory), pending(&quota.memory);
+  struct PendingSlot { LoopStepSlot proof; std::uint32_t index = 0; };
+  std::pmr::vector<LoopStepSlot> slots(&quota.memory);
+  std::pmr::vector<PendingSlot> pending(&quota.memory);
   std::pmr::vector<LoopStepDemand> demands(&quota.memory);
   std::pmr::vector<EdgeId> repeats(&quota.memory);
   std::pmr::vector<std::pair<CatchSlotId, std::uint32_t>> setup_slots(&quota.memory);
@@ -62,26 +66,43 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
     });
     pending.clear(); repeats.clear();
     bool valid = true;
+    const LoopStepSite* previous = nullptr;
+    const auto& acquisition = graph.ops[saved->acquisition.value];
+    std::size_t repeated = 0;
     for (const auto& site : group) {
       quota.Step();
       if (site.placement.handler != saved->handler) { valid = false; break; }
-      if (!pending.empty() && pending.back().slot == site.slot) {
-        if (pending.back().phi != site.phi) { valid = false; break; }
+      if (previous && previous->slot == site.slot) {
+        if (!SameStageOperand(previous->source, site.source)) { valid = false; break; }
         continue;
       }
+      previous = &site;
       const auto at = std::lower_bound(setup_slots.begin(), setup_slots.end(), site.slot,
           [&](const auto& row, auto slot) { quota.Step(); return row.first < slot; });
       if (at == setup_slots.end() || at->first != site.slot) { valid = false; break; }
-      pending.push_back({site.slot, site.phi, at->second});
+      const auto* value = std::get_if<ValueId>(&site.source);
+      const auto* phi = value ? std::get_if<PhiDefinition>(&graph.values[value->value].origin) : nullptr;
+      const bool refresh = phi && phi->block == saved->header;
+      if (!refresh && (!SameStageOperand(site.source, normalize(initial[at->second].source)) ||
+          (value && !ValueAvailableAt(graph, dominators, *value, acquisition.block, acquisition.order)))) {
+        valid = false;
+        break;
+      }
+      repeated += refresh;
+      pending.push_back({{site.slot, refresh ? std::optional{*value} : std::nullopt, at->second}});
     }
     bool entry = false;
     const auto header = saved->header;
     for (auto edge = first[header.value]; valid && edge; edge = next[edge->value]) {
       quota.Step(); const auto& original = graph.edges[edge->value];
       const auto* bundle = bundles[edge->value];
-      if (!bundle || original.kind == FlowEdgeKind::kException || !eligible(*edge)) { valid = false; break; }
+      if ((repeated && !bundle) || original.kind == FlowEdgeKind::kException || !eligible(*edge)) {
+        valid = false;
+        break;
+      }
       if (dominators.Dominates({header.value}, {original.source.value})) { repeats.push_back(*edge); continue; }
       entry = true;
+      if (!repeated) continue;
       contributions.clear();
       for (std::uint32_t j = 0; j < bundle->count; ++j) {
         quota.Step(); contributions.push_back(bundle->first + j);
@@ -89,11 +110,13 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
       std::sort(contributions.begin(), contributions.end(), [&](auto a, auto b) {
         quota.Step(); return phis.copies[a].destination < phis.copies[b].destination;
       });
-      for (const auto& slot : pending) {
+      for (const auto& row : pending) {
         quota.Step();
-        const auto at = std::lower_bound(contributions.begin(), contributions.end(), slot.phi,
+        const auto& slot = row.proof;
+        if (!slot.repeat_value) continue;
+        const auto at = std::lower_bound(contributions.begin(), contributions.end(), *slot.repeat_value,
             [&](auto row, auto value) { quota.Step(); return phis.copies[row].destination < value; });
-        if (at == contributions.end() || phis.copies[*at].destination != slot.phi ||
+        if (at == contributions.end() || phis.copies[*at].destination != *slot.repeat_value ||
             !SameStageOperand(normalize(phis.copies[*at].source), normalize(initial[slot.setup_assignment].source))) {
           valid = false;
           break;
@@ -101,21 +124,27 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
       }
     }
     if (!valid || !entry || repeats.empty()) continue;
-    if (result.edges.empty()) quota.Array(result.edges, graph.edges.size());
     if (pending.size() > UINT32_MAX - slots.size()) throw std::length_error("loop step slots");
     const auto first_slot = static_cast<std::uint32_t>(slots.size());
-    const auto count = static_cast<std::uint32_t>(pending.size());
-    quota.Step(count); slots.insert(slots.end(), pending.begin(), pending.end());
-    for (const auto edge : repeats) {
-      quota.Step(); quota.Require(!result.edges[edge.value].count);
-      if (count > UINT32_MAX - result.assignment_count) throw std::length_error("loop step assignments");
-      result.edges[edge.value] = {first_slot, count, result.assignment_count};
-      result.assignment_count += count;
+    // Each edge stores only the contiguous prefix of slots it refreshes.
+    for (const bool refresh : {true, false}) for (auto& row : pending) {
+      quota.Step(); if (row.proof.repeat_value.has_value() != refresh) continue;
+      row.index = static_cast<std::uint32_t>(slots.size());
+      slots.push_back(row.proof);
     }
-    std::size_t slot = first_slot;
+    if (const auto count = static_cast<std::uint32_t>(repeated)) {
+      if (result.edges.empty()) quota.Array(result.edges, graph.edges.size());
+      for (const auto edge : repeats) {
+        quota.Step(); quota.Require(!result.edges[edge.value].count);
+        if (count > UINT32_MAX - result.assignment_count) throw std::length_error("loop step assignments");
+        result.edges[edge.value] = {first_slot, count, result.assignment_count};
+        result.assignment_count += count;
+      }
+    }
+    std::size_t slot = 0;
     for (const auto& site : group) {
-      quota.Step(); if (slots[slot].slot != site.slot) ++slot;
-      demands.push_back({site.placement, static_cast<std::uint32_t>(slot)});
+      quota.Step(); if (pending[slot].proof.slot != site.slot) ++slot;
+      demands.push_back({site.placement, pending[slot].index});
     }
   }
   quota.Array(result.slots, slots.size()); std::copy(slots.begin(), slots.end(), result.slots.begin());
