@@ -37,6 +37,7 @@ namespace {
 using Error = EvaluationError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
 struct EffectInterval { std::uint32_t count = 0; std::uint32_t end = 0; };
+enum class AssignmentProposal { kNone, kPending, kUnplaced };
 std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const analysis::ValueProgram& graph, std::span<const DeferredCellInitialization> declarations,
     std::span<const MemberDefinitionSite> object_definitions,
@@ -52,7 +53,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const ClassSelfOrder* self_order = nullptr,
     std::span<const ClassPrototypeRead> prototype_reads = {},
     ArraySourceInput array_source = {}, bool assignments = true,
-    bool* proposed = nullptr,
+    AssignmentProposal* assignment_proposal = nullptr,
     std::span<const analysis::GuardedRead> guarded = {},
     const ForOfEvaluationInput* for_of = nullptr,
     const DerivedNativeProtocol* derived = nullptr,
@@ -647,7 +648,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     TreeCheckBudget use_budget({bytes,work});
     if (assignments) BuildAssignmentValues(graph, plan, use_budget);
-    if (proposed) *proposed = !plan.assignment_values.empty();
+    if (assignment_proposal && !plan.assignment_values.empty()) *assignment_proposal = AssignmentProposal::kPending;
     if (has_object_rest) {
       TreeCheckBudget rest_budget({bytes, work});
       auto proof = BuildObjectRests(graph, plan, rest_budget);
@@ -1205,6 +1206,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       const auto& placement = plan.operations[i];
       if (placement.kind != (phi ? EvaluationKind::kPhiInput : EvaluationKind::kInline) ||
           placement.consumer != consumer || placement.temporary) {
+        if (assignment_proposal) *assignment_proposal = AssignmentProposal::kUnplaced;
         measured = true;
         return EvaluationFailure{Error::kOwnership, witness.Get()};
       }
@@ -1444,50 +1446,60 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       has_update |= unary->op == analysis::UnaryOperator::kIncrement || unary->op == analysis::UnaryOperator::kDecrement;
     }
   }
-  // Optional proposals each keep disjoint shares: postfix updates (all, then
-  // all but the one that failed), then assignment values. A failed proposal
-  // is dropped and the plan rebuilt; the number of attempts is constant.
-  const bool attempt = has_write;
+  // Each optional proposal has a fixed share: one assignment fallback and
+  // two postfix fallbacks (exclude unplaced updates, then exclude all).
+  // Drop a proved-unplaceable assignment before retrying unrelated updates.
+  bool assignments = has_write;
   const bool postfix = has_conversion && has_update && has_call;
-  const std::uint64_t shares = 1 + (attempt ? 1 : 0) + (postfix ? 2 : 0);
+  const std::uint64_t shares = 1 + (assignments ? 1 : 0) + (postfix ? 2 : 0);
   const auto allowance = (budget.work - scan) / shares;
-  bool proposed = false, marked = false;
+  auto assignment_proposal = AssignmentProposal::kNone;
+  bool marked = false;
   std::uint64_t cost = 0;
   bool precise = false;
   std::vector<analysis::OpId> unplaced;
   auto result = BuildEvaluationAttempt(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
       demands, initializers, closure_writes, definitions, receiver_guards,
-      entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
-      &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
+      entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
+      &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
       &cost, &precise, postfix, &marked, {}, &unplaced, catch_snapshots, cell_coverage, receiver_uses, exception_regions,
       iterator_proof, sendable_environments, class_storage, catch_bindings, literal_catch_retry);
   std::uint64_t used = 0, attempts = 1;
-  for (bool skip = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
+  for (bool selected_postfixes = false; std::holds_alternative<EvaluationFailure>(result) && marked;) {
     const auto error = std::get<EvaluationFailure>(result);
     if (error == Error::kResourceLimit || error == Error::kWorkLimit) {
       if (spent) *spent = scan + used + cost * (shares - attempts + 1);
       if (exact_cost) *exact_cost = precise;
       return result;
     }
-    used += allowance; ++attempts; proposed = false; marked = false;
-    // Updates whose old values could not be placed (all of them, or the one
-    // a later proof named): retry once without exactly those.
-    const bool retry = !skip && (error.evaluation.placement == EvaluationKind::kPostfixUpdate ||
-        error.evaluation.placement == EvaluationKind::kCellUpdate) &&
+    const bool discard_assignments = assignment_proposal == AssignmentProposal::kUnplaced;
+    if (discard_assignments) assignments = false;
+    used += allowance; ++attempts;
+    assignment_proposal = AssignmentProposal::kNone;
+    marked = false;
+    // Updates whose old values could not be placed can be excluded once.
+    // Keep that exclusion if a subsequent attempt removes assignments.
+    const bool discard_unplaced_postfixes = !discard_assignments && !selected_postfixes &&
+        (error.evaluation.placement == EvaluationKind::kPostfixUpdate ||
+         error.evaluation.placement == EvaluationKind::kCellUpdate) &&
         error.evaluation.location.operation.has_value();
-    if (retry && unplaced.empty()) unplaced.push_back(*error.evaluation.location.operation);
-    std::sort(unplaced.begin(), unplaced.end(), [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
-    skip = retry;
+    if (discard_unplaced_postfixes) {
+      if (unplaced.empty()) unplaced.push_back(*error.evaluation.location.operation);
+      std::sort(unplaced.begin(), unplaced.end(), [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
+      selected_postfixes = true;
+    }
+    const bool retry_postfixes = discard_assignments || discard_unplaced_postfixes;
     result = BuildEvaluationAttempt(
         graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
         demands, initializers, closure_writes, definitions, receiver_guards,
-        entry_demands, binding_demands, self_order, prototype_reads, array_source, attempt,
-        &proposed, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
-        retry, retry ? &marked : nullptr, retry ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
-        nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
+        entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
+        &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging, &cost, &precise,
+        retry_postfixes, retry_postfixes ? &marked : nullptr,
+        retry_postfixes && selected_postfixes ? std::span<const analysis::OpId>(unplaced) : std::span<const analysis::OpId>{},
+        retry_postfixes && !selected_postfixes ? &unplaced : nullptr, catch_snapshots, cell_coverage, receiver_uses, exception_regions, iterator_proof,
         sendable_environments, class_storage, catch_bindings, literal_catch_retry);
-    if (!retry) break;
+    if (!retry_postfixes) break;
   }
   const std::uint64_t left = shares - attempts + 1;
   if (auto* plan = std::get_if<EvaluationPlan>(&result)) {
@@ -1500,7 +1512,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   if (spent) *spent = scan + used + cost * left;
   if (exact_cost) *exact_cost = precise;
   const auto error = std::get<EvaluationFailure>(result);
-  if (!proposed || error == Error::kResourceLimit || error == Error::kWorkLimit) return result;
+  if (assignment_proposal == AssignmentProposal::kNone || error == Error::kResourceLimit || error == Error::kWorkLimit)
+    return result;
   const auto rejected_work = precise ? cost : allowance;
   auto fallback = BuildEvaluationAttempt(
       graph, declarations, object_definitions, {budget.bytes, allowance}, incoming, functions, modules, flow,
