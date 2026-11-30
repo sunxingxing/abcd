@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序修复 · `f0808/6473` 的类字面量访问器（2026-11-30）
+
+- `KSOAcctManager` 方法 6718 的 PC 6 创建 Sendable 类，成员字面量
+  含 `GETTER`。方法角色索引原先把 getter、setter 与构造器一起归入
+  `kOther`，类准备只接收普通方法和生成器，首先报 `kRole`。
+  独立编译的单 getter、单 setter、同名访问器对在 O0/O2 均复现。
+- 现有文件级角色索引区分构造器、getter、setter 及生成器。类字面量
+  访问器按原始标签、调用种类、形参与编码长度核对后，和由指令安装的
+  访问器共用原生语法打印。安装位置、顺序、成员环境与捕获仍由原证明
+  校验。同一个目标收到 getter 和 setter 两种模板标签仍报角色冲突。
+  沿用原索引及单字节角色存储，无新增图或求解。
+- 6 项定向 CTest 通过。覆盖 200/201/402 个角色条目、冲突、O0/O2
+  实例和静态访问器对。重编译独立夹具的成员标签、顺序、长度、字段掩码
+  与原始一致，Node 对照验证描述符、接收者和读写行为。另一个旧
+  `descendant_classes_test` 的调用缺少 `FamilyCellDemand` 实参，
+  提交前同一测试和声明也如此，未纳入通过项。
+- `f0808` 的 `6473/8235/9036/13708/14071` 由拒绝转完整，5 份
+  ArkTS 源码均通过 es2abc O0/O2 重编译。两文件的 55 份既有源码
+  逐字节一致。此前完整的 28 条单独导出时，投影构图 539、初始化 538、
+  控制构建/验证 417/496、关闭入口/求解 3/2 保持一致。整文件单 worker
+  峰值 RSS 32,030,720 字节。本轮未做 Ark VM 或全量语料验证。
+- `f0808` 现为 33 完整、10 仅结构、3 拒绝。按顺序下一条 `10034`
+  的 `KSOCookieManager.x6`（方法 10839）在 PC 704 的异常暂存打印
+  校验报 `kCatchStaging`，原异常边为 619。
+
+[定向记录与计数](../../../artifacts/decompile/f0808-accessors.m4u5h63k/comparison.log)
+· [角色与源码回归](../../../artifacts/build/f0797-prefix-probes._3h8ymyl/sendable-accessor-ctest.log)
+· [真实源码重编译](../../../artifacts/build/f0797-prefix-probes._3h8ymyl/sendable-accessor-recompile.log)
+
 ## 顺序修复 · `f0797/14684` 的回退实参求值（2026-11-30）
 
 - `QrCodeLoginService.queryQrcodeStatus` 方法 15039 的 PC 580 原报

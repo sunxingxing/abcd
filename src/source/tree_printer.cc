@@ -1715,10 +1715,11 @@ class TreePrinter {
       if (!class_root_->Constructor() && class_root_->Placement() == abc::ClassPlacement::kStatic) Append("static ");
       if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
       if (IsGeneratorCallable(Tree().callable)) Append("*");
-      if (const auto* accessor = class_root_->DefinedMember(); accessor && accessor->kind != abc::ClassMethodKind::kOrdinary) {
-        if (Tree().callable != CallableKind::kMethod || Tree().parameters.size() !=
-            (accessor->kind == abc::ClassMethodKind::kGetter ? 0U : 1U)) throw Error::kUnsupportedContext;
-        Append(accessor->kind == abc::ClassMethodKind::kGetter ? "get " : "set ");
+      const auto kind = class_root_->MemberKind();
+      if (const auto arity = ClassAccessorArity(kind)) {
+        if (Tree().callable != CallableKind::kMethod || Tree().parameters.size() != *arity)
+          throw Error::kUnsupportedContext;
+        Append(kind == abc::ClassMethodKind::kGetter ? "get " : "set ");
       }
       if (class_key_) {
         const auto rendered = class_key_->write(class_key_->context, written_, {limit_ - written_}, remaining_);
@@ -3521,8 +3522,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (context.Placement() == abc::ClassPlacement::kStatic) append("static ");
       if (IsAsyncCallable(context.Callable())) append("async ");
       if (IsGeneratorCallable(context.Callable())) append("*");
-      if (defined && defined->kind == abc::ClassMethodKind::kGetter) append("get ");
-      if (defined && defined->kind == abc::ClassMethodKind::kSetter) append("set ");
+      if (context.MemberKind() == abc::ClassMethodKind::kGetter) append("get ");
+      if (context.MemberKind() == abc::ClassMethodKind::kSetter) append("set ");
       if (defined && defined->computed_key) append("[computed]");
       else quoted(context.Name());
       append("; length "); number(context.Length());

@@ -80,7 +80,7 @@ ClassTreeContext::ResolveConstructor(
     const auto position = lookup.Find(target->offset);
     if (!position || position->value >= index.methods.size() || !index.methods[position->value].code)
       return fail(Error::kSite);
-    if (roles.At(*position) != analysis::MethodRole::kOther) return fail(Error::kRole);
+    if (roles.At(*position) != analysis::MethodRole::kConstructor) return fail(Error::kRole);
     const auto& constructor = index.methods[position->value];
     const auto attributes = abc::DecodeMethodAttributes(constructor.access_flags, header.profile);
     const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);

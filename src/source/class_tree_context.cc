@@ -46,18 +46,31 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     const auto position = lookup.Find(occurrence->target);
     Require(position && position->value < index.methods.size() &&
             index.methods[position->value].offset == occurrence->target, Error::kSite);
-    const bool generator_tag = occurrence->kind == abc::ClassMethodKind::kGenerator;
-    Require(roles.At(*position) == (generator_tag ? analysis::MethodRole::kGenerator : analysis::MethodRole::kOrdinary), Error::kRole);
+    using Role = analysis::MethodRole;
+    const auto expected_role = [&] {
+      switch (occurrence->kind) {
+        case abc::ClassMethodKind::kOrdinary: return Role::kOrdinary;
+        case abc::ClassMethodKind::kGetter: return Role::kGetter;
+        case abc::ClassMethodKind::kSetter: return Role::kSetter;
+        case abc::ClassMethodKind::kGenerator: return Role::kGenerator;
+        case abc::ClassMethodKind::kAsyncGenerator: return Role::kAsyncGenerator;
+      }
+      throw ClassContextFailure{Error::kKind};
+    }();
+    Require(roles.At(*position) == expected_role, Error::kRole);
     const auto& method = index.methods[position->value];
     Require(method.code.has_value(), Error::kSite);
     const auto attributes = Take<abc::MethodAttributes>(abc::DecodeMethodAttributes(method.access_flags, header.profile));
     // OpenHarmony-v7.0-Release LiteralDataExtractor::DefineFunctionTemplate
     // refines NONE using the class-buffer tag. MethodRoleIndex excludes all
     // competing template/constructor roles; initial NONE alone is insufficient.
-    // NONE is refined by METHOD/GENERATORMETHOD; an explicit runtime kind is
+    // NONE is refined by the template tag; an explicit runtime kind is
     // preserved. Require one consistent file-wide template role before using
     // that refinement. Body normalization remains shared with non-method owners.
-    Require(!attributes.sendable && (generator_tag || occurrence->kind == abc::ClassMethodKind::kOrdinary), Error::kKind);
+    const bool generator_tag = occurrence->kind == abc::ClassMethodKind::kGenerator;
+    const auto arity = ClassAccessorArity(occurrence->kind);
+    Require(!attributes.sendable && expected_role != Role::kAsyncGenerator &&
+        (!arity || attributes.kind == abc::FunctionKind::kNone), Error::kKind);
     CallableKind callable;
     switch (attributes.kind) {
       case abc::FunctionKind::kNone:
@@ -101,6 +114,7 @@ std::variant<ClassTreeContext, ClassContextFailure> ClassTreeContext::Resolve(
     // A shorter encoded length requires independently proved native defaults
     // in VerifiedFunction; metadata alone does not authorize their emission.
     Require(frame.parameters >= occurrence->length, Error::kSignature);
+    Require(!arity || (frame.parameters == *arity && occurrence->length == *arity), Error::kSignature);
     if (file.CheckUnchanged()) return ClassContextFailure{abc::MetadataError::kFileChanged};
     ClassTreeContext result;
     result.identity_ = identity;

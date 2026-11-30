@@ -5,7 +5,10 @@
 #include "abcd/abc/method_target.h"
 
 namespace abcd::analysis {
-enum class MethodRole : std::uint8_t { kUnseen, kOrdinary, kOther, kConflict, kGenerator };
+enum class MethodRole : std::uint8_t {
+  kUnseen, kOrdinary, kConstructor, kConflict, kGenerator, kAsyncGenerator,
+  kGetter, kSetter
+};
 enum class MethodRoleError { kResourceLimit, kLegacyLiteral, kNestedLiteral };
 struct MethodRoleFailure {
   std::variant<MethodRoleError, abc::MetadataError, abc::BodyFailure,

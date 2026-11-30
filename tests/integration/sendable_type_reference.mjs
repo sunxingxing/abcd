@@ -174,6 +174,51 @@ class Other {
       }
     }
   }
+  const accessors = `
+"use shared";
+export class Counter {
+  value: number = 1;
+  static total: number = 4;
+  constructor() { "use sendable"; }
+  get score() { return this.value; }
+  set score(next) { this.value = next; }
+  static get points() { return this.total; }
+  static set points(next) { this.total = next; }
+}
+`;
+  const verifyAccessors = async (label, body) => {
+    const js = join(dir, label + '.mjs');
+    writeFileSync(js, erase(body));
+    const {Counter} = await import(pathToFileURL(js));
+    const item = new Counter();
+    for (const [owner, name] of [[Counter.prototype, 'score'], [Counter, 'points']]) {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+      assert.deepEqual([descriptor.get.length, descriptor.set.length, descriptor.enumerable], [0, 1, false]);
+    }
+    assert.deepEqual([item.score, Counter.points], [1, 4]);
+    item.score = 7;
+    Counter.points = 9;
+    assert.deepEqual([item.score, item.value, Counter.points, Counter.total], [7, 7, 9, 9]);
+  };
+  await verifyAccessors('accessors-original', accessors);
+  for (const opt of [0, 2]) {
+    const file = join(dir, `accessors-O${opt}.ts`);
+    const abc = join(dir, `accessors-O${opt}.abc`);
+    const output = join(dir, `accessors-O${opt}`);
+    const compile = (path, target) => run(compiler, ['--module', '--merge-abc', '--extension=ts',
+      `--opt-level=${opt}`, '--record-name=accessors', `--output=${target}`, path]);
+    writeFileSync(file, accessors);
+    compile(file, abc);
+    run(structure, [abc, output, '--debug-artifacts', '--workers', '1']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+      .find(item => item.source_status !== 2);
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    const recovered = readFileSync(join(output, record.source), 'utf8');
+    writeFileSync(emitted, recovered);
+    compile(emitted, recompiled);
+    assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [abc])));
+    await verifyAccessors(`accessors-recovered-O${opt}`, recovered);
+  }
 } finally {
   rmSync(dir, {recursive: true, force: true});
 }

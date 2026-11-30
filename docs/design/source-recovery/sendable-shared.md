@@ -108,6 +108,18 @@ covers ordinary calls and discriminating setter traces only; shared heap/type
 checks are not verified there. See the fixture README for compiler identity,
 options, hashes, scale/budget and mutation coverage.
 
+Buffered `GETTER` and `SETTER` entries carry distinct template roles. The
+pinned literal extractor refines a method whose initial kind is `NONE` from
+this tag. Class preparation requires a consistent method role across all
+observed templates and a native accessor signature of zero or one parameter.
+The recovered member keeps its prototype or static placement, and uses the
+same getter/setter syntax as an accessor installed by a class definition.
+The Sendable runtime combines same-key getter and setter templates in the
+original order. The round-trip test verifies both entries and their own
+attributes before checking ordinary accessor behavior in Node.
+[Pinned literal extractor](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/jspandafile/literal_data_extractor.cpp)
+· [Pinned Sendable class definer](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/jspandafile/class_info_extractor.cpp)
+
 Static storage requiring the frontend's static-initializer member remains a
 typed preparation gate in II; no initializer is synthesized or silently dropped.
 Class-field grammar also rejects constructor/static-prototype keys rather than

@@ -35,6 +35,11 @@ struct ClassContextFailure {
   std::variant<ClassContextError, abc::MetadataError,
                abc::MethodAttributeError, abc::FrameError> error;
 };
+inline std::optional<unsigned> ClassAccessorArity(abc::ClassMethodKind kind) {
+  if (kind == abc::ClassMethodKind::kGetter) return 0;
+  if (kind == abc::ClassMethodKind::kSetter) return 1;
+  return std::nullopt;
+}
 // A selected, actual creation occurrence. It does not claim that every use of
 // the same method has this owner, or that the containing class/record is ready.
 // Same-file identity/index/roles/sites are caller-owned immutable input facts.
@@ -72,6 +77,11 @@ class ClassTreeContext {
                        abc::ClassMethodKind kind, RouteInputIdentity,
                        analysis::SemanticBudget budget = {});
   const ClassDefinedMember* DefinedMember() const { return std::get_if<ClassDefinedMember>(&site_); }
+  abc::ClassMethodKind MemberKind() const {
+    if (const auto* defined = DefinedMember()) return defined->kind;
+    if (const auto* buffered = std::get_if<analysis::ClassMethodSite>(&site_)) return buffered->kind;
+    return abc::ClassMethodKind::kOrdinary;
+  }
   abc::ClassPlacement Placement() const { return DefinedMember() ? DefinedMember()->placement : Site().placement; }
   const ClassConstructorSite* Constructor() const { return std::get_if<ClassConstructorSite>(&site_); }
   abc::EntityOffset Target() const { return Constructor() ? Constructor()->target : DefinedMember() ? DefinedMember()->function.target : Site().target; }
