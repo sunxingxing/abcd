@@ -67,12 +67,13 @@ struct PrivateClassUses {
   std::vector<ExceptionNodeId> class_module_stores;
   std::vector<PrivateClassDirectUse> unresolved;
   struct MemberStore {
+    using Identity = std::tuple<ExceptionNodeId,std::uint16_t,ExceptionNodeId>;
     ExceptionNodeId klass;
     ExceptionNodeId commit;
     LexicalSlot slot;
-    auto operator<=>(const MemberStore& other) const {
-      return std::tuple(klass,slot.value,commit) <=> std::tuple(other.klass,other.slot.value,other.commit);
-    }
+    ExceptionNodeId creation;
+    CapturedDepth class_depth;
+    Identity Key() const { return {klass,slot.value,commit}; }
   };
   struct PrototypeUse {
     abc::CodeOffset read;
@@ -223,10 +224,14 @@ PrivateClassUses FindClassUses(
     if (observer) quota.Append(result.observations,PrivateNameClassObservation{prototype.klass,*observer});
   };
   enum class HomeKind : std::uint8_t { kUnseen, kUnknown, kPrototype, kMethod, kNestedMethod };
+  struct ClassCapture {
+    ExceptionNodeId creation;
+    CapturedDepth depth;
+  };
   struct HomeValue {
     SsaValueId seed{};
     HomeKind kind = HomeKind::kUnseen;
-    std::optional<CapturedDepth> class_frame;
+    std::optional<ClassCapture> capture;
   };
   struct HomeLink {
     SsaValueId value;
@@ -279,7 +284,8 @@ PrivateClassUses FindClassUses(
         home.kind = home.kind==HomeKind::kPrototype ? HomeKind::kMethod : HomeKind::kNestedMethod;
         const auto allocation = prototypes[home.seed.value]->allocation;
         quota.Step(std::numeric_limits<std::uint32_t>::digits);
-        home.class_frame = allocation ? frames.DistanceToAllocation(*link.method_creation,*allocation) : std::nullopt;
+        const auto depth = allocation ? frames.DistanceToAllocation(*link.method_creation,*allocation) : std::nullopt;
+        home.capture = depth ? std::optional{ClassCapture{*link.method_creation,*depth}} : std::nullopt;
       }
       homes[link.value.value] = home;
     }
@@ -364,7 +370,7 @@ PrivateClassUses FindClassUses(
       const auto& receiver = *prototypes[home.seed.value];
       if (!read.ordinal && defines_method(op)) {
         const auto result = write_of(observer);
-        if (result && home_of(*result).class_frame) continue;
+        if (result && home_of(*result).capture) continue;
         add_prototype_use(receiver,observer);
         continue;
       }
@@ -381,12 +387,12 @@ PrivateClassUses FindClassUses(
             const auto id = roots.roots[member.value.value];
             if (!id) return false;
             const auto origin = home_of(*id);
-            return (origin.kind==HomeKind::kMethod && origin.class_frame &&
+            return (origin.kind==HomeKind::kMethod && origin.capture &&
                     same_prototype(receiver,*prototypes[origin.seed.value])) ||
                    (members->allow_absent && absent_accessor(*id));
           });
         }
-        if (home.kind!=HomeKind::kMethod || !home.class_frame || read.ordinal<members->first ||
+        if (home.kind!=HomeKind::kMethod || !home.capture || read.ordinal<members->first ||
             read.ordinal>=members->first+members->count) return false;
         const auto base = roots.roots[args.front().value.value];
         if (!base) return false;
@@ -394,12 +400,13 @@ PrivateClassUses FindClassUses(
         return origin.kind==HomeKind::kPrototype && same_prototype(receiver,*prototypes[origin.seed.value]);
       };
       if (installation()) continue;
-      const auto storage = home.class_frame && std::holds_alternative<LexicalStore>(op)
+      const auto storage = home.capture && std::holds_alternative<LexicalStore>(op)
           ? member_storage(receiver,observer) : std::nullopt;
       if (storage) {
         const auto commit = commit_of(observer);
         Require(commit.has_value(),Error::kOwnership);
-        add_prototype_use(receiver,observer,PrivateClassUses::MemberStore{receiver.klass,*commit,*storage});
+        add_prototype_use(receiver,observer,PrivateClassUses::MemberStore{
+            receiver.klass,*commit,*storage,home.capture->creation,home.capture->depth});
       } else {
         add_prototype_use(receiver,observer);
       }
@@ -500,7 +507,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (use.retained) quota.Append(stored_members,*use.retained);
   }
   const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
-  std::sort(stored_members.begin(),stored_members.end(),ordered);
+  std::ranges::sort(stored_members,ordered,&MemberStore::Key);
   if (!stored_members.empty())
     for (auto& observation : class_uses.observations) {
       quota.Step();
@@ -559,7 +566,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   auto use = writes.uses.begin();
   auto observation = observations.begin();
   std::vector<ExceptionNodeId> installations;
-  std::vector<MemberStore> reaching_stores;
+  std::vector<MemberStore::Identity> reaching_stores;
   if (!stored_members.empty()) quota.Reserve(installations,writes.private_classes.size());
   for (const auto& candidate : writes.private_classes) {
     quota.Step();
@@ -598,11 +605,17 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
         if (use->writer == EnvironmentSlotWriter::kAllocation)
           prepared.direct_domains[use->slot.value] = ValueKinds::Hole();
         if (!stored_members.empty() && use->unique_write) {
-          const MemberStore storage{candidate.class_commit,*use->unique_write,use->slot};
-          if (std::binary_search(stored_members.begin(),stored_members.end(),storage,ordered) &&
+          const MemberStore::Identity key{candidate.class_commit,use->slot.value,*use->unique_write};
+          const auto stored = std::ranges::lower_bound(stored_members,key,ordered,&MemberStore::Key);
+          if (stored!=stored_members.end() && stored->Key()==key &&
               (observed_slot!=use->slot || observed_write==use->unique_write)) {
-            quota.Append(reaching_stores,storage);
-            if (observed_slot==use->slot && !prepared.module_stores.empty()) prepared.retained_member_slot = use->slot;
+            quota.Append(reaching_stores,key);
+            if (observed_slot==use->slot && !prepared.module_stores.empty()) {
+              const auto& member = flow.instructions[flow.nodes[stored->creation.value].instruction.value];
+              const auto& store = flow.instructions[flow.nodes[stored->commit.value].instruction.value];
+              prepared.retained_member = RetainedPrivateClassMember{use->slot,member.pc,store.pc,
+                  stored->class_depth,std::get<FunctionCreation>(member.operation).method};
+            }
           }
         }
       }
@@ -614,7 +627,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   std::sort(installations.begin(),installations.end(),ordered);
   std::sort(reaching_stores.begin(),reaching_stores.end(),ordered);
   const auto reaches_installations = [&](const PrivateClassUses::MemberStore& storage) {
-    const auto matches = std::equal_range(reaching_stores.begin(),reaching_stores.end(),storage,ordered);
+    const auto matches = std::equal_range(reaching_stores.begin(),reaching_stores.end(),storage.Key(),ordered);
     if (matches.first == matches.second) return false;
     const auto owning = std::equal_range(installations.begin(),installations.end(),storage.klass,ordered);
     return matches.second-matches.first == owning.second-owning.first;

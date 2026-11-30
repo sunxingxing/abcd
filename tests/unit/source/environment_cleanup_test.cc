@@ -36,7 +36,8 @@ enum class ReceiverUse {
   kPrototypeMethod, kNestedCaptureHome, kRepeatedReadHome, kForeignHome, kPrototypeEscape,
   kMixedPrototypeEscape, kLatePrototypeEscape, kMemberEscape, kLateMemberEscape,
   kNestedMemberEscape, kMemberCall, kMixedMemberEscape, kAccessorResultEscape, kAccessorResultHome,
-  kLocalMemberStore, kLocalMemberRead, kMemberStoreToAncestor, kReplacedMemberStore, kMemberOverwrittenAfterInstall,
+  kLocalMemberStore, kMemberCreatedInChildFrame, kLocalMemberRead, kMemberStoreToAncestor,
+  kReplacedMemberStore, kMemberOverwrittenAfterInstall,
   kPrototypePublishedFirst, kPrototypePublishesReplacedInitializer,
   kConstructorCalledFirst, kConstructorCallsReplacedInitializer,
   kWriteAfterPublication, kWriteToFreshFrameAfterPublication, kWriteBeforeInitializer
@@ -64,8 +65,9 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
       use == ReceiverUse::kConstructorCallsReplacedInitializer;
   const bool early_observer = prototype_published_first || constructor_called_first;
   const bool late_write = use == ReceiverUse::kWriteAfterPublication || use == ReceiverUse::kWriteToFreshFrameAfterPublication;
+  const bool child_member = use == ReceiverUse::kMemberCreatedInChildFrame;
   const bool lexical_member = early_observer || late_write || use == ReceiverUse::kWriteBeforeInitializer ||
-      use == ReceiverUse::kLocalMemberStore || use == ReceiverUse::kLocalMemberRead ||
+      use == ReceiverUse::kLocalMemberStore || child_member || use == ReceiverUse::kLocalMemberRead ||
       use == ReceiverUse::kMemberStoreToAncestor || use == ReceiverUse::kReplacedMemberStore ||
       use == ReceiverUse::kMemberOverwrittenAfterInstall;
   constexpr std::uint8_t kLocalMemberCell = 0x10, kAncestorMemberCell = 0x11;
@@ -95,8 +97,12 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
           op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8),0,10,0,2});
       if (use == ReceiverUse::kNestedCaptureHome)
         bytes.push_back(op(abc::Opcode::kPOPLEXENV));
+      if (child_member)
+        bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),3,op(abc::Opcode::kNEWLEXENV_IMM8),1,
+            op(abc::Opcode::kLDA_V8),3});
       if (use == ReceiverUse::kNestedMemberEscape || lexical_member)
         bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8),1,2,0,0});
+      if (child_member) bytes.push_back(op(abc::Opcode::kPOPLEXENV));
       if (use == ReceiverUse::kMixedMemberEscape) {
         bytes.insert(bytes.end(),{op(abc::Opcode::kSTA_V8),2,op(abc::Opcode::kLDA_V8),0,
             op(abc::Opcode::kJEQZ_IMM8),6,op(abc::Opcode::kLDA_V8),2,op(abc::Opcode::kJMP_IMM8),4,
@@ -260,6 +266,19 @@ int main(int argc, char** argv) {
         if (!site) continue;
         for (const auto observer : site->module_stores)
           std::cout << site->installation.value << ' ' << site->class_site.value << ' ' << observer.value << '\n';
+      }
+      return 0;
+    }
+    if (argc == 4 && std::string_view(argv[3]) == "private-retained-member") {
+      for (const auto& instruction : body.instructions) {
+        const auto* site = cleanup.PrivateNamesAt(instruction.offset);
+        if (!site || !site->retained_member) continue;
+        const auto& member = *site->retained_member;
+        const auto target = std::get<abc::PoolReference>(abc::ResolvePoolReference(*file,header,index,
+            method->offset,member.method,abc::PoolEntityKind::kMethod));
+        std::cout << site->installation.value << ' ' << site->class_site.value << ' '
+                  << member.creation.value << ' ' << member.store.value << ' '
+                  << member.slot.value << ' ' << member.class_depth.value << ' ' << target.offset.value << '\n';
       }
       return 0;
     }
@@ -474,6 +493,7 @@ int main(int argc, char** argv) {
       ReceiverUse::kMemberEscape,ReceiverUse::kLateMemberEscape,ReceiverUse::kNestedMemberEscape,
       ReceiverUse::kMemberCall,ReceiverUse::kMixedMemberEscape,
       ReceiverUse::kAccessorResultEscape,ReceiverUse::kAccessorResultHome,ReceiverUse::kLocalMemberStore,
+      ReceiverUse::kMemberCreatedInChildFrame,
       ReceiverUse::kLocalMemberRead,ReceiverUse::kMemberStoreToAncestor,ReceiverUse::kReplacedMemberStore,
       ReceiverUse::kMemberOverwrittenAfterInstall}) {
     const auto body = Body(1,Mutation::kPrivateClass,Publication::kAfterPop,use);
@@ -491,14 +511,28 @@ int main(int argc, char** argv) {
     const auto uses = proof.PrivateClassUsesAt(site->class_site);
     const auto prototype = std::ranges::find_if(uses,[](const auto& read) {return read.prototype_key.has_value();});
     test::Check(prototype != uses.end());
+    const bool retains_member = use==ReceiverUse::kLocalMemberStore || use==ReceiverUse::kMemberCreatedInChildFrame;
     const bool expected = use==ReceiverUse::kPrototypeMethod || use==ReceiverUse::kNestedCaptureHome ||
         use==ReceiverUse::kRepeatedReadHome ||
         use==ReceiverUse::kLatePrototypeEscape || use==ReceiverUse::kLateMemberEscape ||
-        use==ReceiverUse::kAccessorResultHome || use==ReceiverUse::kLocalMemberStore;
+        use==ReceiverUse::kAccessorResultHome || retains_member;
     for (const auto& read : uses)
       if (read.prototype_key) test::Check(read.prototype_receivers_closed==expected);
-    test::Check(site->retained_member_slot ==
-        (use==ReceiverUse::kLocalMemberStore ? std::optional{analysis::LexicalSlot{1}} : std::nullopt));
+    test::Check(site->retained_member.has_value() == retains_member);
+    if (site->retained_member) {
+      const auto& member = *site->retained_member;
+      const auto op_at = [&](abc::CodeOffset pc) -> const abc::DecodedInstruction& {
+        const auto found = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+        test::Check(found!=body.instructions.end() && found->offset==pc);
+        return found->decoded;
+      };
+      const auto creation = std::get<analysis::FunctionCreation>(analysis::LiftFunctionCreation(op_at(member.creation)));
+      const analysis::CapturedDepth depth{use==ReceiverUse::kMemberCreatedInChildFrame ? 1u : 0u};
+      test::Check(member.slot==analysis::LexicalSlot{1} && member.class_depth==depth &&
+          member.method==abc::PoolIndex{2} && member.method==creation.method &&
+          op_at(member.store).opcode==abc::Opcode::kSTLEXVAR_IMM4_IMM4 &&
+          member.creation < member.store && member.store < site->installation);
+    }
   }
   for (const auto use : {ReceiverUse::kPrototypePublishedFirst,ReceiverUse::kPrototypePublishesReplacedInitializer,
       ReceiverUse::kConstructorCalledFirst,ReceiverUse::kConstructorCallsReplacedInitializer}) {
@@ -509,9 +543,9 @@ int main(int argc, char** argv) {
     const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
     test::Check(site && site->module_stores.size()==1);
     if (use == ReceiverUse::kPrototypePublishedFirst || use == ReceiverUse::kConstructorCalledFirst)
-      test::Check(site->retained_member_slot==analysis::LexicalSlot{1});
+      test::Check(site->retained_member && site->retained_member->slot==analysis::LexicalSlot{1});
     else
-      test::Check(!site->retained_member_slot);
+      test::Check(!site->retained_member);
   }
   for (const auto use : {ReceiverUse::kWriteBeforeInitializer,ReceiverUse::kWriteToFreshFrameAfterPublication,
       ReceiverUse::kWriteAfterPublication}) {
@@ -522,9 +556,9 @@ int main(int argc, char** argv) {
     const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
     test::Check(site && site->module_stores.size()==1);
     if (use == ReceiverUse::kWriteAfterPublication)
-      test::Check(!site->retained_member_slot);
+      test::Check(!site->retained_member);
     else
-      test::Check(site->retained_member_slot==analysis::LexicalSlot{1});
+      test::Check(site->retained_member && site->retained_member->slot==analysis::LexicalSlot{1});
   }
   {
     const auto body = Body(1,Mutation::kPrivateClass,Publication::kNone,ReceiverUse::kLatePrototypeEscape);

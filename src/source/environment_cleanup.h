@@ -22,6 +22,14 @@ using CleanupFailure = std::variant<CleanupError, analysis::SemanticFailure,
     analysis::FlowFailure, analysis::DispatchFailure, analysis::EnvironmentFlowFailure,
     analysis::EnvironmentFrameError>;
 
+struct RetainedPrivateClassMember {
+  analysis::LexicalSlot slot;
+  abc::CodeOffset creation;
+  abc::CodeOffset store;
+  analysis::CapturedDepth class_depth;
+  abc::PoolIndex method;
+};
+
 // Original CFG evidence for a private installation, before validating the
 // method buffer, dynamic aliases, or when the class can first be observed.
 struct PrivateNamePreparation {
@@ -34,9 +42,9 @@ struct PrivateNamePreparation {
   // Explicit stores of this dynamic class preceded by this installation.
   // Does not cover earlier escapes, transitive observers, or indirect writes.
   std::vector<abc::CodeOffset> module_stores;
-  // A retained member's ordinary write reaches installation and every
-  // matched observation. The file must still establish the private window.
-  std::optional<analysis::LexicalSlot> retained_member_slot;
+  // The same member creation reaches installation and every matched
+  // observation through this write. The file still owns target resolution.
+  std::optional<RetainedPrivateClassMember> retained_member;
 };
 // A direct use for which the original slot SSA cannot prove a completed
 // installation. A key candidate carries no proof of its file spelling.
