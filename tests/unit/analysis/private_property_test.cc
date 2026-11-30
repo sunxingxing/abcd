@@ -1,5 +1,9 @@
 #include "abcd/analysis/private_property.h"
+#include "abcd/analysis/environment_layout_projection.h"
+#include "abcd/analysis/environment_renewal.h"
 #include "abcd/analysis/environment_slot_writes.h"
+#include "abcd/analysis/exception_environment.h"
+#include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/exception_flow.h"
 
 #include <algorithm>
@@ -137,6 +141,12 @@ int main() {
   Check(slot.size() == 3 && slot[0].writer == EnvironmentSlotWriter::kAllocation);
   Check(slot[1].writer == EnvironmentSlotWriter::kUnproved &&
         slot[2].writer == EnvironmentSlotWriter::kUnproved);
+  const auto layout = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  IdfQuota layout_work{kDefaultSemanticWork};
+  const auto registers = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, 2, layout_work));
+  const EnvironmentLayoutBindings layout_bindings{layout.environments, layout.before, layout.allocations};
+  Check(std::get<EnvironmentFrameError>(ProjectEnvironmentLayout(flow, frames, registers,
+      layout_bindings, {}, EnvironmentRenewalResources::kExcluded)) == EnvironmentFrameError::kBinding);
 
   const auto pop = Decode(std::array<std::uint8_t, 1>{static_cast<std::uint8_t>(
       abc::Opcode::kPOPLEXENV)});
@@ -171,8 +181,97 @@ int main() {
     return slot.writer == EnvironmentSlotWriter::kAllocation;
   }) == 1);
 
+  {
+    const auto captured_name = Decode(std::array<std::uint8_t, 6>{static_cast<std::uint8_t>(
+        abc::Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16), 0, 1, 0, 1, 0});
+    abc::MethodBody member;
+    append(member, push);
+    append(member, captured_name);
+    append(member, define);
+    append(member, exit);
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(member, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto uses = frames.Observations();
+    Check(uses.size() == 2);
+    Check(std::holds_alternative<EnvironmentFrameEntry>(frames.Definition(uses[0].ancestor.frame)) &&
+          uses[0].ancestor.depth.value == 0);
+    Check(std::holds_alternative<EnvironmentFramePush>(frames.Definition(uses[1].ancestor.frame)) &&
+          uses[1].ancestor.depth.value == 0);
+    for (const auto& use : uses)
+      Check(std::get<EnvironmentFrameCellAccess>(use.operation).kind == EnvironmentFrameAccessKind::kPrivateName);
+  }
+
+  const auto class_creation = Decode(std::array<std::uint8_t, 9>{static_cast<std::uint8_t>(
+      abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8), 0, 1, 0, 2, 0, 0, 0, 0});
+  const auto observed_class = [&](const abc::MethodBody& body, abc::CodeOffset installation,
+                                  bool check_parent = false) -> std::optional<abc::CodeOffset> {
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301,
+        2, {}, {}, nullptr, {}, {}, PrivateNameUse::kObserve));
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto before = phase_at(flow, installation);
+    const EnvironmentSlotCheck demands[]{{before, {}, {0}}, {before, {}, {1}}, {before, {1}, {0}}};
+    const auto trained = AnalyzeEnvironmentSlotWrites(flow, frames, {}, {}, {},
+        std::span(demands).first(check_parent ? 3 : 2));
+    const auto& candidates = std::get<EnvironmentSlotWrites>(trained).private_classes;
+    if (candidates.empty()) return {};
+    Check(candidates.size() == 1 && candidates[0].installation == before);
+    const auto& commit = flow.nodes[candidates[0].class_commit.value];
+    Check(commit.phase == ExceptionPhase::kCommit);
+    return flow.instructions[commit.instruction.value].pc;
+  };
+
+  const auto nop = Decode(std::array<std::uint8_t, 1>{static_cast<std::uint8_t>(abc::Opcode::kNOP)});
+  const auto branch = [](abc::Opcode opcode, abc::CodeOffset source, abc::CodeOffset target) {
+    const auto displacement = static_cast<std::uint8_t>(target.value - source.value);
+    return abc::BodyInstruction{source, Decode(std::array{static_cast<std::uint8_t>(opcode), displacement}), target};
+  };
+  for (const bool competing : {false, true}) {
+    abc::MethodBody joined;
+    append(joined, push);
+    const auto owner = append(joined, class_creation);
+    const auto decide = append(joined, branch(abc::Opcode::kJEQZ_IMM8, {}, {}).decoded);
+    append(joined, nop);
+    const auto jump = append(joined, branch(abc::Opcode::kJMP_IMM8, {}, {}).decoded);
+    const auto alternative = append(joined, competing ? class_creation : nop);
+    const auto install = append(joined, create);
+    append(joined, exit);
+    joined.instructions[2] = branch(abc::Opcode::kJEQZ_IMM8, decide, alternative);
+    joined.instructions[4] = branch(abc::Opcode::kJMP_IMM8, jump, install);
+    Check(observed_class(joined, install) == (competing ? std::nullopt : std::optional(owner)));
+  }
+  {
+    abc::MethodBody entry_class;
+    append(entry_class, class_creation);
+    append(entry_class, push);
+    const auto owner = append(entry_class, class_creation);
+    const auto install = append(entry_class, create);
+    append(entry_class, exit);
+    Check(observed_class(entry_class, install) == owner);
+  }
+  {
+    abc::MethodBody handler;
+    append(handler, push);
+    const auto protected_class = append(handler, class_creation);
+    const auto install = append(handler, create);
+    append(handler, exit);
+    handler.tries.push_back({protected_class, class_creation.size, 0, 1});
+    handler.handlers.push_back({{}, install, static_cast<std::uint32_t>(create.size + exit.size)});
+    Check(!observed_class(handler, install));
+  }
+  {
+    abc::MethodBody inner;
+    append(inner, push);
+    append(inner, class_creation);
+    append(inner, push);
+    const auto install = append(inner, create);
+    append(inner, exit);
+    Check(!observed_class(inner, install, true));
+  }
+
   abc::MethodBody repeated;
   const auto header = append(repeated, push);
+  const auto repeated_class = append(repeated, class_creation);
   const auto installation = append(repeated, create);
   append(repeated, pop);
   const auto load_condition = Decode(std::array<std::uint8_t, 2>{static_cast<std::uint8_t>(
@@ -192,6 +291,7 @@ int main() {
       repeated_demand);
   const auto& repeated_slots = std::get<EnvironmentSlotWrites>(repeated_writes).uses;
   Check(repeated_slots.size() == 1 && repeated_slots.front().writer == EnvironmentSlotWriter::kAllocation);
+  Check(observed_class(repeated, installation) == repeated_class);
 
   abc::PrivateClassBuffer methods;
   methods.methods.push_back({{100}, abc::ClassMethodKind::kGetter, 0});

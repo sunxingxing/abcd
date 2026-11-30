@@ -11,12 +11,19 @@
 namespace abcd::analysis {
 namespace {
 using Error = EnvironmentFrameError;
+enum class CellKind : std::uint8_t { kSlot, kPrivateWrite, kClass };
 struct Cell {
   EnvironmentFrameId frame;
-  // A missing slot tracks a possible write to the whole frame.
-  std::optional<std::uint16_t> slot;
+  std::uint16_t slot;
+  CellKind kind = CellKind::kSlot;
   auto operator<=>(const Cell&) const = default;
 };
+struct ClassWrite {
+  InstructionId site;
+  ExceptionNodeId phase;
+};
+struct AmbiguousClass {};
+using ReachingClass = std::variant<std::monostate, ExceptionNodeId, AmbiguousClass>;
 struct Reset {
   ExceptionNodeId phase;
   abc::RegisterId cell;
@@ -116,15 +123,21 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       return std::move(result);
     };
     if (cells.empty()) return finish();
-    std::size_t private_creations = 0;
+    std::size_t private_creations = 0, class_creations = 0;
     if (!checks.empty()) {
-      step(flow.instructions.size());
-      private_creations = std::ranges::count_if(flow.instructions, CreatesPrivateNames);
+      for (const auto& instruction : flow.instructions) {
+        step();
+        private_creations += CreatesPrivateNames(instruction);
+        class_creations += std::holds_alternative<ClassCreation>(instruction.operation);
+      }
       if (private_creations)
         for (const auto& use : result.uses) {
           step();
-          if (use.use == EnvironmentSlotUse::kCheck) cells.push_back({use.frame, {}});
+          if (use.use != EnvironmentSlotUse::kCheck) continue;
+          cells.push_back({use.frame, 0, CellKind::kPrivateWrite});
+          if (class_creations) cells.push_back({use.frame, 0, CellKind::kClass});
         }
+      else class_creations = 0;
     }
     std::sort(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a < b; });
     cells.erase(std::unique(cells.begin(), cells.end(), [&](Cell a, Cell b) { step(); return a == b; }), cells.end());
@@ -147,11 +160,11 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       return std::tuple(a.phase, a.frame, a.slot.value, a.use) < std::tuple(b.phase, b.frame, b.slot.value, b.use);
     });
     const auto site_count = std::uint64_t{flow.nodes.size()} + resets.size() +
-        result.uses.size() + private_creations;
+        result.uses.size() + private_creations + class_creations;
     if (site_count > UINT32_MAX) return Error::kResourceLimit;
     std::pmr::vector<RegisterSite> sites(&memory);
     enum class WriteSource : std::uint8_t {
-      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8
+      kNone = 0, kFresh = 1, kSelected = 2, kOther = 4, kEntry = 8, kClass = 16
     };
     const bool track_writers = selected_write.has_value() || !checks.empty();
     std::pmr::vector<WriteSource> writers(&memory);
@@ -165,8 +178,15 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       sites.push_back({pc, effect});
       writers.push_back(writer);
     };
+    std::pmr::vector<ClassWrite> class_writes(&memory);
+    class_writes.reserve(class_creations);
     std::size_t next_read = 0, next_reset = 0;
-    bool unresolved_private_write = false;
+    bool unresolved_private_write = false, unresolved_class = false;
+    const auto local_frame = [&](ExceptionNodeId phase) -> std::optional<EnvironmentFrameId> {
+      step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+      const auto allocation = frames.AllocationBefore(phase);
+      return allocation ? frames.After(*allocation) : std::nullopt;
+    };
     // Follow the original phases and edges. An ordinary write defines its
     // slot at Commit. An unbound private creation may affect any slot of its
     // frame, including on a throw. The frame register covers this once for
@@ -198,25 +218,42 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         write.write = resets[next_reset++].cell;
         site(instruction.pc, write, WriteSource::kFresh);
       }
+      if (class_creations && node.phase == ExceptionPhase::kCommit &&
+          std::holds_alternative<ClassCreation>(instruction.operation)) {
+        if (const auto current = frames.Before({n})) {
+          if (const auto owner = local_frame({n})) {
+            if (const auto tracked = reg({*owner, 0, CellKind::kClass})) {
+              class_writes.push_back({{static_cast<std::uint32_t>(sites.size())}, {n}});
+              RegisterEffect write;
+              write.write = *tracked;
+              site(instruction.pc, write, WriteSource::kClass);
+            }
+          } else if (!std::holds_alternative<EnvironmentFrameEntry>(frames.Definition(*current))) {
+            // A dynamic selection may include a tracked local allocation.
+            unresolved_class = true;
+          }
+        }
+      }
       while (next_read < result.uses.size() && result.uses[next_read].phase.value == n) {
         step();
         const auto& use = result.uses[next_read++];
         RegisterEffect read;
         read.reads[read.read_count++] = *reg({use.frame, use.slot.value});
         if (private_creations && use.use == EnvironmentSlotUse::kCheck)
-          read.reads[read.read_count++] = *reg({use.frame, {}});
+          read.reads[read.read_count++] = *reg({use.frame, 0, CellKind::kPrivateWrite});
+        if (class_creations && use.use == EnvironmentSlotUse::kCheck &&
+            CreatesPrivateNames(instruction))
+          read.reads[read.read_count++] = *reg({use.frame, 0, CellKind::kClass});
         site(instruction.pc, read);
       }
       // An observation at this Before sees the state prior to the opcode.
       // A possible partial write must reach both of its outgoing paths.
       if (private_creations && node.phase == ExceptionPhase::kBefore &&
           CreatesPrivateNames(instruction) && frames.Before({n})) {
-        step(1 + std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
-        const auto allocation = frames.AllocationBefore({n});
-        const auto owner = allocation ? frames.After(*allocation) : std::nullopt;
+        const auto owner = local_frame({n});
         if (!owner) {
           unresolved_private_write = true;
-        } else if (const auto tracked = reg({*owner, {}})) {
+        } else if (const auto tracked = reg({*owner, 0, CellKind::kPrivateWrite})) {
           RegisterEffect write;
           write.write = *tracked;
           site(instruction.pc, write, WriteSource::kOther);
@@ -253,6 +290,8 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     struct ReachingWriter { SsaValueId value; WriteSource source; };
     std::pmr::vector<ReachingWriter> pending(&memory);
     std::pmr::vector<std::uint8_t> reaching(values.size(), 0, &memory);
+    std::pmr::vector<ReachingClass> class_origins(&memory);
+    if (!class_writes.empty()) class_origins.resize(values.size());
     for (const auto& edge : inputs) {
       step();
       ++users[edge.value.value + 1];
@@ -266,9 +305,21 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       step();
       successors[insertion[edge.value.value]++] = edge.phi;
     }
-    const auto enqueue = [&](SsaValueId value, WriteSource source) {
+    const auto enqueue = [&](SsaValueId value, WriteSource source, ReachingClass incoming = {}) {
       const auto bit = static_cast<std::uint8_t>(source);
-      if (reaching[value.value] & bit) return;
+      if (source == WriteSource::kClass) {
+        auto& origin = class_origins[value.value];
+        if (std::holds_alternative<AmbiguousClass>(origin)) return;
+        if (const auto* previous = std::get_if<ExceptionNodeId>(&origin)) {
+          const auto* next = std::get_if<ExceptionNodeId>(&incoming);
+          if (next && *next == *previous) return;
+          origin = AmbiguousClass{};
+        } else {
+          origin = incoming;
+        }
+      } else if (reaching[value.value] & bit) {
+        return;
+      }
       reaching[value.value] |= bit;
       pending.push_back({value, source});
     };
@@ -278,8 +329,21 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       const auto* definition = std::get_if<InstructionValue>(&origin);
       if (std::holds_alternative<MethodEntry>(origin))
         enqueue({v}, checks.empty() ? WriteSource::kFresh : WriteSource::kEntry);
-      else if (definition && writers[definition->instruction.value] != WriteSource::kNone)
-        enqueue({v}, writers[definition->instruction.value]);
+      else if (definition) {
+        const auto source = writers[definition->instruction.value];
+        if (source == WriteSource::kClass) {
+          const auto found = std::lower_bound(class_writes.begin(), class_writes.end(),
+              definition->instruction, [&](const auto& event, auto id) {
+                step();
+                return event.site < id;
+              });
+          if (found == class_writes.end() || found->site != definition->instruction)
+            return Error::kCorrespondence;
+          enqueue({v}, source, found->phase);
+        } else if (source != WriteSource::kNone) {
+          enqueue({v}, source);
+        }
+      }
     }
     // May-reach from entry or a fresh instance is the complement of definite
     // overwrite. Track writer sources on these same SSA edges when needed.
@@ -289,13 +353,23 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
       const auto [value, source] = pending[i];
       for (auto p = users[value.value]; p < users[value.value + 1]; ++p) {
         step();
-        enqueue(successors[p], source);
+        enqueue(successors[p], source,
+            source == WriteSource::kClass ? class_origins[value.value] : ReachingClass{});
       }
     }
     const auto reads = ssa->AllReads();
     std::size_t read_index = 0;
     constexpr auto kFresh = static_cast<std::uint8_t>(WriteSource::kFresh);
     constexpr auto kEntry = static_cast<std::uint8_t>(WriteSource::kEntry);
+    constexpr auto kClass = static_cast<std::uint8_t>(WriteSource::kClass);
+    if (!class_writes.empty() && !unresolved_class) {
+      const auto max_candidates = std::min(private_creations, checks.size());
+      if (max_candidates > memory.Available() / sizeof(PrivateNameClassSite)) return Error::kResourceLimit;
+      result.private_classes.reserve(max_candidates);
+      memory.Retain(result.private_classes.capacity() * sizeof(PrivateNameClassSite));
+    }
+    std::optional<ExceptionNodeId> current_installation;
+    std::optional<EnvironmentFrameId> installation_frame;
     for (auto& use : result.uses) {
       step();
       if (read_index == reads.size() || reads[read_index].ordinal != 0) return Error::kCorrespondence;
@@ -307,6 +381,23 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
         if (read_index == reads.size() || reads[read_index].instruction != read.instruction ||
             reads[read_index].ordinal != 1) return Error::kCorrespondence;
         const auto observed = reaching[reads[read_index++].value.value];
+        const auto& instruction = flow.instructions[flow.nodes[use.phase.value].instruction.value];
+        if (class_creations && CreatesPrivateNames(instruction)) {
+          step();
+          if (read_index == reads.size() || reads[read_index].instruction != read.instruction ||
+              reads[read_index].ordinal != 2) return Error::kCorrespondence;
+          const auto class_value = reads[read_index++].value;
+          if (!unresolved_class && reaching[class_value.value] == kClass &&
+              (result.private_classes.empty() || result.private_classes.back().installation != use.phase)) {
+            if (current_installation != use.phase) {
+              current_installation = use.phase;
+              installation_frame = local_frame(use.phase);
+            }
+            if (installation_frame == use.frame)
+              if (const auto* commit = std::get_if<ExceptionNodeId>(&class_origins[class_value.value]))
+                result.private_classes.push_back({use.phase, use.frame, *commit});
+          }
+        }
         if (unresolved_private_write || observed != kFresh) continue;
       }
       if (use.use == EnvironmentSlotUse::kCheck && sources == kFresh)

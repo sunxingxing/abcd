@@ -1,6 +1,7 @@
 #include "abcd/analysis/environment_frames.h"
 
 #include <algorithm>
+#include <type_traits>
 
 #include "abcd/analysis/detail/idf_scratch.h"
 
@@ -67,6 +68,16 @@ std::optional<EnvironmentFrameOperation> EnvironmentFrames::Observe(const Semant
     return EnvironmentFrameCellAccess{Kind::kRead, load->address};
   if (const auto* store = std::get_if<LexicalStore>(&operation))
     return EnvironmentFrameCellAccess{Kind::kWrite, store->address};
+  if (const auto* private_name = std::get_if<PrivateNameOperation>(&operation))
+    return std::visit([](const auto& name) -> EnvironmentFrameOperation {
+      using Operation = std::decay_t<decltype(name)>;
+      if constexpr (std::is_same_v<Operation, CreatePrivateNames>)
+        return Observer::kCreatePrivateNames;
+      else if constexpr (std::is_same_v<Operation, DefinePrivateProperty>)
+        return EnvironmentFrameCellAccess{Kind::kPrivateName, {{name.lexical_level}, {name.lexical_slot}}};
+      else
+        return EnvironmentFrameCellAccess{Kind::kPrivateName, {{name.name.level}, {name.name.slot}}};
+    }, *private_name);
   if (const auto* load = std::get_if<SendableClassLoad>(&operation)) return *load;
   if (std::holds_alternative<FunctionCreation>(operation)) return Observer::kCreateFunction;
   if (std::holds_alternative<ClassCreation>(operation)) return Observer::kCreateClass;

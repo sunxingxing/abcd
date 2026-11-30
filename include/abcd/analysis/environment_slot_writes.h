@@ -24,12 +24,22 @@ struct EnvironmentSlotOverwrite {
   bool overwritten;
   EnvironmentSlotWriter writer = EnvironmentSlotWriter::kUnproved;
 };
+// A successful creation selected the same physical frame. This identifies
+// the last creation on all reaching paths, independently of class-member
+// ownership and whether the class already escaped.
+struct PrivateNameClassSite {
+  ExceptionNodeId installation;
+  EnvironmentFrameId frame;
+  ExceptionNodeId class_commit;
+};
 struct EnvironmentSlotWrites {
   std::vector<EnvironmentSlotOverwrite> uses;
+  std::vector<PrivateNameClassSite> private_classes;
   std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
   [[nodiscard]] std::size_t AllocatedBytes() const {
-    return uses.capacity() * sizeof(EnvironmentSlotOverwrite);
+    return uses.capacity() * sizeof(EnvironmentSlotOverwrite) +
+        private_classes.capacity() * sizeof(PrivateNameClassSite);
   }
 };
 
@@ -45,6 +55,8 @@ struct EnvironmentSlotWrites {
 // distinguish only allocation resets from joins of resets and direct writes.
 // Checks resolve the slot through the Before frame and share the same SSA as
 // regular reads and captures. kAllocation describes resolved direct writers.
+// At a private installation Before, the same SSA reports a class candidate
+// only for the current frame and a unanimous reaching class Commit.
 // The caller still establishes that no unmodeled writer may alias the slot.
 [[nodiscard]] std::variant<EnvironmentSlotWrites, EnvironmentFrameError>
 AnalyzeEnvironmentSlotWrites(const ExceptionFlow&, const EnvironmentFrames&,

@@ -65,7 +65,9 @@ struct EnvironmentFrameSelectionAlignment {
   std::span<const EnvironmentFrameAllocationPair> allocations;
   std::span<const EnvironmentFrameJoinPair> joins;
 };
-enum class EnvironmentFrameAccessKind { kRead, kWrite };
+// Private-name operations read their name cell even when mutating an object.
+// They are separate from ordinary lexical values and source binding reads.
+enum class EnvironmentFrameAccessKind { kRead, kWrite, kPrivateName };
 struct EnvironmentFrameCellAccess {
   EnvironmentFrameAccessKind kind;
   LexicalAddress address;
@@ -76,7 +78,7 @@ struct EnvironmentFrameCellAccess {
 };
 enum class EnvironmentFrameObserver {
   kCreateFunction, kCreateClass, kCreateObject, kCreateArray, kAwait, kYield,
-  kCurrentEnvironment, kDebugger
+  kCurrentEnvironment, kDebugger, kCreatePrivateNames
 };
 // A Sendable class read selects an ancestor without addressing a lexical slot.
 using EnvironmentFrameOperation = std::variant<EnvironmentFrameCellAccess, EnvironmentFrameObserver,
