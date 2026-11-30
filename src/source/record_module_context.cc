@@ -26,7 +26,7 @@ RecordModuleResult ReadRecordModuleContext(
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     abc::FilePackaging packaging, RecordModuleBudget budget,
     const BundleSourceEntry* bundle_entry,
-    std::optional<std::string_view> runtime_descriptor) {
+    abc::BundleDescriptor descriptor) {
   abc::AttributeResult parsed;
   switch (packaging) {
     case abc::FilePackaging::kMerged:
@@ -49,7 +49,7 @@ RecordModuleResult ReadRecordModuleContext(
         // Auxiliary records do not inherit the entry's module or flags.
         return RecordModuleContext(file, record.offset, {});
       }
-      parsed = abc::ReadBundleRecordAttributes(file, header, index, runtime_descriptor, budget.names);
+      parsed = abc::ReadBundleRecordAttributes(file, header, index, descriptor, budget.names);
       break;
     }
   }

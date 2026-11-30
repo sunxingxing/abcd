@@ -6,9 +6,9 @@ Reference: the pinned OpenHarmony-v7.0-Release runtime's
 historical runtime semantics.
 
 `ReadBundleRecordAttributes` discovers the single runtime entry record from
-local classes in file order. Its caller must establish bundle packaging and
-provide the exact descriptor passed to the runtime constructor. A host corpus
-path is not evidence of that descriptor.
+local classes in file order. Its caller establishes bundle packaging and supplies
+any known loader descriptor facts. A relocated host path cannot establish
+what the runtime compared.
 
 - `L_ESModuleRecord;` supplies field values while the module remains absent.
   The outer condition is evaluated once per class, not once per field.
@@ -16,6 +16,14 @@ path is not evidence of that descriptor.
   the module value; the callback's return does not stop field enumeration.
 - The pinned comparison takes utf16_length bytes of the raw MUTF-8 name.
   Unicode normalization or decoded-string comparison would change behavior.
+- A normal buffer opened with no filename receives a decimal memory-hash
+  descriptor. `PathHelper::NormalizePath` preserves the empty filename,
+  `JSPandaFileManager::LoadJSPandaFile` takes its descriptor from `File::GetFilename`,
+  and `OpenPandaFileFromMemory` supplies `std::to_string(std::hash<void *>{}(mem))`.
+  If an inspected field's comparison key contains a nondigit or is empty,
+  the equality check is false for every address. The reader conservatively
+  requires an exact descriptor if an inspected nonempty key consists entirely
+  of digits. This proof makes no assumption about the actual memory address.
 - UINT32_MAX clears the module pointer. Later classes may then supply it.
 - `L_CommonJsRecord;`, `isSharedModule`, and `L_HasTopLevelAwait;` supply the
   respective flags. The shared marker intentionally has no descriptor wrapper.
@@ -26,12 +34,23 @@ path is not evidence of that descriptor.
 Complexity is linear in records and inspected field-name bytes, plus logarithmic
 regional lookup for word-encoded fields. No method bodies are loaded.
 
-Unit coverage includes overwrite order, descriptor exclusion even for a missing
-value, sentinel reset, later-class selection, early selected-class retention,
-flags, unsupported profiles, bad names and owner mismatch. The corpus CLI now
-uses this reader for bundle files. When a module class carries fields, it
-requires `--bundle-descriptor VALUE` before MANIFEST; the value applies to all
-bundle files selected by that invocation. Without module fields, no descriptor
-can affect discovery, so no option is required. Descriptor provenance remains
-the caller's responsibility. Integration tests exercise missing, valid and
-invalid descriptor selections as well as descriptor-independent bundles.
+`abc_structure` accepts an exact loader descriptor via `--bundle-descriptor VALUE`
+or the pinned unnamed-buffer premise via `--bundle-anonymous-buffer`. Omit the
+options when no loader fact is available. A nonempty module class then requires
+descriptor evidence. The corpus inspection CLI accepts an exact descriptor
+before MANIFEST and applies it to all selected Bundle files. The options leave
+merged-record discovery independent of the descriptor.
+
+The public ArkUI `ExecuteCustomTitleAbc` reads bytes from the system file or
+linked default and calls `ExecuteJs` without passing the file name. The
+declarative engine forwards those bytes to `EvaluateJsCode`, whose default
+filename is empty. This is one way to establish the premise at the host boundary.
+[ArkUI loader](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/core/components_ng/pattern/container_modal/container_modal_utils.cpp#L25-L62)
+[Declarative engine](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/declarative_frontend/engine/jsi/jsi_declarative_engine.cpp#L1917-L1926)
+[Runtime interface](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/js_frontend/engine/jsi/js_runtime.h)
+
+Unit coverage includes competing exact descriptors, a decimal-key collision,
+descriptor exclusion even for a missing value, sentinel reset, later-class
+selection, early selected-class retention, flags, unsupported profiles, bad
+names and owner mismatch. The integration test checks missing, exact, and
+unnamed-buffer premises on independent O0/O2 compiler outputs.

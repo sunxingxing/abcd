@@ -69,7 +69,7 @@ class RecordModuleContext {
   ReadRecordModuleContext(const corpus::AbcFile&, const abc::Header&,
                           const abc::MetadataIndex&, const abc::RecordInfo&,
                           abc::FilePackaging, RecordModuleBudget,
-                          const BundleSourceEntry*, std::optional<std::string_view>);
+                          const BundleSourceEntry*, abc::BundleDescriptor);
   RecordModuleContext(const corpus::AbcFile& file, abc::EntityOffset record,
                       std::shared_ptr<const abc::ModuleInfo> module, bool ordinary_synchronous = false,
                       abc::RecordAttributes attributes = {})
@@ -91,7 +91,7 @@ using RecordModuleResult =
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     abc::FilePackaging packaging, RecordModuleBudget budget = {},
     const BundleSourceEntry* bundle_entry = nullptr,
-    std::optional<std::string_view> runtime_descriptor = {});
+    abc::BundleDescriptor descriptor = {});
 
 }  // namespace abcd::source
 

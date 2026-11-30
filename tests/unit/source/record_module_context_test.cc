@@ -159,7 +159,7 @@ int main() {
   auxiliary.offset = {kRecord + 1};
   bundle.records.push_back(auxiliary);
   auto read_bundle = [&](const auto& owner, const auto& entry,
-                         std::optional<std::string_view> descriptor = {}) {
+                         abc::BundleDescriptor descriptor = {}) {
     return source::ReadRecordModuleContext(file, header, bundle, owner,
         abc::FilePackaging::kBundle, {}, &entry, descriptor);
   };
@@ -184,6 +184,11 @@ int main() {
   const auto bundle_module = read_bundle(entry_record, bundle_entry, "bundle.abc");
   Check(std::get<source::RecordModuleContext>(bundle_module)
             .ForOwner(file, entry_record.offset)->requests[0].value == kRequest);
+  const auto unnamed = read_bundle(entry_record, bundle_entry, abc::AnonymousBundleBuffer{});
+  Check(std::get<source::RecordModuleContext>(unnamed)
+            .ForOwner(file, entry_record.offset)->requests[0].value == kRequest);
+  const auto unnamed_auxiliary = read_bundle(module_record, bundle_entry, abc::AnonymousBundleBuffer{});
+  Check(!std::get<source::RecordModuleContext>(unnamed_auxiliary).ForOwner(file, module_record.offset));
   const auto excluded = read_bundle(entry_record, bundle_entry, "./dependency.mjs");
   Check(!std::get<source::RecordModuleContext>(excluded).ForOwner(file, entry_record.offset));
 

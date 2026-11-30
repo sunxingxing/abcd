@@ -283,7 +283,8 @@ struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> enti
 int Export(const std::filesystem::path& input,
            const std::filesystem::path& output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
-           std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary) {
+           std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
+           abc::BundleDescriptor bundle_descriptor) {
   const auto started = ExportClock::now();
   // The value-tree route is the only source route; without it only record
   // structure and declarations are exported.
@@ -348,7 +349,8 @@ int Export(const std::filesystem::path& input,
     const auto record = std::lower_bound(index->records.begin(), index->records.end(), *bundle_owner,
         [](const auto& record, auto offset) { return record.offset < offset; });
     if (record != index->records.end() && record->offset == *bundle_owner)
-      bundle_context = source::ReadRecordModuleContext(file, *header, *index, *record, *packaging, {}, &*bundle_entry);
+      bundle_context = source::ReadRecordModuleContext(file, *header, *index, *record, *packaging,
+          {}, &*bundle_entry, bundle_descriptor);
     if (const auto code = process_failed(bundle_owner->value)) return *code;
   }
   const abc::RecordAttributes auxiliary_bundle_attributes{};
@@ -797,6 +799,7 @@ int main(int argc, char** argv) {
   bool valid = argc >= 3 && !removed;
   std::optional<unsigned> requested_workers;
   Shard shard;
+  abc::BundleDescriptor bundle_descriptor;
   std::optional<abc::EntityOffset> performance_method;
   unsigned shards = 0;
   bool performance_summary = false;
@@ -817,6 +820,18 @@ int main(int argc, char** argv) {
       continue;
     }
     if (option == "--language-source") { ++source; continue; }
+    if (std::holds_alternative<std::monostate>(bundle_descriptor)) {
+      if (option == "--bundle-anonymous-buffer") {
+        bundle_descriptor = abc::AnonymousBundleBuffer{};
+        continue;
+      }
+      if (option == "--bundle-descriptor" && i + 1 < argc) {
+        const std::string_view descriptor{argv[++i]};
+        valid = !descriptor.empty();
+        bundle_descriptor = descriptor;
+        continue;
+      }
+    }
     if (option == "--shard" && i + 1 < argc) {
       const std::string_view value{argv[++i]};
       const auto slash = value.find('/');
@@ -858,7 +873,7 @@ int main(int argc, char** argv) {
   if (!valid || modes > 1 || source > 1 || shards > 1 ||
       (performance_summary && performance_method) ||
       ((source || performance_method || performance_summary) && mode != SourceMode::kValueTree)) {
-    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary]\n"
+    std::cerr << "usage: abc_structure INPUT.abc OUTPUT_DIR [--debug-artifacts] [--value-source [--language-source]] [--workers 1..8] [--shard K/N] [--entities FILE] [--performance-method ID | --performance-summary] [--bundle-descriptor VALUE | --bundle-anonymous-buffer]\n"
                  "  default export writes source files only; --debug-artifacts enables structure, manifest and maps; --language-source is an alias\n";
     if (removed) tools::ReportRemovedSourceOption(std::cerr, *removed);
     return Fail(ExportError::kArguments);
@@ -873,7 +888,8 @@ int main(int argc, char** argv) {
   try {
     const auto workers = requested_workers.value_or(std::clamp(std::thread::hardware_concurrency(),
                                                                1u, tools::kMaxRecordWorkers));
-    return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method, workers, performance_summary);
+    return Export(argv[1], argv[2], mode, contract, limit, debug_artifacts, shard, performance_method, workers,
+        performance_summary, bundle_descriptor);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return EXIT_FAILURE;

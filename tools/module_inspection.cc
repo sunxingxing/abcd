@@ -117,7 +117,8 @@ ModuleCounts InspectModules(const corpus::AbcFile& file,
   };
   if (std::get<abc::FilePackaging>(packaging) == abc::FilePackaging::kBundle) {
     ++counts.bundle_files;
-    const auto attributes = abc::ReadBundleRecordAttributes(file, header, index, bundle_descriptor);
+    const auto attributes = abc::ReadBundleRecordAttributes(file, header, index,
+        bundle_descriptor ? abc::BundleDescriptor{*bundle_descriptor} : abc::BundleDescriptor{});
     if (const auto* failure = std::get_if<abc::AttributeFailure>(&attributes);
         failure && failure->kind == abc::AttributeError::kDescriptorRequired) {
       fail(ModuleFault::kDescriptorRequired, failure->field, 0);
