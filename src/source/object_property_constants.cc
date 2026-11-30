@@ -40,7 +40,7 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
                                    TreeCheckBudget& budget) {
   if (evaluation.object_definitions.empty()) return;
   const auto* plan = constants.object_descriptors;
-  Require(plan && plan->revision == graph.revision &&
+  Require(plan && plan->MatchesConstants(graph) &&
           plan->sites.size() == evaluation.object_definitions.size() &&
           constants.object_keys.size() == plan->state.properties.size() &&
           constants.operations.size() == graph.ops.size() &&

@@ -14,6 +14,39 @@ AccessorDefinition Setter(std::uint32_t n) { return {{}, analysis::OpId{n}}; }
 ObjectDescriptorState Fold(std::span<const ObjectDescriptorUpdate> updates) {
   return std::get<ObjectDescriptorState>(FoldObjectDescriptors(updates));
 }
+void CheckResidualBufferIdentity() {
+  analysis::ValueProgram original;
+  original.revision = {1};
+  original.cfg_revision = {1};
+  original.origins.push_back({{}, {12}});
+  original.ops.push_back({.operation = analysis::ValueObjectAllocation{abc::PoolIndex{1}}});
+  ObjectDescriptorPlan plan;
+  plan.revision = original.revision;
+  plan.cfg_revision = original.cfg_revision;
+  plan.buffers.push_back({{}, ObjectBuffer{}});
+
+  auto residual = original;
+  ++residual.revision.value;
+  ++residual.cfg_revision.value;
+  test::Check(plan.MatchesConstants(original) && !plan.MatchesConstants(residual));
+
+  auto& op = residual.ops.front();
+  auto& buffer = std::get<analysis::ValueObjectAllocation>(op.operation);
+  buffer.literal = abc::PoolIndex{2};
+  test::Check(!plan.BindResidualConstants(original, residual));
+  buffer.literal = abc::PoolIndex{1};
+  op.life = analysis::ValueLife::kRemoved;
+  test::Check(!plan.BindResidualConstants(original, residual));
+  op.life = analysis::ValueLife::kLive;
+  ++residual.origins.front().pc.value;
+  test::Check(!plan.BindResidualConstants(original, residual));
+  --residual.origins.front().pc.value;
+
+  test::Check(plan.BindResidualConstants(original, residual));
+  test::Check(plan.MatchesConstants(residual) && plan.revision == original.revision);
+  ++residual.cfg_revision.value;
+  test::Check(!plan.MatchesConstants(residual));
+}
 void CheckStagedDescriptorKeys() {
   const std::array<std::u16string, 3> names{u"retained", u"replaced", u"accessor"};
   const std::array<ExpressionConstant, 4> operations{
@@ -174,6 +207,7 @@ std::uint64_t Scale(std::uint32_t count) {
 }  // namespace
 int main() {
   Cases();
+  CheckResidualBufferIdentity();
   CheckStagedDescriptorKeys();
   const auto empty = Fold({});
   test::Check(empty.properties.empty() && empty.events.empty());

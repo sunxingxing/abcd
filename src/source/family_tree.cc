@@ -1985,6 +1985,11 @@ class FamilyTrees {
       // passed off as the original input-correspondence graph.
       Admit(body.AllocatedBytes(), 1);
       const auto& residual = body.Graph();
+      if (auto& descriptors = member.object_descriptors) {
+        Step(descriptors->buffers.size());
+        if (!descriptors->BindResidualConstants(values.graph, residual))
+          throw FamilyTreeFailure{member_, SyntaxResolutionFailure{TreeConstantError::kObjectLiteral}};
+      }
       Step(residual.blocks.size()); Step(residual.edges.size()); Step(residual.ops.size());
       Step(residual.values.size()); Step(residual.uses.size()); Step(residual.origins.size());
       Step(residual.exceptional_exits.size()); Step(residual.input.sites.size()); Step(residual.input.values.size());

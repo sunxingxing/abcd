@@ -979,7 +979,8 @@ class FamilyReader {
   void ObjectDescriptors(FileFamilyMember& member) {
     const auto& graph = member.function.Graph();
     if (member.object_descriptors) {
-      Require(member.object_descriptors->revision == graph.revision && member.object_contexts &&
+      Require(member.object_descriptors->revision == graph.revision &&
+          member.object_descriptors->cfg_revision == graph.cfg_revision && member.object_contexts &&
           member.object_contexts->revision == graph.revision, Error::kOccurrence);
       return;
     }

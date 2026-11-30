@@ -49,7 +49,9 @@ class Reader {
                            const MethodConstants& constants) {
     if (!abc::HasPinnedRuntimeSemantics(constants.header.profile))
       Fail(Error::kInput);
-    ObjectDescriptorPlan result{graph.revision};
+    ObjectDescriptorPlan result;
+    result.revision = graph.revision;
+    result.cfg_revision = graph.cfg_revision;
     auto found =
         Take(FindMemberDefinitions(graph, DefinitionReceiver::kObject, left_));
     Admit(found.allocated_bytes);
@@ -175,6 +177,37 @@ class Reader {
   analysis::SemanticBudget initial_, left_;
 };
 }  // namespace
+bool ObjectDescriptorPlan::BindResidualConstants(const analysis::ValueProgram& original,
+    const analysis::ValueProgram& residual) {
+  if (original.revision != revision || original.cfg_revision != cfg_revision) return false;
+  for (const auto& entry : buffers) {
+    const auto allocation = [&](const analysis::ValueProgram& graph) -> const analysis::ValueOp* {
+      if (entry.allocation.value >= graph.ops.size()) return nullptr;
+      const auto& op = graph.ops[entry.allocation.value];
+      if (op.life != analysis::ValueLife::kLive || op.origin.value >= graph.origins.size()) return nullptr;
+      return &op;
+    };
+    const auto* before = allocation(original);
+    const auto* after = allocation(residual);
+    if (!before || !after) return false;
+    const auto* old_buffer = std::get_if<analysis::ValueObjectAllocation>(&before->operation);
+    const auto* new_buffer = std::get_if<analysis::ValueObjectAllocation>(&after->operation);
+    if (!old_buffer || !new_buffer || *old_buffer != *new_buffer ||
+        entry.buffer.has_value() != new_buffer->literal.has_value()) return false;
+    const auto& old_site = original.origins[before->origin.value];
+    const auto& new_site = residual.origins[after->origin.value];
+    if (old_site.site != new_site.site || old_site.pc != new_site.pc ||
+        old_site.original != new_site.original || old_site.disposition != new_site.disposition) return false;
+  }
+  residual_revision_.emplace(residual.revision, residual.cfg_revision);
+  return true;
+}
+
+bool ObjectDescriptorPlan::MatchesConstants(const analysis::ValueProgram& graph) const {
+  return (graph.revision == revision && graph.cfg_revision == cfg_revision) ||
+      residual_revision_ == std::pair{graph.revision, graph.cfg_revision};
+}
+
 std::variant<ObjectDescriptorPlan, ObjectDescriptorReadFailure>
 ReadObjectDescriptors(const analysis::ValueProgram& graph,
                       const MethodConstants& constants,

@@ -170,7 +170,7 @@ class ConstantResolver {
     }
   }
   void AppendObjectKeys(const ObjectDescriptorPlan& descriptors) {
-    if (descriptors.revision != graph_.revision) throw Error::kObjectLiteral;
+    if (!descriptors.MatchesConstants(graph_)) throw Error::kObjectLiteral;
     const auto count = descriptors.state.properties.size();
     constexpr auto kMaxNameId = std::numeric_limits<std::uint32_t>::max();
     if (result_.names.size() > kMaxNameId || count > kMaxNameId - result_.names.size())

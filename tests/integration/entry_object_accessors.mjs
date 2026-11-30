@@ -47,6 +47,14 @@ export function conditionalMixed(holder, flag, select, left, right) {
     ? { get id() { return this.type; }, type: -1, params: [left()] }
     : { get id() { return this.type; }, type: -2, params: [right()] });
 }
+export function defaultedBox(start = 7) {
+  return {
+    get value() { return this.stored; },
+    set value(next) { this.stored = next; },
+    get doubled() { return this.value * 2; },
+    stored: start
+  };
+}
 `;
 const scriptSource = `
 "use strict";
@@ -72,7 +80,7 @@ function descriptors(box, hasReadonly) {
   return value;
 }
 
-function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed }) {
+function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed, defaultedBox }) {
   assert.equal(initialized, 12);
   const value = descriptors(box, true);
   const other = { head: 7 };
@@ -87,6 +95,20 @@ function verifyModule({ box, initialized, replacement, mixed, inlineMixed, condi
   assert.equal(replacement.value, 2);
   replacement.value = 9;
   assert.equal(replacement.value, 9);
+
+  assert.equal(defaultedBox.length, 0);
+  for (const input of [undefined, null, 11]) {
+    const value = defaultedBox(input);
+    assert.deepEqual(Object.keys(value), ["value", "doubled", "stored"]);
+    const pair = Object.getOwnPropertyDescriptor(value, "value");
+    assert.equal(pair.get.name, "get value");
+    assert.equal(pair.set.name, "set value");
+    assert.equal(pair.enumerable, true);
+    assert.equal(pair.configurable, true);
+    assert.equal(value.value, input === undefined ? 7 : input);
+    Reflect.apply(pair.set, value, [21]);
+    assert.equal(value.doubled, 42);
+  }
 
   for (const select of [true, false]) {
     const log = [];

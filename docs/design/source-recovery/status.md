@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 第 95 个文件的 `securityDialog`（2026-12-01）
+
+- **首个失败事实。** 记录 `82254` 的箭头回调 `82836` 在 PC 26 分配
+  `id` 带访问器占位的对象。四个缓冲均可正常解码。默认参数投影把值图和
+  控制图更新到版本 2，访问器计划仍持有版本 1。隔离探针确认分配、安装、
+  安装顺序均保留，失败发生在 `AppendObjectKeys` 的常量版本检查。
+- **共性与适用范围。** `ObjectDescriptorPlan` 的原始安装投影仍只属于原图。
+  默认参数投影交接时核对仍存活的分配、字面量池槽和原始操作来源，只允许
+  对应的常量跨入正文版本。新图继续由现有求值计划及独立语义校验核对成员
+  发现、安装走廊、属性顺序和源码对应。模块中的闭包和类成员共用家族默认
+  参数入口。无新图、图副本、支配求解或描述符重建，额外检查按
+  需要交接的分配数线性增长。
+- **等价与反例。** `entry_object_accessors.mjs` 新增独立 es2abc O0/O2
+  夹具，两种优化级别都通过既有源码导出，覆盖默认值、显式 `null`、属性
+  枚举顺序、getter/setter 描述符以及 getter 对已更新值的观察。原引擎的
+  夹具在常量版本处复现拒绝。原生校验拒绝更换池槽、移除分配、更换原始位置
+  及借用错误的 CFG 版本。不满足既有安装走廊的语句仍由原生义务拒绝。
+- **匹配验证。** 第 95 个文件现为 62 完整、10 仅结构，旧 61 份源码
+  逐字节一致。62 份源码在调试 1/8 worker 和正式 8 worker 间逐字节一致，
+  新增源码通过 Node 语法检查。限定旧 61 条，所有阶段调用次数相同。整
+  文件投影构建由 2,748 增至 2,903，关闭入口、关闭求解和端口求解维持
+  26、22、4。1 worker 定向耗时 0.981→1.009 秒，候选 8 worker 耗时
+  0.624 秒、峰值 RSS 88,817,664 字节。Release 定向 CTest 11/11，另跑
+  访问器和两组默认参数编译回归。`object_buffer_test` 仍有旧测试调用签名
+  不匹配，原生反例放在通过的 `object_descriptors_test` 中。未重跑全量
+  语料或 Ark VM 差分。
+
+[隔离首次诊断](../../../artifacts/build/release/repo095-object/revision.log) ·
+[匹配导出与阶段计数](../../../artifacts/build/release/repo095-object/compare.log) ·
+[定向 CTest](../../../artifacts/build/release/repo095-object/ctest-final.log) ·
+[源码与完整状态](../../../artifacts/decompile/repo-dynamic-095-object-descriptors/after/manifest.json)
+
 ## 外部动态语料 · f0912 记录 `53303` 的类初始化所有者（2026-12-01）
 
 - **首个失败事实。** `gift_center` 的模块入口 `53952` 在 PC 85 创建

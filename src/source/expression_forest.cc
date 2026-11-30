@@ -1059,7 +1059,7 @@ class ForestBuilder {
   void PrepareObjectDescriptors() {
     if (evaluation_.object_definitions.empty()) return;
     const auto* plan = constants_.object_descriptors;
-    Require(plan && plan->revision == graph_.revision &&
+    Require(plan && plan->MatchesConstants(graph_) &&
         plan->sites.size() == evaluation_.object_definitions.size() &&
         constants_.object_keys.size() == plan->state.properties.size(), Error::kOwnership);
     for (std::size_t i = 0; i < plan->sites.size(); ++i) {
