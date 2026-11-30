@@ -4,7 +4,13 @@
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/environment_slot_writes.h"
 
+namespace abcd::abc { class MethodLookup; }
 namespace abcd::source {
+struct MethodConstants;
+struct CleanupCaptureContext {
+  const MethodConstants& constants;
+  const abc::MethodLookup& methods;
+};
 struct CleanupPop {
   analysis::InstructionId instruction;
   analysis::InstructionId allocation;
@@ -74,7 +80,7 @@ class EnvironmentCleanup {
   EnvironmentCleanup& operator=(EnvironmentCleanup&&) noexcept = default;
   static std::variant<EnvironmentCleanup, CleanupFailure> Build(
       const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
-      analysis::SemanticBudget = {});
+      analysis::SemanticBudget = {}, const CleanupCaptureContext* = nullptr);
   std::span<const CleanupHandler> Handlers() const { return handlers_; }
   const analysis::ExceptionDispatch& Dispatch() const { return dispatch_; }
   bool Matches(abc::ProfileId profile, const abc::FrameLayout& frame) const {
@@ -85,6 +91,9 @@ class EnvironmentCleanup {
   std::span<const analysis::InstructionId> Moves() const { return moves_; }
   const PrivateNamePreparation* PrivateNamesAt(abc::CodeOffset) const;
   std::span<const PrivateClassDirectUse> PrivateClassUsesAt(abc::CodeOffset) const;
+  // Covers indirect lexical writes only. Direct stores, other installations,
+  // and the first execution of class members have independent proofs.
+  bool CapturesPreserve(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   std::size_t AllocatedBytes() const { return bytes_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -98,6 +107,11 @@ class EnvironmentCleanup {
   std::vector<analysis::InstructionId> moves_;
   std::vector<PrivateNamePreparation> private_names_;
   std::vector<PrivateClassDirectUse> direct_class_uses_;
+  // The optional allocation is absent for a write with an unresolved owner.
+  using CapturedWrite = std::pair<std::optional<abc::CodeOffset>, std::uint16_t>;
+  std::uint64_t PrepareCapturedWrites(const abc::MethodBody&, const analysis::ExceptionFlow&,
+      const analysis::EnvironmentFrames&, const CleanupCaptureContext&, analysis::SemanticBudget);
+  std::optional<std::vector<CapturedWrite>> captured_writes_;
   std::size_t bytes_ = 0;
   std::uint64_t work_ = 0;
 };

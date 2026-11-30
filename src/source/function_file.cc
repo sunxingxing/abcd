@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
+#include "abcd/source/method_context.h"
 #include "../abc/metadata_cursor.h"
 #include "class_prototype.h"
 #include "tree_checks.h"
@@ -307,7 +308,11 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           modules->GlobalScriptOwner(file, method.owner_offset);
       if (owner || (!module_cleanup && !script_cleanup) || frame.parameters ||
           method.name != abc::kDefaultEntryMethod) throw Error::kIdentity;
-      auto projected = CleanupBody::Project(body,header.profile,frame,{bytes,budget.work});
+      const MethodConstants constants(file, header, index, method.offset, {});
+      std::optional<CleanupCaptureContext> captures;
+      if (module_cleanup && lookup) captures.emplace(constants, *lookup);
+      auto projected = CleanupBody::Project(body,header.profile,frame,{bytes,budget.work},
+          captures ? &*captures : nullptr);
       if (const auto* failure = std::get_if<CleanupFailure>(&projected)) return FunctionFileFailure{*failure};
       cleanup.emplace(std::get<CleanupBody>(std::move(projected)));
       admit(cleanup->AllocatedBytes(),1);
@@ -367,6 +372,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         if (window) {
           input_budget.work -= std::min<std::uint64_t>(input_budget.work,body.instructions.size());
           prefix = ProjectRecordPrefix(body,*cleanup,*site,input_budget);
+          if (prefix) prefix->private_slots_preserved_by_captures = cleanup->Proof().CapturesPreserve(*site, *window);
           if (prefix && lookup && site->retained_member &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
             auto fields = ReadPrivateFieldInitialization(file, header, index, *lookup, method,

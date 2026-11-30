@@ -13,7 +13,8 @@ class CleanupBody {
   CleanupBody(CleanupBody&&) noexcept = default;
   CleanupBody& operator=(CleanupBody&&) noexcept = default;
   static std::variant<CleanupBody, CleanupFailure> Project(abc::MethodBody&,
-      abc::ProfileId, const abc::FrameLayout&, analysis::SemanticBudget = {});
+      abc::ProfileId, const abc::FrameLayout&, analysis::SemanticBudget = {},
+      const CleanupCaptureContext* = nullptr);
   [[nodiscard]] std::variant<std::vector<EnvironmentCleanupSite>, CleanupError> Sites(
       std::size_t remaining_bytes, std::optional<abc::CodeOffset> before = {}) const;
   const abc::MethodBody& Original() const { return original_; }

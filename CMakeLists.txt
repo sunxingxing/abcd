@@ -1860,6 +1860,7 @@ if(BUILD_TESTING)
     add_test(NAME private_record_prefix_source_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/private_record_prefix.py"
       $<TARGET_FILE:abc_structure>
+      $<TARGET_FILE:environment_cleanup_test>
       "${CMAKE_CURRENT_BINARY_DIR}/private-record-prefix")
     add_test(NAME class_initializer_independent_owners_source_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"

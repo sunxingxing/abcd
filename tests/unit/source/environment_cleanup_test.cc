@@ -383,6 +383,23 @@ int main(int argc, char** argv) {
       }
       return 0;
     }
+    if (argc == 4 && std::string_view(argv[3]) == "private-captures") {
+      const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+      const MethodConstants constants(*file, header, index, method->offset, {});
+      const CleanupCaptureContext captures{constants, lookup};
+      const auto proof = EnvironmentCleanup::Build(body, header.profile, frame, {}, &captures);
+      const auto& cleanup = std::get<EnvironmentCleanup>(proof);
+      for (const auto& instruction : body.instructions) {
+        const auto* site = cleanup.PrivateNamesAt(instruction.offset);
+        if (!site) continue;
+        std::cout << site->installation.value;
+        for (std::uint16_t slot = 0; slot < site->allocation.slots; ++slot)
+          if (cleanup.CapturesPreserve(*site, analysis::PrivateNameWindow{{slot}, 1, 0, {}}))
+            std::cout << ' ' << slot;
+        std::cout << '\n';
+      }
+      return 0;
+    }
     const auto proof = EnvironmentCleanup::Build(body,header.profile,frame);
     test::Check(std::holds_alternative<EnvironmentCleanup>(proof));
     const auto& cleanup = std::get<EnvironmentCleanup>(proof);
