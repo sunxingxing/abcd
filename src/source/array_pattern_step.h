@@ -19,10 +19,17 @@ struct ArrayStepInput {
   ArrayPatternAliases aliases;
 };
 
+struct ArrayStepResultCopy {
+  std::size_t instruction;
+  abc::RegisterId target, source;
+};
 struct ArrayStepProof {
   // One existing StoreAccumulator site, when the step itself binds the value.
   std::optional<std::size_t> binding;
   bool accumulator_value = false;
+  // Order is the retained physical instruction order. Every copy is fed by
+  // the direct binding or by an earlier copy of exactly the same step value.
+  std::vector<ArrayStepResultCopy> result_copies;
   std::vector<abc::RegisterId> removed_writes;
   std::vector<abc::RegisterId> normal_writes;
   // The enclosing handler must read one of these values before any close.

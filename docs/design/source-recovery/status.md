@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 固定解构的正常续接搬运（2026-12-01）
+
+- 同一 `stateMgmt.abc` record `98078` 的方法 `141740`
+  `recordDependenciesForProp` 第一处分歧在 PC 455。取到元素直接去下一步
+  的 PC 481，耗尽路径先经过 PC 479 的纯搬运再进入同一步。原边界将
+  PC 479 当作唯一正常出口，拒绝已走到 PC 481 的路径。
+- 正常出口通过原异常分发确定下一受保护步骤。沿现有 Step 回放继续到该
+  续接并检查所有终态。两条路径写给活跃 v6 的值都等于本步的元素或
+  `undefined`。共用退出活跃性选择实际需要保留的原寄存器复制及其来源，
+  保持异常快照、指令位置和原始 PC，不增加图构建。
+- 9 份固定数组夹具和 f0823、f0857、f0972–f0974 的 360 份既有源码
+  逐字节一致，23 个阶段调用和校验计数一致。Release 定向回归 6 项
+  通过。已编译 pair 夹具的正常支路变异在旧版拒绝，在候选版通过，且
+  保留原搬运的源 PC。只改耗尽支路的搬运来源后，活跃目标不同，继续
+  拒绝。API 12/18/24 的 SDK O2 条件赋值夹具在同一回放位置获得等价
+  搬运证明；它们仍有下游赋值与异常快照义务，未作为完整源码证据。
+- f0975 的 1/8 worker 均为 3 条仅结构、1 条拒绝。墙钟 0.431/0.428
+  秒，峰值 RSS 131,284,992/131,219,456 字节。首拒绝推进到方法
+  `132222` 的 `PhasedMethodError::kResourceLimit`。随着准备到更晚的方法，
+  该文件的关闭入口调用为 122→147，关闭求解为 100→126。当前不把
+  累积文件配额拒绝计为单个方法独立超限。继续核对保留的族成员状态。
+
+[设计](array-patterns.md#optimized-iteratorstep-and-iteratorclose) ·
+[定向回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-fixed-ctest.log) ·
+[原始回放](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-fixed-141740-stage4.err) ·
+[对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-fixed-compare-production.log)
+
 ## 仓库动态语料 · `yocto-queue` 私有字段声明片段（2026-12-01）
 
 - `yocto-queue` 的部分源码现在保留三条私有字段声明 `#field0;`、`#field1;`

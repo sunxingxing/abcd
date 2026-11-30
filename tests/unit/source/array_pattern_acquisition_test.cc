@@ -245,6 +245,7 @@ void Acquisition(const char* path) {
     return region.offset <= protected_pc && protected_pc.value < region.offset.value + region.length;
   });
   Check(first_step != body.tries.end());
+  const auto first_step_index = static_cast<std::size_t>(first_step - body.tries.begin());
   const auto bypass = std::lower_bound(body.instructions.begin(), body.instructions.end(),
       abc::CodeOffset{first_step->offset.value + first_step->length},
       [](const auto& site, auto pc) { return site.offset < pc; });
@@ -261,6 +262,47 @@ void Acquisition(const char* path) {
   body = with_replayed_step;
   InsertStepJoin(body, join, test::Body({op, slot_pair(kUnused, kUnused),
       static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), kOther}));
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+
+  body = with_replayed_step;
+  const auto at = [&](abc::CodeOffset pc) {
+    const auto pos = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
+        [](const auto& site, auto key) { return site.offset < key; });
+    Check(pos != body.instructions.end() && pos->offset == pc);
+    return pos;
+  };
+  const auto& first = body.tries[first_step_index];
+  const auto end_first_step = at({first.offset.value + first.length});
+  const auto filled = std::find_if(at(first.offset), end_first_step, [&](const auto& site) {
+    return !site.decoded.conditional && site.branch_target == join;
+  });
+  Check(filled != end_first_step && (filled - 1)->decoded.opcode == abc::Opcode::kSTA_V8);
+  Check((end_first_step - 1)->decoded.opcode == abc::Opcode::kLDUNDEFINED);
+  const auto filled_jump = filled->offset;
+  const auto exhausted = (end_first_step - 1)->offset;
+  const auto next_step_offset = (at(join) + 1)->offset;
+  const auto sta = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  const auto undefined = static_cast<std::uint8_t>(abc::Opcode::kLDUNDEFINED);
+  (filled - 1)->decoded.operands[0].raw_bits = kUnused;
+  InsertStepJoin(body, exhausted, test::Body({undefined, sta, kUnused}));
+  InsertStepJoin(body, filled_jump, test::Body({op, slot_pair(kFirst, kUnused)}));
+  const auto& jump = at(filled_jump)->decoded;
+  auto& branch = *(at(filled_jump) + 1);
+  Check(branch.branch_target && branch.decoded.opcode == abc::Opcode::kJMP_IMM8);
+  const auto exhausted_join = at(*branch.branch_target);
+  Check(exhausted_join->decoded.opcode == abc::Opcode::kSTA_V8);
+  exhausted_join->decoded = jump;
+  // Both routes carry the same yielded value or undefined, but only one
+  // route executes the copy at the canonical join before the next Step.
+  const auto added_size = exhausted_join->offset.value - join.value;
+  const auto shifted_next = abc::CodeOffset{next_step_offset.value + added_size};
+  Check(std::ranges::find(body.tries, shifted_next, &abc::TryRegion::offset) != body.tries.end());
+  branch.branch_target = shifted_next;
+  branch.decoded.branch_delta = static_cast<std::int64_t>(shifted_next.value) - branch.offset.value;
+  const auto split = std::get<source::ArrayPatternBody>(fold());
+  Check(split.sites.size() == original.sites.size() && split.folds.front().end.value == end.value + added_size);
+  Check(std::ranges::find(split.source_pcs, filled_jump) != split.source_pcs.end());
+  exhausted_join->decoded.operands[1].raw_bits = kOther;
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 
