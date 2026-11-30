@@ -16,9 +16,15 @@ using namespace analysis;
 struct Unproved {};
 void Require(bool condition) { if (!condition) throw Unproved{}; }
 
-enum class Value : std::uint8_t {
-  kUnknown, kIterator, kNext, kResult, kUndefined, kFalse, kTrue,
+enum class Kind : std::uint8_t {
+  kExternal, kUnknown, kIterator, kNext, kResult, kUndefined, kFalse, kTrue,
   kFalsyDone, kTruthyDone, kElement, kException
+};
+struct Value {
+  Kind kind;
+  abc::RegisterId origin{};
+  bool operator==(const Value&) const = default;
+  bool operator==(Kind other) const { return kind == other; }
 };
 enum class Event : std::uint8_t { kNext, kObject, kDone, kValue, kEnd };
 constexpr std::array kEvents{Event::kNext, Event::kObject, Event::kDone, Event::kValue, Event::kEnd};
@@ -29,10 +35,10 @@ struct Scenario {
 };
 
 bool Truth(Value value) {
-  switch (value) {
-    case Value::kUndefined: case Value::kFalse: case Value::kFalsyDone:
+  switch (value.kind) {
+    case Kind::kUndefined: case Kind::kFalse: case Kind::kFalsyDone:
       return false;
-    case Value::kTrue: case Value::kTruthyDone:
+    case Kind::kTrue: case Kind::kTruthyDone:
       return true;
     default: throw Unproved{};
   }
@@ -51,41 +57,63 @@ class StepReplay {
     // Each concrete route represents an entire class of language values. No
     // opcode can inspect a symbolic element, next method, or thrown value.
     Replay({false, false, {}});
-    bool accumulator_value = acc_ == Value::kElement;
+    bool accumulator_value = acc_ == Kind::kElement;
     for (const auto& [reg, state] : slots_)
-      if (state.value == Value::kElement && state.store) bindings_.emplace(reg, *state.store);
+      if (state.value == Kind::kElement && state.store) bindings_.emplace(reg, *state.store);
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}}) {
       Replay(done);
-      accumulator_value &= acc_ == Value::kUndefined;
-      std::erase_if(bindings_, [&](const auto& binding) { return Read(binding.first) != Value::kUndefined; });
+      accumulator_value &= acc_ == Kind::kUndefined;
+      std::erase_if(bindings_, [&](const auto& binding) { return Read(binding.first) != Kind::kUndefined; });
     }
     ArrayStepProof proof;
     memory_.Observe(writes_.size() * sizeof(abc::RegisterId));
     proof.normal_writes.assign(writes_.begin(), writes_.end());
     memory_.Retain(proof.normal_writes.capacity() * sizeof(abc::RegisterId));
+    std::pmr::vector<ArrayPatternAlias> abrupt_aliases(&memory_);
     for (const auto event : {Event::kNext, Event::kObject, Event::kDone, Event::kValue}) {
       Replay({false, false, event});
       if (event == Event::kNext) {
-        for (const auto& [reg, state] : slots_)
-          if (state.value == Value::kTrue) exhausted_.insert(reg);
+        for (const auto& [reg, state] : slots_) {
+          if (state.value == Kind::kTrue) exhausted_.insert(reg);
+          if (state.value == Kind::kExternal && state.value.origin != reg)
+            abrupt_aliases.push_back({reg, state.value.origin});
+        }
       } else {
-        std::erase_if(exhausted_, [&](auto reg) { return Read(reg) != Value::kTrue; });
+        std::erase_if(exhausted_, [&](auto reg) { return Read(reg) != Kind::kTrue; });
+        std::erase_if(abrupt_aliases, [&](const auto& alias) {
+          return Read(alias.slot) != Value{Kind::kExternal, alias.origin};
+        });
       }
     }
     proof.accumulator_value = accumulator_value;
     if (bindings_.size() == 1) proof.binding = bindings_.begin()->second;
-    memory_.Observe((writes_.size() + exhausted_.size()) * sizeof(abc::RegisterId));
+    memory_.Observe((writes_.size() + exhausted_.size()) * sizeof(abc::RegisterId) +
+        abrupt_aliases.size() * sizeof(ArrayPatternAlias));
     proof.removed_writes.assign(writes_.begin(), writes_.end());
     proof.exhausted_on_throw.assign(exhausted_.begin(), exhausted_.end());
+    proof.abrupt_aliases.assign(abrupt_aliases.begin(), abrupt_aliases.end());
     return proof;
   }
 
  private:
-  struct Slot { Value value; std::optional<std::size_t> store; };
+  struct Slot { Value value; std::optional<std::size_t> store; bool written = false; };
 
+  Value Incoming(abc::RegisterId reg) const {
+    return {Kind::kExternal, input_.aliases.Origin(reg)};
+  }
+  void RecordWrites() {
+    // Only an exact external version can discharge a discarded write.
+    // Matching protocol kinds alone do not prove identity.
+
+    for (const auto& [reg, slot] : slots_) {
+      MethodTiming::Poll();
+      if (slot.written && (slot.value.kind != Kind::kExternal || slot.value != Incoming(reg)))
+        writes_.insert(reg);
+    }
+  }
   Value Read(abc::RegisterId reg) const {
     const auto found = slots_.find(reg);
-    return found == slots_.end() ? Value::kUnknown : found->second.value;
+    return found == slots_.end() ? Incoming(reg) : found->second.value;
   }
   Value Read(ScalarSlot slot) const {
     if (const auto* reg = std::get_if<abc::RegisterId>(&slot)) return Read(*reg);
@@ -97,21 +125,21 @@ class StepReplay {
     const auto* special = std::get_if<SpecialValue>(&value);
     Require(special);
     switch (*special) {
-      case SpecialValue::kUndefined: return Value::kUndefined;
-      case SpecialValue::kTrue: return Value::kTrue;
-      case SpecialValue::kFalse: return Value::kFalse;
+      case SpecialValue::kUndefined: return {Kind::kUndefined};
+      case SpecialValue::kTrue: return {Kind::kTrue};
+      case SpecialValue::kFalse: return {Kind::kFalse};
       default: throw Unproved{};
     }
   }
   Value Unary(const UnaryExpression& expression) const {
     const auto value = Read(expression.input);
     if (expression.op == UnaryOperator::kToBoolean || expression.op == UnaryOperator::kLogicalNot)
-      return Truth(value) == (expression.op == UnaryOperator::kToBoolean) ? Value::kTrue : Value::kFalse;
+      return {Truth(value) == (expression.op == UnaryOperator::kToBoolean) ? Kind::kTrue : Kind::kFalse};
     // JEQZ/JNEZ use the VM boolean-or-number predicate. A merely truthy or
     // falsy user-provided `done` is only valid after explicit ToBoolean.
-    Require(value == Value::kTrue || value == Value::kFalse);
+    Require(value == Kind::kTrue || value == Kind::kFalse);
     Require(expression.op == UnaryOperator::kFalseOrZero || expression.op == UnaryOperator::kTrueOrNonzeroNumber);
-    return (value == Value::kTrue) == (expression.op == UnaryOperator::kTrueOrNonzeroNumber) ? Value::kTrue : Value::kFalse;
+    return {(value == Kind::kTrue) == (expression.op == UnaryOperator::kTrueOrNonzeroNumber) ? Kind::kTrue : Kind::kFalse};
   }
   std::size_t Site(abc::CodeOffset pc) const {
     const auto it = std::lower_bound(body_.instructions.begin(), body_.instructions.end(), pc,
@@ -133,20 +161,21 @@ class StepReplay {
     return event;
   }
   void Replay(Scenario scenario) {
-    slots_.clear(); seen_.clear(); acc_ = Value::kUnknown;
-    slots_.emplace(input_.iterator, Slot{Value::kIterator, {}});
-    slots_.emplace(input_.next, Slot{Value::kNext, {}});
-    slots_.emplace(input_.done, Slot{scenario.already_done ? Value::kTruthyDone : Value::kFalsyDone, {}});
-    slots_.emplace(input_.closed, Slot{Value::kFalse, {}});
+    slots_.clear(); seen_.clear(); acc_ = {Kind::kUnknown};
+    slots_.emplace(input_.iterator, Slot{{Kind::kIterator}, {}});
+    slots_.emplace(input_.next, Slot{{Kind::kNext}, {}});
+    slots_.emplace(input_.done, Slot{{scenario.already_done ? Kind::kTruthyDone : Kind::kFalsyDone}, {}});
+    slots_.emplace(input_.closed, Slot{{Kind::kFalse}, {}});
     const auto expected = scenario.already_done ? Event::kNext : scenario.finishes ? Event::kValue : Event::kEnd;
     bool raised = false;
     auto event = kEvents.begin();
     for (std::size_t i = input_.begin;;) {
       MethodTiming::Poll();
       if (i == input_.end) {
-        Require(!scenario.fails && *event == expected && Read(input_.iterator) == Value::kIterator &&
-            Read(input_.closed) == Value::kFalse && Truth(Read(input_.done)) == scenario.finishes);
-        Require(!input_.needs_next || scenario.finishes || Read(input_.next) == Value::kNext);
+        Require(!scenario.fails && *event == expected && Read(input_.iterator) == Kind::kIterator &&
+            Read(input_.closed) == Kind::kFalse && Truth(Read(input_.done)) == scenario.finishes);
+        Require(!input_.needs_next || scenario.finishes || Read(input_.next) == Kind::kNext);
+        RecordWrites();
         return;
       }
       Require(i >= input_.begin && i < input_.end && seen_.insert(i).second);
@@ -157,7 +186,7 @@ class StepReplay {
       const auto& op = value->operation;
       std::size_t next = i + 1;
       if (const auto* branch = std::get_if<BranchOperation>(&op)) {
-        if (Unary(branch->predicate) == Value::kTrue) next = Site(branch->target);
+        if (Unary(branch->predicate) == Kind::kTrue) next = Site(branch->target);
       } else if (const auto* jump = std::get_if<JumpOperation>(&op)) {
         next = Site(jump->target);
       } else if (const auto* assignment = std::get_if<ScalarAssignment>(&op)) {
@@ -169,13 +198,13 @@ class StepReplay {
         const auto result = source ? Read(*source) : Unary(*unary);
         if (const auto* dest = std::get_if<abc::RegisterId>(&assignment->destination)) {
           Require(dest->value < frame_.locals);
-          writes_.insert(*dest);
           const bool from_acc = source && std::holds_alternative<Accumulator>(*source);
-          slots_.insert_or_assign(*dest, Slot{result, from_acc ? std::optional{i} : std::nullopt});
+          slots_.insert_or_assign(*dest, Slot{result, from_acc ? std::optional{i} : std::nullopt, true});
         } else acc_ = result;
       } else if (const auto* thrown = std::get_if<ThrowOperation>(&op)) {
-        Require(raised && thrown->kind == ThrowKind::kValue && Read(thrown->value) == Value::kException &&
-            dispatch_.Find(site.offset) == input_.context_handler && Read(input_.closed) == Value::kFalse);
+        Require(raised && thrown->kind == ThrowKind::kValue && Read(thrown->value) == Kind::kException &&
+            dispatch_.Find(site.offset) == input_.context_handler && Read(input_.closed) == Kind::kFalse);
+        RecordWrites();
         return;
       } else if (!std::holds_alternative<NoOperation>(op)) {
         Require(!raised && *event != expected && *event != Event::kEnd &&
@@ -185,27 +214,27 @@ class StepReplay {
           case Event::kNext: {
             const auto* call = std::get_if<ReceiverCall>(&op);
             Require(call && call->form == CallArgumentForm::kRegisters && call->Count() == 0 &&
-                Read(call->receiver) == Value::kIterator && Read(call->callee) == Value::kNext);
-            acc_ = Value::kResult;
+                Read(call->receiver) == Kind::kIterator && Read(call->callee) == Kind::kNext);
+            acc_ = {Kind::kResult};
             break;
           }
           case Event::kObject: {
             const auto* guard = std::get_if<ObjectCheck>(&op);
-            Require(guard && Read(guard->value) == Value::kResult);
+            Require(guard && Read(guard->value) == Kind::kResult);
             break;
           }
           case Event::kDone: case Event::kValue: {
             const auto* read = std::get_if<NamedRead>(&op);
             Require(read && read->lookup == PropertyLookup::kObject && Property(read->name) == check &&
-                (read->receiver ? Read(*read->receiver) : acc_) == Value::kResult);
-            acc_ = check == Event::kValue ? Value::kElement : scenario.finishes ? Value::kTruthyDone : Value::kFalsyDone;
+                (read->receiver ? Read(*read->receiver) : acc_) == Kind::kResult);
+            acc_ = {check == Event::kValue ? Kind::kElement : scenario.finishes ? Kind::kTruthyDone : Kind::kFalsyDone};
             break;
           }
           case Event::kEnd: throw Unproved{};
         }
         if (scenario.fails == check) {
           raised = true;
-          acc_ = Value::kException;
+          acc_ = {Kind::kException};
           next = Site(input_.step_handler.handler_pc);
         }
       }
@@ -225,7 +254,7 @@ class StepReplay {
   std::pmr::set<abc::RegisterId> writes_;
   std::pmr::map<abc::RegisterId, std::size_t> bindings_;
   std::pmr::set<abc::RegisterId> exhausted_;
-  Value acc_ = Value::kUnknown;
+  Value acc_{Kind::kUnknown};
 };
 }  // namespace
 

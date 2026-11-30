@@ -40,5 +40,43 @@
    "tests/fixtures/isa/array_patterns/optimized-loop.js"
   ],
   "profile": 6
- }
+ },
+ "async_loop": [
+  {
+   "source": "tests/fixtures/isa/array_patterns/async-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/async-loop-O0.abc",
+   "sha256": "a8b5c0d1710ab2b4926a509632c98a3f73491333559e41450551b1d642785192",
+   "source_sha256": "e98073e02042b530e23cd12190afca70bb5e088226acbe8d595e957132204d5a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_async",
+    "--source-file=async-loop.js",
+    "--output=tests/fixtures/isa/array_patterns/async-loop-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/array_patterns/async-loop.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/async-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/async-loop-O2.abc",
+   "sha256": "513bb90ee7ad8487ddfda7c160eb1a5c5e1322337647d0164d640e098c6d8178",
+   "source_sha256": "e98073e02042b530e23cd12190afca70bb5e088226acbe8d595e957132204d5a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_async",
+    "--source-file=async-loop.js",
+    "--output=tests/fixtures/isa/array_patterns/async-loop-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/array_patterns/async-loop.js"
+   ],
+   "profile": 6
+  }
+ ]
 }

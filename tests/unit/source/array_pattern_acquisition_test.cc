@@ -1,15 +1,15 @@
 #include "../../../src/source/array_pattern_normalize.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/abc/call_type.h"
+#include "abcd/source/async_completion.h"
 
 #include <algorithm>
 
 using namespace abcd;
 using test::Check;
 
-int main(int argc, char** argv) {
-  Check(argc == 2);
-  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
+void Acquisition(const char* path) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
   const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
   const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
@@ -67,4 +67,44 @@ int main(int argc, char** argv) {
   result_load = old_result;
   result_load.operands[0].raw_bits = wire;
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+}
+
+void AsyncSnapshot(const char* path) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::find_if(index.methods.begin(), index.methods.end(),
+      [](const auto& candidate) { return candidate.name.ends_with("read"); });
+  Check(method != index.methods.end() && method->code.has_value());
+  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(type.value)));
+  const auto decoded = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const auto bytes = analysis::SemanticBudget{}.bytes;
+  std::vector<abc::CodeOffset> origins;
+  std::vector<analysis::AwaitSite> awaits;
+  auto body = std::get<abc::MethodBody>(source::ProveAsyncCompletion(decoded, frame, bytes,
+      &origins, &awaits, header.profile, source::ResourceFailureScope::kExcluded));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  const auto fold = [&] { return source::NormalizeArrayPatterns(body, origins, frame, names, bytes); };
+  const auto original = std::get<source::ArrayPatternBody>(fold());
+  Check(original.folds.size() == 1 && original.sites.size() == 4);
+
+  // At the rethrow from IteratorClose, v9 must still hold its saved value.
+  // Substituting the other snapshot changes the outer catch frame.
+  constexpr abc::CodeOffset kRestore{1798};
+  const auto at = std::lower_bound(origins.begin(), origins.end(), kRestore);
+  Check(at != origins.end() && *at == kRestore);
+  auto& copy = body.instructions[static_cast<std::size_t>(at - origins.begin())].decoded;
+  Check(copy.opcode == abc::Opcode::kMOV_V8_V8 && copy.operands[0].raw_bits == 9 &&
+      copy.operands[1].raw_bits == 16);
+  copy.operands[1].raw_bits = 17;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+}
+
+int main(int argc, char** argv) {
+  Check(argc == 3);
+  Acquisition(argv[1]);
+  AsyncSnapshot(argv[2]);
 }

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "abcd/analysis/exception_dispatch.h"
+#include "array_pattern_replay.h"
 #include "generator_delegate.h"
 
 namespace abcd::source {
@@ -14,6 +15,7 @@ struct ArrayStepInput {
   analysis::DispatchTarget step_handler, context_handler;
   abc::RegisterId iterator, next, done, closed;
   bool needs_next;
+  ArrayPatternAliases aliases;
 };
 
 struct ArrayStepProof {
@@ -24,6 +26,8 @@ struct ArrayStepProof {
   std::vector<abc::RegisterId> normal_writes;
   // The enclosing handler must read one of these values before any close.
   std::vector<abc::RegisterId> exhausted_on_throw;
+  // Equal external versions at every original throw into the context catch.
+  std::vector<ArrayPatternAlias> abrupt_aliases;
 };
 
 // Check the pinned IteratorStep outcome relation on original bytecode edges.

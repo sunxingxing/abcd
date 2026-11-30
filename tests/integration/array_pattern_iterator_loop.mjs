@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-const [baselinePath, recoveredPath] = process.argv.slice(2);
+const [baselinePath, recoveredPath, mode] = process.argv.slice(2);
 const load = path => import('data:text/javascript;base64,' + readFileSync(path).toString('base64'));
 const baseline = await load(baselinePath);
 const recovered = await load(recoveredPath);
@@ -10,7 +10,7 @@ const errors = new Map(
   ['lookup', 'call', 'step', 'done', 'value', 'consume', 'outer-close'].map((label) => [label, {label}])
 );
 
-function outcome(invoke, options) {
+async function outcome(invoke, options) {
   const observed = [];
   const fail = (what) => { throw errors.get(what); };
   const rows = {
@@ -94,9 +94,11 @@ function outcome(invoke, options) {
   };
   let result;
   try {
-    result = ['return', invoke(rows, (...args) => {
+    result = ['return', await invoke(rows, (...args) => {
       observed.push(['consume', ...args]);
       if (options.failure === 'consume') fail('consume');
+      if (options.failure === 'await rejection' && args.length === 2)
+        return Promise.reject(errors.get('consume'));
       return args[0] === 10;
     })];
   } catch (error) {
@@ -107,7 +109,8 @@ function outcome(invoke, options) {
 }
 
 const closes = ['absent', 'undefined', 'null', 'noncallable', 'lookup', 'call', 'primitive','success'];
-const failures = [undefined, 'step', 'step primitive','done','value','consume'];
+const failures = [undefined, 'step', 'step primitive', 'done', 'value', 'consume'];
+if (mode === '--async') failures.push('await rejection');
 let cases = 0;
 for (const close of closes) {
   for (const failure of failures) {
@@ -116,7 +119,9 @@ for (const close of closes) {
         for (const outerFailure of [false,true]) {
           const options = {close,failure,limit,index,outerFailure};
           for (const name of ['read', 'choose']) {
-            assert.deepEqual(outcome(recovered[name], options), outcome(baseline[name], options), JSON.stringify({name, ...options}));
+            const actual = await outcome(recovered[name], options);
+            const expected = await outcome(baseline[name], options);
+            assert.deepEqual(actual, expected, JSON.stringify({name, ...options}));
             cases++;
           }
         }

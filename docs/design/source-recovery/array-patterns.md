@@ -79,9 +79,14 @@ and assigns the certified protocol effects.
 
 Exit liveness tracks normal and exceptional writes separately. An exceptional
 edge sees the frame before a potentially throwing instruction writes its
-result. Transparent copies from the incoming single-entry corridor can establish
-that a close-side restoration preserves an existing register value. The raw
-CFG still supplies interior entry and enclosing catch checks. Replay uses a
+result. The incoming single-entry corridor establishes exact identities for
+transparent register copies. The acquisition can omit a copy only when it leaves
+both the register and accumulator unchanged. Step replay borrows the same
+identities, invalidates facts affected by earlier writes and retains any changed
+values for liveness. At the shared catch entry, close replay may also use the
+snapshot identities proved by every throwing outcome of every step. A restore
+of an outer-frame slot is removable only when the original value is preserved.
+The raw CFG still supplies interior entry and enclosing catch checks. Replay uses a
 constant number of protocol outcomes and indexed lookups over each region.
 Exit liveness reuses a bounded register bitset and walks CFG predecessors only
 when liveness changes. Candidate discovery and exit checks still run per fold.
@@ -91,6 +96,9 @@ an identifiable protected step continuation and the existing whole-fold
 entry and region boundaries. Defaults, rest, nested targets and effectful
 binding writes require separate proofs. The default-optimized loop fixture
 compares calls, getters, throws and small iterables against native JavaScript.
+The O0/O2 async loop fixtures also compare explicit catches, rejected awaits,
+early exhaustion and both iterators' close effects. Replacing a restored value
+with a different live snapshot in the O2 fixture prevents the fold.
 
 ## Increment 1b (source)
 
