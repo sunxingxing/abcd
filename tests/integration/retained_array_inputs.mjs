@@ -175,7 +175,67 @@ async function decompile(source, name, opt) {
   return import(pathToFileURL(join(output, record.source)));
 }
 
+async function checkAssignmentInputs() {
+  const observe = (open, initial, last, fault) => {
+    const marker = new Error("argument observation");
+    const events = [];
+    const event = (name, value) => {
+      events.push([name, value]);
+      if (name === fault) throw marker;
+    };
+    const worker = {
+      get postMessage() {
+        event("property", api.read());
+        return function (value, transfer) {
+          assert.equal(this, worker);
+          event("call", [value === last ? last : [value[0] === chunk, value[1]], transfer, api.read()]);
+        };
+      },
+    };
+    const chunk = {
+      get buffer() {
+        event("buffer", api.read());
+        Object.defineProperty(worker, "postMessage", {value() { assert.fail("Reference read twice"); }});
+        return "data";
+      },
+    };
+    const api = open(worker, value => event("before", value), initial);
+    let threw = false;
+    try { api.push(chunk, last); }
+    catch (error) { assert.equal(error, marker); threw = true; }
+    return {events, saved: api.read(), threw};
+  };
+  let comparisons = 0;
+  for (const [name, argumentsSource, before = ""] of [
+    ["stored-array-argument", "[chunk, saved = last], [chunk.buffer]"],
+    ["stored-direct-argument", "saved = last, [chunk.buffer]"],
+    ["bypassed-store", "[chunk, last], [chunk.buffer]", "if (saved) saved = last;"],
+  ]) {
+    const source = `export function open(worker, notice, initial) {
+      let saved = initial;
+      return {read: () => saved, push: function(chunk, last) {
+        if (saved) notice(!last);
+        ${before}
+        worker.postMessage(${argumentsSource});
+      }};
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).open;
+    for (const opt of [0, 2]) {
+      const {open} = await decompile(source, name, opt);
+      for (const initial of [false, true]) for (const last of [false, true]) {
+        for (const fault of [null, "before", "property", "buffer", "call"]) {
+          assert.deepEqual(observe(open, initial, last, fault), observe(original, initial, last, fault),
+            `${name} O${opt} initial=${initial} last=${last} fault=${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`${await checkAssignmentInputs()} assignment input comparisons`);
   const statement = (await import(`data:text/javascript,${encodeURIComponent(fixture("statement"))}`)).make;
   for (const consumer of ["statement", "argument", "member", "multiple", "nested"]) {
     const source = fixture(consumer);
