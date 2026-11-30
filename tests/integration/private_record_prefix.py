@@ -25,6 +25,10 @@ private_class = """class Hidden {
 """
 sources = {
     "closed": prefix + private_class + "export { Hidden as default };\n",
+    "field_actions": prefix + private_class.replace("  read()", """  write(value) { this.#secret = value; }
+  has(receiver) { return #secret in receiver; }
+  suffix() { return this.#secret + "*/"; }
+  read()""") + "export { Hidden as default };\n",
     "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
               "export { Hidden as default };\n",
     "getter_only": prefix + private_class.replace("read()", "get secret()") +
@@ -86,7 +90,39 @@ def check_ordinary_observer(abc, output, record, slot):
     contents = (target / recovered["incomplete_source"]).read_text(encoding="utf-8")
     assert "Recovered instance field declarations" not in contents, contents
     assert "Recovered class signatures" not in contents, contents
+    assert "Recovered Ark class member bodies" not in contents, contents
     assert observe_module(target / recovered["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
+
+
+def check_member_fragments(source, original, work, level, actions):
+    marker = "// Recovered Ark class member bodies\n"
+    _, found, tail = source.partition(marker)
+    assert found, source
+    members = []
+    for line in tail.splitlines(keepends=True):
+        if not line.startswith("// "):
+            break
+        members.append(line[3:])
+    fragment = work / f"{original.stem}-fragment-{level}.mjs"
+    fragment.write_text("export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
+    subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}", "--record-name=fragment",
+                    f"--output={fragment.with_suffix('.abc')}", str(fragment)], check=True, timeout=30)
+    runner = """import {pathToFileURL} from 'node:url';
+const Class = (await import(pathToFileURL(process.argv[1]))).default;
+const own = new Class();
+const trace = [own.read()];
+try { own.read.call({}); } catch (error) { trace.push(error.name); }
+if (process.argv[2] === 'true') {
+  trace.push(own.has(own), own.has({}));
+  own.write('*/');
+  trace.push(own.read(), own.suffix());
+}
+console.log(JSON.stringify(trace));
+"""
+    observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
+                                            str(actions).lower()], text=True, timeout=20)
+                    for path in (original, fragment)]
+    assert observations[0] == observations[1], observations
 
 
 def check_private_capture_slots(work):
@@ -159,8 +195,8 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
             assert "Verified no captured writes to private name slots" in contents, contents
             assert "Verified private slots are preserved by the entry" in contents, contents
-            bound = {"accessors": 4, "getter": 3}.get(name, 2)
-            on_receiver = 1 if name == "mixed_receiver" else bound
+            bound = {"accessors": 4, "getter": 3, "field_actions": 5}.get(name, 2)
+            on_receiver = {"mixed_receiver": 1, "field_actions": 4}.get(name, bound)
             assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
             assert "Recovered instance field declarations" in contents, contents
             assert "Recovered class signatures for Hidden" in contents and "  constructor();" in contents, contents
@@ -187,6 +223,9 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             after = observe_module(partial)
             assert before["prior"] == after["prior"] == 6, (before, after)
             assert before["keys"] == ["default", "prior"] and after["keys"] == ["prior"], (before, after)
+            if name in {"closed", "field_actions"}:
+                assert "return this.#field0;" in contents, contents
+                check_member_fragments(contents, original, work, level, name == "field_actions")
             if name == "closed":
                 check_ordinary_observer(abc, output, record, 0)
             if name == "getter_only":

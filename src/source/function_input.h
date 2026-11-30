@@ -57,7 +57,8 @@ class FunctionInput {
       InputCaptureMode mode, analysis::SemanticBudget budget = {},
       const FunctionContext* owner = nullptr, const ParentModuleInput* modules = nullptr,
       analysis::GlobalReadValues globals = analysis::GlobalReadValues::kUnknown,
-      const InheritedModuleInput* inherited = nullptr);
+      const InheritedModuleInput* inherited = nullptr,
+      std::span<const analysis::PrivateFieldSite> private_fields = {});
   bool HasOwner() const { return owner_.has_value(); }
   analysis::ModuleDomain ModuleDomain() const {
     return owner_ ? owner_->module_domain : analysis::ModuleDomain::kOrdinary;

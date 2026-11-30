@@ -865,6 +865,13 @@ class OperandCheck {
           RequireMeaning(target && target->symbol == CellSymbol(expression,CellAccessKind::kStore), Error::kOperand);
           InputAt(0, assignment.value);
           Store(expression,target->symbol,assignment.value,input(0));
+        } else if constexpr (std::is_same_v<T, analysis::ValuePrivateField>) {
+          const auto& access = Node<PrivateFieldExpr>(expression);
+          RequireMeaning(access.field == operation.field && access.action == operation.action &&
+              access.stored_value.has_value() == (operation.action == analysis::PrivateFieldAction::kWrite),
+              Error::kOperator);
+          InputAt(0,access.receiver);
+          if (access.stored_value) InputAt(1,*access.stored_value);
         } else if constexpr (std::is_same_v<T, analysis::ValueNamedRead>) {
           original_.operations[i].intrinsic_expression=expression;
           const auto& member = Node<MemberExpr>(expression);
@@ -1344,7 +1351,6 @@ class OperandCheck {
         } else {
           static_assert(
               std::is_same_v<T, analysis::ValueEnumeration> ||
-              std::is_same_v<T, analysis::ValuePrivateField> ||
               std::is_same_v<T, analysis::ValueArraySpread> ||
               std::is_same_v<T, analysis::ValueSuperCall> ||
               std::is_same_v<T, analysis::ValueDefineAccessor> ||

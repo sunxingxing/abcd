@@ -730,11 +730,17 @@ class CaptureProof {
         } else if (detail_ == CaptureDetail::kPrivateAccesses) {
           const auto observation = analysis::EnvironmentFrames::Observe(site.operation);
           const auto& use = std::get<analysis::EnvironmentFrameCellAccess>(*observation);
+          using analysis::PrivateFieldAction;
+          std::optional<PrivateFieldAction> action;
+          if (std::holds_alternative<analysis::PrivateLoad>(*private_name)) action = PrivateFieldAction::kRead;
+          else if (std::holds_alternative<analysis::PrivateStore>(*private_name)) action = PrivateFieldAction::kWrite;
+          else if (std::holds_alternative<analysis::PrivateHas>(*private_name)) action = PrivateFieldAction::kHas;
           Charge(1 + std::numeric_limits<decltype(analysis::CapturedDepth{}.value)>::digits);
           const auto resolved = environments.environments.Resolve(*environments.before[i],use.address);
           if (const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved))
             if (const auto* depth = std::get_if<analysis::CapturedDepth>(&binding->environment))
-              Append(private_accesses_,CapturedPrivateAccess{target,site.pc,{*depth,binding->slot},observes_receiver({i})});
+              Append(private_accesses_,CapturedPrivateAccess{target,site.pc,{*depth,binding->slot},
+                  observes_receiver({i}),use.address,action});
         }
         // Other private operations use a lexical key but mutate only heap
         // state. Ordinary lexical stores were accounted for above.

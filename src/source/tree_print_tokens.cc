@@ -124,6 +124,14 @@ ExpressionPrecedence TreeExpressionPrecedence(const TreeExpression& node) {
     else if constexpr (std::is_same_v<T, LogicalExpr>) return LogicalPrecedence(value.operation);
     else if constexpr (std::is_same_v<T, GlobalNameExpr>) return value.value ? P::kAssignment : P::kPrimary;
     else if constexpr (std::is_same_v<T, SequenceExpr>) return P::kSequence;
+    else if constexpr (std::is_same_v<T, PrivateFieldExpr>) {
+      switch (value.action) {
+        case analysis::PrivateFieldAction::kRead: return P::kPostfix;
+        case analysis::PrivateFieldAction::kWrite: return P::kAssignment;
+        case analysis::PrivateFieldAction::kHas: return TreeBinarySyntax(analysis::BinaryOperator::kIn).precedence;
+      }
+      throw TreePrintError::kUnsupportedContext;
+    }
     else if constexpr (std::is_same_v<T, AssignmentExpr> || std::is_same_v<T, YieldExpr> ||
                        std::is_same_v<T, FunctionExpr> || std::is_same_v<T, ClassExpr>) return P::kAssignment;
     else if constexpr (std::is_same_v<T, ConditionalExpr>) return P::kConditional;

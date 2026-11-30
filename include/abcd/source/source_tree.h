@@ -158,6 +158,14 @@ struct ThisExpr { FunctionOwnerId owner; };
 struct ComputedKey { ExprId expression; bool operator==(const ComputedKey&) const = default; };
 using MemberKey = std::variant<NameId, ComputedKey>;
 struct MemberExpr { ExprId base; MemberKey key; analysis::PropertyLookup lookup = analysis::PropertyLookup::kObject; };
+// An Ark field access uses an enclosing class's private lexical identity.
+// The stored value is present only for writes and is evaluated before access.
+struct PrivateFieldExpr {
+  analysis::PrivateFieldId field;
+  analysis::PrivateFieldAction action;
+  ExprId receiver;
+  std::optional<ExprId> stored_value;
+};
 enum class TreeUnary : std::uint8_t { kNot, kNegate, kBitNot, kPlus, kTypeof, kClassKey };
 // Unary operands are values, not unresolved References. In particular typeof
 // must perform GetValue (including a possible global lookup failure) first.
@@ -341,7 +349,7 @@ struct HostReceiverCallExpr { ExprId callee, receiver; ArgumentRange arguments; 
 // inside the verified contiguous ArrayPatternSurface as native `[t, ...] = e`.
 struct ArrayPatternExpr { analysis::PatternAction action; ExprId operand; };
 using TreeExpression = std::variant<TreeLiteral, SymbolExpr, GlobalNameExpr, RealmObjectExpr,
-    SymbolConstructorExpr, ThisExpr, MemberExpr,
+    SymbolConstructorExpr, ThisExpr, MemberExpr, PrivateFieldExpr,
                                     UnaryExpr, AwaitExpr, YieldExpr, BinaryExpr, LogicalExpr, ConditionalExpr, AssignmentExpr, UpdateExpr, SequenceExpr,
                                     CallExpr, ConstructExpr, EmptyArrayExpr, EmptyObjectExpr, ObjectExpr, FunctionExpr,
                                     ArgumentSnapshotExpr, ClassExpr, FieldDefinitionExpr, SuperCallExpr, ArrayExpr, ArrayElement, DeleteExpr, MemberMutationExpr, BigIntExpr, NewTargetExpr, ObjectRestExpr, PatternFailureExpr, RegExpExpr, TemplateObjectExpr, DynamicImportExpr, ArrayPatternExpr, NamedTdzExpr, HostIteratorExpr, HostReceiverCallExpr>;

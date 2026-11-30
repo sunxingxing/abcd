@@ -14,6 +14,8 @@ struct CapturedPrivateAccess {
   analysis::CapturedSlot cell;
   // Identity only, independent of the receiver's brand or object kind.
   PrivateReceiver receiver = PrivateReceiver::kUnproved;
+  analysis::LexicalAddress address;
+  std::optional<analysis::PrivateFieldAction> action;
 };
 struct PrivateCaptureTarget {
   abc::CodeOffset creation;

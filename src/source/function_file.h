@@ -19,6 +19,8 @@ struct BoundPrivateFieldUse {
   abc::CodeOffset pc;
   std::uint16_t field;
   PrivateReceiver receiver;
+  analysis::LexicalAddress address;
+  std::optional<analysis::PrivateFieldAction> action;
 };
 struct PrivateClassSignature {
   abc::CodeOffset creation;

@@ -52,19 +52,43 @@
 
 namespace abcd::source {
 namespace {
-void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignature& signature,
+void AppendCommentedMember(std::string& output, std::string_view source, std::size_t limit) {
+  if (source.empty()) return;
+  const auto start = output.size();
+  if (!start) output.append("// Recovered Ark class member bodies\n");
+  for (std::size_t first = 0, at = 0; at < source.size();) {
+    const auto rest = source.substr(at);
+    const std::size_t ending = rest.starts_with("\r\n") ? 2 : rest.starts_with('\n') || rest.starts_with('\r') ? 1 :
+        rest.starts_with("\xe2\x80\xa8") || rest.starts_with("\xe2\x80\xa9") ? 3 : 0;
+    if (!ending && at + 1 < source.size()) { ++at; continue; }
+    const auto end = at + std::max<std::size_t>(1, ending);
+    const auto line = source.substr(first, end - first);
+    constexpr std::string_view prefix = "// ";
+    if (output.size() > limit || prefix.size() > limit - output.size() ||
+        line.size() > limit - output.size() - prefix.size()) {
+      output.resize(start);
+      return;
+    }
+    output.append(prefix).append(line);
+    first = at = end;
+  }
+}
+
+void AppendPrivateClassSignatures(std::string& output, std::string& bodies, const RecordPrefixGap& gap,
     const EnvironmentCleanup& cleanup, const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::ClassMethodSites& sites, const analysis::FunctionCreationSites& functions,
     abc::EntityOffset creator, RouteInputIdentity identity,
-    FamilySourceDestination destination, std::size_t limit) {
+    FamilySourceDestination destination, std::size_t limit, std::size_t scratch_bytes,
+    bool fields_published) {
+  const auto& signature = *gap.class_signature;
   if (signature.constructor.value >= index.methods.size() ||
       roles.At(signature.constructor) != analysis::MethodRole::kConstructor || output.size() >= limit) return;
   const auto& constructor = index.methods[signature.constructor.value];
   const auto name = RuntimeName(constructor);
   if (!name || !IsSourceIdentifier(*name)) return;
   const auto append = [&](std::string_view text) {
-    if (text.size() > limit-output.size()) return false;
+    if (text.size() > limit-output.size()-bodies.size()) return false;
     output.append(text);
     return true;
   };
@@ -113,18 +137,19 @@ void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignatu
     return complete;
   };
   analysis::SemanticBudget remaining{limit-output.size()};
+  std::vector<std::uint16_t> declared;
   for (const auto& member : cleanup.BufferedMembersAt(signature.creation)) {
-    if (remaining.work == 0 || output.size() >= limit) return;
+    if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
     --remaining.work;
     if (member.method.value >= index.methods.size()) continue;
     const auto& method = index.methods[member.method.value];
     if (method.owner_offset != constructor.owner_offset) continue;
     const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.creation,member.property);
     if (!occurrence) continue;
-    remaining.bytes = limit-output.size();
-    const auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
+    remaining.bytes = limit-output.size()-bodies.size();
+    auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
         identity,remaining,destination);
-    const auto* context = std::get_if<ClassTreeContext>(&selected);
+    auto* context = std::get_if<ClassTreeContext>(&selected);
     if (!context) continue;
     remaining.work -= context->Work();
     // Metadata without the default/rest proof cannot recover a shorter
@@ -132,14 +157,57 @@ void AppendPrivateClassSignatures(std::string& output, const PrivateClassSignatu
     if (context->Frame().parameters != context->Length()) continue;
     if (!append_member(context->Name(),context->Placement(),context->MemberKind(),context->Callable(),
                        context->Frame().parameters)) return;
+    if (!fields_published || context->MemberKind() != abc::ClassMethodKind::kOrdinary ||
+        context->Callable() != CallableKind::kMethod) continue;
+    const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{signature.creation, method.offset}, {},
+        [](const auto& use) { return std::pair{use.creation, use.method}; });
+    if (uses.empty()) continue;
+    if (declared.empty()) {
+      // The declarations retain initializer order, so keep a separate small
+      // membership index only when a member body actually needs it.
+      if (gap.private_field_declarations.size() > scratch_bytes / sizeof(std::uint16_t)) continue;
+      declared.reserve(gap.private_field_declarations.size());
+      if (declared.capacity() > scratch_bytes / sizeof(std::uint16_t)) return;
+      scratch_bytes -= declared.capacity()*sizeof(std::uint16_t);
+      for (const auto& field : gap.private_field_declarations) declared.push_back(field.ordinal);
+      std::ranges::sort(declared);
+    }
+    const auto room = limit-output.size()-bodies.size();
+    if (bodies.capacity() >= scratch_bytes || output.capacity() >= scratch_bytes-bodies.capacity()) continue;
+    const auto available = scratch_bytes-bodies.capacity()-output.capacity();
+    if (static_cast<std::size_t>(uses.size()) > available / sizeof(analysis::PrivateFieldSite)) continue;
+    std::vector<analysis::PrivateFieldSite> fields;
+    fields.reserve(uses.size());
+    if (fields.capacity() > available / sizeof(analysis::PrivateFieldSite)) continue;
+    for (const auto& use : uses) if (use.action)
+      fields.push_back({use.pc, use.address, {creator, signature.creation, use.field}, *use.action});
+    if (fields.empty()) continue;
+    try {
+      MethodElapsed elapsed;
+      MethodTiming timer(method.offset,elapsed);
+      const analysis::SemanticBudget method_budget{
+          std::min(analysis::SemanticBudget{}.bytes,available-fields.capacity()*sizeof(analysis::PrivateFieldSite)),
+          remaining.work};
+      auto prepared = VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,method_budget);
+      const auto* verified = std::get_if<VerifiedFunction>(&prepared);
+      if (!verified || verified->AllocatedBytes() >= method_budget.bytes) continue;
+      const auto print_room = method_budget.bytes - verified->AllocatedBytes();
+      std::ostringstream text;
+      const auto printed = PrintPrivateClassMember(*verified,declared,text,
+          {std::min(room,print_room/2)},{print_room/2,remaining.work});
+      timer.Finish();
+      if (std::holds_alternative<PrintedFunction>(printed)) AppendCommentedMember(bodies,text.view(),limit-output.size());
+    } catch (const MethodTimeout&) {
+      // A recoverable member gap cannot discard the verified module prefix.
+    }
   }
   std::optional<abc::PoolIndex> checked_prototype;
   bool is_prototype = false;
   for (const auto& member : cleanup.PrivateMemberCreationsAt(signature.creation)) {
-    if (remaining.work == 0 || output.size() >= limit) return;
+    if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
     --remaining.work;
     if (!member.member_key) continue;
-    remaining.bytes = limit-output.size();
+    remaining.bytes = limit-output.size()-bodies.size();
     if (checked_prototype != member.prototype_key) {
       checked_prototype = member.prototype_key;
       is_prototype = CheckPrototypeKey(file,header,index,creator,*checked_prototype,remaining);
@@ -378,13 +446,17 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             &BoundPrivateFieldUse::receiver);
         if (on_this) gap_notice += ", " + std::to_string(on_this) + " on the entry receiver";
       }
+      const auto fields_begin = gap_notice.size();
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
+      const bool fields_published = gap_notice.size() != fields_begin;
+      std::string bodies;
       if (record_gap->class_signature && classes && functions && function->cleanup)
-        AppendPrivateClassSignatures(gap_notice,*record_gap->class_signature,function->cleanup->Proof(),
+        AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
             file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
-            std::min(budget.bytes,budget.output.bytes));
+            std::min(budget.bytes,budget.output.bytes),budget.bytes,fields_published);
       gap_notice += " */\n";
+      gap_notice += bodies;
       retain(gap_notice.capacity()+1);
     }
     std::vector<EnvironmentCleanupSite> cleanup_sites;

@@ -4,7 +4,8 @@
 namespace abcd::source {
 ValueMethod BuildValueStage(RouteInputIdentity identity, abc::EntityOffset method,
     abc::EntityOffset record, const abc::MethodBody& body,
-    const abc::FrameLayout& frame, analysis::SemanticBudget budget) {
+    const abc::FrameLayout& frame, analysis::SemanticBudget budget,
+    const FunctionContext* context, std::span<const analysis::PrivateFieldSite> private_fields) {
   ValueMethod result;
   auto& receipt = result.receipt;
   receipt.identity = identity;
@@ -29,7 +30,8 @@ ValueMethod BuildValueStage(RouteInputIdentity identity, abc::EntityOffset metho
       !admit(body.handlers.capacity(), sizeof(abc::CatchHandler)))
     return fail(RouteFailureClass::kMemoryLimit, ValueRouteError::kInputStage);
   auto prepared = FunctionInput::Build(identity, method, record, body, frame,
-      InputCaptureMode::kClosed, {remaining, budget.work});
+      InputCaptureMode::kClosed, {remaining, budget.work}, context, nullptr,
+      analysis::GlobalReadValues::kUnknown, nullptr, private_fields);
   const auto* owner = std::get_if<FunctionInput>(&prepared);
   if (!owner) {
     const auto& cause = std::get<FunctionInputFailure>(prepared).cause;

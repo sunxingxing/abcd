@@ -1843,6 +1843,11 @@ class ForestBuilder {
         Require(evaluation_.holes && forest_.bindings.hole, Error::kBinding);
         return Add(SymbolExpr{*forest_.bindings.hole}, origin);
       }
+      else if constexpr (std::is_same_v<T, analysis::ValuePrivateField>) {
+        const auto stored = operation.action == analysis::PrivateFieldAction::kWrite
+            ? std::optional{operands[1]} : std::nullopt;
+        return Add(PrivateFieldExpr{operation.field,operation.action,operands[0],stored},origin);
+      }
       else if constexpr (std::is_same_v<T, analysis::ValueNamedRead> ||
                          std::is_same_v<T, analysis::ValueNamedWrite>) {
         const auto* name = std::get_if<NameId>(&constant);
@@ -1968,7 +1973,6 @@ class ForestBuilder {
       }
       else {
         static_assert(std::is_same_v<T, analysis::ValueCopyProperties> || std::is_same_v<T, analysis::ValueEnumeration> || std::is_same_v<T, analysis::ValueArraySpread> || std::is_same_v<T, analysis::ValueComputedOwnWrite> || std::is_same_v<T, analysis::ValueClassCreation> ||
-                      std::is_same_v<T, analysis::ValuePrivateField> ||
                       std::is_same_v<T, analysis::ValueArgumentSnapshot> ||
                       std::is_same_v<T, analysis::ValueGuard> || std::is_same_v<T, analysis::ValueHole> ||
                       std::is_same_v<T, analysis::ValueModuleRead> ||

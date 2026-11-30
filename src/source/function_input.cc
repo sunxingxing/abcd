@@ -126,7 +126,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
-    const InheritedModuleInput* inherited) {
+    const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields) {
   try {
     if (!IsSourceContract(identity.contract)) return FunctionInputFailure{Error::kOwner};
     if (owner && (owner->Identity() != identity || owner->Target() != method ||
@@ -161,6 +161,15 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
       default: throw Error::kMode;
     }
     InputBudget quota(budget); quota.Admit(1, sizeof(FunctionInput));
+    if (!private_fields.empty()) {
+      const auto* klass = owner ? owner->ClassSite() : nullptr;
+      if (!klass) throw Error::kOwner;
+      for (const auto& access : private_fields) {
+        quota.Step();
+        if (access.field.creator != klass->creator || access.field.creation != klass->pc)
+          throw Error::kOwner;
+      }
+    }
     ModuleSlotSet entry_modules;
     if (module_input) {
       // Match an actual function/class allocation before sharing membership.
@@ -175,7 +184,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
       entry_modules = inherited->slots;
     }
     auto lifted = analysis::BuildSemanticMethod(body, identity.profile,
-        frame.registers, quota.Remaining(), {}, &frame);
+        frame.registers, quota.Remaining(), {}, &frame, private_fields);
     auto* input = std::get_if<analysis::SemanticMethod>(&lifted);
     if (!input) {
       auto failure = std::get<analysis::SemanticFailure>(lifted);
