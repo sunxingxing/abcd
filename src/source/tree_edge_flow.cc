@@ -771,9 +771,19 @@ void TreeEdgeFlow::Finish() {
   }
 
   if (!evaluation_.phis) return;
-  for (const auto visited : visited_) {
+  for (std::size_t i = 0; i < visited_.size(); ++i) {
     budget_.Step();
-    Require(visited, TreeFlowError::kSequence);
+    if (visited_[i]) continue;
+    const auto& bundle = evaluation_.phis->bundles[i];
+    const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming);
+    // The verified control and value plans still own the original edge and
+    // its phi inputs. An ordinary edge with no executable copy needs no
+    // source assignment, even when a composed expression owns the corridor.
+    Require(edge && graph_.edges[edge->value].kind != analysis::FlowEdgeKind::kException &&
+        (!iteration_ || iteration_->exit_copies.Placement(*edge) == ForOfCopyPlacement::kOriginal) &&
+        bundle.schedule.steps.empty() &&
+        (!bundle.expression_input || !AssignmentProducer(evaluation_, *bundle.expression_input)) &&
+        !StepPlan(edge), TreeFlowError::kSequence);
   }
   for (const auto visited : committed_) {
     budget_.Step(); Require(visited, TreeFlowError::kSequence);
