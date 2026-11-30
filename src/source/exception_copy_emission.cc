@@ -3,6 +3,7 @@
 #include "exception_result_stages.h"
 
 #include <algorithm>
+#include <bit>
 
 #include "effect_order.h"
 #include "evaluation_aliases.h"
@@ -164,7 +165,8 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
 // source enclosures, then resolve this functional forest once (no CFG walks
 // per variable or expression). Selection/control verifiers still own execution.
 std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const std::optional<OpId>> literal_owners, TreeCheckBudget& budget) {
+    std::span<const std::optional<OpId>> literal_owners, std::vector<OpId>& tails,
+    TreeCheckBudget& budget) {
   auto roots = IndexPhaseInlineRoots(graph, plan, budget);
   std::vector<OpId> parents;
   budget.Array(parents, graph.ops.size());
@@ -199,14 +201,20 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   for (const auto& selected : plan.phase_selections) {
     budget.Step(); Require(index[selected.branch.value].has_value());
     const auto& region = regions[*index[selected.branch.value]];
+    const auto* reference = selected.StagedCall();
+    const auto enclosure = reference ? reference->callee : selected.execution;
     const auto enclose = [&](OpId id) {
       const auto root = roots[id.value];
-      if (root != selected.execution) parents[root.value] = selected.execution;
+      if (root != selected.execution) parents[root.value] = enclosure;
     };
     enclose(selected.branch);
     for (const auto prefix : selected.prefix) { budget.Step(); enclose(prefix); }
     for (const auto& prefix : selected.condition_prefixes) { budget.Step(); enclose(prefix.operation); }
     for (const auto& test : region.conditions) { budget.Step(); enclose(test.branch); }
+    if (reference) {
+      for (const auto effect : region.arm_effects) { budget.Step(); enclose(effect); }
+      for (const auto& operand : selected.operands) { budget.Step(); enclose(operand.producer); }
+    }
     for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
       budget.Step(); if (!arm) continue;
       if (const auto* value = std::get_if<ValueId>(arm))
@@ -218,13 +226,19 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   }
   for (const auto& selection : plan.phase_selections) {
     budget.Step();
-    if (!selection.separate_stages) continue;
-    const auto& reference = std::get<PhaseCallReference>(selection.owner);
-    // The original member read precedes the argument's normal transfers.
-    // Its Before state cannot share the invocation's later save point.
-    parents[reference.callee.value] = reference.callee;
-    parents[reference.call.value] = reference.call;
+    const auto* reference = selection.StagedCall();
+    if (!reference) continue;
+    const auto tail = selection.Consumer();
+    // Before the argument's normal copies, effects share the member's
+    // snapshot. The eager consumer and invocation share the later snapshot.
+    parents[reference->callee.value] = reference->callee;
+    parents[reference->call.value] = tail;
+    parents[tail.value] = tail;
+    if (tail == reference->call) continue;
+    if (tails.empty()) Reserve(tails, plan.phase_selections.size(), budget);
+    tails.push_back(tail);
   }
+  std::sort(tails.begin(), tails.end(), [&](OpId a, OpId b) { budget.Step(); return a < b; });
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Visit> state;
   std::vector<OpId> stack;
@@ -372,9 +386,9 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   const auto literal_owners = LiteralStageOwners(graph, plan, snapshots, budget);
   if (!uniform && !native && literal_owners.empty()) return result;
   Require(plan.flow == EvaluationFlow::kPhased);
-  std::vector<OpId> owners;
+  std::vector<OpId> owners, tails;
   if (uniform || !literal_owners.empty()) {
-    owners = Owners(graph, plan, literal_owners, budget);
+    owners = Owners(graph, plan, literal_owners, tails, budget);
     if (!uniform) {
       // Preserve independent saves in the original staging domain. A literal
       // still follows its actual final expression owner when it is composed.
@@ -504,8 +518,12 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
               ValueAvailableAt(graph, order->dominators, *value, start.block, start.order));
         result.assignments.push_back({*plan.exceptions->staging[copy], source});
       }
+      budget.Step(std::bit_width(tails.size()));
+      const bool after_operands = std::binary_search(tails.begin(), tails.end(), root);
+      Require(!after_operands || root == entry);
       result.groups.push_back({root, entry, stage->handler, static_cast<std::uint32_t>(b), first,
-          static_cast<std::uint32_t>(result.assignments.size()) - first});
+          static_cast<std::uint32_t>(result.assignments.size()) - first,
+          after_operands ? StagePosition::kAfterOperands : StagePosition::kPrefix});
       Require(!result.entries[entry.value]); result.entries[entry.value] = group;
     }
     const auto& shared = result.groups[*group];

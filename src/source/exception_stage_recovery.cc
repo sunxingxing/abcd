@@ -367,8 +367,16 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       need(stage.root.value < flow.expressions.size());
       // A checked tail runs after the original operands' evaluation, before
       // the invocation or definition itself. A prefix still precedes its RHS.
-      if (stage.after_operands) need(stage.entry == stage.operation);
-      const auto entry = stage.after_operands ? before : flow.expressions[stage.root.value];
+      auto entry = flow.expressions[stage.root.value];
+      if (stage.after_operands) {
+        if (stage.entry == stage.operation) entry = before;
+        else {
+          need(stage.entry.value < flow.original_actions.size());
+          const auto& port = flow.original_actions[stage.entry.value];
+          need(port.has_value());
+          entry = port->before;
+        }
+      }
       need(order.Dominates(definition.point, entry));
       boundary(definition.point, stage.root, BoundaryKind::kStage);
       boundary(entry, stage.root, BoundaryKind::kExpression);

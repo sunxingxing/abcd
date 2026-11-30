@@ -537,8 +537,12 @@ class OperandSelections {
     for (std::size_t first = 0; first < operands.size();) {
       auto end = first + 1;
       while (end < operands.size() && operands[end].consumer == operands[first].consumer) { budget_.Step(); ++end; }
+      bool copy_arms = false;
       for (auto i = first; i < end; ++i) {
-        budget_.Step(); const auto branch = regions[operands[i].region].branch;
+        budget_.Step();
+        const auto& region = regions[operands[i].region];
+        const auto branch = region.branch;
+        copy_arms |= region.copy_arms;
         Require(!branches[branch.value]); branches[branch.value] = groups.size();
         for (const auto& condition : regions[operands[i].region].conditions) {
           budget_.Step(); Require(!branches[condition.branch.value] || branches[condition.branch.value] == groups.size());
@@ -547,7 +551,9 @@ class OperandSelections {
       }
       const auto consumer = operands[first].consumer;
       const bool invoke = std::holds_alternative<ValueInvoke>(graph_.ops[consumer.value].operation);
-      if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value])))
+      if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value]) ||
+          (copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
+           EnclosingArgument(consumer, roots_[consumer.value]))))
         budget_.Array(calls, graph_.ops.size());
       if (invoke) calls[consumer.value] = groups.size();
       groups.push_back({first, end}); first = end;
@@ -942,6 +948,14 @@ class OperandSelections {
     }
     return committed;
   }
+  std::optional<UseId> EnclosingArgument(OpId operand, OpId execution) const {
+    const auto input = argument_inputs_[operand.value];
+    if (!input || operand == execution) return {};
+    const auto& use = graph_.uses[input->value];
+    if (use.role != OperandRole::kArgument || use.owner != decltype(use.owner){execution} ||
+        !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
+    return input;
+  }
   std::optional<UseId> AssignedArgument(OpId store, OpId execution) {
     if (store.value >= plan_.assignment_consumers.size() || !plan_.assignment_consumers[store.value]) return {};
     const auto input = *plan_.assignment_consumers[store.value];
@@ -962,7 +976,7 @@ class OperandSelections {
   };
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
-      bool allow_separate_stages) {
+      bool allow_separate_stages, const OperandSelection* staged_operand = nullptr) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
     // `g(a || b)`: a plain call's callee is a read evaluated before its
@@ -988,18 +1002,20 @@ class OperandSelections {
     bool separate_stages = false;
     if (local_stage || split_catch) {
       separate_stages = allow_separate_stages && execution == consumer &&
-          StagedReference(region, consumer, input, callee, *result->commit);
+          StagedReference(region, consumer, input, callee, *result->commit, staged_operand);
       if (!separate_stages) {
         Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
         return {};
       }
     }
+    if (staged_operand && !separate_stages) return {};
     // Reference evaluation precedes all operands. Existing prefix ownership
     // keeps those snapshots in their original order and catch dispatch.
     operand_count_ = 0;
     std::size_t prefix_count = 0;
     if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
-        prefix_count, previous.has_value(), input, previous_input)) return {};
+        prefix_count, previous.has_value(), input, previous_input,
+        separate_stages ? std::optional{callee} : std::nullopt)) return {};
     return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages};
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
@@ -1017,7 +1033,6 @@ class OperandSelections {
         consumer_kind != EvaluationKind::kPhiInput &&
         !((consumer_kind == EvaluationKind::kInitializer || consumer_kind == EvaluationKind::kNestedLiteral) &&
           SelectedArrayInput(plan_, input) == region.merged)) return {};
-    if (!invoke && corridors_.NeedsLocalStage(consumer)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::optional<CallPrefixProof> reference;
     if (invoke) {
@@ -1026,7 +1041,13 @@ class OperandSelections {
       owner = reference->reference;
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false);
+    } else if (region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
+      if (const auto enclosing = EnclosingArgument(consumer, execution))
+        reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true,
+                               &selected_operand);
     }
+    if (!invoke && corridors_.NeedsLocalStage(consumer) && !reference) return {};
+    const auto dispatch = reference && reference->separate_stages ? reference->reference.callee : execution;
     std::size_t prefix_count = 0;
     if (!reference) {
       // Eager consumers need no synthetic callee. Canonical single use and
@@ -1038,7 +1059,7 @@ class OperandSelections {
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)))) return {};
       prefix_count = *count;
     } else prefix_count = reference->count;
-    if (!ArmScope(region, execution)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
+    if (!ArmScope(region, dispatch)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
     PhaseSelectionOperand selected{owner, region.branch, region.merged, input, transport, execution};
     selected.copy_arms = region.copy_arms;
     selected.separate_stages = reference && reference->separate_stages;
@@ -1049,13 +1070,13 @@ class OperandSelections {
       budget_.Array(selected.operands, operand_count_);
       std::copy_n(operands_.begin(), operand_count_, selected.operands.begin());
       if (!invoke) {
-        // The RHS is still consumed by the write. Publish the independently
-        // checked Reference at the assignment's enclosing argument.
+        // Publish the enclosing Reference without changing the selected
+        // value's actual operand owner.
         budget_.Array(selected.ancestors, 1);
         selected.ancestors.front() = reference->reference;
       }
     }
-    if (!ConditionPrefixes(region, selected, Placement::kConsumer)) return {};
+    if (!ConditionPrefixes(region, selected, Placement::kConsumer, dispatch)) return {};
     return selected;
   }
   bool TrailingDefinitions(WorkBlockId at, OpId call, PhaseSelectionOperand& selected) {
@@ -1102,20 +1123,33 @@ class OperandSelections {
     return true;
   }
   bool StagedReference(const SelectionRegion& region, OpId call, UseId argument, OpId read,
-      WorkBlockId read_commit) {
+      WorkBlockId read_commit, const OperandSelection* staged_operand) {
     const auto& invoke = graph_.ops[call.value];
     const auto& property = graph_.ops[read.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
-    // Keep the member read's Before writes in source control. The normal
-    // bundles commit inside the selected argument. Its final value read can
-    // then follow the invocation's distinct Before writes. Any remaining
-    // operands must already be available reads or closed pure values.
+    // Prefix proves the member and earlier operands against the first
+    // snapshot. The selected edge copies then make the later snapshot's
+    // input available. A nested eager operand can stage before its own
+    // effect and cover the invocation when their snapshots agree.
     const auto end = invoke.first_use.value + invoke.use_count;
+    const bool uniform = plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
     if (!region.copy_arms ||
         operation.receiver != InvokeReceiver::kExplicit || operation.form != CallArgumentForm::kRegisters ||
         argument.value < end - operation.arguments || argument.value >= end ||
-        !corridors_.SameDispatch(read, call) || !Inert(read_commit, region.header) ||
-        !Inert(region.join, invoke.block, true)) return false;
+        !corridors_.SameDispatch(read, call) || (!uniform && !Inert(read_commit, region.header))) return false;
+    auto end_of_operands = invoke.block;
+    if (staged_operand) {
+      const auto stage = staged_operand->consumer;
+      const auto& op = graph_.ops[stage.value];
+      const auto shape = DescribeEvaluation(op.operation);
+      const auto* result = op.result ? std::get_if<OpResult>(&graph_.values[op.result->value].origin) : nullptr;
+      if (!uniform || !shape || !shape->expression || shape->inputs != InputEvaluation::kEager ||
+          shape->source != SourceEvaluation::kDirect || !result || !result->commit ||
+          staged_operand->input.value + 1 != op.first_use.value + op.use_count ||
+          !corridors_.SameCatch(stage, call) || !Inert(*result->commit, invoke.block, true)) return false;
+      end_of_operands = op.block;
+    }
+    if (!Inert(region.join, end_of_operands, true)) return false;
     const auto retained = [&](ValueId value) {
       return HasRetainedEvaluationValue(graph_, plan_, value) &&
           (value.value >= plan_.logical_values.size() || !plan_.logical_values[value.value]);
@@ -1124,7 +1158,13 @@ class OperandSelections {
       budget_.Step();
       const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[property.first_use.value + i].operand);
       const auto* value = std::get_if<ValueId>(&operand);
-      if (value && !retained(*value)) return false;
+      if (!value || retained(*value)) continue;
+      // A base already owned by this member can retain its existing placement.
+      // The shared stage covers its original throw before the member lookup.
+      const auto* origin = std::get_if<OpResult>(&graph_.values[value->value].origin);
+      if (!uniform || !origin || roots_[origin->op.value] != read ||
+          (EvaluationMayThrow(graph_, plan_, origin->op) && !corridors_.SameCatch(origin->op, read)))
+        return false;
     }
     for (auto i = argument.value + 1; i < end; ++i) {
       budget_.Step();
@@ -1137,6 +1177,7 @@ class OperandSelections {
       const auto shape = DescribeEvaluation(op.operation);
       if (!shape || shape->source != SourceEvaluation::kPure || op.use_count || !Pure(op)) return false;
     }
+    if (uniform) return true;
     for (const auto part : region.condition_phases) {
       const auto& block = graph_.blocks[part.value];
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
@@ -1417,7 +1458,8 @@ class OperandSelections {
   // Each suffix belongs to its scalar test's exclusive-use domain. The
   // common effect-order index proves its once-only order; original staging
   // and final catch dispatch must remain representable at that same test.
-  bool ConditionPrefixes(const SelectionRegion& region, PhaseSelectionOperand& selected, Placement placement) {
+  bool ConditionPrefixes(const SelectionRegion& region, PhaseSelectionOperand& selected, Placement placement,
+      std::optional<OpId> dispatch = {}) {
     std::size_t count = 0;
     for (std::size_t c = 1; c < region.conditions.size(); ++c) {
       budget_.Step(); count += predicates_.ranges[region.conditions[c].branch.value].count;
@@ -1436,7 +1478,7 @@ class OperandSelections {
             !predicates_.order.Before(graph_, id, graph_.ops[branch.value].block, graph_.ops[branch.value].order) ||
             corridors_.NeedsLocalStage(id) ||
             (EvaluationMayThrow(graph_, plan_, id) &&
-             !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : selected.execution))) return false;
+             !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : dispatch.value_or(selected.execution)))) return false;
         const ConditionPrefix prefix{id, branch};
         selected.condition_prefixes[count++] = prefix;
         if (covered_effects < region.condition_effect_candidates.size() &&
@@ -1627,13 +1669,14 @@ class OperandSelections {
     return owner && use.role == OperandRole::kArgument &&
         std::holds_alternative<ValueInvoke>(graph_.ops[owner->value].operation) ? input : std::nullopt;
   }
-  std::optional<UseId> EarlierOperand(OpId id, OpId call, std::optional<UseId> limit, bool checked = false) {
+  std::optional<UseId> EarlierOperand(OpId id, OpId call, std::optional<UseId> limit, bool checked = false,
+      std::optional<OpId> dispatch = {}) {
     if (!limit || operand_count_ >= operands_.size()) return {};
     const auto argument = SavedArgument(id, checked);
     if (!argument || *argument >= *limit || graph_.uses[argument->value].owner != decltype(OperandUse::owner){call})
       return {};
     return graph_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow &&
-        !corridors_.SameCatch(id, call) ? std::nullopt : argument;
+        !corridors_.SameCatch(id, dispatch.value_or(call)) ? std::nullopt : argument;
   }
   struct CompletedCall { OpId call; WorkBlockId commit; };
   struct EagerSuffix { UseId input; OpId consumer; std::size_t events = 0; };
@@ -1836,7 +1879,9 @@ class OperandSelections {
     return CompletedCall{call, *result.commit};
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
-      std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {}) {
+      std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
+      std::optional<OpId> exception_owner = {}) {
+    const auto dispatch = exception_owner.value_or(call);
     bool chain_entry = false;
     bool ordered = true, checked_operand = false;
     std::optional<LiteralPrefix> literal;
@@ -1889,7 +1934,7 @@ class OperandSelections {
           const bool event = PhaseCorridors::Event(op, BeforeResultComposition(plan_, id.value));
           if (literal_members_[id.value] == literal->allocation) {
             if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
-            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, call))
+            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
               return Refuse(call, CallRouteGate::kPrefixCatch, id);
             if (event) {
               if (!literal->remaining_events) return Refuse(call, CallRouteGate::kPrefixEvent, id);
@@ -1909,10 +1954,10 @@ class OperandSelections {
         }
         if (!earlier_steps_.empty() && earlier_steps_[id.value]) {
           const auto& step = *earlier_steps_[id.value];
-          if (EarlierOperand(step.argument, call, limit, true)) {
+          if (EarlierOperand(step.argument, call, limit, true, dispatch)) {
             if ((earlier_result && *earlier_result != step.argument) ||
                 corridors_.NeedsLocalStage(id) ||
-                (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, call)))
+                (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch)))
               return Refuse(call, CallRouteGate::kPrefixEvent, id);
             earlier_result = step.argument;
             if (step.join) chained = step.join;
@@ -1946,7 +1991,7 @@ class OperandSelections {
           if (!Pure(op)) return Refuse(call, CallRouteGate::kPrefixImpure, id);
           continue;
         }
-        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, call)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
+        if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, dispatch)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
         if (saved_root == id) saved_root.reset();
         else if (!saved_roots.empty()) {
           const auto root = roots_[id.value];
@@ -1970,7 +2015,7 @@ class OperandSelections {
           const auto read = GuardedInput(plan_, id) ? id : *peer;
           const auto root = roots_[read.value];
           if (checked_root(root)) {
-            if (const auto input = EarlierOperand(root, call, limit, true)) {
+            if (const auto input = EarlierOperand(root, call, limit, true, dispatch)) {
               if (root == read && read != id) record(root, *input, true);
               continue;
             }
@@ -1980,7 +2025,7 @@ class OperandSelections {
           // A completed nested call may be an earlier argument, whose result
           // is already needed before this selection runs. It must use the
           // exact earlier operand and the same order check as other roots.
-          if (const auto input = EarlierOperand(inner->call, call, limit, true)) {
+          if (const auto input = EarlierOperand(inner->call, call, limit, true, dispatch)) {
             record(inner->call, *input, true);
           } else if (!chain_prefix_[inner->call.value]) {
             // Jumping over a proved call still uses the prefix ownership
@@ -1996,7 +2041,7 @@ class OperandSelections {
         // Module loads, including the paired guard when present, must stay
         // among the earlier arguments in their original evaluation order.
         const bool checked = earlier_result == id || checked_root(id) || std::holds_alternative<ValueModuleRead>(op.operation);
-        if (const auto input = EarlierOperand(id, call, limit, checked)) {
+        if (const auto input = EarlierOperand(id, call, limit, checked, dispatch)) {
           if (earlier_result && earlier_result != id) return Refuse(call, CallRouteGate::kPrefixEvent, id);
           earlier_result.reset();
           record(id, *input, checked); continue;

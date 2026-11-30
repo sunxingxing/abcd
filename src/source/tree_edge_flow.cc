@@ -475,11 +475,11 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
   std::vector<const PhaseSelectionOperand*> invocation_stages;
   for (const auto& selection : evaluation_.phase_selections) {
     budget_.Step();
-    const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
-    if (!selection.separate_stages || !reference) continue;
+    if (!selection.StagedCall()) continue;
     if (invocation_stages.empty()) budget_.Array(invocation_stages, graph_.ops.size());
-    Require(!invocation_stages[reference->call.value], TreeFlowError::kPlacement);
-    invocation_stages[reference->call.value] = &selection;
+    const auto operation = selection.Consumer();
+    Require(!invocation_stages[operation.value], TreeFlowError::kPlacement);
+    invocation_stages[operation.value] = &selection;
   }
   const auto recover = [&](analysis::OpId operation, analysis::OpId entry,
                            analysis::EdgeId edge, std::size_t count,
@@ -495,14 +495,24 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     };
     const auto* tail = invocation_stages.empty() ? nullptr : invocation_stages[operation.value];
     if (tail) {
-      const auto* call = std::get_if<CallExpr>(&tree_.expressions[outer.value].expression);
-      const auto& invoke = graph_.ops[operation.value];
-      Require(entry == operation && call && call->reference == CallReference::kMember &&
-          !call->array_arguments && call->arguments.count == std::get<analysis::ValueInvoke>(invoke.operation).arguments &&
-          tail->input, TreeFlowError::kPlacement);
-      const auto first = invoke.first_use.value + invoke.use_count - call->arguments.count;
-      Require(tail->input->value >= first && tail->input->value - first < call->arguments.count, TreeFlowError::kPlacement);
-      const auto argument = tree_.arguments[call->arguments.first + (tail->input->value - first)];
+      const auto& operation_syntax = tree_.expressions[outer.value].expression;
+      const auto& op = graph_.ops[operation.value];
+      Require(entry == operation && tail->input, TreeFlowError::kPlacement);
+      std::optional<ExprId> operand;
+      if (tail->StagedCall()->call == operation) {
+        const auto* call = std::get_if<CallExpr>(&operation_syntax);
+        Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
+            call->arguments.count == std::get<analysis::ValueInvoke>(op.operation).arguments, TreeFlowError::kPlacement);
+        const auto first = op.first_use.value + op.use_count - call->arguments.count;
+        Require(tail->input->value >= first && tail->input->value - first < call->arguments.count, TreeFlowError::kPlacement);
+        operand = tree_.arguments[call->arguments.first + (tail->input->value - first)];
+      } else {
+        VisitExpressionChildren(tree_, operation_syntax, [&](ExprId child) {
+          budget_.Step(); operand = child;
+        });
+      }
+      Require(operand.has_value(), TreeFlowError::kPlacement);
+      const auto argument = *operand;
       const auto& syntax = tree_.expressions[argument.value];
       const auto* sequence = std::get_if<SequenceExpr>(&syntax.expression);
       Require(sequence && !repeated[argument.value] && !flow_.staged_values[argument.value] &&
@@ -626,9 +636,14 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
       // Original edges are covered by the verified group and result saves.
       // There is no syntax prefix to match, even on a lazy selection arm.
       shared_staged_[g] = embedded_staged_[g] = 1;
-    } else if (recover(group.root, group.entry,
-        std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge, count)) {
-      embedded_staged_[g] = 1;
+    } else {
+      bool after_operands = false;
+      const bool tail = group.position == StagePosition::kAfterOperands;
+      const bool embedded = recover(group.root, group.entry,
+          std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]).edge,
+          count, tail ? &after_operands : nullptr);
+      Require(!tail || (embedded && after_operands), TreeFlowError::kPlacement);
+      if (embedded) embedded_staged_[g] = 1;
     }
   }
   for (std::size_t i = 0; i < throws_.size(); ++i) {

@@ -193,6 +193,11 @@ struct PhaseSelectionOperand {
   bool copy_arms = false;
   // The callee read and invocation keep distinct original Before schedules.
   bool separate_stages = false;
+  [[nodiscard]] const PhaseCallReference* StagedCall() const {
+    if (!separate_stages) return nullptr;
+    if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference;
+    return ancestors.empty() ? nullptr : &ancestors.front();
+  }
   // Retained normal definitions between the selected join and invocation.
   std::vector<analysis::OpId> trailing;
   [[nodiscard]] analysis::OpId Consumer() const {
