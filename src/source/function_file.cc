@@ -6,6 +6,7 @@
 #include <new>
 #include <stdexcept>
 #include "abcd/abc/call_type.h"
+#include "abcd/abc/method_attributes.h"
 #include "../abc/metadata_cursor.h"
 #include "class_prototype.h"
 #include "tree_checks.h"
@@ -32,6 +33,44 @@ std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::A
   const auto proof = analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains);
   const auto* window = std::get_if<analysis::PrivateNameWindow>(&proof);
   return window ? std::optional{*window} : std::nullopt;
+}
+
+std::optional<std::size_t> ReadPrivateFieldInitialization(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const abc::MethodInfo& creator, const RetainedPrivateClassMember& member,
+    const analysis::PrivateNameWindow& window, analysis::SemanticBudget budget) {
+  const auto reference = abc::ResolvePoolReference(file, header, index, creator.offset, member.method,
+      abc::PoolEntityKind::kMethod);
+  const auto* target = std::get_if<abc::PoolReference>(&reference);
+  const auto position = target ? lookup.Find(target->offset) : std::nullopt;
+  if (!position || position->value >= index.methods.size() || !window.fields) return {};
+  const auto& method = index.methods[position->value];
+  if (!method.code || method.owner_offset != creator.owner_offset) return {};
+  const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
+  const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
+  if (!flags || flags->sendable) return {};
+  const auto call = abc::ReadCallType(file, header, index, method.annotations, {budget.bytes});
+  const auto* type = std::get_if<abc::CallType>(&call);
+  if (!type) return {};
+  const auto framed = abc::BuildFrameLayout(method.code->registers, method.code->arguments,
+      abc::DecodeCallFlags(type->value));
+  const auto* frame = std::get_if<abc::FrameLayout>(&framed);
+  if (!frame || !frame->this_value) return {};
+  auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.bytes});
+  const auto* body = std::get_if<abc::MethodBody>(&decoded);
+  if (!body) return {};
+  try {
+    TreeCheckBudget checked(budget);
+    checked.Admit(body->instructions.capacity(), sizeof(abc::BodyInstruction));
+    checked.Admit(body->tries.capacity(), sizeof(abc::TryRegion));
+    checked.Admit(body->handlers.capacity(), sizeof(abc::CatchHandler));
+    const auto proven = ProvePrivateFieldInitialization(*body, header.profile, *frame, window,
+        member.class_depth, checked.Remaining());
+    if (const auto* fields = std::get_if<PrivateFieldInitialization>(&proven)) return fields->order.size();
+  } catch (const TreeStructureError&) {
+    // Failure to retain optional field evidence cannot invalidate the prefix.
+  }
+  return {};
 }
 
 // The cleanup proof already owns the original handler topology. Keep a
@@ -75,7 +114,7 @@ std::optional<RecordPrefixGap> ProjectRecordPrefix(abc::MethodBody& body,
   }
   const auto& last = original.instructions.back();
   if (last.decoded.size > UINT32_MAX-last.offset.value) return {};
-  const RecordPrefixGap gap{site.allocation_site,{last.offset.value+last.decoded.size},site.installation};
+  RecordPrefixGap gap{site.allocation_site,{last.offset.value+last.decoded.size},site.installation};
   budget.work -= checked.Work();
   const auto width = bound->decoded.size;
   *bound = abc::BodyInstruction{.offset=site.allocation_site,
@@ -189,7 +228,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     abc::MethodPosition position, RouteInputIdentity identity, InputCaptureMode mode,
     analysis::SemanticBudget budget, const RecordModuleContext* modules, const FunctionContext* owner,
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
-    const InheritedModuleInput* inherited) {
+    const InheritedModuleInput* inherited, const abc::MethodLookup* lookup) {
   using Error = FunctionFileError;
   try {
     auto bytes = budget.bytes;
@@ -298,6 +337,11 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         if (window) {
           input_budget.work -= std::min<std::uint64_t>(input_budget.work,body.instructions.size());
           prefix = ProjectRecordPrefix(body,*cleanup,*site,input_budget);
+          if (prefix && lookup && site->retained_member &&
+              failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
+            prefix->verified_private_fields = ReadPrivateFieldInitialization(file, header, index, *lookup, method,
+                *site->retained_member, *window, input_budget);
+          }
         }
       }
       if (!prefix) return FunctionFileFailure{*error};

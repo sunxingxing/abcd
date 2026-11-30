@@ -5,9 +5,31 @@
 
 #include "abcd/abc/frame_layout.h"
 #include "abcd/abc/method_body.h"
-#include "abcd/analysis/lexical.h"
+#include "abcd/analysis/environment_index.h"
+#include "abcd/analysis/private_property.h"
+#include "abcd/analysis/semantic_ir.h"
 
 namespace abcd::source {
+enum class PrivateFieldInitializationError : std::uint8_t {
+  kInput, kBinding, kReceiver, kOrder, kResourceLimit, kWorkLimit
+};
+struct PrivateFieldInitializationSite {
+  abc::CodeOffset pc;
+  analysis::LexicalSlot slot;
+};
+struct PrivateFieldInitialization {
+  std::vector<PrivateFieldInitializationSite> sites;
+  std::vector<analysis::LexicalSlot> order;
+};
+
+// The creator owns the supplied field window and the distance from the
+// initializer's captured environment to that class allocation. Prove the
+// frame and receiver of each field event and a common Commit order on every
+// normal return. This does not prove call ownership or relocate other effects.
+[[nodiscard]] std::variant<PrivateFieldInitialization, PrivateFieldInitializationError>
+ProvePrivateFieldInitialization(const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&,
+    const analysis::PrivateNameWindow&, analysis::CapturedDepth, analysis::SemanticBudget = {});
+
 enum class InstanceInitializationError : std::uint8_t {
   kPrefix, kLoad, kCall, kReceiver, kAccumulator, kReentry, kDuplicate
 };

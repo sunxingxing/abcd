@@ -17,6 +17,7 @@ struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;
   abc::CodeOffset failed_pc;
+  std::optional<std::size_t> verified_private_fields;
 };
 struct FileFunction {
   abc::MethodBody body;
@@ -55,6 +56,6 @@ enum class FunctionBodyMode : std::uint8_t { kOriginal, kCleanupEntry, kSelectRe
     analysis::SemanticBudget budget = {}, const RecordModuleContext* modules = nullptr,
     const FunctionContext* owner = nullptr, const ParentModuleInput* modules_input = nullptr,
     FunctionBodyMode body_mode = FunctionBodyMode::kOriginal,
-    const InheritedModuleInput* inherited = nullptr);
+    const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr);
 }  // namespace abcd::source
 #endif

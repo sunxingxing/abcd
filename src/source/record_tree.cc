@@ -241,7 +241,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (record_gap) {
       gap_notice = "/* INCOMPLETE record: omitted initializer PC " + std::to_string(record_gap->begin.value) +
           ".." + std::to_string(record_gap->end.value) + ". Unproved private name at PC " +
-          std::to_string(record_gap->failed_pc.value) + " */\n";
+          std::to_string(record_gap->failed_pc.value);
+      if (record_gap->verified_private_fields)
+        gap_notice += ". Verified receiver and slot order for " +
+            std::to_string(*record_gap->verified_private_fields) + " private fields";
+      gap_notice += " */\n";
       retain(gap_notice.capacity()+1);
     }
     std::vector<EnvironmentCleanupSite> cleanup_sites;

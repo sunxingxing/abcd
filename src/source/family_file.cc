@@ -871,7 +871,7 @@ class FamilyReader {
         owner->ClassContext() && !owner->ClassContext()->InstanceInitializer())
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
-        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited);
+        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();

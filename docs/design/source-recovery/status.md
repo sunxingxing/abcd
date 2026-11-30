@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · `yocto-queue` 私有字段接收者和顺序（2026-12-01）
+
+- 入口通过现有方法索引读取隐藏槽中已证明的成员。真实 record `98993` 的成员
+  `99407` 在 PC 1、10、19 定义三个字段，接收者都是入口 `this`，成功顺序为槽
+  0、1、2。`ProvePrivateFieldInitialization` 在同一份子方法异常拓扑分别求帧和
+  寄存器 SSA，沿现有边检查 Commit 顺序，没有复制入口图或另建一套邻接表。
+- 等价测试覆盖寄存器搬运、子帧捕获、不同分支定义同一字段，以及 Catch 中补足
+  定义。错误接收者、方法槽、错误捕获层级、跳过与重复定义均未获得证明。当前
+  合流要求已定义字段前缀相同，留待验证的是跨不同前缀合流后靠相关条件补齐的情形。
+- `yocto-queue` 仍为部分恢复。字段证明已进入真实 record 路径，部分提示只报告
+  接收者和槽顺序。仍须证明构造器调用的是这个保留成员，核对私有槽的内容及间接
+  观察，然后将字段和其他成员的私有引用接到类源码输出。
+- Release 定向回归 9 项通过。同一 ABC 的 257 条记录用 1 和 8 worker 各导出一次，
+  状态均为 245 完整、11 仅结构、1 部分。245 份源码字节不变，唯有 `yocto-queue`
+  的部分标记增加上述证明结果，23 个阶段的调用及校验计数一致。耗时分别为
+  2.395 秒和 1.253 秒，峰值 RSS 为 48,398,336 和 68,648,960 字节。本轮没有重跑全量。
+
+[定向回归](../../../artifacts/decompile/repo-dynamic-097-private-field-order/ctest.log) ·
+[实际 record 输出](../../../artifacts/decompile/repo-dynamic-097-private-field-order/record-98993.json) ·
+[单文件对比](../../../artifacts/decompile/repo-dynamic-097-private-field-order/compare.txt)
+
 ## 仓库动态语料 · `yocto-queue` 隐藏初始化器的捕获来源（2026-12-01）
 
 - 普通类实例初始化器的准备原先只留下隐藏槽号。`EnvironmentCleanup` 现在

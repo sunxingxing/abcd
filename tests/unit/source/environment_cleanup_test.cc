@@ -17,12 +17,88 @@
 #include <ranges>
 #include <limits>
 #include <string>
+#include <tuple>
 
 #include <type_traits>
 
 namespace {
 using namespace abcd;
 using namespace abcd::source;
+
+void CheckPrivateInitializerTargets() {
+  using namespace analysis;
+  using Op = abc::Opcode;
+  const auto byte = [](Op value) { return static_cast<std::uint8_t>(value); };
+  constexpr auto define = static_cast<std::uint16_t>(Op::kCALLRUNTIME_DEFINEPRIVATEPROPERTY_PREF_IMM8_IMM16_IMM16_V8);
+  const auto field = [&](std::vector<std::uint8_t>& bytes, std::uint8_t depth, std::uint8_t slot, std::uint8_t receiver) {
+    bytes.insert(bytes.end(), {byte(Op::kLDUNDEFINED), static_cast<std::uint8_t>(define),
+        static_cast<std::uint8_t>(define >> 8), 0, depth, 0, slot, 0, receiver});
+  };
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 1, {.this_slot = true}));
+  const PrivateNameWindow names{{1}, 3, 1, {}};
+  const auto prove = [&](const auto& bytes, CapturedDepth depth = {}) {
+    return ProvePrivateFieldInitialization(test::Body(bytes), abc::ProfileId::kDynamic1301, frame, names, depth);
+  };
+  std::vector<std::uint8_t> normal{byte(Op::kMOV_V8_V8), 1, 2};
+  field(normal, 0, 3, 1);
+  field(normal, 0, 1, 2);
+  normal.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto proven = prove(normal);
+  const auto* fields = std::get_if<PrivateFieldInitialization>(&proven);
+  test::Check(fields && fields->order == std::vector<LexicalSlot>{{3}, {1}} && fields->sites.size() == 2);
+
+  std::vector<std::uint8_t> local{byte(Op::kNEWLEXENV_IMM8), 4};
+  field(local, 2, 3, 2);
+  local.push_back(byte(Op::kPOPLEXENV));
+  local.push_back(byte(Op::kRETURNUNDEFINED));
+  test::Check(std::holds_alternative<PrivateFieldInitialization>(prove(local, {1})));
+  test::Check(std::get<PrivateFieldInitializationError>(prove(local)) == PrivateFieldInitializationError::kBinding);
+
+  std::vector<std::uint8_t> split{byte(Op::kLDA_V8), 0, byte(Op::kJEQZ_IMM8), 0};
+  field(split, 0, 1, 2);
+  const auto jump = split.size();
+  split.insert(split.end(), {byte(Op::kJMP_IMM8), 0});
+  const auto other = split.size();
+  field(split, 0, 1, 2);
+  const auto join = split.size();
+  split.push_back(byte(Op::kRETURNUNDEFINED));
+  split[3] = static_cast<std::uint8_t>(other - 2);
+  split[jump + 1] = static_cast<std::uint8_t>(join - jump);
+  const auto merged = prove(split);
+  const auto* shared = std::get_if<PrivateFieldInitialization>(&merged);
+  test::Check(shared && shared->order == std::vector<LexicalSlot>{{1}} && shared->sites.size() == 2);
+  split[3] = static_cast<std::uint8_t>(join - 2);
+  test::Check(std::get<PrivateFieldInitializationError>(prove(split)) == PrivateFieldInitializationError::kOrder);
+
+  for (const bool defines_on_catch : {true, false}) {
+    std::vector<std::uint8_t> protected_field;
+    field(protected_field, 0, 1, 2);
+    protected_field.push_back(byte(Op::kRETURNUNDEFINED));
+    const abc::CodeOffset catch_pc{static_cast<std::uint32_t>(protected_field.size())};
+    if (defines_on_catch) field(protected_field, 0, 1, 2);
+    protected_field.push_back(byte(Op::kRETURNUNDEFINED));
+    auto body = test::Body(protected_field);
+    const auto& def = body.instructions[1];
+    body.tries.push_back({def.offset, def.decoded.size, 0, 1});
+    body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(protected_field.size()) - catch_pc.value});
+    const auto result = ProvePrivateFieldInitialization(body, abc::ProfileId::kDynamic1301, frame, names, {});
+    if (defines_on_catch)
+      test::Check(std::get<PrivateFieldInitialization>(result).order == std::vector<LexicalSlot>{{1}});
+    else
+      test::Check(std::get<PrivateFieldInitializationError>(result) == PrivateFieldInitializationError::kOrder);
+  }
+
+  for (const auto [slot, receiver, error] : {
+      std::tuple{std::uint8_t{1}, std::uint8_t{0}, PrivateFieldInitializationError::kReceiver},
+      std::tuple{std::uint8_t{4}, std::uint8_t{2}, PrivateFieldInitializationError::kBinding},
+      std::tuple{std::uint8_t{3}, std::uint8_t{2}, PrivateFieldInitializationError::kOrder}}) {
+    std::vector<std::uint8_t> adverse;
+    field(adverse, 0, 3, 2);
+    field(adverse, 0, slot, receiver);
+    adverse.push_back(byte(Op::kRETURNUNDEFINED));
+    test::Check(std::get<PrivateFieldInitializationError>(prove(adverse)) == error);
+  }
+}
 enum class Mutation {
   kNone, kOverwrite, kReturn, kEntry, kOuterPop, kDebugger, kTyped, kDoublePop,
   kPrivateCreate, kPrivateClass, kPrivateOverwrite
@@ -244,6 +320,7 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 1) CheckPrivateInitializerTargets();
   if (argc == 3 || argc == 4) {
     auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
     const auto fingerprint = std::get<corpus::FileFingerprint>(file->Fingerprint());

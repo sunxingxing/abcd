@@ -1,9 +1,15 @@
 #include "instance_initialization.h"
 
 #include <algorithm>
+#include <bit>
 #include <iterator>
 #include <utility>
 #include <vector>
+
+#include "abcd/analysis/detail/register_identities.h"
+#include "abcd/analysis/detail/register_transport.h"
+#include "abcd/analysis/environment_frames.h"
+#include "tree_checks.h"
 
 namespace abcd::source {
 namespace {
@@ -28,7 +34,167 @@ void Erase(abc::BodyInstruction& instruction) {
   instruction.decoded = abc::DecodedInstruction{};
   instruction.decoded.opcode = abc::Opcode::kNOP; instruction.decoded.size = size;
 }
+
+using FieldError = PrivateFieldInitializationError;
+
+class FieldCheck : public TreeCheckBudget {
+ public:
+  using TreeCheckBudget::TreeCheckBudget;
+
+  template<class T> void Size(std::vector<T>& values, std::size_t size) { Array(values, size); }
+  template<class T> void Reserve(std::vector<T>& values, std::size_t size) {
+    Admit(size, sizeof(T));
+    values.reserve(size);
+    Admit(values.capacity() - size, sizeof(T));
+  }
+};
+
+template<class T> FieldError FieldFailure(const T& error) {
+  if constexpr (requires { error.kind; }) return FieldFailure(error.kind);
+  if constexpr (requires { T::kResourceLimit; })
+    if (error == T::kResourceLimit) return FieldError::kResourceLimit;
+  if constexpr (requires { T::kWorkLimit; })
+    if (error == T::kWorkLimit) return FieldError::kWorkLimit;
+  return FieldError::kInput;
+}
+
+const analysis::DefinePrivateProperty* PrivateDefinition(const analysis::SemanticOperation& operation) {
+  const auto* name = std::get_if<analysis::PrivateNameOperation>(&operation);
+  return name ? std::get_if<analysis::DefinePrivateProperty>(name) : nullptr;
+}
 }  // namespace
+std::variant<PrivateFieldInitialization, PrivateFieldInitializationError>
+ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId profile,
+    const abc::FrameLayout& frame, const analysis::PrivateNameWindow& names,
+    analysis::CapturedDepth depth, analysis::SemanticBudget budget) {
+  using namespace analysis;
+  if (!frame.this_value || !names.fields) return FieldError::kInput;
+  try {
+    FieldCheck check(budget);
+    auto built = BuildExceptionFlow(body, profile, frame.registers, {budget.bytes, budget.work}, {}, &frame,
+        {}, {}, PrivateNameUse::kObserve);
+    const auto* flow = std::get_if<ExceptionFlow>(&built);
+    if (!flow) {
+      if (const auto* failure = std::get_if<SemanticFailure>(&built))
+        if (const auto* reason = std::get_if<SsaError>(&failure->ssa_cause);
+            reason && *reason == SsaError::kWorkLimit) return FieldError::kWorkLimit;
+      return std::visit([](const auto& error) { return FieldFailure(error); }, built);
+    }
+    check.Admit(flow->allocated_bytes, 1);
+    check.Step(flow->work_units);
+    if (flow->nodes.empty()) return FieldError::kInput;
+    auto environments = EnvironmentFrames::Build(*flow, check.Remaining());
+    const auto* frames = std::get_if<EnvironmentFrames>(&environments);
+    if (!frames) return FieldFailure(std::get<EnvironmentFrameError>(environments));
+    check.Admit(frames->AllocatedBytes(), 1);
+    check.Step(frames->Work());
+
+    IdfQuota quota(check.Remaining().work);
+    const auto renamed = ExceptionSsa::Build(*flow, frame.registers, quota, {check.Remaining().bytes});
+    const auto* ssa = std::get_if<ExceptionSsa>(&renamed);
+    if (!ssa) return std::visit([](const auto& error) { return FieldFailure(error); }, renamed);
+    check.Admit(ssa->AllocatedBytes(), 1);
+    check.Step(quota.Consumed());
+    const auto operation = [&](ExceptionNodeId site) -> const SemanticInstruction& {
+      return flow->instructions[flow->nodes[site.value].instruction.value];
+    };
+    const auto lookup = std::bit_width(ssa->Values().size()) + 1;
+    const auto identities = detail::IndexRegisterIdentities(*ssa, check, [&](const auto& add) {
+      for (const auto& read : ssa->AllReads()) {
+        check.Step();
+        const auto& node = flow->nodes[read.instruction.value];
+        if (read.ordinal || node.phase != ExceptionPhase::kBefore ||
+            !detail::RegisterTransport(operation({read.instruction.value}).operation)) continue;
+        for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
+          check.Step();
+          if (edge.kind != ExceptionArcKind::kNormal) continue;
+          check.Step(lookup);
+          if (const auto write = ssa->Write(edge.target)) add(read.value, *write);
+        }
+      }
+    });
+
+    PrivateFieldInitialization result;
+    check.Reserve(result.sites, frames->Observations().size());
+    const auto end = std::uint32_t{names.first.value} + names.fields;
+    for (const auto& observed : frames->Observations()) {
+      check.Step();
+      const auto& instruction = operation(observed.phase);
+      const auto* field = PrivateDefinition(instruction.operation);
+      if (!field) continue;
+      if (field->lexical_slot < names.first.value || field->lexical_slot >= end ||
+          observed.ancestor.depth != depth ||
+          !std::holds_alternative<EnvironmentFrameEntry>(frames->Definition(observed.ancestor.frame)))
+        return FieldError::kBinding;
+      check.Step(lookup);
+      const auto operands = ssa->Reads(observed.phase);
+      if (operands.size() != 2 || operands.front().ordinal != 0) return FieldError::kInput;
+      const auto root = identities.roots[operands.front().value.value];
+      if (!root) return FieldError::kReceiver;
+      const auto& receiver = ssa->Values()[root->value];
+      const auto* reg = std::get_if<abc::RegisterId>(&receiver.slot);
+      if (!reg || *reg != frame.this_value || !std::holds_alternative<MethodEntry>(receiver.origin))
+        return FieldError::kReceiver;
+      result.sites.push_back({instruction.pc, {field->lexical_slot}});
+    }
+    if (result.sites.empty()) return FieldError::kBinding;
+
+    // Arrival prefixes refer to one shared field sequence. An exception bypasses
+    // Commit and carries the incoming prefix. A loop or merge cannot repeat a
+    // field or change the prefix at an already visited phase.
+    std::vector<std::optional<std::uint32_t>> arrivals;
+    std::vector<std::uint8_t> ordered;
+    std::vector<ExceptionNodeId> pending;
+    check.Size(arrivals, flow->nodes.size());
+    check.Size(ordered, names.fields);
+    check.Reserve(pending, flow->nodes.size());
+    check.Reserve(result.order, std::min<std::size_t>(names.fields, result.sites.size()));
+    arrivals.front() = 0;
+    pending.push_back({0});
+    std::optional<std::uint32_t> returned;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      check.Step();
+      const auto site = pending[i];
+      auto prefix = *arrivals[site.value];
+      const auto& node = flow->nodes[site.value];
+      const auto& semantic = operation(site).operation;
+      if (node.phase == ExceptionPhase::kCommit) {
+        if (const auto* field = PrivateDefinition(semantic)) {
+          const LexicalSlot slot{field->lexical_slot};
+          if (prefix < result.order.size()) {
+            if (result.order[prefix] != slot) return FieldError::kOrder;
+          } else {
+            if (slot.value < names.first.value || slot.value >= end) return FieldError::kBinding;
+            const auto ordinal = slot.value - names.first.value;
+            if (ordered[ordinal]) return FieldError::kOrder;
+            ordered[ordinal] = true;
+            result.order.push_back(slot);
+          }
+          ++prefix;
+        }
+        if (std::holds_alternative<ReturnOperation>(semantic)) {
+          if (returned && *returned != prefix) return FieldError::kOrder;
+          returned = prefix;
+        }
+      }
+      for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
+        check.Step();
+        auto& arrival = arrivals[edge.target.value];
+        if (arrival) {
+          if (*arrival != prefix) return FieldError::kOrder;
+        } else {
+          arrival = prefix;
+          pending.push_back(edge.target);
+        }
+      }
+    }
+    if (returned != result.order.size()) return FieldError::kOrder;
+    return result;
+  } catch (const TreeStructureError& error) { return FieldFailure(error); }
+    catch (const std::bad_alloc&) { return FieldError::kResourceLimit; }
+    catch (const std::length_error&) { return FieldError::kResourceLimit; }
+}
+
 std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
     abc::MethodBody& body, analysis::LexicalSlot slot) {
   auto& code = body.instructions;
