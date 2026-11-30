@@ -651,10 +651,10 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
     if (recover(site->execution, analysis::OpId{i}, iteration_->closes[site->unit.value]->edge,
         iteration_->close_stages.entries[site->unit.value].count)) embedded_closes_[site->unit.value] = 1;
   }
-  if (staged_reference) {
-    // A member base can itself begin with an independently staged operand.
-    // Every alias follows a syntax descendant. Compress the paths so a
-    // consumer can recover its unstaged value with one lookup.
+  if (staged_reference || !flow_.field_snapshot_uses.empty()) {
+    // A staged member base or field RHS can contain another checked stage.
+    // Each alias follows a syntax descendant. Compress the paths so operand
+    // correspondence can recover the unstaged value with one lookup.
     auto& values = flow_.staged_values;
     for (auto& value : values) {
       budget_.Step();
