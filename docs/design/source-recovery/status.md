@@ -5,6 +5,30 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 顺序复验 · `f0794/26013` 的 N-API Bundle 模块归属（2026-11-30）
+
+- 默认导出在模块字段选择时报 `AttributeError::kDescriptorRequired`。
+  公共 ArkUI 构建规则把 `jsXNode.js` 编译成系统 `arkui/node.abc`。
+  锁定 N-API 加载器按 `arkui.node` 查找该系统 ABC，给 Ark 传入
+  `libarkui.node.z.so/arkui.node.js`。该描述符与模块字段的构建路径不同。
+  [构建规则](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/declarative_frontend/ark_node/BUILD.gn#L25-L47)
+  · [Bundle 描述符证明](../../reference/bundle-records.md)
+- 通过既有的确切描述符入口，`26013` 发布完整的 131,868 字节
+  `jsXNode.mjs`，四条辅助记录仅结构。Node 语法检查通过。
+  以匿名缓冲区作为独立比较时，字段同样不匹配，两份源码逐字节相同，
+  相关构图和求解计数一致。缺宿主事实的默认拒绝复现，描述符碰撞仍由
+  已有回归覆盖。本次只补加载器证据，沿用现有字段读取和源码验证。
+  单 worker 约 401 毫秒、峰值 RSS 60,899,328 字节，未验证真实 Ark VM 执行。
+- `f0782/f0783/f0785/f0787/f0788/f0789/f0791/f0792/f0793` 和
+  `f0796` 的定向导出无拒绝或部分记录。`f0797` 仍有两条拒绝。
+  先处理原先完整的 `9450`（`SelectAccountService.initCurrentAccount`），
+  方法 9732 在 PC 335 报 `kOwnership > kLogicalJoin`，随后是
+  `14684`（方法 15039，PC 580）的成员调用引用。
+
+[携带描述符的导出](../../../artifacts/decompile/f0794-bundle.8cr2hxjx/napi.log)
+· [默认导出](../../../artifacts/decompile/ordered-after-f0787.h29trntp/f0794.log)
+· [后续顺序复核](../../../artifacts/decompile/ordered-after-f0794.7baqsggs/f0797/manifest.json)
+
 ## 顺序修复 · `f0781` 的动态 ABC 9.0.0.0 源码准入（2026-11-30）
 
 - **首个失败。** Claude 的语料基线把 `f0781` 和 `f0871` 的 52 条记录

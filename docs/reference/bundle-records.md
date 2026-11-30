@@ -49,6 +49,20 @@ filename is empty. This is one way to establish the premise at the host boundary
 [Declarative engine](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/declarative_frontend/engine/jsi/jsi_declarative_engine.cpp#L1917-L1926)
 [Runtime interface](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/js_frontend/engine/jsi/js_runtime.h)
 
+For system modules loaded as ABC buffers by N-API, the loader supplies a
+different descriptor. The module manager resolves the installed ABC from the
+system module key and retains that key when registering its buffer.
+`ArkNativeEngine::LoadNativeModule` then formats the name as
+`lib<key>.z.so/<key>.js` and passes it through `ExecuteModuleFromBuffer`.
+Ark normalizes that filename and uses it as the Panda file descriptor. For
+example, the `arkui.node` module is installed as `/system/etc/abc/arkui/node.abc`
+and takes `--bundle-descriptor libarkui.node.z.so/arkui.node.js`. The module key
+comes from the loader; the extractor's destination path may be arbitrary.
+[System ABC lookup](https://github.com/openharmony/arkui_napi/blob/464170c9c1faba39f56549a13d232d51740a49d3/module_manager/native_module_manager.cpp#L1177-L1208)
+· [Buffer registration](https://github.com/openharmony/arkui_napi/blob/464170c9c1faba39f56549a13d232d51740a49d3/module_manager/native_module_manager.cpp#L1508-L1559)
+· [N-API descriptor](https://github.com/openharmony/arkui_napi/blob/464170c9c1faba39f56549a13d232d51740a49d3/native_engine/impl/ark/ark_native_engine.cpp#L857-L875)
+· [Ark descriptor selection](https://github.com/openharmony/arkcompiler_ets_runtime/blob/f04900cf951c66c2ea18b2bab5b591d5336c34b9/ecmascript/jspandafile/js_pandafile_manager.cpp#L171-L206)
+
 Unit coverage includes competing exact descriptors, a decimal-key collision,
 descriptor exclusion even for a missing value, sentinel reset, later-class
 selection, early selected-class retention, flags, unsupported profiles, bad
