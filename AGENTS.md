@@ -227,6 +227,10 @@ authorized. Linked specialist contracts remain binding.
   for bounded hashing, atomic persistence, concurrent access and reporting.
 
 ## 6. Agents and Git
+- Continue development in the primary checkout on `feat/abc-foundation`.
+  After verifying each integration, push this branch to
+  `origin/feat/abc-foundation`. Preserve unrelated local edits and keep them
+  out of integration commits.
 - After each coherent task commit, refresh `docs/design/source-recovery/status.md`
   with implementation, build, verification and remaining-gate evidence.
   Periodic design audits are cancelled at the user's request. Report concrete
