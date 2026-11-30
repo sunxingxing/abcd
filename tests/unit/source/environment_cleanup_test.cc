@@ -121,7 +121,8 @@ enum class ReceiverUse {
 static_assert(!std::is_default_constructible_v<EnvironmentCleanup>);
 static_assert(!std::is_copy_constructible_v<EnvironmentCleanup>);
 abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
-    Publication publication = Publication::kNone, ReceiverUse use = ReceiverUse::kNone) {
+    Publication publication = Publication::kNone, ReceiverUse use = ReceiverUse::kNone,
+    std::optional<abc::Opcode> heritage = {}) {
   const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
   constexpr unsigned kByteBits = 8;
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
@@ -129,6 +130,7 @@ abc::MethodBody Body(unsigned count, Mutation mutation = Mutation::kNone,
   std::vector<abc::TryRegion> tries;
   std::vector<abc::CatchHandler> handlers;
   const auto define_class = [&] {
+    if (heritage) bytes.insert(bytes.end(), {op(*heritage), op(abc::Opcode::kSTA_V8), 0});
     bytes.insert(bytes.end(),{op(abc::Opcode::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),0,1,0,2,0,0,0,0});
   };
   const auto store_module = [&] { bytes.insert(bytes.end(),{op(abc::Opcode::kSTMODULEVAR_IMM8),0}); };
@@ -646,6 +648,17 @@ int main(int argc, char** argv) {
     test::Check(site && site->module_stores.empty());
     const auto uses = proof.PrivateClassUsesAt(site->class_site);
     test::Check(uses.size()==1 && uses.front().prototype_key && uses.front().prototype_receivers_closed);
+  }
+  for (const auto heritage : {abc::Opcode::kLDHOLE, abc::Opcode::kLDNULL}) {
+    const auto body = Body(1, Mutation::kPrivateClass, Publication::kAfterPop,
+        ReceiverUse::kLocalMemberStore, heritage);
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(5, 0, {}));
+    const auto checked = EnvironmentCleanup::Build(body, abc::ProfileId::kDynamic1301, frame);
+    const auto& proof = std::get<EnvironmentCleanup>(checked);
+    const auto* site = proof.PrivateNamesAt(body.tries.front().offset);
+    test::Check(site && site->retained_member);
+    if (heritage == abc::Opcode::kLDHOLE) test::Check(site->base_constructor == abc::PoolIndex{1});
+    else test::Check(!site->base_constructor);
   }
   for (const auto use : {ReceiverUse::kNone,ReceiverUse::kLocalMemberStore}) {
     const bool has_member_store = use == ReceiverUse::kLocalMemberStore;

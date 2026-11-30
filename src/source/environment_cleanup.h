@@ -45,6 +45,9 @@ struct PrivateNamePreparation {
   // The same member creation reaches installation and every matched
   // observation through this write. The file still owns target resolution.
   std::optional<RetainedPrivateClassMember> retained_member;
+  // The ordinary class creation receives the VM Hole heritage sentinel.
+  // Its constructor captures the same frame as this private installation.
+  std::optional<abc::PoolIndex> base_constructor;
 };
 // A direct use for which the original slot SSA cannot prove a completed
 // installation. A key candidate carries no proof of its file spelling.

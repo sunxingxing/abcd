@@ -65,6 +65,7 @@ const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
 struct PrivateClassUses {
   std::vector<PrivateNameClassObservation> observations;
   std::vector<ExceptionNodeId> class_module_stores;
+  std::vector<ExceptionNodeId> base_constructors;
   std::vector<PrivateClassDirectUse> unresolved;
   struct MemberStore {
     using Identity = std::tuple<ExceptionNodeId,std::uint16_t,ExceptionNodeId>;
@@ -179,6 +180,16 @@ PrivateClassUses FindClassUses(
     const auto& op = instruction(observer).operation;
     if (analysis::detail::RegisterTransport(op)) continue;
     const auto root = roots.roots[read.value.value];
+    if (const auto* klass = std::get_if<ClassCreation>(&op);
+        klass && klass->kind == abc::ClassKind::kOrdinary && !read.ordinal && root) {
+      // The VM distinguishes absent heritage (Hole) from an explicit null.
+      const auto producer = defining_commit(*root);
+      if (producer && std::holds_alternative<LoadHole>(instruction(*producer).operation)) {
+        const auto commit = commit_of(observer);
+        Require(commit.has_value(),Error::kOwnership);
+        quota.Append(result.base_constructors,*commit);
+      }
+    }
     if (!root) {
       demand_mixed(read.value);
       continue;
@@ -463,6 +474,7 @@ PrivateClassUses FindClassUses(
       [&](auto a, auto b) { quota.Step(); return a < b; });
   owner.Step(quota.Work());
   owner.Admit(result.class_module_stores.capacity(),sizeof(ExceptionNodeId));
+  owner.Admit(result.base_constructors.capacity(),sizeof(ExceptionNodeId));
   owner.Admit(result.observations.capacity(),sizeof(PrivateNameClassObservation));
   owner.Admit(result.unresolved.capacity(),sizeof(PrivateClassDirectUse));
   owner.Admit(result.unresolved_prototype_uses.capacity(),sizeof(PrivateClassUses::PrototypeUse));
@@ -507,6 +519,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (use.retained) quota.Append(stored_members,*use.retained);
   }
   const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
+  std::sort(class_uses.base_constructors.begin(),class_uses.base_constructors.end(),ordered);
   std::ranges::sort(stored_members,ordered,&MemberStore::Key);
   if (!stored_members.empty())
     for (auto& observation : class_uses.observations) {
@@ -580,6 +593,10 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const auto& class_site = flow.instructions[flow.nodes[candidate.class_commit.value].instruction.value];
     auto& prepared = result.emplace_back(PrivateNamePreparation{
         installation.pc,*creation,*site->frame,{},class_site.pc,site->allocation,{},{}});
+    if (std::binary_search(class_uses.base_constructors.begin(),class_uses.base_constructors.end(),
+            candidate.class_commit,ordered)) {
+      prepared.base_constructor = std::get<ClassCreation>(class_site.operation).constructor;
+    }
     std::optional<LexicalSlot> observed_slot;
     std::optional<ExceptionNodeId> observed_write;
     if (observation != observations.end() && observation->installation == candidate.installation) {
