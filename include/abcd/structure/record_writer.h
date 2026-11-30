@@ -51,11 +51,17 @@ struct StructureBudget {
 // not executable decompilation. Caller stages both files and publishes only
 // on success. Source-class membership and local scopes are not inferred from
 // the record table. Bundle module ownership remains explicitly unresolved.
+// Borrowed, same-record module facts resolved by the caller. A missing table
+// with present attributes denotes a known non-module record.
+struct RecordModuleStructure {
+  const abc::RecordAttributes& attributes;
+  const abc::ModuleInfo* module = nullptr;
+};
 [[nodiscard]] std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, abc::FilePackaging packaging,
     std::ostream& metadata, std::ostream& declarations,
-    StructureBudget budget = {});
+    StructureBudget budget = {}, const RecordModuleStructure* resolved_module = nullptr);
 }  // namespace abcd::structure
 #endif

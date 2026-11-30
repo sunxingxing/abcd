@@ -87,6 +87,7 @@ struct SourcePathContext {
   const corpus::AbcFile& file;
   const abc::Header& header;
   const abc::MetadataIndex& index;
+  std::optional<abc::EntityOffset> bundle_owner;
 };
 // Unicode scalar conversion follows Unicode UTF-16 and RFC 3629. Filenames
 // remain textual evidence: unsupported spelling falls back to the descriptor,
@@ -125,6 +126,16 @@ bool RelativeSource(std::u16string_view path) {
   }
   return false;
 }
+std::optional<std::u16string_view> SourceStem(std::u16string_view file) {
+  const auto dot = file.rfind(u'.');
+  if (dot == std::u16string_view::npos) return {};
+  const auto suffix = file.substr(dot);
+  if (suffix != u".ts" && suffix != u".ets" && suffix != u".js" &&
+      suffix != u".mjs" && suffix != u".cjs") return {};
+  const auto stem = file.substr(0, dot);
+  if (!RelativeSource(stem) || !RelativeSource(file)) return {};
+  return stem;
+}
 struct SourceName {
   std::u16string file;
   std::optional<PackageSource> package;
@@ -152,6 +163,7 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context,
   Charge(order.capacity() - count, sizeof(SourceName*), bytes);
   names.resize(count);
   for (std::size_t i = 0; i < count; ++i) {
+    if (context.bundle_owner && context.bundle_owner != context.index.records[i].offset) continue;
     auto read = ReadSourceIdentity(context.file, context.header, context.index,
                                    context.index.records[i]);
     if (std::holds_alternative<StructureFailure>(read)) {
@@ -161,19 +173,25 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context,
     auto& identity = std::get<SourceIdentity>(read);
     if (identity.state != SourceIdentityState::kUnique) continue;
     const auto parsed = ParsePackageSource(identity.file);
-    if (!parsed) continue;
-    const auto& source = *parsed;
-    const auto dot = source.path.rfind(u'.');
-    const auto suffix = dot == std::u16string_view::npos
-                            ? std::u16string_view{}
-                            : source.path.substr(dot);
-    if (!RelativeSource(source.entry) || !RelativeSource(source.package) ||
-        !RelativeSource(source.version) || !RelativeSource(source.path) ||
-        !RelativeSource(source.path.substr(0, dot)) ||
-        !(suffix == u".ts" || suffix == u".ets" || suffix == u".js" ||
-          suffix == u".mjs" || suffix == u".cjs")) {
+    if (!parsed) {
+      if (context.bundle_owner == context.index.records[i].offset) {
+        const auto separator = identity.file.find_last_of(u"/\\");
+        const auto start = separator == std::u16string_view::npos ? 0 : separator + 1;
+        const auto basename = std::u16string_view(identity.file).substr(start);
+        if (const auto stem = SourceStem(basename)) {
+          const auto length = stem->size();
+          identity.file.erase(0, start);
+          identity.file.resize(length);
+          Charge(identity.file.capacity() + 1, sizeof(char16_t), bytes);
+          names[i].file = std::move(identity.file);
+        }
+      }
       continue;
     }
+    const auto& source = *parsed;
+    if (!RelativeSource(source.entry) || !RelativeSource(source.package) ||
+        !RelativeSource(source.version) || !SourceStem(source.path))
+      continue;
     Charge(identity.file.capacity() + 1, sizeof(char16_t), bytes);
     auto& name = names[i];
     name.file = std::move(identity.file);
@@ -211,7 +229,7 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context,
 std::variant<RecordPath, PathError> SourcePath(const abc::RecordInfo& record,
                                                const SourceName* name) {
   if (name && name->evidence_failed) return PathError::kSourceEvidence;
-  if (!name || !name->package)
+  if (!name || name->file.empty())
     return EncodePath(record.descriptor, record.offset, PathStyle::kSource);
   // Conversion scratch is bounded by the existing output path limit. Percent
   // encoding stays in the common byte encoder, including traversal/case safety.
@@ -243,23 +261,27 @@ std::variant<RecordPath, PathError> SourcePath(const abc::RecordInfo& record,
     }
   };
   byte('L');
-  const auto& source = *name->package;
-  if (name->entry_scope) {
-    text(source.entry);
+  if (name->package) {
+    const auto& source = *name->package;
+    if (name->entry_scope) {
+      text(source.entry);
+      byte('/');
+    }
+    text(source.package);
     byte('/');
+    if (name->version_scope) {
+      text(source.version);
+      byte('/');
+    }
+    text(source.path.substr(0, source.path.rfind(u'.')));
+  } else {
+    text(name->file);
   }
-  text(source.package);
-  byte('/');
-  if (name->version_scope) {
-    text(source.version);
-    byte('/');
-  }
-  text(source.path.substr(0, source.path.rfind(u'.')));
   byte(';');
   auto result =
       EncodePath({buffer.data(), used}, record.offset, PathStyle::kSource);
   if (auto* path = std::get_if<RecordPath>(&result))
-    path->origin = SourcePathOrigin::kPackageIdentity;
+    path->origin = name->package ? SourcePathOrigin::kPackageIdentity : SourcePathOrigin::kBundleFileName;
   return result;
 }
 }  // namespace
@@ -304,7 +326,8 @@ static std::variant<std::vector<RecordSourcePath>, PathError> PlanSourcePaths(
         if (path->stem.capacity() >= budget_bytes)
           return PathError::kResourceLimit;
         budget_bytes -= path->stem.capacity() + 1;
-        order.push_back(i);
+        if (!context || !context->bundle_owner || context->bundle_owner == records[i].offset)
+          order.push_back(i);
       }
       paths.push_back(std::move(planned));
     }
@@ -356,8 +379,9 @@ std::variant<std::vector<RecordPath>, PathError> PlanRecordSourcePaths(
 }
 std::variant<std::vector<RecordSourcePath>, PathError> PlanRecordSourcePathSet(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, std::size_t budget_bytes) {
-  const SourcePathContext context{file, header, index};
+    const abc::MetadataIndex& index, std::size_t budget_bytes,
+    std::optional<abc::EntityOffset> bundle_owner) {
+  const SourcePathContext context{file, header, index, bundle_owner};
   return PlanSourcePaths(index.records, budget_bytes, &context);
 }
 }  // namespace abcd::structure

@@ -162,7 +162,7 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, abc::FilePackaging packaging,
     std::ostream& metadata, std::ostream& declarations,
-    StructureBudget budget) {
+    StructureBudget budget, const RecordModuleStructure* resolved_module) {
   OutputQuota quota{budget.output_bytes};
   OutputBuffer json_buffer(metadata, quota),
       declaration_buffer(declarations, quota);
@@ -190,7 +190,23 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     declaration
         << "\n// Method inventory below does not imply module/class scope.\n";
     out << ",\"module\":";
-    if (packaging == abc::FilePackaging::kMerged) {
+    const auto write_module = [&](const abc::RecordAttributes& attributes, const abc::ModuleInfo* module) {
+      if (module) {
+        counts.requests = module->requests.size();
+        counts.imports = module->imports.size() + module->namespace_imports.size();
+        counts.exports = module->local_exports.size() + module->indirect_exports.size() + module->star_exports.size();
+        WriteModuleStructure(text, *module, out, declaration);
+      } else {
+        out << "null";
+      }
+      out << ",\"common_js\":";
+      Flag(out, attributes.common_js);
+      out << ",\"top_level_await\":";
+      Flag(out, attributes.top_level_await);
+    };
+    if (resolved_module) {
+      write_module(resolved_module->attributes, resolved_module->module);
+    } else if (packaging == abc::FilePackaging::kMerged) {
       const auto parsed = abc::ReadMergedRecordAttributes(
           file, header, index, record, {budget.string_bytes});
       if (const auto* error = std::get_if<abc::AttributeFailure>(&parsed))
@@ -201,22 +217,13 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
             file, header, *attributes.module, {budget.module_bytes});
         if (const auto* error = std::get_if<abc::ModuleFailure>(&decoded))
           throw StructureFailure{record.offset, *error};
-        const auto& module = std::get<abc::ModuleInfo>(decoded);
-        counts.requests = module.requests.size();
-        counts.imports =
-            module.imports.size() + module.namespace_imports.size();
-        counts.exports = module.local_exports.size() +
-                         module.indirect_exports.size() +
-                         module.star_exports.size();
-        WriteModuleStructure(text, module, out, declaration);
-      } else
-        out << "null";
-      out << ",\"common_js\":";
-      Flag(out, attributes.common_js);
-      out << ",\"top_level_await\":";
-      Flag(out, attributes.top_level_await);
-    } else
+        write_module(attributes, &std::get<abc::ModuleInfo>(decoded));
+      } else {
+        write_module(attributes, nullptr);
+      }
+    } else {
       out << "null,\"module_status\":\"bundle_ownership_unresolved\"";
+    }
     out << ",\"record_fields\":[";
     bool comma = false;
     for (const auto& field :

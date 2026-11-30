@@ -45,3 +45,28 @@ string validation, binding recovery and full-corpus module checks remain.
 
 Verification after integration: Debug CTest 25/25 and ASan/UBSan CTest 19/19
 passed. No full-corpus module-layout claim is made yet.
+
+## Unmerged Bundle source ownership
+
+The pinned runtime uses one `JSRecordInfo` for an unmerged file.
+`PandaFileTranslator::TranslateClasses` finds its default entry by the
+`func_main_0` method name across local records. Source recovery requires a
+unique code-bearing match and attaches the file-level attributes only to
+that method's physical owner. Annotation and scope records remain available
+in structural output. Conflicting entry candidates retain an ownership
+refusal.
+
+`JSPandaFile::InitializeUnMergedPF` reads the module entity from the
+`L_ESModuleRecord;` field convention, excluding fields whose encoded name
+matches the exact runtime descriptor. The CommonJS, shared and top-level
+await marker classes are also file-level. The metadata reader uses the
+descriptor when one is supplied and reports a typed missing-descriptor
+failure when it is needed. Source export has no trustworthy runtime
+descriptor for a relocated corpus file. Descriptor-independent scripts and
+CommonJS bundles take the existing verified source routes. The source and
+diagnostic writers share the resolved Bundle attributes.
+
+If embedded filename evidence is unique, the Bundle owner may use its
+basename with the extension selected by the proved source language. The
+original debug directory stays in diagnostic evidence. The basename never
+selects module attributes or authorizes reading any file.
