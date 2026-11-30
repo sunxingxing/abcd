@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内样本复验 · `web_pip_content.abc/1463` 的宿主描述符（2026-11-30）
+
+- 按仓内最近一次完整清点的文件顺序，第一条未完成是
+  `WebPiPContent`。`479aa041` 默认导出时仍报 Bundle 的
+  `AttributeError::kDescriptorRequired`。该文件的模块字段存放构建期
+  源文件路径；实际宿主提供的描述符决定它是否参与模块表选择。
+- 核对公开的 Window Manager 构建与 ArkUI 加载链。`WindowImpl` 把
+  系统安装路径传为内容名，`WindowSessionImpl` 在此入口传匿名缓冲区。
+  用两种已证实的输入分别运行现有 Bundle 属性读取器，记录均完整，
+  四条辅助记录仅结构。两份 `WebPiPContent.mjs` 共 2,245 字节且
+  逐字节一致，通过 Node 语法检查。两次构图与初始化均为 15 次，
+  单 worker 峰值 RSS 分别为 13,877,248 与 13,942,784 字节。
+  缺宿主事实的默认行为与实际历史设备执行仍待区分。
+- 旧基线的第 57、59、61 个文件已复验，每个文件均只含完整或仅结构记录。
+  第 65 个文件 `2bb31031960e3876e8ea2af715c4e8e6.abc` 的 `10963`
+  仍拒绝。`PixelMapUtil` 方法 11331 在 PC 316 报调用引用跨区，
+  已附带 PC 87 的模块守卫诊断。
+
+[已核对的宿主路径](../../reference/bundle-records.md)
+· [带描述符的导出](../../../artifacts/decompile/repo-first-failures-xmnhjwum/pip-path/manifest.json)
+· [匿名缓冲区导出](../../../artifacts/decompile/repo-first-failures-xmnhjwum/pip-buffer/manifest.json)
+
 ## 顺序修复 · `f0808/15276` 的字面量操作数（2026-11-30）
 
 - `KSOAccJSHandler.defaultCommonMethods`（方法 15892）在 PC 60 报

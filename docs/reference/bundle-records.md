@@ -49,6 +49,23 @@ filename is empty. This is one way to establish the premise at the host boundary
 [Declarative engine](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/declarative_frontend/engine/jsi/jsi_declarative_engine.cpp#L1917-L1926)
 [Runtime interface](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/js_frontend/engine/jsi/js_runtime.h)
 
+The Window Manager builds and installs `WebPiPContent.js` as
+`/system/etc/window/resources/web_pip_content.abc`. Its Web PiP controller
+passes the installed path to `SetUIContentByAbc`. The pinned `WindowImpl`
+forwards the bytes and this path as the content name. `WindowSessionImpl`
+passes just the bytes for this input. The ArkUI buffer initializer uses an
+empty content name when one is absent. The routing code forwards that name to
+`EvaluateJsCode`. The applicable inputs are therefore `--bundle-descriptor
+/system/etc/window/resources/web_pip_content.abc` and
+`--bundle-anonymous-buffer`, respectively. The repository sample has the same
+selected module and emitted source under both premises.
+[Build rule](https://github.com/openharmony/window_window_manager/blob/ba27caaa88accddcb2785a25a75815857d8b3241/resources/abc/pip/interface/BUILD.gn#L33-L47)
+· [Web PiP controller](https://github.com/openharmony/window_window_manager/blob/ba27caaa88accddcb2785a25a75815857d8b3241/wm/src/web_picture_in_picture_controller.cpp#L111-L120)
+· [Named window path](https://github.com/openharmony/window_window_manager/blob/ba27caaa88accddcb2785a25a75815857d8b3241/wm/src/window_impl.cpp#L844-L846)
+· [Buffer-only session path](https://github.com/openharmony/window_window_manager/blob/ba27caaa88accddcb2785a25a75815857d8b3241/wm/src/window_session_impl.cpp#L2689-L2697)
+· [ArkUI initializer](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/adapter/ohos/entrance/ui_content_impl.cpp#L1284-L1304)
+· [Runtime forwarding](https://github.com/openharmony/arkui_ace_engine/blob/21b150e7bb1d5308846f8e5be8ef0482fb433315/frameworks/bridge/declarative_frontend/engine/jsi/jsi_declarative_engine.cpp#L2338-L2353)
+
 For system modules loaded as ABC buffers by N-API, the loader supplies a
 different descriptor. The module manager resolves the installed ABC from the
 system module key and retains that key when registering its buffer.
