@@ -126,6 +126,9 @@ struct PhaseCallReference {
 struct PhaseArgumentOperand {
   analysis::OpId producer;
   analysis::UseId argument;
+  // The final argument also contains separately checked earlier operand
+  // roots. The composition verifier replays their exact source order.
+  bool composed_prefix = false;
   bool operator==(const PhaseArgumentOperand&) const = default;
 };
 struct PhaseSelectionArm {
@@ -177,9 +180,9 @@ struct PhaseSelectionOperand {
   std::vector<analysis::OpId> prefix;
   std::vector<ConditionPrefix> condition_prefixes;
   std::vector<PhaseCallReference> ancestors;
-  // Saved operands wholly inside the Reference interval. Their original
-  // argument uses preserve order before or after the selected input. They
-  // commit inline with the callee and the selections in their argument.
+  // Saved operands wholly inside the Reference interval. An exact use can
+  // be on the call or inside an earlier eager argument. These uses commit
+  // inline with the callee and the selections in their argument.
   std::vector<PhaseArgumentOperand> operands;
   // The selected value is also read after its first test (`($v = a || b)?.c`):
   // that test saves it and the guarded reads use the save.

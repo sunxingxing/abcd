@@ -539,7 +539,8 @@ class Composition {
   // to compose with all of its owned children. Returns the tree's members.
   void ReplayReferences(bool reuse) { replay_references_ = reuse; }
   std::span<const OpId> Verify(OpId root, std::span<std::optional<WorkBlockId>> argument_joins = {},
-      std::optional<UseId> prefix_end = {}, ReferenceProof reference = ReferenceProof::kComplete) {
+      std::optional<UseId> prefix_end = {}, ReferenceProof reference = ReferenceProof::kComplete,
+      bool reuse_verified = false, std::span<const std::optional<UseId>> verified_cuts = {}) {
     Require(root.value < graph_.ops.size() && !valid_[root.value]);
     if (reference == ReferenceProof::kEarlierArgument) {
       const auto use = ArgumentUse(root);
@@ -563,6 +564,10 @@ class Composition {
       const UseId use{op.first_use.value + frame.ordinal++};
       const auto link = Edge(frame.op, use, false);
       if (!link.producer) continue;
+      if (reuse_verified && valid_[link.producer->value]) {
+        Require(verified_cuts.empty() || !verified_cuts[link.producer->value]);
+        continue;
+      }
       Require(!valid_[link.producer->value] && stack_.size() < stack_.capacity());
       stack_.push_back({*link.producer});
     }
@@ -579,6 +584,18 @@ class Composition {
           selection_[root.value] != 0 || (!repaired_.empty() && repaired_[root.value])));
     }
     return nodes_;
+  }
+  void VerifyEarlierArgument(OpId root, std::span<const std::optional<UseId>> verified_cuts = {}) {
+    Require(root.value < graph_.ops.size());
+    if (valid_[root.value]) {
+      Require(verified_cuts.empty() || !verified_cuts[root.value]);
+      return;
+    }
+    // The Reference checked the order of complete arguments. Reuse this
+    // composition's event boundaries to check source order within the
+    // earlier argument, including its original selection joins.
+    ReplayReferences(true);
+    (void)Verify(root, {}, {}, ReferenceProof::kEarlierArgument, true, verified_cuts);
   }
   void Failures(std::vector<GuardedCallFailure>& output) {
     if (!checked_mode_) return;
@@ -1549,15 +1566,30 @@ void ComposeCheckedCalls(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
 std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget) {
   std::vector<std::uint8_t> mask;
+  const auto verify_earlier_arguments = [&](auto verify) {
+    for (const auto& selected : plan.phase_selections) {
+      budget.Step();
+      for (const auto& operand : selected.operands) {
+        budget.Step();
+        if (operand.composed_prefix) verify(operand.producer);
+      }
+    }
+  };
   if (plan.phase_compositions.empty() && plan.checked_compositions.empty()) {
     Require(plan.phase_reference_replays.empty());
     for (const auto& selected : plan.phase_selections) {
       budget.Step(); Require(!selected.composed_join);
     }
+    std::optional<Composition> proof;
+    verify_earlier_arguments([&](OpId root) {
+      if (!proof) proof.emplace(graph, plan, budget, false, true);
+      proof->VerifyEarlierArgument(root);
+    });
     if (HasArraySelections(plan)) {
-      Composition proof(graph, plan, budget, false, true);
-      proof.VerifyArraySpans(); proof.Account();
+      if (!proof) proof.emplace(graph, plan, budget, false, true);
+      proof->VerifyArraySpans();
     }
+    if (proof) proof->Account();
     return VerifyResultSavedEvaluation(graph, plan, budget);
   }
   Require(plan.flow == EvaluationFlow::kPhased);
@@ -1599,6 +1631,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   Require(replay == plan.phase_reference_replays.end());
   proof.VerifyArraySpans();
   proof.MaskLiteralMembers(mask);
+  verify_earlier_arguments([&](OpId root) { proof.VerifyEarlierArgument(root, prefix_ends); });
   proof.Account();
   if (!plan.checked_compositions.empty()) {
     Composition checked(graph, plan, budget, true, true);
