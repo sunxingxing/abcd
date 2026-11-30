@@ -23,9 +23,10 @@ struct RegionTask { std::uint32_t first; std::uint32_t stop; bool retain_stop = 
 struct DecisionTail { ControlId predicate, fallback; };
 class ControlBuilder {
  public:
-  ControlBuilder(ControlGraphView graph, std::span<const ControlId> entries, ControlQuota& quota)
+  ControlBuilder(ControlGraphView graph, std::span<const ControlId> entries, ControlQuota& quota,
+                 std::span<const ControlScopeDemand> scopes = {})
       : graph_(graph), entries_(entries), quota_(quota), exit_(graph.NodeCount()),
-        levels_(std::bit_width(exit_)) {}
+        levels_(std::bit_width(exit_)), scope_demands_(scopes) {}
   ControlPlan Build() {
     Require(exit_ != 0 && exit_ < std::numeric_limits<std::uint32_t>::max(), Error::kInvalidGraph);
     quota_.Size(indegree_, exit_);
@@ -207,10 +208,27 @@ class ControlBuilder {
         quota_.Work(); dom_up_[id * levels_ + level] = ancestor(ancestor(id, level - 1), level - 1);
       }
     }
+    const auto extend_scope = [&](std::uint32_t id, std::uint32_t depth) {
+      auto& required = capture_depth_[id];
+      if (!required || depth < *required) required = depth;
+    };
+    if (!scope_demands_.empty()) {
+      quota_.Size(capture_depth_, exit_ + 1);
+      for (const auto& demand : scope_demands_) {
+        quota_.Work();
+        Require(demand.declaration.value < exit_ && demand.capture.value < exit_, Error::kInvalidGraph);
+        extend_scope(demand.declaration.value, dom_depth_[common(demand.declaration.value, demand.capture.value)]);
+      }
+    }
     std::vector<std::optional<ControlNodeId>> terminal;
     quota_.Size(terminal, exit_);
     for (std::size_t i = exit_; i-- > 0;) {
       quota_.Work(); const auto id = order_[i]; const auto block = graph_.Node({id});
+      // A dominated suffix must expose a deferred declaration whose capture
+      // lies above the suffix. Propagate each demand once in the existing
+      // reverse order, then a branch can query either successor directly.
+      if (!capture_depth_.empty() && capture_depth_[id])
+        extend_scope(dom_parent[id], *capture_depth_[id]);
       if (block.arc_count == 0 && block.termination == ControlTermination::kAbrupt)
         terminal[id] = ControlNodeId{id};
       else if (block.arc_count) {
@@ -659,6 +677,28 @@ class ControlBuilder {
     owned_[node] = 1; owners_[node] = task;
     return {};
   }
+  std::optional<std::uint32_t> ScopedFollow(std::uint32_t id, const RegionTask& task) {
+    // A bounded region keeps its enclosing lexical continuation. This
+    // preference decides which terminal arm continues at a virtual exit.
+    if (capture_depth_.empty() || task.stop != exit_) return {};
+    const auto block = graph_.Node({id});
+    if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
+    quota_.Work();
+    const auto a = graph_.Arc(block.first_arc).target.value;
+    const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
+    const auto needs_outer_scope = [&](std::uint32_t arm) {
+      return capture_depth_[arm] && *capture_depth_[arm] < dom_depth_[arm];
+    };
+    const bool taken_required = needs_outer_scope(a), fallthrough_required = needs_outer_scope(b);
+    if (taken_required == fallthrough_required) return {};
+    const auto [follow, other] = taken_required ? std::pair{a, b} : std::pair{b, a};
+    // Keep the demanded suffix in the parent scope only when it has no
+    // outside execution entry and the sibling cannot fall through past it.
+    // The region verifier still checks each actual prefix and exit edge.
+    if (closed_suffix_[follow] && all_abrupt_[other] && TreeCommon(id, follow, dom_depth_, dom_up_) == id)
+      return follow;
+    return {};
+  }
   std::optional<ControlFailure> Regions() {
     std::size_t pending = 0;
     for (const auto entry : entries_) {
@@ -674,6 +714,7 @@ class ControlBuilder {
       auto incoming = task.incoming;
       while (cursor != task.stop && cursor != exit_) {
         quota_.Work();
+        const auto scoped_follow = ScopedFollow(cursor, task);
         const auto decision_join = decisions_[cursor] ? DecisionJoin(cursor, task) : 0;
         // A continuation join equal to the shared target leaves the decision
         // with an empty shared arm, which the decision form cannot express.
@@ -686,7 +727,8 @@ class ControlBuilder {
         // conditional own it exactly once, as its continuation.
         const auto shared_target = decisions_[cursor] ? graph_.Arc({graph_.Node({cursor}).first_arc.value +
             (decisions_[cursor]->evaluate_on_taken ? 1U : 0U)}).target.value : 0;
-        const bool decision = decisions_[cursor] && decision_join != shared_target &&
+        const bool decision = decisions_[cursor] && (!scoped_follow || decision_join == *scoped_follow) &&
+            decision_join != shared_target &&
             !(graph_.Kind() == ControlViewKind::kProjection && shared_target == parent_[cursor] &&
               decision_join == decision_tails_[cursor].fallback.value && !all_abrupt_[shared_target]);
         if (const auto failure = Own(cursor, task, incoming)) return failure;
@@ -694,7 +736,7 @@ class ControlBuilder {
         auto& node = plan_.nodes[cursor];
         const auto& block = graph_.Node({cursor});
         if (block.arc_count == analysis::kMaxNormalSuccessors) {
-          auto join = parent_[cursor];
+          auto join = scoped_follow.value_or(parent_[cursor]);
           if (decision) {
             join = decision_join;
             auto part = cursor;
@@ -807,6 +849,8 @@ class ControlBuilder {
   ControlQuota& quota_;
   std::size_t exit_;
   std::size_t levels_;
+  std::span<const ControlScopeDemand> scope_demands_;
+  std::vector<std::optional<std::uint32_t>> capture_depth_;
   ControlPlan plan_;
   std::vector<std::uint32_t> indegree_, order_, parent_, depth_, up_;
   std::vector<std::uint32_t> dom_depth_, dom_up_, post_depth_, post_up_;
@@ -834,13 +878,21 @@ ControlPlan BuildControlSkeleton(ControlGraphView graph,
 
 ControlResult BuildControlPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
+  return BuildControlPlan(graph, budget, {});
+}
+ControlResult BuildControlPlan(
+    const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
+    std::span<const ControlScopeDemand> scopes) {
   const MethodPerformanceScope performance(MethodPhase::kControl);
   try {
     ControlQuota quota{budget};
     const ControlId entry{0};
     auto plan = [&] {
       try {
-        try { return BuildControlSkeleton(graph, {&entry, 1}, quota); }
+        try {
+          Require(graph.phases.empty(), Error::kInvalidGraph);
+          return ControlBuilder(ControlGraphView{graph}, {&entry, 1}, quota, scopes).Build();
+        }
         catch (Error error) {
           if (error != Error::kCycle) throw;
           return BuildLoopControl(graph, quota);

@@ -35,8 +35,9 @@ class CheckedNormalEvaluation {
 class CheckedNormalControl {
  public:
   static std::variant<CheckedNormalControl, ControlError, ControlFailure> Build(
-      const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {}) {
-    auto built = BuildControlPlan(graph, budget);
+      const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
+      std::span<const ControlScopeDemand> scopes = {}) {
+    auto built = BuildControlPlan(graph, budget, scopes);
     if (auto* plan = std::get_if<ControlPlan>(&built))
       return CheckedNormalControl(graph, std::move(*plan));
     if (auto* failure = std::get_if<ControlFailure>(&built)) return std::move(*failure);

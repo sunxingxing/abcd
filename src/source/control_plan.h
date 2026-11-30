@@ -112,6 +112,12 @@ struct ControlFailure {
   ControlOwnershipEvidence control;
 };
 using ControlResult = std::variant<ControlPlan, ControlError, ControlFailure>;
+// The original first store and an earlier closure creation that must resolve
+// that declaration. These are layout requirements, not CFG edges or permission
+// to move either operation or to remove lexical initialization.
+struct ControlScopeDemand {
+  analysis::WorkBlockId declaration, capture;
+};
 inline ControlError ControlResultError(const ControlResult& result) {
   if (const auto* error = std::get_if<ControlError>(&result)) return *error;
   return std::get<ControlFailure>(result).kind;
@@ -123,6 +129,8 @@ inline ControlError ControlResultError(const ControlResult& result) {
 // and unsupported loop exits remain typed refusals, never duplicated subgraphs.
 [[nodiscard]] ControlResult BuildControlPlan(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {});
+[[nodiscard]] ControlResult BuildControlPlan(const analysis::ValueProgram& graph,
+    analysis::SemanticBudget budget, std::span<const ControlScopeDemand> scopes);
 // Independent original-edge/region ownership check. Does not rerun discovery
 // or recompute postdominators. A checked plan is not an executable AST proof.
 [[nodiscard]] std::variant<std::uint64_t, ControlError> VerifyControlPlan(
