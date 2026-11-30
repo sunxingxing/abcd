@@ -581,7 +581,8 @@ struct Normalized {
 // insertion site's original offset. A copied load/throw keeps its own origin.
 template <class Edit>
 std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const std::uint8_t> removed,
-                                  std::span<const analysis::AwaitBranchEdit> joins, const Edit& edit) {
+                                  std::span<const analysis::AwaitBranchEdit> joins,
+                                  abc::ProfileId profile, const Edit& edit) {
   const auto& sites = body.instructions;
   if (sites.empty()) return std::nullopt;
   const auto gone = [&](std::size_t i) { return !removed.empty() && removed[i]; };
@@ -590,7 +591,8 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
   for (std::size_t j = 0; j < joins.size(); ++j) {
     const auto& join = joins[j];
     if (join.branch >= sites.size() || join.insert_after >= sites.size() ||
-        join.reject >= sites.size() || gone(join.branch) || gone(join.insert_after) ||
+        join.reject >= sites.size() || !sites[join.branch].branch_target ||
+        gone(join.branch) || gone(join.insert_after) ||
         inserted[join.insert_after] ||
         (j && joins[j - 1].branch >= join.branch))
       return std::nullopt;
@@ -602,20 +604,24 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
   }
   std::vector<abc::CodeOffset> next(sites.size() + 1);
   std::vector<abc::CodeOffset> join_jump(sites.size());  // branch -> inserted jump
-  std::uint32_t pc = 0;
-  for (std::size_t i = 0; i < sites.size(); ++i) {
-    next[i] = abc::CodeOffset{pc};
-    if (!gone(i)) pc += sites[i].decoded.size;
-    if (const auto* join = inserted[i]) {
-      if (join->rejection_load)
-        pc += sites[*join->rejection_load].decoded.size + sites[join->reject].decoded.size;
-      join_jump[join->branch] = abc::CodeOffset{pc};
-      pc += sites[join->branch].decoded.size;
+  std::optional<abc::DecodedInstruction> wide_jump;
+  const auto place = [&] {
+    std::uint32_t pc = 0;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      next[i] = abc::CodeOffset{pc};
+      if (!gone(i)) pc += sites[i].decoded.size;
+      if (const auto* join = inserted[i]) {
+        if (join->rejection_load)
+          pc += sites[*join->rejection_load].decoded.size + sites[join->reject].decoded.size;
+        join_jump[join->branch] = abc::CodeOffset{pc};
+        pc += wide_jump ? wide_jump->size : sites[join->branch].decoded.size;
+      }
     }
-  }
-  next[sites.size()] = abc::CodeOffset{pc};
-  for (auto i = sites.size(); i-- > 0;)
-    if (gone(i)) next[i] = next[i + 1];
+    next[sites.size()] = abc::CodeOffset{pc};
+    for (auto i = sites.size(); i-- > 0;)
+      if (gone(i)) next[i] = next[i + 1];
+  };
+  place();
   const std::uint64_t code_end = std::uint64_t(sites.back().offset.value) + sites.back().decoded.size;
   const auto map = [&](std::uint64_t offset) -> std::optional<abc::CodeOffset> {
     if (offset == code_end) return next[sites.size()];
@@ -624,6 +630,24 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
     if (found == sites.end() || found->offset.value != offset) return std::nullopt;
     return next[found - sites.begin()];
   };
+  // A continuation bridge starts after the rejection. Its distance can
+  // exceed the original conditional's width. Widen synthesized jumps together
+  // in that case so moving one cannot force another narrow bridge to widen.
+  for (const auto& entry : joins) {
+    auto bridge = sites[entry.branch];
+    bridge.offset = join_jump[entry.branch];
+    const auto target = map(bridge.branch_target->value);
+    if (!target) return std::nullopt;
+    if (Retarget(bridge, *target)) continue;
+    constexpr std::array<std::uint8_t, 1 + sizeof(std::int32_t)> encoded{
+        static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM32)};
+    const auto decoded = abc::DecodeInstruction(encoded, profile);
+    const auto* jump = std::get_if<abc::DecodedInstruction>(&decoded);
+    if (!jump) return std::nullopt;
+    wide_jump = *jump;
+    place();
+    break;
+  }
   Normalized out;
   out.body.instructions.reserve(sites.size() + added);
   out.original.reserve(sites.size() + added);
@@ -654,11 +678,15 @@ std::optional<Normalized> Rebuild(const abc::MethodBody& body, std::span<const s
       out.body.instructions.push_back(reject);
     }
     auto jump = sites[insertion->branch];
-    switch (jump.decoded.opcode) {
-      case abc::Opcode::kJEQZ_IMM8: jump.decoded.opcode = abc::Opcode::kJMP_IMM8; break;
-      case abc::Opcode::kJEQZ_IMM16: jump.decoded.opcode = abc::Opcode::kJMP_IMM16; break;
-      case abc::Opcode::kJEQZ_IMM32: jump.decoded.opcode = abc::Opcode::kJMP_IMM32; break;
-      default: return std::nullopt;
+    if (wide_jump) {
+      jump.decoded = *wide_jump;
+    } else {
+      switch (jump.decoded.opcode) {
+        case abc::Opcode::kJEQZ_IMM8: jump.decoded.opcode = abc::Opcode::kJMP_IMM8; break;
+        case abc::Opcode::kJEQZ_IMM16: jump.decoded.opcode = abc::Opcode::kJMP_IMM16; break;
+        case abc::Opcode::kJEQZ_IMM32: jump.decoded.opcode = abc::Opcode::kJMP_IMM32; break;
+        default: return std::nullopt;
+      }
     }
     jump.decoded.accumulator_read = false;
     jump.decoded.accumulator_write = false;
@@ -701,7 +729,7 @@ std::optional<std::pair<abc::RegisterId, abc::RegisterId>> RegisterMove(
 // es2abc wraps iterator acquisition in a catch-all region of length zero:
 // `jmp past; handler...; past:`. It protects nothing, so the handler is
 // unreachable and may read registers no path has written. Drop all three.
-std::optional<Normalized> DropEmptyTries(const abc::MethodBody& body) {
+std::optional<Normalized> DropEmptyTries(const abc::MethodBody& body, abc::ProfileId profile) {
   const auto& sites = body.instructions;
   const auto index_of = [&](std::uint64_t pc) -> std::optional<std::size_t> {
     const auto found = std::lower_bound(sites.begin(), sites.end(), pc,
@@ -756,7 +784,7 @@ std::optional<Normalized> DropEmptyTries(const abc::MethodBody& body) {
     if (region.handler_count) region.first_handler = remap[region.first_handler];
     trimmed.tries.push_back(region);
   }
-  return Rebuild(trimmed, removed, {}, [](abc::BodyInstruction&) { return true; });
+  return Rebuild(trimmed, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
 }
 // Only sites that can disrupt the existing protocol reader are candidates.
 // Their erasure depends solely on the all-path register equality proof, not
@@ -783,11 +811,12 @@ std::optional<Normalized> RemoveAwaitSpills(const abc::MethodBody& body, abc::Pr
   const auto removed = ProveRedundantRegisterCopies(body, profile, registers, selected,
                                                      bytes - selected.capacity());
   if (std::ranges::none_of(removed, [](auto copy) { return copy != 0; })) return std::nullopt;
-  return Rebuild(body, removed, {}, [](abc::BodyInstruction&) { return true; });
+  return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
 }
 // Spills between a resolve and its return are dead: nothing after them can
 // throw or read a register, so no handler or later code observes them.
-std::optional<Normalized> RemoveResolveSpills(const abc::MethodBody& body, std::uint32_t registers) {
+std::optional<Normalized> RemoveResolveSpills(const abc::MethodBody& body, abc::ProfileId profile,
+                                             std::uint32_t registers) {
   const auto& sites = body.instructions;
   std::vector<std::uint32_t> entered;
   for (const auto& site : sites)
@@ -807,7 +836,7 @@ std::optional<Normalized> RemoveResolveSpills(const abc::MethodBody& body, std::
     any = true;
   }
   if (!any) return std::nullopt;
-  return Rebuild(body, removed, {}, [](abc::BodyInstruction&) { return true; });
+  return Rebuild(body, removed, {}, profile, [](abc::BodyInstruction&) { return true; });
 }
 std::optional<Normalized> NormalizePromiseRegisters(
     const abc::MethodBody& body, abc::ProfileId profile,
@@ -823,7 +852,7 @@ std::optional<Normalized> NormalizePromiseRegisters(
   if (!proof || std::ranges::none_of(proof->removed, [](auto removed) { return removed != 0; }))
     return {};
   std::size_t i = 0;
-  return Rebuild(body, proof->removed, {}, [&](abc::BodyInstruction& site) {
+  return Rebuild(body, proof->removed, {}, profile, [&](abc::BodyInstruction& site) {
     while (proof->removed[i]) ++i;
     const auto operands = proof->operands[i++];
     for (std::size_t k = 0; k < site.decoded.operand_count; ++k) {
@@ -880,9 +909,9 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   // joins (whose protocol is only recognizable once copies are gone).
   std::optional<Normalized> compacted;
   try {
-    compacted = DropEmptyTries(body);
+    compacted = DropEmptyTries(body, profile);
     if (moves)
-      if (auto tails = RemoveResolveSpills(compacted ? compacted->body : body, frame.registers)) {
+      if (auto tails = RemoveResolveSpills(compacted ? compacted->body : body, profile, frame.registers)) {
         if (compacted)
           for (auto& pc : tails->original) {
             const auto& code = compacted->body.instructions;
@@ -919,7 +948,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     const auto layout = waits ? analysis::FindAwaitBranchLayout(base, profile, frame.registers, bytes - scratch)
                               : analysis::AwaitBranchLayout{};
     if (!layout.edits.empty())
-      if (auto far = Rebuild(base, layout.removed, layout.edits, [](abc::BodyInstruction&) { return true; })) {
+      if (auto far = Rebuild(base, layout.removed, layout.edits, profile, [](abc::BodyInstruction&) { return true; })) {
         if (compacted)
           for (auto& pc : far->original) {
             const auto& code = compacted->body.instructions;
