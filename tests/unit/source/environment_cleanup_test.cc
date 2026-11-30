@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include "abcd/abc/call_type.h"
+#include "abcd/source/capture_preservation.h"
 #include "abcd/source/method_context.h"
 #include <algorithm>
 #include <ranges>
@@ -369,6 +370,19 @@ int main(int argc, char** argv) {
     const auto call = std::get<abc::CallType>(abc::ReadCallType(*file,header,index,method->annotations));
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,method->code->arguments,abc::DecodeCallFlags(call.value)));
     auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method->code));
+    if (argc == 4 && std::string_view(argv[3]) == "capture-summary") {
+      const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+      const MethodConstants constants(*file, header, index, method->offset, {});
+      const auto result = ProveCapturePreservation(body, constants, &lookup, {});
+      const auto& summary = std::get<CapturePreservations>(result);
+      for (const auto& site : summary.sites) {
+        std::cout << site.pc.value;
+        for (const auto& write : site.writes)
+          std::cout << ' ' << write.depth.value << ',' << write.slot.value;
+        std::cout << '\n';
+      }
+      return 0;
+    }
     const auto proof = EnvironmentCleanup::Build(body,header.profile,frame);
     test::Check(std::holds_alternative<EnvironmentCleanup>(proof));
     const auto& cleanup = std::get<EnvironmentCleanup>(proof);

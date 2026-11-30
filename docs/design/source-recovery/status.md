@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓库动态语料 · 私有类成员的捕获写入（2026-12-01）
+
+- 捕获写入摘要沿用普通和相位语义构建器的观察入口。对象私有属性的
+  写入与普通词法槽写入分别建模。私有方法和访问器模板由现有类缓冲解码器
+  解析，加入已有创建依赖，再由同一闭包写入摘要传播层级与槽号。
+- 新分配局部帧上的私有名安装可以核算其模板的捕获写入。若安装可能写入
+  捕获帧，其第一个 Hole 尚无证明，仍保留未证明。观察入口只服务捕获摘要，
+  正式源码仍须验证私有名身份与绑定。
+- `yocto-queue` 入口 `99298` 的 8 个创建点均得到空的捕获写入摘要，
+  含生成器入口和 PC 135 的私有名安装。es2abc O0/O2 独立编译的私有方法，
+  只读版本的摘要为空，写外层变量的版本记录深度 1、槽 0。
+  片段仍为 `INCOMPLETE`，后续需要把类环境的直接写入、捕获写入及私有名窗口
+  接到同一份生命周期证明，再验证成员访问与类体发布。
+- Release 11 项定向回归及 4 项行为回归通过。同一文件 1/8 worker 均为 245
+  完整、11 仅结构、1 部分，246 份源码逐字节一致，23 个阶段调用及校验次数一致。
+  单文件峰值 RSS 分别为 45,744,128、64,487,424 字节。
+
+[设计](private-names.md#绑定与发布边界) ·
+[创建点摘要](../../../artifacts/decompile/repo-dynamic-097-private-capture/queue-capture.txt) ·
+[编译夹具](../../../artifacts/decompile/repo-dynamic-097-private-capture/compiled-private-methods.json) ·
+[对照](../../../artifacts/decompile/repo-dynamic-097-private-capture/compare.txt)
+
 ## 外部动态语料 · f0975 固定解构的正常续接搬运（2026-12-01）
 
 - 同一 `stateMgmt.abc` record `98078` 的方法 `141740`
