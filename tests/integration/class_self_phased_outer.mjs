@@ -1,12 +1,26 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler, fixture] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-class-self-outer-'));
+const capturedLocalSource = `
+export function factory(start, read) {
+  let outer = start;
+  class C {
+    static {
+      let local = C.read(2);
+      C.getLocal = () => local;
+      C.value = C.read(outer);
+    }
+    static read(value) { return read(value); }
+    static refresh() { return ++outer; }
+  }
+  return C;
+}`;
 
 function observe({C, events, replace, factory}, shouldThrow) {
   const original = C.captured;
@@ -35,6 +49,25 @@ function observe({C, events, replace, factory}, shouldThrow) {
   return {events, trace, original, replacement};
 }
 
+function observeCapturedLocal(factory, failAt) {
+  const marker = {}, trace = [];
+  const read = value => {
+    trace.push(value);
+    if (value === failAt) throw marker;
+    return value * 3;
+  };
+  try {
+    const first = factory(10, read);
+    const second = factory(20, read);
+    assert.notEqual(first, second);
+    return {trace, values: [first.value, second.value, first.getLocal(), first.refresh(),
+      first.getLocal(), first.refresh(), second.refresh(), second.getLocal()]};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {trace, threw: true};
+  }
+}
+
 try {
   let compared = 0;
   const reference = readFileSync(fixture, 'utf8');
@@ -52,6 +85,23 @@ try {
       const expected = await import('data:text/javascript,' + encodeURIComponent(reference) + query);
       const actual = await import(emitted.href + query);
       assert.deepEqual(observe(actual, shouldThrow), observe(expected, shouldThrow));
+      ++compared;
+    }
+  }
+  const nameCollision = join(directory, 'captured-local.js');
+  writeFileSync(nameCollision, capturedLocalSource);
+  const oracle = await import('data:text/javascript,' + encodeURIComponent(capturedLocalSource));
+  for (const level of [0, 2]) {
+    const output = join(directory, `captured-local-O${level}`), abc = output + '.abc';
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, nameCollision]);
+    execFileSync(engine, [abc, output, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const [record] = records.filter(row => row.source_status !== 2);
+    assert.equal(record?.source_complete, true, JSON.stringify(record));
+    const actual = await import(pathToFileURL(join(output, record.source)).href);
+    for (const failAt of [undefined, 2, 10, 20]) {
+      assert.deepEqual(observeCapturedLocal(actual.factory, failAt), observeCapturedLocal(oracle.factory, failAt));
       ++compared;
     }
   }
