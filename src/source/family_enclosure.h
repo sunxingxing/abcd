@@ -29,6 +29,15 @@ struct FamilyEnclosure {
 // Caller still holds this charge for the family's actual tree owners.
 // The checker measures and borrows those identities against the charge.
 struct AdmittedFamilyTrees { std::size_t bytes; };
+// The verified literal owns the fresh function and its sole property store.
+// A name-setting store replaces the initial runtime name. Lexical self and
+// invocation form still belong to the child and must survive emission.
+[[nodiscard]] inline bool CanInferPropertyFunctionName(const FunctionTree& child,
+    analysis::PropertyNameSetting setting) {
+  return child.inferred_name && !child.self && child.invocation == InvocationForm::kDeclared &&
+      (setting == analysis::PropertyNameSetting::kPropertyKey ||
+       child.names[child.inferred_name->value].empty());
+}
 // Checks actual creation-point lexical ancestry, including block scopes and
 // TDZ bindings, not a union of all parent locals. Original trees remain intact.
 // Requires fresh family layout/capture products and rechecks tree structure.

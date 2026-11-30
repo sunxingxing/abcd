@@ -66,10 +66,9 @@ class EnclosureCheck {
       Add(scopes, tree.scopes.size()); Add(bindings, tree.symbols.size());
       Add(modules, tree.modules.size());
     }
-    // Only new property-naming obligations enter this proof. Original function
-    // naming plans retain their creation names. File-backed creation contexts
-    // have already checked inferred_name against RuntimeName; an empty name and
-    // absent self binding are required, not a spelling guessed from an opcode.
+    // Only name-setting properties enter this proof. The literal verifies a
+    // private initialization with no observation of the original name. The
+    // child still has to support anonymous emission without changing its ABI.
     bool naming = false;
     for (const auto& member : family_.members) for (const auto& property : member.tree.properties) {
       Step(); naming |= property.name_setting == analysis::PropertyNameSetting::kPropertyKey;
@@ -90,9 +89,7 @@ class EnclosureCheck {
               [&](const auto& a, FunctionOwnerId b) { Step(); return a.first < b; });
           Require(child != owners.end() && child->first == function->child, Error::kStructure);
           const auto& target = family_.members[child->second].tree;
-          Require(!target.self && target.inferred_name &&
-              target.names[target.inferred_name->value].empty() &&
-              target.invocation == InvocationForm::kDeclared, Error::kStructure);
+          Require(CanInferPropertyFunctionName(target, property.name_setting), Error::kStructure);
         }
       }
     }

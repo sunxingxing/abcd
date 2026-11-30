@@ -116,8 +116,15 @@ struct ProjectElidedOperands { ExprId expression, retained; };
 struct NoInferredName {};
 struct DefaultInferredName {};
 struct PropertyInferredName { NameId key; };
-struct ComputedPropertyInferredName {};
+struct ComputedPropertyInferredName { analysis::PropertyNameSetting setting; };
 using NameContext = std::variant<NoInferredName, NameId, DefaultInferredName, PropertyInferredName, ComputedPropertyInferredName>;
+NameContext PropertyNameContext(const DataProperty& property, AggregateKind kind) {
+  if (property.computed_key) return ComputedPropertyInferredName{property.name_setting};
+  if (kind != AggregateKind::kObject || !property.key) return {};
+  if (property.name_setting == analysis::PropertyNameSetting::kPropertyKey)
+    return PropertyInferredName{*property.key};
+  return *property.key;
+}
 enum class ExpressionObservation : std::uint8_t { kValue, kTruthiness, kDiscarded };
 struct ExpressionOperand {
   ExprId id;
@@ -659,20 +666,23 @@ class TreePrinter {
           [&](const auto& item, FunctionOwnerId owner) { Step(); return item.owner < owner; });
       if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
       const auto& target = family_->members[child->member].tree;
+      const auto* computed = std::get_if<ComputedPropertyInferredName>(&context);
+      if (computed || std::holds_alternative<PropertyInferredName>(context)) {
+        const auto setting = computed ? computed->setting : analysis::PropertyNameSetting::kPropertyKey;
+        if (!CanInferPropertyFunctionName(target, setting)) throw Error::kUnsupportedContext;
+        native_names_[child->member] = true;
+        return;
+      }
       const auto expected = ContextName(context);
       const std::u16string_view prefix = kind == ObjectPropertyKind::kGetter ? u"get " :
           kind == ObjectPropertyKind::kSetter ? u"set " : u"";
       Step(prefix.size());
       if (target.inferred_name)
         Step(std::min(target.names[target.inferred_name->value].size(), expected.size()) + 1);
-      const bool property = std::holds_alternative<PropertyInferredName>(context) || std::holds_alternative<ComputedPropertyInferredName>(context);
-      if (property && (!target.inferred_name || target.self ||
-          !target.names[target.inferred_name->value].empty() || target.invocation != InvocationForm::kDeclared))
-        throw Error::kUnsupportedContext;
       native_names_[child->member] = target.inferred_name && !target.self &&
           target.invocation == InvocationForm::kDeclared &&
-          (property || (std::u16string_view(target.names[target.inferred_name->value]).starts_with(prefix) &&
-              std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected));
+          std::u16string_view(target.names[target.inferred_name->value]).starts_with(prefix) &&
+          std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected;
     };
     // ECMA IsAnonymousFunctionDefinition/NamedEvaluation belongs to the actual
     // expression destination. Identifier bindings and own data properties infer
@@ -725,8 +735,7 @@ class TreePrinter {
           for (std::uint32_t p = 0; p < object->properties.count; ++p) {
             const auto& property = Tree().properties[object->properties.first + p];
             if (property.computed_key) push(*property.computed_key);
-            push(property.value, property.computed_key ? NameContext{ComputedPropertyInferredName{}} : object->kind == AggregateKind::kObject && property.key ? (property.name_setting == analysis::PropertyNameSetting::kPropertyKey ?
-                NameContext{PropertyInferredName{*property.key}} : NameContext{*property.key}) : NameContext{}, property.kind);
+            push(property.value, PropertyNameContext(property, object->kind), property.kind);
           }
         } else VisitExpressionChildren(Tree(), expression, [&](ExprId child) {
           NameContext name;
@@ -2073,8 +2082,7 @@ class TreePrinter {
     }
     Push(ObjectCursor{cursor.range, cursor.index + 1, cursor.kind, cursor.multiline});
     Push(EndProperty{id}); Push(ExpressionOperand{property.value, {ExpressionGrammar::kAssignmentValue},
-        property.computed_key ? NameContext{ComputedPropertyInferredName{}} : cursor.kind == AggregateKind::kObject && property.key ? (property.name_setting == analysis::PropertyNameSetting::kPropertyKey ?
-                NameContext{PropertyInferredName{*property.key}} : NameContext{*property.key}) : NameContext{}});
+        PropertyNameContext(property, cursor.kind)});
     if (property.computed_key) {
       Push(std::string_view("]: "));
       Push(ExpressionOperand{*property.computed_key, {ExpressionGrammar::kAssignmentValue}});

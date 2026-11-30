@@ -77,6 +77,40 @@ void ScopeCases() {
   family = Chain(2); family.parents[0] = FamilyParent{{1}, {0}};
   Expect(family, FamilyEnclosureError::kLayout);
 }
+
+void PropertyFunctionNames() {
+  using analysis::PropertyNameSetting;
+  for (const bool computed : {false, true}) {
+    auto family = Chain(2);
+    auto& root = family.members.front().tree;
+    root.identity.contract = SourceContract::kLanguageSourceV10;
+    root.names = {u"destination"};
+    root.expressions.push_back({ObjectExpr{{0, 1}}, {0}});
+    root.statements[1].statement = ReturnStmt{ExprId{1}};
+    DataProperty property{computed ? std::nullopt : std::optional{NameId{0}}, {0}, {0},
+        PropertyNameSetting::kPropertyKey};
+    if (computed) {
+      property.computed_key = ExprId{2};
+      root.expressions.push_back({TreeLiteral{IntegerLiteral{0}}, {0}});
+    }
+    root.properties.push_back(property);
+    auto& child = family.members.back().tree;
+    child.names.push_back(u"initialName");
+    child.inferred_name = NameId{1};
+    Check(!CanInferPropertyFunctionName(child, PropertyNameSetting::kNone));
+    Check(std::holds_alternative<FamilyEnclosure>(VerifyFamilyEnclosure(family)));
+
+    // A lexical function self must survive the original creation. Property
+    // naming, unlike a named expression, introduces no such binding.
+    child.scopes.push_back({ScopeKind::kFunctionSelf, {}});
+    child.scopes[0].parent = ScopeId{2};
+    child.self = SymbolId{0};
+    child.symbols.push_back({{2}, {1}, BindingKind::kFunctionSelf, DeclarationKind::kConst,
+        NameEvidence::kMetadata, {}});
+    Expect(family, FamilyEnclosureError::kStructure);
+  }
+}
+
 void Bounds() {
   std::uint64_t previous = 0;
   for (const auto count : {200U, 201U, 402U, 804U}) {
@@ -282,4 +316,4 @@ void IteratorDestinations() {
   }
 }
 
-int main() { ScopeCases(); Bounds(); DestinationCases(); ModuleScopes(); IteratorDestinations(); }
+int main() { ScopeCases(); PropertyFunctionNames(); Bounds(); DestinationCases(); ModuleScopes(); IteratorDestinations(); }

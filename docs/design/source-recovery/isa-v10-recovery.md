@@ -12,9 +12,12 @@ OwnWriteKind. LiteralPlan now records the key and stored-value ownership edges,
 not a later member assignment. `VerifyLiteralPlan` freshly checks the actual
 base allocation, key occurrence, stored SSA value, unique anonymous creation,
 complete forest, canonical use census, increasing commits, no escape and catch
-snapshots. Function anonymity/self binding is independently checked with the
-file-backed child tree in FamilyEnclosure; it is not guessed from the name of
-an opcode. Unsupported class-definition ownership remains a typed refusal.
+snapshots. Family enclosure and printer preflight use the same file-backed
+child check. The child must support anonymous syntax with its original
+invocation form and have no lexical self binding. The name-setting store can
+replace a nonempty initial runtime name because the verified construction makes
+that initial name unobservable. Unsupported class-definition ownership remains
+a typed refusal.
 
 A computed key is evaluated once before the fresh function expression. Ark's
 key coercion belongs to the store; native syntax coerces it before anonymous

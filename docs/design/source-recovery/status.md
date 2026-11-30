@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0939 记录 `30512/m2`（2026-12-01）
+
+- **首个失败事实。** 静态初始化器 `30756` 为 `RULER_EXECUTOR_MAP` 创建
+  对象和一个私有子函数 `30701`。原指令 `stownbyvaluewithnameset` 安装属性并
+  设置函数名。类作用域、位置归属及字面量已通过证明，家族验证把非空的初始运行时名
+  当成拒绝条件，外层折叠为 `ClassSelfInitializationError::kRecoveryGate` 的
+  `kInitializerFamily` 投影。打印器也执行了同一限制。
+- **共享证明。** 复用字面量现有的独占创建、完整使用、无提前观察、效果顺序和异常
+  校验。Pinned Ark 的名称设置写入会替换初始名称。家族验证和打印器共用一个子函数
+  条件，继续要求可按原 ABI 匿名发射且没有词法 self。打印预检和属性发射共用名称
+  上下文，只有实际名称设置属性才取得新条件。未加图、邻接复制、扫描或求解。
+- **等价类与反例。** 编译所得静态字段同旧样本一样含非空初始名，API 12/18 O0/O2
+  都从同一拒绝恢复。84 组 Node 对照覆盖普通函数、箭头、常量和动态属性、Symbol、
+  键转换抛出、`__proto__`、原始接收者和 `.name` 的属性描述符。两组单测确认
+  不同的元数据初始名可得到相同的属性命名，真正的词法 self 仍拒绝，普通属性不能
+  借用该次覆盖。现有共享或提前观察的新函数反例仍由原字面量测试拒绝。15 项定向
+  CTest 和 2 项 ISA 验证通过。另有 `class_initializer_composition_source_test`
+  的 `computed` 诊断断言在匹配基线和新版本同样失败。实际链为
+  `FunctionTreeError > ExpressionError`，测试期待旧 `SemanticError`。
+- **匹配验证。** 88→89 完整、10 仅结构、0 拒绝。旧 88 份源码与单选旧记录时的
+  23 个阶段调用及校验计数相同。全部 89 份源码在调试 1/8 worker 和正式 8 worker
+  间逐字节一致。新增源码 586 B，通过 Node 语法检查。整文件
+  `projection_graph` 2,836→2,842、`evaluation` 1,210→1,212，关闭入口、关闭求解和
+  端口求解保持 21、14、0。单次匹配导出阶段 1.236→0.974 s（1 worker）、
+  0.691→0.644 s（8 worker），候选 8 worker 峰值 RSS 56,344,576 B。
+  仍未做 Ark VM 差分或全量外部语料复验。
+- **顺序进度。** f0941 的两个历史拒绝已恢复，整文件 91 完整、9 仅结构。
+
+[家族名称诊断](../../../artifacts/decompile/f0939-abilityexpress.hW6BSZdt/enclosure-trace.err) ·
+[匹配验证](../../../artifacts/decompile/f0939-abilityexpress.hW6BSZdt/compare-final.log) ·
+[定向 CTest](../../../artifacts/decompile/f0939-abilityexpress.hW6BSZdt/final-ctest.log) ·
+[原生名称回归](../../../artifacts/decompile/f0939-abilityexpress.hW6BSZdt/extra-final-ctest.log) ·
+[ISA 验证](../../../artifacts/decompile/f0939-abilityexpress.hW6BSZdt/isa-computed-names.log) ·
+[既有诊断断言](../../../artifacts/decompile/f0939-abilityexpress.hW6BSZdt/class-initializer-baseline.log)
+
 ## 外部动态语料 · f0936 记录 `50542/CommandUtil`（2026-12-01）
 
 - **首个失败事实。** `getBoundWatchDevice`（`50979`）在原 PC 650
