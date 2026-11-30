@@ -84,10 +84,11 @@ ClassTreeContext::ResolveDefinedMember(
     admit(context.AllocatedBytes(), 1); step(context.Work());
     // Native get/set syntax cannot represent an async descriptor function.
     // Ordinary definitions retain the factory's actual callable kind instead.
-    if (kind != abc::ClassMethodKind::kOrdinary && context.Callable() != CallableKind::kMethod)
-      return fail(Error::kKind);
-    const auto length = kind == abc::ClassMethodKind::kGetter ? 0U : 1U;
-    if (kind != abc::ClassMethodKind::kOrdinary && (context.Frame().parameters != length || context.Site().creation.length.value != length)) return fail(Error::kSignature);
+    if (const auto arity = ClassAccessorArity(kind)) {
+      if (context.Callable() != CallableKind::kMethod) return fail(Error::kKind);
+      if (context.Frame().parameters != *arity || context.Site().creation.length.value != *arity)
+        return fail(Error::kSignature);
+    }
     const auto read = [&](abc::PoolIndex key) -> std::u16string {
       const auto reference =
           abc::ResolvePoolReference(file, header, index, creator.Method(), key,

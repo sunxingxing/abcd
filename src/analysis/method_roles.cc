@@ -71,9 +71,11 @@ std::optional<MethodRole> Role(abc::LiteralTag tag) {
     case abc::LiteralTag::kGeneratorMethod:
       return MethodRole::kGenerator;
     case abc::LiteralTag::kAsyncGeneratorMethod:
+      return MethodRole::kAsyncGenerator;
     case abc::LiteralTag::kGetter:
+      return MethodRole::kGetter;
     case abc::LiteralTag::kSetter:
-      return MethodRole::kOther;
+      return MethodRole::kSetter;
     // Nested arrays are traversed by the caller (offset form); the header
     // buffer-index form needs the header literal index and stays refused.
     case abc::LiteralTag::kLiteralArray:
@@ -147,7 +149,7 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
              // JitCompilationEnv can copy CLASS_CONSTRUCTOR back to
              // MethodLiteral. Never certify a constructor target as an
              // exclusively ordinary method.
-             mark(target, MethodRole::kOther);
+             mark(target, MethodRole::kConstructor);
            } else
              literals[next++] = target;
          });
