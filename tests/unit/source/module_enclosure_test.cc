@@ -52,7 +52,8 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   patch(request, string("dep"));
   for (std::size_t i = 0; i < entries.size(); ++i) {
     const auto name = string(invalid ? "not-valid" : "binding" + std::to_string(duplicate ? 0 : i));
-    patch(entries[i], name); patch(entries[i] + sizeof(std::uint32_t), name);
+    patch(entries[i], name);
+    patch(entries[i] + sizeof(std::uint32_t), duplicate ? string("imported" + std::to_string(i)) : name);
   }
   patch(namespace_entry, string("namespaceBinding"));
   char path[] = "/tmp/abcd-module-enclosure-XXXXXX";
@@ -73,12 +74,7 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   const auto build = [&](analysis::SemanticBudget budget = {}) {
     return ModuleEnclosure::Build(file, header, context, identity, {1}, budget);
   };
-  auto built = build();
-  if (duplicate) {
-    Check(std::get<Error>(built) == Error::kDuplicate);
-    Check(unlink(path) == 0); return 0;
-  }
-  auto enclosure = std::get<ModuleEnclosure>(std::move(built));
+  auto enclosure = std::get<ModuleEnclosure>(build());
   Check(enclosure.Names().size() == count && enclosure.Names().back() == "namespaceBinding");
   Check(std::is_sorted(enclosure.SortedNames().begin(), enclosure.SortedNames().end()));
   const auto work = enclosure.Work();
@@ -88,6 +84,13 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   std::ostringstream imports;
   Check(std::holds_alternative<std::size_t>(enclosure.WriteImports(file, header, imports)));
   Check(imports.str().find("namespaceBinding") != std::string::npos);
+  if (duplicate) {
+    Check(enclosure.Names()[0] == "binding0" && enclosure.Names()[1] == "$default$import1");
+    Check(enclosure.Evidence()[0] == NameEvidence::kMetadata &&
+          enclosure.Evidence()[1] == NameEvidence::kRenamedModuleSlot);
+    Check(imports.str().find("imported0 as binding0") != std::string::npos &&
+          imports.str().find("imported1 as $default$import1") != std::string::npos);
+  }
   auto wrong = identity; ++wrong.file_size;
   Check(std::get<Error>(ModuleEnclosure::Build(file, header, context, wrong, {1})) == Error::kIdentity);
   const auto second = corpus::AbcFile::Open(path);
@@ -105,12 +108,14 @@ std::uint64_t Run(std::size_t count, abc::ProfileId profile, bool duplicate = fa
   const auto verify = [&](const FunctionTree& candidate, const GlobalScope* destination) {
     return VerifyModuleDestination(candidate, record.offset, destination);
   };
-  if (invalid) {
+  if (invalid || duplicate) {
     auto renamed = tree;
-    renamed.modules[0].target.symbol.value = 0;
-    renamed.names[0].assign(enclosure.Names()[0].begin(), enclosure.Names()[0].end());
-    renamed.symbols[0].evidence = NameEvidence::kSynthesized;
-    Check(enclosure.Evidence()[0] == NameEvidence::kSynthesized);
+    const std::uint32_t slot = duplicate ? 1 : 0;
+    const auto evidence = duplicate ? NameEvidence::kRenamedModuleSlot : NameEvidence::kSynthesized;
+    renamed.modules[0].target.symbol.value = slot;
+    renamed.names[0].assign(enclosure.Names()[slot].begin(), enclosure.Names()[slot].end());
+    renamed.symbols[0].evidence = evidence;
+    Check(enclosure.Evidence()[slot] == evidence);
     Check(std::holds_alternative<ModuleDestination>(verify(renamed, &scope)));
     renamed.symbols[0].evidence = NameEvidence::kMetadata;
     Check(std::get<Error>(verify(renamed, &scope)) == Error::kBinding);

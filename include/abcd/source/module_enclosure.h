@@ -7,6 +7,7 @@
 
 namespace abcd::source {
 struct GlobalScope;
+struct ModuleBindingNames;
 enum class ModuleEnclosureError : std::uint8_t {
   kIdentity, kMissingModule, kName, kDuplicate, kBinding, kShadowed,
   kResourceLimit, kWorkLimit, kFileChanged, kMetadata, kContract, kModuleKind, kRequestPhases
@@ -22,10 +23,12 @@ class ModuleEnclosure {
  public:
   ModuleEnclosure(ModuleEnclosure&&) noexcept = default;
   ModuleEnclosure& operator=(ModuleEnclosure&&) noexcept = default;
+  // The record initializer can take the same resolved slot names on success.
+  // Their allocation has already been charged to this build.
   [[nodiscard]] static std::variant<ModuleEnclosure, ModuleEnclosureError> Build(
       const corpus::AbcFile& file, const abc::Header& header,
       const RecordModuleContext& context, RouteInputIdentity identity,
-      ModuleOwnerId owner, analysis::SemanticBudget budget = {});
+      ModuleOwnerId owner, analysis::SemanticBudget budget = {}, ModuleBindingNames* names = nullptr);
   const RecordModuleContext& Context() const { return context_; }
   const RouteInputIdentity& Identity() const { return identity_; }
   ModuleOwnerId Owner() const { return owner_; }

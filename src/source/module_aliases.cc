@@ -83,7 +83,7 @@ class AliasBinder {
       order_.push_back(i);
       // Allocate source identity by the record inventory, never by function
       // encounter order or name equality. Equal names in different VM slots
-      // remain distinct bindings; source scope verification may refuse them.
+      // remain distinct bindings; the common spelling plan keeps them disjoint.
       const auto base = read.read.space == analysis::ModuleSpace::kLocal ? external : 0;
       Require(read.binding_slot.value <= kMaxId - base, Error::kResourceLimit);
       result_.evaluations.push_back({pair, read.read,

@@ -52,7 +52,7 @@ class Budget {
 std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const RecordModuleContext& context, RouteInputIdentity identity,
-    ModuleOwnerId owner, analysis::SemanticBudget allowance) {
+    ModuleOwnerId owner, analysis::SemanticBudget allowance, ModuleBindingNames* names) {
   try {
     Budget budget(allowance); budget.Step(); budget.Admit(1, sizeof(ModuleEnclosure));
     Require(Matches(identity, header) && file.Size() == identity.file_size, Error::kIdentity);
@@ -84,7 +84,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
       result.loadings_.push_back(kind);
     }
     auto named = ResolveModuleBindingNames(file, header, *module, budget.remaining);
-    const auto* bindings = std::get_if<ModuleBindingNames>(&named);
+    auto* bindings = std::get_if<ModuleBindingNames>(&named);
     if (!bindings) {
       std::visit([&](auto error) {
         using T = decltype(error);
@@ -115,6 +115,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     Require(!file.CheckUnchanged(), Error::kFileChanged);
     result.allocated_bytes_ = allowance.bytes - budget.remaining.bytes;
     result.work_ = allowance.work - budget.remaining.work;
+    if (names) *names = std::move(*bindings);
     return result;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return Error::kResourceLimit;

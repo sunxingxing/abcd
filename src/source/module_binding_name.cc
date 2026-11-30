@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 #include "abcd/abc/string_entity.h"
 #include "abcd/corpus/abc_file.h"
@@ -96,42 +97,47 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       }
       classes[order[i]] = group;
     }
-    bool anonymous = false;
-    reserve(result.imports, external); reserve(result.import_evidence, external);
-    const auto imported = [&](abc::EntityOffset entity) {
-      const auto found = std::lower_bound(entities.begin(), entities.end(), entity,
-          [&](auto a, auto b) { step(); return a < b; });
-      const auto& text = decoded[found - entities.begin()];
+    // Content classes identify the original spellings. Reuse the
+    // ordering scratch to claim a unique source spelling for each VM slot.
+    step(order.size());
+    std::fill(order.begin(), order.end(), 0);
+    bool needs_alias = false;
+    const auto spelling = [&](std::size_t id, auto& names, auto& evidence) {
+      const auto& text = decoded[id];
       step(text.size() + 1);
-      const bool generated = !IsSourceIdentifier(std::u16string_view(text));
-      anonymous |= generated;
-      result.import_evidence.push_back(generated ? NameEvidence::kSynthesized : NameEvidence::kMetadata);
+      auto name_evidence = NameEvidence::kSynthesized;
+      if (IsSourceIdentifier(std::u16string_view(text))) {
+        const bool claimed = std::exchange(order[classes[id]], 1U) != 0;
+        name_evidence = claimed ? NameEvidence::kRenamedModuleSlot : NameEvidence::kMetadata;
+      }
+      evidence.push_back(name_evidence);
+      if (name_evidence != NameEvidence::kMetadata) {
+        needs_alias = true;
+        names.emplace_back();
+        return;
+      }
       admit(text.size() + 1, sizeof(char16_t));
-      auto& copy = result.imports.emplace_back(text);
+      auto& copy = names.emplace_back(text);
       admit(copy.capacity() - text.size(), sizeof(char16_t));
     };
-    for (const auto& entry : module.imports) imported(entry.local);
-    for (const auto& entry : module.namespace_imports) imported(entry.local);
+    const auto entity_index = [&](abc::EntityOffset entity) {
+      const auto found = std::lower_bound(entities.begin(), entities.end(), entity,
+          [&](auto a, auto b) { step(); return a < b; });
+      return static_cast<std::size_t>(found - entities.begin());
+    };
     std::optional<std::size_t> previous;
     for (const auto& entry : module.local_exports) {
-      const auto found = std::lower_bound(entities.begin(), entities.end(), entry.local,
-          [&](auto a, auto b) { step(); return a < b; });
-      const auto id = static_cast<std::size_t>(found - entities.begin());
-      const auto& text = decoded[id];
-      const bool equal = previous && classes[*previous] == classes[id];
-      if (!equal) {
-        const bool generated = !IsSourceIdentifier(std::u16string_view(text));
-        step(text.size() + 1);
-        result.evidence.push_back(generated ? NameEvidence::kSynthesized : NameEvidence::kMetadata);
-        anonymous |= generated;
-        admit(text.size() + 1, sizeof(char16_t));
-        auto& copy = result.locals.emplace_back(text);
-        admit(copy.capacity() - text.size(), sizeof(char16_t));
-      }
+      const auto id = entity_index(entry.local);
+      if (!previous || classes[*previous] != classes[id]) spelling(id, result.locals, result.evidence);
       previous = id;
       result.rows.push_back(result.locals.size() - 1);
     }
-    if (anonymous) {
+    reserve(result.imports, external); reserve(result.import_evidence, external);
+    for (const auto& entry : module.imports)
+      spelling(entity_index(entry.local), result.imports, result.import_evidence);
+    for (const auto& entry : module.namespace_imports)
+      spelling(entity_index(entry.local), result.imports, result.import_evidence);
+    if (needs_alias) {
       // max+1 '$' makes this entire prefix absent from all metadata bindings.
       // Append the VM slot to distinguish nonadjacent equal sentinel rows.
       const auto prefix_size = kAnonymousPrefix.size() + dollars + 1;
@@ -144,7 +150,7 @@ std::variant<ModuleBindingNames, ModuleBindingNameFailure> ResolveModuleBindingN
       const auto synthesize = [&](auto& names, const auto& evidence, std::u16string_view space) {
         for (std::size_t i = 0; i < names.size(); ++i) {
           step();
-          if (evidence[i] != NameEvidence::kSynthesized) continue;
+          if (evidence[i] == NameEvidence::kMetadata) continue;
           const auto number = std::to_string(i);
           const auto size = prefix.size() + space.size() + number.size();
           admit(size + 1, sizeof(char16_t));
