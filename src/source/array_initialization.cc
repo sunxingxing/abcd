@@ -35,13 +35,19 @@ class Budget {
  private:
   SemanticBudget initial_, left_;
 };
-ArrayInitializationMetadata Metadata(const ValueProgram& graph, ExpressionConstants constants,
-    std::span<const std::u16string> names, Budget& budget) {
+template<class Record>
+void VisitMetadata(const ValueProgram& graph, ExpressionConstants constants,
+    std::span<const std::u16string> names, Budget& budget, Record record) {
   Require(constants.operations.size() == graph.ops.size(), Error::kCorrespondence);
-  ArrayInitializationMetadata result;
-  budget.Array(result.buffers, graph.ops.size()); budget.Array(result.length_reads, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto& op = graph.ops[i]; if (op.life != ValueLife::kLive) continue;
+    budget.Step();
+    const auto& op = graph.ops[i];
+    if (op.life != ValueLife::kLive) {
+      record(i, std::nullopt, false);
+      continue;
+    }
+    std::optional<std::uint32_t> count;
+    bool length = false;
     if (const auto* allocation = std::get_if<ValueArrayAllocation>(&op.operation); allocation && allocation->literal) {
       const auto* buffer = std::get_if<AggregateConstant>(&constants.operations[i]);
       Require(buffer && buffer->kind == AggregateKind::kArray && buffer->first <= constants.properties.size() &&
@@ -58,14 +64,37 @@ ArrayInitializationMetadata Metadata(const ValueProgram& graph, ExpressionConsta
           budget.Step(); Require(names[key.value][n] == static_cast<char16_t>(digits[n]), Error::kDefinition);
         }
       }
-      result.buffers[i] = buffer->count;
+      count = buffer->count;
     }
     if (const auto* read = std::get_if<ValueNamedRead>(&op.operation); read && read->lookup == PropertyLookup::kObject) {
       const auto* name = std::get_if<NameId>(&constants.operations[i]);
-      result.length_reads[i] = name && name->value < names.size() && names[name->value] == u"length";
+      length = name && name->value < names.size() && names[name->value] == u"length";
     }
+    record(i, count, length);
   }
+}
+ArrayInitializationMetadata Metadata(const ValueProgram& graph, ExpressionConstants constants,
+    std::span<const std::u16string> names, Budget& budget) {
+  Require(constants.operations.size() == graph.ops.size(), Error::kCorrespondence);
+  ArrayInitializationMetadata result;
+  budget.Array(result.buffers, graph.ops.size()); budget.Array(result.length_reads, graph.ops.size());
+  VisitMetadata(graph, constants, names, budget, [&](std::size_t i, std::optional<std::uint32_t> count, bool length) {
+    result.buffers[i] = count;
+    result.length_reads[i] = length;
+  });
   return result;
+}
+void CheckMetadata(const ValueProgram& graph, const ArrayInitializationPlan& plan,
+    SourceContract contract, ExpressionConstants constants, std::span<const std::u16string> names,
+    Budget& budget) {
+  Require(IsSourceContract(contract), Error::kContract);
+  Require(plan.contract == contract && plan.revision == graph.revision &&
+      plan.cfg_revision == graph.cfg_revision && plan.metadata.buffers.size() == graph.ops.size() &&
+      plan.metadata.length_reads.size() == graph.ops.size(), Error::kCorrespondence);
+  VisitMetadata(graph, constants, names, budget, [&](std::size_t i, std::optional<std::uint32_t> count, bool length) {
+    Require(plan.metadata.buffers[i] == count && plan.metadata.length_reads[i] == length,
+        Error::kCorrespondence);
+  });
 }
 }  // namespace
 std::variant<std::vector<std::optional<std::uint32_t>>, ArrayInitializationError>
@@ -837,15 +866,23 @@ std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializations
     ExpressionConstants constants, std::span<const std::u16string> names,
     analysis::SemanticBudget quota, const EvaluationPlan* phases) {
   try { Budget budget(quota);
-    Require(IsSourceContract(contract), Error::kContract);
-    const auto metadata = Metadata(graph, constants, names, budget);
-    Require(metadata == plan.metadata, Error::kCorrespondence);
-    (void)Construction(graph, contract, metadata, budget, phases).Run(&plan); return budget.Work(); }
+    CheckMetadata(graph, plan, contract, constants, names, budget);
+    (void)Construction(graph, contract, plan.metadata, budget, phases).Run(&plan); return budget.Work(); }
   catch (Error error) { return error; }
   catch (EvaluationError error) { return error == EvaluationError::kResourceLimit ? Error::kResourceLimit :
       error == EvaluationError::kWorkLimit ? Error::kWorkLimit : Error::kCatch; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
   catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializationMetadata(
+    const analysis::ValueProgram& graph, const ArrayInitializationPlan& plan, SourceContract contract,
+    ExpressionConstants constants, std::span<const std::u16string> names,
+    analysis::SemanticBudget quota) {
+  try {
+    Budget budget(quota);
+    CheckMetadata(graph, plan, contract, constants, names, budget);
+    return budget.Work();
+  } catch (Error error) { return error; }
 }
 std::variant<std::uint64_t, ArrayInitializationError> VerifyArrayInitializationStructure(
     const analysis::ValueProgram& graph, const ArrayInitializationPlan& plan,

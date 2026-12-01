@@ -91,11 +91,17 @@ BuildArrayInitializations(const analysis::ValueProgram&, SourceContract,
     ExpressionConstants, std::span<const std::u16string> names,
     analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr,
     EvaluationInputSite* failure = nullptr, const PrepareLiteralFields& fields = {});
-// Conditional pool facts only: final tree correspondence must additionally
-// call VerifyArrayInitializations with its independently resolved constants.
+// Structural check with supplied pool facts. Tree semantics must separately
+// check those facts against resolved constants before using its placements.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>
 VerifyArrayInitializationStructure(const analysis::ValueProgram&, const ArrayInitializationPlan&,
     analysis::SemanticBudget = {}, const EvaluationPlan* phases = nullptr);
+// Compares the original buffer lengths and property names in place. The
+// caller must already have checked the structure of this exact graph and plan.
+[[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>
+VerifyArrayInitializationMetadata(const analysis::ValueProgram&, const ArrayInitializationPlan&,
+    SourceContract, ExpressionConstants, std::span<const std::u16string> names,
+    analysis::SemanticBudget = {});
 // Checks supplied step equations, coverage and use census against the original
 // graph, without trusting owner/cursor/private annotations.
 [[nodiscard]] std::variant<std::uint64_t, ArrayInitializationError>
