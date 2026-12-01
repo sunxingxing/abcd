@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify only the published prefix of a module with unsupported private names."""
+"""Compare recovered private classes and verify the fallback for unsupported scopes."""
 import json
 from pathlib import Path
 import re
@@ -41,6 +41,8 @@ sources = {
   read()""") + "export { Hidden as default };\n",
     "effectful_initializer": prefix + private_class.replace("#secret = 7", "#secret = globalThis.makeSecret()") +
                              "export { Hidden as default };\n",
+    "initializer_family_gap": prefix + private_class.replace(
+        "#secret = 7", "#secret = (() => globalThis.makeSecret())()") + "export { Hidden as default };\n",
     "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
               "export { Hidden as default };\n",
     "getter_only": prefix + private_class.replace("read()", "get secret()") +
@@ -132,41 +134,14 @@ def check_ordinary_observer(abc, output, record, slot, entry):
     assert observe_module(target / recovered["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
 
 
-def check_member_fragments(source, original, work, level, variant):
-    marker = "// Recovered Ark class member bodies\n"
-    _, found, tail = source.partition(marker)
-    assert found, source
-    members = []
-    for line in tail.splitlines(keepends=True):
-        if not line.startswith("// "):
-            break
-        members.append(line[3:])
-    fragment = work / f"{original.stem}-fragment-{level}.mjs"
-    capture_binding = ""
-    has_capture = variant in {"captured_outer", "computed_outer"}
-    if has_capture:
-        binding = re.search(r"source binding ([\w$]+)\)", source).group(1)
-        declaration = re.search(rf"^let {re.escape(binding)} = globalThis.memberKey;$", source, re.MULTILINE)
-        assert declaration, source
-        capture_binding = declaration[0] + "\n"
-    key_binding = ""
-    computed_key = variant in {"dynamic_key", "branched_key", "computed_outer"}
-    if computed_key:
-        key = re.search(r"get \[(\$key\d+)\]", "".join(members)).group(1)
-        heading = re.search(rf"^// Recovered input for {re.escape(key)} before ToPropertyKey at PC \d+\n",
-                            source, re.MULTILINE)
-        assert heading, source
-        recovered = source[heading.end():source.index(marker)]
-        key_body = "".join(line[3:] for line in recovered.splitlines(keepends=True))
-        key_binding = f"const {key} = ({key_body})();\n"
-    fragment.write_text(capture_binding + key_binding + "export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
-    subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}", "--record-name=fragment",
-                    f"--output={fragment.with_suffix('.abc')}", str(fragment)], check=True, timeout=30)
+def compare_recovered_class(original, recovered, variant):
+    computed = variant in {"dynamic_key", "branched_key", "incoming_key", "computed_outer"}
+    captured = variant in {"captured_outer", "computed_outer", "late_capture", "joined_capture"}
     runner = """import {pathToFileURL} from 'node:url';
 const variant = process.argv[2];
 const [form, choice] = process.argv.slice(3);
-const computed = ['dynamic_key', 'branched_key', 'computed_outer'].includes(variant);
-const captured = variant === 'captured_outer' || variant === 'computed_outer';
+const computed = ['dynamic_key', 'branched_key', 'incoming_key', 'computed_outer'].includes(variant);
+const captured = ['captured_outer', 'computed_outer', 'late_capture', 'joined_capture'].includes(variant);
 const key = form === 'symbol' ? Symbol.for('chosen') : 'chosen';
 const trace = [];
 const operand = form === 'object' || form === 'throw' ? {
@@ -180,20 +155,34 @@ Object.defineProperties(globalThis, {
   memberKey: {get() { trace.push('left'); return captured ? 19 : operand; }},
   methodKey: {get() { trace.push('key'); return operand; }},
   fallbackKey: {get() { trace.push('right'); return operand; }},
-  takeLeft: {get() { trace.push('select'); return choice === 'left'; }}
+  takeLeft: {get() { trace.push('select'); return choice === 'left'; }},
+  makeSecret: {value: variant === 'crossing' && choice === 'right' ? undefined : () => {
+    trace.push('initializer');
+    return 13;
+  }}
 });
 let Class;
 try {
-  Class = (await import(pathToFileURL(process.argv[1]))).default;
+  const module = await import(pathToFileURL(process.argv[1]));
+  if (module.prior !== 6) throw new Error('invalid preserved module prefix');
+  Class = module.default;
 } catch (error) {
   console.log(JSON.stringify([...trace, error.message]));
+  process.exit(0);
+}
+if (variant === 'crossing' && choice === 'right') {
+  console.log(JSON.stringify([...trace, Class === undefined]));
   process.exit(0);
 }
 const own = variant === 'constructor' ? new Class(21) : new Class();
 const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, computed ? key : 'secret');
 const read = descriptor?.get ?? own.read;
-trace.push(read.call(own));
-try { trace.push(read.call({})); } catch (error) { trace.push(error.name); }
+trace.push(read.call(own, true, {}));
+try { trace.push(read.call({}, true, own)); } catch (error) { trace.push(error.name); }
+if (variant === 'same_receiver' || variant === 'mixed_receiver') {
+  trace.push(read.call(own, false, own));
+  try { trace.push(read.call(own, false, {})); } catch (error) { trace.push(error.name); }
+}
 if (variant === 'generator') {
   const iterator = own.items();
   trace.push(iterator.next(), iterator.return(21), iterator.next());
@@ -211,24 +200,26 @@ if (variant === 'field_actions') {
   own.write('*/');
   trace.push(own.read(), own.suffix());
 }
+if (variant === 'signatures')
+  trace.push(await Class.fetch(19), own.defaulted(), own.variadic(1, 2), own['name*/safe']());
+if (variant === 'joined_capture') trace.push(globalThis.usedLeft, globalThis.usedRight);
 console.log(JSON.stringify(trace));
 """
-    forms = ("string", "symbol", "object", "throw") if computed_key else ("string",)
-    for choice in ("left", "right") if variant == "branched_key" else ("left",):
+    forms = ("string", "symbol", "object", "throw") if computed else ("string",)
+    choices = ("left", "right") if variant in {"branched_key", "joined_capture", "crossing"} else ("left",)
+    for choice in choices:
         for form in forms:
             observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
                                                     variant, form, choice], text=True, timeout=20)
-                            for path in (original, fragment)]
-            assert observations[0] == observations[1], observations
-            if computed_key:
+                            for path in (original, recovered)]
+            assert observations[0] == observations[1], (variant, form, choice, observations)
+            if computed:
                 trace = ["select"] if variant == "branched_key" else []
-                trace += ["left", "key"] if has_capture else [choice]
+                trace += ["left", "key"] if variant == "computed_outer" else [choice]
                 if form in {"object", "throw"}:
                     trace.append("string")
-                trace += ["key conversion failed"] if form == "throw" else [26 if has_capture else 7, "TypeError"]
+                trace += ["key conversion failed"] if form == "throw" else [26 if captured else 7, "TypeError"]
                 assert json.loads(observations[0]) == trace, observations
-            elif has_capture:
-                assert json.loads(observations[0]) == ["left", 26, "TypeError"], observations
 
 
 def check_private_capture_slots(work):
@@ -431,91 +422,41 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                            check=True, capture_output=True, timeout=30)
             manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
             record, = [row for row in manifest["records"]
-                       if row.get("planned_source", "").endswith(f"/{name}.mjs")]
-            assert not record["source_complete"] and not record["executable"], record
-            assert "source" not in record, record
-            if name == "crossing":
-                assert record["source_status"] == 3 and "incomplete_source" not in record, record
-                continue
-            partial = output / record["incomplete_source"]
-            contents = partial.read_text(encoding="utf-8")
-            assert "INCOMPLETE record" in contents and "unproved private name" in contents.lower(), contents
-            assert "Verified no captured writes to private name slots" in contents, contents
-            if name == "effectful_initializer":
-                assert "Verified constructor initializer call" in contents, contents
-                assert "Recovered instance field declarations" not in contents, contents
-                assert "// constructor(" not in contents, contents
+                       if Path(row.get("planned_source", "")).stem == name]
+            if name in {"closed", "getter_only"}:
+                metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
+                entry, = [method["entity"] for method in metadata["methods"]
+                          if method["encoded_name"] == "func_main_0"]
+                if name == "closed":
+                    witness = subprocess.check_output([capture_probe, str(abc), str(entry), "private-installation-values"],
+                                                      text=True, timeout=30)
+                    assert re.fullmatch(r"installation PC \d+ after class PC \d+ before 1 verified module stores; "
+                                        r"1 private installations in the full entry\n", witness), witness
+                    slot = 0
+                else:
+                    retained, = subprocess.check_output([capture_probe, str(abc), str(entry), "private-retained-member"],
+                                                         text=True, timeout=30).splitlines()
+                    slot = int(retained.split()[4])
+                check_ordinary_observer(abc, output, record, slot, entry)
+
+            if name == "initializer_family_gap":
+                assert record["source_status"] == 4 and "source" not in record, record
+                partial = output / record["incomplete_source"]
+                contents = partial.read_text(encoding="utf-8")
+                assert "INCOMPLETE record" in contents
+                assert "class Hidden" not in contents and "Recovered instance field declarations" not in contents
                 assert observe_module(partial) == {"prior": 6, "keys": ["prior"]}
                 continue
-            assert "Verified private slots are preserved by the entry" in contents, contents
-            bound = {"accessors": 4, "getter": 3, "field_actions": 5, "constructor": 3, "generator": 3}.get(name, 2)
-            on_receiver = {"mixed_receiver": 1, "field_actions": 4}.get(name, bound)
-            assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
-            assert "Recovered instance field declarations" in contents, contents
-            signature = "  constructor($arg0);" if name == "constructor" else "  constructor();"
-            assert "Recovered class signatures for Hidden" in contents and signature in contents, contents
-            if name == "constructor":
-                assert "// constructor(" in contents and "//   this.#field0 =" in contents, contents
-            if name in {"closed", "getter", "accessors", "signatures"}:
-                assert "  read();" in contents, contents
-            if name in {"getter", "getter_only", "accessors"}:
-                assert "  get secret();" in contents, contents
-            if name == "accessors":
-                assert "  set secret($arg0);" in contents, contents
-            if name in {"dynamic_key", "branched_key", "incoming_key"}:
-                assert re.search(r"// get \[\$key\d+\]\(\)", contents), contents
-                assert "unresolved property key operand" in contents, contents
-            if name in {"captured_outer", "computed_outer"}:
-                capture = re.search(r"Outer capture at PC \d+, depth \d+, slot \d+ uses prefix store PC \d+"
-                                    r" \(source binding ([\w$]+)\)", contents)
-                assert capture and f"let {capture[1]} = globalThis.memberKey;" in contents, contents
-                assert f"//   return this.#field0 + {capture[1]};" in contents, contents
-                check_member_fragments(contents, original, work, level, name)
-            if name in {"late_capture", "joined_capture"}:
-                assert "uses prefix store" not in contents, contents
-                assert not re.search(r"^// read\(\)", contents, re.MULTILINE), contents
-            if name == "incoming_key":
-                assert "// Recovered input for" not in contents, contents
-            if name in {"same_receiver", "mixed_receiver"}:
-                expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
-                assert expected in contents, contents
-            if name == "signatures":
-                assert "  static async fetch($arg0);" in contents, contents
-                assert '  "name*\\u002fsafe"();' in contents, contents
-                assert "  defaulted(" not in contents, contents
-                assert "  variadic(" not in contents, contents
-            assert "class Visible" in contents and "class Hidden" not in contents, contents
-            # Compare the retained public behavior only. The private class and
-            # its local export have no synthesized declaration or executable body.
-            before = observe_module(original)
-            after = observe_module(partial)
-            assert before["prior"] == after["prior"] == 6, (before, after)
-            assert before["keys"] == ["default", "prior"] and after["keys"] == ["prior"], (before, after)
-            if name in {"getter", "getter_only", "accessors"}:
-                assert "// get secret() {" in contents, contents
-            if name == "accessors":
-                assert "// set secret(" in contents, contents
-            if name == "phase_member":
-                assert "//   try {" in contents and "} catch " in contents, contents
-            if name == "generator":
-                assert "// *items() {" in contents and "yield this.#field0" in contents, contents
-            if name in {"closed", "field_actions", "getter", "getter_only", "accessors", "constructor",
-                        "phase_member", "generator", "dynamic_key", "branched_key"}:
-                assert "return this.#field0;" in contents, contents
-                check_member_fragments(contents, original, work, level, name)
-            if name == "closed":
-                metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
-                entry, = [method["entity"] for method in metadata["methods"]
-                          if method["encoded_name"] == "func_main_0"]
-                check_ordinary_observer(abc, output, record, 0, entry)
-                witness = subprocess.check_output([capture_probe, str(abc), str(entry), "private-installation-values"],
-                                                  text=True, timeout=30)
-                assert re.fullmatch(r"installation PC \d+ after class PC \d+ before 1 verified module stores; "
-                                    r"1 private installations in the full entry\n", witness), witness
-            if name == "getter_only":
-                metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
-                entry, = [method["entity"] for method in metadata["methods"]
-                          if method["encoded_name"] == "func_main_0"]
-                retained, = subprocess.check_output([capture_probe, str(abc), str(entry), "private-retained-member"],
-                                                     text=True, timeout=30).splitlines()
-                check_ordinary_observer(abc, output, record, int(retained.split()[4]), entry)
+
+            assert record["source_status"] == 0 and record["source_complete"], record
+            assert record["source_language"] == "arkts", record
+            published = output / record["source"]
+            assert published.suffix == ".ets"
+            restored = work / f"{name}-restored-{level}.mjs"
+            contents = published.read_text(encoding="utf-8")
+            assert "INCOMPLETE record" not in contents
+            restored.write_text(contents, encoding="utf-8")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic", f"--opt-level={level}",
+                            f"--record-name={name}", f"--output={restored.with_suffix('.abc')}", str(restored)],
+                           check=True, timeout=30)
+            compare_recovered_class(original, restored, name)

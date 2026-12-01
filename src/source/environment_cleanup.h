@@ -136,6 +136,8 @@ class EnvironmentCleanup {
   bool CapturesKeepNamesPrivate(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   bool EntryPreserves(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
+  std::span<const PrivateMemberCreation> PrivateMemberInstallationAt(abc::CodeOffset class_site,
+      abc::PoolIndex prototype, abc::CodeOffset creation, abc::CodeOffset installation, abc::ClassMethodKind kind) const;
   std::span<const CaptureInitialization> CaptureInitializationsAt(abc::CodeOffset creation) const;
   std::span<const PrivateCaptureTarget> PrivateTargetsAt(abc::CodeOffset creation) const;
   std::span<const CapturedPrivateAccess> PrivateAccessesFor(abc::MethodPosition) const;

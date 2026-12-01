@@ -129,7 +129,7 @@ PreparedFamily::PrepareDefinedMember(
     const analysis::FunctionCreationSites& functions, ClassCreator creator,
     analysis::OpId definition, abc::ClassMethodKind kind,
     RouteInputIdentity identity, FamilyDestination destination,
-    analysis::SemanticBudget allowance, RecoveryMode recovery) {
+    analysis::SemanticBudget allowance, RecoveryMode recovery, const ClassPrivateInstallation* private_class) {
   try {
     Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
     auto resolution = allowance; resolution.bytes -= sizeof(Storage);
@@ -139,7 +139,7 @@ PreparedFamily::PrepareDefinedMember(
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
                    std::move(owner), destination, allowance, recovery,
-                   modules ? &*modules : nullptr, creator);
+                   modules ? &*modules : nullptr, creator, private_class);
   } catch (const FamilyPrepareFailure& failure) { return failure; }
     catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
     catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }

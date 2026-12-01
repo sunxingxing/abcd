@@ -71,7 +71,9 @@ class FamilyReader {
                   ClassRootBinding root_binding,
                   FamilySourceDestination destination, IteratorSurface iterator_surface,
                   LexicalBindingMode lexical_bindings,
-                  const SendableClassSlots* sendable_slots, const ClassPrivateInstallation* private_class) {
+                  const SendableClassSlots* sendable_slots, const ClassPrivateInstallation* private_class,
+                  PrivateEntryAttempt* private_entry) {
+    private_entry_ = private_entry;
     class_sites_ = class_sites;
     class_mode_ = classes;
     iterator_surface_ = iterator_surface;
@@ -894,7 +896,7 @@ class FamilyReader {
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
         InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_,
-        count_hint, private_fields);
+        count_hint, private_fields, cleanup_entry ? private_entry_ : nullptr);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();
@@ -1088,6 +1090,7 @@ class FamilyReader {
   std::vector<FamilyCursor> stack_;
   std::set<abc::MethodPosition,std::less<abc::MethodPosition>,ActiveAllocator<abc::MethodPosition>> active_;
   std::optional<abc::EntityOffset> method_;
+  PrivateEntryAttempt* private_entry_ = nullptr;
   std::optional<abc::EntityOffset> root_;
   std::optional<abc::EntityOffset> parent_;
   std::optional<abc::CodeOffset> pc_;
@@ -1105,10 +1108,11 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     ClassCreator root_creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
     FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
-    const SendableClassSlots* sendable_slots, const ClassPrivateInstallation* private_class) {
+    const SendableClassSlots* sendable_slots, const ClassPrivateInstallation* private_class,
+    PrivateEntryAttempt* private_entry) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(
       root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding,
-      destination, iterator_surface, lexical_bindings, sendable_slots, private_class);
+      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

@@ -135,6 +135,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
       return ClassInitializerReadFailure{Error::kInput};
     const auto& origin = values.graph.origins[values.graph.ops[instance.creation.value].origin.value];
     occurrence.private_class = origin.original.value_or(origin.pc);
+    occurrence.private_field_count = private_class->FieldWindow()->fields;
   }
   return ResolveInitializer(file, header, index, lookup, roles, sites, ClassCreator{parent}, occurrence, budget);
 }
@@ -186,9 +187,12 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     } else {
       const auto* member = context.ClassContext();
       if (!member) return Error::kInput;
-      // Out-of-buffer methods still need to match their original installed
-      // home and capture depth before they can borrow the class's slots.
-      if (member->DefinedMember()) return ClassPrivateFieldSites{};
+      if (const auto* defined = member->DefinedMember()) {
+        const auto* live = std::get_if<LiveClassMember>(&defined->definition);
+        if (!live || !live->private_depth) return ClassPrivateFieldSites{};
+        creation = defined->function.pc;
+        depth = *live->private_depth;
+      }
       if (member->PrivateFieldOwner() != std::pair{creator, site->class_site}) return Error::kInput;
     }
     const auto accesses = proof.PrivateAccessesFor(context.Position());

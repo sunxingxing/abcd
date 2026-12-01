@@ -2075,7 +2075,9 @@ class TreePrinter {
     if (Tree().generator_method_entry) {
       if (!ClassRoot() || !class_root_->MayHavePrivateGeneratorBody() || !Names().private_generator_group || !Original())
         throw Error::kUnsupportedContext;
-      Result().javascript_only = true;
+      // In a proved private class the wrapper is recompiled for Ark, which
+      // retains the ordinary-method ABI and the intrinsic generator result.
+      Result().javascript_only |= !private_scope_;
       Push(BeginGeneratorMethodBody{});
     } else Push(Statement{Tree().body, depth_});
     Push(std::string_view(IsArrowCallable(Tree().callable) &&
@@ -4071,8 +4073,10 @@ std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tr
     if (owner != PrivateFieldOwner{key->creator, key->creation}) throw Error::kUnsupportedContext;
     ordinals.push_back(key->ordinal);
   }
+  if (ordinals.empty() || ordinals.size() != initializer->private_field_count)
+    throw Error::kUnsupportedContext;
   std::ranges::sort(ordinals, [&](auto left, auto right) { step(); return left < right; });
-  if (std::ranges::adjacent_find(ordinals,
+  if (ordinals.back() >= initializer->private_field_count || std::ranges::adjacent_find(ordinals,
       [&](auto left, auto right) { step(); return left == right; }) != ordinals.end())
     throw Error::kUnsupportedContext;
   return PrivateFieldPrintScope{owner, ordinals};
@@ -4160,6 +4164,9 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     };
     std::vector<std::uint16_t> ordinals;
     const auto private_scope = ClassPrivatePrintScope(tree, ordinals, budget);
+    // The pinned Ark runtime exposes private field symbols in reflection.
+    // Native private syntax preserves that ABI when compiled for Ark.
+    result.arkts = private_scope.has_value();
     FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kClassMember, {}, nullptr, parent};
     if (tree.sendable_needs_name) destination.sendable_class = &tree;
     const auto member = [&](const PreparedFamily& family, const ClassKeyWriter* key = nullptr) {
