@@ -105,6 +105,11 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       // Pinned PushEnvironment allocates private VM storage. The same resource
       // exclusion as normal module capture applies, never language exceptions.
       if (std::holds_alternative<PushEnvironment>(operation)) private_effect[i] = 1;
+      // RuntimeNewSendableEnv installs a Hole-filled module head with its own
+      // parent chain. It neither captures the ordinary frame under proof nor
+      // runs user code. Its module write remains ordered in the source graph.
+      if (input.IsModuleEntry() && std::holds_alternative<PushSendableEnvironment>(operation))
+        private_effect[i] = 1;
       if (const auto* store = std::get_if<ModuleStore>(&operation))
         private_effect[i] = store->slot.value < module_slots;
       if (const auto* creation = std::get_if<FunctionCreation>(&operation);
