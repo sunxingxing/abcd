@@ -764,13 +764,35 @@ class OperandSelections {
         }
         for (const auto& selection : std::span(selected).subspan(base)) {
           budget_.Step();
-          for (const auto& input : selection.operands)
+          for (const auto& input : selection.operands) {
             RecordCompletedOperand(input.producer, input.argument);
+            if (eager_suffixes_.empty()) continue;
+            auto& suffix = eager_suffixes_[input.producer.value];
+            if (!suffix || suffix->input != input.argument) continue;
+            Require(!suffix->group || suffix->group == group_index);
+            suffix->group = group_index;
+          }
         }
       }
       for (auto child = group.child; child; child = groups[*child].sibling) {
         budget_.Step(); queue[finish++] = *child;
       }
+    }
+    if (!eager_suffixes_.empty()) for (std::size_t i = 0; i < selected.size(); ++i) {
+      budget_.Step(); auto& entry = selected[i];
+      const auto owned = [&](OpId operation, OpId test) {
+        budget_.Step(); const auto& suffix = eager_suffixes_[operation.value];
+        if (!suffix || !suffix->group || roots_[suffix->consumer.value] != test) return false;
+        // The later-operand interval already owns this operation inside the
+        // test. If that interval loses its proof, the test cannot publish
+        // with the prefix missing. Replay applies the same assignment.
+        dependencies.Add(*suffix->group, publication_groups[i]);
+        return true;
+      };
+      std::erase_if(entry.prefix, [&](OpId prefix) { return owned(prefix, entry.branch); });
+      std::erase_if(entry.condition_prefixes, [&](const ConditionPrefix& prefix) {
+        return owned(prefix.operation, prefix.branch);
+      });
     }
     // A predicate prefix is part of the enclosing expression, not an optional
     // earlier statement. Publish only complete dependency families; otherwise
@@ -1907,7 +1929,12 @@ class OperandSelections {
   }
 
   struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };
-  struct EagerSuffix { UseId input; OpId consumer; std::size_t events = 0; };
+  struct EagerSuffix {
+    UseId input;
+    OpId consumer;
+    std::size_t events = 0;
+    std::optional<std::size_t> group;
+  };
   void IndexEagerSuffixes(std::span<const std::optional<UseId>> last) {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];

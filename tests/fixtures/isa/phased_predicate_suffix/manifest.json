@@ -1,0 +1,41 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/phased_predicate_suffix/predicate-suffix-O0.abc",
+   "sha256": "1f8bec605b688129e5670007201e84ea869ba4fd80e2064b6e89b71d074c01fc",
+   "source": "tests/fixtures/isa/phased_predicate_suffix/predicate-suffix.js",
+   "source_sha256": "3135c1ac669d7e3e8a53dc0b71186490ef7abb990dbbe6f551d8d296a04da227",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=phased_predicate_suffix/predicate-suffix",
+    "--source-file=predicate-suffix.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/phased_predicate_suffix/predicate-suffix-O0.abc",
+    "tests/fixtures/isa/phased_predicate_suffix/predicate-suffix.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_predicate_suffix/predicate-suffix-O2.abc",
+   "sha256": "3e2c1b7d81c8a1de5efa6bc228ff3fe1a54b37ece1d80f115b08dced3e28b36a",
+   "source": "tests/fixtures/isa/phased_predicate_suffix/predicate-suffix.js",
+   "source_sha256": "3135c1ac669d7e3e8a53dc0b71186490ef7abb990dbbe6f551d8d296a04da227",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=phased_predicate_suffix/predicate-suffix",
+    "--source-file=predicate-suffix.js",
+    "--opt-level=2",
+    "--output=tests/fixtures/isa/phased_predicate_suffix/predicate-suffix-O2.abc",
+    "tests/fixtures/isa/phased_predicate_suffix/predicate-suffix.js"
+   ]
+  }
+ ]
+}
