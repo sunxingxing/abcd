@@ -6596,6 +6596,15 @@ being scanned per exit. Separate and nested catches, abrupt and continuing
 arms, and 200/201 close exits exercise the shared proofs. Multi-iterator
 wrapper placement still has control coverage gaps.
 
+Close-exit snapshot equality may refine a hidden phi from the existing
+value identities and def-use relations. The same checked equalities reach
+both snapshot indexing and placement. Transport through a private close
+handler requires the original exception edge to stay within one uniquely
+owned close region and every staged copy to remain handler-local. Both
+completion routes retain their original handler and activation checks.
+Crossing a close boundary or exposing a stage to another owner still
+requires separate placement evidence.
+
 ## Exception snapshots at native loop steps (2026-11-23)
 
 Both enumeration and iterator recovery place loop-carried catch snapshots

@@ -61,40 +61,7 @@ class ValueIdentityIndex {
     const auto count = graph_.values.size();
     if (graph_.uses.size() > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
     sized(canonical_, count);
-    const auto equation = [&](std::size_t value) {
-      if (equations_.empty()) sized(equations_, count);
-      equations_[value] = 1;
-    };
-    for (std::size_t i = 0; i < count; ++i) {
-      quota_.Work();
-      canonical_[i] = ValueId{static_cast<std::uint32_t>(i)};
-      const auto& value = graph_.values[i];
-      if (value.life != ValueLife::kLive) continue;
-      if (std::holds_alternative<PhiDefinition>(value.origin)) {
-        equation(i);
-        continue;
-      }
-      if (domain_ == IdentityDomain::kPhis) continue;
-      const auto* origin = std::get_if<OpResult>(&value.origin);
-      if (!origin) continue;
-      const auto& op = graph_.ops[origin->op.value];
-      const bool spread = std::holds_alternative<ValueCopyProperties>(op.operation);
-      if (op.life != ValueLife::kLive ||
-          !(spread || (std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op))) ||
-          op.result != ValueId{static_cast<std::uint32_t>(i)} || op.use_count != (spread ? 2U : 1U))
-        continue;
-      const auto& use = graph_.uses[op.first_use.value];
-      const auto* source = std::get_if<ValueId>(&use.operand);
-      if (!source || use.role != (spread ? OperandRole::kBase : OperandRole::kInput) ||
-          use.purpose != ReadPurpose::kOperand)
-        continue;
-      // CopyDataProperties returns its target only on normal Commit. This is
-      // a value equation, never a pure-operation/elision certificate. Do not
-      // replace an independently refined result with a broader base domain.
-      if (spread && graph_.values[source->value].domain.Join(value.domain) != value.domain)
-        continue;
-      equation(i);
-    }
+    IndexEquations(/*seed_roots=*/true);
     // Without any copy or phi equation, each value is already canonical.
     // Allocate edge links and Tarjan scratch only for an actual identity solve.
     if (equations_.empty()) return {std::move(canonical_), 0, quota_.UsedBytes(), 0};
@@ -106,16 +73,8 @@ class ValueIdentityIndex {
     quota_.Reserve(members_, count);
     for (std::size_t i = 0; i < graph_.uses.size(); ++i) {
       quota_.Work();
-      const auto& use = graph_.uses[i];
-      if (use.life != ValueLife::kLive) continue;
-      std::optional<ValueId> owner;
-      if (const auto* phi = std::get_if<ValueId>(&use.owner)) owner = *phi;
-      else if (const auto* op = std::get_if<OpId>(&use.owner)) owner = graph_.ops[op->value].result;
-      if (!owner || !equations_[owner->value]) continue;
-      if (const auto* op = std::get_if<OpId>(&use.owner);
-          op && std::holds_alternative<ValueCopyProperties>(graph_.ops[op->value].operation) &&
-          use.role != OperandRole::kBase)
-        continue;
+      const auto owner = EquationOwner(graph_.uses[i]);
+      if (!owner) continue;
       next_[i] = head_[owner->value];
       head_[owner->value] = UseId{static_cast<std::uint32_t>(i)};
     }
@@ -157,7 +116,72 @@ class ValueIdentityIndex {
     return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + refinement_bytes, 0};
   }
 
+  ValueIdentities Refine(std::span<const ValueId> components) {
+    const auto count = graph_.values.size();
+    if (components.size() != count) throw Error::kInvalidGraph;
+    if (graph_.uses.size() > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
+    quota_.Reserve(canonical_, count);
+    quota_.Work(count);
+    for (const auto id : components) {
+      if (id.value >= count || components[id.value] != id) throw Error::kInvalidGraph;
+      canonical_.push_back(id);
+    }
+    IndexEquations(/*seed_roots=*/false);
+    const auto bytes = equations_.empty() ? 0 : RefineTrivialEquations();
+    return {std::move(canonical_), stats_.collapsed_values, quota_.UsedBytes() + bytes, 0};
+  }
+
  private:
+  void IndexEquations(bool seed_roots) {
+    const auto count = graph_.values.size();
+    const auto equation = [&](std::size_t value) {
+      if (equations_.empty()) {
+        quota_.Reserve(equations_, count);
+        quota_.Work(count);
+        equations_.resize(count);
+      }
+      equations_[value] = 1;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+      quota_.Work();
+      if (seed_roots) canonical_[i] = ValueId{static_cast<std::uint32_t>(i)};
+      const auto& value = graph_.values[i];
+      if (value.life != ValueLife::kLive) continue;
+      if (std::holds_alternative<PhiDefinition>(value.origin)) {
+        equation(i);
+        continue;
+      }
+      if (domain_ == IdentityDomain::kPhis) continue;
+      const auto* origin = std::get_if<OpResult>(&value.origin);
+      if (!origin) continue;
+      const auto& op = graph_.ops[origin->op.value];
+      const bool spread = std::holds_alternative<ValueCopyProperties>(op.operation);
+      if (op.life != ValueLife::kLive ||
+          !(spread || (std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op))) ||
+          op.result != ValueId{static_cast<std::uint32_t>(i)} || op.use_count != (spread ? 2U : 1U))
+        continue;
+      const auto& use = graph_.uses[op.first_use.value];
+      const auto* source = std::get_if<ValueId>(&use.operand);
+      if (!source || use.role != (spread ? OperandRole::kBase : OperandRole::kInput) ||
+          use.purpose != ReadPurpose::kOperand)
+        continue;
+      // CopyDataProperties returns its target only on normal Commit. This is
+      // a value equation, never a pure-operation/elision certificate. Do not
+      // replace an independently refined result with a broader base domain.
+      if (spread && graph_.values[source->value].domain.Join(value.domain) != value.domain)
+        continue;
+      equation(i);
+    }
+  }
+  std::optional<ValueId> EquationOwner(const OperandUse& use) const {
+    if (use.life != ValueLife::kLive || equations_.empty()) return {};
+    if (const auto* phi = std::get_if<ValueId>(&use.owner))
+      return IsEquation(*phi) ? std::optional{*phi} : std::nullopt;
+    const auto& op = graph_.ops[std::get<OpId>(use.owner).value];
+    if (!op.result || !IsEquation(*op.result) ||
+        (std::holds_alternative<ValueCopyProperties>(op.operation) && use.role != OperandRole::kBase)) return {};
+    return op.result;
+  }
   bool IsEquation(ValueId value) const { return equations_[value.value] != 0; }
   void Discover(ValueId value) {
     auto& node = nodes_[value.value];
@@ -265,21 +289,37 @@ class ValueIdentityIndex {
       const auto& eq = equations[owner.value];
       if (eq.count == 1 && eq.all_value_inputs) ready.push_back(owner);
     };
-    for (std::uint32_t i = 0; i < count; ++i) {
-      quota_.Work();
-      const ValueId owner{i};
-      if (canonical_[i] != owner || !IsEquation(owner)) continue;
-      for (auto use = head_[i]; use; use = next_[use->value]) {
-        quota_.Work();
-        const auto* operand = std::get_if<ValueId>(&graph_.uses[use->value].operand);
-        if (!operand) {
-          equations[i].all_value_inputs = false;
-          continue;
-        }
-        const auto input = canonical_[operand->value];
-        if (input != owner && inputs.insert({input, owner}).second) add(owner, input);
+    const auto index_input = [&](ValueId owner, const OperandUse& use) {
+      const auto* operand = std::get_if<ValueId>(&use.operand);
+      if (!operand) {
+        equations[owner.value].all_value_inputs = false;
+        return;
       }
-      enqueue(owner);
+      const auto input = canonical_[operand->value];
+      if (input != owner && inputs.insert({input, owner}).second) add(owner, input);
+    };
+    if (head_.empty()) {
+      // Borrowed components carry no per-use lists. Index their remaining
+      // equations directly from existing use owners instead of rebuilding SCCs.
+      for (const auto& use : graph_.uses) {
+        quota_.Work();
+        const auto owner = EquationOwner(use);
+        if (owner && canonical_[owner->value] == *owner) index_input(*owner, use);
+      }
+      for (std::uint32_t i = 0; i < count; ++i) {
+        quota_.Work(); enqueue(ValueId{i});
+      }
+    } else {
+      // During the original solve the owner lists are already available.
+      for (std::uint32_t i = 0; i < count; ++i) {
+        quota_.Work();
+        const ValueId owner{i};
+        if (canonical_[i] != owner || !IsEquation(owner)) continue;
+        for (auto use = head_[i]; use; use = next_[use->value]) {
+          quota_.Work(); index_input(owner, graph_.uses[use->value]);
+        }
+        enqueue(owner);
+      }
     }
     for (std::size_t i = 0; i < ready.size(); ++i) {
       quota_.Work();
@@ -470,6 +510,18 @@ std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
+    const ValueProgram& graph, std::span<const ValueId> components, SemanticBudget budget) {
+  try {
+    PhiQuota quota{budget};
+    auto result = ValueIdentityIndex(graph, quota, IdentityDomain::kCopiesAndPhis).Refine(components);
+    result.work = budget.work - quota.RemainingWork();
+    return result;
+  } catch (Error error) { return error; }
+  catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+  catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 
 std::variant<PhiSimplifyStats, ValueSimplifyError> SimplifyPhis(
