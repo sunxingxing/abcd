@@ -169,6 +169,7 @@ struct FamilyFileFailure {
     FamilySourceDestination destination = FamilySourceDestination::kUnspecified,
     IteratorSurface iterator_surface = IteratorSurface::kNative,
     LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
-    const SendableClassSlots* sendable_slots = nullptr);
+    const SendableClassSlots* sendable_slots = nullptr,
+    const ClassPrivateInstallation* private_class = nullptr);
 }  // namespace abcd::source
 #endif

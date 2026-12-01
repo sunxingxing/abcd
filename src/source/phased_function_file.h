@@ -59,7 +59,8 @@ class FilePhasedFunction {
       IteratorSurface iterator_surface = IteratorSurface::kNative,
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
       const SendableClassSlots* sendable_slots = nullptr,
-      analysis::EntryFrameCount entry_frames = {}, std::uint32_t instruction_count_hint = 0);
+      analysis::EntryFrameCount entry_frames = {}, std::uint32_t instruction_count_hint = 0,
+      std::span<const analysis::PrivateFieldSite> private_fields = {});
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
   const abc::MethodBody& Body() const;

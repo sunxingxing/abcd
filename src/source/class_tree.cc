@@ -372,7 +372,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     FunctionOwnerId first_owner, RecoveryMode recovery,
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
     const ClassProjection* shared_projection,
-    FamilyModuleInput record_modules, FamilyClassMode class_mode) {
+    FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class) {
   const auto initial = budget;
   try {
     const auto admit = [&](std::size_t count, std::size_t width) {
@@ -462,7 +462,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       auto body = FamilyPreparation::Read(
           file, header, index, lookup, roles, functions, std::move(root),
           destination, budget, recovery, modules ? &*modules : nullptr, creator,
-          &classes, creator_storage, root_binding, member_modules, class_mode);
+          &classes, creator_storage, root_binding, member_modules, class_mode, private_class);
       if (const auto* prepared = std::get_if<FamilyPreparation>(&body)) {
         // Its envelope is included in the reserved Body slot.
         admit(prepared->AllocatedBytes() - sizeof(FamilyPreparation), 1);
@@ -687,7 +687,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
                .origins[creator.Graph().ops[operation.value].origin.value]
                .site.value}});
     tree.constructor = Take<PreparedFamily>(preparation ? finish() : PreparedFamily::PrepareConstructor(file, header, index, lookup,
-        roles, functions, creator, operation, identity, destination(), budget, recovery));
+        roles, functions, creator, operation, identity, destination(), budget, recovery, private_class));
     admit(tree.constructor->AllocatedBytes(), 1); step(tree.constructor->Work());
     next_owner += tree.constructor->Family().OwnerCount();
     const auto omission = [&](const auto& prepared, const auto& resolve) -> std::optional<ClassMemberOmission> {
@@ -755,7 +755,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
               : PreparedFamily::PrepareClass(
                     file, header, index, lookup, roles, functions, classes,
                     occurrence, identity, destination(), budget, recovery,
-                    modules ? &*modules : nullptr, creator);
+                    modules ? &*modules : nullptr, creator, private_class);
       if (auto gap = omission(prepared, [&] {
             return Take<ClassTreeContext>(ClassTreeContext::Resolve(file, header, index, lookup,
                 roles, classes, occurrence, identity, budget, FamilyReadInput(globals).destination));

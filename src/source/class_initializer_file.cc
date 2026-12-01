@@ -149,51 +149,81 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
   const auto* context = std::get_if<FunctionContext>(&resolved);
   if (!private_class || !context)
     return ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode);
+  auto bound = ReadClassPrivateFieldSites(parent, *context, *private_class, budget);
+  if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
+  const auto& fields = std::get<ClassPrivateFieldSites>(bound);
+  budget.bytes -= fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
+  budget.work -= fields.work;
+  auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode, fields.sites);
+  if (auto* body = std::get_if<ClassInitializerFunction>(&loaded)) body->verification_work += fields.work;
+  return loaded;
+}
+
+std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
+    const FileFunction& parent, const FunctionContext& context, const ClassPrivateInstallation& installation,
+    analysis::SemanticBudget budget) {
   using Error = ClassInitializerError;
   try {
-    TreeCheckBudget checked(budget);
     const auto& graph = parent.values.graph;
-    const auto& install = graph.origins[graph.ops[private_class->Installation().value].origin.value];
+    if (!parent.cleanup || !installation.FieldWindow() || !installation.Matches(graph) ||
+        parent.input.Identity() != context.Identity()) return Error::kInput;
+    const auto& install = graph.origins[graph.ops[installation.Installation().value].origin.value];
     const auto& proof = parent.cleanup->Proof();
     const auto* site = proof.PrivateNamesAt(install.original.value_or(install.pc));
-    if (!site || !site->retained_member || site->class_site != context->InitializerSite()->private_class)
-      return ClassInitializerReadFailure{Error::kInput};
-    const auto& retained = *site->retained_member;
-    const auto targets = proof.PrivateTargetsAt(retained.creation);
-    if (std::ranges::none_of(targets, [&](const auto& target) {
+    if (!site) return Error::kInput;
+    TreeCheckBudget checked(budget);
+    const auto creator = parent.input.Method();
+    const auto& initializer = context.InitializerSite();
+    abc::CodeOffset creation = site->class_site;
+    analysis::CapturedDepth depth{};
+    if (initializer) {
+      const auto* occurrence = context.CreationSite();
+      if (!occurrence || occurrence->creator != creator || initializer->kind != ClassInitializerKind::kInstance ||
+          initializer->creation != installation.Creation() || initializer->private_class != site->class_site ||
+          !site->retained_member || occurrence->pc != site->retained_member->creation) return Error::kInput;
+      creation = occurrence->pc;
+      depth = site->retained_member->class_depth;
+    } else {
+      const auto* member = context.ClassContext();
+      if (!member) return Error::kInput;
+      // Out-of-buffer methods still need to match their original installed
+      // home and capture depth before they can borrow the class's slots.
+      if (member->DefinedMember()) return ClassPrivateFieldSites{};
+      if (member->PrivateFieldOwner() != std::pair{creator, site->class_site}) return Error::kInput;
+    }
+    const auto accesses = proof.PrivateAccessesFor(context.Position());
+    if (accesses.empty() && !initializer) return ClassPrivateFieldSites{};
+    const auto targets = proof.PrivateTargetsAt(creation);
+    if (!std::ranges::binary_search(targets, context.Position(), [&](auto left, auto right) {
           checked.Step();
-          return target.method == context->Position();
-        })) return ClassInitializerReadFailure{Error::kInput};
-    const auto accesses = proof.PrivateAccessesFor(context->Position());
-    const auto& window = *private_class->FieldWindow();
-    std::vector<analysis::PrivateFieldSite> fields;
+          return left < right;
+        }, &PrivateCaptureTarget::method)) return Error::kInput;
+    const auto& window = *installation.FieldWindow();
+    ClassPrivateFieldSites fields;
     checked.Admit(accesses.size(), sizeof(analysis::PrivateFieldSite));
-    fields.reserve(accesses.size());
-    checked.Admit(fields.capacity() - accesses.size(), sizeof(analysis::PrivateFieldSite));
+    fields.sites.reserve(accesses.size());
+    checked.Admit(fields.sites.capacity() - accesses.size(), sizeof(analysis::PrivateFieldSite));
     bool defines = false;
     for (const auto& access : accesses) {
       checked.Step();
-      if (access.cell.depth != retained.class_depth || access.cell.slot.value < window.first.value)
-        continue;
+      if (access.cell.depth != depth || access.cell.slot.value < window.first.value) continue;
       const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
       if (ordinal >= window.fields) continue;
-      // The capture summary stores the unresolved raw definition as an
-      // action-less observation. The lifter still checks the wire operands.
+      // An action-less observation can only define a field of the retained
+      // instance initializer. The bytecode lifter still checks the operands.
       const auto action = access.action.value_or(analysis::PrivateFieldAction::kDefine);
       if (action == analysis::PrivateFieldAction::kDefine) {
-        if (access.receiver != PrivateReceiver::kEntryThis) return ClassInitializerReadFailure{Error::kInput};
+        if (!initializer || access.receiver != PrivateReceiver::kEntryThis) return Error::kInput;
         defines = true;
       }
-      fields.push_back({access.pc, access.address, {parent.input.Method(), site->class_site, ordinal}, action});
+      fields.sites.push_back({access.pc, access.address, {creator, site->class_site, ordinal}, action});
     }
-    if (!defines) return ClassInitializerReadFailure{Error::kInput};
-    auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved),
-        checked.Remaining(), modules, mode, fields);
-    if (auto* body = std::get_if<ClassInitializerFunction>(&loaded)) body->verification_work += checked.Work();
-    return loaded;
+    if (initializer && !defines) return Error::kInput;
+    fields.work = checked.Work();
+    return fields;
   } catch (TreeStructureError error) {
-    return ClassInitializerReadFailure{error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit};
-  } catch (const std::bad_alloc&) { return ClassInitializerReadFailure{Error::kResourceLimit};
-  } catch (const std::length_error&) { return ClassInitializerReadFailure{Error::kResourceLimit}; }
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace abcd::source

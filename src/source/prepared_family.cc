@@ -107,7 +107,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::PrepareClass(
     const analysis::ClassMethodSites& classes, analysis::ClassSiteId site,
     RouteInputIdentity identity, FamilyDestination destination,
     analysis::SemanticBudget allowance, RecoveryMode recovery,
-    const ParentModuleInput* modules, ClassCreator creator) {
+    const ParentModuleInput* modules, ClassCreator creator, const ClassPrivateInstallation* private_class) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
     Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
@@ -116,7 +116,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::PrepareClass(
         file, header, index, lookup, roles, classes, site, identity, resolution_budget,
         FamilyReadInput(destination.globals).destination));
     return Prepare(file, header, index, lookup, roles, functions,
-        FunctionContext{std::move(context), creator.ModuleDomain()}, destination, allowance, recovery, modules, creator);
+        FunctionContext{std::move(context), creator.ModuleDomain()}, destination, allowance, recovery, modules, creator, private_class);
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -152,7 +152,7 @@ PreparedFamily::PrepareConstructor(
     const analysis::FunctionCreationSites& functions, ClassCreator creator,
     analysis::OpId creation, RouteInputIdentity identity,
     FamilyDestination destination, analysis::SemanticBudget allowance,
-    RecoveryMode recovery) {
+    RecoveryMode recovery, const ClassPrivateInstallation* private_class) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
     Require(allowance.bytes >= sizeof(Storage), Error::kResourceLimit);
@@ -163,7 +163,7 @@ PreparedFamily::PrepareConstructor(
     const auto modules = ModuleInputAt(creator, owner);
     return Prepare(file, header, index, lookup, roles, functions,
                    std::move(owner), destination, allowance, recovery,
-                   modules ? &*modules : nullptr, creator);
+                   modules ? &*modules : nullptr, creator, private_class);
   } catch (const FamilyPrepareFailure& failure) { return failure; }
     catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
     catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
@@ -177,7 +177,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     RecoveryMode recovery, const ParentModuleInput* root_modules,
     ClassCreator creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
-    FamilyModuleInput record_modules, FamilyClassMode class_mode) {
+    FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
     Require(class_mode != FamilyClassMode::kRetainDescendants || root_binding == ClassRootBinding::kRequirements,
@@ -210,7 +210,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         budget.Left(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
         read_input.destination, read_input.iterator_surface, read_input.lexical_bindings,
-        read_input.sendable_slots ? &*read_input.sendable_slots : nullptr);
+        read_input.sendable_slots ? &*read_input.sendable_slots : nullptr, private_class);
     if (auto* failed = std::get_if<FamilyFileFailure>(&read)) {
       if (auto* phase = std::get_if<PhasedFileFailure>(&failed->cause)) {
         if (auto* input = std::get_if<PhasedInputFailure>(phase)) {
@@ -443,10 +443,11 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Prepare(
     const analysis::FunctionCreationSites& sites, FunctionContext root,
     FamilyDestination destination, analysis::SemanticBudget allowance,
     RecoveryMode recovery, const ParentModuleInput* root_modules,
-    ClassCreator creator) {
+    ClassCreator creator, const ClassPrivateInstallation* private_class) {
   try {
     auto input = Take<FamilyPreparation, FamilyPrepareFailure>(FamilyPreparation::Read(file, header, index,
-        lookup, roles, sites, std::move(root), destination, allowance, recovery, root_modules, creator));
+        lookup, roles, sites, std::move(root), destination, allowance, recovery, root_modules, creator,
+        nullptr, nullptr, ClassRootBinding::kBind, {}, FamilyClassMode::kReject, private_class));
     const auto bytes = input.AllocatedBytes(); const auto work = input.Work();
     Budget budget(allowance); budget.Account(bytes, work);
     auto result = Take<PreparedFamily, FamilyPrepareFailure>(Finish(file, header, index, lookup,
@@ -501,7 +502,8 @@ std::variant<FamilyEnclosure, FamilyPrepareFailure> PreparedFamily::CheckDestina
 std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PreparedFamily::PrintDraft(
     FamilyDestination destination, std::ostream& output,
     EmitBudget output_budget, analysis::SemanticBudget scratch, std::size_t indent,
-    const ClassNames* prepared, const ClassKeyWriter* key, ConcurrentReferenceProof* concurrent) const {
+    const ClassNames* prepared, const ClassKeyWriter* key, ConcurrentReferenceProof* concurrent,
+    const PrivateFieldPrintScope* private_fields) const {
   try {
     auto checked = CheckDestination(destination, scratch);
     if (const auto* failure = std::get_if<FamilyPrepareFailure>(&checked)) return *failure;
@@ -521,7 +523,7 @@ std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> Prepare
     const auto* member = storage_->context.ClassContext();
     if (!member && indent) return TreePrintError::kUnsupportedContext;
     auto printed = member ? PrintClassFamilyDraft(storage_->family, *member, output, output_budget,
-                              scratch, destination.globals, indent, prepared, key, concurrent)
+                              scratch, destination.globals, indent, prepared, key, concurrent, private_fields)
                           : PrintFamilyDraft(storage_->family, output, output_budget, scratch, destination.globals);
     if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) return *failure;
     auto result = std::get<PrintedFamilyDraft>(std::move(printed));

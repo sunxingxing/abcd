@@ -19,6 +19,11 @@ struct ClassKeyWriter {
   void* context;
   ClassKeyOutput (*write)(void*, std::size_t, EmitBudget, analysis::SemanticBudget);
 };
+// Borrowed from the declarations of the exact enclosing class.
+struct PrivateFieldPrintScope {
+  std::pair<abc::EntityOffset, abc::CodeOffset> owner;
+  std::span<const std::uint16_t> ordinals;
+};
 struct PrintedFamilyDraft {
   std::vector<PrintedFunction> members;
   std::vector<GeneratedRange> functions;
@@ -63,6 +68,6 @@ std::variant<PrintedFamilyDraft, TreePrintFailure> PrintScriptFamilyDraft(
     EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {},
     const GlobalScope* scope = nullptr, std::size_t indent = 0,
     const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
-    ConcurrentReferenceProof* concurrent = nullptr);
+    ConcurrentReferenceProof* concurrent = nullptr, const PrivateFieldPrintScope* private_fields = nullptr);
 }  // namespace abcd::source
 #endif

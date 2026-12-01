@@ -277,7 +277,8 @@ struct ClassPreparation {
     const CaptureStorage* creator_storage = nullptr,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
     const ClassProjection* shared_projection = nullptr,
-    FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject);
+    FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
+    const ClassPrivateInstallation* private_class = nullptr);
 // Fresh unchanged caller and same-file indexes are admitted by the caller.
 // Constructor and every member use the shared family pipeline. Refusal of any
 // member refuses this creation by default. Explicit AllowPartial may retain a

@@ -71,7 +71,7 @@ class FamilyReader {
                   ClassRootBinding root_binding,
                   FamilySourceDestination destination, IteratorSurface iterator_surface,
                   LexicalBindingMode lexical_bindings,
-                  const SendableClassSlots* sendable_slots) {
+                  const SendableClassSlots* sendable_slots, const ClassPrivateInstallation* private_class) {
     class_sites_ = class_sites;
     class_mode_ = classes;
     iterator_surface_ = iterator_surface;
@@ -117,8 +117,22 @@ class FamilyReader {
     }
     const auto inherited = root_site && root_creator.Phase()
         ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
-    auto function = ReadMethod(root, owner, InputCaptureMode::kConditional,
-                               root_modules, inherited ? &*inherited : nullptr);
+    auto function = [&] {
+      ClassPrivateFieldSites fields;
+      if (private_class) {
+        Require(owner && root_creator.Normal(), Error::kOccurrence);
+        auto bound = ReadClassPrivateFieldSites(*root_creator.Normal(), *owner, *private_class, Remaining());
+        if (const auto* error = std::get_if<ClassInitializerError>(&bound)) Fail(*error);
+        fields = std::get<ClassPrivateFieldSites>(std::move(bound));
+      }
+      const auto bytes = fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
+      Admit(bytes, 1);
+      Step(fields.work);
+      auto root_body = ReadMethod(root, owner, InputCaptureMode::kConditional,
+          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites);
+      bytes_ += bytes;
+      return root_body;
+    }();
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
       auto qualified = ModuleCapturePrefix::Build(file_,header_,index_,lookup_,index_.methods[root.value],
           *modules_,function.Normal().input,Remaining());
@@ -780,14 +794,15 @@ class FamilyReader {
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
       const InheritedModuleInput* inherited = nullptr, bool carried_environment = false,
-      std::optional<CaptureCreation> occurrence = {}) {
+      std::optional<CaptureCreation> occurrence = {},
+      std::span<const analysis::PrivateFieldSite> private_fields = {}) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
     try {
       MethodTiming timing(index_.methods[position.value].offset, elapsed);
       auto function = [&] {
         const MethodPerformanceScope performance(MethodPhase::kRead);
-        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment, occurrence);
+        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment, occurrence, private_fields);
       }();
       timing.Finish();
       function.Elapsed() = elapsed;
@@ -796,7 +811,8 @@ class FamilyReader {
   }
   FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
-      bool carried_environment, std::optional<CaptureCreation> occurrence) {
+      bool carried_environment, std::optional<CaptureCreation> occurrence,
+      std::span<const analysis::PrivateFieldSite> private_fields) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const auto count_hint = sites_.InstructionCount(position);
@@ -818,7 +834,7 @@ class FamilyReader {
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
-            result_.lexical_bindings, slots, entry_frames, count_hint);
+            result_.lexical_bindings, slots, entry_frames, count_hint, private_fields);
       };
       auto read = read_body(sendable);
       if (!sendable) {
@@ -877,7 +893,8 @@ class FamilyReader {
         owner->ClassContext() && !owner->ClassContext()->InstanceInitializer())
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
-        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_, count_hint);
+        InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_,
+        count_hint, private_fields);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();
@@ -1088,10 +1105,10 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     ClassCreator root_creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
     FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
-    const SendableClassSlots* sendable_slots) {
+    const SendableClassSlots* sendable_slots, const ClassPrivateInstallation* private_class) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, budget, modules, module_owner).Read(
       root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding,
-      destination, iterator_surface, lexical_bindings, sendable_slots);
+      destination, iterator_surface, lexical_bindings, sendable_slots, private_class);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

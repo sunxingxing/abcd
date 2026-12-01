@@ -251,6 +251,17 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
     return q.Cost();
   });
 }
+static const ClassPrivateInstallation* PrivateClassAt(const ClassPrivateInstallations* installations,
+    analysis::OpId operation, Quota& quota) {
+  if (!installations) return nullptr;
+  const auto& sites = installations->sites;
+  const auto found = std::ranges::lower_bound(sites, operation, [&](auto a, auto b) {
+    quota.Step();
+    return a < b;
+  }, &ClassPrivateInstallation::Creation);
+  return found != sites.end() && found->Creation() == operation ? &*found : nullptr;
+}
+
 std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner, RecoveryMode recovery, analysis::SemanticBudget budget,
@@ -263,7 +274,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
       auto prepared=q.Take<ClassPreparation>(PrepareClassTree(input.file,input.header,input.index,input.lookup,
           input.roles,input.functions,input.classes,input.creator,task.operation,input.identity,globals,q.Left(),
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
-          plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode));
+          plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode,
+          PrivateClassAt(input.private_installations, task.operation, q)));
       q.Admit(prepared.allocated_bytes);q.Step(prepared.work);
       if (auto* shared = prepared.shared_members) {
         auto names = PrepareClassSelfMemberNames(input.file, input.header, input.index, input.lookup,
@@ -542,15 +554,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
               task.operation};
         }
       }
-      const ClassPrivateInstallation* private_class = nullptr;
-      if (input.private_installations) {
-        const auto& sites = input.private_installations->sites;
-        const auto found = std::ranges::lower_bound(sites, task.operation, [&](auto a, auto b) {
-          q.Step();
-          return a < b;
-        }, &ClassPrivateInstallation::Creation);
-        if (found != sites.end() && found->Creation() == task.operation) private_class = &*found;
-      }
+      const auto* private_class = PrivateClassAt(input.private_installations, task.operation, q);
       auto completed = BuildClassTree(
           input.file, input.header, input.index, input.lookup, input.roles,
           input.functions, input.classes, input.creator, task.operation,
