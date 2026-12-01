@@ -973,6 +973,7 @@ void Run(DefaultEncoding encoding = DefaultEncoding::kNone, bool global_typeof =
       const auto input = phase.TreeInput(decoded);
       const auto guarded = exception == ExceptionShape::kGuardedCatchLoop;
       Check(graph.guarded_catches && graph.guarded_catches == input.input.proof.guarded);
+      Check(phase.PrivateRawInputBytes() == input.input.values.Facts().size_bytes());
       bool observed = false;
       for (const auto& value : graph.values) {
         if (!std::holds_alternative<analysis::CatchDefinition>(value.origin)) continue;

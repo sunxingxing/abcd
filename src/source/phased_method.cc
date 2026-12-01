@@ -476,6 +476,14 @@ std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
   return input;
 }
 std::size_t PhasedBody::AllocatedBytes() const { return storage_->bytes + (continuation_ ? continuation_->bytes : 0); }
+std::size_t PhasedBody::PrivateRawInputBytes() const {
+  const auto& source = *storage_;
+  // Guarded catches and renewed environments may pass raw flow/SSA ownership
+  // to OriginalFlow. The value facts are backed by a separate unique array.
+  const auto flow = source.flow.use_count() == 1 ? source.flow->allocated_bytes : 0;
+  const auto ssa = source.ssa.use_count() == 1 ? source.ssa->AllocatedBytes() : 0;
+  return flow + ssa + source.values.Facts().size_bytes();
+}
 std::uint64_t PhasedBody::Work() const { return storage_->work + (continuation_ ? continuation_->work : 0); }
 std::variant<std::uint64_t, ForOfPlacementFailure> PhasedBody::RetryIteratorContinuation(
     const abc::MethodBody& body, const TreeCensusFailure& activation, analysis::SemanticBudget budget) {
