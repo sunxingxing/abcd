@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 属性读取之前完成的选择保持原有归属（2026-12-01）
+
+- **首个失败事实。** record `1216561` 的异步方法 `1224194` 在 PC 725
+  读取成员，在 PC 938 用原接收者调用。两个实参选择分别通过局部校验，
+  但 PC 644 开始、属性读取前就完成的可选链也经布尔谓词被挂进参数组。
+  先失败的是较早选择的后续操作数检查，它在 PC 713 看到接收者读取，
+  报 `kLaterEvent`。依赖闭包因此撤回了两个已通过局部校验的实参。
+- **共用机制。** `OperandSelections` 的原有分组队列把外层已校验的 Reference
+  边界传给嵌套谓词。复用保留值及 SSA 可用性核对，只有组内选择已在该成员
+  读取前实际可用，才保持原 phi 和前面的效果。较晚谓词继续读取原值；
+  查找后的实参与异常状态仍经过各自的独立校验和重放。每个临时组保留一个
+  已校验调用的 ID，沿原分组遍历，无额外构图、图副本、求解或回退。
+- **等价和反例。** 20 个 SDK O0/O2 变体覆盖布尔正规化、逻辑短路、
+  嵌套条件、直接调用和捕获接收者，其中 10 个同因 O2 拒绝转完整，8 个
+  已有输出逐字节一致。两个更深的 O0 条件仍在原来的 `kPrefixEvent` 拒绝。
+  新增 640 组 Node 对照核对原时序、接收者身份、属性绑定变化、空值及
+  同步抛出和异步拒绝。9 项定向回归通过，其中一项使用同一冻结 Release
+  库补链此前缺少的测试驱动。
+- **8 worker 对照。** 2,944 条记录，`1216561` 由拒绝转为完整。
+  原 2,789 份源码逐字节一致，其他清单项一致。该包仍有 25 条拒绝。
+  前后导出 34.806 → 34.870 秒，峰值 RSS 277,544,960 → 280,281,088
+  字节。投影图增加 1,313 次，目标记录的单独对照重现了整包全部阶段的
+  计数差值，8 条原本完整的对照记录计数未变。迭代器关闭入口、关闭求解
+  和完成端口求解次数均未变。
+- **源码验证。** 实际输出 107,019 字节，通过 Node 语法检查。
+  SDK API 24 拒绝原输出中打印器生成的带引号导出名。仅在临时副本中改用
+  同名标识符后，SDK O0/O2 均重编译成功。下一条记录 `1343237` 在方法
+  `1344339` 的 PC 163 停在成员引用校验。
+
+[首个失败事实](../../../artifacts/decompile/repo-dynamic-1216561/groups-trace.log) ·
+[编译变体](../../../artifacts/decompile/repo-dynamic-1216561/retained-variants.json) ·
+[8 worker 对照](../../../artifacts/decompile/repo-dynamic-1216561/retained-production8.json) ·
+[阶段计数归因](../../../artifacts/decompile/repo-dynamic-1216561/retained-phase-attribution.json) ·
+[SDK 编译结果](../../../artifacts/decompile/repo-dynamic-1216561/retained-sdk-validation.json) ·
+[Node 行为回归](../../../tests/integration/retained_phase_selection.mjs) ·
+[额外异常前缀回归](../../../artifacts/decompile/repo-dynamic-1216561/selection-barrier.log)
+
 ## 外部动态语料 · Sendable 环境安装不观察普通捕获（2026-12-01）
 
 - **首个失败事实。** f0980/62553 `TripleDesCryptVarKey` 在方法 `62767`

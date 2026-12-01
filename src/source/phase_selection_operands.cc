@@ -175,7 +175,7 @@ class OperandSelections {
   struct Group {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
-    std::optional<OpId> execution, prefix_dispatch;
+    std::optional<OpId> execution, prefix_dispatch, enclosing_reference;
   };
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
       std::optional<ValueIdentities>& identities) {
@@ -626,6 +626,18 @@ class OperandSelections {
     while (begin < finish) {
       budget_.Step(); const auto group_index = queue[begin++]; auto& group = groups[group_index];
       const auto first = group.first, end = group.end;
+      const auto reference_boundary = group.parent ? groups[*group.parent].enclosing_reference : std::nullopt;
+      if (reference_boundary && std::all_of(operands.begin() + first, operands.begin() + end, [&](const auto& item) {
+            budget_.Step();
+            return RetainedBeforeReference(regions[item.region], *reference_boundary);
+          })) {
+        // Keep a value already materialized before the enclosing callee read
+        // at its original phi. A later predicate may read it without owning
+        // its evaluation or adding it to the argument's dependency closure.
+        group.parent.reset();
+        continue;
+      }
+      group.enclosing_reference = reference_boundary;
       const auto execution = group.parent ? groups[*group.parent].execution :
           std::optional{roots_[operands[first].consumer.value]};
       const auto base = selected.size();
@@ -691,6 +703,8 @@ class OperandSelections {
         const auto reference = direct ? std::optional{*direct} :
             first_operand.ancestors.empty() ? std::nullopt : std::optional{first_operand.ancestors.front()};
         if (reference) {
+          // The outer checked Reference bounds nested argument evaluations.
+          if (!group.enclosing_reference) group.enclosing_reference = reference->call;
           if (!direct) calls[reference->call.value] = group_index;
           Ancestors(first_operand, *reference);
           if (!calls.empty() && calls[reference->call.value]) {
