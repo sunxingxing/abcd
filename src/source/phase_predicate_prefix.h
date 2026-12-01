@@ -11,6 +11,10 @@ std::vector<analysis::OpId> IndexPhaseInlineRoots(const analysis::ValueProgram&,
     const EvaluationPlan&, TreeCheckBudget&,
     std::span<std::optional<analysis::UseId>> root_inputs = {},
     std::span<std::optional<analysis::UseId>> argument_inputs = {});
+// The arm proof may also own events belonging to a verified native literal.
+// Connect their existing construction owner before resolving inline roots.
+std::vector<analysis::OpId> IndexPhaseInlineRootsWithLiteralFields(const analysis::ValueProgram&,
+    const EvaluationPlan&, TreeCheckBudget&);
 // A snapshot's assignment executes at the certified first observation. Its
 // expression dependencies have that test's execution owner, even though the
 // retained value can have other uses.

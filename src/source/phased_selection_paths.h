@@ -10,6 +10,7 @@ struct ReferenceArguments;
 std::vector<SelectionRegion> NestedPhaseSelections(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const SelectionRegion> candidates,
     std::span<const std::uint32_t> normal_incoming, std::span<const std::uint8_t> staged,
+    std::span<const analysis::OpId> roots,
     const ReferenceArguments&, TreeCheckBudget&);
 }
 #endif

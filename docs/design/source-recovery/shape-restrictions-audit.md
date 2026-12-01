@@ -8271,3 +8271,22 @@ snapshot. Blindly separating a call with a certified staged ancestor loses a
 valid nested reference. Actual getters, setters and calls are independently
 observed in the behavioral fixture. A rebind involving a distinct catch
 snapshot still requires its own proof.
+
+## Plain literal ownership in a phased selection arm (2026-12-02)
+
+A native literal field's dependency may be part of the original eager
+expression that supplies a selection arm. Its current LiteralPlan establishes
+the construction parent, and its exact nested use establishes the operand
+parent. The phase root solver connects these to the existing inline forest.
+An unresolved member reference consuming the arm's exact phi input is the
+demand for this additional discovery. The verifier still independently checks
+the original arm edges, invocation, skipped evaluations and exceptional state.
+
+The existing specialized literal event and array routes keep their verified
+placement. Nested path discovery reuses the caller's immutable root table
+against the same plan and enforces the same original-stage boundary.
+No new CFG or persistent per-method layout is required. Ordinary object fields
+in this path require expression construction ownership. The compiled repeated
+allocation case observes two references to one object. An active TDZ route
+still reaches the catch observer. The guarded and skipped cases check both
+branches through different receiver and fault combinations.

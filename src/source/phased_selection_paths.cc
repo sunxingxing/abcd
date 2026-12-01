@@ -22,8 +22,9 @@ bool InertSelectionOperation(const ValueOp& op) {
 std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const SelectionRegion> candidates,
     std::span<const std::uint32_t> normal_incoming, std::span<const std::uint8_t> staged,
-    const ReferenceArguments& references, TreeCheckBudget& budget) {
-  RequireTree(staged.size() == graph.ops.size() && normal_incoming.size() == graph.blocks.size(),
+    std::span<const OpId> roots, const ReferenceArguments& references, TreeCheckBudget& budget) {
+  RequireTree(staged.size() == graph.ops.size() && roots.size() == graph.ops.size() &&
+      normal_incoming.size() == graph.blocks.size(),
       TreeStructureError::kOwnership);
   struct Path {
     ValueId value;
@@ -62,7 +63,6 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     // across Phis. Leave that family to discovery and its shared verifier.
     if (region.prefix_parent) phi_inputs[region.merged.value].attached_prefix = true;
   }
-  const auto roots = IndexPhaseInlineRoots(graph, plan, budget);
   const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget,
       plan.phase_prefix_domain == PhasePrefixDomain::kSelection ? candidates : std::span<const SelectionRegion>{});
   for (std::size_t b = 0; b < prefixes.ranges.size(); ++b) {
@@ -109,11 +109,12 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     for (std::uint32_t i = 0; i < range.op_count; ++i) {
       budget.Step(); const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
       if (op.life != ValueLife::kLive) continue;
+      if (staged[id.value]) return false;
       const auto kind = BeforeLogicalFusion(graph, plan, id.value).kind;
       // Use the same initialized-cell evidence as flat arm discovery.
       // The guard supplies no source action; the lexical read still belongs
       // to its actual expression and a staged catch snapshot stays in place.
-      if (kind == EvaluationKind::kCellGuard && !staged[id.value] && plan.cells &&
+      if (kind == EvaluationKind::kCellGuard && plan.cells &&
           IsInitializedCellGuard(graph, *plan.cells, id)) continue;
       if (kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
           IsForOfTransport(graph, plan, id) || IsForInTransport(graph, plan, id) ||

@@ -12,10 +12,10 @@ namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
 }
-std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
+static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget,
     std::span<std::optional<UseId>> root_inputs,
-    std::span<std::optional<UseId>> argument_inputs) {
+    std::span<std::optional<UseId>> argument_inputs, bool include_literals) {
   Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
   Require(argument_inputs.empty() || argument_inputs.size() == graph.ops.size());
   std::vector<std::optional<OpId>> parents;
@@ -37,7 +37,9 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
       parents[i] = *owner;
       continue;
     }
-    if (placement.kind != EvaluationKind::kInline || !placement.consumer) continue;
+    if (placement.kind != EvaluationKind::kInline &&
+        !(include_literals && placement.kind == EvaluationKind::kNestedLiteral)) continue;
+    if (!placement.consumer) continue;
     Require(placement.consumer->value < graph.uses.size());
     const auto& use = graph.uses[placement.consumer->value];
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
@@ -47,6 +49,14 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
       if (!argument_inputs.empty() && use.role == OperandRole::kArgument &&
           std::holds_alternative<ValueInvoke>(graph.ops[owner->value].operation))
         argument_inputs[i] = placement.consumer;
+    }
+  }
+  if (include_literals && plan.literals) for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    if (object.form != LiteralForm::kExpression) continue;
+    for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+      budget.Step(); Require(!parents[field.value] || parents[field.value] == object.allocation);
+      parents[field.value] = object.allocation;
     }
   }
   const auto checked_read = [&](OpId guard, OpId read) {
@@ -99,6 +109,16 @@ std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
     }
   }
   return roots;
+}
+std::vector<OpId> IndexPhaseInlineRoots(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget,
+    std::span<std::optional<UseId>> root_inputs,
+    std::span<std::optional<UseId>> argument_inputs) {
+  return IndexPhaseRoots(graph, plan, budget, root_inputs, argument_inputs, false);
+}
+std::vector<OpId> IndexPhaseInlineRootsWithLiteralFields(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  return IndexPhaseRoots(graph, plan, budget, {}, {}, true);
 }
 OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const OpId> roots, OpId operation) {
