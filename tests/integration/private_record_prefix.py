@@ -357,11 +357,65 @@ console.log(JSON.stringify(trace));
                 assert json.loads(trace) == expected, (module, trace)
 
 
+def check_private_member_family(work):
+    original = work / "private_member_family.mjs"
+    original.write_text('''export class Hidden {
+  #value = 7;
+  constructor(value) { this.#value = value; }
+  read() { return this.#value; }
+  has(receiver) { return #value in receiver; }
+  guarded(receiver) {
+    try { return receiver.#value; }
+    catch (error) { return error.name; }
+  }
+}
+''', encoding="utf-8")
+    runner = """import {pathToFileURL} from 'node:url';
+const {Hidden} = await import(pathToFileURL(process.argv[1]));
+const left = new Hidden(17);
+const right = new Hidden(29);
+console.log(JSON.stringify([
+  left.read(), left.has(left), left.has({}), left.guarded(right), left.guarded({})
+]));
+"""
+    for level in (0, 2):
+        abc = work / f"private-member-family-{level}.abc"
+        output = work / f"private-member-family-{level}"
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", "--record-name=private_member_family",
+                        f"--output={abc}", str(original)], check=True, timeout=30)
+        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                       check=True, capture_output=True, timeout=30)
+        entry, = [method["entity"] for record in (output / "records").glob("*.record.json")
+                  for method in json.loads(record.read_text(encoding="utf-8"))["methods"]
+                  if method["encoded_name"] == "func_main_0"]
+        result = subprocess.run([capture_probe, str(abc), str(entry), "private-field-members"],
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert set(result.stdout.splitlines()) == {
+            "constructor normal 0 1 0", "read normal 1 0 0",
+            "has normal 0 0 1", "guarded phased 1 0 0",
+        }, result.stdout
+        printed = subprocess.run([capture_probe, str(abc), str(entry), "private-field-class"],
+                                 capture_output=True, text=True, timeout=30)
+        assert printed.returncode == 0, printed.stderr
+        restored = work / f"private-member-family-out-{level}.mjs"
+        restored.write_text(f"export const Hidden = {printed.stdout.strip()};\n", encoding="utf-8")
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", "--record-name=private_member_family",
+                        f"--output={restored.with_suffix('.abc')}", str(restored)], check=True, timeout=30)
+        for path in (original, restored):
+            observed = subprocess.check_output(
+                ["node", "--input-type=module", "-e", runner, str(path)], text=True, timeout=20)
+            assert json.loads(observed) == [17, True, False, 29, "TypeError"], (path, observed)
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
     check_entry_installations(work)
     check_native_private_fields(work)
+    check_private_member_family(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")

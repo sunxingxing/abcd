@@ -539,7 +539,9 @@ int main(int argc, char** argv) {
       }
       return 0;
     }
-    if (argc == 4 && std::string_view(argv[3]) == "private-field-class") {
+    if (argc == 4 && (std::string_view(argv[3]) == "private-field-class" ||
+                      std::string_view(argv[3]) == "private-field-members")) {
+      const bool members = std::string_view(argv[3]) == "private-field-members";
       const auto record = std::ranges::find(index.records, method->owner_offset, &abc::RecordInfo::offset);
       test::Check(record != index.records.end());
       const auto module = std::get<RecordModuleContext>(ReadRecordModuleContext(
@@ -559,21 +561,78 @@ int main(int argc, char** argv) {
       test::Check(private_classes && !private_classes->sites.empty());
       const GlobalScope globals{};
       for (const auto& proof : private_classes->sites) {
-        auto prepared = BuildClassTree(*file, header, index, lookup, roles, functions, classes,
-            entry, proof.Creation(), identity, &globals, {}, nullptr, {}, RecoveryMode::kCompleteOnly,
-            {1}, nullptr, nullptr, nullptr, nullptr, &proof);
-        if (const auto* failure = std::get_if<ClassTreeFailure>(&prepared)) {
-          std::cerr << "private class preparation variant " << failure->index() << '\n';
-          if (const auto* family = std::get_if<FamilyPrepareFailure>(failure)) {
+        const auto describe = [](const ClassTreeFailure& failure) {
+          std::cerr << "private class preparation variant " << failure.index() << '\n';
+          if (const auto* family = std::get_if<FamilyPrepareFailure>(&failure)) {
             const auto detail = FamilyRouteFailure(*family);
             if (detail.method) std::cerr << "method " << detail.method->value << '\n';
             if (detail.pc) std::cerr << "PC " << detail.pc->value << '\n';
             for (const auto& cause : detail.causes.View())
               std::cerr << cause.domain << ' ' << cause.value << '\n';
           }
+        };
+        std::optional<ClassPreparation> plan;
+        if (members) {
+          const auto prepare = [&](const ClassPrivateInstallation* premise) {
+            return PrepareClassTree(*file, header, index, lookup, roles, functions, classes,
+                entry, proof.Creation(), identity, &globals, {}, nullptr, {}, {1}, RecoveryMode::kCompleteOnly,
+                nullptr, ClassRootBinding::kBind, nullptr, {}, FamilyClassMode::kReject, premise);
+          };
+          const auto refused = prepare(nullptr);
+          const auto& error = std::get<FamilyPrepareFailure>(std::get<ClassTreeFailure>(refused));
+          const auto& file_error = std::get<FamilyFileFailure>(error.cause);
+          const auto& body_error = std::get<FunctionFileFailure>(file_error.cause);
+          const auto& input_error = std::get<FunctionInputFailure>(body_error);
+          test::Check(std::get<analysis::SemanticFailure>(input_error.cause).kind ==
+              analysis::SemanticError::kUnprovedPrivateName);
+          auto input = prepare(&proof);
+          if (const auto* failure = std::get_if<ClassTreeFailure>(&input)) describe(*failure);
+          test::Check(std::holds_alternative<ClassPreparation>(input));
+          plan.emplace(std::get<ClassPreparation>(std::move(input)));
+          for (const auto& body : plan->MemberBodies()) {
+            const auto& family = std::get<FamilyPreparation>(body);
+            if (family.RootCapture())
+              std::cerr << "member " << family.Context().Target().value << " requires the creator's lexical bindings\n";
+          }
         }
+        auto prepared = BuildClassTree(*file, header, index, lookup, roles, functions, classes,
+            entry, proof.Creation(), identity, &globals, {}, nullptr, {}, RecoveryMode::kCompleteOnly,
+            {1}, nullptr, plan ? &*plan : nullptr, nullptr, nullptr, &proof);
+        if (const auto* failure = std::get_if<ClassTreeFailure>(&prepared)) describe(*failure);
         auto* klass = std::get_if<ClassTree>(&prepared);
         test::Check(klass && klass->instance_fields);
+        if (members) {
+          const auto check = [&](const PreparedFamily& prepared, std::string_view name) {
+            const auto& family = prepared.Family();
+            const auto& root = family.members[family.root.value];
+            test::Check(root.flow.original && root.tree.recovery_issues.empty());
+            std::array<unsigned, 3> counts{};
+            for (const auto& expression : root.tree.expressions) {
+              const auto* field = std::get_if<PrivateFieldExpr>(&expression.expression);
+              if (!field) continue;
+              const auto& creation = klass->creation;
+              test::Check(field->field.creator == creation.creator &&
+                  field->field.creation == creation.original_pc.value_or(creation.pc) &&
+                  field->field.ordinal < proof.FieldWindow()->fields);
+              switch (field->action) {
+                case analysis::PrivateFieldAction::kRead: ++counts[0]; break;
+                case analysis::PrivateFieldAction::kWrite: ++counts[1]; break;
+                case analysis::PrivateFieldAction::kHas: ++counts[2]; break;
+                case analysis::PrivateFieldAction::kDefine: test::Check(false); break;
+              }
+            }
+            std::cout << name << (root.flow.original->phases.empty() ? " normal" : " phased");
+            for (const auto count : counts) std::cout << ' ' << count;
+            std::cout << '\n';
+          };
+          check(*klass->constructor, "constructor");
+          for (const auto& member : klass->members) {
+            test::Check(member.has_value());
+            const auto name = member->Name();
+            check(*member, std::string(name.begin(), name.end()));
+          }
+          continue;
+        }
         const auto& fields = *klass->instance_fields;
         std::ostringstream detached;
         test::Check(std::holds_alternative<TreePrintFailure>(PrintStaticFields(fields.Tree(), detached,

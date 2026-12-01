@@ -146,7 +146,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     InputCaptureMode mode, const ParentModuleInput* parent_modules, const InheritedModuleInput* inherited,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableClassSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
-    std::uint32_t instruction_count_hint) {
+    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields) {
   try {
     auto left = budget;
     const auto admit = [&](std::size_t count, std::size_t width = 1) {
@@ -352,7 +352,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto analyzed = PhasedBody::Build(context, body, left, modules,
         mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
         analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-        carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry);
+        carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry, private_fields);
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
@@ -396,7 +396,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       phases = Take<PhasedBody>(PhasedBody::Build(context, body, left, modules,
           mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
           analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry));
+          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry, private_fields));
       admit(phases.AllocatedBytes()); step(phases.Work());
     }
     const auto input = phases.TreeInput(body).input;

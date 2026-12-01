@@ -51,7 +51,8 @@ class FamilyPreparation {
       const analysis::ClassMethodSites* = nullptr,
       const CaptureStorage* creator_storage = nullptr,
       ClassRootBinding root_binding = ClassRootBinding::kBind,
-      FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject);
+      FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
+      const ClassPrivateInstallation* private_class = nullptr);
   std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, std::span<const FamilyCellDemand>, analysis::SemanticBudget);
@@ -120,7 +121,7 @@ class PreparedFamily {
                analysis::SemanticBudget budget = {},
                RecoveryMode recovery = RecoveryMode::kCompleteOnly,
                const ParentModuleInput* modules = nullptr,
-               ClassCreator creator = nullptr);
+               ClassCreator creator = nullptr, const ClassPrivateInstallation* private_class = nullptr);
   [[nodiscard]] static std::variant<PreparedFamily, FamilyPrepareFailure>
   PrepareConstructor(const corpus::AbcFile&, const abc::Header&,
                      const abc::MetadataIndex&, const abc::MethodLookup&,
@@ -129,7 +130,8 @@ class PreparedFamily {
                      ClassCreator creator, analysis::OpId creation,
                      RouteInputIdentity, FamilyDestination,
                      analysis::SemanticBudget budget = {},
-                     RecoveryMode recovery = RecoveryMode::kCompleteOnly);
+                     RecoveryMode recovery = RecoveryMode::kCompleteOnly,
+                     const ClassPrivateInstallation* private_class = nullptr);
   [[nodiscard]] static std::variant<PreparedFamily, FamilyPrepareFailure>
   PrepareDefinedMember(const corpus::AbcFile&, const abc::Header&,
                        const abc::MetadataIndex&, const abc::MethodLookup&,
@@ -167,7 +169,7 @@ class PreparedFamily {
       FamilyDestination destination, std::ostream& output,
       EmitBudget output_budget = {}, analysis::SemanticBudget scratch = {}, std::size_t indent = 0,
       const ClassNames* prepared = nullptr, const ClassKeyWriter* key = nullptr,
-      ConcurrentReferenceProof* concurrent = nullptr) const;
+      ConcurrentReferenceProof* concurrent = nullptr, const PrivateFieldPrintScope* private_fields = nullptr) const;
  private:
   struct Storage;
   static std::variant<PreparedFamily, FamilyPrepareFailure> Prepare(
@@ -178,7 +180,7 @@ class PreparedFamily {
       FamilyDestination destination, analysis::SemanticBudget budget,
       RecoveryMode recovery = RecoveryMode::kCompleteOnly,
       const ParentModuleInput* modules = nullptr,
-      ClassCreator creator = nullptr);
+      ClassCreator creator = nullptr, const ClassPrivateInstallation* private_class = nullptr);
   explicit PreparedFamily(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;
   std::size_t preparation_bytes_ = 0;

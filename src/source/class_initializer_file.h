@@ -12,6 +12,15 @@ struct ClassInitializerFunction {
   std::uint64_t verification_work = 0;
   std::uint64_t Work() const { return context.Work() + verification_work; }
 };
+struct ClassPrivateFieldSites {
+  std::vector<analysis::PrivateFieldSite> sites;
+  std::uint64_t work = 0;
+};
+// Bind the exact class occurrence to the already indexed template accesses.
+// Ordinary and phased body readers still check their own original instructions.
+[[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
+    const FileFunction&, const FunctionContext&, const ClassPrivateInstallation&,
+    analysis::SemanticBudget = {});
 using ClassInitializerReadFailure = std::variant<ClassInitializerError, CreationContextFailure,
     FunctionFileFailure, abc::MetadataError>;
 // Resolve the genuine occurrence without loading a body. Conditional family
