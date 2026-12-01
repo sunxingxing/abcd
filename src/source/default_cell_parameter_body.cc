@@ -137,7 +137,7 @@ std::variant<DefaultBody,DefaultBodyError> DefaultBody::BuildCellParameter(const
     q.Admit(ownership.Bytes(),1);std::vector<DefaultOpPlacement> operations;
     auto residual=Residual(g,proof,operations,q);
     std::vector<DefaultInitializer> initializers;std::vector<SignatureCapture> captures;std::vector<InitializedParameterCommit> commits;std::vector<std::uint32_t> sites;
-    std::vector<SignatureString> strings;
+    std::vector<SignatureConstant> strings;
     std::size_t string_count=0;
     for(const auto& d:proof.Defaults()) {
       q.Step();
@@ -263,9 +263,9 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
           emitted.text==expected.text&&emitted.empty_aggregate==expected.empty_aggregate&&
           SameOperand(emitted.fallback,expected.fallback),E::kCorrespondence);
       if(expected.text) {
-        require(string_index<strings_.size(),E::kCorrespondence);
-        const auto& text=strings_[string_index++];
-        require(text.operation==initializer&&text.string==*expected.text&&
+        require(string_index<constant_uses_.size(),E::kCorrespondence);
+        const auto& text=constant_uses_[string_index++];
+        require(text.operation==initializer&&text.reference==*expected.text&&
             text.kind==SignatureConstantKind::kString,E::kCorrespondence);
       }
       OpId exceptional=initializer;
@@ -291,7 +291,7 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
       if(initializer!=d.fallback_store)removed(initializer);
     }
     require(capture_index==captures_.size()&&creation_index==creations_.size()&&
-        exception_index==exceptions_.size()&&string_index==strings_.size(),E::kCorrespondence);
+        exception_index==exceptions_.size()&&string_index==constant_uses_.size(),E::kCorrespondence);
     return CellParameterDefaultCost{budget.bytes-q.left.bytes,budget.work-q.left.work};
   }catch(const CellParameterDefaultFailure& f){return f;}catch(Error e){return CellParameterDefaultFailure{e==Error::kWorkLimit?E::kWorkLimit:e==Error::kResourceLimit?E::kResourceLimit:E::kCorrespondence};}
   catch(const std::bad_alloc&){return CellParameterDefaultFailure{E::kResourceLimit};}catch(const std::length_error&){return CellParameterDefaultFailure{E::kResourceLimit};}

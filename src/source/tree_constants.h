@@ -41,7 +41,7 @@ using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::M
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget = {},
-    std::span<const SignatureString> signature = {},
+    std::span<const SignatureConstant> signature = {},
     std::span<const analysis::OpId> named_guards = {},
     const ObjectDescriptorPlan* object_descriptors = nullptr);
 struct NamedTdzConstantCost {

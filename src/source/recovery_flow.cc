@@ -90,6 +90,7 @@ struct Context {
   std::optional<StmtId> owner;
   std::optional<SymbolId> transport;
   bool entry_evaluation=false;
+  bool parameter_initializer=false;
   std::optional<HeaderProgram> header;
   FlowStatementRetention retention=FlowStatementRetention::kOptional;
   FlowLoopContext loop_scope=UnmodeledScope{};
@@ -103,7 +104,7 @@ struct Context {
     auto result=*this;result.next=continuation;result.value_use=use;result.expression_role=ExpressionRole::kValue;return result;
   }
   Context Child(Point continuation,StmtId parent,FlowStatementRetention retained=FlowStatementRetention::kOptional) const {
-    auto result=Operand(continuation);result.owner=parent;result.discarded.reset();result.entry_evaluation=false;result.retention=retained;return result;
+    auto result=Operand(continuation);result.owner=parent;result.discarded.reset();result.entry_evaluation=false;result.parameter_initializer=false;result.retention=retained;return result;
   }
 };
 struct Statement {StmtId id;Context context;};
@@ -320,6 +321,7 @@ class FlowBuilder {
                    missing = New();
         Context invocation{missing, terminal_, {}};
         invocation.entry_evaluation = true;
+        invocation.parameter_initializer = bool(tree_.parameter_expressions);
         Link(previous, argument);
         Link(argument, decision);
         Link(decision, provided, FlowCompletion::kNotTaken);
@@ -1793,7 +1795,11 @@ class FlowBuilder {
         budget_.Step(); next=Expr(tree_.arguments[array->elements.first+i-1],context.Operand(next));
       }
       const auto allocation=New({FlowEventKind::kEvaluation,{},{},at.id});
-      const auto effects=NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures);
+      // A parameter expression's buffered initializer corresponds to a
+      // conservative caller exit of the original allocation instruction.
+      const auto resource_scope = context.parameter_initializer
+          ? ResourceFailureScope::kObservable : kSourceResourceFailures;
+      const auto effects=NormalValueEffects(node,result_.normal_kinds,resource_scope);
       events_[allocation.value].effects=effects;events_[allocation.value].effect=effects.Evaluation();
       Link(allocation,next);
       if(effects.exceptional==analysis::ExceptionalCompletion::kMayThrow)Link(allocation,context.thrown,FlowCompletion::kThrow);

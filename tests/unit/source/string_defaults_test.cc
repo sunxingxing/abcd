@@ -117,7 +117,7 @@ void Run(std::uint32_t count) {
   CHECK(std::holds_alternative<DefaultValueProof>(proof));
   auto body=DefaultBody::Build(g,parameters,candidates,0);
   CHECK(std::holds_alternative<DefaultBody>(body));
-  CHECK(std::get<DefaultBody>(body).Strings().size()==(count+1)/2);
+  CHECK(std::get<DefaultBody>(body).SignatureConstants().size()==(count+1)/2);
   CHECK(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(std::get<DefaultBody>(body).Graph())));
   auto bad=candidates;bad.values[0].text=abc::PoolIndex{9999};
   CHECK(std::get<DefaultProofError>(DefaultValueProof::Build(g,parameters,bad,0))==DefaultProofError::kLiteral);

@@ -136,7 +136,7 @@ class DefaultBody {
       else return proof.Operations();
     }, proof_)};
   }
-  [[nodiscard]] std::span<const SignatureString> Strings() const { return strings_; }
+  [[nodiscard]] std::span<const SignatureConstant> SignatureConstants() const { return constant_uses_; }
   [[nodiscard]] DefaultStorage Storage() const {
     return (std::holds_alternative<CellDefaultProof>(proof_) || CellParameters()) ? DefaultStorage::kCell : DefaultStorage::kValue;
   }
@@ -148,12 +148,12 @@ class DefaultBody {
                            CellParameterDefaultProof, ParameterExpressionProof, DeadDefaultProof>
                   proof,
               std::vector<DefaultInitializer> initializers,
-              std::vector<SignatureString> strings, std::size_t bytes,
+              std::vector<SignatureConstant> constant_uses, std::size_t bytes,
               std::uint64_t work)
       : graph_(std::move(graph)),
         proof_(std::move(proof)),
         initializers_(std::move(initializers)),
-        strings_(std::move(strings)),
+        constant_uses_(std::move(constant_uses)),
         allocated_bytes_(bytes),
         work_(work) {}
   analysis::ValueProgram graph_;
@@ -161,7 +161,7 @@ class DefaultBody {
                ParameterExpressionProof, DeadDefaultProof>
       proof_;
   std::vector<DefaultInitializer> initializers_;
-  std::vector<SignatureString> strings_;
+  std::vector<SignatureConstant> constant_uses_;
   // Original input remains immutable for independent signature verification.
   std::shared_ptr<const analysis::ValueProgram> original_;
   std::vector<analysis::ValueId> retained_input_values_;

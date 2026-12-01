@@ -502,8 +502,8 @@ void StringCellDefault() {
   test::Check(std::get<CellDefaultProofError>(prove(wrong)) == CellDefaultProofError::kLiteral);
   const auto residual = std::get<DefaultBody>(DefaultBody::BuildCell(values.graph,
       *values.environments,*values.cells,parameters,found,0));
-  test::Check(residual.Strings().size() == 1 && residual.Strings()[0].string == kStringSlot &&
-      residual.Strings()[0].operation == found.candidates[0].fallback_store);
+  test::Check(residual.SignatureConstants().size() == 1 && residual.SignatureConstants()[0].reference == kStringSlot &&
+      residual.SignatureConstants()[0].operation == found.candidates[0].fallback_store);
   const auto& graph = residual.Graph();
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));

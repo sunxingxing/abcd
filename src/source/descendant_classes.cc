@@ -176,7 +176,7 @@ class Preparation {
       const auto* phase=function.Phase();
       auto syntax=Take<ResolvedSyntax>(ResolveFunctionSyntax(file,header,index,context,
           phase?phase->OriginalBody():function.Body(),function.Graph(),input.Owner({static_cast<std::uint32_t>(m)}),left,
-          function.Defaults()?function.Defaults()->Strings():std::span<const SignatureString>{},function.Cells(),
+          function.Defaults()?function.Defaults()->SignatureConstants():std::span<const SignatureConstant>{},function.Cells(),
           phase?phase->Phases().CellEnvironments():(function.Normal().values.environments?&*function.Normal().values.environments:nullptr)));
       Account(syntax);
       const auto& graph=function.Graph();

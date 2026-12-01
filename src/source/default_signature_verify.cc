@@ -23,7 +23,8 @@ class SignatureCheck {
       Require(tree_.parameter_expressions &&
                   body_.CellParameterOriginal().get() ==
                       &tree_.parameter_expressions->Input(), Error::kContext);
-      VerifyParameterExpressionTree(tree_, budget_);
+      if (capture_ && capture_->constants) VerifyParameterExpressionTree(tree_, budget_, *capture_->constants);
+      else VerifyParameterExpressionTree(tree_, budget_);
       return;
     }
     const auto& graph = body_.Graph();

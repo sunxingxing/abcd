@@ -54,7 +54,7 @@ ResolveFunctionSyntax(
     const abc::MetadataIndex& index, const FunctionContext& context,
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     FunctionOwnerId owner, analysis::SemanticBudget budget = {},
-    std::span<const SignatureString> signature = {},
+    std::span<const SignatureConstant> signature = {},
     const CellPlan* cells = nullptr,
     const analysis::ValueEnvironments* environments = nullptr,
     const ObjectDescriptorPlan* object_descriptors = nullptr);

@@ -485,11 +485,13 @@ struct Check {
         } else if (const auto* construct = std::get_if<ValueConstruct>(&op.operation))
           Need(op.use_count == 1 + construct->arguments, E::kExpression);
         else if (const auto* object = std::get_if<ValueObjectAllocation>(&op.operation))
-          // `o = {}` / `xs = []`: a fresh empty literal per evaluation. A
-          // buffered literal owns properties and stays unsupported here.
+          // Buffered objects can install methods, accessors and properties.
+          // Arrays of resolved primitive entries retain one allocation event.
           Need(!object->literal && op.use_count == 0, E::kExpression);
         else if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation))
-          Need(!array->literal && op.use_count == 0, E::kExpression);
+          Need(op.use_count == 0 && (!array->literal ||
+              (op.normal == LanguageEffect::kAllocation && op.before_throw == LanguageEffect::kAllocation &&
+               op.exceptional == ExceptionalCompletion::kMayThrow)), E::kExpression);
         else
           Need(false, E::kExpression);
       }

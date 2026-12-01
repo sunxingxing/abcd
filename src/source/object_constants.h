@@ -12,6 +12,6 @@ struct ObjectConstantStorage { std::size_t bytes; std::uint64_t work; };
 ResolveObjectConstants(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
     const analysis::ValueProgram& graph, TreeConstants& constants,
-    analysis::SemanticBudget budget);
+    analysis::SemanticBudget budget, std::span<const SignatureConstant> signature = {});
 }  // namespace abcd::source
 #endif

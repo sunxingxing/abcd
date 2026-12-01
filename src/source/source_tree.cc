@@ -66,8 +66,18 @@ std::variant<TreeStorage, TreeStorageError> MeasureTreeStorage(
         !arena(g.input.sites) || !arena(g.input.values) || !arena(g.phases) ||
         !arena(c.defaults) || !arena(c.events) || !arena(c.exceptions) ||
         !arena(s.Operations()) || !arena(s.Roots()) || !arena(s.Names()) ||
-        !arena(s.Bindings()))
+        !arena(s.Bindings()) || !arena(s.Arrays()) || !arena(s.ArrayBuffers()))
       return TreeStorageError::kResourceLimit;
+    for (const auto& array : s.ArrayBuffers()) {
+      if (!arena(array.values)) return TreeStorageError::kResourceLimit;
+      for (const auto& value : array.values) {
+        if (!work) return TreeStorageError::kWorkLimit;
+        --work;
+        const auto* text = std::get_if<std::u16string>(&value);
+        if (text && (!admit(text->capacity(), sizeof(char16_t)) || !admit(1, sizeof(char16_t))))
+          return TreeStorageError::kResourceLimit;
+      }
+    }
     for (const auto& text : s.Names()) {
       if (!work) return TreeStorageError::kWorkLimit;
       --work;

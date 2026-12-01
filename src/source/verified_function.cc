@@ -522,7 +522,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     auto syntax_result = ResolveFunctionSyntax(
         file, header, index, *context, *body, graph,
         {context->Position().value}, budget.Remaining(),
-        defaults ? defaults->Strings() : std::span<const SignatureString>{},
+        defaults ? defaults->SignatureConstants() : std::span<const SignatureConstant>{},
         evaluation->cells ? &evaluation->cells->cells : nullptr,
         evaluation->cells ? evaluation->cells->environments.get() : nullptr);
     auto* resolved_syntax = std::get_if<ResolvedSyntax>(&syntax_result);
