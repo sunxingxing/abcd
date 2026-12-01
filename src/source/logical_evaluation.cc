@@ -663,13 +663,9 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     for (const auto& array : arrays.arrays) {
       budget.Step();
       if (!array.selected_inputs) continue;
-      for (const auto& step : std::span(arrays.steps).subspan(array.first, array.count)) {
-        budget.Step();
-        if (!step.value || !SelectedArrayInput(plan, *step.value)) continue;
-        if (const auto* region = index.array_selections[step.value->value])
-          index.array_regions[region->branch.value].starts = &array;
-        break;
-      }
+      const auto first = arrays.Selections(array).front();
+      if (const auto* region = index.array_selections[first.value])
+        index.array_regions[region->branch.value].starts = &array;
     }
   }
   IndexObjectGroups(graph, plan, regions, corridors, index, budget, constructions);
@@ -1236,10 +1232,9 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
       plan.operations[array->allocation.value].kind != EvaluationKind::kRoot) return nullptr;
   const auto& last = graph.ops[ArrayTail(plan, *array).value];
   const SelectionRegion* previous = nullptr;
-  for (const auto& step : std::span(arrays->steps).subspan(array->first, array->count)) {
+  for (const auto input : arrays->Selections(*array)) {
     budget.Step();
-    if (!step.value || !SelectedArrayInput(plan, *step.value)) continue;
-    const auto* region = index.array_selections[step.value->value];
+    const auto* region = index.array_selections[input.value];
     if (!region || (previous && !domain.Follows(previous->join, region->header))) return nullptr;
     route.push_back(region);
     previous = region;
@@ -1399,6 +1394,10 @@ class Domain {
           if (logical) ++selections_consumed;
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
+        if (array_ && index_.branches[id.value]) {
+          if (!AppendArraySelection(id)) return false;
+          ++selections_consumed;
+        }
         serial += count;
       }
     }
@@ -1478,6 +1477,10 @@ class Domain {
           Require(!consumed[id.value]); consumed[id.value] = 1;
           intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition;
         }
+        if (array_ && index_.branches[id.value]) {
+          Require(AppendArraySelection(id) && !consumed[id.value]);
+          consumed[id.value] = 1;
+        }
         serial += count;
       }
     }
@@ -1549,6 +1552,17 @@ class Domain {
         !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
         !PredicateSnapshot(graph_, op, occurrence.operand);
   }
+  bool AppendArraySelection(OpId branch) {
+    auto& prefix = intervals_[array_->allocation.value];
+    const auto selected = intervals_[branch.value];
+    // The array replay names the original eager operand. Attach its entire
+    // logical interval before any later sibling, even when its consumer is
+    // an expression nested several levels inside an element.
+    if (!selected.count || selected.count > selected.end || prefix.end != selected.end - selected.count)
+      return false;
+    prefix = {prefix.count + selected.count, selected.end};
+    return true;
+  }
   // A source array rooted at allocation moves no independent event past
   // its elements. The exact original member census also rules out skipping a
   // definition hidden inside a selection arm or outside the proved corridor.
@@ -1586,8 +1600,11 @@ class Domain {
     }
     const auto input = selections_.array_inputs[id.value];
     const auto producer = input ? Producer(*input) : std::nullopt;
-    const bool logical = producer && index_.branches[producer->value] == input;
-    const bool retained = producer && !logical && Inside(*producer);
+    const bool selected = producer && index_.branches[producer->value] == input;
+    // A complete array route has already attached its selected intervals.
+    // Reference composition can still prove an individual operand here.
+    const bool logical = selected && !array_;
+    const bool retained = producer && !selected && Inside(*producer);
     const auto proposed = retained && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
         std::optional{std::pair{*producer, *input}} : std::nullopt;
     const auto owned = retained && plan_.operations[producer->value].kind == EvaluationKind::kInline &&

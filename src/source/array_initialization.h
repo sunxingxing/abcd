@@ -46,6 +46,7 @@ struct ArrayInitialization {
   // Only the outer allocation owns the count across the nested forest.
   bool composed = false;
   std::uint32_t selected_inputs = 0;
+  std::uint32_t first_selection = 0;
   bool operator==(const ArrayInitialization&) const = default;
 };
 struct ArrayInitializationMetadata {
@@ -74,6 +75,11 @@ struct ArrayInitializationPlan {
   // not place the selection. Phase composition seals every such occurrence
   // against its own join, original effect path and exceptional snapshots.
   std::vector<std::optional<analysis::ValueId>> selection_inputs;
+  // The same occurrences in eager evaluation order, grouped by outer array.
+  std::vector<analysis::UseId> selection_order;
+  [[nodiscard]] std::span<const analysis::UseId> Selections(const ArrayInitialization& array) const {
+    return std::span(selection_order).subspan(array.first_selection, array.selected_inputs);
+  }
   // Late primitive copies replay as literals rather than reading a snapshot
   // that did not yet exist at allocation. OpId-indexed, empty if unused.
   std::vector<std::uint8_t> repeated_immediates;

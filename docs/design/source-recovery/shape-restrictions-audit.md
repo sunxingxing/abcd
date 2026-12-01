@@ -7096,6 +7096,17 @@ iterator effects, catch state and unproved receiver checks still use their
 existing obligations. The same rule covers constructor operands, nested
 fields, multiple spreads, branching super calls and local catch handlers.
 
+The array replay also keeps its selected operand occurrences in their
+original eager order. A selection ends at the verified join. Another
+operand can then evaluate before the enclosing operator commits. Both
+logical candidate construction and verification borrow the array's recorded
+use order to attach the selected interval before that sibling. Exact
+coverage, unique use, and exception checks still apply. Optional and
+conditional operands nested inside an ordinary operation, including a
+later spread or a throwing conversion, need no new structural route. A
+staged private object's field definitions still need one published owner
+across the existing object and array routes.
+
 ## Exception scope of an incoming phi expression (2026-11-24)
 
 An inert normal continuation can leave a protected body or handler before

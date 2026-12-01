@@ -140,7 +140,7 @@ class Construction {
     ArrayInitializationPlan result{g_.revision, g_.cfg_revision, contract_};
     result.metadata = std::move(storage.metadata);
     result.owners = std::move(storage.owners);
-    Operands(result);
+    b_.Array(result.selection_order, Operands(result));
     std::vector<ExecutionAnchor> anchors; b_.Array(anchors, g_.ops.size());
     std::size_t steps = 0, arrays = 0;
     for (std::size_t i = 0; i < g_.ops.size(); ++i) {
@@ -244,28 +244,33 @@ class Construction {
     }
     std::vector<std::size_t> component;
     if (!result.selection_inputs.empty()) b_.Array(component, result.arrays.size());
+    std::size_t selections = 0;
     for (auto& array : result.arrays) {
       b_.Step();
-      if (!result.nested[array.allocation.value]) Replay(array, result, component, corridors ? &*corridors : nullptr);
+      if (!result.nested[array.allocation.value]) Replay(array, result, component,
+          corridors ? &*corridors : nullptr, selections);
     }
+    Require(selections == result.selection_order.size(), Error::kCorrespondence);
     if (phase_budget) { b_.Admit(phase_budget->Cost().bytes); b_.Step(phase_budget->Cost().work); }
     Census(result);
     if (supplied) {
       b_.Step(result.arrays.size() + result.steps.size() + result.owners.size() +
           result.nested.size() + result.guards.size() + result.repeated_immediates.size() +
-          result.selection_inputs.size());
+          result.selection_inputs.size() + result.selection_order.size());
       Require(supplied->revision == g_.revision && supplied->cfg_revision == g_.cfg_revision &&
           supplied->contract == contract_ && supplied->arrays == result.arrays &&
           supplied->steps == result.steps && supplied->owners == result.owners &&
           supplied->nested == result.nested && supplied->guards == result.guards &&
           supplied->repeated_immediates == result.repeated_immediates &&
-          supplied->selection_inputs == result.selection_inputs, Error::kCorrespondence);
+          supplied->selection_inputs == result.selection_inputs &&
+          supplied->selection_order == result.selection_order, Error::kCorrespondence);
     }
     result.allocated_bytes = sizeof(result) + result.arrays.capacity() * sizeof(ArrayInitialization) +
         result.steps.capacity() * sizeof(ArrayInitializationStep) + result.owners.capacity() * sizeof(std::optional<OpId>) + result.metadata.buffers.capacity() * sizeof(std::optional<std::uint32_t>) + result.metadata.length_reads.capacity();
     result.allocated_bytes += result.nested.capacity() * sizeof(std::optional<UseId>) +
         result.guards.capacity() * sizeof(std::optional<OpId>) + result.repeated_immediates.capacity() +
-        result.selection_inputs.capacity() * sizeof(result.selection_inputs.front());
+        result.selection_inputs.capacity() * sizeof(result.selection_inputs.front()) +
+        result.selection_order.capacity() * sizeof(UseId);
     result.peak_bytes = b_.Bytes(); result.work = b_.Work(); return result;
   }
  private:
@@ -513,7 +518,7 @@ class Construction {
     const auto* origin = std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin);
     return origin && fields_->nested[origin->op.value] == use;
   }
-  void Operands(ArrayInitializationPlan& plan) {
+  std::size_t Operands(ArrayInitializationPlan& plan) {
     b_.Array(plan.nested, g_.ops.size()); b_.Array(plan.guards, g_.ops.size());
     b_.Array(guard_reads_, g_.ops.size()); b_.Array(operand_arrays_, g_.ops.size());
     b_.Array(stack_, g_.ops.size() + g_.uses.size());
@@ -550,13 +555,15 @@ class Construction {
     // Discover only values unavailable at allocation. Ownership is one-use,
     // independent of physical blocks, register names, and instruction order.
     std::vector<OpId> pending; b_.Array(pending, g_.ops.size());
-    std::size_t count = 0;
+    std::size_t count = 0, selections = 0;
     const auto own = [&](UseId use, OpId array) {
       b_.Step(); const auto& input = g_.uses[use.value].operand;
       if (Early(input, array, &plan)) return;
       if (const auto selected = SelectedInput(use, array)) {
         if (plan.selection_inputs.empty()) b_.Array(plan.selection_inputs, g_.uses.size());
+        Require(!plan.selection_inputs[use.value], Error::kCorrespondence);
         plan.selection_inputs[use.value] = selected;
+        ++selections;
         return;
       }
       const auto* value = std::get_if<ValueId>(&input);
@@ -675,6 +682,7 @@ class Construction {
     }
     // Store only actually consumed guard peers in the certificate.
     for (std::size_t i = 0; i < plan.guards.size(); ++i) { b_.Step(); if (!plan.nested[i]) plan.guards[i].reset(); }
+    return selections;
   }
   struct InitializationOrder {
     OpId previous;
@@ -696,51 +704,61 @@ class Construction {
     sequence.previous = id;
   }
   void Replay(ArrayInitialization& root, ArrayInitializationPlan& plan,
-      std::span<std::size_t> component, PhaseCorridors* corridors) {
+      std::span<std::size_t> component, PhaseCorridors* corridors, std::size_t& selections) {
     InitializationOrder sequence{root.allocation, {},
         g_.ops[root.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
     std::size_t size = 0;
     std::size_t nested_count = 0;
-    const auto schedule = [&](OpId operation, bool ready) {
+    const auto schedule = [&](Visit visit) {
       Require(size < stack_.size(), Error::kResourceLimit);
-      stack_[size++] = {operation, ready};
+      stack_[size++] = visit;
     };
     const auto push = [&](UseId input) {
+      if (!plan.selection_inputs.empty() && plan.selection_inputs[input.value]) {
+        schedule(input);
+        return;
+      }
       const auto* value = std::get_if<ValueId>(&g_.uses[input.value].operand); if (!value) return;
       const auto* origin = std::get_if<OpResult>(&g_.values[Canonical(*value).value].origin);
       if (!origin || plan.nested[origin->op.value] != input) return;
-      schedule(origin->op, false);
+      schedule(Enter{origin->op});
     };
     const auto push_steps = [&](const ArrayInitialization& array) {
       for (std::uint32_t n = array.count; n-- > 0;) {
         b_.Step(); const auto& step = plan.steps[array.first + n];
-        schedule(step.operation, true);
+        schedule(Commit{step.operation});
         if (step.value) push(*step.value);
       }
     };
     // Every owned producer has one use and is dominated by its containing
     // allocation. Replay each event once across the whole nested expression.
+    bool selected = false;
+    const auto replay = [&](OpId id) {
+      // A selected operand owns the original interval ending at its join.
+      // Its first following event may evaluate a sibling before the consumer.
+      // Composition checks the exact gap and the original incoming edges.
+      Event(id, sequence, corridors, selected);
+      selected = false;
+    };
     push_steps(root);
     while (size) {
-      b_.Step(); const auto item = stack_[--size]; const auto id = item.operation;
-      if (item.finish) {
-        bool selected = false;
-        if (!plan.selection_inputs.empty()) {
-          const auto& op = g_.ops[id.value];
-          for (std::uint32_t i = 0; i < op.use_count; ++i) {
-            b_.Step();
-            if (!plan.selection_inputs[op.first_use.value + i]) continue;
-            selected = true;
-            ++root.selected_inputs;
-          }
-        }
-        // The phase composer checks this exact gap from the selected join
-        // back to the preceding original event. All other edges still use
-        // the ordinary must-reach and catch equations here.
-        Event(id, sequence, corridors, selected);
-        if (plan.guards[id.value]) Event(*plan.guards[id.value], sequence, corridors);
-      } else if (arrays_[id.value]) {
-        Event(id, sequence, corridors);
+      b_.Step(); const auto item = stack_[--size];
+      if (const auto* input = std::get_if<UseId>(&item)) {
+        Require(selections < plan.selection_order.size(), Error::kCorrespondence);
+        if (!root.selected_inputs) root.first_selection = static_cast<std::uint32_t>(selections);
+        plan.selection_order[selections++] = *input;
+        ++root.selected_inputs;
+        selected = true;
+        continue;
+      }
+      if (const auto* commit = std::get_if<Commit>(&item)) {
+        replay(commit->operation);
+        if (plan.guards[commit->operation.value]) replay(*plan.guards[commit->operation.value]);
+        continue;
+      }
+      const auto id = std::get<Enter>(item).operation;
+      if (arrays_[id.value]) {
+        replay(id);
         const auto index = array_indices_[id.value];
         if (!component.empty()) {
           Require(nested_count < component.size(), Error::kCorrespondence);
@@ -749,23 +767,24 @@ class Construction {
         push_steps(plan.arrays[index]);
       } else if (const auto* object = std::holds_alternative<ValueObjectAllocation>(g_.ops[id.value].operation)
                      ? ObjectFields(id) : nullptr) {
-        Event(id, sequence, corridors);
+        replay(id);
         const auto fields = Definitions(*object);
         for (auto it = fields.rbegin(); it != fields.rend(); ++it) {
           b_.Step(); const auto& definition = g_.ops[it->value];
-          schedule(*it, true);
+          schedule(Commit{*it});
           for (std::uint32_t n = definition.use_count; n-- > 1;) {
             b_.Step(); push({definition.first_use.value + n});
           }
         }
       } else {
-        schedule(id, true);
+        schedule(Commit{id});
         const auto& op = g_.ops[id.value];
         for (std::uint32_t n = op.use_count; n-- > 0;) {
           b_.Step(); const UseId input{op.first_use.value + n}; if (!Receiver(input)) push(input);
         }
       }
     }
+    Require(!selected, Error::kCorrespondence);
     if (root.selected_inputs) {
       root.composed = true;
       for (const auto index : component.first(nested_count)) {
@@ -805,7 +824,9 @@ class Construction {
   const PrepareLiteralFields* prepare_fields_;
   const LiteralPlan* fields_;
   ValueIdentities identity_; EffectOrder effects_;
-  struct Visit { OpId operation; bool finish; };
+  struct Enter { OpId operation; };
+  struct Commit { OpId operation; };
+  using Visit = std::variant<Enter, Commit, UseId>;
   std::vector<Visit> stack_;
   std::vector<std::optional<OpId>> guard_reads_, operand_arrays_;
   std::vector<std::uint8_t> arrays_;

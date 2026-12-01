@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 数组选择按实际操作数求值（2026-12-01）
+
+- **首个失败和等价变体。** 沿 `WifiConfigModel/1965191` 的暂存对象候选追踪，发现条件值的
+  合流被记在消费指令上。该指令的其他操作数已经在合流后开始求值。原基线以
+  `kOrder` 拒绝独立编译的 `[...items, input.state?.label + "!", ...other]`
+  （API 12 O0）。条件分支、可选链、spread、后续转换和物理寄存器搬运均用同一规则。
+- **共用证明。** [数组重放](../../../src/source/array_initialization.cc)在首次遍历实际
+  操作数时记录现有 `UseId` 的求值序。构建与重验都在原有
+  [选择域](../../../src/source/logical_evaluation.cc)中核对精确的合流、后继事件、单一归属、
+  原效果顺序和异常覆盖。未新增图、邻接或求解。用每个已接纳选择一个位置的代价，移除了
+  下游对数组步骤和消费指令操作数的重复扫描。
+- **定向对照。** [现有差分夹具](../../../tests/integration/phased_array_spread_selections.mjs)
+  新增可选链和三元选择各一例。API 12/18 O0/O2 共 576 次新增 Node 对照，含后续
+  转换、路径短路、getter、迭代器和故障身份。原有多次 spread、catch 和 200/201/400/800
+  规模验证仍通过。5 项定向 CTest 通过。
+  [形状限制审计](shape-restrictions-audit.md#native-object-fields-inside-array-initialization-2026-12-01)
+- **8 worker 整文件对照。** 相比 `76b2ce81`，设置样本 2,675 条状态不变，2,641 份完整和部分
+  源码逐字节一致。耗时 22.654 → 22.632 秒，峰值 RSS 377,913,344 → 389,234,688
+  字节。源码图投影 137,421、求值 67,542、效果顺序 94,144、关闭求解 1,126，全部不变。
+  `MenuComponent/2791445` 打印额度余量少 24 字节，仍在同一方法以同一请求失败。
+  主线证据在 `artifacts/decompile/ordered-array-operands-main-review/`。
+- **顺序下一项。** `WifiConfigModel/1965191` 本身仍停在 PC 786 的 `kSharedOperand`。
+  暂存对象候选越过该检查后，内层私有对象又在独立对象域和数组域中重复归属。下一步让
+  两个阶段共用已验证的字段及操作数归属，并保留各自的异常和源码发布校验。
+
 ## 仓内动态语料 · 数组效果重放复用接收者检查证明（2026-12-01）
 
 - **首个失败。** `DeveloperOptionsPage/1804667` 方法 `1805313` 回放构造实参时，
