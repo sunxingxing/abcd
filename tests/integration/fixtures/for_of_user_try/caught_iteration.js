@@ -51,3 +51,37 @@ export function mixedSnapshots(input, visit) {
   }
   return [fixed, carried];
 }
+
+export function closeSnapshot(items, visit, stop) {
+  let carried = 0;
+  try {
+    for (const value of items) {
+      carried = value;
+      visit(value);
+      if (stop && carried > 1) break;
+    }
+  } catch (error) {
+    const observed = carried;
+    if (observed) return [19, observed, error];
+    return [7, observed, error];
+  }
+  return [19, carried];
+}
+
+export function closeActivations(items, visit, stop) {
+  let prior = -1;
+  for (let lap = 0; lap < 2; ++lap) {
+    let carried = 0;
+    try {
+      for (const value of items) {
+        carried = value;
+        visit(value);
+        if (stop && carried > 1) break;
+      }
+    } catch (error) {
+      return [prior, carried, error];
+    }
+    prior = carried;
+  }
+  return [prior];
+}
