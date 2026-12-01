@@ -55,6 +55,25 @@ sources = {
                     "export { Hidden as default };\n",
     "incoming_key": prefix + "const incoming = globalThis.memberKey;\n" +
                     private_class.replace("read()", "get [incoming]()") + "export { Hidden as default };\n",
+    "captured_outer": prefix + "const outer = globalThis.memberKey;\n" +
+                      private_class.replace("return this.#secret;", "return this.#secret + outer;") +
+                      "export { Hidden as default };\n",
+    "computed_outer": prefix + "const outer = globalThis.memberKey;\n" +
+                       private_class.replace("read() { return this.#secret; }",
+                           "get [globalThis.methodKey]() { return this.#secret + outer; }") +
+                       "export { Hidden as default };\n",
+    "late_capture": prefix + private_class.replace("return this.#secret;", "return this.#secret + outer;") +
+                    "const outer = globalThis.memberKey;\nexport { Hidden as default };\n",
+    "joined_capture": prefix + """let outer;
+if (globalThis.takeLeft) {
+  outer = globalThis.memberKey;
+  globalThis.usedLeft = true;
+} else {
+  outer = globalThis.fallbackKey;
+  globalThis.usedRight = true;
+}
+""" + private_class.replace("return this.#secret;", "return this.#secret + outer;") +
+                      "export { Hidden as default };\n",
     "signatures": prefix + private_class.replace("  read()", """  static async fetch(value) { return value; }
   defaulted(value = 7) { return value; }
   variadic(...values) { return values.length; }
@@ -292,6 +311,12 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             if name in {"dynamic_key", "branched_key", "incoming_key"}:
                 assert re.search(r"// get \[\$key\d+\]\(\)", contents), contents
                 assert "unresolved property key operand" in contents, contents
+            if name in {"captured_outer", "computed_outer"}:
+                capture = re.search(r"Outer capture at PC \d+, depth \d+, slot \d+ uses prefix store PC \d+"
+                                    r" \(source binding ([\w$]+)\)", contents)
+                assert capture and f"let {capture[1]} = globalThis.memberKey;" in contents, contents
+            if name in {"late_capture", "joined_capture"}:
+                assert "uses prefix store" not in contents, contents
             if name == "incoming_key":
                 assert "// Recovered input for" not in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:

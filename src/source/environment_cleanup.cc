@@ -533,7 +533,8 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
     std::size_t creation_count, std::size_t module_stores,
     std::vector<PrivateClassDirectUse>& direct_uses, PrivateNameDirectEffects& direct_effects,
-    std::vector<PrivateMemberCreation>& members, Quota& quota) {
+    std::vector<PrivateMemberCreation>& members, std::span<const ResolvedCaptureRead> captures,
+    std::vector<CaptureInitialization>& capture_initializations, Quota& quota) {
   struct Site { ExceptionNodeId before; abc::CodeOffset allocation; const PushEnvironment* frame; };
   std::vector<Site> sites;
   std::vector<EnvironmentFrameId> tracked_frames;
@@ -583,6 +584,13 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
       quota.Append(checks,EnvironmentSlotCheck{observation.phase,{access->address.depth.value},access->address.slot});
     }
   }
+  // Captures, direct reads, and private installation checks ask the same
+  // sparse slot solver about the same original phases and frame instances.
+  for (const auto& capture : captures) {
+    quota.Step();
+    if (!capture.storage.first) continue;
+    quota.Append(checks,EnvironmentSlotCheck{capture.before,capture.depth,{capture.storage.second}});
+  }
   auto class_uses = FindClassUses(flow,frames,before,module_stores,quota);
   using MemberStore = PrivateClassUses::MemberStore;
   std::vector<MemberStore> stored_members;
@@ -604,14 +612,34 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   auto writes = Take<EnvironmentSlotWrites>(
       AnalyzeEnvironmentSlotWrites(flow,frames,{},quota.Remaining(),{},checks,{},class_uses.observations));
   quota.Admit(writes.AllocatedBytes(),1); quota.Step(writes.work);
+  // The slot solver orders its checks by phase and physical slot. Equal
+  // demands share one result even when the creation has multiple consumers.
+  std::optional<std::tuple<ExceptionNodeId,EnvironmentFrameId,std::uint16_t>> previous_check;
   for (const auto& use : writes.uses) {
     quota.Step();
-    if (use.use != EnvironmentSlotUse::kCheck || use.fresh_private_state) continue;
-    const auto& operation = flow.instructions[flow.nodes[use.phase.value].instruction.value].operation;
-    if (PrivateCreation(operation)) {
-      if (!use.slot.value) quota.Append(direct_effects.reinstalled_frames,FrameAllocationSite(flow,frames,use.frame));
-    } else {
-      quota.Append(direct_effects.accesses,PrivateSlotUse{FrameAllocationSite(flow,frames,use.frame),use.slot.value});
+    if (use.use != EnvironmentSlotUse::kCheck) continue;
+    const auto check = std::tuple(use.phase,use.frame,use.slot.value);
+    if (check == previous_check) continue;
+    previous_check = check;
+    const auto& instruction = flow.instructions[flow.nodes[use.phase.value].instruction.value];
+    if (PrivateCreation(instruction.operation)) {
+      if (!use.fresh_private_state && !use.slot.value)
+        quota.Append(direct_effects.reinstalled_frames,FrameAllocationSite(flow,frames,use.frame));
+    } else if (std::holds_alternative<LexicalLoad>(instruction.operation) ||
+               std::holds_alternative<LexicalStore>(instruction.operation)) {
+      if (!use.fresh_private_state)
+        quota.Append(direct_effects.accesses,PrivateSlotUse{FrameAllocationSite(flow,frames,use.frame),use.slot.value});
+    } else if (use.fresh_private_state && use.unique_write) {
+      const auto allocation = FrameAllocationSite(flow,frames,use.frame);
+      const auto same_slot = std::ranges::equal_range(captures,
+          std::pair{PrivateSlotUse{allocation,use.slot.value},instruction.pc},ordered,
+          [](const ResolvedCaptureRead& capture) { return std::pair{capture.storage,capture.creation}; });
+      const auto store = flow.instructions[flow.nodes[use.unique_write->value].instruction.value].pc;
+      for (const auto& capture : same_slot) {
+        quota.Step();
+        quota.Append(capture_initializations,CaptureInitialization{
+            capture.creation,{capture.depth,use.slot},allocation,store});
+      }
     }
   }
   const auto order_unique = [&](auto& facts) {
@@ -621,6 +649,14 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   };
   order_unique(direct_effects.accesses);
   order_unique(direct_effects.reinstalled_frames);
+  const auto capture_key = [](const CaptureInitialization& capture) {
+    return std::tuple(capture.creation,capture.address.depth.value,capture.address.slot.value,
+                      capture.allocation,capture.store);
+  };
+  std::ranges::sort(capture_initializations,ordered,capture_key);
+  const auto duplicate_captures = std::ranges::unique(capture_initializations,
+      [&](const auto& a,const auto& b) { quota.Step(); return a == b; },capture_key);
+  capture_initializations.erase(duplicate_captures.begin(),duplicate_captures.end());
   struct ClassObservation {
     ExceptionNodeId installation;
     abc::CodeOffset pc;
@@ -939,8 +975,22 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     result.bytes_ = sizeof(EnvironmentCleanup) + result.handlers_.capacity()*sizeof(CleanupHandler) + result.pops_.capacity()*sizeof(CleanupPop) +
         result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     if (frames) {
+      if (captures) {
+        quota.Step(result.PrepareCapturedAccesses(body, flow, *frames, *captures, quota.Remaining()));
+        if (result.captured_writes_) {
+          const auto bytes = result.captured_writes_->capacity() * sizeof(PrivateSlotUse) +
+              result.captured_reads_.capacity() * sizeof(ResolvedCaptureRead) +
+              result.private_targets_.capacity() * sizeof(PrivateCaptureTarget) +
+              result.private_accesses_.capacity() * sizeof(CapturedPrivateAccess) +
+              result.buffered_members_.capacity() * sizeof(BufferedMemberOccurrence);
+          quota.Admit(bytes,1);
+          result.bytes_ += bytes;
+        }
+      }
       result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,
-          result.direct_class_uses_,result.direct_effects_,result.private_members_,quota);
+          result.direct_class_uses_,result.direct_effects_,result.private_members_,result.captured_reads_,
+          result.capture_initializations_,quota);
+      result.bytes_ += result.capture_initializations_.capacity()*sizeof(CaptureInitialization);
       result.bytes_ += result.private_names_.capacity()*sizeof(PrivateNamePreparation);
       result.bytes_ += result.direct_class_uses_.capacity()*sizeof(PrivateClassDirectUse);
       result.bytes_ += result.private_members_.capacity()*sizeof(PrivateMemberCreation);
@@ -949,16 +999,6 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       for (const auto& site : result.private_names_) {
         quota.Step(); result.bytes_ += site.direct_domains.capacity()*sizeof(ValueKinds);
         result.bytes_ += site.module_stores.capacity()*sizeof(abc::CodeOffset);
-      }
-      if (captures && !result.private_names_.empty()) {
-        quota.Step(result.PrepareCapturedAccesses(body, flow, *frames, *captures, quota.Remaining()));
-        if (result.captured_writes_) {
-          result.bytes_ += result.captured_writes_->capacity() * sizeof(PrivateSlotUse);
-          result.bytes_ += result.captured_reads_.capacity() * sizeof(CapturedRead);
-          result.bytes_ += result.private_targets_.capacity() * sizeof(PrivateCaptureTarget) +
-              result.private_accesses_.capacity() * sizeof(CapturedPrivateAccess) +
-              result.buffered_members_.capacity() * sizeof(BufferedMemberOccurrence);
-        }
       }
     }
     result.work_ = quota.Work(); return result;
@@ -978,7 +1018,7 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody&
     quota.Step(summary->work_units);
     quota.Admit(summary->AllocatedBytes(),1);
     std::vector<PrivateSlotUse> writes;
-    std::vector<CapturedRead> reads;
+    std::vector<ResolvedCaptureRead> reads;
     for (const auto& observation : frames.Observations()) {
       quota.Step();
       const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation);
@@ -1016,7 +1056,8 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody&
       quota.Step(2 * (std::bit_width(summary->lexical_reads.size()) + 1));
       const auto captures = std::ranges::equal_range(summary->lexical_reads,pc,{},&CapturedLexicalRead::creation);
       for (const auto& read : captures)
-        if (const auto slot = select(read.cell)) quota.Append(reads,CapturedRead{*slot,pc});
+        if (const auto slot = select(read.cell))
+          quota.Append(reads,ResolvedCaptureRead{*slot,pc,read.cell.depth,observation.phase});
     }
     const auto order_unique = [&](auto& uses) {
       std::ranges::sort(uses, [&](const auto& a,const auto& b) { quota.Step(); return a < b; });
@@ -1025,7 +1066,11 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody&
       uses.erase(duplicates.begin(), duplicates.end());
     };
     order_unique(writes);
-    order_unique(reads);
+    const auto read_key = [](const ResolvedCaptureRead& read) { return std::tuple(read.storage,read.creation,read.depth.value); };
+    std::ranges::sort(reads,[&](const auto& a,const auto& b) { quota.Step(); return a < b; },read_key);
+    const auto duplicate_reads = std::ranges::unique(reads,
+        [&](const auto& a,const auto& b) { quota.Step(); return a == b; },read_key);
+    reads.erase(duplicate_reads.begin(),duplicate_reads.end());
     captured_writes_.emplace(std::move(writes));
     captured_reads_ = std::move(reads);
     private_targets_ = std::move(summary->private_targets);
@@ -1053,17 +1098,17 @@ bool EnvironmentCleanup::CapturesKeepNamesPrivate(const PrivateNamePreparation& 
   const auto end = std::size_t{window.first.value} + window.fields + window.methods + window.instance_brand.has_value();
   const auto can_observe = [&](std::optional<abc::CodeOffset> allocation) {
     const auto private_key = std::ranges::lower_bound(captured_reads_,PrivateSlotUse{allocation,window.first.value},
-        {},&CapturedRead::first);
-    if (private_key != captured_reads_.end() && private_key->first.first == allocation &&
-        private_key->first.second < end) return true;
+        {},&ResolvedCaptureRead::storage);
+    if (private_key != captured_reads_.end() && private_key->storage.first == allocation &&
+        private_key->storage.second < end) return true;
     if (!site.retained_member) return false;
     const auto initializer = std::ranges::equal_range(captured_reads_,
-        PrivateSlotUse{allocation,site.retained_member->slot.value},{},&CapturedRead::first);
+        PrivateSlotUse{allocation,site.retained_member->slot.value},{},&ResolvedCaptureRead::storage);
     // Class-buffer callables cannot be reached before the checked class or
     // one of its members is exposed. An unresolved frame cannot use this
     // exemption. Other closures have no proven first invocation here.
     return std::ranges::any_of(initializer,[&](const auto& read) {
-      return !allocation || read.second != site.class_site;
+      return !allocation || read.creation != site.class_site;
     });
   };
   return !can_observe({}) && !can_observe(site.allocation_site);
@@ -1078,6 +1123,10 @@ bool EnvironmentCleanup::EntryPreserves(const PrivateNamePreparation& site, cons
 
 std::span<const PrivateMemberCreation> EnvironmentCleanup::PrivateMemberCreationsAt(abc::CodeOffset klass) const {
   return std::ranges::equal_range(private_members_,klass,{},&PrivateMemberCreation::class_site);
+}
+
+std::span<const CaptureInitialization> EnvironmentCleanup::CaptureInitializationsAt(abc::CodeOffset creation) const {
+  return std::ranges::equal_range(capture_initializations_,creation,{},&CaptureInitialization::creation);
 }
 
 std::span<const PrivateCaptureTarget> EnvironmentCleanup::PrivateTargetsAt(abc::CodeOffset creation) const {
