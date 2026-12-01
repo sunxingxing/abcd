@@ -1,5 +1,6 @@
 #include "source_variables.h"
 #include "class_names.h"
+#include "recovery_scratch.h"
 #include "class_inner_scope.h"
 #include "statement_expressions.h"
 #include "expression_children.h"
@@ -71,7 +72,7 @@ class NamePlan {
       // not in that preparation use the same coordinator and remain owned here;
       // never recompute a supplied plan or replay a subtree per candidate.
       budget_.Array(projections_, trees_.size());
-      budget_.Array(prepared_, trees_.size());
+      std::size_t missing = 0;
       std::vector<const SourceVariables*> supplied;
       budget_.Array(supplied, supplied_.size());
       for (std::size_t i=0;i<supplied_.size();++i) { budget_.Step(); supplied[i]=&supplied_[i]; }
@@ -86,11 +87,17 @@ class NamePlan {
           projections_[i]=&(*found)->bindings;
           needs_array_discards_ |= (*found)->array_patterns.needs_discard_bindings;
         }
-        else {
-          prepared_[i]=Consume(PrepareSourceVariables(tree,budget_.Remaining(),trees_[i].original));
-          projections_[i]=&prepared_[i].bindings;
-          needs_array_discards_ |= prepared_[i].array_patterns.needs_discard_bindings;
-        }
+        else ++missing;
+      }
+      budget_.Array(prepared_, missing);
+      std::size_t next = 0;
+      for (std::size_t i = 0; i < trees_.size(); ++i) {
+        budget_.Step();
+        if (projections_[i]) continue;
+        auto& plan = prepared_[next++];
+        plan = Consume(PrepareSourceVariables(*trees_[i].tree, budget_.Remaining(), trees_[i].original));
+        projections_[i] = &plan.bindings;
+        needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
     }
     std::size_t symbols = 0, expressions = 0;
@@ -155,13 +162,16 @@ class NamePlan {
         }
       }
     }
-    std::size_t task_count = expressions;
-    Add(task_count, trees_.size()); Add(task_count, candidates_.size()); Add(task_count, 1);
-    budget_.Array(tasks_, task_count);
+    // Keep only the pending lexical traversal; completed nodes need no stack slot.
     if (family) Push(EnterTree{Find(family->members[family->root.value].tree.owner)});
     else if (raw) Push(EnterTree{Find(raw->owner)});
     else Push(EnterClass{Find(*root_class), {}});
-    while (pending_) { budget_.Step(); const auto task = tasks_[--pending_]; std::visit([&](auto at) { Walk(at); }, task); }
+    while (!tasks_.empty()) {
+      budget_.Step();
+      const auto task = tasks_.back();
+      tasks_.pop_back();
+      std::visit([&](auto at) { Walk(at); }, task);
+    }
     ClassNames result;result.scope=scope_;
     if (needs_sendable_storage_ || needs_sendable_reference_ || needs_array_discards_ || needs_private_generator_)
       AssignPrivateNames(result);
@@ -175,7 +185,6 @@ class NamePlan {
     // transfers ownership, not a cache across tree mutation or destination
     // changes. No copied plan and no second pass execution for the same owner.
     result.prepared=std::move(prepared_);
-    std::erase_if(result.prepared,[&](const auto& plan){budget_.Step();return !plan.tree;});
     std::sort(result.prepared.begin(),result.prepared.end(),[&](const auto& a,const auto& b){
       budget_.Step();return std::less<const FunctionTree*>{}(a.tree,b.tree);
     });
@@ -368,7 +377,7 @@ class NamePlan {
     });
     RequireTree(at != class_order_.end() && candidates_[*at].definition == &tree, Error::kBinding); return *at;
   }
-  void Push(Task task) { RequireTree(pending_ < tasks_.size(), Error::kResourceLimit); tasks_[pending_++] = task; }
+  void Push(Task task) { tasks_.push_back(task); }
   void PopName(std::size_t i) {
     auto& candidate = candidates_[i];
     RequireTree(candidate.active && heads_[candidate.group] == i, Error::kBinding);
@@ -510,9 +519,10 @@ class NamePlan {
   std::vector<SymbolScope> symbols_;
   std::vector<SymbolScope*> capture_path_;
   std::vector<std::uint8_t> incoming_, entered_;
-  std::vector<Task> tasks_;
+  RecoveryScratch task_storage_{budget_};
+  std::pmr::vector<Task> tasks_{&task_storage_};
   std::optional<std::size_t> tail_;
-  std::size_t pending_ = 0, depth_ = 0;
+  std::size_t depth_ = 0;
   bool needs_sendable_storage_ = false;
   bool needs_array_discards_ = false;
   bool needs_sendable_reference_ = false;

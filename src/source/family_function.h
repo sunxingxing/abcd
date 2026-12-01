@@ -44,7 +44,10 @@ class FamilyFunction {
         bytes(graph.blocks) + bytes(graph.edges) + bytes(graph.ops) + bytes(graph.values) +
         bytes(graph.uses) + bytes(graph.origins) + bytes(graph.exceptional_exits) +
         bytes(graph.input.sites) + bytes(graph.input.values) + bytes(graph.phases) +
-        (Phase() ? Phase()->Phases().PrivateRawInputBytes() : Normal().input.Input().allocated_bytes);
+        // The normal proof's charge already includes the lifted method. Its
+        // separate environment, access and value facts also die with this input.
+        // Module entry snapshots and enclosing proof storage are outside it.
+        (Phase() ? Phase()->Phases().PrivateRawInputBytes() : Normal().input.Proof().allocated_bytes);
   }
   std::size_t RetirePrivateInput() {
     if (!std::holds_alternative<FileFunction>(input_) || Defaults()) return 0;

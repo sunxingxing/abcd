@@ -165,6 +165,7 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
     // reuse must reject another tree object even when all its fields are equal.
     if(copies==0&&!reverse&&!parameter) {
       Check(!shared.Lookup(projected).plan); // Caller still owns this plan.
+      Check(shared.prepared.capacity() < names.prepared.capacity());
       const auto& child=definition->constructor->Family().members.front().tree;
       const auto found=shared.Lookup(child);Check(found.plan&&found.plan->tree==&child);
       auto retained=std::move(shared);

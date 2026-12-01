@@ -482,7 +482,12 @@ std::size_t PhasedBody::PrivateRawInputBytes() const {
   // to OriginalFlow. The value facts are backed by a separate unique array.
   const auto flow = source.flow.use_count() == 1 ? source.flow->allocated_bytes : 0;
   const auto ssa = source.ssa.use_count() == 1 ? source.ssa->AllocatedBytes() : 0;
-  return flow + ssa + source.values.Facts().size_bytes();
+  // Working cell environments have independent admission. A raw layout may
+  // share alternative-arrival or renewal premises, so keep its charge when
+  // either shared premise is present.
+  const auto& environment = source.environments;
+  const auto layout = environment.demand || environment.renewal ? 0 : environment.allocated_bytes;
+  return flow + ssa + source.values.Facts().size_bytes() + layout;
 }
 std::uint64_t PhasedBody::Work() const { return storage_->work + (continuation_ ? continuation_->work : 0); }
 std::variant<std::uint64_t, ForOfPlacementFailure> PhasedBody::RetryIteratorContinuation(
