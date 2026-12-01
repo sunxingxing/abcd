@@ -703,14 +703,10 @@ class OperandSelections {
         const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
         if (staged) group.prefix_dispatch = children_dispatch;
         entry->saved = operands[i].saved;
-        if (entry->saved && entry->transport) {
+        // Use the exact placement that proved the corridor. A copy may
+        // already be inline at this same occurrence before selection fusion.
+        if (entry->transport)
           entry->transport_origin = BeforeLogicalFusion(graph_, plan_, entry->transport->value);
-          // Committing a cross-phase transport projects its earlier inline
-          // expression back to a cross-region root (CrossLogicalInline).
-          // Existing root reasons, including multiple observations, survive.
-          if (entry->transport_origin->kind == EvaluationKind::kInline)
-            entry->transport_origin = OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue};
-        }
         previous = region.join; last_selected = selected.size();
         selected.push_back(std::move(*entry)); publication_groups.push_back(group_index);
         publication_inputs.push_back(operands[i].input);
@@ -3377,7 +3373,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     std::vector<ValueId> saved;
     for (const auto& selected : plan.phase_selections) {
       budget.Step();
-      Require(selected.transport_origin.has_value() == (selected.saved && selected.transport.has_value()));
+      Require(selected.transport_origin.has_value() == selected.transport.has_value());
       if (selected.saved) saved.push_back(selected.value);
     }
     budget.Step(saved.size() * std::bit_width(saved.size()));

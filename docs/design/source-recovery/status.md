@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 分相选值复制保留原内联根（2026-12-02）
+
+- **首个失败与共性。** `PageRouter/2248980` 的
+  `pushOrReplacePage/2249595` 在分相选择复验中报 `kOwnership > kPlan`。
+  原 PC 1591、操作 580 的纯寄存器复制，在提交前后都已内联到原 PC 1593
+  的一元条件输入。回放把同一复制反推为独立的跨区域根，最终发现失去三个已提交
+  分支的共同归属，原始 CFG/SSA 边和输入用法始终一致。独立编译的同步、async 和
+  不同短路运算也在这个义务上失败。
+- **共用机制。** 所有分相选择复制复用既有的 `transport_origin`，保存发现阶段
+  实际用于证明的放置。最终选择所有者沿原 Phi、逻辑值索引和选择行回放此事实。
+  原放置仍等于最终内联时，通用操作数遍历也跟随同一条跨相位读取。最终逻辑复验
+  独立检查确切使用、包含路径、每条边的效果、异常顺序和唯一消费。原有保存值
+  与普通复制共用查找，没有新增图、求解、索引或重跑阶段。
+- **等价与反例。** 72 个独立编译变体含 API 12/18/24、O0/O2、同步/async、
+  命名或计算的成员、并列实参和后续实参。27 个从同一拒绝链转完整，9 个原完整的
+  源码逐字节相同。其余 36 个 O0 仍停在独立的调用引用义务，清单相同。
+  永久回归在三组选择表达式验证 1,092 次 Node 行为，核对未选分支、
+  调用接收者、构造和后续实参顺序、条件运行时替换方法、异常身份及其可见状态。
+  12 项定向 CTest 通过。
+- **8 worker 对照。** 基线 `8807017e`。设置 ABC 的 2,675 条中仅该记录
+  由拒绝转完整，2,646 份旧源码逐字节一致。现为 2,646 完整、3 拒绝、
+  1 部分、25 仅结构。耗时 21.889 → 22.116 秒，峰值 RSS
+  402,587,648 → 383,451,136 字节。13 条选区复现所有阶段计数变化。
+  投影构图 +34、求值 +8、效果顺序 +70 均来自目标新增恢复阶段。
+- **输出与接续。** 7,211 字节源码通过 Node 检查。DevEco API 24 需要把
+  验证副本的带引号同名导出改用等价标识符，O0/O2 均可重编。实际 Ark 应用
+  未执行。下一条仓内拒绝是 `StorageAppUninstallController/2676537` 的
+  `getTotalUnusedAppSize/2677084`，原 PC 179 的已守卫载入实参仍缺成员引用证明。
+
+[首个失败](../../../artifacts/decompile/page-router-ordered/first-failure.md) ·
+[原内联根跟踪](../../../artifacts/decompile/page-router-ordered/ownership-trace.log) ·
+[设置 ABC 对照](../../../artifacts/decompile/page-router-ordered/comparison.json) ·
+[编译变体](../../../artifacts/decompile/page-router-ordered/fixture-final.json) ·
+[行为回归](../../../artifacts/decompile/page-router-ordered/behavior-final.log) ·
+[SDK 检查](../../../artifacts/decompile/page-router-ordered/sdk-source-recompile.json)
+
 ## 外部动态语料 · f1024 UiExtProperties 的分相调用暂存（2026-12-02）
 
 - **首个失败与共性。** `82564/UiExtProperties` 的方法 `82784` 在
