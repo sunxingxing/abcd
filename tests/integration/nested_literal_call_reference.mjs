@@ -122,6 +122,21 @@ function observeConstruction(run, [left, right], fault) {
     },
     get header() { return event('header', left || null); },
     get timing() { return event('timing', right || undefined); },
+    read() {
+      const value = left || right ? {
+        get head() { return event('header', left); },
+        get tail() { return event('timing', right); },
+      } : null;
+      return event('read', value);
+    },
+    get wrap() {
+      return event('inner lookup', function (value) {
+        assert.equal(this, args);
+        return event('inner invoke', value);
+      });
+    },
+    key() { return event('key', 'wrap'); },
+    get suffix() { return event('suffix', '!'); },
     get between() {
       Object.defineProperty(target, 'finish', {value() { throw new Error('looked up twice'); }});
       return event('between', 'middle');
@@ -166,6 +181,49 @@ async function compareConstruction() {
         assert.deepEqual(observeConstruction(recovered, [a, b], fault), observeConstruction(original, [a, b], fault),
           `${label} ${a} ${b} ${fault}`);
         comparisons++;
+      }
+    }
+  }
+  return comparisons;
+}
+
+async function compareNestedConstructionOperands() {
+  const operands = [
+    ['plain', 'String(value?.tail)'],
+    ['member', 'args.wrap(value?.tail)'],
+    ['computed', 'args[args.key()](value?.tail)'],
+    ['eager-parent', 'String(value?.tail) + args.suffix'],
+  ];
+  let comparisons = 0;
+  for (const [name, argument] of operands) {
+    const source = `export async function run(target, args, Result) {
+      try {
+        const value = await args.read();
+        return target.finish(new Result(value?.head, ${argument}));
+      } catch (error) { return target.error(error); }
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `nested-construction-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = `nested-construction-${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      const complete = async ({value, events}) => ({value: await value, events});
+      for (const fields of [[0, 0], [0, 2], [1, 0], [1, 2]]) {
+        for (const fault of ['', 'read', 'lookup', 'header', 'inner lookup', 'key', 'timing',
+          'inner invoke', 'suffix', 'construct', 'invoke']) {
+          assert.deepEqual(await complete(observeConstruction(recovered, fields, fault)),
+            await complete(observeConstruction(original, fields, fault)), `${label}/${fields}/${fault}`);
+          comparisons++;
+        }
       }
     }
   }
@@ -264,6 +322,7 @@ async function compareModulePredicateSnapshots() {
 }
 
 try {
+  const nestedConstruction = await compareNestedConstructionOperands();
   const modulePredicates = await compareModulePredicateSnapshots();
   let comparisons = await compareConstruction();
   for (const [name, argument] of Object.entries(argumentsByShape)) {
@@ -303,6 +362,7 @@ try {
     }
   }
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
+  console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 在实际消费方核对嵌套实参顺序（2026-12-01）
+
+- **首个失败事实。** record `1625288` 的 `getAllDevice`（`1626436`）
+  在 PC 468 读取外层成员，在 PC 559 调用。构造器的第一实参经可选读取，
+  第二实参为 `String(value?.result)`。内层调用和两个选择均通过局部校验。
+  构造器后续实参检查到 PC 507 的 `String` 读取时只拿到外层成员调用
+  的参数 UseId 222，无法核对构造器自身的实参 UseId 217，报 `kLaterEvent`。
+- **共用机制。** `OperandSelections` 借用既有内联使用路径，找到已证
+  引用在当前求值者下的实际输入。深一层的内联表达式同样使用这条路径。
+  区间仍核对输入顺序、正常完成、结果可用性和异常派发。一个已证明引用可供
+  多个检查借用，依赖直接登记在原有选择分组闭包中，任一实际前提失败时让
+  依赖者撤回。无新建 CFG、图复制、独立求解或恢复重试。
+- **等价与反例。** 正式补丁探查覆盖 240 个独立编译变体，24 个拒绝转完整，
+  110 份已有源码逐字节一致，106 个仍拒绝。恢复的组合覆盖形参、普通调用
+  保存和异步取得的值，以及普通、成员、计算属性调用与更深的内联运算。
+  独立中间实参和多层未封闭引用仍有拒绝。新增八组 O0/O2 夹具的 352 组
+  Node 对照校验 getter、接收者、`new.target`、构造及调用顺序、异常身份。
+- **8 worker 整包。** 基线为 `8c3bb3f7` 的 Release。2,944 条记录中
+  `1625288` 和 `1629726` 恢复完整，后者把内层调用包在字符串拼接中。
+  原 2,791 份源码逐字节一致，其他清单项一致。整包 2,793 条完整、129 条
+  仅结构、22 条拒绝。墙钟 36.490 → 37.203 秒，峰值 RSS 277,331,968 →
+  273,711,104 字节。投影图增加 1,947 次，两条新恢复记录及 8 条对照
+  重现全部阶段差值，迭代器关闭入口、关闭求解和完成端口求解次数未变。
+  12 项正式定向回归通过。
+- **源码与下一条。** 两份实际输出通过 Node 语法检查。SDK O0/O2 使用
+  临时副本，将打印器的同名带引号导出改用标识符后均重编译成功。
+  下一条 `1655256` 仍停在方法 `1655541` 的 PC 534 成员调用。
+
+[首个失败事实](../../../artifacts/decompile/repo-dynamic-1625288/trace.log) ·
+[编译基线](../../../artifacts/decompile/repo-dynamic-1625288/variants/results-baseline-v2.json) ·
+[编译候选](../../../artifacts/decompile/repo-dynamic-1625288/variants/results-production-probe.json) ·
+[运行对照](../../../tests/integration/nested_literal_call_reference.mjs) ·
+[8 worker 对照](../../../artifacts/decompile/repo-dynamic-1625288/production-comparison.json) ·
+[阶段计数归因](../../../artifacts/decompile/repo-dynamic-1625288/production-attribution.json) ·
+[定向回归](../../../artifacts/decompile/repo-dynamic-1625288/production-ctest.log)
+
 ## 外部动态语料 · 普通成员调用内的后缀更新（2026-12-01）
 
 - **首个失败事实。** `f0980/67648` 的 `alertMsg`（方法 `67884`）在

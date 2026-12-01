@@ -23,6 +23,7 @@
 #include "phase_composition.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
+#include "recovery_scratch.h"
 #include "reference_arguments.h"
 
 namespace abcd::source {
@@ -176,6 +177,24 @@ class OperandSelections {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
     std::optional<OpId> execution, prefix_dispatch, enclosing_reference;
+  };
+  struct GroupDependencies {
+    struct Dependent { std::size_t group; std::optional<std::size_t> next; };
+    GroupDependencies(std::size_t groups, TreeCheckBudget& budget)
+        : scratch(budget), heads(&scratch), edges(&scratch), budget(budget) {
+      budget.Step(groups);
+      heads.resize(groups);
+    }
+    void Add(std::size_t prerequisite, std::size_t dependent) {
+      budget.Step();
+      if (prerequisite == dependent) return;
+      edges.push_back({dependent, heads[prerequisite]});
+      heads[prerequisite] = edges.size() - 1;
+    }
+    RecoveryScratch scratch;
+    std::pmr::vector<std::optional<std::size_t>> heads;
+    std::pmr::vector<Dependent> edges;
+    TreeCheckBudget& budget;
   };
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
       std::optional<ValueIdentities>& identities) {
@@ -618,6 +637,7 @@ class OperandSelections {
     std::vector<std::size_t> nested;
     budget_.Array(region_indices, graph_.ops.size()); budget_.Array(nested, regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); region_indices[regions[i].branch.value] = i; }
+    GroupDependencies dependencies(groups.size(), budget_);
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
     // checked enclosing selection or the original inline root supplies its
@@ -690,7 +710,7 @@ class OperandSelections {
         const auto last = operands[end - 1].input;
         if (!argument_joins.empty() && argument_joins[last.value] == previous)
           selected[last_selected].composed_join = previous;
-        else complete = LaterOperands(*previous, consumer, *execution, last, group_index,
+        else complete = LaterOperands(*previous, consumer, *execution, last, group_index, dependencies,
             selected[last_selected].operands);
       }
       if (!complete) {
@@ -791,7 +811,8 @@ class OperandSelections {
       const auto group = publication_groups[i]; closed[group] = 0;
       Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
     }
-    CloseDependencies(regions, branches, calls, groups, operands, selected, publication_groups, closed, queue, mode);
+    CloseDependencies(regions, branches, calls, groups, operands, selected, publication_groups,
+        closed, queue, mode, dependencies);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < selected.size(); ++i) {
       budget_.Step(); if (!closed[publication_groups[i]]) continue;
@@ -871,35 +892,16 @@ class OperandSelections {
       std::span<const std::optional<std::size_t>> calls, std::span<const Group> groups,
       std::span<const OperandSelection> operands, std::span<const PhaseSelectionOperand> selected,
       std::span<const std::size_t> publication_groups, std::span<std::uint8_t> closed,
-      std::span<std::size_t> queue, Mode mode) {
+      std::span<std::size_t> queue, Mode mode, GroupDependencies& dependencies) {
     // Scope failures occur after local interval checking. Each failed group
     // invalidates its dependents once. An inner prefix call can still survive
     // on its own when the enclosing selection fails.
-    struct Dependent { std::size_t group; std::optional<std::size_t> next; };
-    std::vector<Dependent> dependents;
-    std::vector<std::optional<std::size_t>> heads;
-    budget_.Array(heads, groups.size());
     const auto add = [&](std::size_t prerequisite, std::size_t dependent) {
-      budget_.Step();
-      if (prerequisite == dependent) return;
-      if (dependents.size() == dependents.capacity()) {
-        const auto current = dependents.capacity();
-        const auto capacity = current ? current * 2 : 1;
-        Require(capacity > current);
-        budget_.Admit(capacity, sizeof(Dependent));
-        dependents.reserve(capacity);
-        budget_.Admit(dependents.capacity() - capacity, sizeof(Dependent));
-      }
-      dependents.push_back({dependent, heads[prerequisite]});
-      heads[prerequisite] = dependents.size() - 1;
+      dependencies.Add(prerequisite, dependent);
     };
     for (std::size_t i = 0; i < groups.size(); ++i) {
       budget_.Step();
       if (const auto parent = groups[i].parent) { add(i, *parent); add(*parent, i); }
-    }
-    for (const auto& step : later_steps_) {
-      budget_.Step();
-      if (step && step->dependent) add(step->group, *step->dependent);
     }
     for (const auto& region : regions) {
       budget_.Step(); if (!region.prefix_parent) continue;
@@ -932,9 +934,9 @@ class OperandSelections {
     }
     while (read < write) {
       budget_.Step();
-      for (auto next = heads[queue[read++]]; next; next = dependents[*next].next) {
+      for (auto next = dependencies.heads[queue[read++]]; next; next = dependencies.edges[*next].next) {
         budget_.Step();
-        const auto owner = dependents[*next].group;
+        const auto owner = dependencies.edges[*next].group;
         if (closed[owner]) { closed[owner] = 0; queue[write++] = owner; }
       }
     }
@@ -1904,7 +1906,6 @@ class OperandSelections {
     OpId execution;
     std::size_t group;
     std::optional<WorkBlockId> join;
-    std::optional<std::size_t> dependent;
     bool ambiguous = false;
     std::optional<OpId> reference;
   };
@@ -2324,22 +2325,27 @@ class OperandSelections {
       const auto input = root_inputs_[id.value];
       return roots_[id.value] == consumer && input && *input > last;
     }
-    // An inline consumer can have its own operand boundary inside the final
-    // root. The indexes above deliberately report the final root's use.
     if (roots_[id.value] != roots_[consumer.value]) return false;
     auto cursor = corridors_.ModuleGuardRead(id).value_or(id);
     if (const auto peer = GuardedPeer(plan_, id); peer && !GuardedInput(plan_, id))
       cursor = *peer;
+    const auto input = InlineInput(cursor, consumer);
+    return input && *input > last;
+  }
+  // An eager consumer has its own operand boundary inside the final root.
+  // Follow the verified inline occurrences to the input of that consumer.
+  std::optional<UseId> InlineInput(OpId cursor, OpId consumer) {
+    if (roots_[cursor.value] != roots_[consumer.value]) return {};
     while (cursor != roots_[cursor.value]) {
       budget_.Step();
       const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
-      if (placement.kind != EvaluationKind::kInline || !placement.consumer) return false;
+      if (placement.kind != EvaluationKind::kInline || !placement.consumer) return {};
       const auto* owner = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
-      if (!owner) return false;
-      if (*owner == consumer) return *placement.consumer > last;
+      if (!owner) return {};
+      if (*owner == consumer) return placement.consumer;
       cursor = *owner;
     }
-    return false;
+    return {};
   }
   bool IsLaterArgument(std::optional<UseId> input, OpId consumer, UseId last) const {
     if (!input || *input <= last) return false;
@@ -2356,7 +2362,7 @@ class OperandSelections {
     saved.push_back({root, argument});
   }
   bool LaterOperands(WorkBlockId at, OpId consumer, OpId execution, UseId last, std::size_t group,
-      std::vector<PhaseArgumentOperand>& saved) {
+      GroupDependencies& dependencies, std::vector<PhaseArgumentOperand>& saved) {
     const auto end = graph_.ops[consumer.value].block;
     // A pure consumer such as strict equality supplies operand order but
     // has no throw dispatch. Its proved execution owner supplies the scope
@@ -2365,6 +2371,8 @@ class OperandSelections {
     bool selected_join = false;
     auto ordered = last;
     std::optional<OpId> pending_argument;
+    std::optional<OpId> checked_reference;
+    std::optional<UseId> reference_input;
     std::size_t eager_events = 0;
     const auto follows = [&](UseId argument) {
       if (argument < ordered || (pending_argument && argument != ordered)) return false;
@@ -2415,25 +2423,33 @@ class OperandSelections {
         // completion resumes the outer argument order. Depend on the whole
         // proof so a later scope rejection also invalidates this route.
         if (!later_steps_.empty()) {
-          auto& step = later_steps_[root.value];
-          if (step && step->reference && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
+          const auto& step = later_steps_[root.value];
+          if (step && step->reference && !step->ambiguous &&
               (step->execution == roots_[consumer.value] || step->execution == *step->reference)) {
-            if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
-              return Refuse(consumer, CallRouteGate::kLaterCatch, id);
-            if (!follows(step->argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-            if (id != root) continue;
-            const bool saved_call = step->execution == *step->reference;
-            const auto inner = ReferenceCommit(id, consumer, end,
-                saved_call ? EvaluationKind::kRoot : EvaluationKind::kInline);
-            if (!inner || (saved_call && pending_argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-            Require(!step->dependent || *step->dependent == group);
-            step->dependent = group;
-            if (saved_call) SaveLaterArgument(saved, inner->call, step->argument);
-            completed_argument = inner->commit;
-            break;
+            if (checked_reference != root) {
+              checked_reference = root;
+              reference_input = std::nullopt;
+              if (IsLaterArgument(step->argument, consumer, last)) reference_input = step->argument;
+              else if (step->execution == roots_[consumer.value] && consumer != step->execution)
+                reference_input = InlineInput(*step->reference, consumer);
+            }
+            if (reference_input && *reference_input > last) {
+              if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
+                return Refuse(consumer, CallRouteGate::kLaterCatch, id);
+              if (!follows(*reference_input)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+              if (id != root) continue;
+              const bool saved_call = step->execution == *step->reference;
+              const auto inner = ReferenceCommit(id, consumer, end,
+                  saved_call ? EvaluationKind::kRoot : EvaluationKind::kInline);
+              if (!inner || (saved_call && pending_argument)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+              dependencies.Add(step->group, group);
+              if (saved_call) SaveLaterArgument(saved, inner->call, *reference_input);
+              completed_argument = inner->commit;
+              break;
+            }
           }
         }
-        if (!later_steps_.empty()) if (auto& step = later_steps_[id.value];
+        if (!later_steps_.empty()) if (const auto& step = later_steps_[id.value];
             step && !step->reference && !step->ambiguous && IsLaterArgument(step->argument, consumer, last) &&
             (step->execution == roots_[consumer.value] ||
              (!later_roots_.empty() && later_roots_[step->execution.value] == step->argument &&
@@ -2449,8 +2465,7 @@ class OperandSelections {
                 return Refuse(consumer, CallRouteGate::kLaterEvent, id);
               pending_argument = step->execution;
             }
-            Require(!step->dependent || *step->dependent == group);
-            step->dependent = group;
+            dependencies.Add(step->group, group);
             join = step->join;
           }
           continue;
