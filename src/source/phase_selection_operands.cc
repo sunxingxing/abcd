@@ -675,7 +675,12 @@ class OperandSelections {
         const auto argument = i == first && !calls.empty() && !calls[execution->value]
             ? AssignedArgument(operands[i].consumer, *execution) : std::nullopt;
         inline_calls.clear();
-        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch, inline_calls);
+        // Additional callee forms close a missing outer Reference. An
+        // already complete statement schedule keeps its original placement.
+        const bool nested_reference = arguments && arguments->NeedsMemberArgument(
+            graph_, plan_, graph_.uses[operands[i].input.value]);
+        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch,
+                           inline_calls, nested_reference);
         if (!entry) { complete = false; break; }
         for (const auto call : inline_calls) {
           budget_.Step();
@@ -1054,7 +1059,7 @@ class OperandSelections {
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
       bool allow_separate_stages, std::pmr::vector<OpId>& inline_calls,
-      const OperandSelection* staged_operand = nullptr) {
+      const OperandSelection* staged_operand = nullptr, bool nested_reference = false) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
     // `g(a || b)`: a plain call's callee is a read evaluated before its
@@ -1063,10 +1068,18 @@ class OperandSelections {
     const auto callee_value = ResolveEvaluationOperand(plan_, graph_.uses[invoke.first_use.value].operand);
     const auto* value = std::get_if<ValueId>(&callee_value);
     const auto* result = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
-    if (!result || !result->commit || uses_[value->value].multiple || uses_[value->value].first != invoke.first_use) {
+    if (!result || !result->commit) {
       Refuse(consumer, CallRouteGate::kCalleeShape); return {};
     }
     const auto callee = result->op; const auto& property = graph_.ops[callee.value];
+    // A proven module guard is part of the read, not a second observation
+    // of the callee. Prefix still checks both original throw events.
+    const bool module = nested_reference && plain && std::holds_alternative<ValueModuleRead>(property.operation);
+    const bool sole = module ? corridors_.SoleUse(*value, invoke.first_use) :
+        !uses_[value->value].multiple && uses_[value->value].first == invoke.first_use;
+    if (!sole) {
+      Refuse(consumer, CallRouteGate::kCalleeShape); return {};
+    }
     if (plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) {
       Refuse(consumer, CallRouteGate::kCalleeShape); return {};
     }
@@ -1102,9 +1115,23 @@ class OperandSelections {
         separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand, &inline_calls)) return {};
     return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages};
   }
+  bool RetainedPlainCallee(OpId consumer, WorkBlockId selection) {
+    const auto& op = graph_.ops[consumer.value];
+    const auto& invoke = std::get<ValueInvoke>(op.operation);
+    if (invoke.receiver != InvokeReceiver::kUndefined || invoke.form != CallArgumentForm::kRegisters) return false;
+    const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[op.first_use.value].operand);
+    const auto* value = std::get_if<ValueId>(&operand);
+    // An entry, phi, or catch binding can already hold the callee. Its
+    // source read is inert. Operation results retain the existing prefix
+    // proof, which owns their producer and any observable binding lookup.
+    return value && !std::holds_alternative<OpResult>(graph_.values[value->value].origin) &&
+        HasRetainedEvaluationValue(graph_, plan_, *value) &&
+        ValueAvailableAt(graph_, Availability(), *value, selection, 0);
+  }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
-      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, std::pmr::vector<OpId>& inline_calls) {
+      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, std::pmr::vector<OpId>& inline_calls,
+      bool nested_reference) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1119,8 +1146,9 @@ class OperandSelections {
           SelectedArrayInput(plan_, input) == region.merged)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::optional<CallPrefixProof> reference;
-    if (invoke) {
-      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
+    if (invoke && !(nested_reference && RetainedPlainCallee(consumer, region.header))) {
+      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls,
+                             nullptr, nested_reference);
       if (!reference) return {};
       owner = reference->reference;
     } else if (assignment && !region.copy_arms) {
@@ -1130,7 +1158,7 @@ class OperandSelections {
         reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true, inline_calls,
                                &selected_operand);
     }
-    if (!invoke && corridors_.NeedsLocalStage(consumer) && !reference) return {};
+    if (!reference && corridors_.NeedsLocalStage(consumer)) return {};
     const auto dispatch = reference && reference->separate_stages ? reference->reference.callee :
         prefix_dispatch.value_or(execution);
     std::size_t prefix_count = 0;
