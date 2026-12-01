@@ -125,6 +125,7 @@ class EnvironmentCleanup {
   std::span<const CleanupPop> Pops() const { return pops_; }
   // Handler acc<->register moves around the pops (optimizer form).
   std::span<const analysis::InstructionId> Moves() const { return moves_; }
+  std::span<const PrivateNamePreparation> PrivateNames() const { return private_names_; }
   const PrivateNamePreparation* PrivateNamesAt(abc::CodeOffset) const;
   std::span<const PrivateClassDirectUse> PrivateClassUsesAt(abc::CodeOffset) const;
   // Covers indirect lexical writes only. Direct stores, other installations,

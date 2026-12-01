@@ -127,6 +127,17 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
     const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields) {
+  return BuildInput(identity, method, record, body, frame, mode, budget, owner, module_input,
+      globals, inherited, private_fields, {});
+}
+
+std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
+    RouteInputIdentity identity, abc::EntityOffset method, abc::EntityOffset record,
+    const abc::MethodBody& body, const abc::FrameLayout& frame,
+    InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
+    const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
+    const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
+    std::span<const analysis::PrivateInstallationSite> private_installations) {
   try {
     if (!IsSourceContract(identity.contract)) return FunctionInputFailure{Error::kOwner};
     if (owner && (owner->Identity() != identity || owner->Target() != method ||
@@ -186,7 +197,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
       entry_modules = inherited->slots;
     }
     auto lifted = analysis::BuildSemanticMethod(body, identity.profile,
-        frame.registers, quota.Remaining(), {}, &frame, private_fields);
+        frame.registers, quota.Remaining(), {}, &frame, private_fields, private_installations);
     auto* input = std::get_if<analysis::SemanticMethod>(&lifted);
     if (!input) {
       auto failure = std::get<analysis::SemanticFailure>(lifted);

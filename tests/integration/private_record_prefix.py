@@ -106,7 +106,7 @@ def observe_module(path):
     return json.loads(result)
 
 
-def check_ordinary_observer(abc, output, record, slot):
+def check_ordinary_observer(abc, output, record, slot, entry):
     image = bytearray(abc.read_bytes())
     # Replace the sole depth-0 private read with an ordinary lexical load.
     # Keep the instruction range, branches, handlers and the input file intact.
@@ -118,6 +118,8 @@ def check_ordinary_observer(abc, output, record, slot):
     image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
     changed = abc.with_stem(abc.stem + "-lexical-observer")
     changed.write_bytes(image)
+    subprocess.run([capture_probe, str(changed), str(entry), "private-entry-refusal"],
+                   check=True, capture_output=True, timeout=30)
     target = output.with_name(output.name + "-lexical-observer")
     subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
                    check=True, capture_output=True, timeout=30)
@@ -270,9 +272,35 @@ def check_private_capture_slots(work):
         assert probe(changed) == ["1", "2"]
 
 
+def check_entry_installations(work):
+    original = work / "two_private_classes.mjs"
+    original.write_text(prefix + private_class + """
+class Other {
+  #second = 11;
+  read() { return this.#second; }
+}
+export { Hidden, Other };
+""", encoding="utf-8")
+    for level in (0, 2):
+        abc = work / f"two-private-classes-{level}.abc"
+        output = work / f"two-private-classes-{level}"
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", "--record-name=two_private_classes",
+                        f"--output={abc}", str(original)], check=True, timeout=30)
+        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                       check=True, capture_output=True, timeout=30)
+        entry, = [method["entity"] for record in (output / "records").glob("*.record.json")
+                  for method in json.loads(record.read_text(encoding="utf-8"))["methods"]
+                  if method["encoded_name"] == "func_main_0"]
+        witness = subprocess.check_output([capture_probe, str(abc), str(entry), "private-installation-values"],
+                                          text=True, timeout=30)
+        assert witness.endswith("; 2 private installations in the full entry\n"), witness
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
+    check_entry_installations(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")
@@ -361,17 +389,18 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert "return this.#field0;" in contents, contents
                 check_member_fragments(contents, original, work, level, name)
             if name == "closed":
-                check_ordinary_observer(abc, output, record, 0)
                 metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
                 entry, = [method["entity"] for method in metadata["methods"]
                           if method["encoded_name"] == "func_main_0"]
+                check_ordinary_observer(abc, output, record, 0, entry)
                 witness = subprocess.check_output([capture_probe, str(abc), str(entry), "private-installation-values"],
                                                   text=True, timeout=30)
-                assert re.fullmatch(r"installation PC \d+ after class PC \d+ before 1 verified module stores\n", witness), witness
+                assert re.fullmatch(r"installation PC \d+ after class PC \d+ before 1 verified module stores; "
+                                    r"1 private installations in the full entry\n", witness), witness
             if name == "getter_only":
                 metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
                 entry, = [method["entity"] for method in metadata["methods"]
                           if method["encoded_name"] == "func_main_0"]
                 retained, = subprocess.check_output([capture_probe, str(abc), str(entry), "private-retained-member"],
                                                      text=True, timeout=30).splitlines()
-                check_ordinary_observer(abc, output, record, int(retained.split()[4]))
+                check_ordinary_observer(abc, output, record, int(retained.split()[4]), entry)

@@ -13,6 +13,16 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+struct FunctionInputAccess {
+  static std::variant<FunctionInput, FunctionInputFailure> BuildEntry(
+      RouteInputIdentity identity, const abc::MethodInfo& method,
+      const abc::MethodBody& body, const abc::FrameLayout& frame, InputCaptureMode mode,
+      analysis::SemanticBudget budget, std::span<const analysis::PrivateInstallationSite> installations) {
+    return FunctionInput::BuildInput(identity, method.offset, method.owner_offset, body, frame, mode,
+        budget, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations);
+  }
+};
+
 struct PrivateClassSignatureAccess {
   static PrivateClassSignature Seal(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
       const PrivateNamePreparation& site, abc::MethodPosition position, const abc::FrameLayout& frame,
@@ -390,11 +400,13 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     }
     std::unique_ptr<CleanupBody> cleanup;
     bool module_cleanup = false;
-    if (body_mode == FunctionBodyMode::kCleanupEntry) {
+    const bool private_class_entry = body_mode == FunctionBodyMode::kPrivateClassEntry;
+    if (body_mode == FunctionBodyMode::kCleanupEntry || private_class_entry) {
       module_cleanup = modules && modules->OrdinarySynchronous(file, method.owner_offset);
       const bool script_cleanup = modules && GlobalScripts(identity.contract) &&
           modules->GlobalScriptOwner(file, method.owner_offset);
       if (owner || (!module_cleanup && !script_cleanup) || frame.parameters ||
+          (private_class_entry && (!module_cleanup || modules_input || inherited)) ||
           method.name != abc::kDefaultEntryMethod) throw Error::kIdentity;
       const MethodConstants constants(file, header, index, method.offset, {});
       std::optional<CleanupCaptureContext> captures;
@@ -414,7 +426,30 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,
           input_budget,owner,modules_input,globals,inherited);
     };
-    auto proven = verify_input();
+    auto proven = [&] {
+      if (!private_class_entry) return verify_input();
+      // CleanupBody::Project detached only the verified cleanup handlers.
+      // Bind the original private-name window before editing any instruction.
+      TreeCheckBudget checked(input_budget);
+      const auto& proof = cleanup->Proof();
+      const auto candidates = proof.PrivateNames();
+      std::vector<analysis::PrivateInstallationSite> installations;
+      checked.Admit(candidates.size(), sizeof(analysis::PrivateInstallationSite));
+      installations.reserve(candidates.size());
+      checked.Admit(installations.capacity() - candidates.size(),
+          sizeof(analysis::PrivateInstallationSite));
+      for (const auto& candidate : candidates) {
+        checked.Step(1 + candidate.direct_domains.size());
+        const auto window = ReadPrivateNameWindow(
+            file, header, index, method.offset, candidate, checked.Remaining());
+        if (window && proof.CapturesPreserve(candidate, *window) &&
+            proof.EntryPreserves(candidate, *window) && proof.CapturesKeepNamesPrivate(candidate, *window))
+          installations.push_back({candidate.installation, candidate.creation});
+      }
+      // Missing premises are diagnosed by the common lifter at their real
+      // instruction. This draft never falls back to a synthetic prefix.
+      return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, checked.Remaining(), installations);
+    }();
     std::optional<RecordPrefixGap> prefix;
     if (auto* error = std::get_if<FunctionInputFailure>(&proven)) {
       if (auto* failure = std::get_if<analysis::SemanticProofFailure>(&error->cause)) {
@@ -427,7 +462,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         failure->work_units += method.code->instruction_bytes;
       }
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
-          module_cleanup && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
+          module_cleanup && !private_class_entry && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
         const auto window = site ? ReadPrivateNameWindow(file,header,index,method.offset,*site,{bytes,budget.work})
                                  : std::nullopt;
