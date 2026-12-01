@@ -206,6 +206,13 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
       const UseId use = operands[static_cast<std::uint32_t>(frame.next)];
       check = {frame.operation, EvaluationObligation::kUse, use, {}};
       Require(use.value < graph.uses.size());
+      // A certified native initializer owns its base. This wire does not
+      // observe the completed literal or read its later snapshot binding.
+      if (graph.uses[use.value].role == OperandRole::kBase && IsLiteralDefinition(op.operation) &&
+          placement_at(frame.operation.value).kind == EvaluationKind::kInitializer) {
+        ++frame.next;
+        continue;
+      }
       // Operand ownership can include a store whose result is the operand's
       // existing SSA value. Follow the same evaluation edge as the forest.
       auto source = EvaluationProducer(graph, plan, use);
