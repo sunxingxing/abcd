@@ -8,6 +8,13 @@ namespace abcd::source {
 struct SelectionRegion;
 struct EvaluationUses;
 class ClassKeyOperands;
+// The literal plan owns these events through the aggregate expression.
+// Staged definitions retain their own events until an outer interval checks them.
+inline bool LocalLiteralMember(const EvaluationPlan& plan, analysis::OpId id) {
+  const auto kind = plan.operations[id.value].kind;
+  return kind == EvaluationKind::kNestedLiteral ||
+      (kind == EvaluationKind::kInitializer && !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id));
+}
 // Memoized unique consumer ancestry ending at a predicate or a phi arm.
 // Only the candidate expression view follows the assignment occurrence of a
 // predicate snapshot, reaches a phi input or follows a verified module guard

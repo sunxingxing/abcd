@@ -694,6 +694,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     return reaches_argument;
   };
+  const auto argument_literal_member = [&](OpId id, std::optional<ValueId> enclosing_value) {
+    // The existing argument route needs the whole conditional expression to
+    // retain its saved callee. Keep the established lowering elsewhere.
+    return LocalLiteralMember(evaluation, id) && enclosing_value && nested_argument(*enclosing_value);
+  };
   const auto path = [&](std::optional<ControlId> at, EdgeId entry,
                         std::optional<ValueId> enclosing_value) -> std::optional<Path> {
     const auto original_entry = entry;
@@ -734,7 +739,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           for(std::uint32_t j=0;j<header.op_count;++j) {
             budget.Step();const OpId id{header.first_op.value+j};const auto& op=graph.ops[id.value];
             const auto kind=evaluation.operations[id.value].kind;
-            if(op.life!=ValueLife::kLive || id==later.branch || kind==EvaluationKind::kAlias || kind==EvaluationKind::kElidedPure)continue;
+            if (op.life != ValueLife::kLive || id == later.branch || kind == EvaluationKind::kAlias ||
+                kind == EvaluationKind::kElidedPure || argument_literal_member(id, enclosing_value)) continue;
             if (!predicate_contains(id)) return {};
           }
           const auto use=value_uses[current->merged.value];
@@ -793,6 +799,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           const auto& placement = evaluation.operations[id];
           if (placement.kind == EvaluationKind::kInline ||
               placement.kind == EvaluationKind::kPredicateSnapshot ||
+              argument_literal_member(OpId{id}, enclosing_value) ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
           // A saved operand may precede this selection, including the member
           // read of a call whose argument is selected here. Preserve its exact
@@ -926,6 +933,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // getter/coercion/exception sites before entering the selected arm.
     if (!BooleanEvaluation(graph, graph.uses[op.first_use.value].operand)) continue;
     const auto* unary = std::get_if<ValueUnary>(&graph.ops[producer->op.value].operation);
+    const auto continuation = node.next ? std::optional{control.nodes[node.next->value].block} : std::nullopt;
+    const auto enclosing_value = continuation && !multiple[continuation->value]
+        ? phis[continuation->value] : std::nullopt;
     RecoveryScratch sequence_scratch(budget);
     std::pmr::vector<ConditionPrefix> condition_prefixes(&sequence_scratch);
     std::size_t condition_count = 0, condition_block_count = 0, prefix_count = 0;
@@ -966,6 +976,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               const auto kind = evaluation.operations[id].kind;
               if (kind != EvaluationKind::kInline && kind != EvaluationKind::kPredicateSnapshot &&
                   kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
+                  !argument_literal_member(OpId{id}, enclosing_value) &&
                   !logical_left(OpId{id}, prefix.boolean) &&
                   !OwnedGuard(graph, evaluation, modules, id) && !pending_callee(OpId{id})) decision_closed = false;
             }
@@ -984,7 +995,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                 candidate_roots[id] == test_root;
             if (kind == EvaluationKind::kInline || kind == EvaluationKind::kAlias ||
                 kind == EvaluationKind::kElidedPure || OwnedGuard(graph, evaluation, modules, id) ||
-                argument_prefix || pending_callee(OpId{id})) continue;
+                argument_literal_member(OpId{id}, enclosing_value) || argument_prefix || pending_callee(OpId{id})) continue;
             if (!test_root || evaluation.argument_prefixes.Owns(OpId{id}) || !condition_root(OpId{id}) ||
                 !has_member_arguments()) {
               decision_closed = false;
@@ -1014,9 +1025,6 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // An unrecorded construction remains a proposal until full coverage and
     // movement have been proved by evaluation planning.
     const auto* replay = published.empty() ? nullptr : published[branch_id.value];
-    const auto continuation = node.next ? std::optional{control.nodes[node.next->value].block} : std::nullopt;
-    const auto enclosing_value = continuation && !multiple[continuation->value]
-        ? phis[continuation->value] : std::nullopt;
     const auto select_arm = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
       std::optional<UseId> expected;
       if (replay)

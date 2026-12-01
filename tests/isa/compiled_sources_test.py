@@ -199,6 +199,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_predicate_suffix(self):
   self.check_optional_call_fixture('phased_predicate_suffix')
 
+ def test_nested_literal_predicates(self):
+  self.check_optional_call_fixture('nested_literal_predicates')
+
  def test_phased_shared_optional_key_boundary(self):
   self.check_optional_call_fixture('phased_shared_optional_key')
 

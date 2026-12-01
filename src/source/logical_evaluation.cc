@@ -1712,9 +1712,7 @@ class Domain {
     // Its owned children/definitions have already been ordered by LiteralPlan;
     // counting them again would split that expression. Staged outer fields
     // remain distinct events, including after conversion to kInitializer.
-    const auto kind = plan_.operations[id.value].kind;
-    if (kind == EvaluationKind::kNestedLiteral ||
-        (kind == EvaluationKind::kInitializer && !IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id))) return 0;
+    if (LocalLiteralMember(plan_, id)) return 0;
     return Events(graph_.ops[id.value], plan_.operations[id.value]);
   }
   std::optional<OpId> Producer(UseId use) const {
