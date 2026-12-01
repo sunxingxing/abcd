@@ -1456,7 +1456,7 @@ class Domain {
           const bool literal = Object(*producer) && selections_.object_consumers[producer->value] == use;
           if (!base && (literal || placement.kind == EvaluationKind::kLogicalValue ||
               CrossLogicalInline(graph_, plan_, *producer) || FieldValue(graph_, plan_, *producer))) {
-            Require(index_.owners[id.value] && !consumed[producer->value]);
+            Require(OwnsOperands(id) && !consumed[producer->value]);
             const auto shape = DescribeEvaluation(op.operation);
             Require(shape && !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
                 !PredicateSnapshot(graph_, op, occurrence.operand));
@@ -1521,6 +1521,15 @@ class Domain {
     }
     std::reverse(index_.order.begin() + begin, index_.order.end());
   }
+  bool OwnsOperands(OpId owner) const {
+    if (index_.owners[owner.value]) return true;
+    if (!object_) return false;
+    // Follow the original eager expression to its stored field. An operand
+    // of that expression can join only a construction this domain owns.
+    const auto field = selections_.expressions[owner.value];
+    const auto allocation = field ? selections_.fields[field->value] : std::nullopt;
+    return allocation && index_.constructed[allocation->value];
+  }
   bool Candidate(OpId id, const OperandUse& occurrence, OpId producer, bool field) const {
     const auto& op = graph_.ops[id.value]; const auto& placement = plan_.operations[producer.value];
     const UseId input{static_cast<std::uint32_t>(&occurrence - graph_.uses.data())};
@@ -1531,7 +1540,7 @@ class Domain {
     const bool field_value = field &&
         (occurrence.role == OperandRole::kStoredValue || occurrence.role == OperandRole::kKey) &&
         graph_.ops[producer.value].block == op.block && placement.temporary == TemporaryReason::kEffectSnapshot;
-    return index_.owners[id.value] && placement.kind == EvaluationKind::kRoot &&
+    return OwnsOperands(id) && placement.kind == EvaluationKind::kRoot &&
         (placement.temporary == TemporaryReason::kCrossRegionValue || field_value ||
          (linear_ && placement.temporary == TemporaryReason::kEffectSnapshot)) && shape &&
         !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
