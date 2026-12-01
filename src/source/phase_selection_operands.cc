@@ -23,6 +23,7 @@
 #include "phase_composition.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
+#include "phi_copy_checks.h"
 #include "recovery_scratch.h"
 #include "reference_arguments.h"
 
@@ -1369,8 +1370,23 @@ class OperandSelections {
     return true;
   }
   void PhiReads(const SelectionRegion& region, auto record) {
-    for (const auto edge : {region.keep_input, region.evaluate_input})
-      if (edge) record(std::pair{region.merged, *edge});
+    for (const auto edge : {region.keep_input, region.evaluate_input}) {
+      if (!edge) continue;
+      if (!region.copy_arms) {
+        record(std::pair{region.merged, *edge});
+        continue;
+      }
+      const auto& bundles = plan_.phis->bundles;
+      const IncomingKey incoming{*edge};
+      const auto bundle = std::lower_bound(bundles.begin(), bundles.end(), incoming,
+          [&](const auto& item, const auto& key) { budget_.Step(); return IncomingLess(item.incoming, key); });
+      Require(bundle != bundles.end() && SameIncoming(bundle->incoming, incoming));
+      for (std::size_t i = bundle->first; i < std::size_t(bundle->first) + bundle->count; ++i) {
+        budget_.Step();
+        if (plan_.phis->projection[i] == PhiCopyUse::kRetained)
+          record(std::pair{plan_.phis->copies[i].destination, *edge});
+      }
+    }
     if (region.HasSharedInputs()) for (const auto& condition : region.conditions) {
       budget_.Step();
       if (condition.shared_input) record(std::pair{region.merged, *condition.shared_input});
@@ -1460,7 +1476,9 @@ class OperandSelections {
         budget_.Step(); owned[count++] = {operation, interval.begin, interval.begin};
       };
       PhiReads(region, [&](auto read) {
-        budget_.Step(); owned[count++] = {read, interval.call_prefix, interval.begin};
+        budget_.Step();
+        const auto owner = region.copy_arms ? std::optional{interval.begin} : interval.call_prefix;
+        owned[count++] = {read, owner, interval.begin};
       });
       add(entry.branch);
       if (const auto reference = arm_reference(entry, region)) owned[count++] = *reference;
@@ -1623,6 +1641,7 @@ class OperandSelections {
     const auto count = PredicatePrefix(region, execution, placement, dispatch);
     if (!count || !ArmScope(region, dispatch.value_or(execution), placement)) return {};
     PhaseSelectionOperand result{PhaseSelectionArm{*region.parent}, region.branch, region.merged, {}, {}, execution};
+    result.copy_arms = region.copy_arms;
     result.prefix_dispatch = dispatch;
     budget_.Array(result.prefix, *count); std::copy_n(prefix_.begin(), *count, result.prefix.begin());
     if (!ConditionPrefixes(region, result, placement, dispatch)) return {};

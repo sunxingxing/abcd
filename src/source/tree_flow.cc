@@ -1416,10 +1416,8 @@ class FlowCheck {
         conditional_tasks_[pending++] = {index, *flow_.expressions[branch.value], {}};
       }
       Require(current.consequent.has_value(), Error::kPlacement);
-      if (!current.copy_arms) {
-        arm(*current.consequent, consequent);
-        arm(current.right, alternate);
-      }
+      if (!current.copy_arms || !current.keep_input) arm(*current.consequent, consequent);
+      if (!current.copy_arms || !current.evaluate_input) arm(current.right, alternate);
       flow_.expressions[current.branch.value] = task.expression;
       if (!current.logical) flow_.conditional_operations[current.branch.value] = 1;
       if (current.logical && current.logical->shared_right) {
@@ -1469,9 +1467,9 @@ class FlowCheck {
   void LogicalEdges(const SelectionRegion& region, std::optional<SymbolId> target, ExprId left, ExprId right,
       StmtId parent, std::uint32_t child) {
     if (region.copy_arms) {
-      Require(region.keep_input && region.evaluate_input && !target, Error::kPlacement);
-      edges_->SelectCopies(*region.keep_input, region.merged, left);
-      edges_->SelectCopies(*region.evaluate_input, region.merged, right);
+      Require(!target, Error::kPlacement);
+      if (region.keep_input) edges_->SelectCopies(*region.keep_input, region.merged, left);
+      if (region.evaluate_input) edges_->SelectCopies(*region.evaluate_input, region.merged, right);
     } else {
       if (region.keep_input) edges_->Select(*region.keep_input, region.merged, target, left);
       if (region.evaluate_input) edges_->Select(*region.evaluate_input, region.merged, target, right);

@@ -776,13 +776,13 @@ class ForestBuilder {
       return result;
     };
     Require(region.arm_effects.empty() || (region.consequent && !region.logical), Error::kOwnership);
-    const auto right = region.copy_arms ? copy_arm(region.evaluate_input) :
+    const auto right = region.copy_arms && region.evaluate_input ? copy_arm(region.evaluate_input) :
         operand(region.logical && region.logical->shared_right ? *region.logical->shared_right :
             region.logical && !region.logical->keep_consequent ? *region.consequent : region.right);
     const auto expression = region.logical
         ? Add(LogicalExpr{region.logical->operation, left, right}, branch_origin)
         : region.consequent ? Add(ConditionalExpr{left,
-              arm(region.copy_arms ? copy_arm(region.keep_input) : operand(*region.consequent), true),
+              arm(region.copy_arms && region.keep_input ? copy_arm(region.keep_input) : operand(*region.consequent), true),
               arm(right, false)}, branch_origin)
         : Combine(Add(LogicalExpr{region.operation, left, right}, boolean_origin), branch_origin);
     if (region.logical) {

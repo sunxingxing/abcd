@@ -124,7 +124,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   std::vector<std::uint8_t> candidates, foreign;
   std::vector<OpId> queue;
   std::vector<Edge> edges;
-  struct PhiOwner { OpId branch; ValueId merged; };
+  struct PhiOwner { OpId branch; ValueId merged; bool copies; };
   std::vector<std::optional<OpId>> enclosures;
   std::vector<std::optional<PhiOwner>> phi_owners;
   budget.Array(enclosures, graph.ops.size()); budget.Array(phi_owners, graph.edges.size());
@@ -167,7 +167,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     budget.Step();
     for (const auto& condition : region.conditions) {
       budget.Step(); enclosures[roots[condition.branch.value].value] = region.branch;
-      if (condition.shared_input) phi_owners[condition.shared_input->value] = PhiOwner{region.branch, region.merged};
+      if (condition.shared_input) phi_owners[condition.shared_input->value] = PhiOwner{region.branch, region.merged, false};
     }
     for (const auto* arm : {&region.right, region.consequent ? &*region.consequent : nullptr}) {
       budget.Step(); if (!arm) continue;
@@ -176,7 +176,7 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
       if (origin) enclosures[roots[origin->op.value].value] = region.branch;
     }
     for (const auto input : {region.keep_input, region.evaluate_input}) {
-      budget.Step(); if (input) phi_owners[input->value] = PhiOwner{region.branch, region.merged};
+      budget.Step(); if (input) phi_owners[input->value] = PhiOwner{region.branch, region.merged, region.copy_arms};
     }
   }
   budget.Array(heads, graph.ops.size()); budget.Array(destinations, graph.ops.size());
@@ -216,7 +216,8 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     } else if (use.role == OperandRole::kPhiInput && use.incoming) {
       if (const auto* edge = std::get_if<EdgeId>(&*use.incoming)) {
         const auto& owner = phi_owners[edge->value];
-        if (owner && std::get<ValueId>(use.owner) == owner->merged) target = owner->branch;
+        // A verified copy arm executes every read in this original bundle.
+        if (owner && (owner->copies || std::get<ValueId>(use.owner) == owner->merged)) target = owner->branch;
       }
     }
     if (!target) { foreign[source.value] = 1; continue; }
@@ -284,6 +285,12 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     if (!HasOrderedEffect(graph.ops[i]) || pending[root.value] || !destinations[root.value] ||
         *destinations[root.value] == root) continue;
     ordered[destinations[root.value]->value] = 1;
+  }
+  for (const auto& region : regions) {
+    budget.Step();
+    // An inner decision can observe a pure private snapshot on each of its
+    // copied edges. Its assignment belongs to the taking path.
+    if (region.copy_arms && !region.complete_phi) ordered[region.branch.value] = 1;
   }
   std::size_t count = 0;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {

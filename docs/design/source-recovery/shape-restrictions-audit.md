@@ -6988,6 +6988,22 @@ check. Suspended elements work when the corridor verifies their original throw
 state. A suspended arm of a conditional operand still needs its own complete
 selection and continuation proof.
 
+## Nested conditional arms with original parallel copies (2026-12-01)
+
+A partial inner selection is eligible only through an enclosing selection
+that proves the complete arrival coverage. The original normal leaf edges
+retain their parallel-copy bundles. The emitter and tree verifier visit
+the same direct leaf bundles and delegate the other arms to their already
+checked inner selections. Predicate prefixes account for every retained
+read in the bundle.
+
+One destination may contribute only exceptional Phi reads while another
+supplies the argument. The existing operand ancestry can defer that
+auxiliary destination only after its live uses agree. The sparse per-value
+memo avoids rescanning its use chain. Competing ordinary observations still
+require separate proof. API 24 O0/O2 tests cover receiver and fault order,
+parallel-copy state, and three- and four-path conditional composition.
+
 ## Captured entry frames for independently read class members (2026-12-01)
 
 A normal family descendant already lends its proved creator's local frame
