@@ -116,17 +116,27 @@ class CloseReplay {
     }
     enclosing_ = dispatch_.Find(body_.instructions[input_.begin].offset);
     Replay(Route::kDone);
-    Require(end_ && (!enclosing_ || !Inside(Site(enclosing_->handler_pc))));
+    Require(end_.has_value());
     for (const auto route : {Route::kMissing, Route::kNull, Route::kObject, Route::kPrimitive,
              Route::kLookupError, Route::kCallError, Route::kNonCallable, Route::kStepError}) {
       Replay(route, rest_.has_value() && route != Route::kStepError);
     }
     CheckAccumulator();
-    IndexRegions();
+    // The first normal continuation is a live CFG destination. It can be
+    // physically beyond another arm. Only the instructions on the replayed
+    // close routes need to belong to this fold. Preserve a real jump when
+    // every surviving normal route reaches precisely that destination.
+    const bool detached = shared_exit_ && continuation_jump_ && last_ + 1 < *end_;
+    const auto fold_end = detached ? last_ + 1 : *end_;
+    if (enclosing_) {
+      const auto handler = Site(enclosing_->handler_pc);
+      Require(handler < input_.begin || handler >= fold_end);
+    }
+    IndexRegions(fold_end);
     memory_.Observe(regions_.size() * sizeof(std::size_t) +
         (changed_.size() + normal_writes_.size()) * sizeof(abc::RegisterId) +
         exit_differences_.size() * sizeof(ArrayCloseExitDifference) + restores_.size() * sizeof(ArrayCloseRestore));
-    ArrayCloseProof proof{*end_, {}, {}, {}, {}, {}};
+    ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt, {}, {}, {}, {}, {}};
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.removed_writes.assign(changed_.begin(), changed_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
@@ -245,7 +255,7 @@ class CloseReplay {
   }
   std::optional<std::size_t> Raise(abc::CodeOffset pc, Kind error) {
     const auto target = dispatch_.Find(pc);
-    if (target && Inside(Site(target->handler_pc))) {
+    if (target && target != enclosing_ && Inside(Site(target->handler_pc))) {
       Require(!raised_ && target->region.value < body_.tries.size() && target->handler.value < body_.handlers.size());
       const auto& region = body_.tries[target->region.value];
       Require(region.offset >= body_.instructions[input_.begin].offset &&
@@ -330,11 +340,14 @@ class CloseReplay {
       if (!end_ && i > input_.abrupt) end_ = i;
       if (end_ && i >= *end_) {
         Require(!raised_ && CompletionError() == Kind::kUnknown && event_ == CompletionEvent());
-        if (i != *end_) VerifyRetainedContinuation(i);
-        else AtExit(true);
+        if (i != *end_) {
+          shared_exit_ = false;
+          VerifyRetainedContinuation(i);
+        } else AtExit(true);
         return;
       }
       Require(Inside(i) && (i != input_.abrupt || abrupt) && visited_.insert(i).second);
+      last_ = std::max(last_, i);
       const auto& site = body_.instructions[i];
       const auto lifted = LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
       const auto* value = std::get_if<SemanticInstruction>(&lifted);
@@ -345,6 +358,7 @@ class CloseReplay {
         if (Truth(Unary(branch->predicate))) next = Site(branch->target);
       } else if (const auto* jump = std::get_if<JumpOperation>(&operation)) {
         next = Site(jump->target);
+        if (!abrupt && *next > input_.abrupt && (!end_ || *next == *end_)) continuation_jump_ = i;
       } else if (const auto* assignment = std::get_if<ScalarAssignment>(&operation)) {
         const auto* scalar = std::get_if<ScalarValue>(&assignment->expression);
         const auto* unary = std::get_if<UnaryExpression>(&assignment->expression);
@@ -429,15 +443,16 @@ class CloseReplay {
       }
     }
   }
-  void IndexRegions() {
+  void IndexRegions(std::size_t fold_end) {
     const auto begin = body_.instructions[input_.begin].offset;
-    const auto end = body_.instructions[*end_].offset;
+    const auto end = body_.instructions[fold_end].offset;
     auto span = std::lower_bound(dispatch_.spans.begin(), dispatch_.spans.end(), begin,
         [](const auto& item, auto pc) { return item.end <= pc; });
     for (; span != dispatch_.spans.end() && span->begin < end; ++span) {
       MethodTiming::Poll();
       const auto target = span->target;
-      if (!Inside(Site(target.handler_pc))) continue;
+      const auto handler = Site(target.handler_pc);
+      if (handler < input_.begin || handler >= fold_end) continue;
       Require(target.region.value < body_.tries.size());
       const auto& region = body_.tries[target.region.value];
       Require(region.offset >= begin && std::uint64_t(region.offset.value) + region.length <= end.value &&
@@ -464,6 +479,9 @@ class CloseReplay {
   std::pmr::set<ArrayCloseRestore> restores_;
   std::pmr::set<std::size_t> accumulator_exits_{&memory_};
   std::optional<std::size_t> end_;
+  std::optional<std::size_t> continuation_jump_;
+  std::size_t last_ = 0;
+  bool shared_exit_ = true;
   std::optional<DispatchTarget> enclosing_;
   Value acc_{Kind::kUnknown};
   Route route_ = Route::kDone;

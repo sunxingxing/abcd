@@ -52,6 +52,7 @@ struct PatternMatch {
   std::pmr::vector<ResultBinding> live_result_candidates;
   std::vector<ArrayCloseExitDifference> close_exit_differences;
   std::size_t close = 0;
+  std::optional<std::size_t> continuation;
   std::optional<std::size_t> rest;
 };
 
@@ -608,6 +609,15 @@ class PatternParser {
     for (const auto& difference : proof->exit_differences) Use(difference.slot);
     match.close_exit_differences = std::move(proof->exit_differences);
     match.regions.insert(match.regions.end(), proof->regions.begin(), proof->regions.end());
+    if (proof->continuation_jump) {
+      const auto jump = *proof->continuation_jump;
+      const auto& exit = body_.instructions[jump];
+      Require(jump < proof->end && exit.branch_target &&
+          abc::GetControlTransfer(exit.decoded.opcode) == abc::ControlTransfer::kJump);
+      match.continuation = Site(*exit.branch_target);
+      Require(*match.continuation > proof->end);
+      match.kept.push_back(jump);
+    }
     next_ = proof->end;
   }
   analysis::DispatchTarget Target(Region region) const {
@@ -1143,7 +1153,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
         }();
         if (exits.observes_abrupt_write) continue;
         const auto& live = exits.live;
-        auto remaining_live = live[match.end];
+        auto remaining_live = live[match.continuation.value_or(match.end)];
         if (checked_replay) for (std::size_t r = 0; r < match.registers.size(); ++r) {
           const auto reg = match.registers[r];
           if (std::find(match.normal_writes.begin(), match.normal_writes.end(), reg) == match.normal_writes.end() ||
