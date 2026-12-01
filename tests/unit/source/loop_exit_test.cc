@@ -357,6 +357,57 @@ void ProjectedSharedExitContinuation() {
     }
   }
 }
+void PinnedExhaustionCrossingTwoLoops() {
+  enum class Premise { kPhysicalOwner, kCrossingOwner, kInternalEdge };
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer_head{0}, branch{1}, inner_head{2}, inner_latch{3},
+      outer_latch{4}, continuation{5}, prefix{6};
+  constexpr LoopId inner{0}, outer{1};
+  for (const auto length : {1U, 200U, 201U, 400U, 800U}) {
+    std::vector<ControlVertex> nodes(prefix.value + length);
+    std::vector<ControlLink> arcs;
+    std::optional<ControlArcId> exhaustion;
+    for (std::uint32_t i = 0; i < nodes.size(); ++i) {
+      auto& node = nodes[i];
+      node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+      const auto add = [&](ControlNodeId target) {
+        const auto slot = node.arc_count++;
+        arcs.push_back({{i}, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+      };
+      if (i == outer_head.value) { add(branch); add(continuation); }
+      else if (i == branch.value) { add(inner_head); add(outer_latch); }
+      else if (i == inner_head.value) {
+        add(inner_latch);
+        exhaustion = ControlArcId{static_cast<std::uint32_t>(arcs.size())};
+        add(prefix);
+      } else if (i == inner_latch.value) add(inner_head);
+      else if (i == outer_latch.value) add(outer_head);
+      else if (i == continuation.value) node.termination = ControlTermination::kAbrupt;
+      else add(i + 1 == nodes.size() ? continuation : ControlNodeId{i + 1});
+    }
+    std::vector<std::optional<EnclosingLoopExit>> crossings(arcs.size());
+    crossings[exhaustion->value] = EnclosingLoopExit{inner, outer};
+    const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+    for (const auto premise : {Premise::kPhysicalOwner, Premise::kCrossingOwner, Premise::kInternalEdge}) {
+      ControlLoopLayout layout;
+      layout.loops = {{inner_head, outer}, {outer_head, {}}};
+      layout.owners.resize(nodes.size());
+      for (const auto node : {outer_head, branch, outer_latch}) layout.owners[node.value] = outer;
+      for (const auto node : {inner_head, inner_latch}) layout.owners[node.value] = inner;
+      const LoopExitConstraint pinned{premise == Premise::kCrossingOwner ? outer_head : inner_head,
+          inner_head, premise == Premise::kInternalEdge ? Kind::kTaken : Kind::kFallthrough};
+      ControlQuota quota{{}};
+      bool refused = false;
+      try { ExtendLoopExitCorridors(graph, {&outer_head, 1}, layout, quota, {&pinned, 1}, crossings); }
+      catch (ControlError error) { test::Check(error == ControlError::kLoopExits); refused = true; }
+      test::Check(refused == (premise != Premise::kPhysicalOwner));
+      if (!refused) {
+        test::Check(layout.owners[inner_head.value] == inner);
+        test::Check(layout.owners[prefix.value] != inner && !layout.owners[continuation.value]);
+      }
+    }
+  }
+}
 void DominatedExitLoopChain() {
   constexpr ControlNodeId entry{0}, outer{1}, entry_test{2}, inner{3},
       inner_latch{4}, first_child{5}, child_latch{6}, outer_latch{7}, terminal{8};
@@ -645,6 +696,7 @@ int main(int argc, char** argv) {
   SharedExitCorridor(true);
   NestedSharedExitContinuation();
   ProjectedSharedExitContinuation();
+  PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();
   ProjectedExitLoopNesting();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";

@@ -144,9 +144,10 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto& cut = constraints[*c];
       if (edge.kind == cut.kind) {
         const auto loop = *headers[cut.header.value];
-        // A certified exit may enter another loop at its header. That
-        // destination can be retained even though it cannot be adopted here.
-        if (owner != loop || (target && encloses(loop, *target)) || forced[loop.value])
+        // The certificate names the loop that owns the original test. Its
+        // edge may also leave an enclosing loop. The wider crossing owner
+        // accounts for that exit below, without changing the test's owner.
+        if (loops.owners[edge.source.value] != loop || (target && encloses(loop, *target)) || forced[loop.value])
           throw ControlError::kLoopExits;
         forced[loop.value] = id;
       }
