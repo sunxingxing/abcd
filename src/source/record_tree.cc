@@ -52,10 +52,11 @@
 
 namespace abcd::source {
 namespace {
-void AppendCommentedMember(std::string& output, std::string_view source, std::size_t limit) {
+void AppendSourceComment(std::string& output, std::string_view source, std::size_t limit,
+                         std::string_view heading) {
   if (source.empty()) return;
   const auto start = output.size();
-  if (!start) output.append("// Recovered Ark class member bodies\n");
+  if (!start) output.append(heading);
   for (std::size_t first = 0, at = 0; at < source.size();) {
     const auto rest = source.substr(at);
     const std::size_t ending = rest.starts_with("\r\n") ? 2 : rest.starts_with('\n') || rest.starts_with('\r') ? 1 :
@@ -71,6 +72,46 @@ void AppendCommentedMember(std::string& output, std::string_view source, std::si
     }
     output.append(prefix).append(line);
     first = at = end;
+  }
+}
+
+// One prefix ends at the first retained conversion. A later key may observe
+// that conversion's user effects, so it cannot reuse the first prefix value.
+void AppendPrivateKeyInput(std::string& output, const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::MethodPosition entry, RouteInputIdentity identity,
+    const FileFunction& parent, const GlobalScope& scope, MethodElapsed& elapsed,
+    std::size_t limit, std::size_t scratch_bytes) {
+  if (!limit || !scratch_bytes || !parent.cleanup || !parent.record_prefix_gap ||
+      !parent.record_prefix_gap->class_signature) return;
+  const auto& gap = *parent.record_prefix_gap;
+  const auto members = parent.cleanup->Proof().PrivateMemberCreationsAt(gap.class_signature->ClassSite());
+  const PrivateMemberCreation* first = nullptr;
+  std::optional<abc::CodeOffset> conversion;
+  for (const auto& member : members) {
+    const auto* key = std::get_if<ComputedPrivateMemberKey>(&member.key);
+    if (key && key->conversion && (!conversion || *key->conversion < *conversion)) {
+      first = &member;
+      conversion = key->conversion;
+    }
+  }
+  if (!first) return;
+  MethodTiming timer(index.methods[entry.value].offset, elapsed);
+  MethodTiming::Checkpoint();
+  const auto budget = analysis::SemanticBudget{std::min(scratch_bytes, analysis::SemanticBudget{}.bytes)};
+  const auto ordinal = static_cast<std::size_t>(first - members.data());
+  auto prepared = VerifiedFunction::PreparePrivateKeyInput(file,header,index,entry,identity,parent,ordinal,&scope,budget);
+  const auto* verified = std::get_if<VerifiedFunction>(&prepared);
+  if (!verified || verified->AllocatedBytes() >= budget.bytes) return;
+  const auto room = budget.bytes - verified->AllocatedBytes();
+  std::ostringstream text;
+  const auto emitted = PrintFunctionTree(verified->Tree(),text,{std::min(limit,room/2)},
+      {room/2,budget.work},&scope,verified->Flow().original.get());
+  const auto* printed = std::get_if<PrintedFunction>(&emitted);
+  timer.Finish();
+  if (printed && !printed->incomplete) {
+    const auto heading = "// Recovered input for " + UnresolvedMemberKeyName(first->installation) +
+        " before ToPropertyKey at PC " + std::to_string(conversion->value) + "\n";
+    AppendSourceComment(output,text.view(),limit,heading);
   }
 }
 
@@ -191,7 +232,8 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       const auto printed = PrintPrivateClassMember(*verified,declared,text,
           {std::min(room,print_room/2)},{print_room/2,remaining.work});
       timer.Finish();
-      if (std::holds_alternative<PrintedFunction>(printed)) AppendCommentedMember(bodies,text.view(),limit-output.size());
+      if (std::holds_alternative<PrintedFunction>(printed))
+        AppendSourceComment(bodies,text.view(),limit-output.size(),"// Recovered Ark class member bodies\n");
     } catch (const MethodTimeout&) {
       // A recoverable member gap cannot discard the verified module prefix.
     }
@@ -476,12 +518,22 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
           std::min(budget.bytes, budget.output.bytes));
       const bool fields_published = gap_notice.size() != fields_begin;
+      const auto limit = std::min(budget.bytes, budget.output.bytes);
+      std::string key_inputs;
+      if (fields_published && gap_notice.size() < limit) {
+        auto key_scope = class_scope;
+        key_scope.module_enclosure = enclosure;
+        auto& elapsed = family ? family->members.front().function.Elapsed() : standalone_elapsed;
+        AppendPrivateKeyInput(key_inputs,file,header,index,entry,identity,*function,key_scope,elapsed,
+            limit-gap_notice.size(),budget.bytes-std::min(budget.bytes,gap_notice.capacity()));
+      }
       std::string bodies;
       if (record_gap->class_signature && classes && functions && function->cleanup)
         AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
             file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
-            std::min(budget.bytes,budget.output.bytes),budget.bytes,fields_published);
+            limit-key_inputs.size(),budget.bytes-std::min(budget.bytes,key_inputs.capacity()),fields_published);
       gap_notice += " */\n";
+      gap_notice += key_inputs;
       gap_notice += bodies;
       retain(gap_notice.capacity()+1);
     }

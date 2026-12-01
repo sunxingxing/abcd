@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · yocto-queue 计算键的转换输入（2026-12-01）
+
+- **共性原因。** record `98993` 的入口工作图在类环境分配 PC 44 截断。原私有名
+  证明仍保留 PC 57 的键转换和 PC 108 的成员安装，但部分发布此前缺其输入。
+  O0/O2 编译的简单取值和条件选键也只留下外部键义务。
+- **共用机制。** 借用原入口解码体和已核对的清理重抛，只投影首个已保留转换的
+  前置区间。闭合分支、入口值和捕获，再复用 `VerifiedFunction` 的值流、控制和
+  源码对应。工作体在原转换点返回待转换值，原 PC 仍由清理证明标注。入口图无需
+  重建。独立的值图和一次源码投影用于已被截去的区间，计入同一入口方法的时间。
+- **等价与反例。** O0/O2 夹具覆盖直接取键、条件两侧、字符串、符号、对象转换和
+  转换抛错，并验证区间外预存值继续保留缺口。用真实样本已发出的
+  `Symbol.iterator` 片段及成员重编，Ark O0/O2 各 93 项一致。替换全局
+  `Symbol` 后，查找、getter、字符串提示转换各一次，抛错继续中止模块加载。
+  9 项定向 Release CTest 通过。
+- **配对和边界。** 257 条记录仍为 245 完整、11 仅结构、1 部分。
+  245 份原完整源码字节相同，两种并发的 246 份文件及 23 阶段计数相同。
+  新增一次源码投影，关闭和端口求解次数未变。运行同时包含独立的迭代证明复用。
+  1/8 worker 用时 2.399/1.551 秒，峰值 RSS 48,267,264/65,372,160 字节。
+  键输入仍在注释中。完整类尚需转换和安装在真实模块位置的证明，以及
+  `enqueue` 对已发布外层 `Node` 绑定的精确回接。
+
+[设计](private-names.md#模块入口的部分发布) ·
+[部分源码](../../../artifacts/decompile/repo-dynamic-097-computed-key-input-final-1/sources/yocto-queue/index.mjs) ·
+[Ark 差分](../../../artifacts/decompile/repo-dynamic-097-computed-key-input-final-1/ark-key-input-compare.json) ·
+[配对计数](../../../artifacts/decompile/repo-dynamic-097-computed-key-input-final-1/compare.txt) ·
+[编译夹具](../../../tests/integration/private_record_prefix.py)
+
 ## 仓内动态语料 · yocto-queue 计算键成员正文（2026-12-01）
 
 - **共性原因。** 类归属证明已确认 PC 108 在同一 `Queue.prototype` 安装方法

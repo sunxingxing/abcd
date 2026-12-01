@@ -50,6 +50,11 @@ sources = {
   read()""") + "export { Hidden as default };\n",
     "dynamic_key": prefix + private_class.replace("read()", "get [globalThis.memberKey]()") +
                    "export { Hidden as default };\n",
+    "branched_key": prefix + private_class.replace("read()",
+        "get [globalThis.takeLeft ? globalThis.memberKey : globalThis.fallbackKey]()") +
+                    "export { Hidden as default };\n",
+    "incoming_key": prefix + "const incoming = globalThis.memberKey;\n" +
+                    private_class.replace("read()", "get [incoming]()") + "export { Hidden as default };\n",
     "signatures": prefix + private_class.replace("  read()", """  static async fetch(value) { return value; }
   defaulted(value = 7) { return value; }
   variadic(...values) { return values.length; }
@@ -117,22 +122,47 @@ def check_member_fragments(source, original, work, level, variant):
         members.append(line[3:])
     fragment = work / f"{original.stem}-fragment-{level}.mjs"
     key_binding = ""
-    if variant == "dynamic_key":
+    computed_key = variant in {"dynamic_key", "branched_key"}
+    if computed_key:
         key = re.search(r"get \[(\$key\d+)\]", "".join(members)).group(1)
-        key_binding = f"const {key} = globalThis.resolvedMemberKey;\n"
+        heading = re.search(rf"^// Recovered input for {re.escape(key)} before ToPropertyKey at PC \d+\n",
+                            source, re.MULTILINE)
+        assert heading, source
+        recovered = source[heading.end():source.index(marker)]
+        key_body = "".join(line[3:] for line in recovered.splitlines(keepends=True))
+        key_binding = f"const {key} = ({key_body})();\n"
     fragment.write_text(key_binding + "export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
     subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}", "--record-name=fragment",
                     f"--output={fragment.with_suffix('.abc')}", str(fragment)], check=True, timeout=30)
     runner = """import {pathToFileURL} from 'node:url';
 const variant = process.argv[2];
-const key = process.argv[3] === 'symbol' ? Symbol.for('chosen') : 'chosen';
-globalThis.memberKey = key;
-globalThis.resolvedMemberKey = key;
-const Class = (await import(pathToFileURL(process.argv[1]))).default;
+const [form, choice] = process.argv.slice(3);
+const computed = variant === 'dynamic_key' || variant === 'branched_key';
+const key = form === 'symbol' ? Symbol.for('chosen') : 'chosen';
+const trace = [];
+const operand = form === 'object' || form === 'throw' ? {
+  [Symbol.toPrimitive](hint) {
+    trace.push(hint);
+    if (form === 'throw') throw new Error('key conversion failed');
+    return key;
+  }
+} : key;
+Object.defineProperties(globalThis, {
+  memberKey: {get() { trace.push('left'); return operand; }},
+  fallbackKey: {get() { trace.push('right'); return operand; }},
+  takeLeft: {get() { trace.push('select'); return choice === 'left'; }}
+});
+let Class;
+try {
+  Class = (await import(pathToFileURL(process.argv[1]))).default;
+} catch (error) {
+  console.log(JSON.stringify([...trace, error.message]));
+  process.exit(0);
+}
 const own = variant === 'constructor' ? new Class(21) : new Class();
-const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, variant === 'dynamic_key' ? key : 'secret');
+const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, computed ? key : 'secret');
 const read = descriptor?.get ?? own.read;
-const trace = [read.call(own)];
+trace.push(read.call(own));
 try { trace.push(read.call({})); } catch (error) { trace.push(error.name); }
 if (variant === 'generator') {
   const iterator = own.items();
@@ -153,11 +183,20 @@ if (variant === 'field_actions') {
 }
 console.log(JSON.stringify(trace));
 """
-    for key_form in ("string", "symbol") if variant == "dynamic_key" else ("string",):
-        observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
-                                                variant, key_form], text=True, timeout=20)
-                        for path in (original, fragment)]
-        assert observations[0] == observations[1], observations
+    forms = ("string", "symbol", "object", "throw") if computed_key else ("string",)
+    for choice in ("left", "right") if variant == "branched_key" else ("left",):
+        for form in forms:
+            observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
+                                                    variant, form, choice], text=True, timeout=20)
+                            for path in (original, fragment)]
+            assert observations[0] == observations[1], observations
+            if computed_key:
+                trace = ["select"] if variant == "branched_key" else []
+                trace.append(choice)
+                if form in {"object", "throw"}:
+                    trace.append("string")
+                trace += ["key conversion failed"] if form == "throw" else [7, "TypeError"]
+                assert json.loads(observations[0]) == trace, observations
 
 
 def check_private_capture_slots(work):
@@ -250,9 +289,11 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert "  get secret();" in contents, contents
             if name == "accessors":
                 assert "  set secret($arg0);" in contents, contents
-            if name == "dynamic_key":
+            if name in {"dynamic_key", "branched_key", "incoming_key"}:
                 assert re.search(r"// get \[\$key\d+\]\(\)", contents), contents
                 assert "unresolved property key operand" in contents, contents
+            if name == "incoming_key":
+                assert "// Recovered input for" not in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:
                 expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
                 assert expected in contents, contents
@@ -277,7 +318,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             if name == "generator":
                 assert "// *items() {" in contents and "yield this.#field0" in contents, contents
             if name in {"closed", "field_actions", "getter", "getter_only", "accessors", "constructor",
-                        "phase_member", "generator", "dynamic_key"}:
+                        "phase_member", "generator", "dynamic_key", "branched_key"}:
                 assert "return this.#field0;" in contents, contents
                 check_member_fragments(contents, original, work, level, name)
             if name == "closed":
