@@ -648,7 +648,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     std::cout<<"recovery-boundary bytes="<<low<<" work="<<exact.work<<'\n';
     const auto gated=BuildExceptionFunctionDraft(graph,exceptions,evaluation,syntax,resolved);
     if(const auto* error=std::get_if<FunctionTreeFailure>(&gated))std::cerr<<"published builder error="<<unsigned(error->kind)<<'\n';
-    test::Check(!std::holds_alternative<FunctionTreeFailure>(gated));
+    const auto& published = std::get<ExceptionFunctionDraft>(gated);
+    test::Check(published.flow.has_value() &&
+        published.allocated_bytes - published.released_bytes == published.flow->RetainedBytes());
 #endif
     std::cout<<"verified common evaluation plan\n";
     }

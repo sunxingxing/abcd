@@ -33,6 +33,7 @@ namespace abcd::source {
 namespace {
 void VerifyRecoveryFlowInputs(const FunctionTree& tree,
     const OriginalFlow* original, TreeCheckBudget& budget) {
+  const auto active = budget.ActiveBytes();
   if (tree.class_inner) VerifyClassInnerScope(tree, budget);
   VerifyAllSwitchSyntax(tree, budget);
   if (original) {
@@ -46,6 +47,9 @@ void VerifyRecoveryFlowInputs(const FunctionTree& tree,
       VerifyParameterDefaultInput(tree, *original->parameter_defaults, budget);
   }
   if (tree.parameter_expressions) VerifyParameterExpressionTree(tree, budget);
+  // Validation returns no storage. Preserve its measured peak and work while
+  // returning scratch charges before constructing source flow or its indexes.
+  budget.Release(budget.ActiveBytes() - active);
 }
 }
 RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,

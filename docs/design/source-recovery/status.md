@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 初始协议校验的存活空间（2026-12-01）
+
+- **首个失败事实。** `performDelayedUpdate`（`136292`）的初始源码流已组装
+  321 个事件，追加边时只剩 3,301 字节，无法申请 5,120 字节。前面成功的
+  18 个 for-of/for-in 方法共将 3,269,465 字节临时源码流峰值当作家族存活
+  数据计费，实际校验结束即销毁完整临时图。
+- **统一机制。** for-of 与 for-in 的共同校验在调用内保留完整上限，调用方
+  只接收已执行工作量。树语义移交时返还已销毁的校验缓冲，下一阶段只和
+  已保留的流共同计费。源码流入参验证没有保留数据，按一次调用退役其临时
+  分配，同时保留原峰值。该方法其中一项真实入参校验用过 21,930 字节。
+- **等价与反例。** 19 项原生 Release 测试通过，覆盖原生迭代和枚举、共享
+  close、异常返回及等价 SDK 源码行为。真实编译夹具使用同一库和旧树/流对象
+  时，新加的持久费用断言失败。低于真实峰值的独立字节边界仍拒绝。
+- **8 worker 对照。** 398 份已发布源码逐字节一致，原记录状态不变。目标
+  0.596 → 0.681 秒，峰值 RSS 161,988,608 → 168,165,376 字节，实际 4 个
+  worker。目标多进行 413 次树调用、14 次源码流投影，匹配其余样本的 23 类
+  阶段计数一致。隔离统计中 `136292` 的初始源码流在 542,922 字节通过。
+- **后续。** `_GLOBAL` 中原方法已越过资源阻塞。下一条方法 `reviver`
+  （`120861`）在 PC 314 的 `NEWOBJAPPLY` 报 `CallPlanError::kArrayArguments`，
+  同一数组在 PC 303 的原生展开、PC 308 的属性读取与构造之间。记录仍为
+  1 拒绝、3 仅结构，继续核实该数组的真实观察与求值次序。
+
+[真实分配点](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-recovery-storage-trace.log) ·
+[前置方法的短时费用](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-protocol-peaks-trace.log) ·
+[8 worker 配对](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-protocolretire8-exact-matched.log) ·
+[原生测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-protocolretire-native-ctest.log) ·
+[费用断言基线](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-protocolretire-red-matched.log) ·
+[下一指令](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-reviver-instructions.log)
+
 ## 仓内动态语料 · 私有名安装移交值图（2026-12-01）
 
 - **首个缺失事实。** 原始环境分析能查到私有名安装，但源码准备只留下前缀和

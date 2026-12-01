@@ -539,7 +539,8 @@ class TreeBuilder {
         if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
         Fail(Error::kSemantics,*error,TreeObligation::kForOfRecovery);
       }
-      const auto& proof=std::get<TreeStorage>(verified);Admit(proof.bytes,1);Step(proof.work);
+      // Initial recovery checks its own peak and retains no projection graph.
+      Step(std::get<TreeStorage>(verified).work);
       return FinishFunction();
     }
     if(iteration_) {
@@ -573,7 +574,8 @@ class TreeBuilder {
         if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
         Fail(Error::kSemantics,*error,TreeObligation::kForInRecovery);
       }
-      const auto& proof=std::get<TreeStorage>(recovery);Admit(proof.bytes,1);Step(proof.work);
+      // The same initial protocol checker returns only completed work and peak.
+      Step(std::get<TreeStorage>(recovery).work);
       return FinishFunction();
     }
     if (forest_.recovery_stop) {
@@ -2994,7 +2996,9 @@ class TreeBuilder {
     Admit(semantics->allocated_bytes - storage->bytes, 1);
     Step(semantics->work);
     CheckCaptures(semantics->flow);
-    released_bytes_ += semantics->flow.released_bytes;
+    // Verification's peak was checked while its scratch was live. The
+    // protocol projection and caller now coexist only with the retained flow.
+    bytes_ += semantics->flow.released_bytes;
     flow_ = std::move(semantics->flow);
   }
 
