@@ -527,6 +527,93 @@ async function checkPostfixReferenceArguments() {
   }
 }
 
+function observePhasedPostfix(run, numeric, gate, fallback, fault) {
+  const events = [];
+  const marker = Error('postfix argument');
+  const step = event => { events.push(event); if (fault === event) throw marker; };
+  const target = {get key() { step('key'); return 'emit'; }};
+  Object.defineProperty(target, 'emit', {configurable: true, get() {
+    step('callee');
+    return function (...args) {
+      assert.equal(this, target);
+      step('invoke');
+      return args;
+    };
+  }});
+  const values = new Proxy({}, {get(_, key) { step(`index ${key}`); return key; }});
+  const input = {
+    get key() { step('select key'); return fallback ? undefined : 'key'; },
+    get left() { step('left'); return 'left'; },
+    get right() { step('right'); return 'right'; },
+    get high() { step('high'); return 'high'; },
+    get low() { step('low'); return 'low'; },
+    preflight() { step('preflight'); },
+    handle(error, savedCounter) {
+      assert.ok(error === marker || error instanceof TypeError);
+      step('catch');
+      return [error === marker ? 'marker' : error.name, savedCounter === counter ? 'initial' : savedCounter];
+    },
+  };
+  const counter = {[Symbol.toPrimitive]() {
+    step('coercion');
+    Object.defineProperty(target, 'emit', {value() { step('replacement'); }});
+    return numeric;
+  }};
+  try { return {events, result: run(target, values, input, counter, gate, fallback)}; }
+  catch (error) {
+    assert.ok(error === marker || error instanceof TypeError);
+    return {events, error: error === marker ? 'marker' : error.name};
+  }
+}
+
+async function checkPhasedPostfixReferenceArguments() {
+  const select = 'gate ? input.left : input.right';
+  const variants = [
+    {name: 'later-index', body: `return log.emit(${select}, values[counter++], counter);`},
+    {name: 'computed-nullish', body: `return log[log.key](input.key ?? fallback, values[counter--], counter);`},
+    {name: 'two-updates', body: `return log.emit(input.key || fallback, values[counter++], values[counter--], counter);`},
+    {name: 'earlier-index', body: `return log.emit(values[counter++], ${select});`},
+    {name: 'between-selections', body: `return log.emit(${select}, values[counter++], fallback ? input.high : input.low);`},
+    {name: 'post-try', outside: true, body: `return log.emit(${select}, values[counter++], counter);`},
+    {name: 'saved-before-reference', prefix: 'const previous = counter++;',
+      body: `return log.emit(${select}, values[previous], counter);`, observeCounter: true},
+    {name: 'different-catch-values', body: `return log.emit(${select}, values[counter++], input.high);`,
+      observeCounter: true, reject: true},
+  ];
+  for (const {name, body, outside, prefix = '', observeCounter, reject} of variants) {
+    const guarded = outside ? `try { input.preflight(); } catch (error) { input.handle(error); } ${body}` :
+      `try { ${prefix} ${body} } catch (error) { return input.handle(error${observeCounter ? ', counter' : ''}); }`;
+    const code = `export function run(log, values, input, counter, gate, fallback) { ${guarded} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    const source = join(root, `phased-postfix-${name}.js`);
+    writeFileSync(source, code);
+    for (const level of [0, 2]) {
+      const output = `${source}-O${level}`;
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      if (reject) {
+        assert.ok(!record?.source_complete, output);
+        assert.equal(record?.source_failure?.call_reference?.route?.gate, 4 /* kSplitCatch */,
+          `${output} ${JSON.stringify(record?.source_failure)}`);
+        continue;
+      }
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const numeric of [0, NaN, 4n, Symbol('non-numeric')]) for (const gate of [false, true])
+        for (const fallback of [false, true]) {
+          const {events} = observePhasedPostfix(original, numeric, gate, fallback);
+          for (const fault of [undefined, ...new Set(events.filter(event => event !== 'catch'))])
+            assert.deepEqual(observePhasedPostfix(run, numeric, gate, fallback, fault),
+              observePhasedPostfix(original, numeric, gate, fallback, fault), `${output} ${gate} ${fallback} ${fault}`);
+        }
+    }
+  }
+}
+
 const leftSelection = 'left.node?.group?.id';
 const rightSelection = 'right.node?.id';
 const predicate = `${leftSelection} === ${rightSelection}`;
@@ -681,6 +768,7 @@ async function checkNestedShortCircuitDecision() {
 }
 
 try {
+  await checkPhasedPostfixReferenceArguments();
   await checkNestedShortCircuitDecision();
   await checkSequentialSelections();
   await checkPostfixReferenceArguments();
