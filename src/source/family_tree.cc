@@ -918,7 +918,7 @@ class FamilyTrees {
       std::optional<ScopedNormalPlans> normal_plans;
       std::optional<ScopedPhasedEvaluationCheck> phased_check;
       if (normal) normal_plans.emplace(normal, &*normal_control);
-      else phased_check.emplace(*checked_phased);
+      else phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
       Account(evaluation);
       evaluation_charge.bytes = evaluation.allocated_bytes;
       const auto verify_deferred = [&] {
@@ -1011,6 +1011,7 @@ class FamilyTrees {
             // A census failure never authorizes deletion. The control owner must
             // first prove that its certified exhaustion suffix was misplaced.
             Admit(failure->allocated_bytes,1); Step(failure->work);
+            phased_check.reset();
             const auto before = phase->Phases().AllocatedBytes();
             auto retried = phase->RetryIteratorContinuation(*failure->tree->census,left_);
             if (const auto* error = std::get_if<ForOfPlacementFailure>(&retried)) {
@@ -1036,9 +1037,8 @@ class FamilyTrees {
                   &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(std::move(rebuilt));
               Account(replacement.Plan());
-              phased_check.reset();
               *checked_phased = std::move(replacement);
-              phased_check.emplace(*checked_phased);
+              phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
               left_.bytes += evaluation_charge.bytes;
               evaluation_charge.bytes = evaluation.allocated_bytes;
               verify_deferred();
