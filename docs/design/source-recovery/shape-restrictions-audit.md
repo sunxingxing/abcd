@@ -7149,8 +7149,11 @@ Only the complete operand interval advances the parent array cursor. The
 reverse lookup is built on demand over selection ordinals. Tests exercise
 nullish, and/or, multiple fields, and 200, 201, 400 and 800 operands. A
 value that is only tested without a keep edge needs the independent
-snapshot proof for those observations. Unrelated branches, escapes and
-observable events retain their own execution owners.
+snapshot proof for those observations. The same checked array operand
+also supplies a local ownership seed for the shared-phi truth projection.
+That projection still requires the original complete truth partition and
+exact retained incoming use. Unrelated branches, escapes and observable
+events retain their own execution owners.
 
 ## Exception scope of an incoming phi expression (2026-11-24)
 

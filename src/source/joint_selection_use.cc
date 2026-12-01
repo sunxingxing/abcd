@@ -230,6 +230,15 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
   std::vector<std::optional<Owner>> roots;
   if (!published) {
     budget.Array(roots,graph.values.size());
+    if (const auto* arrays = ArrayInitializations(plan)) {
+      // The exact selected operand is a local evaluation consumer. Its
+      // incoming tested-and-kept values can use the same joint proof as a
+      // standalone selection. The array still verifies every occurrence.
+      for (const auto occurrence : arrays->selection_order) {
+        budget.Step();
+        if (const auto input = SelectedArrayInput(plan, occurrence)) roots[input->value] = JointLocalOwner{};
+      }
+    }
     const auto retained = budget.ActiveBytes();
     std::vector<std::optional<ValueId>> parents;
     std::vector<ValueId> path;
