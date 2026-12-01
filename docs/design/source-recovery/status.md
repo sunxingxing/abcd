@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 原始操作数索引的峰值与留存（2026-12-01）
+
+- **首个失败事实。** 方法 `109287` 的树上有 43 个操作、3 个工作块。进入
+  原始对应校验时只剩 12,029 字节。此前各成功成员散射索引后已经销毁了旧操作数数组，
+  家族长期占用仍累计旧数组容量。普通和分相树语义都走这个操作数索引。
+- **共用机制。** 继续用现有 `IndexOriginalInputs` 的稳定线性散射。原数组被新索引
+  替换后立即归还费用，保留新数组和两者并存的峰值。前一阶段扩容也检查旧新缓冲
+  同时存活的成本。原始使用位置、归属、控制流和异常校验均未变化。
+- **等价和反例。** 3 项 Release 定向测试通过。索引测试覆盖 0、1、200、201、400、
+  800 个交错输入，核对每个表达式范围、原使用 ID、结果与访问顺序。换回旧对象
+  在留存字节断言失败。扩容只容得下目标而容不下两份缓冲时保持资源拒绝。
+- **8 worker 对照。** 45 文件的 398 份既有源码逐字节一致。目标外 44 个输入的
+  23 类阶段计数一致。真实目标从 1,661 次树构造推进到 1,769 次；本次导出
+  0.801 → 0.777 秒，峰值 RSS 176,226,304 → 175,259,648 字节，实际 4 worker。
+  当前主线候选的目标清单与隔离候选完全一致。
+- **后续。** 方法 `109287` 的构造预算 33,252 → 3,401,604 字节并通过。
+  record `98078` 仍拒绝，首次到达打印并报告 `TreePrintError::kUnsupportedContext`。
+
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-original-input-release8-matched.log) ·
+[定向测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-original-input-release-tests.log) ·
+[旧实现失败](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-original-input-release-red.log) ·
+[方法语义验证](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-original-input-release-probe.log)
+
 ## 外部动态语料 · f0975 分相原始输入的销毁归还（2026-12-01）
 
 - **共性原因。** 类成员准备阶段已经准入分相方法的原始异常流、寄存器 SSA 和

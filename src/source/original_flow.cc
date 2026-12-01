@@ -206,8 +206,10 @@ void RecordOriginalInput(OriginalFlow& original,const analysis::ValueOperand& op
     const auto capacity=original.inputs.capacity();
     RequireTree(capacity<=std::numeric_limits<std::size_t>::max()/2,TreeStructureError::kResourceLimit);
     const auto next=capacity?capacity*2:1;
-    budget.Admit(next-capacity,sizeof(OriginalInput));original.inputs.reserve(next);
+    // Both buffers coexist while reserve moves the verified occurrences.
+    budget.Admit(next,sizeof(OriginalInput));original.inputs.reserve(next);
     budget.Admit(original.inputs.capacity()-next,sizeof(OriginalInput));
+    budget.Release(capacity*sizeof(OriginalInput));
   }
   original.inputs.push_back({expression,operand,resolved,occurrence});
 }
@@ -221,7 +223,10 @@ void IndexOriginalInputs(OriginalFlow& original,TreeCheckBudget& budget) {
   for(const auto& input:original.inputs) {
     budget.Step();auto& range=original.input_ranges[input.expression.value];sorted[range.first+range.count++]=input;
   }
+  const auto old_capacity=original.inputs.capacity();
   original.inputs=std::move(sorted);
+  // Only the indexed buffer survives in the original correspondence.
+  budget.Release(old_capacity*sizeof(OriginalInput));
 }
 void CheckOriginalFlow(const FunctionTree& tree,const OriginalFlow& original) {
   RequireTree(original.identity==tree.identity&&original.method==tree.method&&
