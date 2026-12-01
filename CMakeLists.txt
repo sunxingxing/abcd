@@ -4236,6 +4236,10 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_lexical_exits.mjs
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        add_test(NAME nested_phi_copy_arms_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_phi_copy_arms.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
         add_test(NAME short_circuit_reference_prefix_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/short_circuit_reference_prefix.mjs
           $<TARGET_FILE:abc_structure>

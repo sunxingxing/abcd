@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <map>
 
 #include "../analysis/value_edits.h"
 #include "checked_read_event.h"
@@ -197,6 +198,25 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   for (const auto& edge : graph.edges) {
     budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value];
   }
+  RecoveryScratch arm_scratch(budget);
+  const auto by_value = [&](ValueId left, ValueId right) { budget.Step(); return left < right; };
+  std::pmr::map<ValueId, bool, decltype(by_value)> exception_consumers(by_value, &arm_scratch);
+  const auto exception_only = [&](ValueId value) {
+    const auto [memo, fresh] = exception_consumers.try_emplace(value, false);
+    if (!fresh) return memo->second;
+    bool seen = false;
+    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
+      budget.Step();
+      const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+      if (use.role != OperandRole::kPhiInput || !edge ||
+          graph.edges[edge->value].kind != FlowEdgeKind::kException) return false;
+      seen = true;
+    }
+    memo->second = seen;
+    return seen;
+  };
   for (const auto& bundle : evaluation.phis->bundles) {
     budget.Step(); const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
     if (!edge) continue;
@@ -208,20 +228,23 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (evaluation.phase_prefix_domain != PhasePrefixDomain::kSelection ||
         copies[edge->value] < 2 || graph.edges[edge->value].kind == FlowEdgeKind::kException) continue;
     const auto& ancestry = references();
-    // An argument may observe one destination while later code observes the
-    // others. The ancestry census chooses the operand, and the arm's entire
-    // original bundle stays executable. A conflict remains a statement path.
-    for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
-      budget.Step();
-      if (evaluation.phis->projection[i] != PhiCopyUse::kRetained) continue;
-      const auto value = evaluation.phis->copies[i].destination;
-      if (!ancestry.value_roots[value.value]) continue;
-      if (inputs[edge->value]) {
-        inputs[edge->value].reset();
-        break;
+    // A leaf carries the complete original bundle. If two destinations lead
+    // to member arguments, a value exclusively read on exception ports is an
+    // auxiliary copy of this leaf. It stays in the same schedule.
+    const auto choose = [&](bool normal_only) -> std::pair<std::optional<UseId>, bool> {
+      std::optional<UseId> selected;
+      for (std::size_t i = bundle.first; i < std::size_t(bundle.first) + bundle.count; ++i) {
+        budget.Step();
+        if (evaluation.phis->projection[i] != PhiCopyUse::kRetained) continue;
+        const auto value = evaluation.phis->copies[i].destination;
+        if (!ancestry.value_roots[value.value] || (normal_only && exception_only(value))) continue;
+        if (selected) return {{}, true};
+        selected = evaluation.phis->inputs[i];
       }
-      inputs[edge->value] = evaluation.phis->inputs[i];
-    }
+      return {selected, false};
+    };
+    const auto [selected, conflict] = choose(false);
+    inputs[edge->value] = conflict ? choose(true).first : selected;
     if (inputs[edge->value]) {
       const auto value = std::get<ValueId>(graph.uses[inputs[edge->value]->value].owner);
       const auto writes = std::any_of(bundle.schedule.steps.begin(), bundle.schedule.steps.end(),
@@ -339,7 +362,6 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return Arm{tail, edge, SelectionSnapshot{*retained}, *merged, {}, 1, pure};
   };
   std::vector<OpId> phi_roots;
-  RecoveryScratch arm_scratch(budget);
   std::pmr::vector<OpId> arm_effects(&arm_scratch);
   std::pmr::vector<OpId> copy_sources(&arm_scratch);
   const bool expanded_prefix = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection;
@@ -404,7 +426,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // predicate prefix (its tested value), executed exactly once here.
         const auto index = header_regions[at.value] - 1; const auto& inner = result[index];
         const auto into = inner.evaluate_input ? inner.evaluate_input : inner.keep_input;
-        if (inner.parent || inner.prefix_parent || inner.copy_arms || !into) return {};
+        if (inner.parent || inner.prefix_parent || !into) return {};
         // A nested selection may be an eager operand of the arm's final
         // producer. Propose the dependency through its sole canonical use.
         // The operand and Reference proofs still own the original effects.
@@ -776,6 +798,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   budget.Admit(candidate_bound, sizeof(SelectionRegion)); result.reserve(candidate_bound);
   budget.Admit(result.capacity() - candidate_bound, sizeof(SelectionRegion));
   std::vector<std::size_t> arm_prefixes;
+  bool incomplete_copy_arm = false;
   const auto consider = [&](std::size_t b, bool nest, bool with_immediates = false) {
     budget.Step(); const WorkBlockId header_id{static_cast<std::uint32_t>(b)};
     const auto& phase = graph.phases[b];
@@ -851,9 +874,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     SelectionRegion region{TreeLogical::kOr, predicate->op, branch, yes->merged, *condition,
         no->value, header_id, yes->tail, no->tail, join, yes->edge, no->edge};
     region.consequent = yes->value;
-    region.copy_arms = copies[yes->edge.value] > 1 || copies[no->edge.value] > 1;
-    if (region.copy_arms && (nest || !yes->pure || !no->pure || yes->child || no->child ||
-        leaves != uses[yes->merged.value] || yes_leaves != yes->leaves)) return;
+    const auto copies_arm = [&](const Arm& side) {
+      return side.child ? result[*side.child].copy_arms : copies[side.edge.value] > 1;
+    };
+    region.copy_arms = copies_arm(*yes) || copies_arm(*no);
+    if (region.copy_arms && (!yes->pure || !no->pure || yes_leaves != yes->leaves)) return;
     // A saved argument's own dependency closure can contain a candidate
     // selection with discarded effects. General field/argument reachability
     // does not identify this first-use route or justify changing its placement.
@@ -875,6 +900,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // A link of `a?.b?.c` covers only part of the shared join; it stands only
     // as a nested child of the selection that covers the rest.
     region.complete_phi = uses[yes->merged.value] == leaves;
+    incomplete_copy_arm |= region.copy_arms && !region.complete_phi;
     if (effect_count) {
       budget.Array(region.condition_effect_candidates, effect_count);
       std::size_t written = 0;
@@ -906,7 +932,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) consider(b, false);
   // Close predicate selections before enclosing decisions, using graph postorder
   // rather than physical block order. Inner phis remain independent values.
-  bool needs_prefixes = false;
+  bool needs_prefixes = incomplete_copy_arm;
   std::size_t existing = 0;  // Initial candidates were indexed in header order.
   for (std::size_t b = 0; b < graph.blocks.size() && !needs_prefixes; ++b) {
     budget.Step(); const auto& phase = graph.phases[b]; const auto& block = graph.blocks[b];
