@@ -1,0 +1,41 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates-O0.abc",
+   "sha256": "d96827accd592a9efb0849f6e9fdce6d95f078082625d0c3fb6199b8163e25d0",
+   "source": "tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates.js",
+   "source_sha256": "2f321ce58ba59cbd0200c071b06f6493268e8caa89ec50c197394cffa0cf8cc3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=nested_literal_predicates/nested-literal-predicates",
+    "--source-file=nested-literal-predicates.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates-O0.abc",
+    "tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates-O2.abc",
+   "sha256": "44407491181db1447135c640fb9f9d8f7a1a54292aeea701894d647f8f7eb930",
+   "source": "tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates.js",
+   "source_sha256": "2f321ce58ba59cbd0200c071b06f6493268e8caa89ec50c197394cffa0cf8cc3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=nested_literal_predicates/nested-literal-predicates",
+    "--source-file=nested-literal-predicates.js",
+    "--opt-level=2",
+    "--output=tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates-O2.abc",
+    "tests/fixtures/isa/nested_literal_predicates/nested-literal-predicates.js"
+   ]
+  }
+ ]
+}
