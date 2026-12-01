@@ -459,7 +459,7 @@ class Construction {
     return evaluation_ && IsMemberReceiver(g_, *evaluation_, g_.uses[use.value]);
   }
   std::optional<ValueId> SelectedInput(UseId use, OpId array) {
-    if (!evaluation_ || g_.phases.empty()) return {};
+    if (!evaluation_) return {};
     const auto resolved = ResolveEvaluationOperand(*evaluation_, g_.uses[use.value].operand);
     const auto* input = std::get_if<ValueId>(&resolved);
     if (!input) return {};

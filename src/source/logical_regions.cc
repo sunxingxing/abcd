@@ -364,7 +364,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& used = value_uses[value.value];
     if (used.multiple || !used.use) return false;
     const auto& sole = graph.uses[used.use->value];
-    if (references.Contains(sole)) return true;
+    if (SelectedArrayInput(evaluation, *used.use) == value || references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
     if (!decider) return false;
     const auto& consumer = graph.ops[decider->value];

@@ -97,6 +97,11 @@ SelectionConsumer FindSelectionConsumer(const ValueProgram& graph, const Selecti
       return refuse(SelectionExitReason::kCrossBlock, *use);
     if (logical_left && *use != graph.ops[logical_left->boolean.value].first_use)
       return refuse(SelectionExitReason::kProtocolRole, *use);
+    // Spread's source is an eager read only in a checked private array.
+    if (evaluation && SelectedArrayInput(*evaluation, *use) == region.merged) {
+      result.use = use;
+      continue;
+    }
     const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
     if (!shape || occurrence.role == OperandRole::kReceiver) return refuse(SelectionExitReason::kProtocolRole, *use);
     const bool snapshot = evaluation ? shape->NeedsSnapshot(*evaluation, *owner, occurrence.role) :

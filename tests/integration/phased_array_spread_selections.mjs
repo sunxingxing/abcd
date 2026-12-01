@@ -69,7 +69,7 @@ async function decompile(source, name, level, api = 12) {
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
     `--record-name=${name}`, `--opt-level=${level}`, `--output=${abc}`, source]);
   const output = join(directory, label);
-  execFileSync(structure, [abc, output, '--value-source', '--debug-artifacts']);
+  execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
   const [record] = records.filter(record => record.source_status !== 2);
   assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
@@ -126,6 +126,7 @@ async function observeOrdinary(run, absent, fault) {
   const input = {
     get prefix() { event('prefix'); return 5; },
     get list() {
+      event('list');
       readState();
       return absent === null ? items : absent === 'first' ? undefined : null;
     },
@@ -140,6 +141,8 @@ async function observeOrdinary(run, absent, fault) {
           event('first');
           return absent === 'first' ? undefined : {
             get second() { event('second'); return absent === 'second' ? null : items; },
+            get label() { event('label'); return 'selected element'; },
+            [Symbol.iterator]() { event('first iterator'); return items[Symbol.iterator](); },
           };
         },
       };
@@ -207,6 +210,15 @@ function observeFields(run, value, fault) {
 }
 
 try {
+  const lateSpreads = {
+    twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',
+    multipleLateSpreads: '[...items, ...input.state?.first?.second, ...(input.list ?? other), ...input.state?.first]',
+    optionalAfterSpread: '[...items, ...input.state?.first?.second]',
+    conditionalAfterSpread: '[...items, ...(value ? input.list : other)]',
+    nullishAfterSpread: '[...items, ...(input.list ?? other)]',
+    logicalAfterSpread: '[...items, ...(input.list || other)]',
+    selectedElementBetweenSpreads: '[...items, input.state?.first?.label, ...(input.list ?? other), input.prefix]',
+  };
   const ordinary = {
     optionalChain: 'receiver.send(...input.state?.first?.second?.map(finish))',
     computedMember: 'receiver[input.key](...input.state?.first?.second)',
@@ -228,17 +240,18 @@ try {
     lateConvertPrefix: 'receiver.send(input.prefix, ...items.convert(input.state?.first?.second ?? other))',
     lateConvertArray: '[...items.convert(input.state?.first?.second ?? other)]',
   };
-  for (const [name, expression] of Object.entries({...ordinary, ...lateConversions})) {
+  for (const [name, expression] of Object.entries({...ordinary, ...lateConversions, ...lateSpreads})) {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(receiver, input, value, items, other, finish) {
       return ${expression};
     }`);
     const original = (await import(pathToFileURL(source))).run;
     const conversions = Object.hasOwn(lateConversions, name);
-    for (const api of conversions ? [12, 18] : [12]) for (const level of [0, 2]) {
+    const apis = conversions || Object.hasOwn(lateSpreads, name) ? [12, 18] : [12];
+    for (const api of apis) for (const level of [0, 2]) {
       const emitted = await decompile(source, name, level, api);
       const faults = [null, 'callee', 'prefix', 'key', 'coerce key', 'state', 'first',
-        'second', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call'];
+        'second', 'label', 'list', 'first iterator', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call'];
       if (conversions) faults.push('get convert', 'convert');
       for (const absent of [null, 'state', 'first', 'second']) {
         for (const fault of faults) {
