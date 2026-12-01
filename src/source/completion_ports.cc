@@ -450,7 +450,10 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   for (std::size_t i = 1; i < out.entries.size(); ++i) {
     q.Step(); Need(out.entries[i-1].original.edge != out.entries[i].original.edge, Error::kEntry);
   }
-  Need(covered || std::ranges::any_of(refused.exits, [&](const auto& witness) {
+  // Legacy control can first refuse an ordinary multi-exit try elsewhere in
+  // the method. An independently checked nested acquisition still needs the
+  // same port analysis to compose the inner and outer close routes.
+  Need(covered || summary.has_nested_acquisition || std::ranges::any_of(refused.exits, [&](const auto& witness) {
     return ActivatesAbruptClose(graph, std::get<EdgeId>(witness.source), out.entries,
         [&](std::size_t steps) { q.Step(steps); });
   }), Error::kCoverage);

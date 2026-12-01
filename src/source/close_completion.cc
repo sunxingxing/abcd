@@ -171,7 +171,12 @@ class Proof {
           for(const auto node:range.ordinary) {
             q_.Step(1+std::bit_width(acquisitions.size()));
             auto it=std::lower_bound(acquisitions.begin(),acquisitions.end(),std::pair{node,0u});
-            for(;it!=acquisitions.end() && it->first==node;++it){q_.Step();if(it->second!=owner){nested[it->second]=1;nested[owner]=1;}}
+            for (; it != acquisitions.end() && it->first == node; ++it) {
+              q_.Step();
+              if (it->second == owner) continue;
+              nested[it->second] = nested[owner] = 1;
+              out.has_nested_acquisition |= ownerships[r].state == CloseProofState::kVerified;
+            }
           }
         }
         derived&=body;
@@ -686,7 +691,8 @@ std::variant<std::uint64_t, CloseCompletionFailure> CheckSummary(
   if(expected.method!=supplied.method || expected.revision!=supplied.revision || expected.cfg_revision!=supplied.cfg_revision ||
       expected.replay!=supplied.replay || expected.entries.size()!=supplied.entries.size() ||
       expected.regions.size()!=supplied.regions.size() || expected.iterations.size()!=supplied.iterations.size() ||
-      expected.mixed_advances.size()!=supplied.mixed_advances.size())
+      expected.mixed_advances.size()!=supplied.mixed_advances.size() ||
+      expected.has_nested_acquisition!=supplied.has_nested_acquisition)
     return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
   for(std::size_t i=0;i<expected.mixed_advances.size();++i) {
     if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};

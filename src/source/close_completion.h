@@ -143,6 +143,9 @@ struct CloseCompletionSummary {
   analysis::CompletionReplay replay=analysis::CompletionReplay::kAwaits;
   std::vector<CloseIterationBoundary> iterations; // Indexed by IteratorProtocolId.
   std::vector<MixedIteratorAdvance> mixed_advances;
+  // A different protocol's acquisition is ordinary code in a verified loop
+  // body. This requests port analysis and grants no close ownership.
+  bool has_nested_acquisition = false;
 };
 // Built and independently checked against the same frozen original inputs.
 // Port projection borrows the summary; the matched port certificate keeps
