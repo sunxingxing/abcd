@@ -11,12 +11,16 @@ void Step(SemanticBudget& budget, std::uint64_t work) {
   budget.work -= work;
 }
 }
-bool CallerExits::operator()(OpId op, SemanticBudget& budget) {
+const ValueHandler* CallerExits::LocalHandler(OpId op, SemanticBudget& budget) const {
   Step(budget, std::bit_width(graph_.exceptional_exits.size()) + 1);
   const auto exit = std::lower_bound(graph_.exceptional_exits.begin(), graph_.exceptional_exits.end(), op,
       [](const auto& item, OpId wanted) { return item.op < wanted; });
-  if (exit == graph_.exceptional_exits.end() || exit->op != op || !exit->handler) return true;
-  return ForHandler(*exit->handler, budget);
+  return exit != graph_.exceptional_exits.end() && exit->op == op && exit->handler ? &*exit->handler : nullptr;
+}
+
+bool CallerExits::operator()(OpId op, SemanticBudget& budget) {
+  const auto* handler = LocalHandler(op, budget);
+  return !handler || ForHandler(*handler, budget);
 }
 
 bool CallerExits::AllLocalHandlersForward(SemanticBudget& budget) {

@@ -33,6 +33,13 @@ using namespace analysis;
 void Require(bool ok) {
   if (!ok) throw EvaluationError::kOwnership;
 }
+std::optional<OpId> ObjectInstallationOwner(const ValueProgram& graph,
+    std::span<const std::optional<OpId>> owners, std::size_t operation) {
+  if (owners.empty() || !owners[operation]) return {};
+  const auto owner = *owners[operation];
+  if (std::holds_alternative<ValueObjectAllocation>(graph.ops[owner.value].operation)) return owner;
+  return {};
+}
 // The source forest is functional. Inline operands, native selected arms and
 // verified guards retain their original parents; a staged definition itself
 // stays a boundary until the complete field interval has been checked.
@@ -64,9 +71,12 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     const auto v = std::get<ValueId>(o);
     return phi_owners[v.value];
   };
+  const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const auto& p = plan.operations[i];
+    if (p.kind == EvaluationKind::kMemberProjection)
+      parent[i] = ObjectInstallationOwner(graph, member_owners, i);
     if ((p.kind == EvaluationKind::kInline ||
          p.kind == EvaluationKind::kNestedLiteral ||
          p.kind == EvaluationKind::kPhiInput ||
@@ -385,6 +395,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
     budget.Step();
     checked_roots[candidate.call.value] = 0;
   }
+  const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId id{static_cast<std::uint32_t>(i)};
@@ -397,6 +408,10 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
         kind == EvaluationKind::kCellGuard ||
         kind == EvaluationKind::kGuardedCellRead ||
         kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure)
+      continue;
+    // The member verifier already owns home, creation and install inputs.
+    // Its original throw is still checked against the field's catch above.
+    if (kind == EvaluationKind::kMemberProjection && ObjectInstallationOwner(graph, member_owners, i))
       continue;
     const auto shape = DescribeEvaluation(op.operation);
     if (!shape || shape->Count() != op.use_count) {
@@ -559,6 +574,7 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
       }
     }
   }
+  const auto member_owners = EvaluationMemberOwners(plan);
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     budget.Step();
     const auto& use = graph.uses[i];
@@ -573,6 +589,7 @@ LiteralFieldCandidates IndexLiteralFieldCandidates(const ValueProgram& graph,
     const auto* origin =
         v ? std::get_if<OpResult>(&graph.values[v->value].origin) : nullptr;
     if (!origin || !allocations[origin->op.value]) continue;
+    if (owner && IsPrivateMemberReceiverUse(member_owners, *owner, origin->op, use.role)) continue;
     if (owner && fields[owner->value] == origin->op &&
         use.role == OperandRole::kBase && graph.ops[owner->value].first_use.value == i)
       continue;

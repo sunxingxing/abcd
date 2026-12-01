@@ -76,6 +76,10 @@ class PhaseCorridors {
   bool SameCatch(analysis::OpId producer, analysis::OpId root);
   // Compare selected dispatch of original throw events, including uncaught exits.
   bool SameDispatch(analysis::OpId producer, analysis::OpId root) const;
+  bool HasLocalHandler(analysis::OpId op) const {
+    const auto exit = exits_[op.value];
+    return exit && graph_.exceptional_exits[*exit].handler.has_value();
+  }
   bool HasCatchCopies(analysis::OpId operation) const;
   // Whether the current expression surface can carry this suspension. The
   // caller still proves its original execution order, uses and dispatch.

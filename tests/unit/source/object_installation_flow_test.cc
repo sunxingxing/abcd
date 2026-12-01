@@ -102,6 +102,10 @@ std::uint64_t Run(std::uint32_t count) {
   fixture.Run();
   Check(!fixture.flow.object_installation_contexts[0]);
   fixture.flow.property_initializers[1] = action;
+  fixture.flow.property_initializers[1]->exceptions.thrown = FlowPoint{0};
+  fixture.Run();
+  Check(!fixture.flow.object_installation_contexts[0]);
+  fixture.flow.property_initializers[1] = action;
   fixture.flow.property_initializers[1]->exceptions.finalizer = FlowPoint{0};
   fixture.Run();
   Check(!fixture.flow.object_installation_contexts[0]);

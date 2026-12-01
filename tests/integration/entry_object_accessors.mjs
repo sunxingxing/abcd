@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createContext, runInContext } from "node:vm";
 
-const [decompiler, compiler] = process.argv.slice(2);
+const [decompiler, compiler, build] = process.argv.slice(2);
 const moduleSource = `
 let stored = 1;
 export const box = {
@@ -47,6 +46,29 @@ export function conditionalMixed(holder, flag, select, left, right) {
     ? { get id() { return this.type; }, type: -1, params: [left()] }
     : { get id() { return this.type; }, type: -2, params: [right()] });
 }
+export function caughtMixed(holder, fallback, first, item, suffix) {
+  try {
+    return holder.read({message: {
+      get id() { return this.type; },
+      type: -1,
+      params: [first, "start:" + item?.label + suffix],
+      tail: 7
+    }});
+  } catch (error) {
+    return fallback(error);
+  }
+}
+export function caughtPair(holder, fallback, flag, left, right) {
+  try {
+    return holder.read({
+      get id() { return this.marker; },
+      set id(next) { this.marker = next; },
+      marker: flag ? left() : right()
+    });
+  } catch (error) {
+    return fallback(error);
+  }
+}
 export function defaultedBox(start = 7) {
   return {
     get value() { return this.stored; },
@@ -80,7 +102,68 @@ function descriptors(box, hasReadonly) {
   return value;
 }
 
-function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed, defaultedBox }) {
+function verifyCaught(caughtMixed, caughtPair) {
+  for (const hasValue of [false, true])
+  for (const fault of [undefined, "load", "label", "coerce", "invoke"]) {
+    const trace = [];
+    const marker = new Error("literal argument failure");
+    const visit = event => { trace.push(event); if (event === fault) throw marker; };
+    const holder = {get read() {
+      visit("load");
+      return function({message}) {
+        visit("invoke");
+        assert.equal(this, holder);
+        assert.deepEqual(Object.keys(message), ["id", "type", "params", "tail"]);
+        assert.equal(Object.getOwnPropertyDescriptor(message, "id").get.name, "get id");
+        assert.equal(message.id, -1);
+        return message.params;
+      };
+    }};
+    const item = hasValue ? {get label() {
+      visit("label");
+      Object.defineProperty(holder, "read", {value() { assert.fail("member was loaded again"); }});
+      return { [Symbol.toPrimitive]() { visit("coerce"); return "label"; } };
+    }} : null;
+    const path = hasValue ? ["load", "label", "coerce", "invoke"] : ["load", "invoke"];
+    const result = caughtMixed(holder, error => {
+      assert.equal(error, marker);
+      trace.push("catch");
+      return "caught";
+    }, 42, item, "!");
+    if (path.includes(fault)) {
+      assert.equal(result, "caught");
+      assert.deepEqual(trace, [...path.slice(0, path.indexOf(fault) + 1), "catch"]);
+    } else {
+      assert.deepEqual(result, [42, hasValue ? "start:label!" : "start:undefined!"]);
+      assert.deepEqual(trace, path);
+    }
+  }
+  for (const flag of [false, true]) {
+    const marker = new Error("conditional field failure");
+    let invoked = 0;
+    const holder = {read(value) { ++invoked; return value; }};
+    const impossible = () => assert.fail("unselected branch executed");
+    for (const fails of [false, true]) {
+      const selected = () => { if (fails) throw marker; return 26; };
+      const result = caughtPair(holder, error => error,
+        flag, flag ? selected : impossible, flag ? impossible : selected);
+      if (fails) assert.equal(result, marker);
+      else {
+        assert.equal(result.id, 26);
+        result.id = 43;
+        assert.equal(result.marker, 43);
+        const id = Object.getOwnPropertyDescriptor(result, "id");
+        assert.equal(id.enumerable && id.configurable, true);
+        assert.equal(id.set.name, "set id");
+      }
+    }
+    assert.equal(invoked, 1);
+  }
+}
+
+function verifyModule({ box, initialized, replacement, mixed, inlineMixed, conditionalMixed,
+  caughtMixed, caughtPair, defaultedBox }) {
+  verifyCaught(caughtMixed, caughtPair);
   assert.equal(initialized, 12);
   const value = descriptors(box, true);
   const other = { head: 7 };
@@ -201,7 +284,7 @@ function verifyScript(source) {
   assert.equal(box.readonly, 14);
 }
 
-const scratch = mkdtempSync(join(tmpdir(), "abcd-entry-object-accessors-"));
+const scratch = mkdtempSync(join(build, "abcd-entry-object-accessors-"));
 try {
   verifyModule(await import(`data:text/javascript,${encodeURIComponent(moduleSource)}`));
   verifyScript(scriptSource);
@@ -214,7 +297,7 @@ try {
       const mode = kind === "module" ? ["--module"] : [];
       execFileSync(compiler, [...mode, "--merge-abc", `--opt-level=${level}`,
         "--extension=js", `--record-name=${kind}`, `--output=${abc}`, input]);
-      execFileSync(decompiler, [abc, output, "--value-source"]);
+      execFileSync(decompiler, [abc, output, "--value-source", "--debug-artifacts", "--workers", "8"]);
       const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_complete);
       assert.ok(record, JSON.stringify(records));
