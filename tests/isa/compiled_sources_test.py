@@ -205,6 +205,9 @@ class CompiledSources(unittest.TestCase):
  def test_retained_array_field_selections(self):
   self.check_optional_call_fixture('retained_array_field_selections')
 
+ def test_forwarded_effect_arms(self):
+  self.check_optional_call_fixture('forwarded_effect_arms')
+
  def test_phased_shared_optional_key_boundary(self):
   self.check_optional_call_fixture('phased_shared_optional_key')
 

@@ -865,13 +865,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     return NormalExpressionRoot(op, evaluation.operations[id.value]) &&
         graph.values[op.result->value].domain.IsLanguage() && ordered_event(id);
   };
-  const auto arm_sequence = [&](const Path& arm, UseId input, std::pmr::vector<OpId>& roots) {
+  const auto arm_sequence = [&](const Path& arm, UseId input, bool forwards,
+                                std::pmr::vector<OpId>& roots) {
     if (arm.child || !arm.block || !arm.incoming) return false;
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[input.value].operand);
     const auto* value = std::get_if<ValueId>(&operand);
     const auto* producer = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-    if (!producer || evaluation.operations[producer->op.value].kind != EvaluationKind::kPhiInput ||
-        evaluation.operations[producer->op.value].consumer != input) return false;
+    if (!forwards && (!producer || evaluation.operations[producer->op.value].kind != EvaluationKind::kPhiInput ||
+        evaluation.operations[producer->op.value].consumer != input)) return false;
     // Walk the original linear arm, including split blocks. A branch, foreign
     // entry, or unrepresented exit has no execution order in a comma sequence.
     const auto walk = [&](const auto& visit) {
@@ -897,7 +898,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (!discarded(id)) return false;
           roots.push_back(id); return true;
         }) || roots.size() == start) return false;
-    roots.push_back(producer->op);
+    // A retained phi operand already has a value on the original edge. Only
+    // an arm-local result contributes a final expression to this effect proof.
+    if (!forwards) roots.push_back(producer->op);
     const auto sequence = std::span<const OpId>(roots).subspan(start);
     if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
     if (!expression_arms->CoversSequence(arm.entry, sequence)) return false;
@@ -907,7 +910,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           while (next < sequence.size() && !expression_arms->Owns(sequence[next], id)) ++next;
           return next < sequence.size();
         })) return false;
-    roots.pop_back();
+    if (!forwards) roots.pop_back();
     return true;
   };
   budget.Admit(control.nodes.size(), sizeof(SelectionRegion)); result.reserve(control.nodes.size());
@@ -1138,6 +1141,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto& test = graph.ops[producer->op.value];
       const bool keeps_logical_left = left && test.use_count == 1 &&
           SameValue(graph.uses[test.first_use.value].operand, *kept) && logical_left(left->op, producer->op);
+      const auto assignment = AssignmentProducer(evaluation, input);
+      const bool forwards = !assignment &&
+          (keeps_logical_left || retained(arm.block, value));
       const auto shared = arm.entry == taken->entry
           ? std::span<const SelectionCondition>(conditions).first(condition_count)
           : std::span<const SelectionCondition>{};
@@ -1146,10 +1152,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         // route can consume this value, directly or through another region.
         if (!proposed || !argument || (!joint_replay &&
             !references.Contains(graph.uses[argument->value]) && !nested_argument(merged)) ||
-            !arm_sequence(arm, input, arm_effects)) return {};
+            !arm_sequence(arm, input, forwards, arm_effects)) return {};
       }
-      if (AssignmentProducer(evaluation, input)) return SelectionAssignment{input};
-      if (keeps_logical_left || retained(arm.block, value)) return SelectionSnapshot{*kept};
+      if (assignment) return SelectionAssignment{input};
+      if (forwards) return SelectionSnapshot{*kept};
       return SelectionLeaf(value);
     };
     const auto consequent = operand(yes);

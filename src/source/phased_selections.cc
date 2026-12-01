@@ -325,17 +325,18 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       selection_dependencies = SelectionDependencies(graph, evaluation, references(), result, budget);
     return ((*selection_dependencies)[value.value] & demand) != 0;
   };
-  // An inert arm forwards an original available binding. Resolve verified
+  // An arm can forward an original available binding. Resolve verified
   // copy aliases once; preserve the first phi/catch materialization and
   // all authoritative exception edges instead of replaying its producer.
-  const auto inert = [&](std::optional<WorkBlockId> tail, EdgeId edge) -> std::optional<Arm> {
+  const auto forwarded = [&](std::optional<WorkBlockId> tail, EdgeId edge,
+                             bool pure = true) -> std::optional<Arm> {
     if (!inputs[edge.value]) return {};
     const auto& use = graph.uses[inputs[edge.value]->value];
     const auto* merged = std::get_if<ValueId>(&use.owner);
     const auto resolved = ResolveEvaluationOperand(evaluation, use.operand);
     const auto* retained = std::get_if<ValueId>(&resolved);
     if (!merged || !retained || !HasRetainedEvaluationValue(graph, evaluation, *retained)) return {};
-    return Arm{tail, edge, SelectionSnapshot{*retained}, *merged};
+    return Arm{tail, edge, SelectionSnapshot{*retained}, *merged, {}, 1, pure};
   };
   std::vector<OpId> phi_roots;
   RecoveryScratch arm_scratch(budget);
@@ -387,7 +388,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     phi_roots.clear();
     // Optimized code may leave an arm as only the branch edge into the join
     // (its register move was removed); it can forward an available value only.
-    if (copies[entry.value]) return inert(std::nullopt, entry);
+    if (copies[entry.value]) return forwarded(std::nullopt, entry);
     // Follow original normal edges only for candidate discovery, while
     // retaining every exception edge in the authoritative graph. Single-entry
     // tails stop at the first phi edge, merge, nested branch or catch entry;
@@ -577,9 +578,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (origin && evaluation.operations[origin->op.value].kind == EvaluationKind::kPhiInput &&
               evaluation.operations[origin->op.value].consumer == input)
             return Arm{at, edge, *result, *merged};
-          return inert(at, edge);
+          return forwarded(at, edge);
         }
-        if (retained_effect || (arm_effects.size() != first_effect && !producer) || phi_roots.size() > 1) return {};
+        const bool discarded_effects = arm_effects.size() != first_effect;
+        if (retained_effect || phi_roots.size() > 1 ||
+            (!producer && discarded_effects && !pending.empty())) return {};
         if (producer) {
           // Phased graphs keep register copies; a verified alias of the
           // producer's result is the same value on this edge.
@@ -590,7 +593,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             return {};
           return Arm{at, edge, *final, *merged, {}, 1, pure};
         }
-        return inert(at, edge);
+        // Discarded effects already own their ordered intervals. They do not
+        // need to produce the retained value that this edge forwards.
+        return forwarded(at, edge, !discarded_effects || pure);
       }
       at = graph.edges[edge.value].target;
     }
@@ -824,7 +829,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         auto& condition = conditions[proved];
         const EdgeId edge{graph.blocks[test.value].first_edge.value + (condition.shared_on_taken ? 0U : 1U)};
         if (copies[edge.value] != 1 || graph.edges[edge.value].target != graph.edges[shared.value].target) break;
-        const auto part = inert(std::nullopt, edge);
+        const auto part = forwarded(std::nullopt, edge);
         const auto* value = part ? std::get_if<SelectionSnapshot>(&part->value) : nullptr;
         if (!value || part->merged != yes->merged || value->value != snapshot->value) break;
         condition.shared_input = edge;
