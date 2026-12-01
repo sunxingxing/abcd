@@ -218,7 +218,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   if(!f.original||!f.original->iterations)return;
   const auto& raw=*f.original;const auto& native=*raw.iterations;
   Need(native.view.close_blocks.size()==raw.blocks.size()&&raw.phases.size()==raw.blocks.size()&&native.operations.size()==raw.operations.size()&&native.values.size()==raw.values.size()&&native.loops.size()==native.statements.size()&&native.view.loops.size()==native.loops.size());
-  Need(raw.canonical_values.size()==raw.values.size()&&native.bindings.size()==native.loops.size()&&native.close_members.size()==raw.phases.size()&&native.binding_values.size()==raw.values.size());
+  Need(raw.canonical_values.size()==raw.values.size()&&native.bindings.size()==native.loops.size()&&native.binding_values.size()==raw.values.size());
   VerifySinglePassRecovery(raw,native,f,budget);
   VerifyIteratorContinuationRecoveryFacts(raw,native,budget);
   if (native.view.continuations) {
@@ -235,6 +235,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   std::pmr::vector<std::optional<IteratorProtocolId>> handlers(raw.blocks.size(),{},&scratch);
   std::size_t raw_nodes=0;
   for(const auto& phase:raw.phases){budget.Step();raw_nodes=std::max(raw_nodes,std::size_t{phase.input.value}+1);}
+  Need(raw_nodes <= native.raw_close_members.size());
   std::pmr::vector<std::optional<WorkBlockId>> raw_blocks(raw_nodes,{},&scratch);
   for(std::uint32_t b=0;b<raw.phases.size();++b){budget.Step();const auto n=raw.phases[b].input.value;Need(!raw_blocks[n]);raw_blocks[n]=WorkBlockId{b};}
   const auto* certificate=native.view.completion_ports.get();
@@ -614,7 +615,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto* edge = std::get_if<CompletionEdge>(&port.outcome.exit);
     if (!edge || edge->source.value >= raw_blocks.size() || !raw_blocks[edge->source.value]) return;
     const auto block = *raw_blocks[edge->source.value];
-    const auto member = native.close_members[block.value];
+    const auto* member = raw.CloseMemberAt(block);
     const auto operation = raw.phases[block.value].operation;
     if (!member || member->protocol != port.protocol || member->role != CloseMemberRole::kCompletion ||
         !operation || operation->value >= exits.size() || !exits[operation->value]) return;
@@ -753,7 +754,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   // Retain close phases as typed protocol correspondence. No interior Catch
   // or VM result lends a fabricated source point or expression to a consumer.
   for(std::uint32_t b=0;b<raw.phases.size();++b){budget.Step();if(!native.view.close_blocks[b])continue;
-    Need(native.close_members[b]);const auto owner=native.close_members[b]->protocol;Need(owner.value<native.loops.size());
+    const auto* close = raw.CloseMemberAt({b});
+    Need(close && close->protocol.value < native.loops.size());
+    const auto owner = close->protocol;
     handlers[b]=owner;f.original_phases[b]=FlowIterationPhase{owner,WorkBlockId{b}};
   }
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){budget.Step();const auto& exit=raw.exceptional_exits[e];if(!exit.handler)continue;
@@ -763,15 +766,16 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     const auto block=raw.operations[exit.op.value].block;
     auto owner=handlers[exit.handler->entry.value];
     const bool relay=certificate && !native.view.forwarding.exits.empty() && native.view.forwarding.exits[e];
-    if(member && (owner || (relay && native.close_members[block.value]))) {
+    const auto* close = member && (owner || relay) ? raw.CloseMemberAt(block) : nullptr;
+    if (member && (owner || (relay && close))) {
       if(f.original_exceptions[e])continue;
-      Need(native.close_members[block.value]);
-      const auto source_owner=native.close_members[block.value]->protocol;
+      Need(close);
+      const auto source_owner = close->protocol;
       if(!certificate)Need(source_owner==owner);
       Need(source_owner.value<native.statements.size());const auto source_statement=native.statements[source_owner.value];
       const auto& source_port=*f.iterations[source_statement.value];const auto& source_close=f.iteration_closes[source_port.throw_close];
       std::optional<FlowPoint> before;auto thrown=source_close.thrown;auto kind=FlowIterationFailureKind::kPrivate;
-      switch(native.close_members[block.value]->role){
+      switch(close->role){
         case CloseMemberRole::kReturnRead:before=source_close.read;thrown=source_close.getter_error;kind=FlowIterationFailureKind::kCloseRead;break;
         case CloseMemberRole::kReturnCall:before=source_close.call;thrown=source_close.call_error;kind=FlowIterationFailureKind::kCloseCall;break;
         case CloseMemberRole::kResultCheck:before=source_close.check;thrown=source_close.primitive;kind=FlowIterationFailureKind::kCloseCheck;break;

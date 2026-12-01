@@ -320,7 +320,9 @@ struct OriginalIterations {
   ForOfEmissionView view;
   std::vector<ExprId> step_assignments, step_setup_assignments;
   ForOfEvents events;
-  std::vector<std::optional<OriginalCloseMember>> close_members;
+  // Indexed by original exception node. A work block refers to this row through
+  // its existing phase origin, including after projection changes block IDs.
+  std::vector<std::optional<OriginalCloseMember>> raw_close_members;
   std::vector<ForOfLoop> loops;
   std::vector<analysis::ValueId> input_values;
   std::vector<ForOfKeyPhi> phis;
@@ -385,6 +387,14 @@ struct OriginalFlow {
   std::vector<OriginalNumericUpdate> numeric_updates;
   std::vector<OriginalClassInitialization> class_initializations;
   OriginalIteratorStorage iterations;
+  [[nodiscard]] const OriginalCloseMember* CloseMemberAt(analysis::WorkBlockId block) const {
+    if (!iterations || block.value >= phases.size()) return nullptr;
+    const auto node = phases[block.value].input;
+    const auto& members = iterations->raw_close_members;
+    if (node.value >= members.size()) return nullptr;
+    const auto& member = members[node.value];
+    return member ? &*member : nullptr;
+  }
   std::optional<OriginalParameterDefaults> parameter_defaults;
   std::shared_ptr<const ParameterExpressionSource> parameter_expressions;
   std::vector<OriginalConcurrentNotification> notifications;

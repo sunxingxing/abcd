@@ -543,6 +543,31 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     auto semantic=VerifyExceptionTreeSemantics(graph,exceptions,evaluation,draft.tree,resolved);
     if(const auto* error=std::get_if<TreeSemanticError>(&semantic))std::cerr<<"for-of semantics error="<<unsigned(*error)<<'\n';
     auto sem=Take<TreeSemantics>(std::move(semantic),"for-of-original-flow");
+    const auto& original = *sem.flow.original;
+    test::Check(original.canonical_values == evaluation.for_of->identity.canonical);
+    auto forged_identities = evaluation;
+    auto changed_identity = std::make_shared<ForOfEvaluationPlan>(*evaluation.for_of);
+    const ValueId invalid{UINT32_MAX};
+    changed_identity->identity.canonical.front() = invalid;
+    forged_identities.for_of = std::move(changed_identity);
+    test::Check(std::holds_alternative<TreeSemanticError>(
+        VerifyExceptionTreeSemantics(graph, exceptions, forged_identities, draft.tree, resolved)));
+    std::optional<WorkBlockId> close_block, ordinary_block;
+    for (std::uint32_t b = 0; b < original.phases.size(); ++b) {
+      const auto* membership = original.CloseMemberAt({b});
+      test::Check((membership != nullptr) == (original.iterations->view.close_blocks[b] != 0));
+      if (membership) close_block = WorkBlockId{b};
+      else ordinary_block = WorkBlockId{b};
+    }
+    test::Check(close_block && ordinary_block);
+    auto projected = original;
+    std::swap(projected.phases[close_block->value].input, projected.phases[ordinary_block->value].input);
+    const auto* initial = original.CloseMemberAt(*close_block);
+    const auto* remapped = projected.CloseMemberAt(*ordinary_block);
+    test::Check(!projected.CloseMemberAt(*close_block) && remapped &&
+        remapped->protocol == initial->protocol && remapped->role == initial->role);
+    projected.phases[ordinary_block->value].input = {UINT32_MAX};
+    test::Check(!projected.CloseMemberAt(*ordinary_block));
 #ifdef ABCD_TEST_LOCAL_TRANSFER
     {
       auto changed=draft.tree;bool retargeted=false;

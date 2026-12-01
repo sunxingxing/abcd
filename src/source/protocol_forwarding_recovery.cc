@@ -94,7 +94,9 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
       else if(raw.iterations->view.close_blocks[d->entry.value]) {
         // A cleanup forward ending in a for-of body wrapper: the pending throw
         // enters that loop's throw close (its entry coverage is certified).
-        Need(raw.iterations->close_members[d->entry.value]);const auto owner=raw.iterations->close_members[d->entry.value]->protocol;
+        const auto* member = raw.CloseMemberAt(d->entry);
+        Need(member);
+        const auto owner = member->protocol;
         Need(owner.value<raw.iterations->statements.size());const auto statement=raw.iterations->statements[owner.value];
         Need(statement.value<flow.iterations.size() && flow.iterations[statement.value]);const auto& port=*flow.iterations[statement.value];
         Need(port.throw_close<flow.iteration_closes.size());targets[r]=flow.iteration_closes[port.throw_close].entry;ready.push_back(r);
@@ -113,7 +115,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
     else if(f.exits[e]) {
       const auto r=*f.exits[e];Need(exit.handler && targets[r.value]);
       const auto block=raw.operations[exit.op.value].block;
-      const auto& close=raw.iterations->close_members[block.value];
+      const auto* close = raw.CloseMemberAt(block);
       if(close && raw.iterations->view.completion_ports && flow.original_exceptions[e]) {
         // ForOfRecovery already checked the qualified completion route. A
         // bare handler lookup here would restart the destination iterator.
