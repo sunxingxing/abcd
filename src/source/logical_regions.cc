@@ -718,7 +718,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (graph.edges[entry.value].target != node.block || phis[node.block.value]) return {};
       if (node.arms) {
         if (effect_path || !selected[at->value]) return {};
-        auto child = *selected[at->value]; const auto* current = &result[child];
+        auto child = *selected[at->value];
+        const auto& first = result[child];
+        const auto* current = &first;
         std::optional<std::size_t> prefixes;
         auto following=node.next;
         if(following && control.nodes[following->value].block!=current->join)return {};
@@ -795,10 +797,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         if (region.parent || region.prefix_parent) return {};
         for (std::uint32_t i = 0; i < block.op_count; ++i) {
           budget.Step(); const auto id = block.first_op.value + i; const auto& op = graph.ops[id];
-          if (op.life != ValueLife::kLive || id == result[*selected[at->value]].branch.value) continue;
+          if (op.life != ValueLife::kLive || id == first.branch.value) continue;
           const auto& placement = evaluation.operations[id];
           if (placement.kind == EvaluationKind::kInline ||
               placement.kind == EvaluationKind::kPredicateSnapshot ||
+              logical_left(OpId{id}, first.boolean) ||
               argument_literal_member(OpId{id}, enclosing_value) ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
           // A saved operand may precede this selection, including the member
