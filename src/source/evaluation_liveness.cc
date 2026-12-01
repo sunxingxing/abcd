@@ -73,11 +73,39 @@ bool IsArrayCursorInput(const analysis::ValueProgram& graph,
          (use.role == OperandRole::kInput && std::holds_alternative<ValueUnary>(operation));
 }
 namespace {
-std::vector<analysis::OpId> GuardRecoveryReads(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+template <class Observe>
+void VisitGuardRecoveryReads(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    TreeCheckBudget& budget, const Observe& observe) {
   using namespace analysis;
-  std::vector<OpId> reads;
-  if (!plan.for_of || !plan.cells) return reads;
+  if (!plan.cells) return;
+  const auto retain = [&](OpId guard) {
+    if (const auto value = InitializedCellGuardInput(graph, *plan.cells, guard)) {
+      budget.Step();
+      observe(std::get<OpResult>(graph.values[value->value].origin).op);
+    }
+  };
+  // Uniform staging assigns a guarded load the catch-save ownership of its
+  // raw guard. The source can discharge that guard only if it preserves a
+  // physical carrier for the save and the checked GetValue. Identity and
+  // protocol copies do not own executable saves.
+  if (plan.exception_stage_domain == ExceptionStageDomain::kUniform && plan.exceptions &&
+      plan.phis && !plan.exceptions->slots.empty()) {
+    if (plan.exceptions->placements.size() != plan.phis->bundles.size())
+      throw EvaluationError::kOwnership;
+    for (std::size_t b = 0; b < plan.exceptions->placements.size(); ++b) {
+      budget.Step();
+      const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
+      if (!stage) continue;
+      if (stage->operation.value >= plan.operations.size()) throw EvaluationError::kOwnership;
+      if (plan.operations[stage->operation.value].kind != EvaluationKind::kCellGuard) continue;
+      const auto& bundle = plan.phis->bundles[b];
+      if (bundle.first > plan.phis->projection.size() ||
+          bundle.count > plan.phis->projection.size() - bundle.first) throw EvaluationError::kOwnership;
+      budget.Step(bundle.count);
+      if (StagedCopyCount(*plan.exceptions, *plan.phis, b)) retain(stage->operation);
+    }
+  }
+  if (!plan.for_of) return;
   // Native close recovery consumes a physical read to prove the excluded TDZ
   // edge's provenance and close context. These are proof observations, even
   // when no language consumer uses the value. Index the sealed close entries;
@@ -93,19 +121,13 @@ std::vector<analysis::OpId> GuardRecoveryReads(const analysis::ValueProgram& gra
   }
   budget.Step(phases.size() * std::bit_width(phases.size()));
   std::sort(phases.begin(), phases.end());
-  const auto capacity = plan.for_of->events.ports.size() + graph.exceptional_exits.size();
-  if (capacity < graph.exceptional_exits.size()) throw EvaluationError::kResourceLimit;
-  budget.Admit(capacity, sizeof(OpId));
-  reads.reserve(capacity);
-  budget.Admit(reads.capacity() - capacity, sizeof(OpId));
   for (const auto& port : plan.for_of->events.ports) {
     budget.Step(1 + std::bit_width(phases.size()));
     if (port.pending.kind != PendingCompletionKind::kThrow) continue;
     const auto found = std::lower_bound(phases.begin(), phases.end(), port.entry.source,
         [](const auto& item, ExceptionNodeId input) { return item.first < input; });
     if (found == phases.end() || found->first != port.entry.source) continue;
-    if (const auto value = InitializedCellGuardInput(graph, *plan.cells, found->second))
-      reads.push_back(std::get<OpResult>(graph.values[value->value].origin).op);
+    retain(found->second);
   }
   // A transparent cleanup can forward the guard failure before close entry.
   // Its sealed operation ownership identifies the handler independently of
@@ -118,10 +140,8 @@ std::vector<analysis::OpId> GuardRecoveryReads(const analysis::ValueProgram& gra
     const auto handler = *graph.input.sites[instruction.value];
     const auto& owner = plan.for_of->operations[handler.value];
     if (!owner || owner->role != ForOfRole::kForwarded) continue;
-    if (const auto value = InitializedCellGuardInput(graph, *plan.cells, exit.op))
-      reads.push_back(std::get<OpResult>(graph.values[value->value].origin).op);
+    retain(exit.op);
   }
-  return reads;
 }
 }  // namespace
 bool CanElideEvaluation(const analysis::ValueProgram& graph,
@@ -188,10 +208,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyElidedPureEvaluations(
         return Error::kOwnership;
     }
     TreeCheckBudget recovery({budget.bytes, work});
-    for (const auto read : GuardRecoveryReads(graph, plan, recovery)) {
-      recovery.Step();
-      if (plan.operations[read.value].kind == EvaluationKind::kElidedPure) return Error::kOwnership;
-    }
+    VisitGuardRecoveryReads(graph, plan, recovery, [&](OpId read) {
+      if (plan.operations[read.value].kind == EvaluationKind::kElidedPure) throw Error::kOwnership;
+    });
     work -= recovery.Work();
     if (plan.for_of) for (const auto& output : plan.for_of->outputs) {
       step();
@@ -265,7 +284,7 @@ std::variant<EvaluationLivenessCost, EvaluationFailure> ElidePureEvaluations(
           mark(result->op);
     };
     TreeCheckBudget recovery(left);
-    for (const auto read : GuardRecoveryReads(graph, plan, recovery)) { recovery.Step(); mark(read); }
+    VisitGuardRecoveryReads(graph, plan, recovery, mark);
     admit(recovery.Bytes(), 1);
     if (recovery.Work() > left.work) throw Error::kWorkLimit;
     left.work -= recovery.Work();

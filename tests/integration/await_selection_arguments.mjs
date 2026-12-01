@@ -52,6 +52,75 @@ const savedAwaitShapes = {
   laterRead: ['await supplier.next()', 'saved = supplier.after;'],
 };
 
+const guardedStoreShapes = {
+  guardedLateAwait: ['', 'observe.finish(await observe("after", read), read());'],
+  guardedEarlyAwait: ['observe.finish(await observe("first", read), read());', 'await observe("after", read);'],
+  guardedLiteral: ['', 'observe.finish({ with: read(), value: order?.next?.id === order?.prior?.id ? "a" : "b" });'],
+  guardedSelection: ['', 'observe.finish(await observe("after", read), order ? observe.left : observe.right);'],
+};
+const guardedStoreSources = Object.entries(guardedStoreShapes).map(([name, [first, last]]) => {
+  const beforeStore = first || 'observe("first", read);';
+  return `export async function ${name}(observe, order) {
+    let value = 17;
+    const read = () => value;
+    let state = 0;
+    try {
+      ${beforeStore}
+      state = 1;
+      value = 41;
+      state = 2;
+      ${last}
+      return [read(), state];
+    } catch (error) {
+      observe("caught", read);
+      return [read(), state, error];
+    }
+  }`;
+});
+
+async function observeGuardedStore(run, fault, flag) {
+  const error = new Error('original failure');
+  const events = [];
+  function note(name, ...values) {
+    events.push([name, ...values]);
+    if (name === fault) throw error;
+  }
+  function observe(name, read) {
+    note(name, read());
+    return {get then() {
+      note(`${name} then getter`, read());
+      return (resolve, reject) => {
+        events.push([`${name} resume`, read()]);
+        if (fault === `${name} reject`) reject(error);
+        else resolve(name);
+      };
+    }};
+  }
+  Object.defineProperties(observe, {
+    finish: {get() {
+      note('member getter');
+      return function (...args) {
+        assert.equal(this, observe);
+        note('member call', ...args);
+      };
+    }},
+    left: {get() { note('left'); return 'left'; }},
+    right: {get() { note('right'); return 'right'; }},
+  });
+  const order = flag ? {
+    get next() { note('next'); return {get id() { note('next id'); return 42; }}; },
+    get prior() { note('prior'); return {get id() { note('prior id'); return 42; }}; },
+  } : null;
+  try {
+    const result = await run(observe, order);
+    if (result.length === 3) assert.equal(result.pop(), error);
+    return {events, result};
+  } catch (thrown) {
+    assert.equal(thrown, error);
+    return {events, thrown: true};
+  }
+}
+
 async function observeSavedAwait(run, fault, gate) {
   const events = [];
   const original = new Error('original error');
@@ -199,6 +268,7 @@ async function observeAfterAwait(run, gate, value, failure) {
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-await-selection-arguments-'));
 let compared = 0;
 let resumedComparisons = 0;
+let guardedComparisons = 0;
 try {
   const savedAwait = Object.entries(savedStates).flatMap(([state, update]) =>
     Object.entries(savedAwaitShapes).map(([shape, [args, suffix]]) => ({name: `${state}_${shape}`, body: `
@@ -220,6 +290,7 @@ try {
       `export async function ${name}(root, flags, prior, key) { const gate = await prior(); ${body} }`),
     ...savedAwait.map(({name, body}) => `export async function ${name}(owner, supplier, value, fallback, gate) { ${body} }`),
     capturedAwait,
+    ...guardedStoreSources,
   ].join('\n');
   const input = join(scratch, 'await_selections.js');
   writeFileSync(input, source);
@@ -229,11 +300,20 @@ try {
     const out = join(scratch, `api${api}-O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
       `--opt-level=${level}`, `--output=${out}.abc`, input]);
-    execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+    execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
     const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const [record] = manifest.records.filter(row => row.source_status !== 2);
     assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
     const actual = await import(pathToFileURL(join(out, record.source)));
+    for (const name of Object.keys(guardedStoreShapes)) for (const flag of [false, true]) {
+      for (const fault of [undefined, 'first', 'first then getter', 'first reject', 'after',
+        'after then getter', 'after reject', 'member getter', 'member call', 'left', 'right',
+        'next', 'next id', 'prior', 'prior id', 'caught']) {
+        assert.deepEqual(await observeGuardedStore(actual[name], fault, flag),
+          await observeGuardedStore(expected[name], fault, flag), `${name}/${label}/${flag}/${fault}`);
+        guardedComparisons++;
+      }
+    }
     for (const {name} of savedAwait) for (const gate of [false, true]) {
       for (const fault of [undefined, 'before', 'left', 'right', 'callee getter', 'first argument',
         'next', 'next then', 'next reject', 'last', 'last then', 'last reject', 'call', 'after']) {
@@ -289,4 +369,5 @@ try {
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }
-console.log(`${compared} awaited selection argument and ${resumedComparisons} staged await comparisons`);
+console.log(`${compared} awaited selection argument, ${resumedComparisons} staged await and ` +
+  `${guardedComparisons} guarded lexical store comparisons`);
