@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 并发指令证据随源码树转交（2026-12-01）
+
+- **首个失败事实。** 仓内最早待修记录 `1104780` 的方法 `1105336`
+  在进入独立树语义校验前误报内存限制。源码树实际测得 23,744 字节，而构建
+  侧只记了 21,803 字节。源码准备已经准入的 `ConcurrentDirective` 持有
+  13,498 字节原始异步及模块请求证据，构建侧接管它时遗漏了这一项。
+- **共用机制。** 普通与分相树构建都使用 `ConcurrentDirective::AllocatedBytes`
+  核对这一所有权，单函数和家族将准备阶段的该项费用转交给树，包含保留同一
+  输入的重试。原始通知、异常、词法范围、模块请求和对应关系仍独立校验。
+  额度上限、图结构和求解算法均沿用既有实现。
+- **等价和反例。** Release 定向 6 项通过。用 SDK 编译 32 和 256 次局部值
+  拷贝的异步并发变体。O0 在旧对象重链时也报树校验内存限制，修复后和 O2
+  逐字节输出一致。同步并发、异常及通知反例继续通过既有回归。
+- **8 worker 对照。** 仓内源包 2,944 条清单，原 2,785 份源码逐字节一致，
+  `1666949` 由拒绝转为完整，`1104780` 和 `2320475` 推进到打印阶段。
+  `1666949` 的输出通过 Node 语法检查和 SDK O0/O2 重编。模块表、三个并发
+  函数的请求集合和通知校验均匹配。Ark Taskpool 尚未执行。峰值 RSS
+  282,935,296 → 281,100,288 字节，导出 34.737 → 34.919 秒。对照两侧使用
+  相同的文件读入和循环投影代码，只替换本次三个生产对象。构图增加 312 次，
+  关闭入口、关闭求解和端口求解次数相同。三条有变化的记录及八条对照的定向
+  复验完整复现整包的阶段计数差异。外部独立验证的 f0976 也以同一对二进制
+  恢复 `52178`，原 89 份源码逐字节一致，新源码散列与独立基线相同。
+- **后续。** `1104780` 已通过树语义，打印阶段仍报
+  `ConcurrentError::kRequestUses`。原并发注解保留请求 0，方法体直接读取
+  另外两个请求。SDK O0/O2 小样本表明不可达的导入引用可以恢复注解。
+  还须证明当前打印作用域的导入身份、请求集合及实际编译结果，再接入生产。
+
+[首个失败探针](../../../artifacts/decompile/repo-dynamic-1104780/traced2.log) ·
+[通过树语义的探针](../../../artifacts/decompile/repo-dynamic-1104780/charged.log) ·
+[整包 8 worker 对照](../../../artifacts/decompile/repo-dynamic-1104780/package-comparison.json) ·
+[仓内源码重编](../../../artifacts/decompile/repo-dynamic-1104780/accounting-validation.json) ·
+[阶段计数归因](../../../artifacts/decompile/repo-dynamic-1104780/phase-attribution.json) ·
+[定向测试](../../../artifacts/decompile/repo-dynamic-1104780/ctest.log) ·
+[旧对象反例](../../../artifacts/decompile/repo-dynamic-1104780/ctest-red.log) ·
+[外部恢复源码](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0976-concurrent8-parent/sources/entry/src/main/ets/query/ConcurrentQuery.mjs) ·
+[请求注解探针](../../../artifacts/decompile/repo-dynamic-1104780/request-witness-probe.json)
+
 ## 外部动态语料 · 内层迭代器耗尽与外层跳出（2026-12-01）
 
 - **首个失败事实。** f0976/51708 `CodeValuePltQuery` 的方法 `51959`

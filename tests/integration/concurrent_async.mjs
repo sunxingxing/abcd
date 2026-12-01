@@ -8,7 +8,28 @@ const dir=mkdtempSync(join(tmpdir(),'abcd-concurrent-async-'));
 const run=(exe,args,status=0)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:180000,maxBuffer:64*1024*1024});assert.ifError(p.error);assert.equal(p.status,status,p.stdout+'\n'+p.stderr);return p.stdout;};
 const inspect=file=>JSON.parse(run(probe,[file]));
 try {
- const out=join(dir,'out');run(structure,[join(fixture,'functions.abc'),out,'--value-source','--language-source']);
+ // O0 retains these register copies in the notification proof. The source
+ // tree eliminates them, but still owns the original async evidence.
+ let expectedCopies;
+ for (const count of [32, 256]) {
+  const input = join(dir, `copies-${count}.js`);
+  writeFileSync(input, 'export async function copied(value) {\n  "use concurrent";\n' +
+      '  let result = await value;\n' + '  result = result;\n'.repeat(count) + '  return result;\n}\n');
+  for (const level of [0, 2]) {
+   const abc = join(dir, `copies-${count}-o${level}.abc`);
+   run(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--record-name=copies',
+       `--output=${abc}`, input]);
+   const output = join(dir, `copies-${count}-o${level}`);
+   run(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+   const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+   assert.equal(record?.source_status, 0, JSON.stringify(record));
+   const source = readFileSync(join(output, record.source), 'utf8');
+   assert.match(source, /"use concurrent";/);
+   expectedCopies ??= source;
+   assert.equal(source, expectedCopies);
+  }
+ }
+ const out=join(dir,'out');run(structure,[join(fixture,'functions.abc'),out,'--value-source','--language-source','--workers','8']);
  const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
  assert.equal(record.source_status,0,JSON.stringify(record));
  const source=readFileSync(join(out,record.source),'utf8');
@@ -41,7 +62,7 @@ try {
  run(process.execPath,['--check',recovered]);
  // Round 78 independently proves this wrapper's formerly-unproved catch
  // inputs. Keep the completion, notification and directive checks end to end.
- const cleanup=join(dir,'cleanup');run(structure,[join(fixture,'finally.abc'),cleanup,'--value-source','--language-source']);
+ const cleanup=join(dir,'cleanup');run(structure,[join(fixture,'finally.abc'),cleanup,'--value-source','--language-source','--workers','8']);
  const c=JSON.parse(readFileSync(join(cleanup,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(c.source_status,0);
  const cleanupSource=readFileSync(join(cleanup,c.source),'utf8');assert.equal((cleanupSource.match(/"use concurrent";/g)||[]).length,1);
  const cleanupBefore=inspect(join(fixture,'finally.abc')).find(r=>r.functions.length);

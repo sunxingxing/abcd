@@ -1001,10 +1001,15 @@ class FamilyTrees {
         constants.invocation_owner = &context;
         constants.forwarding_captures = derived_captures ? &*derived_captures : nullptr;
       }
+      // ResolveFunctionSyntax already admitted the directive. Let the builder
+      // account for its storage when it takes ownership, including a retry.
+      const auto directive_bytes = syntax.syntax.concurrent ? syntax.syntax.concurrent->AllocatedBytes() : 0;
+      Require(directive_bytes <= inputs_charge.bytes, FamilyTreeError::kResourceLimit);
+      const auto tree_budget = [&] { return analysis::SemanticBudget{left_.bytes + directive_bytes, left_.work}; };
       auto constructed = [&]() -> ConstructedFunction {
         if (phase) {
           auto result = BuildExceptionFunctionDraft(graph, phase->Phases().TreeInput(phase->Body()),
-              evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr, &syntax.syntax);
+              evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr, &syntax.syntax);
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
               failure && failure->tree && failure->tree->census &&
               failure->tree->census->kind == TreeCensusError::kOrphanExpression) {
@@ -1045,7 +1050,7 @@ class FamilyTrees {
               // The semantic constant owner is unchanged; names/captures were
               // moved back from the failed builder rather than copied eagerly.
               result = BuildExceptionFunctionDraft(graph,phase->Phases().TreeInput(phase->Body()),
-                  evaluation,std::move(syntax.syntax),constants,left_,incoming ? &*incoming : nullptr);
+                  evaluation,std::move(syntax.syntax),constants,tree_budget(),incoming ? &*incoming : nullptr);
             }
           }
           auto draft = Take<ExceptionFunctionDraft,FunctionTreeFailure>(std::move(result));
@@ -1053,12 +1058,15 @@ class FamilyTrees {
                   std::move(draft.flow), draft.released_bytes};
         }
         return Take<ConstructedFunction, FunctionTreeFailure>(BuildFunctionTree(graph, control,
-            evaluation, std::move(syntax.syntax), constants, left_, incoming ? &*incoming : nullptr,
+            evaluation, std::move(syntax.syntax), constants, tree_budget(), incoming ? &*incoming : nullptr,
             member.children.empty() && !family.members[i].function.Defaults() ? recovery_ : RecoveryMode::kCompleteOnly));
       }();
-      // The nested builder checked the peak against left_. Subsequent members
-      // coexist with its transferred tree/flow, not its assembly scratch.
-      Admit(constructed.RetainedBytes(), 1); Step(constructed.work);
+      // The builder checked its peak, including the transferred directive.
+      // At this handoff only its tree and correspondence remain live.
+      const auto retained = constructed.RetainedBytes();
+      Require(directive_bytes <= retained, FamilyTreeError::kResourceLimit);
+      inputs_charge.bytes -= directive_bytes;
+      Admit(retained - directive_bytes, 1); Step(constructed.work);
       if(!class_plans.creators.empty() && class_plans.creators[i]){
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
         Require(ClassStackAvailable(), FamilyTreeError::kResourceLimit);
