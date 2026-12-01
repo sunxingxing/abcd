@@ -24,21 +24,52 @@ export function breakAfterReport(groups, values, visit) {
   return 4;
 }`;
 
+// A preceding ordinary try has two continuations unrelated to either close.
+// Both native iterator scopes still need each other's original close ports.
+const ordinaryTry = `
+  for (let i = 0; i < 2; ++i) {
+    try {
+      if (visit(i)) continue;
+      if (visit(i + 1)) break;
+    } catch (error) { visit(error); }
+    visit(i, -1);
+  }
+`;
+const siblingSource = `
+export function nestedSiblingBefore(groups, values, visit) {
+  ${ordinaryTry}
+  for (const group of groups)
+    for (const item of values(group)) if (visit(group, item)) continue;
+}
+export function nestedOuterBreakSibling(groups, values, visit) {
+  ${ordinaryTry}
+  outer: for (const group of groups)
+    for (const item of values(group)) if (visit(group, item)) break outer;
+}`;
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-nested-iterator-break-'));
 try {
-  const input = join(scratch, 'nested_break.js');
-  const output = join(scratch, 'export');
-  const abc = join(scratch, 'nested_break.abc');
-  writeFileSync(input, source);
-  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-    '--opt-level=2', `--output=${abc}`, input]);
-  execFileSync(engine, [abc, output, '--value-source']);
-  const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-  const [record] = manifest.records.filter(row => row.source_status !== 2);
-  assert.equal(record.source_complete, true, JSON.stringify(record.source_failure));
   const harness = fileURLToPath(new URL('./completion_ports.mjs', import.meta.url));
-  const result = JSON.parse(execFileSync(process.execPath, [harness, input, join(output, record.source)], {encoding: 'utf8'}));
-  console.log(`${result.cases} nested iterator break behavior comparisons`);
+  let comparisons = 0;
+  for (const [name, content, levels] of [['nested_break', source, [2]],
+    ['after_ordinary_try', siblingSource, [0, 2]]]) {
+    const input = join(scratch, name + '.js');
+    writeFileSync(input, content);
+    for (const level of levels) {
+      const output = join(scratch, `${name}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--value-source', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, `${name} O${level} ${JSON.stringify(record.source_failure)}`);
+      const result = JSON.parse(execFileSync(process.execPath,
+        [harness, input, join(output, record.source)], {encoding: 'utf8'}));
+      comparisons += result.cases;
+    }
+  }
+  console.log(`${comparisons} nested iterator behavior comparisons`);
 } finally {
   rmSync(scratch, {recursive: true, force: true});
 }

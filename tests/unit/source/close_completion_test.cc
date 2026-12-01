@@ -344,6 +344,9 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     reject(forged);
   }
   auto bad=summary;bad.method.value+=1;reject(bad);
+  bad = summary;
+  bad.has_nested_acquisition = !summary.has_nested_acquisition;
+  reject(bad);
   bad=summary;bad.regions[0].iteration.exit=ExceptionNodeId{UINT32_MAX};reject(bad);
   bad=summary;bad.regions[0].iteration.exhausted.successor^=1;reject(bad);
   bad=summary;bad.entries[0].pending.payload=CompletionEntryPayload{99};reject(bad);

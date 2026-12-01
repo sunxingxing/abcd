@@ -5,7 +5,8 @@ const original=await import('data:text/javascript;base64,'+Buffer.from(await rea
 const emitted=await import(pathToFileURL(process.argv[3]));
 assert.deepEqual(Object.keys(emitted).sort(),Object.keys(original).sort());
 const policies=['missing','null','object','primitive','noncallable','getterThrow','callThrow'];
-const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter';
+const siblingBeforeNest=name=>name==='nestedSiblingBefore'||name==='nestedOuterBreakSibling';
+const hasSiblingCatch=name=>name==='ordinaryBefore'||name==='ordinaryAfter'||siblingBeforeNest(name);
 let cases=0;
 async function run(module,name,options) {
   const log=[],known=new Map(),identities=new WeakMap();let nextIdentity=0,changed=false;
@@ -63,10 +64,11 @@ async function run(module,name,options) {
   const visit=(...args)=>{
     log.push(['visit',...args.map(encode)]);
     if(hasSiblingCatch(name)&&options.siblingThrow) {
-      if(args.length===0)throw bodyError;
+      if(args.length===0||(siblingBeforeNest(name)&&args.length===1&&args[0]===0))throw bodyError;
       if(options.catchThrow&&args.length===1&&args[0]===bodyError)throw innerError;
     }
     if(options.bodyThrow)throw bodyError;
+    if(siblingBeforeNest(name)&&args.length===1&&typeof args[0]==='number')return args[0]===options.action;
     if(name==='suspended'||name==='caughtSuspended'||name==='singleIteration'||(name==='breakAndPattern'&&args.length===2))return {then(yes,no){
       log.push(['suspend']);queueMicrotask(()=>{
         log.push(['resume',Boolean(options.reject)]);if(options.reject)no(bodyError);else yes(!options.exhaust);
