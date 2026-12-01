@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 恢复没有正常完成尾部的短 async 方法（2026-12-01）
+
+- **首个失败与机制。** `f1003/74379` 方法 `75386` 在 PC 9 被 `AsyncCompletionCheck::kInput`
+  拒绝。原最短长度包含正常完成的 resolve 和 return，排除了只载入抛出值后立即 throw
+  的合法方法。[完成分析](../../../src/source/async_completion.cc)从已识别的实际正常或抛出尾部
+  确定受保护主体，要求主体非空。仍验证原 Promise、累加器、捕获区间和拒绝协议。
+  沿用现有分析，未新增图、索引或求解。
+- **等价例和反例。** 子 agent 候选 `f81b1b08` 的 16 个 API 24 O0/O2 编译产物经 672 次
+  Node 行为对照，覆盖字符串、undefined 和参数抛出，async 箭头、类方法、异常身份及
+  Promise 处理时序。无效捕获范围和错误使用 Promise 的累加器仍被拒绝。主线 Release
+  [定向测试](../../../tests/unit/source/async_failure_test.cc)通过。
+- **8 worker 主线对照。** 相对 `ffd23a4a`，`f1003` 196 条中唯有 `74379` 由拒绝转完整，
+  175 完整、21 仅结构，原 174 份源码逐字节一致。耗时 0.905 → 0.935 秒，峰值 RSS
+  59,408,384 → 59,015,168 字节。投影构建 +137、求值 +45，关闭入口和关闭求解不变；
+  子 agent 的分组测量将各阶段增量全部归到恢复的记录。`f1002` 的 187 条状态、178 份源码
+  和阶段调用次数相同。本轮未复验全语料或运行真实应用的 Ark VM 差分。主线证据在
+  `artifacts/decompile/f1003-main-review/` 的 `summary.json` 和 `ctest.log`。
+
 ## 外部动态语料 · 嵌套条件臂保留原边并行复制（2026-12-01）
 
 - **首个失败。** `f1001/35516 DisposedRuleManager` 方法 `37059` 的成员调用

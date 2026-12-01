@@ -30,6 +30,55 @@ AsyncCompletion Run(const abc::MethodBody& body,std::size_t bytes=SemanticBudget
   return ProveAsyncCompletion(body,frame,bytes,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
 }
 
+void ShortThrowCompletions() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr auto kThrow = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+  for (const bool reload : {false, true}) {
+    for (const bool leading_nop : {false, true}) {
+      std::vector<std::uint8_t> code;
+      if (leading_nop) code.push_back(byte(Op::kNOP));
+      code.insert(code.end(), {byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0});
+      const auto begin = static_cast<std::uint32_t>(code.size());
+      code.insert(code.end(), {byte(Op::kLDUNDEFINED), static_cast<std::uint8_t>(kThrow),
+                               static_cast<std::uint8_t>(kThrow >> 8)});
+      const auto handler = static_cast<std::uint32_t>(code.size());
+      code.insert(code.end(), {byte(Op::kSTA_V8), 1});
+      if (reload) code.insert(code.end(), {byte(Op::kLDA_V8), 1});
+      code.insert(code.end(), {byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
+      auto body = test::Body(code);
+      body.tries = {{{begin}, handler - begin, 0, 1}};
+      body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(code.size()) - handler}};
+
+      std::vector<abc::CodeOffset> origins;
+      const auto result = ProveAsyncCompletion(body, frame, SemanticBudget{}.bytes, &origins, nullptr,
+          abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+      const auto* normalized = std::get_if<abc::MethodBody>(&result);
+      test::Check(normalized && normalized->tries.empty() && normalized->handlers.empty());
+      std::vector<abc::CodeOffset> expected;
+      if (leading_nop) expected.push_back({0});
+      expected.insert(expected.end(), {{begin}, {begin + 1}});
+      test::Check(origins == expected && normalized->instructions.size() == expected.size());
+      test::Check(normalized->instructions.back().decoded.opcode == Op::kTHROW_PREF_NONE);
+
+      // A throw of the erased promise, or an unproved native catch, cannot
+      // stand for a throw of the original language value.
+      auto wrong = body;
+      wrong.handlers.front().length = 1;
+      const auto catch_failure = std::get<AsyncCompletionFailure>(Run(wrong));
+      test::Check(catch_failure.async.check == AsyncCompletionCheck::kCompletionCatch &&
+          catch_failure.async.location.pc == abc::CodeOffset{handler});
+      code[begin] = byte(Op::kNOP);
+      wrong = test::Body(code);
+      wrong.tries = body.tries;
+      wrong.handlers = body.handlers;
+      const auto value_failure = std::get<AsyncCompletionFailure>(Run(wrong));
+      test::Check(value_failure.async.check == AsyncCompletionCheck::kAccumulatorRead &&
+          value_failure.async.location.pc == abc::CodeOffset{begin + 1});
+    }
+  }
+}
+
 void EmptyTryBoundaries() {
   const auto original = [&](abc::CodeOffset begin) {
     auto body = Body();
@@ -526,6 +575,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  ShortThrowCompletions();
   EmptyTryBoundaries();
   ResolveSpillCopies();
   AwaitSpillCopies();

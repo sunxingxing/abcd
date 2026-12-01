@@ -329,17 +329,17 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       IsRegister(sites[sites.size() - 4], Opcode::kSTA_V8, &saved) && reloaded == saved;
   const auto handler = sites.size() - (reload ? 4 : 3);
   const auto reject_at = handler + (reload ? 2 : 1);
-  if (handler <= enter + 4) return fail(Check::kInput, handler);
-  if (!IsRegister(sites[handler], Opcode::kSTA_V8, &caught)) return fail(Check::kCatchStore, handler);
-  if (caught == promise || caught.value >= frame.locals) return fail(Check::kCatchRegister, handler);
-  if (!IsRegister(sites[reject_at], Opcode::kASYNCFUNCTIONREJECT_V8, &rejected)) return fail(Check::kReject, reject_at);
-  if (!IsReturn(sites[reject_at + 1])) return fail(Check::kRejectReturn, reject_at + 1);
   // The body normally ends `asyncfunctionresolve p; return`. When every path
   // through it already settles or throws, the compiler emits no trailing
   // settlement and the protected range ends at a `throw`: the body is kept
   // whole, and that throw reaches the completion catch as in the source.
   const bool settled_tail = sites[handler - 1].decoded.opcode != Opcode::kTHROW_PREF_NONE;
   const std::size_t body_end = settled_tail ? handler - 2 : handler;
+  if (body_end <= enter + 2) return fail(Check::kInput, handler);
+  if (!IsRegister(sites[handler], Opcode::kSTA_V8, &caught)) return fail(Check::kCatchStore, handler);
+  if (caught == promise || caught.value >= frame.locals) return fail(Check::kCatchRegister, handler);
+  if (!IsRegister(sites[reject_at], Opcode::kASYNCFUNCTIONREJECT_V8, &rejected)) return fail(Check::kReject, reject_at);
+  if (!IsReturn(sites[reject_at + 1])) return fail(Check::kRejectReturn, reject_at + 1);
   if (settled_tail) {
     if (!IsRegister(sites[handler - 2], Opcode::kASYNCFUNCTIONRESOLVE_V8, &resolved)) return fail(Check::kResolve, handler - 2);
     if (!IsReturn(sites[handler - 1])) return fail(Check::kResolveReturn, handler - 1);
