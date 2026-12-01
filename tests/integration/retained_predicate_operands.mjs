@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+
+const [engine, compiler, build] = process.argv.slice(2);
+const directory = mkdtempSync(join(build, 'retained-predicate-'));
+const recovery = {
+  nullish: "('text:' + value?.detail) ?? fallback()",
+  conditional: "(left() + value?.detail) === 'text:go' ? pass() : fallback()",
+  logical: "(left() + value?.detail) || fallback()",
+  explicit: "('text:' + (flag ? value.detail : undefined)) ?? fallback()",
+  sibling: "(flag ? value.detail : undefined) + value?.name ? pass() : fallback()",
+};
+const table = [
+  ...Object.entries(recovery).flatMap(([name, argument]) =>
+    ['try', 'catch'].map(route => ({name, route, argument, status: 0}))),
+  {
+    name: 'before',
+    route: 'try',
+    declarations: "const retained = 'text:' + value?.detail;",
+    argument: "retained === 'text:go' ? retained : fallback()",
+    status: 0,
+  },
+  {
+    name: 'independentReference',
+    route: 'try',
+    argument: 'flag ? value.detail : undefined',
+    result: call => `${call}?.token ?? fallback()`,
+    status: 0,
+  },
+  {
+    name: 'observableSnapshot',
+    route: 'try',
+    declarations: 'let saved;',
+    argument: "(saved = 'text:' + value?.detail) === 'text:go' ? saved : fallback()",
+    snapshot: 'saved',
+    status: 3,
+  },
+];
+const sourceFor = ({route, declarations = '', argument, snapshot = 'undefined', result = call => call}) => {
+  const call = `return ${result(`target.emit(first(), ${argument})`)};`;
+  const body = route === 'try'
+    ? `try { ${call} } catch (error) { return outcome(error, ${snapshot}); }`
+    : `try { side(); } catch (error) { ${call} } return 'no error';`;
+  return `export function run(target, first, value, pass, fallback, left, side, outcome, flag) {
+    ${declarations}
+    ${body}
+  }`;
+};
+const load = async source =>
+  (await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)).run;
+
+function observe(run, state, flag, fault, failSide) {
+  const trace = [];
+  const marker = new Error('injected error');
+  const traceEvent = (name, result) => {
+    trace.push(name);
+    if (fault === name) throw marker;
+    return result;
+  };
+  const target = {
+    get emit() {
+      return traceEvent('read emit', function (...args) {
+        assert.equal(this, target);
+        traceEvent('invoke emit');
+        return state === 'undefined' ? undefined : {args, token: 'result'};
+      });
+    },
+  };
+  const first = () => {
+    Object.defineProperty(target, 'emit', {
+      value() { throw new Error('member read happened after the first argument'); },
+    });
+    return traceEvent('first argument', 'first');
+  };
+  const detail = state === 'numeric' ? 0 : { [Symbol.toPrimitive]() {
+    return traceEvent('coerce detail', state === 'pass' ? 'go' : 'default');
+  }};
+  const value = ['null', 'undefined'].includes(state)
+    ? (state === 'null' ? null : undefined)
+    : {
+        get detail() { return traceEvent('read detail', detail); },
+        get name() { return traceEvent('read name', 'name'); },
+      };
+  try {
+    const result = run(target, first, value,
+      () => traceEvent('pass', 'pass'),
+      () => traceEvent('fallback', 'fallback'),
+      () => traceEvent('left', 'text:'),
+      () => {
+        trace.push('side');
+        if (failSide) throw marker;
+      },
+      (error, saved) => {
+        trace.push(['catch', error === marker, saved]);
+        return 'caught';
+      }, flag);
+    return {trace, result};
+  } catch (error) {
+    return {trace, thrown: error === marker ? 'marker' : [error.name, error.message]};
+  }
+}
+
+try {
+  for (const shape of table) {
+    const source = sourceFor(shape);
+    const sourcePath = join(directory, `${shape.name}-${shape.route}.js`);
+    writeFileSync(sourcePath, source);
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const name = `${shape.name}-${shape.route}-O${opt}`;
+      const abc = join(directory, `${name}.abc`);
+      const output = join(directory, name);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, sourcePath]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      const failure = record.source_failure;
+      assert.equal(record.source_status, shape.status, `${name} ${JSON.stringify(failure)}`);
+      if (shape.status !== 0) {
+        // A handler that observes the pre/post assignment needs a separate
+        // source stage. The independent snapshot check is still binding.
+        assert.equal(failure.call_reference.route.gate, 4, name);
+        assert.deepEqual(observe(original, 'pass', true, 'coerce detail', false).trace.at(-1),
+          ['catch', true, undefined]);
+        assert.deepEqual(observe(original, 'pass', true, 'invoke emit', false).trace.at(-1),
+          ['catch', true, 'text:go']);
+        continue;
+      }
+      const recovered = await load(readFileSync(join(output, record.source)));
+      for (const state of ['null', 'undefined', 'pass', 'fallback', 'numeric'])
+        for (const flag of [false, true])
+          for (const fault of ['', 'read emit', 'first argument', 'left', 'read detail', 'read name',
+            'coerce detail', 'pass', 'fallback', 'invoke emit'])
+            for (const failSide of [false, true])
+              assert.deepEqual(observe(recovered, state, flag, fault, failSide),
+                observe(original, state, flag, fault, failSide),
+                `${name} ${state} flag=${flag} fault=${fault} failSide=${failSide}`);
+    }
+  }
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}

@@ -488,9 +488,18 @@ class OperandSelections {
     budget_.Array(chained_join_, graph_.ops.size());
     budget_.Array(chain_prefix_, graph_.ops.size());
     for (const auto& region : regions) {
-      budget_.Step(); selection_branches_[region.branch.value] = 1;
+      budget_.Step();
+      const auto& observed = uses_[region.merged.value];
+      const auto kind = arguments && !observed.multiple && observed.first &&
+          arguments->NeedsMemberArgument(graph_, plan_, graph_.uses[observed.first->value])
+          ? SelectionBranch::kReferenceArgument : SelectionBranch::kSelection;
+      const auto mark = [&](OpId branch) {
+        auto& slot = selection_branches_[branch.value];
+        slot = std::max(slot, kind);
+      };
+      mark(region.branch);
       // A shared-arm decision's other scalar tests (`??`: null, then undefined).
-      for (const auto& condition : region.conditions) { budget_.Step(); selection_branches_[condition.branch.value] = 1; }
+      for (const auto& condition : region.conditions) { budget_.Step(); mark(condition.branch); }
     }
     std::vector<OperandSelection> operands;
     std::vector<std::optional<UseId>> eager_inputs;
@@ -517,9 +526,9 @@ class OperandSelections {
         // a saved test has a selection join that another prefix can cross.
         const bool saved_test = input->saved &&
             !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation);
-        if (saved_test || (root != regions[i].branch && selection_branches_[root.value])) {
+        if (saved_test || (root != regions[i].branch && IsSelectionBranch(root))) {
           chained_join_[regions[i].branch.value] = regions[i].join;
-          if (root != regions[i].branch && selection_branches_[root.value] &&
+          if (root != regions[i].branch && IsSelectionBranch(root) &&
               !std::holds_alternative<ValueInvoke>(graph_.ops[input->consumer.value].operation)) {
             if (eager_inputs.empty()) {
               budget_.Array(eager_inputs, graph_.ops.size());
@@ -1685,13 +1694,24 @@ class OperandSelections {
   }
   void Record(std::vector<std::optional<CallRouteRefusal>>& refusals) { refusals_ = &refusals; }
  private:
+  enum class SelectionBranch : std::uint8_t { kAbsent, kSelection, kReferenceArgument };
+  bool IsSelectionBranch(OpId id) const {
+    return selection_branches_[id.value] != SelectionBranch::kAbsent;
+  }
   OpId OperandOwner(const OperandSelection& operand) const {
     const auto root = roots_[operand.consumer.value];
-    // Move a retained predicate root only inside a proved prefix path. An
-    // ordinary value consumer may independently own its Reference and must
-    // keep that execution scope even when it contributes to a later test.
-    return !regions_[operand.region].prefix_parent || predicate_owners_.empty()
-        ? root : predicate_owners_[root.value].value_or(root);
+    if (predicate_owners_.empty() || !predicate_owners_[root.value]) return root;
+    const auto predicate = *predicate_owners_[root.value];
+    // The full enclosure census also owns retained results read by a test
+    // and forwarded on its keep edge. Reuse that owner for a selection
+    // feeding the retained expression, even if discovery found both phis
+    // independently. Use it when the selected argument still needs the
+    // enclosing Reference interval. A nested call retains its own argument
+    // proof; the prefix walk can consume a proved call via ReferenceCommit.
+    if (regions_[operand.region].prefix_parent ||
+        (selection_branches_[predicate.value] == SelectionBranch::kReferenceArgument &&
+         !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return predicate;
+    return root;
   }
   bool OwnsTransport(OpId branch, OpId operation) const {
     const auto owner = transport_owners_[operation.value];
@@ -1887,7 +1907,7 @@ class OperandSelections {
     if (placement.kind != EvaluationKind::kInline || !placement.consumer) return false;
     const auto* branch = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
     return branch && *branch != region.branch && std::holds_alternative<ValueBranch>(graph_.ops[branch->value].operation) &&
-        selection_branches_[branch->value];
+        IsSelectionBranch(*branch);
   }
   // Diagnostics only; no caller's decision depends on what is recorded here.
   bool Refuse(OpId consumer, CallRouteGate gate, std::optional<OpId> at = {}) {
@@ -2791,7 +2811,8 @@ class OperandSelections {
   std::optional<PhaseSnapshotReads> snapshot_reads_;
   PhasePredicatePrefixes predicates_;
   std::vector<std::optional<CallRouteRefusal>>* refusals_ = nullptr;
-  std::vector<std::uint8_t> selection_branches_, chain_prefix_;
+  std::vector<SelectionBranch> selection_branches_;
+  std::vector<std::uint8_t> chain_prefix_;
   std::span<const SelectionRegion> regions_;
   std::vector<std::uint32_t> headers_;  // region index + 1 by header block
   std::vector<std::optional<WorkBlockId>> chained_join_;
