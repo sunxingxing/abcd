@@ -329,15 +329,7 @@ class TreePrinter {
     if (!Tree().modules.empty())
       Result().module_binding = PrintedFunction::ModuleBinding{
           *function_->Receipt().record, scope_->module_enclosure->Owner()};
-    Site(TreePrintSite::kPositionTable);
-    Array(Result().parameters, Tree().parameters.size());
-    Array(Result().expressions, Tree().expressions.size());
-    Array(Result().properties, Tree().properties.size());
-    Array(Result().statements, Tree().statements.size());
-    Array(Result().expression_extents, Tree().expressions.size());
-    Array(Result().property_extents, Tree().properties.size());
-    Array(Result().statement_extents, Tree().statements.size());
-    Array(Result().anchors, Tree().anchors.size());
+    PreparePositionTables();
     PrepareAnchors();
     if (Variables().array_patterns.needs_discard_bindings || raw_generator) PrepareClassNames();
     if (constructor) {
@@ -445,13 +437,8 @@ class TreePrinter {
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
     Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection());
-    Site(TreePrintSite::kPositionTable);
-    Array(Result().parameters, Tree().parameters.size()); Array(Result().expressions, Tree().expressions.size());
-    Array(Result().properties, Tree().properties.size()); Array(Result().statements, Tree().statements.size());
-    Array(Result().expression_extents, Tree().expressions.size());
-    Array(Result().property_extents, Tree().properties.size());
-    Array(Result().statement_extents, Tree().statements.size());
-    Array(Result().anchors, Tree().anchors.size()); PrepareAnchors();
+    PreparePositionTables();
+    PrepareAnchors();
     PrepareClassNames();
     WriteSendableTypePrelude(module);
     if (fields) PushStaticBody(indent);
@@ -633,9 +620,12 @@ class TreePrinter {
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
+    draft_.retained_bytes = draft_.members.capacity() * sizeof(PrintedFunction) +
+        draft_.functions.capacity() * sizeof(GeneratedRange);
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
       current_ = i; if (!script_body_) FinalizeNullishRanges();
       draft_.host_operations.Merge(Result().host_operations);
+      draft_.retained_bytes += Result().retained_bytes;
     }
     if (fields) {
       current_ = family_->root.value;
@@ -1051,6 +1041,7 @@ class TreePrinter {
     Step(binding->name.size()); Admit(binding->name.size(), sizeof(char16_t));
     Result().realm_binding = PrintedFunction::RealmBinding{binding->origin, std::u16string{binding->name}};
     Admit(Result().realm_binding->name.capacity() - binding->name.size(), sizeof(char16_t));
+    Result().retained_bytes += Result().realm_binding->name.capacity() * sizeof(char16_t);
   }
   void RecordSymbol() {
     has_external_binding_ = true;
@@ -1061,6 +1052,7 @@ class TreePrinter {
     Step(binding->size()); Admit(binding->size(), sizeof(char16_t));
     Result().symbol_binding = PrintedFunction::SymbolBinding{std::u16string{*binding}};
     Admit(Result().symbol_binding->name.capacity() - binding->size(), sizeof(char16_t));
+    Result().retained_bytes += Result().symbol_binding->name.capacity() * sizeof(char16_t);
   }
   bool ClassRoot() const { return class_root_ && (!family_ || current_ == family_->root.value); }
   std::u16string& HostBinding(HostOperation operation) {
@@ -1101,6 +1093,7 @@ class TreePrinter {
     Step(name->size()); Admit(name->size(), sizeof(char16_t));
     stored.assign(*name);
     Admit(stored.capacity() - name->size(), sizeof(char16_t));
+    Result().retained_bytes += stored.capacity() * sizeof(char16_t);
   }
   void RecordArgumentSnapshot(ArgumentSnapshotForm form) {
     if(form==ArgumentSnapshotForm::kNativeEntry)return;
@@ -1113,6 +1106,7 @@ class TreePrinter {
     Result().argument_snapshot_binding = PrintedFunction::ArgumentSnapshotBinding{
         std::u16string{*binding}, scope_->argument_snapshot_binding->abi};
     Admit(Result().argument_snapshot_binding->name.capacity() - binding->size(), sizeof(char16_t));
+    Result().retained_bytes += Result().argument_snapshot_binding->name.capacity() * sizeof(char16_t);
   }
   const OriginalFlow* Original() const {
     if(family_)return family_->members[current_].flow.original.get();
@@ -1889,11 +1883,16 @@ class TreePrinter {
       // Record scripts publish source and host requirements without position maps.
       Result().host_operations.Merge(class_host_operations);
       Observe(positions.allocated_bytes);
+      Admit(positions.enclosing_key_bytes, 1);
       Step(positions.work);
       written_ += positions.bytes;
       return;
     }
-    Admit(positions.allocated_bytes, 1); Step(positions.work);
+    Observe(positions.allocated_bytes);
+    Admit(positions.retained_bytes, 1);
+    Admit(positions.enclosing_key_bytes, 1);
+    Step(positions.work);
+    std::size_t moved_payload = 0;
     const auto retain = [&](PrintedFunction function, std::size_t offset) {
       TreePrintSiteScope site(TreePrintSite::kClassMemberRetention);
       auto& retained = Result().class_members;
@@ -1903,7 +1902,11 @@ class TreePrinter {
         const auto next = capacity ? capacity * 2 : 1;
         Admit(next, sizeof(PrintedFunction)); retained.reserve(next);
         Admit(retained.capacity() - next, sizeof(PrintedFunction));
+        // The old allocation was live during reserve and is now gone.
+        remaining_.bytes += capacity * sizeof(PrintedFunction);
+        Result().retained_bytes += (retained.capacity() - capacity) * sizeof(PrintedFunction);
       }
+      moved_payload += function.retained_bytes;
       function.enclosing_offset = written_ + offset;
       Result().host_operations.Merge(function.host_operations);
       retained.push_back(std::move(function));
@@ -1919,6 +1922,10 @@ class TreePrinter {
       retain(std::move(*positions.instance_fields), offset);
     }
     written_ += positions.bytes;
+    const auto retired = positions.retained_bytes - moved_payload;
+    positions = {};
+    remaining_.bytes += retired;
+    Result().retained_bytes += moved_payload;
   }
   void Expression(FunctionExpr node, bool grouped, std::optional<std::u16string_view> declaration = {}) {
     if (!family_) throw Error::kUnsupportedContext;
@@ -2045,6 +2052,7 @@ class TreePrinter {
       if (class_key_) {
         const auto rendered = class_key_->write(class_key_->context, written_, {limit_ - written_}, remaining_);
         Admit(rendered.allocated_bytes, 1);
+        draft_.enclosing_key_bytes += rendered.allocated_bytes;
         Step(rendered.work);
         written_ += rendered.bytes;
       } else if (class_root_->ArkLiteralName()) {
@@ -3770,6 +3778,7 @@ class TreePrinter {
   }
   void PreparePositionTables() {
     Site(TreePrintSite::kPositionTable);
+    const auto before = remaining_.bytes;
     Array(Result().parameters, Tree().parameters.size());
     Array(Result().expressions, Tree().expressions.size());
     Array(Result().properties, Tree().properties.size());
@@ -3778,6 +3787,7 @@ class TreePrinter {
     Array(Result().property_extents, Tree().properties.size());
     Array(Result().statement_extents, Tree().statements.size());
     Array(Result().anchors, Tree().anchors.size());
+    Result().retained_bytes += before - remaining_.bytes;
   }
   void RetirePositions() {
     const auto release = [&]<class T>(std::vector<T>& owner) {
@@ -3786,9 +3796,12 @@ class TreePrinter {
       remaining_.bytes += bytes;
     };
     auto& result = Result();
+    const auto before = remaining_.bytes;
     release(result.parameters); release(result.expressions); release(result.properties);
     release(result.statements); release(result.expression_extents); release(result.property_extents);
-    release(result.statement_extents); release(result.anchors); release(Located());
+    release(result.statement_extents); release(result.anchors);
+    result.retained_bytes -= remaining_.bytes - before;
+    release(Located());
   }
   void PrepareLocations() {
     Site(TreePrintSite::kPositionTable);
@@ -4235,6 +4248,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       const auto excess = result.members.capacity() - count;
       if (excess > budget.bytes / sizeof(PrintedClassTree::Member)) {PrintByteCharge(excess,sizeof(PrintedClassTree::Member),budget.bytes,initial.bytes,initial.bytes-budget.bytes);return trace.Capture(Failure::kResourceLimit);}
       budget.bytes -= excess * sizeof(PrintedClassTree::Member);
+      result.retained_bytes = result.members.capacity() * sizeof(PrintedClassTree::Member);
     }
     const auto append = [&](std::string_view text) {
       TreePrintSiteScope site(TreePrintSite::kTokenOutput);
@@ -4271,7 +4285,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     result.arkts = private_scope.has_value();
     FamilyDestination destination{Strictness::kStrict, globals, FunctionFragment::kClassMember, {}, nullptr, parent};
     if (tree.sendable_needs_name) destination.sendable_class = &tree;
-    const auto account_print = [&](const auto& printed) {
+    const auto account_print = [&](const auto& printed, std::size_t key_bytes = 0) {
       if (printed.allocated_bytes > budget.bytes) {
         PrintByteCharge(printed.allocated_bytes, 1, budget.bytes, initial.bytes, initial.bytes - budget.bytes);
         throw Failure::kResourceLimit;
@@ -4282,13 +4296,16 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       }
       budget.work -= printed.work;
       result.bytes += printed.bytes;
+      // Only the returned tables survive each member. Include its scratch
+      // peak while the previous members and this class are live.
+      peak = std::max(peak, initial.bytes - budget.bytes + printed.allocated_bytes);
+      budget.bytes -= key_bytes;
+      result.enclosing_key_bytes += key_bytes;
       if (script_host_operations) {
-        // Metadata only survives a script member's local print. Each subprint
-        // still has to fit while the enclosing class state is live.
         script_host_operations->Merge(printed.host_operations);
-        peak = std::max(peak, initial.bytes - budget.bytes + printed.allocated_bytes);
       } else {
-        budget.bytes -= printed.allocated_bytes;
+        budget.bytes -= printed.retained_bytes;
+        result.retained_bytes += printed.retained_bytes;
       }
     };
     const auto member = [&](const PreparedFamily& family, const ClassKeyWriter* key = nullptr) {
@@ -4303,7 +4320,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         result.javascript_only |= body.javascript_only;
       }
       const auto offset = result.bytes;
-      account_print(positions);
+      account_print(positions, positions.enclosing_key_bytes);
       if (!script_host_operations) result.members.push_back({offset, std::move(positions)});
     };
     // Computed-property NamedEvaluation preserves runtime class.name without

@@ -58,6 +58,8 @@ struct PrintedFunction {
   std::vector<GeneratedExtent> expression_extents, property_extents, statement_extents;
   std::vector<std::size_t> anchors;
   std::size_t allocated_bytes = 0;
+  // Heap storage returned with this fragment, excluding the fragment object.
+  std::size_t retained_bytes = 0;
   std::uint64_t work = 0;
   // Owned publication requirement; neither an ABC-derived fact nor transferable
   // permission to print the same tree inside a different lexical enclosure.

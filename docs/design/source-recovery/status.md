@@ -6,6 +6,39 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 类成员打印区分峰值与保留量（2026-12-02）
+
+- **首因与共性。** `MenuComponent/2791445` 的入口 `func_main_0/2796696`
+  已经通过函数树和语义验证，正式和调试导出都在 `kClassMemberRetention`
+  失败。打印已生成 246,021 字节，余 168,875 字节，同时存活的新旧容器还需
+  预留 1,212,416 字节。仅归还扩容后已销毁的旧缓冲仍不足。类和家族打印把已
+  结束成员的瞬时峰值累计为仍存活的占用。同样的记账会发生在嵌套类与后续成员。
+- **共用机制。** `TreePrinter` 在生成位置和绑定表时记录返回结果携带的账本
+  费用。类打印在成员执行期间计算与前序结果重叠的峰值，返回后只计入仍存活的
+  结果。父打印器移动这些表时归还旧容器的费用，扩容时仍预留新旧容量。
+  计算成员键在父打印器上执行，回调费用保留至该打印器返回。共享同一打印额度
+  和配额失败类型，未增加图、拓扑副本或求解器。
+- **等价与反例。** 7 项定向 CTest 通过。原生用例在 1、200、201、400、800
+  条语句核对保留的实际表容量、计数与发射的相同账本，以及峰值少一字节仍拒绝。
+  独立 API 18 编译用例验证 200、201、400 个包含嵌套类的记录都有位置表，计数
+  与实际输出等长，并比较 Node 下的字段、方法和计算键副作用。
+- **8 worker 对照。** 与 `a1188c42` 比较，设置 ABC 的 2,675 条中只有
+  `2791445` 由拒绝转完整。2,648 份既有源码逐字节一致。整文件耗时
+  21.950 → 22.134 秒，峰值 RSS 390,299,648 → 387,858,432 字节。
+  15 条配对选区重现全部阶段调用增量，新增 2,325 次投影与 2,657 次活跃性分析
+  均随原来拒绝的记录推进；选区外原有记录无调用增量。
+- **发射与后续。** 正式和调试源码同为 516,801 字节，调试清单含方法位置表，
+  正式输出通过 Node 语法检查。计数打印峰值 17,237,760 字节。DevEco API 24
+  O0/O2 拒绝该记录中 ECMAScript 的带引号导出别名原文。未在 Ark VM 上执行。
+  下一条仓内拒绝 `WifiListBaseController/3060045` 的方法 `3060635`
+  在 PC 244 的成员调用报 `kNotInline`。
+
+[首因](../../../artifacts/decompile/menu-component-ordered/first-failure.md) ·
+[整文件和选区对照](../../../artifacts/decompile/menu-component-ordered/comparison.json) ·
+[回归](../../../artifacts/decompile/menu-component-ordered/regression-ctest.log) ·
+[计数打印](../../../artifacts/decompile/menu-component-ordered/target-print-budget.json) ·
+[DevEco 原文诊断](../../../artifacts/decompile/menu-component-ordered/sdk-o0.log)
+
 ## 仓内动态语料 · 复用已守卫的 Sendable 实参读取（2026-12-02）
 
 - **首个失败与共性。** `StorageAppUninstallController/2676537` 的
