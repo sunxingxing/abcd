@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 数组效果重放复用接收者检查证明（2026-12-01）
+
+- **首个失败。** `DeveloperOptionsPage/1804667` 方法 `1805313` 回放构造实参时，
+  PC 150 的对象和 PC 156 的内层数组之间被记入 PC 162 的 `SuperCheck`。
+  该检查已经由派生构造器入口证明消除语言层异常，数组的效果查询遗漏了该前提，
+  以 `ArrayInitializationError::kOrder` 拒绝。
+- **共用机制。** [数组回放](../../../src/source/array_initialization.cc)向已有
+  `BuildEffectOrder` 借出同一组接收者证明，沿用对象和谓词回放的过滤规则。
+  已显式配对的检查继续保留原执行锚点。迭代器调用、元素写入、异常路径、未证明的
+  接收者检查和外部观察均仍独立验证。没有新增图、索引、路径或求解。
+- **附带语料与反例。** API 18 O0/O2 的本地和导入构造器独立夹具各 10 条拒绝
+  恢复，共 20 条。嵌套对象、连续 spread、分支 super、局部 catch 均覆盖。
+  super 前读取接收者的 4 个反例保留原拒绝，无对应检查的基类输出不变。
+  [永久差分](../../../tests/integration/literal_spread_effect_order.mjs)在 O0/O2
+  共比较 1,254 次，含两种 super 路径、迭代器和异常身份。4 项定向 CTest 通过。
+  [形状限制审计](shape-restrictions-audit.md#native-object-fields-inside-array-initialization-2026-12-01)
+- **8 worker 整文件对照。** 相对 `eeb10010`，`1804667`、`1821723`、`1964754`
+  从拒绝转完整，原 2,638 份源码逐字节一致。2,675 条中 2,639 完整、9 拒绝、2 部分、
+  25 仅结构。`WifiPasswordPage/1965876` 越过原构造器求序失败，仍在方法 `1966191`
+  的 PC 141 报 `kSharedOperand`。耗时 22.261 → 22.326 秒，峰值 RSS
+  384,909,312 → 376,373,248 字节。投影 +73、求值 +31、效果求序 +134，关闭入口
+  和求解相同。三份新源码通过 Node 语法检查，实际应用未进行 Ark VM 差分。
+  主线证据在 `artifacts/decompile/developer-options-main-review/`。
+- **顺序下一项。** `WifiConfigModel/1965191` 方法 `1965588` 仍拒绝于数组共享操作数检查。
+
 ## 外部动态语料 · 条件实参跨前缀保留短路值（2026-12-01）
 
 - **首个失败与共性。** `f1010/28343 UMWeb` 方法 `30188` 在 PC 90 保存成员，PC 316
