@@ -1352,8 +1352,8 @@ class Domain {
     }
     for (const auto owner : chain_) index_.owners[owner.value] = 0;
   }
-  bool Build(std::vector<std::pair<OpId, UseId>>& selected, const SelectionRegion* enclosing = nullptr) {
-    if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosing)) return false;
+  bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {}) {
+    if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
     std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0, array_members = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1414,8 +1414,8 @@ class Domain {
     return selections_consumed == route_.size() && ArrayCovers(serial, array_members) &&
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
-  void Verify(std::vector<std::uint8_t>& consumed, const SelectionRegion* enclosing = nullptr) {
-    Require(OwnsConstructionConsumers() && OwnsKeepEdges(enclosing));
+  void Verify(std::vector<std::uint8_t>& consumed, std::optional<ValueId> enclosed_keep = {}) {
+    Require(OwnsConstructionConsumers() && OwnsKeepEdges(enclosed_keep));
     std::size_t serial = 0, definition = 0, array_members = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
@@ -1496,7 +1496,7 @@ class Domain {
  private:
   EvaluationEvidence witness_;
   void Require(bool ok) const { if (!ok) throw EvaluationFailure{EvaluationError::kOwnership, witness_}; }
-  bool OwnsKeepEdges(const SelectionRegion* enclosing) {
+  bool OwnsKeepEdges(std::optional<ValueId> enclosed_keep) {
     for (const auto* region : route_) {
       budget_.Step();
       const auto& consumer = selections_.consumers[region->branch.value];
@@ -1505,8 +1505,7 @@ class Domain {
       // An arm can forward the kept result directly into its enclosing
       // selection's phi. The checked consumer supplies the exact keep edge.
       // The enclosing reference and all its prefix intervals commit together.
-      const bool enclosed = phi && enclosing && consumer.edge &&
-          region->prefix_parent == enclosing->branch && *phi == enclosing->merged;
+      const bool enclosed = phi && enclosed_keep == *phi;
       // A native logical continuation supplies the kept value itself. If
       // its original phi still owns the transfer, preserve the evaluated
       // selection and its binding rather than move just the predicate read.
@@ -2108,9 +2107,23 @@ struct ReferencePrefixIndex {
     if(starts.empty())return {};
     return std::span(members).subspan(starts[call.value],starts[call.value+1]-starts[call.value]);
   }
-  const SelectionRegion* Enclosing(std::span<const SelectionRegion> regions, const SelectionRegion& prefix) const {
+  std::optional<ValueId> EnclosedKeep(const ValueProgram& graph, std::span<const SelectionRegion> regions,
+      const SelectionIndex& index, const SelectionRegion& prefix) const {
     Require(prefix.prefix_parent && branches[prefix.prefix_parent->value]);
-    return &regions[*branches[prefix.prefix_parent->value]];
+    const auto& use = index.consumers[prefix.branch.value];
+    if (!use.keep || !use.edge) return {};
+    const auto* phi = std::get_if<ValueId>(&graph.uses[use.keep->value].owner);
+    if (!phi) return {};
+    const auto& enclosing = regions[*branches[prefix.prefix_parent->value]];
+    if (*phi == enclosing.merged) return *phi;
+    // Consecutive prefixes of one reference arm seal together. The existing
+    // scoped continuation owns the intervening test and this exact keep
+    // edge. Being in the same arm alone cannot make a sibling phi available.
+    const auto next = index.continuations[prefix.branch.value];
+    if (next && index.IsScopedContinuation(prefix.branch) &&
+        regions[*next].prefix_parent == prefix.prefix_parent && regions[*next].merged == *phi)
+      return *phi;
+    return {};
   }
   std::optional<OpId> Nested(std::size_t region, OpId call) const {
     const auto owner = routed[region];
@@ -2331,7 +2344,7 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
         if (!domain_index.Follows(prefix.join, graph.ops[consumer.value].block)) { closed = false; break; }
         const std::array<const SelectionRegion*,1> scoped{&prefix};
         if(!Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Build(
-            selected, prefixes.Enclosing(regions, prefix))) {closed=false;break;}
+            selected, prefixes.EnclosedKeep(graph, regions, index, prefix))) {closed=false;break;}
       }
       if(!closed)continue;
       literal=through;found=true;break;
@@ -3311,7 +3324,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
             placement.consumer==index.consumers[prefix.branch.value].InlineUse() && !placement.temporary);
         const std::array<const SelectionRegion*,1> scoped{&prefix};
         Domain(graph,plan,index,scoped,intervals,domain_index,used,budget).Verify(
-            consumed, prefix_index.Enclosing(regions, prefix));
+            consumed, prefix_index.EnclosedKeep(graph, regions, index, prefix));
         prefix_domains.Publish(prefix);
       }
       Require(owned == proof.prefixes.size() && separate == proof.independent_prefixes.size());

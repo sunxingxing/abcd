@@ -5,6 +5,28 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 条件实参跨前缀保留短路值（2026-12-01）
+
+- **首个失败与共性。** `f1010/28343 UMWeb` 方法 `30188` 在 PC 90 保存成员，PC 316
+  调用。嵌套臂的头部已有精确的 `kLogicalLeft` 谓词使用，候选发现未消费它。前缀 PC 112
+  的 keep 边进入后继前缀 PC 125 的 Phi，而域检查只接纳最外层 Phi。修复复用
+  [既有谓词使用检查](../../../src/source/logical_regions.cc)与
+  [选择索引](../../../src/source/logical_evaluation.cc)的同域连续前缀和原始 keep 边。
+  构建和独立重放共用查询，继续验证所有作用域、效果与成员接收者，无新增图、路径或求解。
+- **等价例和反例。** 子 agent 候选 `4c5336ac` 在主线 `f137952a` 重建。
+  [API 12 O0/O2](../../../tests/integration/scoped_predicate_references.mjs)通过 6,528 次
+  Node 行为对照，含多级短路、捕获、重复 getter、保存成员和异常。带显式 catch 的
+  分相引用仍需独立证明。3 项主线定向 CTest 通过。
+  [规模单测](../../../tests/unit/source/logical_reference_routes_test.cc#L93)在前后两边
+  同一断言失败，失败事实和完整计算计数逐字节相同。
+- **8 worker 主线对照。** `f1010` 107 条中唯有 `28343` 由拒绝转完整，原 96 份源码
+  逐字节一致。耗时 1.085 → 1.147 秒，峰值 RSS 80,265,216 → 80,183,296 字节。
+  投影 +214、求值 +39，子 agent 的分组对照将各阶段增量全部归到新增完整记录。
+  `f1007` 和 `f1009` 的 258 份已发布源码、状态及阶段计数不变。新增源码通过 Node
+  语法检查，实际应用未进行 Ark VM 差分。主线证据在
+  `artifacts/decompile/f1010-main-review/` 的 `summary.json`、`ctest.log` 和
+  `logical-reference-{before,after}.log`。子 agent 已接续 `f1010/73579` 的分相调用引用。
+
 ## 仓内动态语料 · 区分原生字段定义的隐式基对象与完成值（2026-12-01）
 
 - **首个失败。** `TransitionAnimationController/1802122` 方法 `1802661` 在 PC 299
