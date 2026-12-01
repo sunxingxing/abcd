@@ -235,7 +235,20 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     parents[reference->callee.value] = reference->callee;
     parents[reference->call.value] = tail;
     parents[tail.value] = tail;
-    if (tail == reference->call) continue;
+    // Ancestors were proved from the inner call outward. Their lookups and
+    // earlier operands share the outermost prefix. The chosen argument of
+    // the inner call still installs the tail snapshot for all invocations.
+    auto prefix = reference->callee;
+    const auto offset = std::holds_alternative<PhaseCallReference>(selection.owner) ? 0U : 1U;
+    Require(offset <= selection.ancestors.size() && selection.staged_ancestors <= selection.ancestors.size() - offset);
+    for (const auto& ancestor : std::span(selection.ancestors).subspan(offset, selection.staged_ancestors)) {
+      budget.Step();
+      parents[prefix.value] = ancestor.callee;
+      prefix = ancestor.callee;
+      parents[prefix.value] = prefix;
+      parents[ancestor.call.value] = tail;
+    }
+    if (tail == reference->call && prefix == reference->callee) continue;
     if (tails.empty()) Reserve(tails, plan.phase_selections.size(), budget);
     tails.push_back(tail);
   }

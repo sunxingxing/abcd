@@ -312,6 +312,98 @@ async function compareStagedCopyArms() {
   return comparisons;
 }
 
+async function compareNestedStages() {
+  const selection = 'value == null ? (state = prior, undefined) : value.code';
+  const selectedCall = `inner.consume(${selection})`;
+  const shapes = [
+    {name: 'direct', call: `outer.finish(${selectedCall})`},
+    {name: 'comparison', call: `outer.finish(${selectedCall} == 2)`, coercion: true},
+    {name: 'earlier-operand', call: `outer.finish(input.tag, "result: " + ${selectedCall})`, coercion: true},
+    {name: 'nested', call: `outer.finish(inner.wrap(${selectedCall}))`},
+    {name: 'different-prefix', call: `outer.finish((state = next, ${selectedCall}))`, refused: true},
+    {name: 'different-suffix', call: `outer.finish(${selectedCall}, state = next)`, refused: true},
+  ];
+  const observe = async (run, missing, fault, coercion) => {
+    const events = [];
+    const failure = new Error(fault);
+    const at = (event, result) => {
+      events.push(event);
+      if (event === fault) throw failure;
+      return result;
+    };
+    const outer = {get finish() {
+      return at('outer lookup', function (...values) {
+        assert.equal(this, outer);
+        return at('outer invoke', values);
+      });
+    }};
+    const inner = {
+      get wrap() {
+        return at('middle lookup', function (value) {
+          assert.equal(this, inner);
+          return at('middle invoke', value);
+        });
+      },
+      get consume() {
+        return at('inner lookup', function (value) {
+          assert.equal(this, inner);
+          return at('inner invoke', coercion ? {valueOf() { return at('coerce', value); }} : value);
+        });
+      },
+    };
+    const input = {
+      initial: 'initial', prior: 'prior', next: 'next',
+      get tag() { return at('earlier operand', 'tag'); },
+      read() { return at('read', missing ? null : {get code() { return at('property', 2); }}); },
+      observe(result, state) { return at('observe', [result, state]); },
+      caught(error, state) { return at('caught', [error === failure, state]); },
+    };
+    return {value: await run(outer, inner, input), events};
+  };
+  let comparisons = 0;
+  for (const {name, call, refused, coercion} of shapes) {
+    const source = `export async function run(outer, inner, input) {
+      let state = input.initial;
+      const prior = input.prior, next = input.next;
+      try {
+        const value = await input.read();
+        const result = ${call};
+        return input.observe(result, state);
+      } catch (error) {
+        return input.caught(error, state);
+      }
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `nested-stage-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = `nested-stage-${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      if (refused) {
+        assert.equal(row.source_status, 3, label);
+        assert.ok(row.source_failure?.call_reference, label);
+        continue;
+      }
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      const faults = ['', 'read', 'outer lookup', 'earlier operand', 'middle lookup', 'inner lookup', 'property',
+        'inner invoke', 'coerce', 'middle invoke', 'outer invoke', 'observe'];
+      for (const missing of [false, true]) for (const fault of faults) {
+        assert.deepEqual(await observe(recovered, missing, fault, coercion),
+          await observe(original, missing, fault, coercion), `${label}/${missing}/${fault}`);
+        comparisons++;
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function loadModulePredicate(file) {
   const dependency = join(dirname(file), 'dependency.mjs');
   writeFileSync(dependency, `import {run} from ${JSON.stringify('./' + basename(file))};
@@ -405,6 +497,7 @@ async function compareModulePredicateSnapshots() {
 
 try {
   const stagedCopies = await compareStagedCopyArms();
+  const nestedStages = await compareNestedStages();
   const nestedConstruction = await compareNestedConstructionOperands();
   const modulePredicates = await compareModulePredicateSnapshots();
   let comparisons = await compareConstruction();
@@ -447,6 +540,7 @@ try {
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
   console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
   console.log(`Staged copy arms: ${stagedCopies} behavior comparisons passed`);
+  console.log(`Nested stage references: ${nestedStages} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
