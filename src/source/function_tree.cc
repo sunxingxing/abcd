@@ -204,6 +204,8 @@ class TreeBuilder {
     Admit(syntax_.parameters.capacity(), sizeof(ParameterSyntax));
     Admit(syntax_.captures.capacity(), sizeof(CaptureSyntax));
     Admit(syntax_.modules.capacity(), sizeof(ModuleSyntax));
+    // The directive moves into the tree with its request and async evidence.
+    if (syntax_.concurrent) Admit(syntax_.concurrent->AllocatedBytes(), 1);
     Admit(syntax_.names.capacity(), sizeof(std::u16string));
     Admit(syntax_.texts.capacity(), sizeof(std::u16string));
     for (const auto& name : syntax_.names) { Step(); AdmitText(name); }

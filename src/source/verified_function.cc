@@ -119,7 +119,8 @@ std::size_t SyntaxStorage(const FunctionSyntax& syntax) {
   std::size_t bytes = syntax.parameters.capacity() * sizeof(ParameterSyntax) +
       syntax.captures.capacity() * sizeof(CaptureSyntax) +
       syntax.modules.capacity() * sizeof(ModuleSyntax) +
-      (syntax.names.capacity() + syntax.texts.capacity()) * sizeof(std::u16string);
+      (syntax.names.capacity() + syntax.texts.capacity()) * sizeof(std::u16string) +
+      (syntax.concurrent ? syntax.concurrent->AllocatedBytes() : 0);
   for (const auto& name : syntax.names) bytes += (name.capacity() + 1) * sizeof(char16_t);
   for (const auto& text : syntax.texts) bytes += (text.capacity() + 1) * sizeof(char16_t);
   return bytes;
