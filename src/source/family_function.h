@@ -44,7 +44,7 @@ class FamilyFunction {
         bytes(graph.blocks) + bytes(graph.edges) + bytes(graph.ops) + bytes(graph.values) +
         bytes(graph.uses) + bytes(graph.origins) + bytes(graph.exceptional_exits) +
         bytes(graph.input.sites) + bytes(graph.input.values) + bytes(graph.phases) +
-        (Phase() ? 0 : Normal().input.Input().allocated_bytes);
+        (Phase() ? Phase()->Phases().PrivateRawInputBytes() : Normal().input.Input().allocated_bytes);
   }
   std::size_t RetirePrivateInput() {
     if (!std::holds_alternative<FileFunction>(input_) || Defaults()) return 0;
