@@ -330,7 +330,7 @@ void LiteralDefaults() {
     Check(std::holds_alternative<CellParameterDefaultCost>(body.VerifyCellParameterSource({})));
     Check(body.SignatureExceptions().empty()&&body.SignatureCreations().empty());
     const auto* pool=std::get_if<abc::PoolIndex>(&literal);
-    Check(body.Strings().size()==(pool?2:0));
+    Check(body.SignatureConstants().size()==(pool?2:0));
     for (const auto& d : proof.Defaults()) {
       const auto& observed=std::get<CellParameterLiteral>(d.source);
       Check(observed.materialization.has_value()==(copies||pool));

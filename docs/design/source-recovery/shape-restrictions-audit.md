@@ -7077,6 +7077,19 @@ input correspondence from the unpublished method graph. The independent
 availability verifier still checks the candidate. An inverse ID map restores
 the original revision and operation order on failure.
 
+## Buffered array parameter defaults (2026-12-01)
+
+A verified signature can allocate a buffered array with a fresh identity on
+each invocation. The original allocation and caller exception remain checked
+by the parameter expression proof. The existing file constant resolver groups
+pool uses across the signature and residual body. Primitive buffered entries
+are ordered values; holes, dynamic initialization and unsupported entries
+retain their separate proof requirements. Equal buffers share immutable
+evidence while each evaluation owns distinct syntax and a distinct original
+port. Later validation checks the expected content and the exclusive array
+elements. Parameter initializer execution uses its own caller scope so normal
+body array conditions retain their existing exception model.
+
 ## Native object fields inside array initialization (2026-12-01)
 
 The array planner already owns each private spread, cursor effect and element

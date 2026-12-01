@@ -26,7 +26,7 @@ class ConstantResolver {
   ConstantResolver(const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, abc::EntityOffset method,
       const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
-      std::span<const SignatureString> signature, std::span<const analysis::OpId> named_guards)
+      std::span<const SignatureConstant> signature, std::span<const analysis::OpId> named_guards)
       : file_(file), header_(header), index_(index), method_(method), graph_(graph),
         budget_(budget), bytes_(budget.bytes), work_(budget.work), signature_(signature), named_guards_(named_guards) {}
   TreeConstants Resolve(const ObjectDescriptorPlan* descriptors) {
@@ -98,7 +98,8 @@ class ConstantResolver {
             graph_.origins[op.origin.value].disposition != analysis::OriginDisposition::kRetained)
           throw Error::kSignatureLiteral;
         seen[literal.operation.value] = 1;
-        uses_.push_back({literal.string, literal.operation,
+        if (literal.kind == SignatureConstantKind::kArrayBuffer) continue;
+        uses_.push_back({literal.reference, literal.operation,
                          literal.kind == SignatureConstantKind::kString
                              ? TextUse::kLiteral
                              : TextUse::kMember});
@@ -121,7 +122,7 @@ class ConstantResolver {
           result_.operations[i] = keys;
       }
     }
-    const auto objects = ResolveObjectConstants(file_, header_, index_, method_, graph_, result_, {bytes_, work_});
+    const auto objects = ResolveObjectConstants(file_, header_, index_, method_, graph_, result_, {bytes_, work_}, signature_);
     if (const auto* error = std::get_if<TreeConstantError>(&objects)) throw *error;
     if (const auto* error = std::get_if<abc::MetadataError>(&objects)) throw *error;
     const auto storage = std::get<ObjectConstantStorage>(objects);
@@ -305,14 +306,14 @@ class ConstantResolver {
   std::uint64_t work_;
   TreeConstants result_;
   std::vector<ConstantUse> uses_;
-  std::span<const SignatureString> signature_;
+  std::span<const SignatureConstant> signature_;
   std::span<const analysis::OpId> named_guards_;
 };
 }  // namespace
 TreeConstantResult ResolveTreeConstants(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index,
     abc::EntityOffset method, const analysis::ValueProgram& graph,
-    analysis::SemanticBudget budget, std::span<const SignatureString> signature,
+    analysis::SemanticBudget budget, std::span<const SignatureConstant> signature,
     std::span<const analysis::OpId> named_guards,
     const ObjectDescriptorPlan* object_descriptors) {
   try { return ConstantResolver(file, header, index, method, graph, budget, signature, named_guards).Resolve(object_descriptors);

@@ -22,7 +22,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     const abc::MetadataIndex& index, const FunctionContext& context,
     const abc::MethodBody& body, const analysis::ValueProgram& graph,
     FunctionOwnerId owner, analysis::SemanticBudget budget,
-    std::span<const SignatureString> signature, const CellPlan* cells,
+    std::span<const SignatureConstant> signature, const CellPlan* cells,
     const analysis::ValueEnvironments* environments,
     const ObjectDescriptorPlan* object_descriptors) {
   try {

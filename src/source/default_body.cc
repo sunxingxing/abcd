@@ -200,10 +200,21 @@ template<class Proof> class Projection {
   std::vector<std::optional<EdgeId>> edges_;
   std::vector<std::optional<UseId>> last_;
 };
+std::optional<SignatureConstant> SignaturePoolUse(OpId operation, const ValueOp& op) {
+  if (const auto* text = std::get_if<ValueString>(&op.operation))
+    return SignatureConstant{operation, text->string};
+  if (const auto* name = std::get_if<ValueNamedRead>(&op.operation))
+    return SignatureConstant{operation, name->name, SignatureConstantKind::kName};
+  if (const auto* name = std::get_if<ValueGlobalRead>(&op.operation))
+    return SignatureConstant{operation, name->name, SignatureConstantKind::kName};
+  if (const auto* array = std::get_if<ValueArrayAllocation>(&op.operation); array && array->literal)
+    return SignatureConstant{operation, *array->literal, SignatureConstantKind::kArrayBuffer};
+  return {};
+}
 struct ProjectedDefault {
   ValueProgram graph;
   std::vector<DefaultInitializer> initializers;
-  std::vector<SignatureString> strings;
+  std::vector<SignatureConstant> constant_uses;
   std::size_t bytes;
   std::uint64_t work;
 };
@@ -226,48 +237,36 @@ template<class Proof> ProjectedDefault Project(const ValueProgram& original,
       initializers.push_back({candidate.parameter, candidate.fallback, candidate.initializer, candidate.text});
     else initializers.push_back({candidate.parameter,candidate.fallback,candidate.fallback_store,candidate.text});
   }
-  std::vector<SignatureString> strings;
+  std::vector<SignatureConstant> constant_uses;
   std::size_t string_count = 0;
   Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
   for (const auto& candidate : initializers) string_count += candidate.text.has_value();
-  Require(string_count <= budget.bytes / sizeof(SignatureString), Error::kResourceLimit);
-  strings.reserve(string_count);
-  Require(strings.capacity() <= budget.bytes / sizeof(SignatureString), Error::kResourceLimit);
-  const auto string_bytes = strings.capacity() * sizeof(SignatureString); budget.bytes -= string_bytes;
+  Require(string_count <= budget.bytes / sizeof(SignatureConstant), Error::kResourceLimit);
+  constant_uses.reserve(string_count);
+  Require(constant_uses.capacity() <= budget.bytes / sizeof(SignatureConstant), Error::kResourceLimit);
+  const auto string_bytes = constant_uses.capacity() * sizeof(SignatureConstant); budget.bytes -= string_bytes;
   Require(count <= budget.work, Error::kWorkLimit); budget.work -= count;
   for (const auto& candidate : initializers)
-    if (candidate.text) strings.push_back({candidate.initializer,*candidate.text});
+    if (candidate.text) constant_uses.push_back({candidate.initializer,*candidate.text});
   if constexpr (std::is_same_v<Proof, ParameterExpressionProof>) {
     std::size_t count = 0;
-    for (const auto& e : proof.Operations()) {
-      if (std::holds_alternative<ValueString>(
-              original.ops[e.operation.value].operation) ||
-          std::holds_alternative<ValueNamedRead>(
-              original.ops[e.operation.value].operation) ||
-          std::holds_alternative<ValueGlobalRead>(
-              original.ops[e.operation.value].operation))
-        ++count;
-    }
-    Require(count <= budget.bytes / sizeof(SignatureString),
+    Require(proof.Operations().size() <= budget.work, Error::kWorkLimit);
+    budget.work -= proof.Operations().size();
+    for (const auto& e : proof.Operations())
+      count += SignaturePoolUse(e.operation, original.ops[e.operation.value]).has_value();
+    Require(count <= budget.bytes / sizeof(SignatureConstant),
             Error::kResourceLimit);
-    budget.bytes -= count * sizeof(SignatureString);
-    strings.reserve(count);
+    budget.bytes -= count * sizeof(SignatureConstant);
+    constant_uses.reserve(count);
     Require(
-        strings.capacity() - count <= budget.bytes / sizeof(SignatureString),
+        constant_uses.capacity() - count <= budget.bytes / sizeof(SignatureConstant),
         Error::kResourceLimit);
-    budget.bytes -= (strings.capacity() - count) * sizeof(SignatureString);
+    budget.bytes -= (constant_uses.capacity() - count) * sizeof(SignatureConstant);
     for (const auto& e : proof.Operations()) {
       Require(budget.work != 0, Error::kWorkLimit);
       --budget.work;
-      const auto& op = original.ops[e.operation.value];
-      if (const auto* text = std::get_if<ValueString>(&op.operation))
-        strings.push_back({e.operation, text->string});
-      else if (const auto* name = std::get_if<ValueNamedRead>(&op.operation))
-        strings.push_back(
-            {e.operation, name->name, SignatureConstantKind::kName});
-      else if (const auto* name = std::get_if<ValueGlobalRead>(&op.operation))
-        strings.push_back(
-            {e.operation, name->name, SignatureConstantKind::kName});
+      const auto use = SignaturePoolUse(e.operation, original.ops[e.operation.value]);
+      if (use) constant_uses.push_back(*use);
     }
   }
   const auto preparation_work = initial_work - budget.work;
@@ -284,8 +283,8 @@ template<class Proof> ProjectedDefault Project(const ValueProgram& original,
   arena(graph.input.sites); arena(graph.input.values);
   Require(bytes <= budget.bytes, Error::kResourceLimit);
   const auto retained_string_bytes =
-      strings.capacity() * sizeof(SignatureString);
-  return {std::move(graph), std::move(initializers), std::move(strings),
+      constant_uses.capacity() * sizeof(SignatureConstant);
+  return {std::move(graph), std::move(initializers), std::move(constant_uses),
           bytes + initializer_bytes + retained_string_bytes,
           preparation_work + projection.Work()};
 }
@@ -334,7 +333,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::Build(
     }
     auto proof = std::move(*verified);
     auto projected = Project(original, proof, budget);
-    return DefaultBody{std::move(projected.graph), std::move(proof), std::move(projected.initializers), std::move(projected.strings),
+    return DefaultBody{std::move(projected.graph), std::move(proof), std::move(projected.initializers), std::move(projected.constant_uses),
         projected.bytes, projected.work};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -478,7 +477,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
             Error::kResourceLimit);
     DefaultBody body{
         std::move(projected.graph),        std::move(proof),
-        std::move(projected.initializers), std::move(projected.strings),
+        std::move(projected.initializers), std::move(projected.constant_uses),
         projected.bytes + bytes,           projected.work};
     Require(body.work_ <= budget.work && copy_work <= budget.work - body.work_,
             Error::kWorkLimit);
@@ -608,7 +607,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCaptured(
       return error == DefaultProofError::kRevision ? Error::kRevision : Error::kProof;
     }
     auto projected = Project(original, *proof, budget);
-    return DefaultBody{std::move(projected.graph), std::move(*proof), std::move(projected.initializers), std::move(projected.strings),
+    return DefaultBody{std::move(projected.graph), std::move(*proof), std::move(projected.initializers), std::move(projected.constant_uses),
         projected.bytes, projected.work};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -629,7 +628,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildCell(
       return error == CellDefaultProofError::kRevision ? Error::kRevision : Error::kProof;
     }
     auto projected = Project(original, *proof, budget);
-    return DefaultBody{std::move(projected.graph), std::move(*proof), std::move(projected.initializers), std::move(projected.strings),
+    return DefaultBody{std::move(projected.graph), std::move(*proof), std::move(projected.initializers), std::move(projected.constant_uses),
         projected.bytes, projected.work};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

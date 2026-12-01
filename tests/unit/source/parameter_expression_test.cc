@@ -1,5 +1,6 @@
 #include "../../../src/source/parameter_expression.h"
 
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
@@ -9,6 +10,7 @@
 #include "../../../src/source/default_signature.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/parameter_recovery.h"
+#include "../../../src/source/parameter_expression_tree.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/source/tree_semantics.h"
 
@@ -440,8 +442,150 @@ void Depth() {
   }
 }
 
+void BufferedArray() {
+  auto graph = Graph(2, 0);
+  const auto first = graph.blocks[1].first_op, second = graph.blocks[3].first_op;
+  constexpr abc::PoolIndex slot{1};
+  for (const auto allocation : {first, second}) {
+    auto& op = graph.ops[allocation.value];
+    op.operation = ValueArrayAllocation{slot};
+    op.normal = op.before_throw = LanguageEffect::kAllocation;
+  }
+  for (auto& exit : graph.exceptional_exits) exit.before_throw = LanguageEffect::kAllocation;
+  // The body tests its own allocation. A parameter allocation has a checked
+  // caller port. A body condition must keep the normal resource policy.
+  const auto body_id = graph.blocks.back().first_op;
+  const auto body_block = WorkBlockId{static_cast<std::uint32_t>(graph.blocks.size() - 1)};
+  const auto body_value = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+  const auto tested = graph.uses.back().operand;
+  const auto store = OpId{body_id.value + 1};
+  const auto truth = OpId{body_id.value + 2};
+  const auto branch = OpId{body_id.value + 3};
+  const auto condition_use = UseId{static_cast<std::uint32_t>(graph.uses.size() - 1)};
+  graph.values.push_back({OpResult{body_id}, ValueKinds::Language()});
+  auto& body_allocation = graph.ops[body_id.value];
+  body_allocation.operation = ValueArrayAllocation{};
+  body_allocation.use_count = 0;
+  body_allocation.result = body_value;
+  body_allocation.normal = LanguageEffect::kAllocation;
+  graph.uses.back() = {store, OperandRole::kDestination, ReadPurpose::kOperand, body_value};
+  graph.uses.push_back({store, OperandRole::kIndex, ReadPurpose::kOperand, analysis::IntegerLiteral{0}});
+  graph.uses.push_back({store, OperandRole::kSource, ReadPurpose::kOperand, tested});
+  const auto cursor = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+  graph.values.push_back({OpResult{store}, ValueKinds::Language()});
+  graph.origins.push_back({{store.value}, {store.value}, {}});
+  constexpr auto spread_effects = LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite |
+      LanguageEffect::kUserCode | LanguageEffect::kAllocation;
+  graph.ops.push_back({ValueArraySpread{}, body_block, 1,
+      condition_use, 3, cursor, spread_effects, spread_effects, ExceptionalCompletion::kMayThrow, {store.value}});
+  graph.exceptional_exits.push_back({store, {store.value}, spread_effects, {}});
+  const auto truth_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+  graph.uses.push_back({truth, OperandRole::kInput, ReadPurpose::kOperand, body_value});
+  const auto truth_value = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+  graph.values.push_back({OpResult{truth}, ValueKinds::Language()});
+  graph.origins.push_back({{truth.value}, {truth.value}, {}});
+  graph.ops.push_back({ValueUnary{UnaryOperator::kLogicalNot}, body_block, 2,
+      truth_use, 1, truth_value, LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible,
+      {truth.value}});
+  const auto branch_input = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+  graph.uses.push_back({branch, OperandRole::kCondition, ReadPurpose::kOperand, truth_value});
+  graph.origins.push_back({{branch.value}, {branch.value}, {}});
+  graph.ops.push_back({ValueBranch{UnaryOperator::kTrueOrNonzeroNumber}, body_block, 3,
+      branch_input, 1, {}, LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible,
+      {branch.value}});
+  const auto edge = EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
+  graph.blocks.back() = {body_id, 4, edge, 2};
+  for (const auto taken : {true, false}) {
+    const auto block = WorkBlockId{static_cast<std::uint32_t>(graph.blocks.size())};
+    const auto operation = OpId{static_cast<std::uint32_t>(graph.ops.size())};
+    const auto use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+    graph.edges.push_back({body_block, block, taken ? FlowEdgeKind::kTaken : FlowEdgeKind::kFallthrough,
+        static_cast<std::uint8_t>(!taken)});
+    graph.blocks.push_back({operation, 1, {edge.value + 2}, 0});
+    graph.uses.push_back({operation, OperandRole::kReturnValue, ReadPurpose::kOperand,
+        taken ? tested : ValueOperand{SpecialValue::kUndefined}});
+    graph.origins.push_back({{operation.value}, {operation.value}, {}});
+    graph.ops.push_back({ValueReturn{}, block, 0, use, 1, {}, LanguageEffect::kNone, LanguageEffect::kNone,
+        ExceptionalCompletion::kImpossible, {operation.value}});
+  }
+  Relink(graph);
+  const auto parameters = Take<ParameterPlan>(BuildParameterPlan(graph, 2));
+  const auto candidates = Take<DefaultCandidates>(FindParameterExpressionCandidates(graph, parameters, 0));
+  auto changed = graph;
+  changed.ops[first.value].before_throw = LanguageEffect::kAllocation | LanguageEffect::kUserCode;
+  changed.exceptional_exits.front().before_throw = changed.ops[first.value].before_throw;
+  Check(std::get<ParameterExpressionFailure>(ParameterExpressionProof::Build(changed, parameters, candidates, 0))
+      .kind == ParameterExpressionError::kExpression);
+  const auto body = Take<DefaultBody>(DefaultBody::BuildExpressions(graph, parameters, candidates, 0));
+  const auto control = Take<ControlPlan>(BuildControlPlan(body.Graph()));
+  FunctionSyntax syntax{{}, {1}, {0}, CallableKind::kFunction, Strictness::kStrict, {{}, {}}, {u"0", u"1"}, {u"seed"}};
+  syntax.identity.contract = SourceContract::kLanguageSourceV5;
+  std::vector<ExpressionConstant> constants(graph.ops.size());
+  const ConstantProperty content[]{{NameId{0}, TreeLiteral{TextId{0}}},
+      {NameId{1}, TreeLiteral{source::IntegerLiteral{2}}}};
+  for (const auto allocation : {first, second})
+    constants[allocation.value] = AggregateConstant{0, std::size(content), AggregateKind::kArray};
+  const ExpressionConstants values{constants, 2, 1, {}, content};
+  const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(body.Graph(), {}, IncomingCells::kReject,
+      {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, {}, nullptr, {},
+      {syntax.identity.contract, values, syntax.names}));
+  auto tree_result = BuildFunctionTree(body.Graph(), control, evaluation, std::move(syntax), values);
+  if (const auto* error = std::get_if<FunctionTreeFailure>(&tree_result)) {
+    std::cerr << "buffer array tree " << unsigned(error->kind) << " cause " << error->cause.index();
+    if (const auto* detail = std::get_if<TreeSemanticFailure>(&error->cause)) {
+      std::cerr << " tree semantic " << unsigned(detail->kind);
+      if (const auto* flow = std::get_if<TreeFlowError>(&detail->cause))
+        std::cerr << " flow " << unsigned(*flow);
+    }
+    std::cerr << '\n';
+  }
+  auto constructed = Take<ConstructedFunction>(std::move(tree_result));
+  auto& tree = constructed.tree;
+  const DefaultSignatureContext signature{control, evaluation, &values};
+  Take<DefaultSignatureProof>(BuildDefaultSignature(body, tree, {}, &signature));
+  const auto array = std::get<ArrayExpr>(tree.expressions[tree.parameters[0].initializer->value].expression);
+  Check(array.buffered == std::size(content) && tree.parameter_expressions->Arrays().size() == 2 &&
+      tree.parameter_expressions->ArrayBuffers().size() == 1 &&
+      tree.parameters[0].initializer != tree.parameters[1].initializer);
+  auto replaced = std::to_array(content);
+  replaced[1].value = TreeLiteral{source::IntegerLiteral{3}};
+  const ExpressionConstants wrong{constants, 2, 1, {}, replaced};
+  const DefaultSignatureContext wrong_constants{control, evaluation, &wrong};
+  Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, tree, {}, &wrong_constants)));
+  auto semantics = Take<TreeSemantics>(VerifyTreeSemantics(body.Graph(), control, evaluation, tree, values));
+  for (const bool change_text : {false, true}) {
+    auto forged = tree;
+    if (change_text) forged.texts[0] = u"changed";
+    else std::swap(forged.arguments[array.elements.first], forged.arguments[array.elements.first + 1]);
+    Check(std::holds_alternative<DefaultSignatureError>(VerifyDefaultSignature(body, forged, {}, &signature)));
+  }
+  std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());
+  std::vector<std::optional<PrimitiveId>> literals(tree.expressions.size());
+  std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
+  std::vector<std::uint8_t> omitted(tree.statements.size()), normal(tree.expressions.size());
+  std::vector<ExpressionEvaluation> effects(tree.expressions.size(), ExpressionEvaluation::kRequired);
+  LegacyFlowProjection projection{aliases, literals, replacements, omitted, effects, normal};
+  projection.original = semantics.flow.original.get();
+  const auto flow = Take<RecoveryFlow>(BuildRecoveryFlow(tree, projection));
+  std::size_t callers = 0;
+  for (const auto& port : flow.parameter_expression_events) {
+    if (port.operation != first && port.operation != second) continue;
+    Check(port.exception_kind == ParameterExceptionPort::kCaller && port.exception == flow.terminal);
+    ++callers;
+  }
+  Check(callers == 2);
+  const auto body_expression = semantics.flow.expressions[body_id.value];
+  Check(body_expression && std::holds_alternative<ArrayExpr>(tree.expressions[body_expression->value].expression));
+  const auto& action = flow.actions[body_expression->value];
+  Check(action && flow.events[action->before.value].entry_evaluation && flow.events[action->before.value].effects &&
+      flow.events[action->before.value].effects->exceptional == ExceptionalCompletion::kImpossible);
+  for (auto edge = flow.events[action->before.value].outgoing; edge; edge = flow.edges[*edge].outgoing)
+    Check(flow.edges[*edge].completion != FlowCompletion::kThrow);
+}
+
 }  // namespace
 int main() {
+  BufferedArray();
   Mutations();
   Recovery();
   Recovery(true);

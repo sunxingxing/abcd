@@ -30,6 +30,7 @@
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "phased_parameter_defaults.h"
+#include "parameter_expression_tree.h"
 #include "switch_region.h"
 #include "switch_syntax.h"
 #include "tree_checks.h"
@@ -1959,6 +1960,12 @@ class FlowCheck {
   }
   void Arrays() {
     std::size_t arrays_seen = 0, elements_seen = 0;
+    // Structure verification has already matched these signature arrays to
+    // their immutable initializer evidence. The working body omits them.
+    if (tree_.parameter_expressions) for (const auto& array : tree_.parameter_expressions->Arrays()) {
+      budget_.Step(); Require(array.buffer < tree_.parameter_expressions->ArrayBuffers().size(), Error::kPlacement);
+      ++arrays_seen; elements_seen += tree_.parameter_expressions->ArrayBuffers()[array.buffer].values.size();
+    }
     if (const auto* proof = ArrayInitializations(evaluation_)) for (const auto& array : proof->arrays) {
       budget_.Step(); const auto expression = flow_.expressions[array.allocation.value];
       Require(expression.has_value(), Error::kPlacement);

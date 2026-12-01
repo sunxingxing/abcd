@@ -856,10 +856,10 @@ PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
         std::default_delete<PhasedParameterDefaults>{},
         RecoveryAllocator<PhasedParameterDefaults>{allocation});
     const auto count = owner->evidence_.defaults.size();
-    allocation.Admit(count, sizeof(SignatureString));
+    allocation.Admit(count, sizeof(SignatureConstant));
     owner->strings_.reserve(count);
     allocation.Admit(owner->strings_.capacity() - count,
-                     sizeof(SignatureString));
+                     sizeof(SignatureConstant));
     for (const auto& d : owner->evidence_.defaults)
       if (const auto* pool = std::get_if<abc::PoolIndex>(&d.literal))
         owner->strings_.push_back({d.initializer, *pool});

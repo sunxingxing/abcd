@@ -224,9 +224,9 @@ class FamilyTrees {
               file_, header_, index_, context,
               phase ? phase->OriginalBody() : function.Body(), graph,
               family.Owner(member_), left_,
-              phase && phase->ParameterDefaults() ? phase->ParameterDefaults()->Strings() :
-              function.Defaults() ? function.Defaults()->Strings()
-                                  : std::span<const SignatureString>{},
+              phase && phase->ParameterDefaults() ? phase->ParameterDefaults()->SignatureConstants() :
+              function.Defaults() ? function.Defaults()->SignatureConstants()
+                                  : std::span<const SignatureConstant>{},
               function.Cells(),
               phase ? phase->Phases().CellEnvironments()
                     : (function.Normal().values.environments

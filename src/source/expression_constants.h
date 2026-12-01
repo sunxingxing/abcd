@@ -16,11 +16,12 @@ class DefaultBody;
 struct DerivedCaptureInput;
 // Constants are resolved by the ABC adapter before syntax construction. Pool
 // indices never become executable tree operands. Entries are indexed by OpId.
-// Sealed signature projection supplies pool-backed literals at removed sites.
-enum class SignatureConstantKind : std::uint8_t { kString, kName };
-struct SignatureString {
+// The signature proof retains pool uses when their owning operations are
+// transferred out of the residual body.
+enum class SignatureConstantKind : std::uint8_t { kString, kName, kArrayBuffer };
+struct SignatureConstant {
   analysis::OpId operation;
-  abc::PoolIndex string;
+  abc::PoolIndex reference;
   SignatureConstantKind kind = SignatureConstantKind::kString;
 };
 struct AggregateConstant {

@@ -34,7 +34,8 @@ class Resolver {
     Admit(owned.capacity() - text.size(), sizeof(char16_t));
   }
   ObjectConstantStorage Run(const corpus::AbcFile& file, const abc::Header& header,
-      const abc::MetadataIndex& index, abc::EntityOffset method, const analysis::ValueProgram& graph) {
+      const abc::MetadataIndex& index, abc::EntityOffset method, const analysis::ValueProgram& graph,
+      std::span<const SignatureConstant> signature) {
     std::vector<BufferUse> uses;
     std::size_t count = 0;
     for (const auto& op : graph.ops) {
@@ -42,7 +43,15 @@ class Resolver {
       const auto* array = std::get_if<analysis::ValueArrayAllocation>(&op.operation);
       count += op.life == analysis::ValueLife::kLive && ((object && object->literal) || (array && array->literal));
     }
+    for (const auto& constant : signature) {
+      Step(); count += constant.kind == SignatureConstantKind::kArrayBuffer;
+    }
     Grow(uses, count);
+    for (const auto& constant : signature) {
+      Step();
+      if (constant.kind == SignatureConstantKind::kArrayBuffer)
+        uses.push_back({constant.reference, constant.operation, AggregateKind::kArray});
+    }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       Step(); const auto& op = graph.ops[i];
       const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -161,8 +170,8 @@ class Resolver {
 std::variant<ObjectConstantStorage, TreeConstantError, abc::MetadataError> ResolveObjectConstants(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     abc::EntityOffset method, const analysis::ValueProgram& graph, TreeConstants& constants,
-    analysis::SemanticBudget budget) {
-  try { return Resolver(constants, budget).Run(file, header, index, method, graph);
+    analysis::SemanticBudget budget, std::span<const SignatureConstant> signature) {
+  try { return Resolver(constants, budget).Run(file, header, index, method, graph, signature);
   } catch (Error error) { return error;
   } catch (abc::MetadataError error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

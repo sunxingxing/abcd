@@ -75,7 +75,7 @@ class PhasedParameterDefaults {
   const PhasedBody& Original() const { return original_; }
   const abc::MethodBody& Body() const;
   const abc::FrameLayout& Frame() const { return frame_; }
-  std::span<const SignatureString> Strings() const { return strings_; }
+  std::span<const SignatureConstant> SignatureConstants() const { return strings_; }
   std::variant<PhasedParameterResidual, PhasedParameterError> Residual(
       analysis::SemanticBudget = {}) const;
   std::size_t AllocatedBytes() const { return evidence_.allocated_bytes; }
@@ -101,7 +101,7 @@ class PhasedParameterDefaults {
   std::optional<abc::MethodBody> body_;
   abc::FrameLayout frame_;
   PhasedParameterCertificate evidence_;
-  std::vector<SignatureString> strings_;
+  std::vector<SignatureConstant> strings_;
 };
 void BuildPhasedDefaultSignature(std::shared_ptr<const PhasedParameterDefaults>,
                                  const analysis::ValueProgram&, FunctionTree&,

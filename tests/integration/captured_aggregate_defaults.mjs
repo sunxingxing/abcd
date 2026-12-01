@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -24,12 +23,24 @@ export function make(register) {
              replace(value) { array = value; } };
   };
 }
+export function buffered(head, first = ["same", "same", null, true, 2.75], second = ["same", "same", null, true, 2.75]) {
+  const local = ["same", "same", null, true, 2.75];
+  return { first: () => first, second: () => second, local,
+           replace(value) { first = value; } };
+}
+export function plain(head, array = ["same"]) {
+  return array;
+}
+export function conditional(head, array = ["same"]) {
+  if ([head()]) return array;
+  return null;
+}
 export function scalar(callback = () => 2, flag = false, count = 2.75, label = "snow \\u2603", value = null) {
   return () => [callback, flag, count, label, value];
 }
 `;
 
-function verify({ open, make, scalar }) {
+function verify({ open, make, scalar, buffered, plain, conditional }) {
   assert.equal(open.length, 1);
   const head = {};
   const first = open(head);
@@ -69,6 +80,41 @@ function verify({ open, make, scalar }) {
   assert.equal(created.array(), given);
   assert.equal(again.callback()(), 3);
 
+  assert.equal(buffered.length, 1);
+  const expected = ["same", "same", null, true, 2.75];
+  const fresh = buffered(head);
+  const freshAgain = buffered(head, undefined, undefined);
+  assert.deepEqual(fresh.first(), expected);
+  assert.deepEqual(fresh.second(), expected);
+  assert.deepEqual(fresh.local, expected);
+  assert.notEqual(fresh.first(), fresh.second());
+  assert.notEqual(fresh.first(), fresh.local);
+  assert.notEqual(fresh.first(), freshAgain.first());
+  fresh.first().push(head);
+  assert.deepEqual(fresh.second(), expected);
+  assert.deepEqual(freshAgain.first(), expected);
+  fresh.replace(given);
+  assert.equal(fresh.first(), given);
+  const alias = buffered(head, given, given);
+  assert.equal(alias.first(), given);
+  assert.equal(alias.second(), given);
+  assert.equal(buffered(head, null, false).first(), null);
+  assert.equal(buffered(head, null, false).second(), false);
+  assert.equal(plain.length, 1);
+  assert.deepEqual(plain(head), ["same"]);
+  assert.deepEqual(plain(head, undefined), ["same"]);
+  assert.notEqual(plain(head), plain(head));
+  assert.equal(plain(head, given), given);
+  assert.equal(plain(head, null), null);
+  const trace = [];
+  const effect = () => trace.push("body");
+  assert.equal(conditional.length, 1);
+  assert.deepEqual(conditional(effect), ["same"]);
+  assert.equal(conditional(effect, given), given);
+  assert.deepEqual(trace, ["body", "body"]);
+  const failure = Error("condition");
+  assert.throws(() => conditional(() => { throw failure; }), (error) => error === failure);
+
   assert.equal(scalar.length, 0);
   const [callback, ...defaults] = scalar()();
   assert.equal(callback(), 2);
@@ -80,7 +126,7 @@ function verify({ open, make, scalar }) {
     [true, 2.75, "provided", null]);
 }
 
-const scratch = mkdtempSync(join(tmpdir(), "abcd-captured-aggregate-defaults-"));
+const scratch = mkdtempSync(join(process.cwd(), "abcd-captured-aggregate-defaults-"));
 try {
   verify(await import(`data:text/javascript,${encodeURIComponent(source)}`));
   const input = join(scratch, "defaults.js");
@@ -90,7 +136,7 @@ try {
     const abc = `${output}.abc`;
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,
       "--extension=js", "--record-name=defaults", `--output=${abc}`, input]);
-    execFileSync(decompiler, [abc, output, "--value-source"]);
+    execFileSync(decompiler, [abc, output, "--value-source", "--workers", "8"]);
     const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
     const record = records.find(row => row.source_complete);
     assert.ok(record, JSON.stringify(records));
