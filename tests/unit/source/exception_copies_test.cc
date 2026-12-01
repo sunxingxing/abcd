@@ -9,6 +9,7 @@
 #include "../../../src/source/exception_control.h"
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_aliases.h"
+#include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/exception_tree.h"
@@ -236,6 +237,82 @@ void Append(ValueProgram& graph, OperandUse use) {
   if (use.next) graph.uses[use.next->value].previous = id;
   value.first_use = id;
   graph.uses.push_back(use);
+}
+// The outer header and inner join belong to a mixed copy SCC. The private
+// copy's raw anchor is the join, but only the checked phi projection can
+// conclude that the join still refers to the current header activation.
+void PrivateIteratorAliasThroughPhi() {
+  constexpr WorkBlockId entry{0}, left{1}, right{2}, header{3}, join{4}, before{5}, commit{6};
+  constexpr ValueId first{0}, second{1}, carried{2}, joined{3}, snapshot{4};
+  constexpr auto language = ValueKinds::Language();
+  constexpr auto none = LanguageEffect::kNone;
+  for (const auto changes_value : {false, true}) {
+    ValueProgram graph;
+    graph.blocks.resize(commit.value + 1);
+    graph.phases.resize(graph.blocks.size());
+    graph.phases[commit.value].phase = ExceptionPhase::kCommit;
+    graph.blocks[before.value].op_count = 1;
+    graph.values = {{EntryDefinition{ParameterEntry{0}}, language, {}},
+        {EntryDefinition{ParameterEntry{1}}, language, {}}, {PhiDefinition{header}, language, {}},
+        {PhiDefinition{join}, language, {}}, {OpResult{{0}, commit}, language, {}}};
+    graph.ops = {{ValueCopy{}, before, 0, {0}, 1, snapshot, none, none,
+        ExceptionalCompletion::kImpossible, {0}}};
+    Append(graph, {OpId{0}, OperandRole::kInput, ReadPurpose::kOperand, joined});
+    const auto link = [&](WorkBlockId from, WorkBlockId to, std::uint8_t successor,
+                          std::optional<std::pair<ValueId, ValueId>> input = {}) {
+      const EdgeId edge{static_cast<std::uint32_t>(graph.edges.size())};
+      graph.edges.push_back({from, to, FlowEdgeKind::kFallthrough, successor});
+      if (input) Append(graph, {input->first, OperandRole::kPhiInput, ReadPurpose::kOperand,
+          input->second, IncomingKey{edge}});
+    };
+    link(entry, left, 0);
+    link(entry, right, 1);
+    link(left, header, 0, std::pair{carried, first});
+    link(right, header, 0, std::pair{carried, second});
+    link(header, join, 0, std::pair{joined, carried});
+    link(join, before, 0);
+    link(before, commit, 0);
+    link(commit, header, 0, std::pair{carried, joined});
+    link(commit, join, 1, std::pair{joined, changes_value ? second : joined});
+    const auto order = IndexFixtureEdges(graph);
+    const auto raw = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    test::Check(raw.canonical[joined.value] == joined && raw.canonical[snapshot.value] == joined);
+    TreeCheckBudget budget({});
+    const auto projection = std::get<ValueIdentities>(AnalyzeValueIdentities(graph,
+        budget.Remaining(), ValueIdentityMode::kTrivialEquations));
+    auto iteration = std::make_shared<ForOfEvaluationPlan>();
+    iteration->operations = {ForOfMember{{0}, ForOfRole::kTransport}};
+    iteration->values.resize(graph.values.size());
+    iteration->values[snapshot.value] = ForOfMember{{0}, ForOfRole::kClose};
+    iteration->uses.resize(graph.uses.size());
+    for (std::size_t i = 0; i < graph.uses.size(); ++i)
+      iteration->uses[i].implicit_close = graph.uses[i].owner == decltype(OperandUse::owner){joined};
+    EvaluationPlan plan;
+    plan.for_of = iteration;
+    plan.operations.resize(graph.ops.size());
+    plan.operations[0].kind = EvaluationKind::kForOfEvent;
+    auto& phis = plan.phis.emplace();
+    phis.identity_roots = IndexPhasedPhiAliases(graph, projection.canonical, order, budget,
+        phis.has_phi_binding_roots, iteration->uses);
+    test::Check(phis.IdentityRoot(joined) == (changes_value ? std::nullopt : std::optional{carried}));
+    test::Check(std::holds_alternative<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan, {}, {}, {}, &order)));
+    const auto root = changes_value ? joined : carried;
+    test::Check(plan.aliases[snapshot.value] == root);
+    const auto verifies = [&](const EvaluationPlan& candidate) {
+      return std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, candidate, {}, &order));
+    };
+    test::Check(verifies(plan));
+    auto forged = plan;
+    forged.aliases[snapshot.value] = changes_value ? carried : joined;
+    test::Check(!verifies(forged));
+    // A fixed point of the raw proof cannot justify its own new source alias.
+    auto private_anchor = std::make_shared<ForOfEvaluationPlan>(*iteration);
+    private_anchor->values[carried.value] = ForOfMember{{0}, ForOfRole::kClose};
+    forged = plan;
+    forged.for_of = std::move(private_anchor);
+    for (auto& alias : forged.aliases) if (alias == carried) alias = first;
+    test::Check(!verifies(forged));
+  }
 }
 void CatchSnapshotsFromMixedPhi() {
   enum class Case { kSameValue, kBypass, kChangedValue, kRefinement };
@@ -1126,6 +1203,10 @@ void CatchCarriesCurrentLoopValue() {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--private-iterator-alias") {
+    PrivateIteratorAliasThroughPhi();
+    return 0;
+  }
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   const bool emit_results = argc == 2 && std::string_view(argv[1]) == "--emit-results";
   if (emit || emit_results) std::cout << "export const functions = [\n";

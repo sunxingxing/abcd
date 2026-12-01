@@ -30,6 +30,17 @@
 [等价、反例和整包对照](status.md#仓内动态语料--分相条件中的后续操作数归属2026-12-01)
 
 
+## Private iterator values and exhaustion (2026-12-01)
+
+A protocol-private copy uses the raw SSA representative. The verifier checks
+its final source representative through that anchor's verified binding, and
+keeps a raw fixed point bound to itself. Iterator-private uses, ordinary Phi
+activation and source correspondence retain their independent checks. Ordinary
+try projection preserves the existing exhaustion cut when its original source,
+header IDs and arc kind survive. No layout pattern, graph, new proof pass or
+recovery retry is introduced.
+[Equivalence, adverse fixtures and matched counts](status.md#外部动态语料--迭代器私有值与耗尽续接2026-12-01)
+
 ## 2026-12-01 异常暂存保留已初始化词法读取
 
 统一暂存已拥有守卫的异常复制，活跃性按同一原图和初始化证明保留它的
