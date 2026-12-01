@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f1024 UiExtProperties 的分相调用暂存（2026-12-02）
+
+- **首个失败与共性。** `82564/UiExtProperties` 的方法 `82784` 在
+  PC 272 缺少成员调用引用。现有 Catch 等值证明已经恢复 PC 264 的内层调用，
+  但成功路径立即返回，未把含正常边复制的外层实参送进已有选择发布事务。
+  单接发布后，属性写 PC 277 所拥有的暂存在整个赋值表达式之前执行，
+  提前覆盖了 PC 177–264 的处理器观测。原创 O2 属性写和嵌套清理用例
+  独立复现这两个失败阶段。
+- **共同证明与边界。** [求值计划](../../../src/source/evaluation_plan.cc) 在接受
+  捕获槽别名后给尚未表示的引用一次既有选择修复，复用当前计划、Phi 调度
+  及其额度，先释放被替代计划和别名提案的存储。
+  [选择发布](../../../src/source/phase_selection_operands.cc) 查询同一份
+  `ExceptionCopyEmission.entries`。若共享暂存从调用 Before 开始而归外层执行根，
+  并且已验祖先链无法承接这个晚期快照，就在选中实参后保留调用结果，随后在
+  外层操作的原位置暂存。计划变更沿用现有事务，其重放核对精确执行归属。
+  独立源码流继续校验实参、接收者、异常及暂存版本。已有祖先引用证明的嵌套
+  方法保持同一表达式，直接返回也可继续沿用原有放置。
+- **等价例与反例。** [编译行为回归](../../../tests/integration/nested_phi_copy_arms.mjs)
+  加入单次属性写、兄弟调用、嵌套 catch/finally、直接返回和外层方法调用的 API
+  12 Beta 3 O0/O2 变体，新增 570 项对照覆盖 getter、实参和 setter 失败时
+  的次序、接收者、异常身份及保存值。仅继续求值的隔离版本在两个属性写
+  变体停在 `kCatchStaging`，并保持直接返回完整。更宽的拆分曾令已验证的
+  嵌套引用回归，最终用祖先证明保留该路径。源码脚本共 1,338 项行为对照。
+- **8 worker 对照。** 基线 `1c555da1`。`f1024` 181 条只有 82564 从拒绝
+  转完整，163 份既有源码逐字节一致，现 164 完整、9 仅结构、1 拒绝。
+  `f1001/f1016/f1021` 的 495 份源码、清单和全部阶段计数一致。
+  `f1024` 耗时 0.580 → 0.592 秒，峰值 RSS 48,627,712 → 49,332,224 字节。
+  单目标重现所有计数差异，包括源码投影 +20、效果顺序 +24，求值计划、
+  关闭与完成端口计数相同。
+- **源码与后续。** 4,108 字节产物通过 Node 语法检查。DevEco API 12 Beta 3
+  和 API 24 拒绝带引号同名导出，验证副本仅改用同一标识符后 API 12 Beta 3
+  O0/O2 重编通过。真实应用运行待验证。`f1024/110415 BatchInstallManager`
+  的方法 `112019` 仍在 PC 138 缺少成员调用引用，作为下一条按序处理。
+
+[8 worker 对照](../../../artifacts/decompile/f1024-ordered/final8/summary.json) ·
+[拆解对照](../../../artifacts/decompile/f1024-ordered/alias-attribution/summary.json) ·
+[区分暂存归属](../../../artifacts/decompile/f1024-ordered/late-trace.log) ·
+[行为回归](../../../artifacts/decompile/f1024-ordered/replay-nested-phi-copy-required.log)
+
 ## 仓内动态语料 · 外排 catch 成员保留原异常作用域（2026-12-02）
 
 - **首个失败与共性。** `SearchItemInfoManager/2236033` 的

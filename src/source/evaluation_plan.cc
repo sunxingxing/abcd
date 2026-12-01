@@ -1793,18 +1793,36 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
          PhasedGuardedCallee(graph, checked, property, call));
   };
   struct Reference { analysis::OpId call, property; };
-  std::optional<Reference> missing;
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    if (existing->work == budget.work) return Error::kWorkLimit;
-    ++existing->work;
-    const analysis::OpId call{static_cast<std::uint32_t>(i)};
-    if (!NeedsMemberReference(graph, *existing, call)) continue;
-    if (const auto property = MemberProperty(graph, *existing, call);
-        property && !represented(*existing, call, *property)) {
-      missing = Reference{call, *property};
-      break;
+  const auto first_missing = [&](EvaluationPlan& checked) -> std::variant<Reference, std::monostate, Error> {
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      if (checked.work >= budget.work) return Error::kWorkLimit;
+      ++checked.work;
+      const analysis::OpId call{static_cast<std::uint32_t>(i)};
+      if (!NeedsMemberReference(graph, checked, call)) continue;
+      if (const auto property = MemberProperty(graph, checked, call);
+          property && !represented(checked, call, *property)) return Reference{call, *property};
     }
-  }
+    return std::monostate{};
+  };
+  const auto extend_copy_arms = [&](EvaluationPlan& plan, Reference missing, analysis::SemanticBudget left) {
+    // Extend only an unresolved Reference. Keep the current phi schedules
+    // and checked placements; a second full evaluation attempt is unnecessary.
+    left.work /= 2;
+    TreeCheckBudget attempt(left);
+    try {
+      TryRetainedCopyArms(graph, plan, attempt, missing.call, for_of, exception_regions);
+    } catch (const EvaluationFailure&) {
+      attempt.Step(attempt.Remaining().work);
+    } catch (Error) {
+      attempt.Step(attempt.Remaining().work);
+    } catch (TreeStructureError) {
+      attempt.Step(attempt.Remaining().work);
+    }
+    plan.work += attempt.Work() * 2;
+  };
+  const auto unresolved = first_missing(*existing);
+  if (const auto* error = std::get_if<Error>(&unresolved)) return *error;
+  const auto* missing = std::get_if<Reference>(&unresolved);
   if (!missing) return current;
   // Equal catch values can have different SSA names at the original Before
   // ports. Prove the dominating saved value on the retained plan, including
@@ -1812,7 +1830,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   analysis::SemanticBudget left{budget.bytes - existing->allocated_bytes, budget.work - existing->work};
   auto proposal = BuildCatchSnapshotAliases(graph, *existing, left);
   if (const auto* error = std::get_if<EvaluationFailure>(&proposal)) return *error;
-  const auto& aliases = std::get<CatchSnapshotAliases>(proposal);
+  auto& aliases = std::get<CatchSnapshotAliases>(proposal);
   existing->work += aliases.work;
   left.work -= aliases.work;
   const auto live = aliases.values.capacity() * sizeof(decltype(aliases.values)::value_type);
@@ -1831,6 +1849,17 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         alternate && MemberProperty(graph, *alternate, missing->call) == missing->property &&
         represented(*alternate, missing->call, missing->property)) {
       alternate->work += existing->work;
+      if (alternate->phis && alternate->phase_prefix_domain == PhasePrefixDomain::kSelection &&
+          alternate->phase_selection_placement != PhaseSelectionPlacement::kStatements) {
+        // The alias proof may settle one call while exposing another call's
+        // retained arms. Use the same late repair on the accepted plan.
+        *existing = EvaluationPlan{};
+        decltype(aliases.values){}.swap(aliases.values);
+        const auto next = first_missing(*alternate);
+        if (const auto* unresolved = std::get_if<Reference>(&next))
+          extend_copy_arms(*alternate, *unresolved,
+              {budget.bytes - alternate->allocated_bytes, budget.work - alternate->work});
+      }
       return alternative;
     }
     if (const auto* error = std::get_if<EvaluationFailure>(&alternative);
@@ -1840,22 +1869,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     left.work -= spent;
     if (!exact) break;
   }
-  // A newly representable copy arm cannot displace a complete legacy
-  // snapshot route. Extend the still-unresolved plan in place, after all of
-  // its existing alternatives. This retains its phi schedules and checked
-  // placements, and avoids a new full evaluation attempt.
-  left.work /= 2;
-  TreeCheckBudget copy_arms(left);
-  try {
-    TryRetainedCopyArms(graph, *existing, copy_arms, missing->call, for_of, exception_regions);
-  } catch (const EvaluationFailure&) {
-    copy_arms.Step(copy_arms.Remaining().work);
-  } catch (Error) {
-    copy_arms.Step(copy_arms.Remaining().work);
-  } catch (TreeStructureError) {
-    copy_arms.Step(copy_arms.Remaining().work);
-  }
-  existing->work += copy_arms.Work() * 2;
+  extend_copy_arms(*existing, *missing, left);
   return current;
 }
 }  // namespace abcd::source
