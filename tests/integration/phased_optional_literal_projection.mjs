@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const [engine, compiler] = process.argv.slice(2);
-const load = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
+const moduleUrl = text => 'data:text/javascript;base64,' + Buffer.from(text).toString('base64');
+const load = text => import(moduleUrl(text));
 const source = member => `export async function request(service, context, now, parse, report) {
   const start = now();
   await service.request();
@@ -157,20 +157,89 @@ async function observe(request, member, failure, responseKind) {
   }
 }
 
-const directory = mkdtempSync(join(tmpdir(), 'phased-optional-literal-projection-'));
-function recover(name, original, level, compilerOptions = []) {
+const constructorSource = (count, store) => {
+  const items = [];
+  for (let i = 0; i < count; ++i) {
+    items.push(`new K({kind: style.value, index: ${i + 10}, target: input.transition?.[${i}],
+      brush: {color: palette.live}, frames: config.frames, mode})`);
+  }
+  const constructed = `new L({key: "animations", priority: 1, style: palette.list}, [${items.join(', ')}])`;
+  return `import {K, L, style, config, palette, mode} from "./support.js";
+export class C { async f(input) {
+  const root = await input.read();
+  input.transition = root;
+  ${store ? `input.items = ${constructed}; return input.items;` : `return ${constructed};`}
+} }`;
+};
+
+let importInstance = 0;
+async function observeConstructors(text, absent, fault) {
+  const trace = [];
+  const expectedError = {};
+  const event = (kind, value) => {
+    trace.push(kind);
+    if (kind === fault) throw expectedError;
+    return value;
+  };
+  function K(options) {
+    assert.equal(new.target, K);
+    assert.deepEqual(Reflect.ownKeys(options), ['kind', 'index', 'target', 'brush', 'frames', 'mode']);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(options, 'target'),
+      {value: options.target, writable: true, enumerable: true, configurable: true});
+    return event('K', {options});
+  }
+  function L(group, items) {
+    assert.equal(new.target, L);
+    return event('L', {group, items});
+  }
+  const root = absent ? null : {
+    get 0() { return event('index 0', 'first'); },
+    get 1() { return event('index 1', 'second'); },
+  };
+  let storedRoot, storedItems;
+  const input = {
+    read() { return event('read', fault === 'await' ? Promise.reject(expectedError) : Promise.resolve(root)); },
+    get transition() { return event('get transition', storedRoot); },
+    set transition(value) { storedRoot = event('set transition', value); },
+    get items() { return event('get items', storedItems); },
+    set items(value) { storedItems = event('set items', value); },
+  };
+  globalThis.abcdConstructorFixture = {
+    K, L, mode: 'fixed',
+    style: {get value() { return event('style', 'kind'); }},
+    palette: {get live() { return event('color', 23); }, get list() { return event('list', 42); }},
+    config: {get frames() { return event('frames', 51); }},
+  };
+  const support = moduleUrl(`export const {K,L,style,config,palette,mode} = globalThis.abcdConstructorFixture;
+// ${++importInstance}`);
+  try {
+    assert.ok(text.includes('"./support.js"'));
+    const {C} = await load(text.replaceAll('"./support.js"', JSON.stringify(support)));
+    const value = await new C().f(input);
+    return {trace, value, storedItems};
+  } catch (error) {
+    assert.equal(error, expectedError);
+    return {trace, rejected: true, storedItems};
+  } finally {
+    delete globalThis.abcdConstructorFixture;
+  }
+}
+
+const directory = mkdtempSync(join(process.cwd(), 'phased-optional-literal-projection-'));
+function recoverText(name, original, level, compilerOptions = []) {
   const input = join(directory, name + '.js');
   const abc = join(directory, name + '.abc');
   const output = join(directory, name);
   writeFileSync(input, original);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--record-name=${name}`,
     `--opt-level=${level}`, `--output=${abc}`, ...compilerOptions, input]);
-  execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
+  execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   const record = manifest.records.find(item => item.source_status !== 2);
   assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
-  return load(readFileSync(join(output, record.source), 'utf8'));
+  return readFileSync(join(output, record.source), 'utf8');
 }
+const recover = (...args) => load(recoverText(...args));
 
 try {
   let cases = 0;
@@ -203,6 +272,21 @@ try {
     }
   }
   console.log(`${checked} object and argument selection comparisons`);
+  let constructed = 0;
+  for (const level of [0, 2]) for (const [count, store] of [[1, true], [2, false]]) {
+    const name = `constructor-fields-${level}-${count}`;
+    const original = constructorSource(count, store);
+    const recovered = recoverText(name, original, level, ['--target-api-version=18']);
+    for (const absent of [false, true]) {
+      const baseline = await observeConstructors(original, absent);
+      for (const fault of [undefined, 'await', ...new Set(baseline.trace)]) {
+        assert.deepEqual(await observeConstructors(recovered, absent, fault),
+          await observeConstructors(original, absent, fault), JSON.stringify({level, count, absent, fault}));
+        ++constructed;
+      }
+    }
+  }
+  console.log(`${constructed} nested constructor comparisons preserve field ordering and exceptional completion`);
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

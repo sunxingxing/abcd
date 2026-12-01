@@ -7111,6 +7111,16 @@ or suppressing the individual writes. New proposals still use the existing
 transaction for the interval and its consumer. The replay keeps independent
 observation, effect-order and catch-state checks on the published interval.
 
+The phased expression verifier uses that publication when it encounters the
+base operand of a staged definition that has become a native initializer.
+`VerifyLiteralPlan` matches the definition to its original allocation and
+the object replay proves the initialization interval. The implicit base adds
+no source evaluation beside the later use of the completed object. Explicit
+keys, RHS operands, effect intervals and catches retain their checks. This
+lookup adds no graph, ownership index or additional solve. The API 18 O0/O2
+constructor cases cover an earlier argument, nested object and array values,
+nullish field selection, and abrupt completion during construction.
+
 ## Nested handler tails at a protected boundary (2026-11-24)
 
 The encoded dispatch interval may end before the lexical end of a nested

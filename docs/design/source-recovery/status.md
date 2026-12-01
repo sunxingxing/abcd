@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 区分原生字段定义的隐式基对象与完成值（2026-12-01）
+
+- **首个失败。** `TransitionAnimationController/1802122` 方法 `1802661` 在 PC 299
+  创建对象，PC 319 首次定义字段，PC 421 完成最后一项，PC 430 才把对象值交给构造器。
+  已验证的原生对象构造覆盖全部字段，普通相位重放却把 PC 319 对基对象的物理使用
+  当作第二次源码求值，报告 `EvaluationError::kOrder > kPlan`。
+- **共用证明。** [相位验证](../../../src/source/phase_evaluation.cc)复用已经检查的
+  字面量成员身份和原生初始化器放置。字段定义的隐式 base 不再参与普通表达式
+  消费者检查，显式键和 RHS 仍参与该重放。原写入、顺序、异常边和外部消费者
+  均由已有的独立验证维护。本修复没有新增图、成员索引、路径或求解。
+- **等价例与边界。** 独立 es2abc API 18 O0/O2 的 10 个拒绝均恢复，覆盖单个或多个
+  内部构造器、返回外层构造结果、写入后继续执行，以及前置的另一个构造器。
+  [永久回归](../../../tests/integration/phased_optional_literal_projection.mjs)新增 102 次
+  Node 对照，覆盖字段顺序、空值、实际构造器、属性描述符和异常身份。5 项定向 CTest
+  全部通过。末尾另有数组 spread 的两个独立用例仍停在 `kSharedOperand`。
+  [形状限制审计](shape-restrictions-audit.md#published-staged-literals-in-argument-composition-2026-11-30)
+- **8 worker 整文件对照。** 相对 `2ed274ee`，2,675 条中唯有 `1802122` 由拒绝转完整，
+  2,636 完整、12 拒绝、2 部分、25 仅结构，原 2,637 份源码逐字节一致。
+  耗时 22.148 → 22.482 秒，峰值 RSS 358,465,536 → 356,352,000 字节。
+  投影构建 132,670 → 132,698，求值 66,272 → 66,279，关闭入口和求解次数不变。
+  新源码通过 Node 语法检查，实际应用未进行 Ark VM 差分。记录在
+  `artifacts/decompile/transition-main-review/` 的 `summary.json` 和 `ctest.log`。
+- **顺序下一项。** `DeveloperOptionsPage/1804667` 方法 `1805313` 在数组构建的
+  `ArrayInitializationError::kOrder` 仍拒绝。
+
 ## 外部动态语料 · 分相成员更新结果用于嵌套实参（2026-12-01）
 
 - **首个失败与共性。** `f1007/35457 PromptAction` 方法 `36032` 的前缀更新结果

@@ -318,6 +318,8 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
           NestedLiteralUse(plan, id) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
       const auto shape = DescribeEvaluation(op.operation);
       Require(shape && shape->Count() == op.use_count, Error::kInvalidGraph);
+      const bool native_initializer = plan.operations[i].kind == EvaluationKind::kInitializer &&
+          IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id);
       EffectInterval children;
       // Independent forward equations: proposed ordered child intervals must
       // concatenate without gaps/overlap, then end immediately before this op.
@@ -341,6 +343,12 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
             CrossLogicalInline(graph, plan, *producer)) continue;
         const auto& occurrence = graph.uses[use.value];
         if (IsMemberReceiver(graph, plan, occurrence)) continue;
+        // Literal verification already matched this definition to its private
+        // allocation. The native initializer's base is implicit, even when
+        // the completed object is consumed by a different inline operand.
+        // Explicit keys and RHS expressions still participate in this replay.
+        if (native_initializer && occurrence.role == OperandRole::kBase &&
+            producer->value < plan.logical_objects.size() && plan.logical_objects[producer->value]) continue;
         const auto child = intervals[producer->value];
         Require(!std::holds_alternative<ValueBranch>(op.operation) || child.count == 0, Error::kOrder);
         Require(plan.operations[producer->value].consumer == use && !consumed[producer->value] &&
