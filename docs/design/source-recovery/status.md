@@ -5,6 +5,37 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 迭代原始角色与值身份复用（2026-12-01）
+
+- **首个失败事实。** `performDelayedUpdate`（`136292`）的 `OriginalFlow`
+  已完成图与操作快照。close 角色先按原节点占用 23,928 字节，再按工作图
+  投影成同等容量的第二张表，后一项只剩 18,956 字节可用。去掉第二张表后，
+  同一相位图的 copy/phi SCC 值身份又在剩余 32,552 字节时重复求解失败。
+- **共用机制。** 保留已校验的原始角色表。原节点投影、协议转发和恢复验证
+  通过现有 `ValuePhaseSite::input` 查询任意工作块的角色。共享原节点的动作
+  与优先权检查保留。for-of 源流借用已验 `ForOfIdentityIndex` 的同一模式
+  结果，核对图和 CFG 修订及值域大小，沿用原始发布侧的规范值数组；独立的
+  for-in 仍从其输入建立身份结果。
+- **等价和反例。** 两个迭代原生测试和 14 个源码行为夹具通过。候选用与
+  `a47ff94f` 同 ABI 的冻结分析库和替换过的三个源对象验证；与仓内并行的分析
+  类型调整分开。交换工作块的原相位后，角色随原节点查询；无效原节点不会
+  取到角色。修改已发表的规划提案 canonical 或异常事件仍在独立验证中拒绝。
+- **8 worker 对照。** 同范围 398 份已发布源码逐字节不变，其他记录状态与
+  拒绝链一致。目标越过 AST 对应、操作数及原始来源索引，新增一次源码流
+  投影（18 → 19），其他 22 个阶段计数不变。样本 0.580 → 0.584 秒，峰值
+  RSS 162,529,280 → 163,119,104 字节，实际启用 4 worker。
+- **后续。** 目标第一次源码流构图仍碰到额度，整文件为 1 拒绝、3 仅结构。
+  语义阶段退役 11,721 字节的隔离试验还能推进，但在可用 4,446 字节时再次
+  申请 8,192 字节失败。下一步区分仍活跃的源码流数据与可以退役或复用的构图工作区。
+
+[角色与值身份边界](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-raw-close-trace.log) ·
+[语义推进](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-close-identity-trace.log) ·
+[8 worker 配对](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-closeproof8-matched.log) ·
+[原生测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-closeproof-unit.log) ·
+[源码夹具](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-closeproof-source-tests.log) ·
+[同源夹具重试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-closeproof-cells.log) ·
+[下个源码流请求](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-initial-flow-release-trace.log)
+
 ## 外部动态语料 · f0975 树组装证据的移交（2026-12-01）
 
 - **首个失败事实。** 同一图和求值计划先供语法组装发现 4 个选择区域，随后

@@ -133,7 +133,8 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       retained.break_scopes=std::move(flow->for_of->break_scopes);
       const auto copy=[&](auto& to,const auto& from){checked.Array(to,from.size());std::copy(from.begin(),from.end(),to.begin());};
       RequireTree(exceptions&&exceptions->for_of,TreeStructureError::kOwnership);
-      std::vector<std::optional<OriginalCloseMember>> members;checked.Array(members,exceptions->input.flow.nodes.size());
+      auto& members = retained.raw_close_members;
+      checked.Array(members, exceptions->input.flow.nodes.size());
       for(const auto& region:exceptions->for_of->ownership.Summary().regions)for(const auto& member:region.members){
         checked.Step();RequireTree(member.node.value<members.size(),TreeStructureError::kOwnership);
         auto& old=members[member.node.value];
@@ -149,8 +150,10 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         }
         old=OriginalCloseMember{region.protocol,member.role};
       }
-      checked.Array(retained.close_members,graph.phases.size());
-      for(std::uint32_t b=0;b<graph.phases.size();++b){checked.Step();RequireTree(graph.phases[b].input.value<members.size(),TreeStructureError::kOwnership);retained.close_members[b]=members[graph.phases[b].input.value];}
+      for (const auto& phase : graph.phases) {
+        checked.Step();
+        RequireTree(phase.input.value < members.size(), TreeStructureError::kOwnership);
+      }
       const auto& plan=*evaluation.for_of;
       copy(retained.binding_values,plan.bindings);
       copy(retained.input_values,graph.input.values);copy(retained.phis,plan.iteration.phis);
@@ -196,7 +199,15 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       checked.Array(original->enumeration_values, evaluation.for_in->values.size());
       std::copy(evaluation.for_in->values.begin(), evaluation.for_in->values.end(), original->enumeration_values.begin());
     }
-    if(evaluation.for_in || evaluation.for_of) {
+    if (evaluation.for_of) {
+      // The verified iterator identity index owns the same copy/phi SCC
+      // identities. Retain only its canonical result for later source flow.
+      const auto& identity = evaluation.for_of->identity;
+      RequireTree(identity.revision == graph.revision && identity.cfg_revision == graph.cfg_revision &&
+          identity.canonical.size() == graph.values.size(), TreeStructureError::kOwnership);
+      checked.Array(original->canonical_values, identity.canonical.size());
+      std::copy(identity.canonical.begin(), identity.canonical.end(), original->canonical_values.begin());
+    } else if (evaluation.for_in) {
       auto identities = analysis::AnalyzeValueIdentities(graph, checked.Remaining());
       if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&identities)) {
         switch (*error) {
