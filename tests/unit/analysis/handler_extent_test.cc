@@ -132,6 +132,50 @@ void ThreeExceptionalArrivals() {
     Same(std::get<ExceptionRegions>(actual), std::get<ExceptionRegions>(expected));
   }
 }
+void SharedHandlerSuffix(abc::ProfileId profile, unsigned bypasses, bool split) {
+  // The method's ordinary path returns without reaching either catch. A
+  // normal path through the enclosing catch bypasses the inner try and
+  // reaches the follow, which the inner catch also reaches.
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, T, R, S, 0};
+  std::vector<std::size_t> branches;
+  for (unsigned i = 0; i < bypasses; ++i) {
+    bytes.push_back(T);
+    branches.push_back(bytes.size());
+    bytes.insert(bytes.end(), {B, 0});
+  }
+  const auto inner = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {G, 0, 0, 0, T, R});
+  const auto handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {G, 0, 0, 0});
+  if (split) bytes.insert(bytes.end(), {J, 2});
+  bytes.insert(bytes.end(), {J, 2});
+  const auto follow = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {G, 0, 0, 0, R});
+  for (const auto branch : branches) bytes[branch + 1] = static_cast<std::uint8_t>(follow - branch);
+
+  auto inferred = test::Body(bytes);
+  Region(inferred, 0, 4, 6, 0);
+  Region(inferred, inner, handler - inner, handler, 0);
+  auto recorded = inferred;
+  recorded.handlers[1].length = follow - handler;
+
+  const auto expected = InferRegions(recorded, profile);
+  test::Check(std::holds_alternative<ExceptionRegions>(expected));
+  const auto actual = InferRegions(inferred, profile);
+  test::Check(std::holds_alternative<ExceptionRegions>(actual));
+  const auto& layout = std::get<ExceptionRegions>(actual);
+  Same(std::get<ExceptionRegions>(expected), layout);
+  const auto end = layout.regions[1].handler.end.value;
+  test::Check(inferred.instructions[end].offset == abc::CodeOffset{follow} &&
+      layout.scopes[end] && layout.scopes[end]->region == TryId{0} &&
+      layout.scopes[end]->part == CatchPart::kHandler);
+
+  // An encoded extent still undergoes the original normal-entry check.
+  recorded.handlers[1].length = static_cast<unsigned>(bytes.size()) - handler;
+  const auto crossing = InferRegions(recorded, profile);
+  const auto* refusal = std::get_if<CatchRegionFailure>(&crossing);
+  test::Check(refusal && refusal->kind == CatchRegionError::kNormalEntry && refusal->region == TryId{1});
+}
 void FirstDispatchedHandler(abc::ProfileId profile, bool written_extent) {
   // The later table entries point into the selected handler and to the
   // common continuation. Both retain their normal incoming arcs.
@@ -234,6 +278,8 @@ int main() {
   const auto enclosing = Regions(outer_inferred);
   test::Check(enclosing.regions[0].handler.begin.value == 2 && enclosing.regions[0].handler.end.value == 6);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+    for (const bool split : {false, true})
+      for (const unsigned bypasses : {1U, 2U, 3U}) SharedHandlerSuffix(profile, bypasses, split);
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool effectful : {false, true})
       OutlinedHandlerCopies(profile, split, effectful);

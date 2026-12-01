@@ -122,15 +122,18 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // gives the first cut for the code reached from a handler. Each protected
     // region can contribute its own further normal completions below.
     std::vector<std::uint8_t> normal;
-    // Targets of a non-exceptional arc from any instruction. A catch start
-    // that ordinary code also jumps to (es2abc shares the rethrow after an
-    // iterator close inside another handler) is a join too: an empty catch.
-    std::vector<std::uint8_t> joined;
+    struct NormalArrivals {
+      std::uint32_t reachable = 0, inside = 0;
+      // A raw jump to the encoded entry can share a rethrow after iterator
+      // close. Preserve the pre-existing empty-catch check at that entry.
+      bool joined = false;
+    };
+    std::vector<NormalArrivals> arrivals;
     std::vector<std::uint8_t> live_regions;
     std::vector<std::optional<ExceptionNodeId>> before_of;
     if (inferred) {
       reserve(normal, flow.nodes.size()); normal.resize(flow.nodes.size());
-      reserve(joined, flow.nodes.size()); joined.resize(flow.nodes.size());
+      reserve(arrivals, count); arrivals.resize(count);
       reserve(live_regions, body.tries.size()); live_regions.resize(body.tries.size());
       reserve(before_of, count); before_of.resize(count);
       for (std::size_t n = 0; n < flow.nodes.size(); ++n) {
@@ -146,7 +149,14 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (node.phase == ExceptionPhase::kCommit)
           for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
             charge();
-            if (arc.kind != ExceptionArcKind::kException && arc.target.value < joined.size()) joined[arc.target.value] = 1;
+            if (arc.kind == ExceptionArcKind::kException) continue;
+            if (arc.target.value >= flow.nodes.size()) return fail(Error::kInvalidFlow);
+            const auto& target = flow.nodes[arc.target.value];
+            if (target.phase != ExceptionPhase::kBefore || target.instruction.value >= count)
+              return fail(Error::kInvalidFlow);
+            auto& arrival = arrivals[target.instruction.value];
+            arrival.joined = true;
+            if (reachable[n]) ++arrival.reachable;
           }
       }
       pending.clear(); normal[0] = 1; pending.push_back({0});
@@ -212,11 +222,10 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     };
     const auto handler_extent = [&](InstructionId begin, InstructionRange protect) -> std::uint32_t {
       ++generation;
-      auto end = begin.value;
-      auto required_end = begin.value;
       pending.clear();
       const auto start = before_of[begin.value];
-      if (!start || normal[start->value] || joined[start->value]) return end;  // empty catch at the join
+      if (!start || normal[start->value] || arrivals[begin.value].joined)
+        return begin.value;  // Empty catch at the join.
       const auto complete = [&](ExceptionNodeId target) {
         if (normal[target.value] || own[target.value] == generation) return;
         own[target.value] = generation; pending.push_back(target);
@@ -234,31 +243,73 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           if (arc.kind != ExceptionArcKind::kException && arc.target.value < own.size()) complete(arc.target);
         }
       }
-      pending.clear();
-      if (own[start->value] == generation) return end;
-      mark[start->value] = generation; pending.push_back(*start);
-      const auto visit = [&](ExceptionNodeId target) {
-        if (target.value >= mark.size() || normal[target.value] || mark[target.value] == generation ||
-            own[target.value] == generation) return;
-        mark[target.value] = generation; pending.push_back(target);
-      };
-      for (std::size_t head = 0; head < pending.size(); ++head) {
-        charge(); const auto& node = flow.nodes[pending[head].value];
-        end = std::max(end, node.instruction.value + 1);
-        if (node.phase == ExceptionPhase::kBefore) {
-          if (!IsHandlerTransport(flow.instructions[node.instruction.value]))
-            required_end = std::max(required_end, node.instruction.value + 1);
-          for (auto at = nested_in(node.instruction);
-               at != nested.end() && at->body.begin == node.instruction; ++at) {
+      if (own[start->value] == generation) return begin.value;
+
+      auto end = begin.value;
+      auto required_end = begin.value;
+      const auto walk = [&](bool cut) {
+        pending.clear();
+        end = required_end = begin.value;
+        const auto eligible = [&](ExceptionNodeId target) {
+          // A normal back edge before the encoded catch entry leaves the
+          // handler. Counting it as a private path can hide a shared arrival
+          // from an enclosing loop's next iteration.
+          return target.value < mark.size() && flow.nodes[target.value].instruction >= begin &&
+              !normal[target.value] && own[target.value] != generation &&
+              (!cut || mark[target.value] == generation);
+        };
+        const auto visit = [&](ExceptionNodeId target) {
+          if (!eligible(target)) return;
+          auto& stamp = cut ? own[target.value] : mark[target.value];
+          if (stamp == generation) return;
+          stamp = generation;
+          pending.push_back(target);
+        };
+        visit(*start);
+        for (std::size_t head = 0; head < pending.size(); ++head) {
+          charge();
+          const auto at = pending[head];
+          const auto& node = flow.nodes[at.value];
+          end = std::max(end, node.instruction.value + 1);
+          if (node.phase == ExceptionPhase::kBefore) {
+            if (!IsHandlerTransport(flow.instructions[node.instruction.value]))
+              required_end = std::max(required_end, node.instruction.value + 1);
+            for (auto nested_try = nested_in(node.instruction);
+                 nested_try != nested.end() && nested_try->body.begin == node.instruction; ++nested_try) {
+              charge();
+              if (const auto entry = before_of[nested_try->handler.value]) visit(*entry);
+            }
+          }
+          for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
             charge();
-            if (const auto entry = before_of[at->handler.value]) visit(*entry);
+            if (arc.kind == ExceptionArcKind::kException) continue;
+            if (!cut && node.phase == ExceptionPhase::kCommit && reachable[at.value] && eligible(arc.target))
+              ++arrivals[flow.nodes[arc.target.value].instruction.value].inside;
+            visit(arc.target);
           }
         }
-        for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-          charge();
-          if (arc.kind != ExceptionArcKind::kException) visit(arc.target);
+      };
+      walk(/*cut=*/false);
+
+      // Method-entry and protected-body reachability do not cover normal
+      // arrivals from an enclosing or sibling handler. Compare the actual
+      // incoming edges with the ones in this handler's tentative closure.
+      // Only then cut external arrivals and replay the still-private paths
+      // on the same flow. A non-contiguous hull still has to pass normal
+      // entry and exact original dispatch validation.
+      bool cut = false;
+      for (const auto node : pending) {
+        charge();
+        const auto& site = flow.nodes[node.value];
+        if (site.phase != ExceptionPhase::kBefore) continue;
+        auto& arrival = arrivals[site.instruction.value];
+        if (arrival.reachable > arrival.inside) {
+          mark[node.value] = 0;
+          cut = true;
         }
+        arrival.inside = 0;
       }
+      if (cut) walk(/*cut=*/true);
       // Outlined copies can be interleaved with other arms' code. Keep all
       // reached effects and the contiguous forwarding suffix in this scope.
       // Later pure transfers stay on their original CFG edges. The topology
@@ -267,7 +318,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       while (required_end < end) {
         charge();
         const auto next = before_of[required_end];
-        if (!next || mark[next->value] != generation) break;
+        if (!next || mark[next->value] != generation || (cut && own[next->value] != generation)) break;
         ++required_end;
       }
       return required_end;
