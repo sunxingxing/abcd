@@ -48,6 +48,7 @@ class NamePlan {
     for (std::size_t i = 0; i < trees_.size(); ++i) {
       const auto* tree = trees_[i].tree;
       needs_private_generator_ |= tree->generator_method_entry.has_value();
+      needs_concurrent_imports_ |= tree->concurrent && !tree->concurrent->Requests().empty();
       for (const auto& node : tree->expressions) {
         budget_.Step();
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
@@ -64,6 +65,7 @@ class NamePlan {
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
       if (needs_array_discards_ || needs_private_generator_) AssignPrivateNames(result);
+      AssignConcurrentImports(result);
       result.allocated_bytes = budget_.Bytes(); result.work = budget_.Work();
       return result;
     }
@@ -175,6 +177,7 @@ class NamePlan {
     ClassNames result;result.scope=scope_;
     if (needs_sendable_storage_ || needs_sendable_reference_ || needs_array_discards_ || needs_private_generator_)
       AssignPrivateNames(result);
+    AssignConcurrentImports(result);
     budget_.Array(result.entries, candidates_.size());
     for (std::size_t i = 0; i < candidates_.size(); ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
@@ -275,6 +278,68 @@ class NamePlan {
       number = number * 10 + digit;
     }
     if (at != prefix.size() && (at == name.size()) == (separator == '\0')) Grow(used, number);
+  }
+  void AssignConcurrentImports(ClassNames& result) {
+    if (ownership_ != Ownership::kPrinted || !needs_concurrent_imports_ || !scope_ ||
+        !scope_->module_enclosure) return;
+    const auto& module = *scope_->module_enclosure;
+    const auto imports = module.RegularImports();
+    if (imports.empty()) return;
+    auto& aliases = result.concurrent_imports;
+    // The same inventory already visits nested functions and separately
+    // printed class bodies. Reserve an alias only if it is unshadowed at any
+    // possible witness site, including names added by the class printer.
+    budget_.Admit(imports.size(), sizeof(ConcurrentImportAlias));
+    aliases.reserve(imports.size());
+    budget_.Admit(aliases.capacity() - imports.size(), sizeof(ConcurrentImportAlias));
+    for (std::size_t i = 0; i < imports.size(); ++i) {
+      budget_.Step();
+      if (module.Loadings()[i] == analysis::ModuleLoading::kOrdinary)
+        aliases.push_back({imports[i].request, {module.Owner(), {static_cast<std::uint32_t>(i)}}, module.Names()[i]});
+    }
+    const auto less = [&]<class A, class B>(A a, B b) {
+      budget_.Step(std::min(a.size(), b.size()) + 1);
+      return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+    };
+    std::sort(aliases.begin(), aliases.end(), [&](const auto& a, const auto& b) { return less(a.name, b.name); });
+    const auto shadow = [&](auto name) {
+      const auto found = std::lower_bound(aliases.begin(), aliases.end(), name,
+          [&](const auto& a, auto b) { return less(a.name, b); });
+      if (found != aliases.end() && !less(name, found->name)) found->shadowed = true;
+    };
+    for (const auto& view : trees_) for (const auto& symbol : view.tree->symbols) {
+      budget_.Step();
+      if (symbol.kind == BindingKind::kModule) continue;
+      RequireTree(symbol.name.value < view.tree->names.size(), Error::kBinding);
+      shadow(std::u16string_view(view.tree->names[symbol.name.value]));
+    }
+    for (const auto& candidate : candidates_) {
+      budget_.Step();
+      if (candidate.named) shadow(std::u16string_view(candidate.definition->name));
+    }
+    for (const auto name : scope_->enclosing_bindings) shadow(name);
+    for (const auto name : scope_->record_bindings) shadow(name);
+    for (const auto name : scope_->parameter_bindings) shadow(name);
+    shadow(scope_->class_binding);
+    shadow(scope_->self_binding);
+    if (scope_->realm_binding) shadow(scope_->realm_binding->name);
+    if (scope_->symbol_binding) shadow(scope_->symbol_binding->name);
+    if (scope_->argument_snapshot_binding) shadow(scope_->argument_snapshot_binding->name);
+    if (scope_->receiver_call_binding) shadow(scope_->receiver_call_binding->name);
+    if (scope_->construct_apply_binding) shadow(scope_->construct_apply_binding->name);
+    if (scope_->iterator_bindings) {
+      shadow(scope_->iterator_bindings->acquire);
+      shadow(scope_->iterator_bindings->check_object);
+    }
+    std::erase_if(aliases, [&](const auto& alias) {
+      budget_.Step();
+      return alias.shadowed;
+    });
+    std::sort(aliases.begin(), aliases.end(), [&](const auto& a, const auto& b) {
+      budget_.Step();
+      if (a.request != b.request) return a.request < b.request;
+      return a.target.symbol < b.target.symbol;
+    });
   }
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
@@ -527,6 +592,7 @@ class NamePlan {
   bool needs_array_discards_ = false;
   bool needs_sendable_reference_ = false;
   bool needs_private_generator_ = false;
+  bool needs_concurrent_imports_ = false;
 };
 template<class Input> std::variant<ClassNames, Error> Plan(const Input& input, const GlobalScope* scope, analysis::SemanticBudget budget, Ownership ownership = Ownership::kCanonical, std::span<const SourceVariables> prepared = {}) {
   TreePrintTrace trace(true);

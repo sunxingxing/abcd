@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_CLASS_NAMES_H_
 #define ABCD_SOURCE_CLASS_NAMES_H_
 #include "class_tree.h"
+#include "concurrent_references.h"
 #include "tree_structure.h"
 #include "source_variables.h"
 #include <span>
@@ -17,6 +18,9 @@ struct ClassNames {
   // Owned descendant plans used for this exact immutable printing projection.
   // Sorted by tree identity; supplied caller plans remain borrowed by caller.
   std::vector<SourceVariables> prepared;
+  // Ordinary module aliases outside every potentially shadowing output scope.
+  // Sorted by request for the enclosing concurrent reference proof.
+  std::vector<ConcurrentImportAlias> concurrent_imports;
   // One erased type namespace in the record's module prologue. Descendant
   // printers borrow this plan and share the same binding.
   std::optional<std::size_t> sendable_storage_namespace;

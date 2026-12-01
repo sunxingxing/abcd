@@ -33,6 +33,9 @@ class ModuleEnclosure {
   const RouteInputIdentity& Identity() const { return identity_; }
   ModuleOwnerId Owner() const { return owner_; }
   std::span<const std::string> Names() const { return names_; }
+  // The first names and loadings correspond to these exact regular bindings.
+  // The immutable module context keeps this borrowed table alive.
+  std::span<const abc::ModuleImport> RegularImports() const { return regular_imports_; }
   std::span<const NameEvidence> Evidence() const { return evidence_; }
   bool HasLazy() const { return has_lazy_; }
   bool Shared() const { return shared_; }
@@ -46,10 +49,12 @@ class ModuleEnclosure {
 
  private:
   ModuleEnclosure(RecordModuleContext context, RouteInputIdentity identity,
-      ModuleOwnerId owner) : context_(std::move(context)), identity_(identity), owner_(owner) {}
+      ModuleOwnerId owner, std::span<const abc::ModuleImport> regular_imports)
+      : context_(std::move(context)), identity_(identity), owner_(owner), regular_imports_(regular_imports) {}
   RecordModuleContext context_;
   RouteInputIdentity identity_;
   ModuleOwnerId owner_;
+  std::span<const abc::ModuleImport> regular_imports_;
   std::vector<std::string> names_;
   std::vector<NameEvidence> evidence_;
   std::vector<analysis::ModuleLoading> loadings_;

@@ -59,7 +59,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     const auto module = context.ForOwner(file, context.record());
     Require(module != nullptr, Error::kMissingModule);
     Require(!file.CheckUnchanged(), Error::kFileChanged);
-    ModuleEnclosure result(context, identity, owner);
+    ModuleEnclosure result(context, identity, owner, module->imports);
     if(const auto* flags=context.Attributes(file,context.record());flags&&flags->shared.value_or(false)) {
       budget.Step(module->request_phases.size()+1);
       const auto proof=SharedModuleProof::Build(context,file,context.record(),identity.contract);

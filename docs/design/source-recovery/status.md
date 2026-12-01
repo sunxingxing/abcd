@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 动态语料 · 并发模块加载请求独立于正文读取（2026-12-01）
+
+- **首个失败事实。** 外部 f0979/37882 `DisposeRecover` 的并发异步方法
+  `38057` 注解三次列入原生请求 `@ohos:bundle.appControl`，正文没有该导入槽
+  的读取。已有打印证明将原始加载集合等同于最终发射的读取集合，以
+  `ConcurrentError::kRequestUses` 拒绝。仓内方法 `1105336`、`2321143`
+  对 `@ohos:net.http` 复现同一事实。
+- **共用机制。** `ConcurrentReferenceProof` 继续核对实际导入和原请求集合。
+  源码证明尚缺的请求可用已经声明的正规具名或默认导入补足。锁定前端在删除死
+  代码之前收集绑定引用，而 VM 按原请求索引的集合加载模块。函数末尾的常假分支
+  只保留这个绑定事实，原始运行时操作和通知仍由独立证明覆盖。
+  模块作用域借用已有导入槽，类命名阶段沿用家族清单排除可能遮蔽的候选并构建一次
+  别名索引，由子打印器共享。该索引没有新增图或求解。
+- **等价和反例。** SDK API 18/24 的 O0/O2 夹具覆盖同步、异步、不可达尾句、
+  常假分支和同请求的备用别名。Node 核对普通调用值，SDK 重编核对模块表、并发
+  请求集合和完成证明。遮蔽且无备选、仅副作用导入和 namespace 请求仍保留
+  `kRequestUses`。集合外的实际导入仍拒绝。嵌套并发使用各自的引用证明。
+  当前别名索引也会排除只在无关子块同名的绑定，此类缺口仍需实际插入点的作用域
+  证明。Lazy 请求和 Ark Taskpool 执行未覆盖。
+- **外部 8 worker 对照。** f0977–f0984 共 1,044 份原源码逐字节相同，其余七个
+  输入各有 23 类阶段计数不变。f0979 由 131 完整、10 仅结构、1 拒绝变成
+  132 完整、10 仅结构。目标的投影图 3,070→3,003，打印 133→132，峰值 RSS
+  71,155,712→74,366,976 字节。新源码 16,506 字节，通过 Node 语法和 SDK
+  O0/O2 重编。重编的 15 个加载请求槽、async 和两个通知端口一致。
+- **仓内独立对照。** 冻结二进制 SHA 前缀 `03eb760c`，同一 2,944 条记录
+  导出，2,786 份原源码逐字节一致；`1104780`、`2320475`、`2582345`
+  转完整，其他清单不变。三条均通过 Node 语法及 SDK O0/O2 的模块表、请求和完成
+  证明检查。投影图 185,895→185,731，三条变化加八条对照覆盖全部 23 类整包
+  阶段计数差异。整包墙钟 34.919→34.993 秒，峰值 RSS 281,100,288→282,165,248 字节。
+- **顺序。** 外部下一条 f0980/62553 `TripleDesCryptVarKey`，方法 `62883`
+  PC 22，捕获读取尚缺范围初始化证明。
+
+[外部源码](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0979-ordered8-after/sources/@hw-ae-business/ecological-rule-control/src/main/ets/impl/dispose/DisposeRecover.mjs) ·
+[外部逐字节对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0979-adjacent8-matched.log) ·
+[仓内 8 worker 对照](../../../artifacts/decompile/repo-dynamic-1104780/request-candidate8-summary.json) ·
+[仓内 SDK 复验](../../../artifacts/decompile/repo-dynamic-1104780/request-candidate8-sdk.json) ·
+[仓内阶段归因](../../../artifacts/decompile/repo-dynamic-1104780/request-candidate8-attribution.json)
+
 ## 仓内动态语料 · 并发指令证据随源码树转交（2026-12-01）
 
 - **首个失败事实。** 仓内最早待修记录 `1104780` 的方法 `1105336`

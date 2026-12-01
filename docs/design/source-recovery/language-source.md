@@ -448,7 +448,7 @@ finally 改写/抛弃 pending return 时不能继续该通知。
 绑定不受此禁止；local module binding 和 module store 仍拒绝。ModuleCapturePrefix 对
 concurrent 创建的排除保持不变，不能把普通 outer cell 冒充 import。
 
-指令属性携带已验证的原始请求序列和 import-slot→request 映射。输出阶段的独立引用证明只消费
+指令属性携带已验证的原始请求序列和 import-slot→request 映射。输出阶段的独立引用证明消费
 最终 variable projection 实际发射的 typed ModuleSymbol，核对拥有者、slot 和不同请求的
 集合一致性。OpenHarmony-v7.0-Release 的 `MethodLiteral::GetConcurrentRequestedModules`
 将注解解码为集合，`SourceTextModule::ModuleEvaluation` 按原模块表索引升序加载集合中的模块。
@@ -458,6 +458,15 @@ concurrent 创建的排除保持不变，不能把普通 outer cell 冒充 impor
 这些子打印器借用同一引用证明，实际发射导入时沿用所属记录与导入槽的校验。遇到嵌套 concurrent
 函数才开启独立证明，结束后恢复外层。只有证明拥有者在完成时检查请求集合；类的普通成员无需
 重建请求索引。堆中的证明对象在计算键重入造成外层打印栈扩展时仍保持地址稳定。
+
+前端在清除不可达代码之前收集模块引用，原注解可能保留正文已经不读的请求。
+已发射的导入仍须属于原集合。剩余原请求可以用实际模块前言中的正规具名或
+默认绑定补证。在函数尾部发射 `if (false) { void binding; }`，让前端保留
+加载请求，执行时分支不读取此绑定。别名借用同一模块作用域的原正规导入槽，
+由既有家族命名清单排除可能遮蔽的拼写，存储随打印计划销毁。
+没有安全别名时保留原类型化拒绝。Namespace 绑定不符合 pinned 前端的并发导入
+限制，lazy 和仅副作用导入也没有此证明。现有索引在整个发射家族内保守排除
+同名声明，尚未复用插入点的精确祖先区间来接纳不相交处的重名。
 
 完成证明与索引为 O((V+E) log V) 以内，通知工作队列为有限格有界队列。对于 N 条原始
 请求条目和 U 次输出引用，请求证明使用 O(N log(N+1) + U log(N+1) + U) 时间和
@@ -502,7 +511,7 @@ verified directive 保存经计费的不可变原始方法与 frame/profile。Tr
 隐式拒绝也不能伪造为源码 ReturnStmt。同步通知的显式事件验证路径保持不变。
 
 缓冲在分配前计费；反向摘要及成员归属为 O(V+E)，PC/范围重映射为 O(N log N)。请求
-注解仍由真实 ModuleSymbol 引用流核对，不插入 fake reads。普通调用 Node 差分与原始/重编译
+注解仍由真实 ModuleSymbol 引用流核对；仅在不可执行分支补足已证明的加载请求。普通调用 Node 差分与原始/重编译
 ABC 的 kind、sendable、async protocol、请求及两种通知完成端口检查分别提供证据；它们
 不替代 taskpool/跨线程的 Ark runtime 验证。
 
