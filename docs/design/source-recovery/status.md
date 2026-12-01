@@ -5,6 +5,53 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 已初始化词法读取的普通 φ 输入（2026-12-01）
+
+- **首个失败事实。** `f0989/65663 PCBatteryCharge` 的静态初始化器
+  （方法 `66949`）在 PC 31、126 读取两条条件臂的捕获槽。PC 35、130 已
+  由 `CellEvaluation` 证明是已初始化守卫。普通 φ 尾和活使用索引仍把它们计为
+  独立观察和效果，使选值写入生成的静态块局部变量。紧随其后的原生静态字段
+  无法从另一类元素的局部作用域读取这两个临时变量，打印拒绝。
+- **共用机制。** 普通与分相的 `IndexPhiExpressionInputs` 只做一次输入
+  和全路径尾部索引，消费同一份 `CellEvaluation` 证明。普通图独立核对
+  原始 caller 退出的 origin、效果和处理器归属。分相图沿用原 Commit/异常
+  作用域校验。词法读取的原事件、唯一观察、原 φ 入边、转移执行次数和
+  外层捕获前提保持校验。删掉普通引用专用的第二次输入索引、引用需求遍历、
+  支配分析和先行事件求解。普通 C++ 1/200/201/400/800 对照中 800 组的
+  工作计数 7,990,324 → 7,023,696。没有新增图或路径。
+- **等价与反例。** 16 个 SDK O0/O2/API18/24 独立编译变体恢复，覆盖单字段、
+  顺序双字段、局部和模块捕获及带静态导入。永久回归包含两种分支极性和
+  多字段顺序，并校验接收者、字段自有属性描述符及逐动作异常。已证明的
+  重复守卫和普通间接值调用也沿同一 φ 证明。插在读取后的真实 getter、
+  撤销初始化证据、伪造正常图本地处理器仍拒绝相应投影。确实提前调用并
+  触发 TDZ 的静态捕获变体仍保留旧拒绝。原样新源通过 Node 语法检查和 SDK
+  API18/24 O0/O2 重编。在 HarmonyOS 依赖桩下，原指令独立给出的真实字段
+  行为与新源的 32 组顺序、继承 setter、接收者和异常对照一致，未启动真实应用。
+- **正式构建与 8 worker 对照。** `bba6d408` 的成对 Release 中，106 条
+  记录仅 `65663` 更新，完整 95 → 96、10 条仅结构、拒绝 1 → 0。原 95 份
+  源码逐字节一致。新源码 13,854 字节，SHA-256 为
+  `c9741c9a4bbfc0c20f2a9f547444e4c0229f9bb789536011ddf97683942ba124`。
+  其余 105 条的 23 类阶段计数一致。投影图减少 68 次、打印调用减少 1 次，
+  各阶段变化均可由单独导出目标记录重现。墙钟 0.433 → 0.388 秒，
+  峰值 RSS 46,153,728 → 46,202,880 字节。
+- **影响和限制。** 另外六个较早的 ABC 清单状态一致，555 份旧源码逐字节
+  一致，12 份可解释地改用条件/短路表达式、已证私有对象字面量或改换合成
+  临时名。审阅了全部文本差异。普通定向验证通过，正式十项中九项通过，
+  `guarded_reference_arms_test:249` 的分相工作上限断言用原 `bba6d408`
+  源文件重新链接仍失败，普通部分独立运行通过。
+- **后续顺序。** 同一工具复查 `f0990–f0993` 无拒绝或部分，下一条为
+  `f0994/68376 UPInstalmentItem`，方法 `68905` 的 PC 212 仍报成员引用
+  跨区域。
+
+[原指令](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-66949-instructions.log) ·
+[打印位置跟踪](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-65663-binding8-trace.log) ·
+[普通输入首拒绝](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-65663-region8-trace.log) ·
+[编译行为回归](../../../tests/integration/cross_block_capture_tdz.mjs) ·
+[8 worker 配对和归因](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-guard-final-pair.json) ·
+[对照文件](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-guard-final-targets.json) ·
+[旧源码差异](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-guard-verified-source-changes.diff) ·
+[正式回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0989-phi-final-ctest.log)
+
 ## 仓内动态语料 · 在实际消费方核对嵌套实参顺序（2026-12-01）
 
 - **首个失败事实。** record `1625288` 的 `getAllDevice`（`1626436`）
