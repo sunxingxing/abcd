@@ -220,6 +220,17 @@ struct SelectionIndex {
     std::size_t members = 0;
   };
   std::vector<ArrayRegion> array_regions;
+  struct ArrayPrefix {
+    const SelectionRegion* predecessor = nullptr;
+    bool ambiguous = false;
+  };
+  // Reverse only checked logical continuations. Allocate on the first match,
+  // using selection ordinals rather than allocating again per operation.
+  std::vector<ArrayPrefix> array_prefixes;
+  const ArrayPrefix* ArrayPredecessor(const SelectionRegion& region,
+      std::span<const SelectionRegion> regions) const {
+    return array_prefixes.empty() ? nullptr : &array_prefixes[&region - regions.data()];
+  }
   std::optional<LiteralEventView> literal_events;
   bool ArrayInput(OpId owner, UseId use) const {
     return !array_inputs.empty() && array_inputs[owner.value] == use;
@@ -658,16 +669,6 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     }
   }
   }
-  if (!index.array_regions.empty()) {
-    const auto& arrays = *ArrayInitializations(plan);
-    for (const auto& array : arrays.arrays) {
-      budget.Step();
-      if (!array.selected_inputs) continue;
-      const auto first = arrays.Selections(array).front();
-      if (const auto* region = index.array_selections[first.value])
-        index.array_regions[region->branch.value].starts = &array;
-    }
-  }
   IndexObjectGroups(graph, plan, regions, corridors, index, budget, constructions);
   std::vector<OpId> expression_roots; budget.Array(expression_roots, graph.ops.size());
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
@@ -683,8 +684,31 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto next = index.headers[region.join.value];
     if (!use || !next) continue;
     const auto owner = std::get<OpId>(graph.uses[use->value].owner);
-    if (expression_roots[owner.value] == regions[*next].branch && regions[*next].branch > region.branch)
-      index.continuations[region.branch.value] = next;
+    const auto& following = regions[*next];
+    if (expression_roots[owner.value] != following.branch || following.branch <= region.branch) continue;
+    index.continuations[region.branch.value] = next;
+    const auto& exit = index.consumers[region.branch.value];
+    if (index.array_regions.empty() || !exit.keep || exit.saves_value || SelectedArrayInput(plan, *use) ||
+        graph.uses[exit.keep->value].owner != decltype(graph.uses[exit.keep->value].owner){following.merged}) continue;
+    if (index.array_prefixes.empty()) budget.Array(index.array_prefixes, regions.size());
+    auto& prefix = index.array_prefixes[*next];
+    if (prefix.predecessor) prefix.ambiguous = true;
+    else prefix.predecessor = &region;
+  }
+  if (!index.array_regions.empty()) {
+    const auto& arrays = *ArrayInitializations(plan);
+    for (const auto& array : arrays.arrays) {
+      budget.Step();
+      if (!array.selected_inputs) continue;
+      const auto* first = index.array_selections[arrays.Selections(array).front().value];
+      if (!first) continue;
+      while (const auto* prefix = index.ArrayPredecessor(*first, regions)) {
+        if (!prefix->predecessor || prefix->ambiguous) break;
+        budget.Step();
+        first = prefix->predecessor;
+      }
+      index.array_regions[first->branch.value].starts = &array;
+    }
   }
   std::size_t scoped_bytes = 0;
   {
@@ -1218,12 +1242,12 @@ OpId ArrayTail(const EvaluationPlan& plan, const ArrayInitialization& array) {
   return ArrayInitializations(plan)->steps[array.first + array.count - 1].operation;
 }
 
-// Use the construction's original operand order. A selection must cover the
-// exact pending occurrence, and every join must lead to the next header or
-// final commit in the same normal corridor.
+// Use the construction's original operand order. An operand can include
+// a logical left input that contributes its original keep edge to the next
+// selection. Between selections the normal corridor still has to be exact.
 const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const EvaluationPlan& plan,
-    const SelectionIndex& index, const DomainIndex& domain, const SelectionRegion& first,
-    std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget) {
+    const SelectionIndex& index, const DomainIndex& domain, std::span<const SelectionRegion> regions,
+    const SelectionRegion& first, std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget) {
   if (index.array_regions.empty()) return nullptr;
   const auto* array = index.array_regions[first.branch.value].starts;
   if (!array) return nullptr;
@@ -1235,12 +1259,22 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
   for (const auto input : arrays->Selections(*array)) {
     budget.Step();
     const auto* region = index.array_selections[input.value];
-    if (!region || (previous && !domain.Follows(previous->join, region->header))) return nullptr;
+    if (!region) return nullptr;
+    const auto begin = route.size();
     route.push_back(region);
+    auto* at = region;
+    while (const auto* prefix = index.ArrayPredecessor(*at, regions)) {
+      if (!prefix->predecessor) break;
+      budget.Step();
+      if (prefix->ambiguous || !domain.Follows(prefix->predecessor->join, at->header)) return nullptr;
+      at = prefix->predecessor;
+      route.push_back(at);
+    }
+    if (previous && !domain.Follows(previous->join, at->header)) return nullptr;
+    std::reverse(route.begin() + begin, route.end());
     previous = region;
   }
-  if (route.size() != array->selected_inputs || route.front() != &first ||
-      !domain.Follows(route.back()->join, last.block)) return nullptr;
+  if (route.front() != &first || !domain.Follows(route.back()->join, last.block)) return nullptr;
   return array;
 }
 
@@ -1394,7 +1428,7 @@ class Domain {
           if (logical) ++selections_consumed;
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
-        if (array_ && index_.branches[id.value]) {
+        if (array_ && index_.branches[id.value] && SelectedArrayInput(plan_, *index_.branches[id.value])) {
           if (!AppendArraySelection(id)) return false;
           ++selections_consumed;
         }
@@ -1477,7 +1511,7 @@ class Domain {
           Require(!consumed[id.value]); consumed[id.value] = 1;
           intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition;
         }
-        if (array_ && index_.branches[id.value]) {
+        if (array_ && index_.branches[id.value] && SelectedArrayInput(plan_, *index_.branches[id.value])) {
           Require(AppendArraySelection(id) && !consumed[id.value]);
           consumed[id.value] = 1;
         }
@@ -1555,9 +1589,9 @@ class Domain {
   bool AppendArraySelection(OpId branch) {
     auto& prefix = intervals_[array_->allocation.value];
     const auto selected = intervals_[branch.value];
-    // The array replay names the original eager operand. Attach its entire
-    // logical interval before any later sibling, even when its consumer is
-    // an expression nested several levels inside an element.
+    // Attach only the original array operand. Any earlier logical left input
+    // is already part of this interval through its checked predicate use.
+    // A later sibling must start after the complete selected expression.
     if (!selected.count || selected.count > selected.end || prefix.end != selected.end - selected.count)
       return false;
     prefix = {prefix.count + selected.count, selected.end};
@@ -2665,7 +2699,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
         (index.consumers[region.branch.value].reference_only && !index.IsScopedContinuation(region.branch))) continue;
     if (!Available(graph, region, used) || !construction_ready(region)) continue;
     selected.clear(); route.clear();
-    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, region, route, budget);
+    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, regions, region, route, budget);
     if (array) {
       if (!std::ranges::all_of(route, [&](const auto* member) {
             budget.Step(); return Available(graph, *member, used) && construction_ready(*member);
@@ -3386,7 +3420,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     if (!plan.logical_values[region.merged.value] || values[region.merged.value]) continue;
     Require(Available(graph, region, used) && index.consumers[region.branch.value].InlineUse());
     route.clear();
-    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, region, route, budget);
+    const auto* array = SelectedArrayRoute(graph, plan, index, domain_index, regions, region, route, budget);
     if (!array) {
       Require(!SelectedArrayInput(plan, *index.consumers[region.branch.value].InlineUse()));
       route.assign(1, &region);
