@@ -66,6 +66,21 @@ class ExpressionCatches {
   ExpressionCatches(const ValueProgram& graph, const EvaluationPlan& plan,
       PhaseCorridors& corridors, PhaseBudget& budget)
       : graph_(graph), plan_(plan), corridors_(corridors) {
+    // A native descriptor installation shares the allocation's source
+    // expression. Its original ports must agree on what the catch can see.
+    for (const auto& site : plan.object_definitions) {
+      budget.Step();
+      if (!corridors_.HasLocalHandler(site.creation)) continue;
+      const auto check = [&](OpId event) {
+        if (corridors_.SameDispatch(event, site.creation))
+          Require(corridors_.SameCatch(event, site.creation), Error::kCatchState);
+      };
+      check(site.definition);
+      for (const auto& method : site.Methods()) {
+        budget.Step();
+        if (method.operation) check(*method.operation);
+      }
+    }
     if (!plan.literals) return;
     bool native = ArrayInitializations(plan) != nullptr;
     for (const auto& object : plan.literals->objects) {

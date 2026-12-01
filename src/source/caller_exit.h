@@ -15,6 +15,8 @@ class CallerExits {
  public:
   explicit CallerExits(const analysis::ValueProgram& graph) : graph_(graph) {}
   bool operator()(analysis::OpId op, analysis::SemanticBudget& budget);
+  // The exact original handler, without following a forwarding path.
+  const analysis::ValueHandler* LocalHandler(analysis::OpId, analysis::SemanticBudget&) const;
   // All live local arrivals must forward to the caller, using the same
   // environment and catch-payload prerequisites as the per-operation query.
   bool AllLocalHandlersForward(analysis::SemanticBudget& budget);

@@ -77,13 +77,6 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
           (own && own->kind == OwnWriteKind::kStore) || computed_method(op));
     };
     CallerExits exits(graph);
-    const auto caller_exit = [&](OpId id) {
-      try { return exits(id, budget); }
-      catch (const ForInFailure& failure) {
-        throw failure.kind == ForInError::kResourceLimit ? Error::kResourceLimit :
-            failure.kind == ForInError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
-      }
-    };
     std::size_t count = 0;
     for (const auto& op : graph.ops) { step(); count += definition(op); }
     ClassDefinitionSites result{graph.revision};
@@ -145,6 +138,13 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
       }
       if (!matching_owner) continue;
       std::optional<OpId> methods[2]; bool valid = true;
+      bool needs_local_handler = false;
+      const auto can_project_exit = [&](OpId event) {
+        if (graph.phases.empty() || exits(event, budget)) return true;
+        if (receiver != DefinitionReceiver::kObject) return false;
+        needs_local_handler = true;
+        return true;
+      };
       for (std::uint32_t n = 0; n < (accessor ? 2U : 1U); ++n) {
         step(); const auto ordinal = accessor ? 2 + n : computed ? 2U : 1U;
         const auto& value = input(id, ordinal, accessor ? (n ? OperandRole::kSetter : OperandRole::kGetter) : OperandRole::kStoredValue);
@@ -183,14 +183,24 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
           if (!consumer || occurrence.role != OperandRole::kHomeObject ||
               !std::binary_search(instance_methods.begin(), instance_methods.end(), *consumer)) { defining = 2; break; }
         }
-        // A phased projection moves the creation into class syntax; it may
-        // throw only to the caller or a forwarding cleanup handler.
-        if (!graph.phases.empty() && !caller_exit(*method_id)) { valid = false; break; }
+        if (!can_project_exit(*method_id)) { valid = false; break; }
         if (defining != 1) { valid = false; break; }
         methods[n] = method_id;
       }
       if (!valid || (!methods[0] && !methods[1])) continue;
-      if (!graph.phases.empty() && !caller_exit(id)) continue;
+      if (!can_project_exit(id)) continue;
+      if (needs_local_handler) {
+        // The descriptor will execute as part of the allocation expression.
+        // Match each original local port before proposing that projection.
+        const auto* handler = exits.LocalHandler(*owner, budget);
+        if (!handler) continue;
+        const auto matches = [&](OpId event) {
+          const auto* actual = exits.LocalHandler(event, budget);
+          return actual && *actual == *handler;
+        };
+        if (!matches(id) || (methods[0] && !matches(*methods[0])) ||
+            (methods[1] && !matches(*methods[1]))) continue;
+      }
       ClassDefinitionSite site{*owner, id, *home, prototype, key, ClassAccessorDefinition{methods[0], methods[1]}};
       // Pinned OH7 RuntimeStOwnByName defines a writable, configurable,
       // non-enumerable own data property on fresh class/prototype objects.
@@ -212,6 +222,9 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
     }
     result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
     return result;
+  } catch (const ForInFailure& failure) {
+    return failure.kind == ForInError::kResourceLimit ? Error::kResourceLimit :
+        failure.kind == ForInError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }

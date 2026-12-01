@@ -6366,6 +6366,19 @@ installation and function occurrence. It is not an additional VM invariant or
 permission to emit an object while silently dropping its accessors.
 
 
+## Object installations in a protected literal (2026-12-02)
+
+An ordinary object's descriptor installation can remain in a real catch
+region. When the boundaries do not forward to the caller, the original
+allocation, function creations and installation must agree on the original
+handler. The existing phase corridors compare their catch snapshots, and
+source recovery replays each action and checks its handler. The usual
+private effect corridor and external-observation proofs still apply.
+Conditional or nested fields reuse each verified installation's allocation
+owner. Only its receiver and home uses are internal. The field forest checks
+the selected value, effect order and dispatch independently, while the member
+proof checks the raw installation operands and bound function bodies.
+
 ## Descriptor occurrence retention (2026-11-14)
 
 Descriptor reduction retains all typed buffer/update events, including replaced
