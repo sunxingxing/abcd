@@ -40,10 +40,11 @@ namespace abcd::source {
 TreeAssemblyFacts::TreeAssemblyFacts(const analysis::ValueProgram& graph,
     const ControlPlan& control, const EvaluationPlan& evaluation,
     const ExceptionTreeInput* exceptions, std::span<const SelectionRegion> selections,
-    ForOfEmissionView* iteration)
+    ForOfEmissionView* iteration, ForInEmissionView* enumeration)
     : graph_(graph), control_(control), evaluation_(evaluation), exceptions_(exceptions),
       iterator_plan_(evaluation.for_of.get()), value_revision_(graph.revision),
-      cfg_revision_(graph.cfg_revision), selections_(selections), iteration_(iteration) {}
+      cfg_revision_(graph.cfg_revision), selections_(selections), iteration_(iteration),
+      enumeration_(enumeration) {}
 
 bool TreeAssemblyFacts::Matches(const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const ExceptionTreeInput* exceptions) const {
@@ -54,6 +55,8 @@ bool TreeAssemblyFacts::Matches(const analysis::ValueProgram& graph, const Contr
       evaluation.for_of.get() != iterator_plan_ || (exceptions == nullptr) != (exceptions_ == nullptr))
     return false;
   if (exceptions && &exceptions->control != &exceptions_->control) return false;
+  if (enumeration_ && (!exceptions || &exceptions->regions != &exceptions_->regions ||
+      !evaluation.for_in || !evaluation.for_in_events)) return false;
   if (!iteration_) return true;
   if (!exceptions || !exceptions->for_of || !exceptions_->for_of) return false;
   // WithResultStages copies the descriptor, retaining the same borrowed
@@ -68,6 +71,7 @@ bool TreeAssemblyFacts::Matches(const analysis::ValueProgram& graph, const Contr
 
 std::span<const SelectionRegion> TreeAssemblyFacts::Selections() const { return selections_; }
 ForOfEmissionView* TreeAssemblyFacts::TakeIteration() { return std::exchange(iteration_, nullptr); }
+ForInEmissionView* TreeAssemblyFacts::TakeEnumeration() { return std::exchange(enumeration_, nullptr); }
 
 namespace {
 using Error = TreeFlowError;
@@ -258,7 +262,7 @@ class FlowCheck {
       assigned_[symbol.value] = tree.symbols[symbol.value].kind != BindingKind::kCatchParameter;
     }
   }
-  TreeFlow Run(ForOfEmissionView* prepared_iteration) {
+  TreeFlow Run(ForOfEmissionView* prepared_iteration, ForInEmissionView* prepared_enumeration) {
     const bool has_carried = evaluation_.cells && std::any_of(
         evaluation_.cells->cells.renewals.begin(), evaluation_.cells->cells.renewals.end(),
         [](const auto& row) { return std::holds_alternative<CarriedCellBinding>(row.binding); });
@@ -328,23 +332,29 @@ class FlowCheck {
     }
     if (evaluation_.for_in) {
       Require(exceptions_, Error::kControl);
-      auto view = BuildForInEmissionView(graph_, exceptions_->regions, exceptions_->control,
-          *evaluation_.for_in, *evaluation_.for_in_events, budget_.Remaining(),
-          iteration_ ? &iteration_->forwarding : nullptr, &evaluation_);
-      if (const auto* failure = std::get_if<ForInFailure>(&view)) {
-        if (failure->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
-        if (failure->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
-        throw Error::kControl;
+      if (prepared_enumeration) {
+        enumeration_.emplace(std::move(*prepared_enumeration));
+      } else {
+        auto view = BuildForInEmissionView(graph_, exceptions_->regions, exceptions_->control,
+            *evaluation_.for_in, *evaluation_.for_in_events, budget_.Remaining(),
+            iteration_ ? &iteration_->forwarding : nullptr, &evaluation_);
+        if (const auto* failure = std::get_if<ForInFailure>(&view)) {
+          if (failure->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
+          if (failure->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
+          throw Error::kControl;
+        }
+        enumeration_.emplace(std::get<ForInEmissionView>(std::move(view)));
+        budget_.Admit(enumeration_->allocated_bytes, 1);
+        budget_.Release(enumeration_->allocated_bytes - enumeration_->RetainedBytes());
+        budget_.Step(enumeration_->work);
+        const auto copies = VerifyForInCopyState(graph_, evaluation_, *enumeration_, budget_.Remaining());
+        if (const auto* failure = std::get_if<ForInFailure>(&copies)) {
+          if (failure->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
+          if (failure->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
+          throw Error::kControl;
+        }
+        budget_.Step(std::get<std::uint64_t>(copies));
       }
-      enumeration_ = std::get<ForInEmissionView>(std::move(view));
-      budget_.Admit(enumeration_->allocated_bytes, 1); budget_.Step(enumeration_->work);
-      const auto copies = VerifyForInCopyState(graph_, evaluation_, *enumeration_, budget_.Remaining());
-      if (const auto* failure = std::get_if<ForInFailure>(&copies)) {
-        if (failure->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
-        if (failure->kind == ForInError::kWorkLimit) throw Error::kWorkLimit;
-        throw Error::kControl;
-      }
-      budget_.Step(std::get<std::uint64_t>(copies));
       ScratchArray(enumeration_statements_, enumeration_->loops.size());
       ScratchArray(enumeration_scopes_, enumeration_->loops.size());
       budget_.Array(flow_.enumerations, enumeration_->loops.size());
@@ -620,19 +630,23 @@ class FlowCheck {
     sequences_.Finish(flow_, budget_);
     flow_.value_revision = graph_.revision;
     flow_.cfg_revision = graph_.cfg_revision;
-    flow_.allocated_bytes = budget_.Bytes();
-    flow_.work = budget_.Work();
-    // The returned flow retains verified placements only. Credit selection
-    // storage here only when the checker derived and owned it.
-    flow_.released_bytes = budget_.Bytes() - budget_.ActiveBytes() + selection_bytes_;
     if (enumeration_) {
+      edges_.reset();
       flow_.forwarded_operations = std::move(enumeration_->forwarded_operations);
       flow_.forwarded_blocks = std::move(enumeration_->forwarded_blocks);
       flow_.forwarded_stages = std::move(enumeration_->stages);
       flow_.enumeration_copy_placements = std::move(enumeration_->copies);
       flow_.enumeration_steps = std::move(enumeration_->step_stages);
+      const auto released = enumeration_->RetainedBytes();
+      enumeration_.reset();
+      budget_.Release(released);
     }
     if(iteration_)flow_.for_of->view=std::move(*iteration_);
+    flow_.allocated_bytes = budget_.Bytes();
+    flow_.work = budget_.Work();
+    // The returned flow retains verified placements only. Credit selection
+    // storage here only when the checker derived and owned it.
+    flow_.released_bytes = budget_.Bytes() - budget_.ActiveBytes() + selection_bytes_;
     return std::move(flow_);
   }
 
@@ -3170,9 +3184,13 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     Require(tree.value_revision == graph.revision && tree.cfg_revision == graph.cfg_revision, Error::kRevision);
     if (assembly && !assembly->Matches(graph, control, evaluation, exceptions)) return Error::kRevision;
     auto* iteration = assembly ? assembly->TakeIteration() : nullptr;
-    const auto retained = iteration ? iteration->allocated_bytes : 0;
-    if (retained > budget.bytes) return Error::kResourceLimit;
-    // The incoming budget includes the moved view's reservation. Keep it
+    auto* enumeration = assembly ? assembly->TakeEnumeration() : nullptr;
+    const auto iteration_bytes = iteration ? iteration->allocated_bytes : 0;
+    const auto enumeration_bytes = enumeration ? enumeration->RetainedBytes() : 0;
+    if (iteration_bytes > budget.bytes || enumeration_bytes > budget.bytes - iteration_bytes)
+      return Error::kResourceLimit;
+    const auto retained = iteration_bytes + enumeration_bytes;
+    // The incoming budget includes the moved views' reservations. Keep them
     // admitted even while the separate structural checker owns scratch.
     const auto structure = VerifyTreeStructure(tree, {budget.bytes - retained, budget.work}, nullptr, census);
     if (const auto* error = std::get_if<TreeStructureError>(&structure)) {
@@ -3280,7 +3298,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     auto result = [&] {
       FlowCheck check(graph, control, evaluation, tree, checked, sequences,
                       syntax.expression_scopes, exceptions, incoming, assembly);
-      auto flow = check.Run(iteration);
+      auto flow = check.Run(iteration, enumeration);
       live_before_teardown = checked.ActiveBytes();
       return flow;
     }();

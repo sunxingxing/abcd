@@ -9,6 +9,15 @@
 #include <stdexcept>
 namespace abcd::source {
 using namespace analysis;
+std::size_t ForInEmissionView::RetainedBytes() const {
+  const auto bytes = []<class T>(const std::vector<T>& values) {
+    return values.capacity() * sizeof(T);
+  };
+  return bytes(continuations) + bytes(loops) + bytes(wrappers) + bytes(forwarded_regions) +
+      bytes(forwarded_operations) + bytes(forwarded_blocks) + bytes(stages.before) +
+      bytes(stages.assignments) + bytes(step_stages.edges) + bytes(step_stages.slots) +
+      bytes(step_stages.demands) + bytes(copies);
+}
 namespace {
 template<class Normalize>
 void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& evaluation,

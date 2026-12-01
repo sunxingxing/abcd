@@ -67,6 +67,8 @@ struct ForInEmissionView {
   bool Suppresses(analysis::EdgeId edge) const {
     return !copies.empty() && copies[edge.value] != ForInCopyPlacement::kOriginal;
   }
+  [[nodiscard]] std::size_t RetainedBytes() const;
+  // Construction checks its own peak. Only the returned vectors stay live.
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };

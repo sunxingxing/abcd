@@ -75,7 +75,9 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
     const auto view = BuildForInEmissionView(graph, regions, control, plan, events);
     if (const auto* e = std::get_if<ForInFailure>(&view)) std::cerr << "view failure " << unsigned(e->kind) << " op " << (e->operation ? e->operation->value : 99999) << '\n';
     Check(std::holds_alternative<ForInEmissionView>(view));
-    Check(std::holds_alternative<std::uint64_t>(VerifyForInEmissionView(graph, regions, control, plan, events, std::get<ForInEmissionView>(view))));
+    const auto& emitted = std::get<ForInEmissionView>(view);
+    Check(emitted.RetainedBytes() > 0 && emitted.RetainedBytes() <= emitted.allocated_bytes);
+    Check(std::holds_alternative<std::uint64_t>(VerifyForInEmissionView(graph, regions, control, plan, events, emitted)));
     auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
     FunctionSyntax syntax{}; syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
     syntax.parameters.resize(parameters);
@@ -184,6 +186,14 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
     const auto published = BuildExceptionFunctionDraft(graph, context, evaluation, syntax, constants.View());
     Check(std::holds_alternative<ExceptionFunctionDraft>(published));
     if (plan.loops.size() <= 2) {
+      const auto independent = VerifyExceptionTreeSemantics(graph, context, evaluation, draft.tree, constants.View());
+      Check(std::holds_alternative<TreeSemantics>(independent));
+      const auto& fresh = std::get<TreeSemantics>(independent).flow;
+      Check(fresh.forwarded_operations == draft.flow.forwarded_operations &&
+          fresh.forwarded_blocks == draft.flow.forwarded_blocks &&
+          fresh.forwarded_stages == draft.flow.forwarded_stages &&
+          fresh.enumeration_copy_placements == draft.flow.enumeration_copy_placements &&
+          fresh.original->enumeration_steps.plan == draft.flow.original->enumeration_steps.plan);
       auto forged = std::get<ForInEmissionView>(view);
       forged.loops[0].body.reset();
       Check(std::holds_alternative<ForInFailure>(VerifyForInEmissionView(graph, regions, control, plan, events, forged)));

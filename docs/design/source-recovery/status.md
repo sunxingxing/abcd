@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 枚举发射视图的移交（2026-12-01）
+
+- **首个重复事实。** 同一次分相树构造的语法发射和 AST 校验各调用
+  `BuildForInEmissionView` 及 `VerifyForInCopyState`。第二次检验时，第一份视图
+  仍存活。两方都用创建峰值计算长期占用，包括已经销毁的临时索引和求解工作区。
+- **共用机制。** `TreeAssemblyFacts` 从同图、版本、求值计划、异常区域及控制
+  对象移交已校验的枚举视图。独立校验仍自行证明视图和实际表达式、作用域、复制及
+  异常边相符。完成后只保留结果真正接收的表，释放控制投影视图剩余缓冲。独立验证
+  或前提不一致仍用原验证路径。
+- **等价和反例。** 4 项原生定向和 3 个源码夹具通过，含 O0/O2 的 2,340 个
+  异常快照行为比较和 50 个枚举结果比较。复用路径与独立校验的异常转发和写入位置
+  一致。原始枚举键位置、前置读、异常 payload 或分支事实被篡改时仍拒绝。
+- **8 worker 对照。** 45 个文件的 398 份旧源码逐字节一致，23 类常规阶段
+  计数一致。真实目标内发射视图构建及 copy-state 校验各 9 → 5，计数来自独立
+  诊断构建。实际 4 worker 候选约 0.673 秒、峰值 RSS 161,873,920 字节。
+- **后续。** `restoreObject` 含 3 个 for-of、0 个 for-in。前置枚举方法释放空间后，
+  该方法进入共用初始校验的可用空间 70,584 → 201,353 字节，已通过读映射和源入口
+  组装。生成 512 个事件后，需要扩至 1,024 项，旧新缓冲重叠时的 77,824 字节
+  申请超过余下 55,273 字节。record `98078` 仍拒绝，同文件另有 3 条仅结构。
+
+[八 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-for-in-view8-exact-matched.log) ·
+[原生测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-for-in-view-native-tests.log) ·
+[源码行为](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-for-in-view-cli-tests.log) ·
+[视图计数前](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-for-in-count-before.log) ·
+[视图计数后](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-for-in-count-after.log) ·
+[实际协议与后续分配](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-for-in-view-kind-trace.log)
+
 ## 仓内动态语料 · 模块入口复用类投影与树对应（2026-12-01）
 
 - **共性原因。** 普通模块入口原先先投影一次类成员，只把结果用于原型键拼写检查。
@@ -40,7 +67,7 @@
 - **8 worker 对照。** 45 个文件的 398 份已有源码逐字节一致。效果顺序调用
   10,930 → 10,793，目标文件 1,249 → 1,192。其他计数一致，目标新进入一次
   源码流投影。实测约 0.687 秒，峰值 RSS 169,328,640 字节，实际 4 worker。
-- **后续。** 方法通过树语义校验后，for-in 初始源码流实际还剩 66,436 字节。
+- **后续。** 方法通过树语义校验后，for-of 初始源码流实际还剩 66,436 字节。
   读映射后剩 7,416 字节，在建立语句事件前拒绝。record `98078` 仍拒绝，
   同文件另有 3 条仅结构。
 
