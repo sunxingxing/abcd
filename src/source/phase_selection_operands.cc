@@ -1701,8 +1701,35 @@ class OperandSelections {
     return finish.root == owner && finish.run_start <= begin.effects &&
         !reference_bad_catches_[owner.value] && corridors_.SameCatch(owner, call);
   }
+  bool StagedAncestorPrefix(PhaseSelectionOperand& selected, OpId call, UseId argument,
+      OpId read, WorkBlockId begin, OpId child_read) {
+    const auto end = graph_.ops[child_read.value].block;
+    if (ReferenceInterval(begin, end, child_read, child_read)) return true;
+    // A nonempty prefix can contain the enclosing call's earlier operands.
+    // Preserve their exact occurrences under the shared pre-copy snapshot.
+    operand_count_ = 0;
+    std::size_t predicate_roots = 0;
+    if (!Prefix(begin, end, call, selected.branch, predicate_roots, false, argument, {}, read) ||
+        predicate_roots) return false;
+    auto& operands = selected.operands;
+    const auto count = operands.size() + operand_count_;
+    if (count > operands.capacity()) {
+      Require(count <= graph_.ops.size());
+      const auto capacity = std::max(count, std::min(graph_.ops.size(), operands.capacity() * 2));
+      budget_.Admit(capacity, sizeof(PhaseArgumentOperand));
+      budget_.Step(operands.size());
+      const auto previous = operands.capacity();
+      operands.reserve(capacity);
+      budget_.Admit(operands.capacity() - capacity, sizeof(PhaseArgumentOperand));
+      budget_.Release(previous * sizeof(PhaseArgumentOperand));
+    }
+    budget_.Step(operand_count_);
+    operands.insert(operands.end(), operands_.begin(), operands_.begin() + operand_count_);
+    return true;
+  }
   void Ancestors(PhaseSelectionOperand& selected, PhaseCallReference reference) {
     auto child_call = reference.call, child_callee = reference.callee;
+    bool staged = selected.StagedCall() && plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
     // The actual consumer chain fixes each ancestor relation. Memoize that
     // relation once; selected records only partition storage of its union,
     // never infer ordering from selection counts or a greedy shared suffix.
@@ -1711,9 +1738,26 @@ class OperandSelections {
       ancestor_checked_[child_call.value] = 1;
       budget_.Step(); const auto placement = BeforeLogicalFusion(graph_, plan_, child_call.value);
       if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
-      const auto& input = graph_.uses[placement.consumer->value];
-      const auto* parent = std::get_if<OpId>(&input.owner);
-      if (!parent || input.role != OperandRole::kArgument) break;
+      auto input = *placement.consumer;
+      auto parent = std::get_if<OpId>(&graph_.uses[input.value].owner);
+      if (staged) {
+        // An eager expression already owned by this argument can run after
+        // the staged invocation, subject to its original catch and order.
+        while (parent && !std::holds_alternative<ValueInvoke>(graph_.ops[parent->value].operation)) {
+          budget_.Step(); if (ancestor_checked_[parent->value]) return;
+          ancestor_checked_[parent->value] = 1;
+          const auto& op = graph_.ops[parent->value];
+          const auto shape = DescribeEvaluation(op.operation);
+          const auto next = BeforeLogicalFusion(graph_, plan_, parent->value);
+          if (!shape || !shape->expression || shape->inputs != InputEvaluation::kEager ||
+              (shape->source != SourceEvaluation::kDirect && shape->source != SourceEvaluation::kPure) ||
+              (EvaluationMayThrow(graph_, plan_, *parent) && !corridors_.SameCatch(*parent, child_call)) ||
+              next.kind != EvaluationKind::kInline || !next.consumer) return;
+          input = *next.consumer;
+          parent = std::get_if<OpId>(&graph_.uses[input.value].owner);
+        }
+      }
+      if (!parent || graph_.uses[input.value].role != OperandRole::kArgument) break;
       const auto& call = graph_.ops[parent->value];
       const auto* invoke = std::get_if<ValueInvoke>(&call.operation);
       if (!invoke) break;
@@ -1727,8 +1771,20 @@ class OperandSelections {
       if ((plain ? !BindingRead(property.operation) : !MemberRead(property.operation)) ||
           BeforeLogicalFusion(graph_, plan_, source->op.value).kind != EvaluationKind::kRoot ||
           corridors_.NeedsLocalStage(source->op) || corridors_.NeedsLocalStage(*parent) ||
-          !corridors_.SameCatch(source->op, *parent) || !corridors_.SameCatch(child_call, *parent) ||
-          !ReferenceInterval(*source->commit, graph_.ops[child_callee.value].block, child_callee, *parent)) break;
+          !corridors_.SameCatch(child_call, *parent)) break;
+      const auto end = graph_.ops[child_callee.value].block;
+      const bool single_stage = input == *placement.consumer && corridors_.SameCatch(source->op, *parent) &&
+          ReferenceInterval(*source->commit, end, child_callee, *parent);
+      if (!single_stage) {
+        if (!staged) break;
+        const auto& child = graph_.ops[child_call.value];
+        const auto* result = child.result ? std::get_if<OpResult>(&graph_.values[child.result->value].origin) : nullptr;
+        if (!result || !result->commit || !corridors_.SameCatch(source->op, child_callee) ||
+            !ReferenceInterval(*result->commit, call.block, *parent, *parent, true) ||
+            !StagedAncestorPrefix(selected, *parent, input, source->op, *source->commit, child_callee)) break;
+        ++selected.staged_ancestors;
+      }
+      staged &= !single_stage;
       if (selected.ancestors.size() == selected.ancestors.capacity()) {
         Require(selected.ancestors.size() < graph_.ops.size());
         const auto capacity = selected.ancestors.empty() ? 1 : std::min(graph_.ops.size(), selected.ancestors.size() * 2);
@@ -2954,7 +3010,8 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       budget.Step(a.prefix.size() + a.trailing.size() + a.condition_prefixes.size() + a.ancestors.size() + a.operands.size() + 1);
       if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
-          a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages || a.trailing != b.trailing ||
+          a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
+          a.staged_ancestors != b.staged_ancestors || a.trailing != b.trailing ||
           a.prefix != b.prefix || a.condition_prefixes != b.condition_prefixes ||
           a.ancestors != b.ancestors || a.operands != b.operands) return false;
     }

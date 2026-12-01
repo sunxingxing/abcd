@@ -206,6 +206,9 @@ struct PhaseSelectionOperand {
   bool copy_arms = false;
   // The callee read and invocation keep distinct original Before schedules.
   bool separate_stages = false;
+  // Innermost enclosing references proved to share both stages. The base
+  // staged reference, if stored in ancestors, precedes these entries.
+  std::uint32_t staged_ancestors = 0;
   [[nodiscard]] const PhaseCallReference* StagedCall() const {
     if (!separate_stages) return nullptr;
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference;
