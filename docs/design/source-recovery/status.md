@@ -5,6 +5,27 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 脚本入口分析在交接后退休（2026-12-01）
+
+- **首个失败事实。** f0975 在打印预检的第 875 个方法 `136103` 触及资源限制。
+  脚本入口的六份工作输入在求值、范围封存和源码对应交接完成后仍留存。
+- **共用机制。** 原型读取和延迟单元清单在求值计划摄取所需数据后销毁，原始声明
+  清单在 `ScriptScopeProof` 封存后销毁。入口的控制、求值与常量产品在最后一次
+  树对应和位置核验后销毁。树保留自身的语法和原始对应，独立准入共享证据。
+  入口不新建分析图，无新求解，真实文件返还 1,478,275 字节。
+- **等价和反例。** 脚本接收者、类/词法全局和 Ark 构造展开三套已有源码测试通过。
+  原有分支、不同优化级别、闭包、异常和目标限制仍由共同树检查与测试验证。
+- **8 worker 对照。** 45 文件的 398 份已发布源码逐字节一致。目标外 44 个
+  输入的 23 类计数一致。目标打印预检方法数 875 → 1,006，构造期计数不变。
+  目标候选峰值 RSS 187,105,280 字节。合入基线的目标清单与定向候选完全一致。
+- **后续。** record `98078` 仍拒绝。剩余首个失败推进到 `138522`
+  `viewPropertyHasChanged` 的打印变量规划。
+
+[费用探针](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-release-script-entry-probe.log) ·
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-entry-lifetime8-matched.log) ·
+[主线目标](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-entry-lifetime-current-main.log) ·
+[类与词法脚本行为](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-entry-lifetime-class-tests.log)
+
 ## 外部动态语料 · 脚本词法初始化器保留私有前缀（2026-12-01）
 
 - **首个失败事实。** f0975 的内层类值在 PC 947 创建，PC 1048 首次提交给全局
