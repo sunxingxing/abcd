@@ -175,6 +175,7 @@ class Analysis {
   }
   void Verify(std::span<const CellParameterDefault> defaults,std::uint32_t length) {
     Require(!defaults.empty()&&defaults.front().parameter==length,Error::kParameterOrder);
+    std::optional<WorkBlockId> last_effectful_default;
     for(std::size_t i=0;i<defaults.size();++i) {
       Step();const auto& d=defaults[i];Context(d);
       Require(d.parameter<p_.formals.size()&&p_.formals[d.parameter].entry==d.entry,Error::kParameterIdentity);
@@ -186,6 +187,7 @@ class Analysis {
       Require(local&&local->allocation==d.destination.allocation&&local->slot.value==d.destination.slot.value,Error::kLocalCell);
       const auto* capture=std::get_if<CellParameterCapture>(&d.source);
       const auto* literal=std::get_if<CellParameterLiteral>(&d.source);
+      if (!literal) last_effectful_default = d.join;
       if(capture) {
         Require(capture->cell.value<c_.cells.size(),Error::kCorrespondence);
         Require(d.local!=capture->cell,Error::kAlias);
@@ -291,12 +293,17 @@ class Analysis {
       if(std::holds_alternative<ValueEnvironmentPush>(op.operation)) {
         Require(op.use_count==0&&(!exit_[i]||!g_.exceptional_exits[*exit_[i]].handler),Error::kPrefixObservation);continue;
       }
+      if (std::holds_alternative<ValueFunctionCreation>(op.operation)) {
+        Require(RetainedCreation(id, last_effectful_default), Error::kPrefixObservation);
+        continue;
+      }
       if(std::holds_alternative<ValueLexicalStore>(op.operation)) {
         const auto cell=c_.operations[i];Require(cell.has_value(),Error::kLocalCell);
         const auto& storage=c_.cells[cell->value];const auto* local=std::get_if<AllocatedCell>(&storage.storage);
         const auto input=FindOperand(id,OperandRole::kStoredValue);
         const auto value=Canon(g_.uses[input.value].operand);const auto* v=std::get_if<ValueId>(&value);
         const auto* entry=v?std::get_if<EntryDefinition>(&g_.values[v->value].origin):nullptr;
+        const auto creation = Producer(value);
         // This write stays in the residual and must not become unconditional
         // when the default arms are projected away. Its input is independent
         // of native parameter evaluation.
@@ -304,7 +311,9 @@ class Analysis {
             storage.count&&c_.accesses[storage.first].operation==id&&
             op.normal==(LanguageEffect::kLexicalWrite|LanguageEffect::kEnvironmentRead)&&
             op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible&&
-            ((entry&&!std::holds_alternative<UnknownEntry>(*entry))||Literal(input)),Error::kPrefixObservation);
+            ((entry&&!std::holds_alternative<UnknownEntry>(*entry)) || Literal(input) ||
+             (creation && Before(*creation, id) && RetainedCreation(*creation, last_effectful_default))),
+            Error::kPrefixObservation);
         continue;
       }
       Require(Pure(op),Error::kPrefixObservation);
@@ -348,6 +357,25 @@ class Analysis {
   const ValueOp& Op(OpId id){Require(id.value<g_.ops.size(),Error::kCorrespondence);return g_.ops[id.value];}
   static bool Pure(const ValueOp& op){return op.normal==LanguageEffect::kNone&&op.before_throw==LanguageEffect::kNone&&op.exceptional==ExceptionalCompletion::kImpossible;}
   bool Before(OpId a,OpId b){const auto& x=Op(a);const auto& y=Op(b);return x.block==y.block?x.order<y.order:dom_.Dominates({x.block.value},{y.block.value});}
+  bool RetainedCreation(OpId id, std::optional<WorkBlockId> last_effectful_default) {
+    const auto& op = Op(id);
+    const auto* creation = std::get_if<ValueFunctionCreation>(&op.operation);
+    constexpr auto effects = LanguageEffect::kEnvironmentRead | LanguageEffect::kModuleRead |
+        LanguageEffect::kHeapRead | LanguageEffect::kAllocation;
+    // DEFINEFUNC captures the environment handle without observing cell
+    // contents or running the child. Keep the original creation and its
+    // effect order. Only inert defaults may move ahead of it.
+    if (!creation || creation->home_object != HomeObjectInput::kCurrentFunction ||
+        role_[id.value] || region_[op.block.value] || !op.result || op.use_count || op.normal != effects ||
+        (last_effectful_default &&
+         !dom_.Dominates({last_effectful_default->value}, {op.block.value}))) return false;
+    if (op.exceptional == ExceptionalCompletion::kImpossible)
+      return !exit_[id.value] && op.before_throw == LanguageEffect::kNone;
+    if (op.exceptional != ExceptionalCompletion::kMayThrow || !exit_[id.value]) return false;
+    const auto& exit = g_.exceptional_exits[*exit_[id.value]];
+    return !exit.handler && exit.origin == op.origin && exit.before_throw == effects &&
+        op.before_throw == effects;
+  }
   ValueOperand Canon(const ValueOperand& v) const {const auto* id=std::get_if<ValueId>(&v);return id?canonical_[id->value].operand:v;}
   bool Same(const ValueOperand& a,const ValueOperand& b)const {
     const auto x=Canon(a),y=Canon(b);if(x.index()!=y.index())return false;
