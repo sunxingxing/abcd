@@ -25,6 +25,30 @@ export function caught(make, handle) {
 }
 export async function awaited(make) {
   return {first: [...await make(1)], second: [...await make(2)]};
+}
+export function alternating(make) {
+  return {
+    title: make(1, true),
+    items: [...make(2), {inner: [{value: make(3, true)}]},
+      {inner: [...make(4), {value: make(5, true)}]}],
+    tail: make(6, true),
+  };
+}
+export function alternatingCaught(make, handle) {
+  try {
+    return {
+      items: [...make(1), {inner: [{value: make.value}]}],
+      tail: make.tail,
+    };
+  } catch (error) {
+    return handle(error);
+  }
+}
+export function sharedEntry(make) {
+  const shared = {value: make(1, true)};
+  const item = {inner: [shared, {value: make(3, true)}]};
+  const result = {items: [...make(2), item], tail: shared};
+  return [result.tail === item.inner[0], result];
 }`;
 
 async function observe(fn, form, failingOperand, fault, length) {
@@ -54,11 +78,16 @@ async function observe(fn, form, failingOperand, fault, length) {
       },
     };
   }
-  function make(id) {
+  function make(id, field) {
+    if (field) { step(id, 'field'); return id * 100; }
     step(id, 'call');
     if (form !== 'awaited') return iterable(id);
     return Promise.resolve().then(() => { step(id, 'resume'); return iterable(id); });
   }
+  Object.defineProperties(make, {
+    value: {get() { step(2, 'field'); return 200; }},
+    tail: {get() { step(3, 'field'); return 300; }},
+  });
   function handle(error) { events.push(['catch', error.message]); return {caught: error.message}; }
   try {
     const result = await fn(make, handle);
@@ -80,7 +109,7 @@ try {
     const abc = out + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       '--opt-level=' + level, '--output=' + abc, input]);
-    execFileSync(engine, [abc, out, '--value-source']);
+    execFileSync(engine, [abc, out, '--value-source', '--debug-artifacts', '--workers', '8']);
     const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
     const record = records.find(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record?.source_failure));
@@ -88,12 +117,24 @@ try {
     copyFileSync(join(out, record.source), emitted);
     const actual = await import(pathToFileURL(emitted));
     let cases = 0;
-    for (const [form, operands] of Object.entries({plain: 2, nested: 3, consecutive: 2, caught: 3, awaited: 2})) {
-      const faults = ['call', 'lookup', 'iterator', 'next', 'done', 'value'];
-      if (form === 'awaited') faults.push('resume');
+    const traces = {
+      plain: ['spread', 'spread'],
+      nested: ['spread', 'spread', 'spread'],
+      consecutive: ['spread', 'spread'],
+      caught: ['spread', 'spread', 'spread'],
+      awaited: ['spread', 'spread'],
+      alternating: ['field', 'spread', 'field', 'spread', 'field', 'field'],
+      alternatingCaught: ['spread', 'field', 'field'],
+      sharedEntry: ['field', 'spread', 'field'],
+    };
+    for (const [form, operands] of Object.entries(traces)) {
+      const faults = operands.flatMap((operand, index) => {
+        const phases = operand === 'field' ? ['field'] : ['call', 'lookup', 'iterator', 'next', 'done', 'value'];
+        if (form === 'awaited') phases.push('resume');
+        return phases.map(phase => [index + 1, phase]);
+      });
       for (const length of [0, 1, 3]) {
-        for (const [id, fault] of [[0, undefined], ...Array.from({length: operands},
-          (_, i) => faults.map(phase => [i + 1, phase])).flat()]) {
+        for (const [id, fault] of [[0, undefined], ...faults]) {
           assert.deepEqual(await observe(actual[form], form, id, fault, length),
             await observe(expected[form], form, id, fault, length),
             `O${level}/${form}/${id}/${fault}/${length}`);

@@ -5,6 +5,38 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 交替嵌套的原生数组和对象（2026-12-01）
+
+- **首个失败与共性。** `HomePage/1288451` 的方法 `1289001` 在已经开始的对象
+  初始化中构造数组。数组元素又包含有运行时字段的对象。对象校验遇到 PC 124 和
+  PC 194 的元素对象时，只看到外层对象仍在构造，没看到中间数组的元素归属，
+  因而报告 `LiteralError::kObserved`。独立编译的 O0/O2 夹具在相同义务上复现。
+- **共用证明。** [对象校验](../../../src/source/literal_plan.cc)在原有区间栈中借用
+  数组计划已识别的最后定义。对象负责自己的字段与外层完成顺序、catch 兼容性，
+  [数组校验](../../../src/source/array_initialization.cc)独立回放其中的精确元素、
+  cursor、效果、异常与逃逸。最终校验使用剪枝后的数组归属。新增工作为一遍线性
+  归并和区间入栈时的顺序查询，复用已有区间存储，没有新增图、邻接或求解。
+- **等价类及边界。** [回归夹具](../../../tests/integration/literal_spread_effect_order.mjs)
+  的 API 18 O0/O2 共 684 个 Node 对照覆盖多层交替及内层 spread、迭代器故障、
+  字段求值顺序、try 内 getter 和共享对象身份。对照直接返回对象和不同分配顺序。
+  accessor 和 O2 紧凑的 try 内调用变体仍在 `kSharedOperand > kArrayOperandUse`
+  拒绝。数组回放尚不能接收需要保留在原 Commit 上的暂存字段。相关条件记录在
+  [形状限制审计](shape-restrictions-audit.md)。
+- **8 worker 对照。** 同一 ABC 的 2,675 条记录与 `c44f26d8` 比较，`1288451`、
+  `1363676` 和 `2671152` 由拒绝转完整，现有 2,631 完整、15 拒绝、4 部分和 25
+  仅结构。已发布的 2,630 份源码逐字节一致。`1157371` 和 `1555683` 从私有对象的
+  分步赋值恢复为对象字面量。对这两段的 72 次 Node 对照确认字段顺序、调用、
+  迭代和异常结果一致。真实应用未做 Ark VM 差分。`HomePage` 生成 9,595 字节，
+  通过 Node 语法检查。整文件耗时 22.393 → 22.022 秒，峰值 RSS
+  361,758,720 → 364,412,928 字节。已有投影路径的构建计数总计 +261，求值 +86，
+  关闭和端口求解保持原次数。证据在
+  `artifacts/decompile/repo-dynamic-0359211-entry/home/` 的 `summary.json`、
+  `final8.log`、`final-oracle.log`、`check-reformatted.log` 和 `ctest.log`。
+- **验证与下项。** Release 定向 6 项通过。综合 `literal_plan_test` 的第 1189 行
+  在本次构建与 `c44f26d8` 原校验对象的对照上均失败。下一条
+  `HotspotLimitSheetPageController/1344478` 已通过本次修正的区间归属，方法
+  `1345073` 在 PC 147 报 `kSharedOperand > kArrayOperandUse`，进入独立暂存字段义务。
+
 ## 仓内动态语料 · 带效果的条件分支转发已有值（2026-12-01）
 
 - **首个失败和共性。** `Fill/957399` 方法 `957761` 在 PC 552 保存成员引用，

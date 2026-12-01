@@ -535,6 +535,24 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     budget.Step(); if (object.form == LiteralForm::kStatements) continue;
     ends[object.allocation.value] = plan.definitions[object.first + object.count - 1];
   }
+  const auto is_array = [&](analysis::OpId id) {
+    return std::holds_alternative<analysis::ValueArrayAllocation>(
+        graph.ops[id.value].operation);
+  };
+  // The array planner owns these writes and the exact operand replay between
+  // them. Borrow its construction extent in the existing interval stack so
+  // objects within that extent can retain their own field proofs.
+  for (std::uint32_t i = 0; i < projected.size(); ++i) {
+    budget.Step();
+    if (const auto owner = projected[i]) {
+      Require(owner->value < graph.ops.size(), Error::kDefinition);
+      if (is_array(*owner)) ends[owner->value] = analysis::OpId{i};
+    }
+  }
+  const auto projected_array = [&](analysis::OpId id) {
+    return !projected.empty() && ends[id.value] && is_array(id) &&
+        projected[ends[id.value]->value] == id;
+  };
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     budget.Step(); if (!plan.nested[i]) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kLiteralNesting, analysis::OpId{static_cast<std::uint32_t>(i)}, plan.nested[i]});
@@ -664,14 +682,17 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     budget.Step(); const auto& op = graph.ops[i];
     if (depth && !(path.ComputedNames() && !path.Phased()))
       Require(path.Same(graph.ops[stack[0].value].block, op.block), Error::kFlow);
+    const analysis::OpId id{static_cast<std::uint32_t>(i)};
+    const bool in_array = depth && projected_array(stack[depth - 1]);
+    const bool array = projected_array(id);
     const bool own_member = depth && !projected.empty() &&
         projected[i] == stack[depth - 1] &&
         std::holds_alternative<analysis::ValueObjectAllocation>(
             graph.ops[stack[depth - 1].value].operation);
-    if ((!projected.empty() && projected[i] && plan.nested[projected[i]->value]) ||
+    if ((!projected.empty() && projected[i] && plan.nested[projected[i]->value] &&
+         !projected_array(*projected[i])) ||
         op.life != analysis::ValueLife::kLive || path.Alias({static_cast<std::uint32_t>(i)}) || path.InitializedGuard({static_cast<std::uint32_t>(i)})) continue;
     if (path.ComputedNames() && !path.Phased() && HasOrderedEffect(op)) {
-      const analysis::OpId id{static_cast<std::uint32_t>(i)};
       if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id), Error::kFlow);
       previous_effect = id;
     }
@@ -686,9 +707,10 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto guard_read = path.GuardPeer(guards, {static_cast<std::uint32_t>(i)});
     const bool nested_guard = guard_read &&
         std::holds_alternative<analysis::ValueGuard>(op.operation) && plan.nested[guard_read->value];
-    if (depth && phases && (owners[i] || plan.nested[i] || nested_guard || own_member) && OrderedEvaluation(op) &&
-        op.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
-      const analysis::OpId site{static_cast<std::uint32_t>(i)};
+    if (depth && phases &&
+        (in_array || owners[i] || plan.nested[i] || nested_guard || own_member) &&
+        OrderedEvaluation(op) && op.exceptional == analysis::ExceptionalCompletion::kMayThrow) {
+      const auto site = id;
       // A nonthrowing allocation has no catch signature. Its first real throw
       // anchors the initializer's signature; original lexical try ownership is
       // independently checked by TreeFlow against actual expression scopes.
@@ -707,17 +729,22 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         catch_site = site;
       }
     }
-    if (Aggregate(op.operation) && (ends[i] || plan.nested[i])) {
+    if (Aggregate(op.operation) && (plan.nested[i] || (ends[i] && (!array || in_array)))) {
       if (depth) {
-        Require(plan.nested[i].has_value(), Error::kObserved);
-        Require(value_owners[i] == stack[depth - 1], Error::kDefinition);
+        if (!in_array) {
+          Require(plan.nested[i].has_value(), Error::kObserved);
+          Require(value_owners[i] == stack[depth - 1], Error::kDefinition);
+        }
+        if (ends[i] && (array || in_array))
+          Require(path.Before(graph.ops[ends[i]->value], graph.ops[ends[stack[depth - 1].value]->value]),
+              Error::kDefinition);
       } else {
         Require(!plan.nested[i], Error::kDefinition);
         catch_site = op.exceptional == analysis::ExceptionalCompletion::kMayThrow ?
             std::optional{analysis::OpId{static_cast<std::uint32_t>(i)}} : std::nullopt;
       }
-      if (ends[i]) stack[depth++] = {static_cast<std::uint32_t>(i)};
-    } else if (depth) {
+      if (ends[i]) stack[depth++] = id;
+    } else if (depth && !in_array) {
       if (owners[i]) {
         Require(owners[i] == stack[depth - 1], Error::kDefinition);
         std::size_t operand_end = last_write[stack[depth - 1].value];
