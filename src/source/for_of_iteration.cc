@@ -776,7 +776,9 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     out.allocated_bytes=out.iterations.capacity()*sizeof(ForOfIteration)+out.definitions.capacity()*sizeof(ForOfKeyDefinition)+out.phis.capacity()*sizeof(ForOfKeyPhi)+out.references.capacity()*sizeof(ForOfReference);
     out.peak_bytes=q.memory.Peak();out.work=q.initial-q.left;return out;
   }catch(const ForOfIterationFailure& e){return e;}catch(ControlError e){return ForOfIterationFailure{e==ControlError::kWorkLimit?ForOfIterationError::kWorkLimit:e==ControlError::kResourceLimit?ForOfIterationError::kResourceLimit:ForOfIterationError::kCorrespondence};}
-  catch(ExceptionControlError){return ForOfIterationFailure{ForOfIterationError::kCorrespondence};}
+  catch(ExceptionControlError error){return ForOfIterationFailure{
+      error==ExceptionControlError::kResourceLimit?ForOfIterationError::kResourceLimit:
+      error==ExceptionControlError::kWorkLimit?ForOfIterationError::kWorkLimit:ForOfIterationError::kCorrespondence};}
   catch(const std::bad_alloc&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
   catch(const std::length_error&){return ForOfIterationFailure{ForOfIterationError::kResourceLimit};}
 }

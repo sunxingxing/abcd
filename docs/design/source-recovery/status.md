@@ -32,6 +32,37 @@
 [配对计数](../../../artifacts/decompile/repo-dynamic-097-computed-key-input-final-1/compare.txt) ·
 [编译夹具](../../../tests/integration/private_record_prefix.py)
 
+## 外部动态语料 · f0975 同次树构建的迭代证明（2026-12-01）
+
+- **共性原因。** `viewPropertyHasChanged`（方法 `138522`）的求值原图有 334 个
+  操作。树入口已经验证 `for…of` 协议。发射和生命期对同一张图的同一计划又做
+  独立验证，最终发射只剩 354,024 字节，重求迭代拓扑耗尽并被转换成
+  `TreeFlowError::kControl`。来源对应也重复调用操作数阶段的分相缺省值、
+  单次循环作用域和迭代续接校验，验证结束后仍为已销毁的来源索引计费。
+- **共用机制。** 同次树构建的已验证求值记录精确迭代计划身份和 IR、CFG 版本。
+  发射及生命期复用原协议证明，并单独检查发射位置、异常和 AST。单独调用、
+  新版本与已改计划仍独立验证，拓扑的资源和工作额度错误按原类型传播。来源
+  对应沿用在同一不可变输入上早一步验证的条件，完成自身校验后退还局部索引
+  的额度。保留峰值及累计计算量。没有新增图、拓扑副本或重试。
+- **等价例和反例。** 12 项定向 CTest 通过，覆盖嵌套、业务 catch、组合迭代、
+  单次迭代、词法捕获及变更关闭位置、体内值活跃性和额度边界。398 份既有
+  完整源码逐字节一致，23 类阶段中没有增加构图或求解。`f0972` 和 `f0973`
+  的控制校验分别少 4 次和 3 次，单次循环夹具少 1 次控制构建、2 次控制校验
+  和 3 次关闭证据查询。目标方法通过来源对应，随后在 ABI 里重验同一相位计划，
+  461,671 字节可用时返回 `FunctionAbiError::kResourceLimit`。目标记录仍拒绝，
+  整文件另有 3 条仅结构。下一步复用跨树构建与 ABI 的相位验证，保留 ABI 对
+  形参、接收者及帧使用的独立检查。
+- **匹配测量。** 1/8 配置整样本从 0.726/0.628 秒变为 0.666/0.625 秒，候选
+  峰值 RSS 159,547,392/157,466,624 字节。8 配置实际启用 4 个 worker。
+  `f0975` 少一次控制校验，增加一次到达新阶段所需的既有源码投影。测量仅覆盖
+  目标与定向样本。
+
+[旧协议复核证据](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/render-iterator-recheck.log) ·
+[原树和来源预算位置](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/render-origins-budget.log) ·
+[ABI 复核失败](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/render-abi-scratch.log) ·
+[配对导出](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/render-origins-final-compare.log) ·
+[定向测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/render-origins-native-ctest.log)
+
 ## 仓内动态语料 · yocto-queue 计算键成员正文（2026-12-01）
 
 - **共性原因。** 类归属证明已确认 PC 108 在同一 `Queue.prototype` 安装方法
