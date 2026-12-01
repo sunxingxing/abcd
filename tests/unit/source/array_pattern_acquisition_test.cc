@@ -80,14 +80,15 @@ void AppendNestedRethrow(abc::MethodBody& body, std::uint8_t observed,
   body.handlers.push_back({{}, outer, last.offset.value + last.decoded.size - outer.value});
 }
 
-void InsertStepJoin(abc::MethodBody& body, abc::CodeOffset entry, abc::MethodBody prefix) {
+void InsertStepJoin(abc::MethodBody& body, abc::CodeOffset entry, abc::MethodBody prefix,
+                    bool inside_region = true) {
   const auto at = std::lower_bound(body.instructions.begin(), body.instructions.end(), entry,
       [](const auto& site, auto pc) { return site.offset < pc; });
   Check(at != body.instructions.end() && at->offset == entry);
   const auto& last = prefix.instructions.back();
   const auto size = last.offset.value + last.decoded.size;
   const auto relocate = [&](abc::CodeOffset pc) -> abc::CodeOffset {
-    return {pc.value + (pc > entry ? size : 0)};
+    return {pc.value + (pc > entry || (!inside_region && pc == entry) ? size : 0)};
   };
   for (auto& site : body.instructions) {
     if (site.offset >= entry) site.offset.value += size;
@@ -383,6 +384,37 @@ void CallSnapshot(const char* path) {
   };
   const auto original = std::get<source::ArrayPatternBody>(fold());
   Check(original.folds.size() == 1 && original.sites.size() == 4);
+  const auto unmodified = body;
+
+  const auto step = std::ranges::find_if(original.body.instructions,
+      [&](const auto& site) { return site.offset == original.sites[1].pc; });
+  Check(step != original.body.instructions.end());
+  const auto step_pc = original.source_pcs[step - original.body.instructions.begin()];
+  constexpr auto mov = static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4);
+  constexpr auto undefined = static_cast<std::uint8_t>(abc::Opcode::kLDUNDEFINED);
+  // The existing snapshot saved v0 in v4 before acquiring the inner iterator.
+  // Extra copies before the protected step only refresh the saved version.
+  for (const std::size_t copies : {1, 2, 200, 201, 400}) {
+    std::vector<std::uint8_t> prelude;
+    for (std::size_t i = 0; i < copies; ++i) prelude.insert(prelude.end(), {mov, 0x04});
+    if (copies != 1) prelude.push_back(undefined);
+    body = unmodified;
+    InsertStepJoin(body, step_pc, test::Body(prelude), false);
+    const auto shifted = std::get<source::ArrayPatternBody>(fold());
+    Check(shifted.sites.size() == original.sites.size() && shifted.folds.size() == 1);
+  }
+  body = unmodified;
+  InsertStepJoin(body, step_pc, test::Body({mov, 0x04, mov, 0x24, undefined}), false);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = unmodified;
+  // A copy at the actual protected entry belongs to the replayed step.
+  InsertStepJoin(body, step_pc, test::Body({mov, 0x04}));
+  const auto protected_copy = std::get<source::ArrayPatternBody>(fold());
+  const auto anchor = std::ranges::find_if(protected_copy.body.instructions,
+      [&](const auto& site) { return site.offset == protected_copy.sites[1].pc; });
+  Check(anchor != protected_copy.body.instructions.end());
+  Check(protected_copy.source_pcs[anchor - protected_copy.body.instructions.begin()] == step_pc);
+  body = unmodified;
 
   const auto save = std::find_if(body.instructions.begin(), body.instructions.end(), [](const auto& site) {
     const auto& op = site.decoded;
