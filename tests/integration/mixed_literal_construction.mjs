@@ -32,6 +32,16 @@ const independentVariants = {
   independentReturn: `return ${independentObject};`,
   independentConstructor: `return new sink.View(choose, ${independentObject});`,
 };
+const selectedCall = 'service.wrap(input.base + input.data?.title)';
+const armCalls = `choose ? {first: ${selectedCall}, second: ${selectedCall}} : undefined`;
+const conditionalCallVariants = {
+  conditionalFields: `return sink.send({items: ${armCalls}});`,
+  conditionalSiblings: `return sink.send({
+    header: {enabled: true, title: input.brand ? left() : right()},
+    items: ${armCalls},
+    tail: mark(1)
+  });`,
+};
 
 async function checkSendableClassReads() {
   const source = `"use shared";
@@ -267,6 +277,15 @@ function trace(run, choose, fault, early, caption) {
     get data() { return event('get data', caption === 'absent' ? undefined : {
       get title() { return event('get title', 'quote'); },
     }); },
+    get base() {
+      if (caption === 'replace') {
+        Object.defineProperty(service, 'wrap', {configurable: true, value(value) {
+          events.push(['replacement receiver', this === service]);
+          return event('replacement', value);
+        }});
+      }
+      return event('get base', {[Symbol.toPrimitive]() { return event('coerce base', 1); }});
+    },
     get brand() { return event('get brand', !choose); },
     get secondary() { return event('get secondary', second); },
     get align() { return event('get align', first); },
@@ -340,32 +359,36 @@ try {
       });
     } catch (error) { return sink.fail(error); }
   }`);
-  for (const [name, body] of Object.entries(independentVariants)) {
+  for (const [name, body] of Object.entries({...independentVariants, ...conditionalCallVariants})) {
     fixtures.set(name, `export function run(sink, service, choose, left, right, mark, input) { ${body} }`);
   }
   for (const [name, source] of fixtures) {
     const checked = Object.hasOwn(checkedVariants, name);
     const independent = Object.hasOwn(independentVariants, name);
+    const conditionalCall = Object.hasOwn(conditionalCallVariants, name);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    const apis = independent ? [18] : checked || name === 'initializedField' ? [12, 24] : [12];
+    const apis = independent || conditionalCall ? [18] : checked || name === 'initializedField' ? [12, 24] : [12];
     for (const api of apis) for (const optimization of [0, 2]) {
       const output = join(root, `${name}-API${api}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
         `--opt-level=${optimization}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--value-source', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/API${api}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).run;
-      const faults = independent ? [null, 'get View', 'get missing', 'get leading', 'get name', 'get data',
+      const faults = conditionalCall ? [null, 'get send', 'get brand', 'get wrap', 'get base', 'get data',
+        'get title', 'coerce base', 'wrap', 'replacement', 'mark 1', 'send'] :
+        independent ? [null, 'get View', 'get missing', 'get leading', 'get name', 'get data',
         'get title', 'mark 0', 'get brand', 'get secondary', 'get align', 'construct View'] :
         name === 'selectedFields' || name === 'initializedField' ?
         [null, 'get send', 'get size', 'get spacing', 'get style', 'get weight', 'get family', 'get wrap', 'wrap', 'send'] :
         [null, 'get send', 'left', 'right', 'mark 0', 'mark 1', 'get wrap', 'wrap', 'send'];
-      const captions = independent ? ['absent', 'present', 'short'] : [undefined];
+      const captions = conditionalCall ? ['absent', 'present', 'replace'] :
+        independent ? ['absent', 'present', 'short'] : [undefined];
       for (const early of checked ? [false, true] : [undefined]) for (const choose of [false, true])
         for (const caption of captions)
         for (const fault of faults) {
