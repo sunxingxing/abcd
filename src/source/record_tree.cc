@@ -931,10 +931,24 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
     retain(deferred.capacity() * sizeof(DeferredCellInitialization));
     const auto host_operations = AvailableHostOperations(&class_scope);
+    EvaluationClassInput evaluation_classes{ClassCreator{*function}.InitializerFacts()};
+    if (function->cleanup && !record_gap && !function->cleanup->Proof().PrivateNames().empty()) {
+      auto prepared = ReadClassPrivateInstallations(file, header, index, lookup, *function, {budget.bytes});
+      if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) {
+        if (*error == ClassInitializerError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
+        if (*error == ClassInitializerError::kWorkLimit)
+          return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
+        return fail_with(Error::kInitializer, *error);
+      }
+      evaluation_classes.private_installations =
+          std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
+      if (evaluation_classes.private_installations)
+        retain(evaluation_classes.private_installations->allocated_bytes);
+    }
     auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
         {identity.contract, constants->View(), constants->names}, nullptr, deferred, object_definitions,
-        {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations));
+        {}, EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host_operations), evaluation_classes);
     auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
     if (!evaluation) return fail_from(Error::kValue, evaluated);
     retain(evaluation->allocated_bytes);

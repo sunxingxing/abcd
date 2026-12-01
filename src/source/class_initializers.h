@@ -95,13 +95,39 @@ enum class ClassStorageSource : std::uint8_t { kExplicit, kModulePrologue };
 // Working occurrences backed by the original record-entry private-name proof.
 // The premise is borrowed while projecting the unchanged creator; it does not
 // provide the native field bodies or the tree's exception correspondence.
-struct ClassPrivateInstallation {
+struct ClassPrivateInstallationInput {
   analysis::OpId creation, initializer_store, installation;
   const CleanupBody& original;
   const PrivateClassSignature& signature;
   const analysis::PrivateInstallationSite& premise;
   abc::ProfileId profile;
   const abc::FrameLayout& frame;
+};
+// The original occurrence and wire operands were checked against this
+// unchanged arena. Keep the identities, not the original bodies or a copy of
+// the graph, when evaluation borrows this evidence.
+class ClassPrivateInstallation {
+ public:
+  [[nodiscard]] static std::variant<ClassPrivateInstallation, ClassInitializerError> Bind(
+      const analysis::ValueProgram&, const ClassPrivateInstallationInput&, analysis::SemanticBudget = {});
+  [[nodiscard]] bool Matches(const analysis::ValueProgram&) const;
+  analysis::OpId Creation() const { return creation_; }
+  analysis::OpId Store() const { return store_; }
+  analysis::OpId Installation() const { return installation_; }
+  std::uint64_t Work() const { return work_; }
+ private:
+  ClassPrivateInstallation() = default;
+  std::span<const analysis::ValueOp> operations_;
+  std::span<const analysis::OperandUse> uses_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  analysis::OpId creation_, store_, installation_;
+  std::uint64_t work_ = 0;
+};
+struct ClassPrivateInstallations {
+  std::vector<ClassPrivateInstallation> sites;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
