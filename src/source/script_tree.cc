@@ -55,11 +55,12 @@ RecordSourceResult BuildScriptTree(
     };
     auto globals = RecordHostScope(host);
     globals.script_context = &context;
+    globals.family_destination = FamilySourceDestination::kArkTsScript;
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, *functions, entry, identity,
         {budget.bytes}, &context, nullptr, {record.offset.value},
         FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr,
-        ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
+        ClassRootBinding::kBind, globals.family_destination, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto family = std::get<FileFamily>(std::move(read));
@@ -200,6 +201,7 @@ RecordSourceResult BuildScriptTree(
     const auto syntax_bytes = before_syntax - budget.bytes;
     auto view = constants.View();
     view.host_operations = host_operations;
+    view.destination = globals.family_destination;
     auto built =
         BuildFunctionTree(graph, control, evaluation, std::move(syntax),
                           view, {budget.bytes});
@@ -211,7 +213,7 @@ RecordSourceResult BuildScriptTree(
     budget.bytes += syntax_bytes;
     retain(root.RetainedBytes());
     auto sealed = ScriptScopeProof::Verify(
-        graph, constants, declarations, root.tree, control, evaluation,
+        graph, constants, declarations, root,
         std::span(index.methods)
             .subspan(record.first_method, record.method_count),
         {budget.bytes});
@@ -288,7 +290,7 @@ RecordSourceResult BuildScriptTree(
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     struct PrintPass {
       std::size_t bytes, allocated_bytes;
-      bool incomplete;
+      bool incomplete, arkts;
       HostOperationSet host_operations;
     };
     const auto write = [&](std::ostream& output, std::size_t scratch) {
@@ -297,9 +299,16 @@ RecordSourceResult BuildScriptTree(
       if (const auto* error = std::get_if<TreePrintFailure>(&printed))
         throw *error;
       const auto& result = std::get<PrintedFamilyDraft>(printed);
-      const bool incomplete = std::any_of(result.members.begin(), result.members.end(),
-          [](const auto& member) { return member.incomplete; });
-      return PrintPass{result.bytes, result.allocated_bytes, incomplete, result.host_operations};
+      auto pass = PrintPass{result.bytes, result.allocated_bytes, false, false, result.host_operations};
+      bool javascript_only = false;
+      for (const auto& member : result.members) {
+        pass.incomplete |= member.incomplete;
+        pass.arkts |= member.arkts;
+        javascript_only |= member.javascript_only;
+      }
+      if (pass.arkts && javascript_only)
+        throw TreePrintFailure{TreePrintError::kUnsupportedContext};
+      return pass;
     };
     CountingSink count;
     std::ostream counting(&count);
@@ -311,13 +320,14 @@ RecordSourceResult BuildScriptTree(
     const auto printed = write(output, memory.Remaining());
     if (printed.bytes != measure.bytes || file.CheckUnchanged())
       return fail(E::kFileChanged);
-    if (printed.incomplete != measure.incomplete ||
+    if (printed.incomplete != measure.incomplete || printed.arkts != measure.arkts ||
         printed.host_operations != measure.host_operations) return fail(E::kValue);
     PrintedSource source;
     source.contract = identity.contract;
     source.host_operations = RecordHostRequirements(printed.host_operations, globals, memory.Remaining());
     source.text = sink.Finish();
     source.incomplete = printed.incomplete;
+    source.arkts = printed.arkts;
     source.environment_cleanup = std::move(cleanup_sites);
     return source;
   } catch (const RecordProgramFailure& failure) {

@@ -404,6 +404,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       };
       if (previous.owner == desired.owner && matching_modules() &&
           IsModuleFamilyDestination(previous.destination) == IsModuleFamilyDestination(desired.destination) &&
+          CanRecompileArkConstructSpread(previous.destination) == CanRecompileArkConstructSpread(desired.destination) &&
           previous.iterator_surface == desired.iterator_surface &&
           previous.lexical_bindings == desired.lexical_bindings &&
           (!previous.sendable_slots || previous.sendable_slots == desired.sendable_slots)) {
@@ -863,7 +864,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         }
       }
       auto constants = syntax.View();
-      constants.ark_recompile = IsModuleFamilyDestination(FamilyReadInput(globals).destination);
+      constants.destination = FamilyReadInput(globals).destination;
       auto control = Take<ControlPlan>(
           BuildControlPlan(body.function.values.graph, budget));
       admit(control.allocated_bytes, 1);

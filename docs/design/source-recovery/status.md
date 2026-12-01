@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 脚本中的 Ark 展开构造（2026-12-01）
+
+- **首个失败事实。** `reviver`（`120861`）PC 314 的 `NEWOBJAPPLY` 具有
+  单一内联参数数组和真实展开。构造器来自全局读取，通用直接构造分派无法证明，
+  脚本入口此前也没有传递固定 Ark 构造语法前提，报 `kConstructorIdentity`。
+- **共用机制。** 核对文件与脚本 owner 后设置脚本目标。普通和相位调用沿用
+  `CanRecompileConstructSpread` 的实参所有权、展开、求值和异常检查，原 AST
+  操作数独立核验。脚本根的声明校验借用刚验证的同一棵树及相同版本的
+  `TreeFlow`，省去一次控制、操作数和拓扑校验。编译目标只在实际打印原生展开等
+  Ark 语法时标 `.ets`。模块入口、计算键和普通 JavaScript 输出保留原前提。
+- **等价和反例。** O0/O2 独立编译的脚本覆盖参数、属性、catch、闭包、合流、
+  类成员及脚本根用法。输出重编后每档保留 7 个 `newobjapply` 站点。DevEco
+  Previewer 对照保留 `new.target`、迭代器、getter 异常的观察及 Proxy 构造陷阱，
+  普通 Node 构造拒绝同一不可构造代理且不调用陷阱。无展开的普通脚本保持 `.js`，
+  原有不满足数组所有权或分派要求的输入保持拒绝。旧版在构造分派处失败，只加入
+  脚本目标的版本仍在脚本根 `kCorrespondence` 失败。
+- **8 worker 对照。** 45 个文件中，398 份原源码逐字节一致。18 个普通脚本的
+  树校验 76 → 58，控制校验 94 → 76，源码流投影 108 次。真实目标新增 14 次树构建
+  并推进至方法 `123950` 的 `FunctionTreeError::kResourceLimit`。record `98078`
+  仍拒绝，同文件另有 3 条仅结构。该文件候选约 0.699 秒、峰值 RSS 165,756,928
+  字节，四条记录实际开启 4 worker。
+
+[构造器模型](object-creators.md#默认导出的-ark-展开构造) ·
+[O0/O2 回归](../../../tests/integration/script_construct_spread.py) ·
+[Previewer 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-reviver-script-previewer.log) ·
+[根脚本反例](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-reviver-script-scope-red.log) ·
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-target8-matched.log)
+
 ## 仓内动态语料 · 私有名安装归属原始类（2026-12-01）
 
 - **首个缺失事实。** `CreatePrivateNames` 已能进入值图，类投影此前没有归属这一
@@ -41,7 +69,7 @@
   worker。目标多进行 413 次树调用、14 次源码流投影，匹配其余样本的 23 类
   阶段计数一致。隔离统计中 `136292` 的初始源码流在 542,922 字节通过。
 - **后续。** `_GLOBAL` 中原方法已越过资源阻塞。下一条方法 `reviver`
-  （`120861`）在 PC 314 的 `NEWOBJAPPLY` 报 `CallPlanError::kArrayArguments`，
+  （`120861`）在 PC 314 的 `NEWOBJAPPLY` 报 `CallPlanError::kConstructorIdentity`，
   同一数组在 PC 303 的原生展开、PC 308 的属性读取与构造之间。记录仍为
   1 拒绝、3 仅结构，继续核实该数组的真实观察与求值次序。
 

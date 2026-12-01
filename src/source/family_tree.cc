@@ -967,7 +967,7 @@ class FamilyTrees {
         Admit(q.Bytes(), 1); Step(q.Work());
       }
       constants.host_operations = host_operations;
-      constants.ark_recompile = globals && IsModuleFamilyDestination(globals->family_destination);
+      constants.destination = family.destination;
       if (carried_value_key) constants.carried_cells.emplace(CarriedExpressionCells{
           family.Owner(member_), graph.revision, graph.cfg_revision,
           carried_cells, *carried_value_key, source_carried});

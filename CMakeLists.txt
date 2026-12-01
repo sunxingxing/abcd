@@ -1786,6 +1786,12 @@ if(BUILD_TESTING)
   add_test(NAME parameter_expression_test COMMAND parameter_expression_test)
   if(ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
       EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_NODE_EXECUTABLE)
+      add_test(NAME script_construct_spread_source_test COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_construct_spread.py"
+        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/script-construct-spread")
+    endif()
     add_test(NAME staged_field_roundtrip_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/staged_field_roundtrip.py"
       $<TARGET_FILE:abc_structure>

@@ -135,9 +135,10 @@ class ForestBuilder {
     Require(evaluation_.receiver_guards.size() == constants_.receiver_guards.size() &&
         std::equal(evaluation_.receiver_guards.begin(), evaluation_.receiver_guards.end(), constants_.receiver_guards.begin()), Error::kOwnership);
     Admit(1, sizeof(ExpressionForest));
+    const auto ark_spread = CanRecompileArkConstructSpread(constants_.destination);
     auto calls = forest_.bindings.flow == EvaluationFlow::kNormal
-        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_recompile)
-        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, constants_.ark_recompile);
+        ? BuildCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, ark_spread)
+        : BuildPhasedCallPlan(graph_, evaluation_, {bytes_, work_}, iteration_input_, constants_.host_operations, ark_spread);
     auto* call_plan = std::get_if<CallPlan>(&calls);
     if (!call_plan) {
       const auto error = std::get<CallPlanFailure>(calls);
@@ -1183,10 +1184,11 @@ class ForestBuilder {
     const PropertyId property{static_cast<std::uint32_t>(forest_.properties.size())};
     const auto* own = std::get_if<analysis::ValueOwnWrite>(&op.operation);
     const bool late_key = HasLateComputedKey(&*evaluation_.literals, id);
-    Require(!late_key || constants_.ark_recompile || ObjectSpreads(evaluation_.call_spread_contract),
+    const bool native_key = IsModuleFamilyDestination(constants_.destination);
+    Require(!late_key || native_key || ObjectSpreads(evaluation_.call_spread_contract),
         Error::kUnsupportedOperation);
     const auto coercion = !late_key ? PropertyKeyCoercion::kBeforeValue :
-        constants_.ark_recompile ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
+        native_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
     const auto effect = copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype ?
         ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine;
     forest_.properties.push_back({name, value, field_origin,
