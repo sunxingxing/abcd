@@ -638,6 +638,7 @@ class OperandSelections {
     budget_.Array(region_indices, graph_.ops.size()); budget_.Array(nested, regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) { budget_.Step(); region_indices[regions[i].branch.value] = i; }
     GroupDependencies dependencies(groups.size(), budget_);
+    std::pmr::vector<OpId> inline_calls(&dependencies.scratch);
     // Resolve actual source dependencies from the outside inward. A child's
     // pure syntax consumer cannot supply a throw dispatch: only a successfully
     // checked enclosing selection or the original inline root supplies its
@@ -673,8 +674,16 @@ class OperandSelections {
         const auto previous_input = i == first ? std::nullopt : std::optional{operands[i - 1].input};
         const auto argument = i == first && !calls.empty() && !calls[execution->value]
             ? AssignedArgument(operands[i].consumer, *execution) : std::nullopt;
-        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch);
+        inline_calls.clear();
+        auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, prefix_dispatch, inline_calls);
         if (!entry) { complete = false; break; }
+        for (const auto call : inline_calls) {
+          budget_.Step();
+          const auto prerequisite = calls.empty() ? std::nullopt : calls[call.value];
+          if (!prerequisite || groups[*prerequisite].execution != roots_[call.value]) { complete = false; break; }
+          dependencies.Add(*prerequisite, group_index);
+        }
+        if (!complete) break;
         const auto* staged = entry->StagedCall();
         const auto children_dispatch = staged ? std::optional{staged->callee} : prefix_dispatch;
         if (staged) group.prefix_dispatch = children_dispatch;
@@ -1044,7 +1053,8 @@ class OperandSelections {
   };
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
-      bool allow_separate_stages, const OperandSelection* staged_operand = nullptr) {
+      bool allow_separate_stages, std::pmr::vector<OpId>& inline_calls,
+      const OperandSelection* staged_operand = nullptr) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
     // `g(a || b)`: a plain call's callee is a read evaluated before its
@@ -1089,12 +1099,12 @@ class OperandSelections {
     std::size_t prefix_count = 0;
     if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
         prefix_count, previous.has_value(), input, previous_input,
-        separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand)) return {};
+        separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand, &inline_calls)) return {};
     return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages};
   }
   std::optional<PhaseSelectionOperand> Check(const SelectionRegion& region, const OperandSelection& selected_operand,
       std::optional<WorkBlockId> previous, OpId execution, std::optional<UseId> previous_input,
-      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch) {
+      std::optional<UseId> assignment, std::optional<OpId> prefix_dispatch, std::pmr::vector<OpId>& inline_calls) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1110,14 +1120,14 @@ class OperandSelections {
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::optional<CallPrefixProof> reference;
     if (invoke) {
-      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true);
+      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
       if (!reference) return {};
       owner = reference->reference;
     } else if (assignment && !region.copy_arms) {
-      reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false);
+      reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
     } else if (region.copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform) {
       if (const auto enclosing = EnclosingArgument(consumer, execution))
-        reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true,
+        reference = CallPrefix(region, execution, *enclosing, previous, previous_input, execution, true, inline_calls,
                                &selected_operand);
     }
     if (!invoke && corridors_.NeedsLocalStage(consumer) && !reference) return {};
@@ -1125,6 +1135,7 @@ class OperandSelections {
         prefix_dispatch.value_or(execution);
     std::size_t prefix_count = 0;
     if (!reference) {
+      inline_calls.clear();
       operand_count_ = 0;
       // Eager consumers need no synthetic callee. Reuse the ordered prefix
       // proof when a sibling gap includes earlier inputs or a nested test.
@@ -1134,7 +1145,7 @@ class OperandSelections {
       if (previous && !Inert(*previous, region.header, true) &&
           !SiblingPrefix(*previous, region.header, std::span(prefix_).first(*count)) &&
           !Prefix(*previous, region.header, consumer, region.branch, prefix_count, true, input,
-                  previous_input, dispatch, *count)) return {};
+                  previous_input, dispatch, *count, nullptr, &inline_calls)) return {};
       prefix_count = *count;
     } else prefix_count = reference->count;
     if (!ArmScope(region, dispatch)) { Refuse(consumer, CallRouteGate::kScope, region.branch); return {}; }
@@ -1856,7 +1867,7 @@ class OperandSelections {
     return graph_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow &&
         !corridors_.SameCatch(id, dispatch.value_or(call)) ? std::nullopt : argument;
   }
-  struct CompletedCall { OpId call; WorkBlockId commit; };
+  struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };
   struct EagerSuffix { UseId input; OpId consumer; std::size_t events = 0; };
   void IndexEagerSuffixes(std::span<const std::optional<UseId>> last) {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
@@ -2104,19 +2115,30 @@ class OperandSelections {
     return argument && graph_.uses[argument->input.value].owner == decltype(OperandUse::owner){call} ?
         &*argument : nullptr;
   }
-  std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
-      EvaluationKind placement) {
+  std::optional<OpId> CompletedReference(OpId callee) const {
     if (completed_operands_.empty() || !completed_operands_[callee.value]) return {};
     const auto& input = graph_.uses[completed_operands_[callee.value]->value];
     if (input.role != OperandRole::kCallee) return {};
-    const auto call = std::get<OpId>(input.owner);
+    return std::get<OpId>(input.owner);
+  }
+  OpId InlinePrefixOwner(OpId id) const {
+    const auto root = roots_[id.value];
+    if (const auto call = CompletedReference(root)) return roots_[call->value];
+    return root;
+  }
+  std::optional<CompletedCall> ReferenceCommit(OpId callee, OpId outer, WorkBlockId end,
+      std::optional<EvaluationKind> expected) {
+    const auto completed = CompletedReference(callee);
+    if (!completed) return {};
+    const auto call = *completed;
     const auto& inner = graph_.ops[call.value];
     const auto& entry = graph_.phases[graph_.ops[callee.value].block.value];
+    const auto placement = BeforeLogicalFusion(graph_, plan_, call.value).kind;
     // Replay consults the original placement even when a published argument
     // already owns the result. The inner call must have completed on every
     // normal route to the enclosing consumer.
     if (call == outer || entry.phase != ExceptionPhase::kBefore || entry.operation != callee ||
-        BeforeLogicalFusion(graph_, plan_, call.value).kind != placement ||
+        (expected ? placement != *expected : placement != EvaluationKind::kRoot && placement != EvaluationKind::kInline) ||
         !inner.result || corridors_.NeedsLocalStage(call) || !corridors_.SameCatch(call, outer)) return {};
     const auto& result = std::get<OpResult>(graph_.values[inner.result->value].origin);
     if (!result.commit || !ValueAvailableAt(graph_, Availability(), *inner.result, end, 0) ||
@@ -2124,12 +2146,12 @@ class OperandSelections {
             graph_.ops[callee.value].order)) return {};
     // The nested reference and selected arguments have their own complete
     // route. The caller must keep the result in its original evaluation slot.
-    return CompletedCall{call, *result.commit};
+    return CompletedCall{call, *result.commit, placement};
   }
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
       std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
-      const OperandSelection* staged_operand = nullptr) {
+      const OperandSelection* staged_operand = nullptr, std::pmr::vector<OpId>* inline_calls = nullptr) {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
@@ -2148,7 +2170,7 @@ class OperandSelections {
     std::optional<OpId> prefix_guard;
     std::optional<OpId> earlier_result, earlier_argument;
     std::optional<OpId> chained_consumer;
-    std::optional<OpId> saved_root;
+    std::optional<OpId> saved_root, inline_root;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
         ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
     const auto record = [&](OpId id, UseId input, bool checked, bool composed = false) {
@@ -2180,7 +2202,7 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       budget_.Step();
-      if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !saved_root &&
+      if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !saved_root && !inline_root &&
           (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
@@ -2190,6 +2212,9 @@ class OperandSelections {
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
+        if (inline_root == id) inline_root.reset();
+        else if (inline_root && (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]) &&
+                 InlinePrefixOwner(id) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
           if (const auto* field = CompletedFieldArgument(id, call); field && field->input < *limit) {
@@ -2304,7 +2329,20 @@ class OperandSelections {
             }
           }
         }
-        if (const auto inner = ReferenceCommit(id, call, end, EvaluationKind::kRoot)) {
+        const auto expected = inline_calls ? std::nullopt : std::optional{EvaluationKind::kRoot};
+        if (const auto inner = ReferenceCommit(id, call, end, expected)) {
+          if (inner->placement == EvaluationKind::kInline) {
+            // The enclosing eager expression owns the invocation. Replay its
+            // proven Reference interval, then reach that expression's root
+            // without placing the invocation as a second prefix event.
+            const auto root = roots_[inner->call.value];
+            if (root == inner->call || (inline_root && inline_root != root) ||
+                !corridors_.SameCatch(inner->call, dispatch)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+            inline_root = root;
+            inline_calls->push_back(inner->call);
+            completed_argument = inner->commit;
+            break;
+          }
           // A completed nested call may be an earlier argument, whose result
           // is already needed before this selection runs. It must use the
           // exact earlier operand and the same order check as other roots.
