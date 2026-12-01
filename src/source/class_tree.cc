@@ -881,7 +881,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           BuildFunctionTree(body.function.values.graph, control, evaluation,
                             std::move(syntax.syntax), constants, budget,
                             incoming ? &*incoming : nullptr));
-      admit(built.allocated_bytes, 1);
+      admit(built.RetainedBytes(), 1);
       step(built.work);
       if (aliases)
         step(Take<std::uint64_t>(

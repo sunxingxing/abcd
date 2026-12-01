@@ -182,6 +182,7 @@ RecordSourceResult BuildScriptTree(
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto evaluation = std::get<EvaluationPlan>(std::move(evaluated));
     retain(evaluation.allocated_bytes);
+    const auto before_syntax = budget.bytes;
     retain(constants.names.size() * sizeof(std::u16string) +
            constants.texts.size() * sizeof(std::u16string));
     for (const auto& name : constants.names) {
@@ -196,6 +197,7 @@ RecordSourceResult BuildScriptTree(
     }
     syntax.names = constants.names;
     syntax.texts = constants.texts;
+    const auto syntax_bytes = before_syntax - budget.bytes;
     auto view = constants.View();
     view.host_operations = host_operations;
     auto built =
@@ -204,7 +206,10 @@ RecordSourceResult BuildScriptTree(
     if (const auto* error = std::get_if<FunctionTreeFailure>(&built))
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto root = std::get<ConstructedFunction>(std::move(built));
-    retain(root.allocated_bytes);
+    // The result already accounts for the moved syntax. Its construction
+    // scratch and the caller's temporary admission end at this handoff.
+    budget.bytes += syntax_bytes;
+    retain(root.RetainedBytes());
     auto sealed = ScriptScopeProof::Verify(
         graph, constants, declarations, root.tree, control, evaluation,
         std::span(index.methods)
@@ -231,6 +236,10 @@ RecordSourceResult BuildScriptTree(
       retain(cost.allocated_bytes);
     }
     if (!creator.tasks.empty()) {
+      // Class preparation has consumed the provisional correspondence.
+      // The replacement check will admit its own tree and surviving flow.
+      budget.bytes += root.flow->RetainedBytes();
+      root.flow.reset();
       auto verified = VerifyTreeSemantics(graph, control, evaluation, root.tree,
                                           view, {budget.bytes});
       if (const auto* error = std::get_if<TreeSemanticError>(&verified)) {
@@ -239,7 +248,7 @@ RecordSourceResult BuildScriptTree(
         return result;
       }
       auto proof = std::get<TreeSemantics>(std::move(verified));
-      retain(proof.allocated_bytes);
+      retain(proof.flow.RetainedBytes());
       root.flow = std::move(proof.flow);
     }
     if (!root.flow) return fail(E::kValue);
@@ -263,12 +272,16 @@ RecordSourceResult BuildScriptTree(
     FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, std::move(instruction_sources),
                       record.offset};
     tree_timing.Finish();
+    const auto reader_bytes = family.released_bytes;
     auto assembled = BuildRecordFamilyTrees(
         file, header, index, std::move(family), std::move(seed), prepared_family.classes, {budget.bytes},
         &context, {record.offset.value}, &lookup, &globals);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto tree = std::get<ConstructedFamily>(std::move(assembled));
+    // The by-value reader has released its private arenas. Moved captures
+    // and shared proofs remain charged by their original owners.
+    budget.bytes += reader_bytes;
     retain(tree.allocated_bytes);
     auto destination = VerifyFamilyDestination(tree, &globals, {budget.bytes});
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
