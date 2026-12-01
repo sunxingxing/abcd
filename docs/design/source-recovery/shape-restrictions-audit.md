@@ -7155,6 +7155,19 @@ That projection still requires the original complete truth partition and
 exact retained incoming use. Unrelated branches, escapes and observable
 events retain their own execution owners.
 
+An enclosing member reference can borrow the full evaluation interval of
+an array argument after the array planner publishes the exact selection
+and its operand occurrence. The existing literal event owner connects staged
+fields and nested allocations to their argument. Replay attaches each selected
+interval once at the branch and checks that all original array events occur
+within the reference. Its original callee, receiver, effect and exception
+checks still apply. Separate array arguments can each publish a checked
+interval. Early materialization and externally observed arrays still keep
+independent evaluation. Tests exercise O0/O2 member getters and receiver
+identity, nested fields, argument order, iterator mutation, and fault order.
+Explicitly caught O0 calls with the same array expression still require
+phased argument composition.
+
 ## Exception scope of an incoming phi expression (2026-11-24)
 
 An inert normal continuation can leave a protected body or handler before
