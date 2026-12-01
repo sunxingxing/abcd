@@ -9,6 +9,8 @@
 namespace abcd::analysis { struct ValueEnvironments; }
 namespace abcd::source {
 class ClassSelfOrder;
+class CleanupBody;
+class PrivateClassSignature;
 // es2abc instance fields: a zero-length DEFINEMETHOD whose home object is the
 // class's own prototype read, stored once into a lexical slot. The class
 // constructor loads that slot and CALLINITs it on its instance. This records
@@ -90,11 +92,23 @@ struct ClassProjection {
   std::optional<analysis::OpId> sendable_allocation;
 };
 enum class ClassStorageSource : std::uint8_t { kExplicit, kModulePrologue };
+// Working occurrences backed by the original record-entry private-name proof.
+// The premise is borrowed while projecting the unchanged creator; it does not
+// provide the native field bodies or the tree's exception correspondence.
+struct ClassPrivateInstallation {
+  analysis::OpId creation, initializer_store, installation;
+  const CleanupBody& original;
+  const PrivateClassSignature& signature;
+  const analysis::PrivateInstallationSite& premise;
+  abc::ProfileId profile;
+  const abc::FrameLayout& frame;
+};
 [[nodiscard]] std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram&, std::span<const ClassInitializerCall>, analysis::SemanticBudget = {},
     std::span<const ClassDefinitionSite> = {}, const ClassSelfOrder* = nullptr,
     std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr,
     ClassStorageSource storage = ClassStorageSource::kExplicit,
-    const ClassInitializerCalls* checked_initializers = nullptr);
+    const ClassInitializerCalls* checked_initializers = nullptr,
+    std::span<const ClassPrivateInstallation> private_installations = {});
 }
 #endif
