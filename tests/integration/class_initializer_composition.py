@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Native static initialization: real ABC, exporter, Node and SDK evidence.
 
-Refused instance/computed/static-block fixtures are explicit coverage gaps, never
-counted as engine differentials. Disassembly differences are retained verbatim.
+Refused computed fields are explicit coverage gaps. Disassembly differences are
+retained verbatim.
 """
 import difflib
 import importlib.util
@@ -27,11 +27,9 @@ spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base',
-             'instance_derived', 'mixed_owners'}
+             'instance_derived', 'mixed_owners', 'public_tdz', 'static_block'}
 refusals = {
-    'computed': [('abcd::analysis::SemanticError', 1)],
-    'static_block': [('abcd::source::TreePrintError', 0)],
-    'public_tdz': [],
+    'computed': [('abcd::source::FunctionTreeError', 1), ('abcd::source::ExpressionError', 4)],
 }
 runner = r'''
 import {pathToFileURL} from 'node:url';
@@ -87,7 +85,7 @@ for source in sources:
         command.append(str(source))
         assert sdk.run(command, out/(mode+'.compile.log'))==0
         exported=out/(mode+'-export')
-        subprocess.run([engine,str(abc),str(exported),'--value-source','--language-source'],
+        subprocess.run([engine,str(abc),str(exported),'--value-source','--language-source','--workers','8'],
                        check=True,capture_output=True)
         records=[r for r in json.loads((exported/'manifest.json').read_text())['records']
                  if r.get('source_status') in (0,3)]
@@ -95,17 +93,10 @@ for source in sources:
         record=records[0]
         result={'mode':mode,'command':command,'abc_sha256':sdk.sha(abc),'published':record['source_status']==0}
         expected = refusals.get(name)
-        # The default builds' `sta; poplexenv; lda; throw` cleanup handlers
-        # (code_size 0) are accepted since 2026-10-23: inner_outer, reentry
-        # and outer_reassigned complete and take the differentials below.
-        # public_tdz: with copy-separated module guards paired, the default
-        # build reaches the same record-program refusal as O0.
         if expected is not None:
             assert record['source_status']==3,(name,record)
             causes=record.get('source_failure',{}).get('causes',record.get('source_causes',[]))
             assert [(c['domain'],c['value']) for c in causes]==expected,(name,record)
-            if name == 'public_tdz':
-                assert record['source_failure_domain']=='record_program' and record['source_error']==7
             result['refusal']=causes
             row['compilations'].append(result)
             continue

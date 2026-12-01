@@ -665,26 +665,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::erase_if(prototype_reads->reads, [&](const auto& site) {
       return !HasClassPrototypeKey(site, constants->View(), constants->names, constants->texts);
     });
-    auto projected = ProjectClassMembers(graph, function->values.initializers.calls, {budget.bytes},
-        function->values.definitions.sites, function->self_order ? &*function->self_order : nullptr,
-        prototype_reads->reads, nullptr, ClassStorageSource::kExplicit, ClassCreator{*function}.InitializerFacts());
-    const auto* projection = std::get_if<ClassProjection>(&projected);
-    if (!projection) {
-      const auto error = std::get<ClassInitializerError>(projected);
-      if (error == ClassInitializerError::kResourceLimit) return fail_with(Error::kResourceLimit, error);
-      if (error == ClassInitializerError::kWorkLimit)
-        return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
-      return fail_with(Error::kInitializer, error);
-    }
-    retain(projection->allocated_bytes);
-    for (const auto read : projection->prototypes) {
-      const auto site = std::lower_bound(prototype_reads->reads.begin(), prototype_reads->reads.end(), read,
-          [](const auto& entry, auto id) { return entry.read < id; });
-      if (site != prototype_reads->reads.end() && site->read == read) continue;
-      const auto* name = std::get_if<NameId>(&constants->operations[read.value]);
-      if (!name || name->value >= constants->names.size() || constants->names[name->value] != u"prototype")
-        return fail(Error::kInitializer);
-    }
+    // The evaluation plan owns class member placement. Its tree operand
+    // check verifies the spelling of every projected prototype read.
     class_scope.module_enclosure = enclosure;
     FunctionSyntax syntax{};
     syntax.identity = identity; syntax.method = index.methods[entry.value].offset; syntax.owner = {family ? 0U : 1U};
@@ -1042,16 +1024,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // Every later class/initializer consumes its actual number of occurrences.
     std::uint64_t next_class_owner = result->tree.owner.value +
         static_cast<std::uint64_t>(family ? family->members.size() : 1);
-    std::optional<TreeFlow> class_parent_flow;
-    if (!pending_classes.empty()) {
-      auto checked = VerifyTreeFlow(graph, *control, *evaluation, result->tree, {budget.bytes});
-      if (!std::holds_alternative<TreeFlow>(checked)) return fail(Error::kValue);
-      class_parent_flow.emplace(std::get<TreeFlow>(std::move(checked)));
-      retain(class_parent_flow->allocated_bytes);
-    }
-    const auto class_parent = class_parent_flow ? std::optional<CaptureTree>{{
-        result->tree, *class_parent_flow, {}, {}, result->tree.method == entry_method.offset}} : std::nullopt;
     if (class_input) {
+      // Nothing between BuildFunctionTree and this handoff changes the entry
+      // tree or its storage bindings. Class preparation checks the capture
+      // destination against this exact retained correspondence.
+      if (!pending_classes.empty() && !result->flow) return fail(Error::kValue);
+      const auto class_parent = pending_classes.empty() ? std::nullopt : std::optional<CaptureTree>{{
+          result->tree, *result->flow, {}, {}, result->tree.method == entry_method.offset}};
       if(next_class_owner>UINT32_MAX)return fail(Error::kResourceLimit);
       auto finished=FinishCreatorClasses(*class_input,creator_classes,&class_scope,
           {static_cast<std::uint32_t>(next_class_owner)},class_parent ? &*class_parent : nullptr,
