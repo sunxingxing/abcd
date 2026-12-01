@@ -14,6 +14,9 @@
 #include <fstream>
 #endif
 #include "../../../src/source/for_of_evaluation.h"
+#ifdef ABCD_TEST_FOR_OF_EVALUATION
+#include "../../../src/source/phased_evaluation_check.h"
+#endif
 #include "../../../src/source/completion_ports.h"
 #include "../../../src/source/module_evaluation.h"
 #ifdef ABCD_TEST_FOR_OF_CELLS
@@ -371,6 +374,34 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     const auto located = VerifyForOfEvaluation(graph,nullptr,evaluation,{0,location_work});
     test::Check(std::get<EvaluationFailure>(located).evaluation == context_failure);
     test::Check(std::get<EvaluationFailure>(VerifyForOfEvaluation(graph,nullptr,evaluation,{0,location_work-1})).kind == EvaluationError::kWorkLimit);
+    {
+      auto checked = Take<CheckedPhasedEvaluation>(CheckedPhasedEvaluation::Build(
+          graph, SemanticBudget{}, IncomingCells::kConditional,
+          std::span<const FunctionBinding>{}, std::span<const ModuleEvaluation>{},
+          std::span<const CellDemand>{}, std::span<const ClassInitializerCall>{},
+          ClosureWrites::kLanguage, ArraySourceInput{}, std::span<const GuardedRead>{},
+          &source), "scoped-evaluation");
+      const auto& scoped_plan = checked.Plan();
+      const auto equivalent = source;
+      {
+        const ScopedPhasedEvaluationCheck scope(checked, &source);
+        test::Check(std::holds_alternative<EvaluationFailure>(
+            VerifyPhasedEvaluationPlan(graph, scoped_plan, {0, 1}, &equivalent)));
+        test::Check(Take<std::uint64_t>(VerifyPhasedEvaluationPlan(
+            graph, scoped_plan, {}, &equivalent), "verify-scoped-evaluation") > 1);
+        test::Check(Take<std::uint64_t>(VerifyPhasedEvaluationPlan(
+            graph, scoped_plan, {0, 1}, &source), "borrow-scoped-evaluation") == 1);
+        test::Check(std::get<EvaluationFailure>(VerifyPhasedEvaluationPlan(
+            graph, scoped_plan, {}, nullptr)).evaluation == context_failure);
+        const auto other_body = body;
+        const ForOfEvaluationInput other{other_body, input, plan, control, owner, source.contract};
+        test::Check(std::holds_alternative<EvaluationFailure>(
+            VerifyPhasedEvaluationPlan(graph, scoped_plan, {0, 1}, &other)));
+      }
+      const ScopedPhasedEvaluationCheck reopened(checked, &source);
+      test::Check(std::holds_alternative<EvaluationFailure>(
+          VerifyPhasedEvaluationPlan(graph, scoped_plan, {0, 1}, &source)));
+    }
     auto wrong_binding=evaluation;
     auto mutated_bindings = std::make_shared<ForOfEvaluationPlan>(*evaluation.for_of);
     const auto bound = std::find_if(mutated_bindings->bindings.begin(), mutated_bindings->bindings.end(),

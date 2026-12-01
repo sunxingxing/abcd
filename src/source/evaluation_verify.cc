@@ -49,7 +49,30 @@ struct EvaluationFrame {
   std::size_t argument_prefix = 0;
 };
 enum class EvaluationVisit : std::uint8_t { kUnseen, kActive, kDone };
+
+bool SameIteratorInput(const ForOfEvaluationInput* a, const ForOfEvaluationInput* b) {
+  if (a == b) return true;
+  if (!a || !b) return false;
+  // Construction copies the borrowed descriptor. The original bytecode,
+  // phase analyses and prepared control remain owned by the same method.
+  return &a->body == &b->body && &a->regions == &b->regions &&
+      &a->control == &b->control && &a->ownership == &b->ownership &&
+      a->contract == b->contract && a->HasPreparedControl() == b->HasPreparedControl() &&
+      &a->input.flow == &b->input.flow && &a->input.ssa == &b->input.ssa &&
+      &a->input.environments == &b->input.environments && &a->input.values == &b->input.values &&
+      &a->input.proof == &b->input.proof && &a->input.frame == &b->input.frame;
+}
 }  // namespace
+
+ScopedPhasedEvaluationCheck* ScopedPhasedEvaluationCheck::Find(
+    const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    const ForOfEvaluationInput* iteration) {
+  if (active_ && active_->owner_.graph_ == &graph && &active_->owner_.Plan() == &plan &&
+      !graph.phases.empty() && plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision &&
+      SameIteratorInput(active_->iteration_, iteration))
+    return active_;
+  return nullptr;
+}
 
 std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
@@ -65,8 +88,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
   }
-  auto* shared_check = flow == EvaluationFlow::kPhased && !for_of && !exception_regions && !pending_emission
-      ? ScopedPhasedEvaluationCheck::Find(graph, plan) : nullptr;
+  auto* shared_check = flow == EvaluationFlow::kPhased && !exception_regions && !pending_emission
+      ? ScopedPhasedEvaluationCheck::Find(graph, plan, for_of) : nullptr;
   if (shared_check && shared_check->Verified()) {
     if (!budget.work) return Error::kWorkLimit;
     return std::uint64_t{1};
