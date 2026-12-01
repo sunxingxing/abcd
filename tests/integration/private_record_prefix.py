@@ -140,8 +140,15 @@ def check_member_fragments(source, original, work, level, variant):
             break
         members.append(line[3:])
     fragment = work / f"{original.stem}-fragment-{level}.mjs"
+    capture_binding = ""
+    has_capture = variant in {"captured_outer", "computed_outer"}
+    if has_capture:
+        binding = re.search(r"source binding ([\w$]+)\)", source).group(1)
+        declaration = re.search(rf"^let {re.escape(binding)} = globalThis.memberKey;$", source, re.MULTILINE)
+        assert declaration, source
+        capture_binding = declaration[0] + "\n"
     key_binding = ""
-    computed_key = variant in {"dynamic_key", "branched_key"}
+    computed_key = variant in {"dynamic_key", "branched_key", "computed_outer"}
     if computed_key:
         key = re.search(r"get \[(\$key\d+)\]", "".join(members)).group(1)
         heading = re.search(rf"^// Recovered input for {re.escape(key)} before ToPropertyKey at PC \d+\n",
@@ -150,13 +157,14 @@ def check_member_fragments(source, original, work, level, variant):
         recovered = source[heading.end():source.index(marker)]
         key_body = "".join(line[3:] for line in recovered.splitlines(keepends=True))
         key_binding = f"const {key} = ({key_body})();\n"
-    fragment.write_text(key_binding + "export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
+    fragment.write_text(capture_binding + key_binding + "export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
     subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}", "--record-name=fragment",
                     f"--output={fragment.with_suffix('.abc')}", str(fragment)], check=True, timeout=30)
     runner = """import {pathToFileURL} from 'node:url';
 const variant = process.argv[2];
 const [form, choice] = process.argv.slice(3);
-const computed = variant === 'dynamic_key' || variant === 'branched_key';
+const computed = ['dynamic_key', 'branched_key', 'computed_outer'].includes(variant);
+const captured = variant === 'captured_outer' || variant === 'computed_outer';
 const key = form === 'symbol' ? Symbol.for('chosen') : 'chosen';
 const trace = [];
 const operand = form === 'object' || form === 'throw' ? {
@@ -167,7 +175,8 @@ const operand = form === 'object' || form === 'throw' ? {
   }
 } : key;
 Object.defineProperties(globalThis, {
-  memberKey: {get() { trace.push('left'); return operand; }},
+  memberKey: {get() { trace.push('left'); return captured ? 19 : operand; }},
+  methodKey: {get() { trace.push('key'); return operand; }},
   fallbackKey: {get() { trace.push('right'); return operand; }},
   takeLeft: {get() { trace.push('select'); return choice === 'left'; }}
 });
@@ -211,11 +220,13 @@ console.log(JSON.stringify(trace));
             assert observations[0] == observations[1], observations
             if computed_key:
                 trace = ["select"] if variant == "branched_key" else []
-                trace.append(choice)
+                trace += ["left", "key"] if has_capture else [choice]
                 if form in {"object", "throw"}:
                     trace.append("string")
-                trace += ["key conversion failed"] if form == "throw" else [7, "TypeError"]
+                trace += ["key conversion failed"] if form == "throw" else [26 if has_capture else 7, "TypeError"]
                 assert json.loads(observations[0]) == trace, observations
+            elif has_capture:
+                assert json.loads(observations[0]) == ["left", 26, "TypeError"], observations
 
 
 def check_private_capture_slots(work):
@@ -315,8 +326,11 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 capture = re.search(r"Outer capture at PC \d+, depth \d+, slot \d+ uses prefix store PC \d+"
                                     r" \(source binding ([\w$]+)\)", contents)
                 assert capture and f"let {capture[1]} = globalThis.memberKey;" in contents, contents
+                assert f"//   return this.#field0 + {capture[1]};" in contents, contents
+                check_member_fragments(contents, original, work, level, name)
             if name in {"late_capture", "joined_capture"}:
                 assert "uses prefix store" not in contents, contents
+                assert not re.search(r"^// read\(\)", contents, re.MULTILINE), contents
             if name == "incoming_key":
                 assert "// Recovered input for" not in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:

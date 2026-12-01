@@ -5,6 +5,7 @@
 #include "borrowed_print_trees.h"
 #include "record_print_sink.h"
 #include "record_positions.h"
+#include "prefix_capture.h"
 #include "record_close_frames.h"
 #include "record_host.h"
 #include "abcd/analysis/detail/prepaid_shared.h"
@@ -118,7 +119,7 @@ void AppendPrivateKeyInput(std::string& output, const corpus::AbcFile& file, con
 // Follow the original store through the checked working operation and cell
 // to the parent AST's actual declaration. A coincident slot number or name
 // carries no identity across the projection boundary.
-std::u16string_view PrefixCaptureName(const FileFunction& parent, const RecordPrefixGap& gap,
+std::optional<PrefixCaptureBinding> BindPrefixCapture(const FileFunction& parent, const RecordPrefixGap& gap,
     const ConstructedFunction& result, const CellPlan& cells, const CaptureInitialization& capture) {
   if (capture.allocation >= gap.begin || capture.store >= gap.begin) return {};
   const auto& graph = parent.values.graph;
@@ -153,10 +154,12 @@ std::u16string_view PrefixCaptureName(const FileFunction& parent, const RecordPr
   if (origin.original.value_or(origin.pc) != capture.allocation) return {};
   const auto& symbol = result.tree.symbols[source.binding.value];
   if (symbol.kind != BindingKind::kLocal || symbol.name.value >= result.tree.names.size()) return {};
-  return result.tree.names[symbol.name.value];
+  return PrefixCaptureBinding{&result.tree,capture.creation,capture.store,capture.address,
+      {result.tree.owner,source.binding},result.tree.names[symbol.name.value]};
 }
 
-void AppendPrefixCaptureBindings(std::string& output, const FileFunction& parent, const RecordPrefixGap& gap,
+void AppendPrefixCaptureBindings(std::string& output, std::vector<PrefixCaptureBinding>& bindings,
+    const FileFunction& parent, const RecordPrefixGap& gap,
     const ConstructedFunction& result, const CellPlan& cells, std::size_t limit) {
   if (!limit || !parent.cleanup || !gap.class_signature || !result.flow ||
       !result.flow->original || !result.flow->original->cells) return;
@@ -174,8 +177,10 @@ void AppendPrefixCaptureBindings(std::string& output, const FileFunction& parent
   for (const auto creation : creations) {
     for (const auto& capture : cleanup.CaptureInitializationsAt(creation)) {
       MethodTiming::Poll();
-      const auto name = PrefixCaptureName(parent,gap,result,cells,capture);
-      if (!IsSourceIdentifier(name)) continue;
+      const auto binding = BindPrefixCapture(parent,gap,result,cells,capture);
+      if (!binding || !IsSourceIdentifier(binding->name)) continue;
+      const auto name = binding->name;
+      if (bindings.size() >= limit/sizeof(PrefixCaptureBinding)) return;
       const auto heading = "// Outer capture at PC " + std::to_string(creation.value) +
           ", depth " + std::to_string(capture.address.depth.value) +
           ", slot " + std::to_string(capture.address.slot.value) +
@@ -186,6 +191,7 @@ void AppendPrefixCaptureBindings(std::string& output, const FileFunction& parent
       output.append(heading);
       for (const auto unit : name) output.push_back(static_cast<char>(unit));
       output.append(ending);
+      bindings.push_back(*binding);
     }
   }
 }
@@ -196,7 +202,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     const analysis::ClassMethodSites& sites, const analysis::FunctionCreationSites& functions,
     abc::EntityOffset creator, RouteInputIdentity identity,
     FamilySourceDestination destination, std::size_t limit, std::size_t scratch_bytes,
-    bool fields_published) {
+    bool fields_published, std::span<const PrefixCaptureBinding> captures) {
   const auto& signature = *gap.class_signature;
   if (signature.Constructor().value >= index.methods.size() ||
       roles.At(signature.Constructor()) != analysis::MethodRole::kConstructor || output.size() >= limit) return;
@@ -297,8 +303,10 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       const analysis::SemanticBudget method_budget{
           std::min(analysis::SemanticBudget{}.bytes,available-fields.capacity()*sizeof(analysis::PrivateFieldSite)),
           remaining.work};
+      const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
       auto prepared = context
-          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,method_budget)
+          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,method_budget,
+                std::span<const PrefixCaptureBinding>(at.begin(),at.end()))
           : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,signature,identity,creator,fields,method_budget);
       const auto* verified = std::get_if<VerifiedFunction>(&prepared);
       if (!verified || verified->AllocatedBytes() >= method_budget.bytes) return;
@@ -569,49 +577,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     }
     if (function) record_gap = function->record_prefix_gap.get();
     std::string gap_notice, capture_notice;
-    if (record_gap) {
-      gap_notice = "/* INCOMPLETE record: omitted initializer PC " + std::to_string(record_gap->begin.value) +
-          ".." + std::to_string(record_gap->end.value) + ". Unproved private name at PC " +
-          std::to_string(record_gap->failed_pc.value);
-      if (record_gap->verified_private_fields)
-        gap_notice += ". Verified receiver and slot order for " +
-            std::to_string(*record_gap->verified_private_fields) + " private fields";
-      if (record_gap->verified_private_initializer_call)
-        gap_notice += ". Verified constructor initializer call at PC " +
-            std::to_string(record_gap->verified_private_initializer_call->value);
-      if (record_gap->private_slots_preserved_by_captures)
-        gap_notice += ". Verified no captured writes to private name slots";
-      if (record_gap->private_slots_preserved_by_entry)
-        gap_notice += ". Verified private slots are preserved by the entry";
-      if (!record_gap->private_field_uses.empty()) {
-        gap_notice += ". Bound " + std::to_string(record_gap->private_field_uses.size()) + " private field references";
-        const auto on_this = std::ranges::count(record_gap->private_field_uses,PrivateReceiver::kEntryThis,
-            &BoundPrivateFieldUse::receiver);
-        if (on_this) gap_notice += ", " + std::to_string(on_this) + " on the entry receiver";
-      }
-      const auto fields_begin = gap_notice.size();
-      AppendPrivateFieldFragment(gap_notice, record_gap->private_field_declarations,
-          std::min(budget.bytes, budget.output.bytes));
-      const bool fields_published = gap_notice.size() != fields_begin;
-      const auto limit = std::min(budget.bytes, budget.output.bytes);
-      std::string key_inputs;
-      if (fields_published && gap_notice.size() < limit) {
-        auto key_scope = class_scope;
-        key_scope.module_enclosure = enclosure;
-        auto& elapsed = family ? family->members.front().function.Elapsed() : standalone_elapsed;
-        AppendPrivateKeyInput(key_inputs,file,header,index,entry,identity,*function,key_scope,elapsed,
-            limit-gap_notice.size(),budget.bytes-std::min(budget.bytes,gap_notice.capacity()));
-      }
-      std::string bodies;
-      if (record_gap->class_signature && classes && functions && function->cleanup)
-        AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
-            file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
-            limit-key_inputs.size(),budget.bytes-std::min(budget.bytes,key_inputs.capacity()),fields_published);
-      gap_notice += " */\n";
-      gap_notice += key_inputs;
-      gap_notice += bodies;
-      retain(gap_notice.capacity()+1);
-    }
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
     std::vector<std::u16string> class_local_names;
@@ -1111,13 +1076,59 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // missing realm/intrinsic bindings still fail their existing checks.
     const auto globals = VerifyTreeGlobals(result->tree, &class_scope, {budget.bytes});
     if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
-    if (record_gap && evaluation->cells && gap_notice.size() < budget.output.bytes) {
-      AppendPrefixCaptureBindings(capture_notice,*function,*record_gap,*result,evaluation->cells->cells,
-          std::min(budget.bytes/4,budget.output.bytes-gap_notice.size()));
+    std::vector<PrefixCaptureBinding> prefix_bindings;
+    if (record_gap && evaluation->cells) {
+      AppendPrefixCaptureBindings(capture_notice,prefix_bindings,*function,*record_gap,
+          *result,evaluation->cells->cells,std::min(budget.bytes/4,budget.output.bytes));
       if (!capture_notice.empty()) retain(capture_notice.capacity()+1);
     }
     if (entry_tree_timing) entry_tree_timing->Finish();
     else timing.Finish();
+    if (record_gap) {
+      gap_notice = "/* INCOMPLETE record: omitted initializer PC " + std::to_string(record_gap->begin.value) +
+          ".." + std::to_string(record_gap->end.value) + ". Unproved private name at PC " +
+          std::to_string(record_gap->failed_pc.value);
+      if (record_gap->verified_private_fields)
+        gap_notice += ". Verified receiver and slot order for " +
+            std::to_string(*record_gap->verified_private_fields) + " private fields";
+      if (record_gap->verified_private_initializer_call)
+        gap_notice += ". Verified constructor initializer call at PC " +
+            std::to_string(record_gap->verified_private_initializer_call->value);
+      if (record_gap->private_slots_preserved_by_captures)
+        gap_notice += ". Verified no captured writes to private name slots";
+      if (record_gap->private_slots_preserved_by_entry)
+        gap_notice += ". Verified private slots are preserved by the entry";
+      if (!record_gap->private_field_uses.empty()) {
+        gap_notice += ". Bound " + std::to_string(record_gap->private_field_uses.size()) + " private field references";
+        const auto on_this = std::ranges::count(record_gap->private_field_uses,PrivateReceiver::kEntryThis,
+            &BoundPrivateFieldUse::receiver);
+        if (on_this) gap_notice += ", " + std::to_string(on_this) + " on the entry receiver";
+      }
+      const auto available = budget.bytes -
+          std::min(budget.bytes,prefix_bindings.capacity()*sizeof(PrefixCaptureBinding));
+      const auto limit = std::min(available,budget.output.bytes);
+      const auto fields_begin = gap_notice.size();
+      AppendPrivateFieldFragment(gap_notice,record_gap->private_field_declarations,limit);
+      const bool fields_published = gap_notice.size() != fields_begin;
+      std::string key_inputs;
+      if (fields_published && gap_notice.size() < limit) {
+        auto key_scope = class_scope;
+        key_scope.module_enclosure = enclosure;
+        auto& elapsed = family ? family->members.front().function.Elapsed() : standalone_elapsed;
+        AppendPrivateKeyInput(key_inputs,file,header,index,entry,identity,*function,key_scope,elapsed,
+            limit-gap_notice.size(),available-std::min(available,gap_notice.capacity()));
+      }
+      std::string bodies;
+      if (record_gap->class_signature && classes && functions && function->cleanup)
+        AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
+            file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
+            limit-key_inputs.size(),available-std::min(available,key_inputs.capacity()),fields_published,prefix_bindings);
+      gap_notice += " */\n";
+      gap_notice += key_inputs;
+      gap_notice += bodies;
+      retain(gap_notice.capacity()+1);
+    }
+    std::vector<PrefixCaptureBinding>().swap(prefix_bindings);
     if (prepared_family) {
       // Final construction/default/class correspondence already owns the
       // original facts. Do not replay verification or retain a second copy.

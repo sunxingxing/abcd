@@ -3,6 +3,7 @@
 #include "abcd/analysis/transparent_rethrow.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -26,6 +27,7 @@
 #include "function_abi.h"
 #include "syntax_resolution.h"
 #include "phased_method.h"
+#include "prefix_capture.h"
 #include "tree_semantics.h"
 #include "tree_globals.h"
 
@@ -160,14 +162,31 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PreparePrivateClassMember(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields,
-    analysis::SemanticBudget budget) {
+    analysis::SemanticBudget budget, std::span<const PrefixCaptureBinding> prefix_captures) {
   try {
     if (fields.empty() || !context.PrivateFieldOwner() ||
         (context.Callable() != CallableKind::kMethod && context.Callable() != CallableKind::kGeneratorMethod))
       throw Error::kContext;
+    if (!prefix_captures.empty()) {
+      const auto* defined = context.DefinedMember();
+      if (!defined && !context.Occurrence()) throw Error::kContext;
+      const auto creator = defined ? defined->function.creator : context.Site().creator;
+      const auto creation = defined ? defined->function.pc : context.Site().pc;
+      const auto* prefix = prefix_captures.front().prefix;
+      if (!prefix || prefix->identity != context.Identity() || prefix->method != creator) throw Error::kContext;
+      if (prefix_captures.size() > budget.work) throw Error::kWorkLimit;
+      budget.work -= prefix_captures.size();
+      std::optional<decltype(PrefixCaptureKey({}))> previous;
+      for (const auto& binding : prefix_captures) {
+        const auto key = PrefixCaptureKey(binding.address);
+        if (binding.prefix != prefix || binding.creation != creation || binding.target.owner != prefix->owner ||
+            (previous && *previous >= key)) throw Error::kContext;
+        previous = key;
+      }
+    }
     if (sizeof(Storage) > budget.bytes) throw Error::kResourceLimit;
     return Prepare(file, header, index, std::make_unique<Storage>(Storage{
-        FunctionContext(std::move(context)), {}, {}, {}}), budget, nullptr, fields);
+        FunctionContext(std::move(context)), {}, {}, {}}), budget, nullptr, fields, nullptr, {}, prefix_captures);
   } catch (Error error) { return FunctionPrepareFailure{error, {}, {}};
   } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
 }
@@ -302,7 +321,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     const abc::MetadataIndex& index, std::unique_ptr<Storage> storage,
     analysis::SemanticBudget allowance, const GlobalScope* scope,
     std::span<const analysis::PrivateFieldSite> private_fields,
-    const PrivateClassSignature* private_constructor, std::optional<abc::MethodBody> projected_body) {
+    const PrivateClassSignature* private_constructor, std::optional<abc::MethodBody> projected_body,
+    std::span<const PrefixCaptureBinding> prefix_captures) {
   std::optional<MethodRouteReceipt> receipt;
   try {
     PreparationBudget budget(allowance);
@@ -356,6 +376,9 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       // Exception-transparent rethrow regions are semantically absent.
       static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
     }
+    const auto fragment_captures = !generator && body->tries.empty() ? prefix_captures :
+        std::span<const PrefixCaptureBinding>{};
+    const auto incoming_cells = fragment_captures.empty() ? IncomingCells::kReject : IncomingCells::kConditional;
     ValueMethod values;
     std::optional<PhasedMethod> phased;
     if (generator || !body->tries.empty()) {
@@ -400,7 +423,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       receipt->coverage = Coverage::kIncomplete;
     } else {
       values = BuildValueStage(identity, method.offset, method.owner_offset, *body, context->Frame(),
-          budget.Remaining(), private_fields.empty() && !private_constructor ? nullptr : context, private_fields);
+          budget.Remaining(), private_fields.empty() && !private_constructor ? nullptr : context, private_fields,
+          fragment_captures);
       receipt = values.receipt;
       if (!values.graph || values.receipt.stage != SourceStage::kValuesVerified || values.receipt.failure)
         throw Error::kValues;
@@ -480,18 +504,18 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     receipt->stage = SourceStage::kControlFrozen;
     std::optional<std::variant<EvaluationPlan, EvaluationFailure>> evaluated;
-    if (!phased) evaluated = BuildEvaluationPlan(graph, budget.Remaining());
+    if (!phased) evaluated = BuildEvaluationPlan(graph, budget.Remaining(), incoming_cells);
     const auto* evaluation = phased ? &phased->Evaluation() : std::get_if<EvaluationPlan>(&*evaluated);
     if (!evaluation) {
       auto error = std::get<EvaluationFailure>(*evaluated);
       error.evaluation.location.method = context->Target();
       throw error;
     }
-    // Standalone preparation has no enclosing capture-tree certificate.
-    // Conditional child evaluation must never be promoted through this route.
+    // Detached preparation cannot publish child creations. Conditional cells
+    // are allowed only for a marked fragment backed by the checked prefix.
     if (!evaluation->functions.empty() ||
         (!evaluation->modules.empty() && (!phased || !phased->Modules())) ||
-        (evaluation->cells && evaluation->cells->incoming != IncomingCells::kReject))
+        (evaluation->cells && evaluation->cells->incoming != incoming_cells))
       throw Error::kEvaluation;
     if (!phased) { budget.Admit(evaluation->allocated_bytes, 1); budget.Step(evaluation->work); }
     auto syntax_result = ResolveFunctionSyntax(
@@ -553,6 +577,37 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       budget.Admit(syntax.modules.capacity() - syntax.modules.size(), sizeof(ModuleSyntax));
       for (auto& alias : syntax.modules) { budget.Step(1); alias.name.value += first; }
     }
+    auto& fragment = resolved_syntax->syntax;
+    if (!fragment_captures.empty() && evaluation->cells) {
+      const auto parent = fragment_captures.front().target.owner;
+      if (fragment.owner == parent) fragment.owner = {parent.value == 0 ? 1U : 0U};
+      const auto grow = [&]<class T>(std::vector<T>& rows) {
+        if (rows.size() < rows.capacity()) return;
+        const auto capacity = rows.size() + rows.size()/2 + 1;
+        budget.Admit(capacity,sizeof(T));
+        rows.reserve(capacity);
+        budget.Admit(rows.capacity()-capacity,sizeof(T));
+      };
+      const auto& cells = evaluation->cells->cells.cells;
+      for (std::size_t i = 0; i < cells.size(); ++i) {
+        budget.Step(1);
+        const auto* incoming = std::get_if<IncomingCell>(&cells[i].storage);
+        if (!incoming) continue;
+        budget.Step(std::bit_width(fragment_captures.size())+1);
+        const auto* capture = FindPrefixCapture(fragment_captures,{incoming->depth,incoming->slot});
+        if (!capture || capture->target.owner != parent || capture->name.empty() ||
+            fragment.names.size() >= std::numeric_limits<std::uint32_t>::max())
+          throw Error::kContext;
+        grow(fragment.captures);
+        grow(fragment.names);
+        budget.Admit(capture->name.size()+1,sizeof(char16_t));
+        fragment.captures.push_back({{static_cast<std::uint32_t>(i)},capture->target,
+            {static_cast<std::uint32_t>(fragment.names.size())}});
+        const auto& name = fragment.names.emplace_back(capture->name);
+        budget.Admit(name.capacity()-name.size(),sizeof(char16_t));
+      }
+    }
+    const auto capture_count = fragment.captures.size();
     const auto constant_view = resolved_syntax->View();
     auto syntax = std::move(resolved_syntax->syntax);
     const auto transferred = SyntaxStorage(syntax);
@@ -575,7 +630,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       if (error == FunctionTreeError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kTree;
     }
-    if (function->tree.capture_scope || !function->tree.captures.empty() ||
+    if (function->tree.capture_scope.has_value() != (capture_count != 0) ||
+        function->tree.captures.size() != capture_count ||
         function->tree.parameters.size() != context->Frame().parameters ||
         function->tree.module_domain != context->ModuleDomain() ||
         function->tree.home_object != (context->ClassContext() ? HomeObjectBinding::kClass : HomeObjectBinding::kNone) ||

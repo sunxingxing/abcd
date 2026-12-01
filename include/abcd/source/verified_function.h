@@ -18,6 +18,7 @@ struct TreeFlow;
 class ClassTreeContext;
 class PrivateClassSignature;
 struct FileFunction;
+struct PrefixCaptureBinding;
 enum class FunctionPrepareError : std::uint8_t {
   kContext, kBody, kValues, kControl, kEvaluation, kConstants, kParameters,
   kTree, kFileChanged, kResourceLimit, kWorkLimit, kAbi
@@ -54,7 +55,8 @@ class VerifiedFunction {
   // lifetimes. This verifies a method body for an Ark class fragment only.
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassMember(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, ClassTreeContext&&,
-      std::span<const analysis::PrivateFieldSite>, analysis::SemanticBudget);
+      std::span<const analysis::PrivateFieldSite>, analysis::SemanticBudget,
+      std::span<const PrefixCaptureBinding> prefix_captures = {});
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassConstructor(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, const PrivateClassSignature&,
       RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>,
@@ -92,7 +94,8 @@ class VerifiedFunction {
       analysis::SemanticBudget budget, const GlobalScope* scope,
       std::span<const analysis::PrivateFieldSite> private_fields = {},
       const PrivateClassSignature* private_constructor = nullptr,
-      std::optional<abc::MethodBody> projected_body = {});
+      std::optional<abc::MethodBody> projected_body = {},
+      std::span<const PrefixCaptureBinding> prefix_captures = {});
   explicit VerifiedFunction(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;
 };
