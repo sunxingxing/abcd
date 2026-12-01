@@ -1,4 +1,5 @@
 #include "class_names_checks.h"
+#include "../../../src/source/binding_storage.h"
 #include "../../../src/source/class_names.h"
 #include "../../../src/source/source_variables.h"
 #include "../../../src/source/loop_syntax.h"
@@ -133,6 +134,20 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
     }
     const auto prepared = std::get<SourceVariables>(PrepareSourceVariables(projected));
     Check(prepared.retained_bytes<prepared.allocated_bytes);
+    // The fixture uses loops/readable planning but no array or object-rest
+    // surface. Only owned projection arrays may remain charged after return.
+    const auto bytes = []<class T>(const std::vector<T>& values) {
+      return values.capacity() * sizeof(T);
+    };
+    const auto& loops = prepared.loops;
+    const auto& readable = prepared.readable;
+    const auto syntax_storage = prepared.nullish.Storage() + prepared.braces.retained_bytes +
+        bytes(prepared.readable_equalities) + bytes(loops.meanings) + bytes(loops.conditions) +
+        bytes(loops.transitions) + bytes(loops.tail_starts) + bytes(loops.initializer_roots) +
+        bytes(loops.initializers) + bytes(loops.initializer_owners) + bytes(readable.guards) +
+        bytes(readable.branches) + bytes(readable.plain_breaks) + bytes(readable.omit_labels) +
+        bytes(readable.omit_snapshots) + bytes(readable.omit_continues) + bytes(readable.switch_values);
+    Check(prepared.retained_bytes == BindingStorage(prepared.bindings) + syntax_storage);
     const auto& bindings = prepared.bindings;
     Check(parameter ? bindings.aliases[saved.value] == SymbolId{1} : bindings.replacements[read.value] == source);
     Check(Names(projected).Lookup(*definition).named);
