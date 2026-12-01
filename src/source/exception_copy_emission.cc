@@ -525,11 +525,18 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
       for (std::uint32_t j = 0; j < bundle.count; ++j) {
         budget.Step(); const auto copy = bundle.first + j;
         if (!Ordinary(plan, copy)) continue;
-        const auto source = SnapshotOperand(plan, copy, uses_equivalents(root)
+        auto source = SnapshotOperand(plan, copy, uses_equivalents(root)
             ? std::span<const std::optional<ValueId>>{equivalents.values} : std::span<const std::optional<ValueId>>{});
-        if (const auto* value = std::get_if<ValueId>(&source))
-          Require(HasRetainedEvaluationValue(graph, plan, *value) &&
-              ValueAvailableAt(graph, order->dominators, *value, start.block, start.order));
+        if (const auto* value = std::get_if<ValueId>(&source); value &&
+            (!HasRetainedEvaluationValue(graph, plan, *value) ||
+             !ValueAvailableAt(graph, order->dominators, *value, start.block, start.order))) {
+          // Keep the original copies for snapshot equality and exit coverage.
+          // Only this physical save may read an earlier equivalent value.
+          budget.Step();
+          const auto input = CatchSnapshotInputAt(graph, plan, *value, start, order->dominators);
+          Require(input.has_value());
+          source = *input;
+        }
         result.assignments.push_back({*plan.exceptions->staging[copy], source});
       }
       budget.Step(std::bit_width(tails.size()));

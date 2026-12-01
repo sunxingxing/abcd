@@ -177,8 +177,100 @@ void GuardedLiteral(LiteralUse use, bool transport, bool print) {
     std::cout << source.str() << "\n";
   }
 }
+enum class GuardedSnapshotCase { kOriginal, kCopy, kSplit, kLateInput };
+void GuardedSnapshot(GuardedSnapshotCase variant) {
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
+    const auto wire = static_cast<std::uint16_t>(opcode);
+    bytes.push_back(static_cast<std::uint8_t>(wire));
+    if (wire > UINT8_MAX) bytes.push_back(static_cast<std::uint8_t>(wire >> 8));
+    bytes.insert(bytes.end(), operands);
+  };
+  constexpr std::uint8_t observed = 0, value = 1;
+  // The conditional establishes one language-value phi before the protected
+  // region. The handler later observes the transport, not the lexical value.
+  op(abc::Opcode::kLDFALSE); op(abc::Opcode::kSTA_V8, {value});
+  op(abc::Opcode::kLDGLOBAL);
+  const auto branch = bytes.size(); op(abc::Opcode::kJEQZ_IMM8, {0});
+  op(abc::Opcode::kLDTRUE); op(abc::Opcode::kSTA_V8, {value});
+  bytes[branch + 1] = static_cast<std::uint8_t>(bytes.size() - branch);
+  op(abc::Opcode::kMOV_V8_V8, {observed, value});
+  const auto from = static_cast<std::uint32_t>(bytes.size());
+  op(abc::Opcode::kLDLEXVAR_IMM4_IMM4, {0});
+  if (variant == GuardedSnapshotCase::kSplit) op(abc::Opcode::kJMP_IMM8, {2});
+  if (variant == GuardedSnapshotCase::kLateInput) {
+    // The guard still consumes the same lexical load. The handler's new
+    // value is created after that load, so reading the earlier phi is wrong.
+    op(abc::Opcode::kSTA_V8, {2});
+    op(abc::Opcode::kLDTRUE);
+    op(abc::Opcode::kSTA_V8, {value});
+    op(abc::Opcode::kLDA_V8, {2});
+  }
+  if (variant != GuardedSnapshotCase::kOriginal)
+    op(abc::Opcode::kMOV_V8_V8, {observed, value});
+  op(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0,0});
+  op(abc::Opcode::kLDFALSE); op(abc::Opcode::kSTA_V8, {observed});
+  op(abc::Opcode::kLDGLOBAL);
+  op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16, {0,0,0});
+  op(abc::Opcode::kRETURN);
+  const auto handler = static_cast<std::uint32_t>(bytes.size());
+  op(abc::Opcode::kLDA_V8, {observed}); op(abc::Opcode::kRETURN);
+  auto body = test::Body(bytes);
+  abc::TryRegion region; region.offset = {from}; region.length = handler - from; region.handler_count = 1;
+  abc::CatchHandler caught; caught.offset = {handler}; caught.length = 3;
+  body.tries.push_back(region); body.handlers.push_back(caught);
+  test::WithCapturedExceptionGraph(body, 3, [&](const auto& graph, const auto&, const auto&) {
+    const auto checked = std::get<GuardedReads>(ProveGuardedReads(graph));
+    test::Check(checked.reads.size() == 1);
+    const auto& pair = checked.reads.front();
+    auto evaluated = BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kConditional,
+        {}, {}, {}, {}, ClosureWrites::kLanguage, {}, checked.reads);
+    test::Check(std::holds_alternative<EvaluationPlan>(evaluated));
+    auto& plan = std::get<EvaluationPlan>(evaluated);
+    plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
+    plan.exception_stage_domain = ExceptionStageDomain::kUniform;
+    TreeCheckBudget budget({});
+    try {
+      plan.exception_emission = BuildExceptionCopyEmission(graph, plan, budget);
+      test::Check(variant != GuardedSnapshotCase::kLateInput);
+    } catch (EvaluationError error) {
+      test::Check(variant == GuardedSnapshotCase::kLateInput && error == EvaluationError::kCatchState);
+      return;
+    }
+    const auto& emission = plan.exception_emission;
+    test::Check(emission.entries[pair.read.value].has_value());
+    const auto& group = emission.groups[*emission.entries[pair.read.value]];
+    test::Check(group.root == pair.read && group.count == 1);
+    const auto source = std::get<ValueId>(emission.assignments[group.first].source);
+    const auto covered = std::find_if(emission.coverage.begin(), emission.coverage.end(),
+        [&](const auto& row) { return row.operation == pair.guard; });
+    test::Check(covered != emission.coverage.end() && covered->assignment == group.first &&
+        graph.edges[covered->edge.value].kind == FlowEdgeKind::kException);
+    if (variant != GuardedSnapshotCase::kOriginal) {
+      const auto original = std::get<ValueId>(plan.phis->copies[covered->copy].source);
+      test::Check(source != original &&
+          std::holds_alternative<PhiDefinition>(graph.values[source.value].origin));
+    }
+    TreeCheckBudget verify({});
+    VerifyExceptionCopyEmission(graph, plan, verify);
+    if (variant == GuardedSnapshotCase::kCopy) {
+      auto forged = plan;
+      forged.exception_emission.assignments[group.first].source = SpecialValue::kUndefined;
+      try {
+        TreeCheckBudget checking({});
+        VerifyExceptionCopyEmission(graph, forged, checking);
+        test::Check(false);
+      } catch (EvaluationError error) {
+        test::Check(error == EvaluationError::kCatchState);
+      }
+    }
+  });
+}
 }
 int main(int argc, char**) {
+  for (const auto variant : {GuardedSnapshotCase::kOriginal, GuardedSnapshotCase::kCopy,
+                            GuardedSnapshotCase::kSplit, GuardedSnapshotCase::kLateInput})
+    GuardedSnapshot(variant);
   for (const auto use : {LiteralUse::kProperty, LiteralUse::kElement, LiteralUse::kSpread})
     for (const bool transport : {false,true}) GuardedLiteral(use, transport, argc > 1);
   std::pair<std::uint64_t, std::size_t> previous{};
