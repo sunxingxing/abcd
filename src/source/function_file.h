@@ -54,6 +54,9 @@ struct RecordPrefixGap {
   std::vector<PrivateFieldDeclaration> private_field_declarations;
   bool private_slots_preserved_by_captures = false;
   bool private_slots_preserved_by_entry = false;
+  // Checked original installation, with its slot window hidden from ordinary
+  // entry and capture accesses. The truncated prefix has no such operation.
+  std::optional<analysis::PrivateInstallationSite> private_installation;
   std::vector<BoundPrivateFieldUse> private_field_uses;
   std::optional<PrivateClassSignature> class_signature;
 };

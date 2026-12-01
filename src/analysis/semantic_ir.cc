@@ -409,7 +409,8 @@ SemanticEffects Effects(const SemanticOperation& operation,
         } else if constexpr (std::is_same_v<T, PopEnvironment>) {
           effects.normal = LanguageEffect::kEnvironmentRead |
                            LanguageEffect::kEnvironmentWrite;
-        } else if constexpr (std::is_same_v<T, PrivateNameOperation> || std::is_same_v<T, BoundPrivateField>) {
+        } else if constexpr (std::is_same_v<T, PrivateNameOperation> || std::is_same_v<T, BoundPrivateField> ||
+                             std::is_same_v<T, CreatePrivateNames>) {
           // Pinned runtime_stubs-inl.h. Creation can initialize some slots
           // before it fails. Reads, writes and membership can reach accessors
           // or proxy prototype queries before their receiver is proved.
@@ -417,7 +418,7 @@ SemanticEffects Effects(const SemanticOperation& operation,
           const bool creates = [&] {
             if constexpr (std::is_same_v<T, PrivateNameOperation>)
               return std::holds_alternative<CreatePrivateNames>(value);
-            return false;
+            return std::is_same_v<T, CreatePrivateNames>;
           }();
           if (creates) {
             effects.normal = effects.normal | LanguageEffect::kAllocation | LanguageEffect::kLexicalWrite;
@@ -849,6 +850,21 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
     const auto effects = Effects(operation, registers);
     return SemanticInstruction{site.offset, std::move(operation), effects};
   }
+  if (!private_installations_.empty() && private_installations_.front().pc <= site.offset) {
+    const auto& fact = private_installations_.front();
+    if (fact.pc != site.offset || private_names_ != PrivateNameUse::kRejectUnproved)
+      return Fail(SemanticError::kPrivateInstallationPremise, fact.pc);
+    auto lifted = LiftSemanticInstruction(site, profile_, frame_size_, frame_, PrivateNameUse::kObserve);
+    auto* instruction = std::get_if<SemanticInstruction>(&lifted);
+    if (!instruction) return lifted;
+    const auto* installation = PrivateInstallation(instruction->operation);
+    if (!installation || *installation != fact.operation)
+      return Fail(SemanticError::kPrivateInstallationPremise, site.offset);
+    // Preserve the original exceptional effects and unchanged accumulator.
+    instruction->operation = fact.operation;
+    private_installations_ = private_installations_.subspan(1);
+    return std::move(*instruction);
+  }
   if (private_fields_.empty() || site.offset < private_fields_.front().pc)
     return LiftSemanticInstruction(site, profile_, frame_size_, frame_, private_names_);
   const auto& fact = private_fields_.front();
@@ -888,7 +904,8 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
                                    SemanticBudget budget,
                                    std::span<const AwaitSite> awaits,
                                    const abc::FrameLayout* frame, PrivateNameUse private_names,
-                                   std::span<const PrivateFieldSite> private_fields = {}) {
+                                   std::span<const PrivateFieldSite> private_fields = {},
+                                   std::span<const PrivateInstallationSite> private_installations = {}) {
   if (!SupportsSemantics(profile))
     return Fail(SemanticError::kUnsupportedProfile);
   if (!body.tries.empty() || !body.handlers.empty())
@@ -917,7 +934,8 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
   // Lift once before SSA. The exact same typed normal effects drive def/use,
   // renaming and subsequent source validation; future recovered operations
   // must not silently revert to the original VM operand effects in SSA.
-  detail::SemanticLifter lifter{profile, frame_size, awaits, frame, {}, {}, private_names, private_fields};
+  detail::SemanticLifter lifter{profile, frame_size, awaits, frame, {}, {}, private_names, private_fields,
+      private_installations};
   for (const auto& site : body.instructions) {
     auto lifted = lifter.Lift(site);
     if (auto* failure = std::get_if<SemanticFailure>(&lifted)) {
@@ -929,8 +947,7 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
     }
     instructions.push_back(std::get<SemanticInstruction>(std::move(lifted)));
   }
-  if (const auto unused = lifter.UnusedPrivateField())
-    return Fail(SemanticError::kPrivateFieldPremise, *unused);
+  if (const auto unused = lifter.UnusedPrivatePremise()) return *unused;
   if (!lifter.Complete())
     return Fail(SemanticError::kMalformedInstruction);
   const auto instruction_bytes =
@@ -969,9 +986,10 @@ SemanticResult BuildNormalSemanticMethod(const abc::MethodBody& body,
 
 SemanticResult BuildSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, SemanticBudget budget, std::span<const AwaitSite> awaits,
-    const abc::FrameLayout* frame, std::span<const PrivateFieldSite> private_fields) {
+    const abc::FrameLayout* frame, std::span<const PrivateFieldSite> private_fields,
+    std::span<const PrivateInstallationSite> private_installations) {
   return BuildNormalSemanticMethod(body, profile, frame_size, budget, awaits, frame,
-      PrivateNameUse::kRejectUnproved, private_fields);
+      PrivateNameUse::kRejectUnproved, private_fields, private_installations);
 }
 
 SemanticResult BuildCaptureSemanticMethod(const abc::MethodBody& body, abc::ProfileId profile,

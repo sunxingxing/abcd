@@ -218,7 +218,15 @@ using SemanticOperation = std::variant<NoOperation, ScalarAssignment,
                                        FrameThisLoad, FrameFunctionLoad, SymbolConstructorLoad,
                                        ArgumentSnapshot, AsyncEnter, AsyncSettle, ArraySpread, ComputedOwnWrite, PropertyDelete, PropertyIterator, NextPropertyName, AcquireIterator, ObjectCheck, ConcurrentNotification, NewTargetLoad, ThisProperty, CopyProperties, ObjectRest, DynamicImport,
                                        PushSendableEnvironment, SendableLoad,
-                                       SendableStore, SendableClassLoad, PrivateNameOperation, BoundPrivateField>;
+                                       SendableStore, SendableClassLoad, PrivateNameOperation, BoundPrivateField,
+                                       CreatePrivateNames>;
+// The standalone alternative is available after an installation premise has
+// matched. Original frame and slot analyses inspect both representations.
+[[nodiscard]] inline const CreatePrivateNames* PrivateInstallation(const SemanticOperation& operation) {
+  if (const auto* observed = std::get_if<PrivateNameOperation>(&operation))
+    return std::get_if<CreatePrivateNames>(observed);
+  return std::get_if<CreatePrivateNames>(&operation);
+}
 // Exact VM-enumerator transport only. Does not prove acquisition identity,
 // closed use, loop advancement or source admission.
 [[nodiscard]] bool AcceptsPropertyEnumerator(const SemanticOperation& operation);
@@ -259,6 +267,7 @@ enum class SemanticError : std::uint8_t {
   kUnprovedPrivateNameMemberEffects,
   kUnprovedPrivateNameMemberLifetimes,
   kPrivateFieldPremise,
+  kPrivateInstallationPremise,
 };
 struct SemanticFailure {
   SemanticError kind;
@@ -309,6 +318,7 @@ enum class PrivateNameUse : std::uint8_t { kRejectUnproved, kObserve };
     std::uint64_t frame_size, SemanticBudget budget = {},
     std::span<const AwaitSite> awaits = {},
     const abc::FrameLayout* frame = nullptr,
-    std::span<const PrivateFieldSite> private_fields = {});
+    std::span<const PrivateFieldSite> private_fields = {},
+    std::span<const PrivateInstallationSite> private_installations = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_SEMANTIC_IR_H_

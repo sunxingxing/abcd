@@ -119,7 +119,7 @@ def check_ordinary_observer(abc, output, record, slot):
     changed = abc.with_stem(abc.stem + "-lexical-observer")
     changed.write_bytes(image)
     target = output.with_name(output.name + "-lexical-observer")
-    subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "1"],
+    subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
                    check=True, capture_output=True, timeout=30)
     manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     recovered, = [row for row in manifest["records"] if row["entity"] == record["entity"]]
@@ -246,7 +246,7 @@ def check_private_capture_slots(work):
         subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}",
                         "--record-name=capture", f"--output={abc}", str(original)],
                        check=True, timeout=30)
-        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "1"],
+        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
                        check=True, capture_output=True, timeout=30)
         entity, = [method["entity"] for record in (output / "records").glob("*.record.json")
                    for method in json.loads(record.read_text(encoding="utf-8"))["methods"]
@@ -284,7 +284,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 str(original),
             ], check=True, timeout=30)
             output = work / f"{name}-{level}"
-            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "1"],
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
                            check=True, capture_output=True, timeout=30)
             manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
             record, = [row for row in manifest["records"]
@@ -362,6 +362,12 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 check_member_fragments(contents, original, work, level, name)
             if name == "closed":
                 check_ordinary_observer(abc, output, record, 0)
+                metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
+                entry, = [method["entity"] for method in metadata["methods"]
+                          if method["encoded_name"] == "func_main_0"]
+                witness = subprocess.check_output([capture_probe, str(abc), str(entry), "private-installation-values"],
+                                                  text=True, timeout=30)
+                assert re.fullmatch(r"installation PC \d+ after class PC \d+ before 1 verified module stores\n", witness), witness
             if name == "getter_only":
                 metadata = json.loads((output / record["metadata"]).read_text(encoding="utf-8"))
                 entry, = [method["entity"] for method in metadata["methods"]

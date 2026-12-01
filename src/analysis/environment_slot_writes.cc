@@ -56,8 +56,7 @@ Error SsaFailure(const T& failure) {
   return Error::kInput;
 }
 bool CreatesPrivateNames(const SemanticInstruction& instruction) {
-  const auto* operation = std::get_if<PrivateNameOperation>(&instruction.operation);
-  return operation && std::holds_alternative<CreatePrivateNames>(*operation);
+  return PrivateInstallation(instruction.operation) != nullptr;
 }
 bool Captures(const EnvironmentFrameOperation& operation) {
   const auto* use = std::get_if<EnvironmentFrameObserver>(&operation);

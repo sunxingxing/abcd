@@ -58,10 +58,6 @@ class Quota {
   SemanticBudget initial_, left_;
 };
 
-const CreatePrivateNames* PrivateCreation(const SemanticOperation& operation) {
-  const auto* names = std::get_if<PrivateNameOperation>(&operation);
-  return names ? std::get_if<CreatePrivateNames>(names) : nullptr;
-}
 
 abc::CodeOffset FrameAllocationSite(const ExceptionFlow& flow, const EnvironmentFrames& frames,
     EnvironmentFrameId frame) {
@@ -622,7 +618,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (check == previous_check) continue;
     previous_check = check;
     const auto& instruction = flow.instructions[flow.nodes[use.phase.value].instruction.value];
-    if (PrivateCreation(instruction.operation)) {
+    if (PrivateInstallation(instruction.operation)) {
       if (!use.fresh_private_state && !use.slot.value)
         quota.Append(direct_effects.reinstalled_frames,FrameAllocationSite(flow,frames,use.frame));
     } else if (std::holds_alternative<LexicalLoad>(instruction.operation) ||
@@ -712,7 +708,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     }
     Require(site != sites.end() && site->before == candidate.installation,Error::kOwnership);
     const auto& installation = flow.instructions[flow.nodes[site->before.value].instruction.value];
-    const auto* creation = PrivateCreation(installation.operation);
+    const auto* creation = PrivateInstallation(installation.operation);
     Require(creation != nullptr,Error::kOwnership);
     const auto& class_site = flow.instructions[flow.nodes[candidate.class_commit.value].instruction.value];
     auto& prepared = result.emplace_back(PrivateNamePreparation{
@@ -847,7 +843,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       Require(node.instruction.value < before.size() && !before[node.instruction.value],Error::kHandler);
       before[node.instruction.value] = ExceptionNodeId{static_cast<std::uint32_t>(i)};
       const auto& op = flow.instructions[node.instruction.value].operation;
-      private_creations += PrivateCreation(op) != nullptr;
+      private_creations += PrivateInstallation(op) != nullptr;
       module_stores += std::holds_alternative<ModuleStore>(op);
     }
     std::optional<EnvironmentFrames> frames;

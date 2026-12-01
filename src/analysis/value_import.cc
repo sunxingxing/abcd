@@ -88,6 +88,8 @@ ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::
       return ValueNamedRead{op.name, op.lookup};
     } else if constexpr (std::is_same_v<T, BoundPrivateField>) {
       return ValuePrivateField{op.field, op.action};
+    } else if constexpr (std::is_same_v<T, CreatePrivateNames>) {
+      return op;
     } else if constexpr (std::is_same_v<T, EmptyObjectCreation>) {
       return ValueObjectAllocation{};
     } else if constexpr (std::is_same_v<T, IterResult>) {

@@ -1,4 +1,5 @@
 #include "../../../src/source/cleanup_body.h"
+#include "../../../src/source/effect_order.h"
 #include "analysis/ssa_fixture.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/function_tree.h"
@@ -13,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include "abcd/abc/call_type.h"
+#include "abcd/analysis/value_import.h"
 #include "abcd/source/capture_preservation.h"
 #include "abcd/source/method_context.h"
 #include <algorithm>
@@ -474,6 +476,50 @@ int main(int argc, char** argv) {
       }
       return 0;
     }
+    if (argc == 4 && std::string_view(argv[3]) == "private-installation-values") {
+      const auto record = std::ranges::find(index.records, method->owner_offset, &abc::RecordInfo::offset);
+      test::Check(record != index.records.end());
+      const auto context = std::get<RecordModuleContext>(ReadRecordModuleContext(
+          *file, header, index, *record, abc::FilePackaging::kMerged));
+      const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+      const auto position = lookup.Find(method->offset);
+      test::Check(position.has_value());
+      auto prepared = ReadFunctionValues(*file, header, index, *position, MakeRouteInputIdentity(fingerprint, header),
+          InputCaptureMode::kConditional, {}, &context, nullptr, nullptr, FunctionBodyMode::kCleanupEntry, nullptr, &lookup);
+      const auto& result = std::get<FileFunction>(prepared);
+      const auto* gap = result.record_prefix_gap.get();
+      test::Check(gap && gap->private_installation && result.cleanup);
+      const auto& installation = *gap->private_installation;
+      const auto& cleanup = result.cleanup->Proof();
+      const auto* site = cleanup.PrivateNamesAt(installation.pc);
+      test::Check(site && !site->module_stores.empty() && cleanup.Dispatch().Find(installation.pc));
+      // Try the unchanged normal instructions with the actual retained premise.
+      // Handler provenance remains on the cleanup owner used by the record.
+      body.tries.clear();
+      body.handlers.clear();
+      const auto input = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(body, header.profile,
+          frame.registers, {}, {}, &frame, {}, std::span{&installation, 1}));
+      const auto checked = analysis::VerifySemanticSource(body, input, frame.registers, frame.locals);
+      const auto& semantic = std::get<analysis::SemanticProof>(checked);
+      const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, input, semantic, frame));
+      const auto order = std::get<EffectOrder>(BuildEffectOrder(graph));
+      const auto operation = [&](abc::CodeOffset pc) {
+        const auto instruction = std::ranges::lower_bound(input.instructions, pc, {}, &analysis::SemanticInstruction::pc);
+        test::Check(instruction != input.instructions.end() && instruction->pc == pc);
+        return *graph.input.sites[static_cast<std::size_t>(instruction - input.instructions.begin())];
+      };
+      const auto installed = operation(installation.pc);
+      const auto& event = graph.ops[installed.value];
+      test::Check(std::get<analysis::CreatePrivateNames>(event.operation) == installation.operation);
+      test::Check(order.Before(graph, operation(site->class_site), event.block, event.order));
+      for (const auto pc : site->module_stores) {
+        const auto& observer = graph.ops[operation(pc).value];
+        test::Check(order.Before(graph, installed, observer.block, observer.order));
+      }
+      std::cout << "installation PC " << installation.pc.value << " after class PC " << site->class_site.value
+                << " before " << site->module_stores.size() << " verified module stores\n";
+      return 0;
+    }
     const auto proof = EnvironmentCleanup::Build(body,header.profile,frame);
     test::Check(std::holds_alternative<EnvironmentCleanup>(proof));
     const auto& cleanup = std::get<EnvironmentCleanup>(proof);
@@ -652,6 +698,16 @@ int main(int argc, char** argv) {
     const auto admitted = analysis::BuildSemanticMethod(private_body, profile, frame.registers);
     const auto& refusal = std::get<analysis::SemanticFailure>(admitted);
     test::Check(refusal.kind == analysis::SemanticError::kUnprovedPrivateName && refusal.pc == creation);
+    const auto install = std::ranges::lower_bound(private_body.instructions, creation, {}, &abc::BodyInstruction::offset);
+    const analysis::PrivateInstallationSite premise{creation, std::get<analysis::CreatePrivateNames>(
+        analysis::LiftPrivateProperty(install->decoded, frame.registers))};
+    const auto input = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(private_body,
+        profile, frame.registers, {}, {}, &frame, {}, std::span{&premise, 1}));
+    const auto semantic = std::get<analysis::SemanticProof>(analysis::VerifySemanticSource(private_body,
+        input, frame.registers, frame.locals));
+    const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(private_body, input, semantic, frame));
+    const auto failure = std::get<EvaluationFailure>(BuildEvaluationPlan(graph));
+    test::Check(failure.kind == EvaluationError::kUnsupportedOperation && failure.evaluation.location.pc == creation);
   }
   for (const auto mutation : {Mutation::kPrivateClass, Mutation::kPrivateOverwrite}) {
     auto body = Body(1,mutation);

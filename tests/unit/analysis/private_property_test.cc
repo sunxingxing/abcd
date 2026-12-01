@@ -6,8 +6,10 @@
 #include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/exception_flow.h"
 #include "abcd/analysis/value_import.h"
+#include "abcd/analysis/value_simplify.h"
 #include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/analysis/value_edits.h"
 
 #include <algorithm>
 #include <array>
@@ -202,6 +204,101 @@ int main() {
     body.instructions.push_back({before, instruction, target});
     return before;
   };
+  {
+    constexpr auto profile = abc::ProfileId::kDynamic1301;
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 0, {}));
+    const auto undefined = Decode(std::array<std::uint8_t, 1>{static_cast<std::uint8_t>(abc::Opcode::kLDUNDEFINED)});
+    const auto returned = Decode(std::array<std::uint8_t, 1>{static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
+    abc::MethodBody method;
+    append(method, push);
+    append(method, undefined);
+    const auto install_pc = append(method, create);
+    append(method, pop);
+    append(method, returned);
+    const PrivateInstallationSite installation{install_pc, creation};
+    const auto normal = [&](std::span<const PrivateInstallationSite> premises) {
+      return BuildSemanticMethod(method, profile, frame.registers, {}, {}, &frame, {}, premises);
+    };
+    const auto absent = std::get<SemanticFailure>(normal({}));
+    Check(absent.kind == SemanticError::kUnprovedPrivateName && absent.pc == install_pc);
+    const auto rejected = [&](std::span<const PrivateInstallationSite> premises, abc::CodeOffset pc) {
+      const auto failure = std::get<SemanticFailure>(normal(premises));
+      Check(failure.kind == SemanticError::kPrivateInstallationPremise && failure.pc == pc);
+    };
+    auto wrong = installation;
+    ++wrong.operation.fields;
+    rejected({&wrong, 1}, install_pc);
+    wrong = installation;
+    ++wrong.operation.methods.value;
+    rejected({&wrong, 1}, install_pc);
+    wrong = installation;
+    wrong.pc = method.instructions.front().offset;
+    rejected({&wrong, 1}, wrong.pc);
+    rejected(std::array{installation, installation}, install_pc);
+    wrong = installation;
+    wrong.pc.value = method.instructions.back().offset.value + returned.size;
+    rejected(std::array{installation, wrong}, wrong.pc);
+    auto subsequent = method;
+    subsequent.instructions.pop_back();
+    append(subsequent, push);
+    const auto second_pc = append(subsequent, create);
+    append(subsequent, pop);
+    append(subsequent, returned);
+    const auto second = std::get<SemanticFailure>(BuildSemanticMethod(subsequent, profile, frame.registers,
+        {}, {}, &frame, {}, {&installation, 1}));
+    Check(second.kind == SemanticError::kUnprovedPrivateName && second.pc == second_pc);
+    const auto input = std::get<SemanticMethod>(normal({&installation, 1}));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(method, input, frame.registers, frame.locals));
+    auto graph = std::get<ValueProgram>(ImportNormalValues(method, input, proof, frame));
+    Check(!VerifyImportedValues(graph, input, proof, frame));
+    const auto raw = std::get<SemanticInstruction>(LiftSemanticInstruction(method.instructions[2],
+        profile, frame.registers, &frame, PrivateNameUse::kObserve));
+    const auto check_graph = [&](const ValueProgram& graph) {
+      const auto& op = graph.ops[2];
+      Check(std::get<CreatePrivateNames>(op.operation) == creation);
+      Check(!op.result && !op.use_count && op.life == ValueLife::kLive);
+      Check(op.normal == raw.effects.normal && op.before_throw == raw.effects.before_throw &&
+            op.exceptional == raw.effects.exceptional && op.exception_cause == raw.effects.exception_cause);
+      Check(graph.origins[op.origin.value].pc == install_pc && !CanErasePureOp(op));
+      Check(graph.ops[1].result && graph.ops[4].use_count == 1 &&
+            std::get<ValueId>(graph.uses[graph.ops[4].first_use.value].operand) == *graph.ops[1].result);
+    };
+    check_graph(graph);
+    ++std::get<CreatePrivateNames>(graph.ops[2].operation).methods.value;
+    Check(VerifyImportedValues(graph, input, proof, frame).has_value());
+    std::get<CreatePrivateNames>(graph.ops[2].operation) = creation;
+    Check(std::holds_alternative<ValueSimplifyStats>(SimplifyValues(graph, graph.revision)));
+    Check(graph.ops[2].life == ValueLife::kLive && std::get<CreatePrivateNames>(graph.ops[2].operation) == creation);
+
+    const auto caught = append(method, pop);
+    append(method, exit);
+    method.tries.push_back({install_pc, create.size, 0, 1});
+    method.handlers.push_back({{}, caught, static_cast<std::uint32_t>(pop.size + exit.size)});
+    const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(method, profile, frame.registers,
+        {}, {}, &frame, {}, {}, PrivateNameUse::kRejectUnproved, nullptr, {}, {&installation, 1}));
+    const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(phases));
+    IdfQuota rename_work{kDefaultSemanticWork};
+    const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(phases, frame.registers, rename_work));
+    IdfQuota solve_work{kDefaultSemanticWork};
+    const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(phases, ssa, {},
+        solve_work, {}, PendingExceptionValues::kLanguage));
+    const auto inputs = std::get<ExceptionInputProof>(VerifyExceptionInputs(phases, ssa, environments, values));
+    const PhasedValueInput phase_input{phases, ssa, environments, values, inputs, frame};
+    auto imported = std::get<ImportedPhases>(BuildPhasedValues(phase_input)).graph;
+    check_graph(imported);
+    const auto witness = std::ranges::find(imported.exceptional_exits, OpId{2}, &ValueExceptionalExit::op);
+    Check(witness != imported.exceptional_exits.end() && witness->handler &&
+          witness->handler->dispatch.handler_pc == caught && witness->before_throw == raw.effects.before_throw);
+    const auto bound_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(phases));
+    const auto at_install = phase_at(phases, install_pc);
+    const auto at_catch_body = phase_at(phases, caught);
+    const PrivateNameInstallCheck publication[]{{at_install, at_catch_body}};
+    const auto writes = std::get<EnvironmentSlotWrites>(AnalyzeEnvironmentSlotWrites(phases, bound_frames,
+        {}, {}, {}, {}, publication));
+    Check(writes.private_installed.empty());
+    ++std::get<CreatePrivateNames>(imported.ops[2].operation).fields;
+    Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(imported, phase_input)));
+  }
   {
     constexpr auto profile = abc::ProfileId::kDynamic1301;
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 2, {false, false, false, false}));
