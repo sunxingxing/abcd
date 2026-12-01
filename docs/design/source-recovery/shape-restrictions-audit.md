@@ -6988,6 +6988,25 @@ check. Suspended elements work when the corridor verifies their original throw
 state. A suspended arm of a conditional operand still needs its own complete
 selection and continuation proof.
 
+## Captured entry frames for independently read class members (2026-12-01)
+
+A normal family descendant already lends its proved creator's local frame
+prefix to exception-environment demand analysis. An independently read
+ordinary class member has the same VM capture obligation. The reader now
+uses the checked class occurrence to provide that prefix after matching the
+file, record, creation operand and original location. For phased creators
+it uses the existing Before/Commit class point. Demand analysis can suppress
+an unobserved difference in frame ancestry after iterator close once every
+executed pop has a physical frame. Native capture binding still checks each
+observed slot.
+
+This is an input correspondence fix. The same demand analysis covers a
+regular or nested class, instance or static member, sync and suspended
+execution, and different abrupt completions. Insufficient creator ancestry
+and paths that observe differing cells retain their original refusal or
+partial output. No new frame graph, representative edge, or source
+storage is needed for this case.
+
 ## Retained prefix elements across a normal control join (2026-12-01)
 
 A counterexample to the original direct-phi opportunity is a prefix array

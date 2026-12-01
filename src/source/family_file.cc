@@ -133,7 +133,7 @@ class FamilyReader {
       Admit(bytes, 1);
       Step(fields.work);
       auto root_body = ReadMethod(root, owner, InputCaptureMode::kConditional,
-          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites);
+          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, root_site);
       bytes_ += bytes;
       return root_body;
     }();
@@ -825,29 +825,60 @@ class FamilyReader {
     }
     return {};
   }
-  analysis::EntryFrameCount EntryFramesFor(CaptureCreation occurrence) {
+  analysis::EntryFrameCount EntryFramesFor(ClassCreator creator, analysis::InstructionId site) {
     Step();
+    const auto& sites = creator.Graph().input.sites;
+    if (site.value >= sites.size() || !sites[site.value]) return {};
+    // Only the physical local prefix establishes frames at invocation entry.
+    const auto chain = creator.CaptureChainAt(*sites[site.value]);
+    return chain ? analysis::EntryFrameCount{chain->locals} : analysis::EntryFrameCount{};
+  }
+  analysis::EntryFrameCount EntryFramesFor(CaptureCreation occurrence) {
     const auto& parent = result_.members[occurrence.parent.value].function;
     const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
-    const auto& sites = creator.Graph().input.sites;
-    if (occurrence.site.value >= sites.size() || !sites[occurrence.site.value]) return {};
-    // This ordinary creation has already been resolved against its actual
-    // creator. Only the physical local prefix establishes entry frames.
-    const auto chain = creator.CaptureChainAt(*sites[occurrence.site.value]);
-    return chain ? analysis::EntryFrameCount{chain->locals} : analysis::EntryFrameCount{};
+    return EntryFramesFor(creator, occurrence.site);
+  }
+  analysis::EntryFrameCount EntryFramesFor(ClassCreator creator, const FunctionContext& owner,
+      abc::EntityOffset record, std::optional<analysis::InstructionId> known_site) {
+    const auto* member = owner.ClassSite();
+    if (!creator || !member || member->creation.kind != abc::ClassKind::kOrdinary ||
+        member->creator != creator.Method() || creator.Identity() != owner.Identity() ||
+        creator.Record() != record) return {};
+    if (!known_site) {
+      Step(std::bit_width(creator.Instructions().size()) + 1);
+      known_site = creator.Site(owner);
+    }
+    if (!known_site) return {};
+    const auto site = *known_site;
+    if (const auto* normal = creator.Normal()) {
+      if (!normal->input.IsCreatorOf(owner, record, site)) return {};
+    } else {
+      const auto& graph = creator.Graph();
+      if (site.value >= graph.input.sites.size() || !graph.input.sites[site.value]) return {};
+      const auto point = creator.Point(*graph.input.sites[site.value]);
+      if (!point || point->instruction != site || point->original != member->pc ||
+          site.value >= creator.Instructions().size()) return {};
+      const auto* creation = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site.value].operation);
+      if (!creation || *creation != member->creation) return {};
+    }
+    // Ordinary methods spelt in the same class literal get the creation's
+    // environment. The later root binder must still prove each captured slot.
+    return EntryFramesFor(creator, site);
   }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
       const InheritedModuleInput* inherited = nullptr, bool carried_environment = false,
       std::optional<CaptureCreation> occurrence = {},
-      std::span<const analysis::PrivateFieldSite> private_fields = {}) {
+      std::span<const analysis::PrivateFieldSite> private_fields = {},
+      ClassCreator root_creator = {}, std::optional<analysis::InstructionId> root_site = {}) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
     try {
       MethodTiming timing(index_.methods[position.value].offset, elapsed);
       auto function = [&] {
         const MethodPerformanceScope performance(MethodPhase::kRead);
-        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment, occurrence, private_fields);
+        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment,
+            occurrence, private_fields, root_creator, root_site);
       }();
       timing.Finish();
       function.Elapsed() = elapsed;
@@ -857,7 +888,8 @@ class FamilyReader {
   FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
       InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
       bool carried_environment, std::optional<CaptureCreation> occurrence,
-      std::span<const analysis::PrivateFieldSite> private_fields) {
+      std::span<const analysis::PrivateFieldSite> private_fields,
+      ClassCreator root_creator, std::optional<analysis::InstructionId> root_site) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const auto count_hint = sites_.InstructionCount(position);
@@ -875,7 +907,8 @@ class FamilyReader {
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
-      const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) : analysis::EntryFrameCount{};
+      const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) :
+          EntryFramesFor(root_creator, *owner, index_.methods[position.value].owner_offset, root_site);
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
