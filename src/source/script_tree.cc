@@ -53,6 +53,10 @@ RecordSourceResult BuildScriptTree(
         throw script_fail(ScriptScopeError::kResourceLimit);
       budget.bytes -= bytes;
     };
+    const auto retire = [&]<class T>(T& owner, std::size_t bytes) {
+      owner = T{};
+      budget.bytes += bytes;
+    };
     auto globals = RecordHostScope(host);
     globals.script_context = &context;
     globals.family_destination = FamilySourceDestination::kArkTsScript;
@@ -183,6 +187,10 @@ RecordSourceResult BuildScriptTree(
       return RouteRefusal{FamilyRouteFailure(*error)};
     auto evaluation = std::get<EvaluationPlan>(std::move(evaluated));
     retain(evaluation.allocated_bytes);
+    // The evaluation plan now owns any prototype and deferred-cell facts it
+    // retains. The original input lists no longer participate in validation.
+    retire(prototypes, prototypes.allocated_bytes);
+    retire(deferred, deferred.capacity() * sizeof(DeferredCellInitialization));
     const auto before_syntax = budget.bytes;
     retain(constants.names.size() * sizeof(std::u16string) +
            constants.texts.size() * sizeof(std::u16string));
@@ -222,6 +230,7 @@ RecordSourceResult BuildScriptTree(
     root.tree.script_scope =
         std::get<std::shared_ptr<const ScriptScopeProof>>(std::move(sealed));
     retain(root.tree.script_scope->AllocatedBytes());
+    retire(declarations, declarations.allocated_bytes);
     globals.script_scope = root.tree.script_scope.get();
     if (!creator.tasks.empty()) {
       if (!root.flow) return fail(E::kValue);
@@ -271,6 +280,12 @@ RecordSourceResult BuildScriptTree(
       cleanup_sites = std::get<std::vector<EnvironmentCleanupSite>>(std::move(sites));
       retain(cleanup_sites.capacity() * sizeof(EnvironmentCleanupSite));
     }
+    // Construction and correspondence have consumed the entry plans. The
+    // tree owns the syntax and its original flow independently, including
+    // any shared evidence the correspondence verifier explicitly admitted.
+    retire(control, control.allocated_bytes);
+    retire(evaluation, evaluation.allocated_bytes);
+    retire(constants, constants.allocated_bytes);
     FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, std::move(instruction_sources),
                       record.offset};
     tree_timing.Finish();
