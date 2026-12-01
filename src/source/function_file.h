@@ -82,7 +82,12 @@ enum class FunctionFileError : std::uint8_t {
 using FunctionFileFailure = std::variant<FunctionFileError, abc::BodyFailure,
     abc::MetadataError, abc::FrameError, FunctionInputFailure, FunctionValueFailure,
     ModuleReadFailure, CleanupFailure, InstanceInitializationError>;
-enum class FunctionBodyMode : std::uint8_t { kOriginal, kCleanupEntry, kSelectReceiverPhase };
+enum class FunctionBodyMode : std::uint8_t {
+  kOriginal, kCleanupEntry, kSelectReceiverPhase,
+  // Preserve all entry instructions with proved private installation premises.
+  // The resulting values are a draft for class projection, never a receipt.
+  kPrivateClassEntry
+};
 // Same unchanged file/header/index/identity, with a validated method position.
 // Reads the ABI and body itself and retains original input alongside working
 // values for creation/capture binding. No sidecars, receipts or source claims.

@@ -93,6 +93,15 @@ class FunctionInput {
   std::span<const analysis::InstructionId> Children() const { return proof_.locals.capture_barriers; }
   std::size_t AllocatedBytes() const { return allocated_bytes_; }
  private:
+  // The file reader can admit private installations only while it still owns
+  // the unchanged instructions and their original cleanup proof.
+  friend struct FunctionInputAccess;
+  static std::variant<FunctionInput, FunctionInputFailure> BuildInput(
+      RouteInputIdentity, abc::EntityOffset method, abc::EntityOffset record,
+      const abc::MethodBody&, const abc::FrameLayout&, InputCaptureMode,
+      analysis::SemanticBudget, const FunctionContext*, const ParentModuleInput*,
+      analysis::GlobalReadValues, const InheritedModuleInput*,
+      std::span<const analysis::PrivateFieldSite>, std::span<const analysis::PrivateInstallationSite>);
   // Snapshot only validated occurrence context. No public setter may attach an
   // owner after domain verification. Class properties distinguish same-PC uses.
   friend struct InheritedModuleInput;

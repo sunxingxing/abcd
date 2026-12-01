@@ -541,7 +541,8 @@ int main(int argc, char** argv) {
       }
       return 0;
     }
-    if (argc == 4 && std::string_view(argv[3]) == "private-installation-values") {
+    if (argc == 4 && (std::string_view(argv[3]) == "private-installation-values" ||
+                     std::string_view(argv[3]) == "private-entry-refusal")) {
       const auto record = std::ranges::find(index.records, method->owner_offset, &abc::RecordInfo::offset);
       test::Check(record != index.records.end());
       const auto context = std::get<RecordModuleContext>(ReadRecordModuleContext(
@@ -549,27 +550,45 @@ int main(int argc, char** argv) {
       const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
       const auto position = lookup.Find(method->offset);
       test::Check(position.has_value());
-      auto prepared = ReadFunctionValues(*file, header, index, *position, MakeRouteInputIdentity(fingerprint, header),
+      const auto identity = MakeRouteInputIdentity(fingerprint, header);
+      const auto full = ReadFunctionValues(*file, header, index, *position, identity,
+          InputCaptureMode::kConditional, {}, &context, nullptr, nullptr, FunctionBodyMode::kPrivateClassEntry, nullptr, &lookup);
+      if (std::string_view(argv[3]) == "private-entry-refusal") {
+        const auto& refused = std::get<FunctionFileFailure>(full);
+        const auto& failure = std::get<FunctionInputFailure>(refused);
+        const auto& semantic = std::get<analysis::SemanticFailure>(failure.cause);
+        test::Check(semantic.kind == analysis::SemanticError::kUnprovedPrivateName);
+        return 0;
+      }
+      if (const auto* refused = std::get_if<FunctionFileFailure>(&full)) {
+        if (const auto* failure = std::get_if<FunctionValueFailure>(refused))
+          std::cerr << "private entry value preparation: " << static_cast<unsigned>(failure->cause.reason) << '\n';
+        if (const auto* failure = std::get_if<FunctionInputFailure>(refused))
+          if (const auto* semantic = std::get_if<analysis::SemanticFailure>(&failure->cause))
+            std::cerr << "private entry input at " << semantic->pc.value << ": " << static_cast<unsigned>(semantic->kind) << '\n';
+      }
+      const auto* entry = std::get_if<FileFunction>(&full);
+      test::Check(entry && entry->cleanup && !entry->record_prefix_gap &&
+          entry->body.instructions.size() == body.instructions.size() &&
+          entry->cleanup->Original().handlers.size() == body.handlers.size());
+      auto prepared = ReadFunctionValues(*file, header, index, *position, identity,
           InputCaptureMode::kConditional, {}, &context, nullptr, nullptr, FunctionBodyMode::kCleanupEntry, nullptr, &lookup);
       const auto& result = std::get<FileFunction>(prepared);
       const auto* gap = result.record_prefix_gap.get();
       test::Check(gap && gap->private_installation && gap->class_signature && result.cleanup);
       const auto& installation = *gap->private_installation;
-      const auto& cleanup = result.cleanup->Proof();
+      const auto& cleanup = entry->cleanup->Proof();
       const auto* site = cleanup.PrivateNamesAt(installation.pc);
       test::Check(site && !site->module_stores.empty() && cleanup.Dispatch().Find(installation.pc));
-      // Try the unchanged normal instructions with the actual retained premise.
-      // Handler provenance remains on the cleanup owner used by the record.
-      body.tries.clear();
-      body.handlers.clear();
-      const auto input = std::get<analysis::SemanticMethod>(analysis::BuildSemanticMethod(body, header.profile,
-          frame.registers, {}, {}, &frame, {}, std::span{&installation, 1}));
-      const auto checked = analysis::VerifySemanticSource(body, input, frame.registers, frame.locals);
-      const auto& semantic = std::get<analysis::SemanticProof>(checked);
-      auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, input, semantic, frame));
-      test::Check(std::holds_alternative<analysis::ValueSimplifyStats>(analysis::SimplifyValues(graph, graph.revision)));
-      const auto initializers = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
-      const auto definitions = std::get<ClassDefinitionSites>(FindClassDefinitions(graph, {}, &initializers));
+      const auto& input = entry->input.Input();
+      const auto& graph = entry->values.graph;
+      const auto& initializers = entry->values.initializers;
+      const auto& definitions = entry->values.definitions;
+      const auto installations = std::ranges::count_if(graph.ops, [](const auto& op) {
+        return op.life == analysis::ValueLife::kLive &&
+            std::holds_alternative<analysis::CreatePrivateNames>(op.operation);
+      });
+      test::Check(static_cast<std::size_t>(installations) == cleanup.PrivateNames().size());
       const auto operation = [&](abc::CodeOffset pc) {
         const auto instruction = std::ranges::lower_bound(input.instructions, pc, {}, &analysis::SemanticInstruction::pc);
         test::Check(instruction != input.instructions.end() && instruction->pc == pc);
@@ -585,7 +604,7 @@ int main(int argc, char** argv) {
       };
       const auto without = std::get<ClassProjection>(project({}));
       test::Check(!without.owners[installed.value]);
-      const ClassPrivateInstallation request{klass, save, installed, *result.cleanup,
+      const ClassPrivateInstallation request{klass, save, installed, *entry->cleanup,
           *gap->class_signature, installation, header.profile, frame};
       const auto with = std::get<ClassProjection>(project({&request, 1}));
       test::Check(with.owners[installed.value] == klass && with.owners[save.value] == klass);
@@ -605,7 +624,8 @@ int main(int argc, char** argv) {
       test::Check(std::get<ClassInitializerError>(project({&wrong_event, 1})) == ClassInitializerError::kInput);
       CheckPrivateInitializerTree(*file, header, index, lookup, result.input.Identity(), method->offset, *site);
       std::cout << "installation PC " << installation.pc.value << " after class PC " << site->class_site.value
-                << " before " << site->module_stores.size() << " verified module stores\n";
+                << " before " << site->module_stores.size() << " verified module stores; "
+                << installations << " private installations in the full entry\n";
       return 0;
     }
     const auto proof = EnvironmentCleanup::Build(body,header.profile,frame);
