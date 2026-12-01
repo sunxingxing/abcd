@@ -5,8 +5,8 @@
 
 #include "abcd/source/scalar_expression.h"
 #include "binding_initializer.h"
+#include "function_tree.h"
 #include "statement_children.h"
-#include "tree_semantics.h"
 #include "tree_structure.h"
 namespace abcd::source {
 bool ScriptDeclaration::operator==(const ScriptDeclaration& other) const {
@@ -339,27 +339,25 @@ std::variant<std::uint64_t, ScriptScopeError> VerifyScriptScope(
 std::variant<std::shared_ptr<const ScriptScopeProof>, ScriptScopeError>
 ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
                          const TreeConstants& constants,
-                         const ScriptScope& scope, FunctionTree& tree,
-                         const ControlPlan& control,
-                         const EvaluationPlan& evaluation,
+                         const ScriptScope& scope, ConstructedFunction& constructed,
                          std::span<const abc::MethodInfo> methods,
                          analysis::SemanticBudget budget) {
+  auto& tree = constructed.tree;
+  const auto* flow = constructed.flow ? &*constructed.flow : nullptr;
+  const auto* original = flow ? flow->original.get() : nullptr;
+  // The unchanged tree and flow have just gone through operand and placement
+  // checks together. Rebuilding that proof can lose the destination premises.
+  if (!original || original->identity != tree.identity || original->method != tree.method ||
+      original->value_revision != graph.revision || original->cfg_revision != graph.cfg_revision ||
+      flow->expressions.size() != graph.ops.size())
+    return E::kCorrespondence;
   const auto checked = VerifyScriptScope(
       graph, constants, scope, tree.script_record.value_or(abc::EntityOffset{}),
       tree.identity.contract, budget);
   if (const auto* error = std::get_if<E>(&checked)) return *error;
   try {
     budget.work -= std::get<std::uint64_t>(checked);
-    auto syntax = VerifyTreeSemantics(graph, control, evaluation, tree,
-                                      constants.View(), budget);
-    if (const auto* error = std::get_if<TreeSemanticError>(&syntax))
-      return *error == TreeSemanticError::kResourceLimit ? E::kResourceLimit
-             : *error == TreeSemanticError::kWorkLimit   ? E::kWorkLimit
-                                                         : E::kCorrespondence;
-    const auto& correspondence = std::get<TreeSemantics>(syntax);
     Ledger ledger{budget};
-    ledger.Admit(correspondence.allocated_bytes, 1);
-    ledger.left.work -= correspondence.work;
     ledger.Admit(1, sizeof(ScriptScopeProof) +
                         sizeof(std::shared_ptr<const ScriptScopeProof>) +
                         2 * sizeof(std::size_t));
@@ -416,14 +414,6 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
            symbol.kind != BindingKind::kLocal))
         return E::kPrivateScope;
     }
-    ledger.Admit(graph.ops.size(), sizeof(std::optional<ExprId>));
-    std::vector<std::optional<ExprId>> expressions(graph.ops.size());
-    for (const auto& at : tree.operations) {
-      ledger.Step();
-      if (at.operation.value >= expressions.size()) return E::kCorrespondence;
-      if (const auto* expr = std::get_if<ExprId>(&at.node))
-        expressions[at.operation.value] = *expr;
-    }
     ledger.Admit(tree.expressions.size(), sizeof(std::uint32_t));
     std::vector<std::uint32_t> statements(tree.expressions.size());
     const auto* body =
@@ -438,7 +428,7 @@ ScriptScopeProof::Verify(const analysis::ValueProgram& graph,
     }
     for (const auto& declaration : scope.declarations) {
       ledger.Step();
-      const auto expression = expressions[declaration.store.value];
+      const auto expression = flow->expressions[declaration.store.value];
       if (!expression || *expression >= ExprId{static_cast<std::uint32_t>(
                                             tree.expressions.size())})
         return E::kCorrespondence;

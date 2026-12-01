@@ -969,10 +969,11 @@ class OperandCheck {
           RequireMeaning(!property.key && property.computed_key && property.effect == ObjectPropertyEffect::kDefine &&
               property.name_setting == operation.name_setting, Error::kOperator);
           const bool late_key = HasLateComputedKey(evaluation_.literals ? &*evaluation_.literals : nullptr, current_);
+          const bool native_key = IsModuleFamilyDestination(constants_.destination);
           const auto coercion = !late_key ? PropertyKeyCoercion::kBeforeValue :
-              constants_.ark_recompile ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
+              native_key ? PropertyKeyCoercion::kAfterValue : PropertyKeyCoercion::kPortableAfterValue;
           RequireMeaning(property.key_coercion == coercion &&
-              (!late_key || (definition && (constants_.ark_recompile || ObjectSpreads(tree_.identity.contract)))),
+              (!late_key || (definition && (native_key || ObjectSpreads(tree_.identity.contract)))),
               Error::kOperator);
           original_.operations[i].intrinsic_property = property_id;
           const auto previous = input_position_;
@@ -1158,7 +1159,7 @@ class OperandCheck {
             return;
           }
           if (ark_spread) {
-            RequireMeaning(constants_.ark_recompile &&
+            RequireMeaning(CanRecompileArkConstructSpread(constants_.destination) &&
                 CanRecompileConstructSpread(evaluation_, op, result->op), Error::kOperand);
             InputAt(1, array_arguments->array);
             return;

@@ -660,7 +660,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     auto names = constants.View();
     names.name_count = tree.names.size();
     names.text_count = tree.texts.size();
-    names.ark_recompile = IsModuleFamilyDestination(FamilyReadInput(globals).destination);
+    names.destination = FamilyReadInput(globals).destination;
     const auto verify = [&](const FunctionTree& syntax) {
       return q.Take<TreeSemantics>(
           exceptions ? VerifyExceptionTreeSemantics(graph, *exceptions, p.evaluation, syntax, names, q.left)

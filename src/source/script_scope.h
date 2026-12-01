@@ -4,8 +4,7 @@
 #include "abcd/source/source_tree.h"
 #include "tree_constants.h"
 namespace abcd::source {
-struct ControlPlan;
-struct EvaluationPlan;
+struct ConstructedFunction;
 struct BindingInitializers;
 class TreeCheckBudget;
 enum class ScriptScopeError : std::uint8_t {
@@ -71,8 +70,7 @@ class ScriptScopeProof {
  public:
   static std::variant<std::shared_ptr<const ScriptScopeProof>, ScriptScopeError>
   Verify(const analysis::ValueProgram&, const TreeConstants&,
-         const ScriptScope&, FunctionTree&, const ControlPlan&,
-         const EvaluationPlan&, std::span<const abc::MethodInfo>,
+         const ScriptScope&, ConstructedFunction&, std::span<const abc::MethodInfo>,
          analysis::SemanticBudget = {});
   bool Owns(const FunctionTree&) const;
   bool HasVar(std::u16string_view) const;

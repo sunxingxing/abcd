@@ -18,15 +18,18 @@ enum class SourceContract : std::uint8_t {
   kLanguageSourceV7 = 14, kLanguageSourceV8 = 15, kLanguageSourceV9 = 16,
   kLanguageSourceV10 = 17
 };
-// Only a checked enclosing module can publish source that depends on the
-// complete family and its bindings. The destination also selects native
-// syntax at the printer's language boundary.
+// A checked script owner may use the pinned compiler for native constructs.
+// Module-family proofs and native module syntax still require a module owner.
 enum class FamilySourceDestination : std::uint8_t {
-  kUnspecified, kJavaScriptModule, kArkTsModule
+  kUnspecified, kJavaScriptModule, kArkTsModule, kArkTsScript
 };
 constexpr bool IsModuleFamilyDestination(FamilySourceDestination destination) {
   return destination == FamilySourceDestination::kJavaScriptModule ||
          destination == FamilySourceDestination::kArkTsModule;
+}
+constexpr bool CanRecompileArkConstructSpread(FamilySourceDestination destination) {
+  return IsModuleFamilyDestination(destination) ||
+         destination == FamilySourceDestination::kArkTsScript;
 }
 // Provenance of an actual binding, independent of the source target contract.
 enum class RealmBindingOrigin : std::uint8_t { kExplicitHost, kStableGlobalThis };

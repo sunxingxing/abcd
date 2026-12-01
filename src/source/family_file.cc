@@ -84,6 +84,10 @@ class FamilyReader {
         identity_.contract == SourceContract::kLanguageSourceV10 && modules_ &&
         modules_->ForOwner(file_, entry.owner_offset))
       result_.destination = destination;
+    if (destination == FamilySourceDestination::kArkTsScript &&
+        GlobalScripts(identity_.contract) && modules_ &&
+        modules_->GlobalScriptOwner(file_, entry.owner_offset))
+      result_.destination = destination;
     method_ = entry.offset;
     root_ = method_;
     Admit(1, sizeof(FamilyReader));
@@ -1107,6 +1111,7 @@ FamilyModuleInput FamilyReadInput(const GlobalScope* scope, FamilyModuleInput in
   } else if (scope->script_context) {
     input.context = scope->script_context;
     input.owner = {input.context->record().value};
+    input.destination = scope->family_destination;
   }
   input.iterator_surface = SelectIteratorSurface(scope);
   return input;
