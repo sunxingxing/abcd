@@ -649,7 +649,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     TreeCheckBudget use_budget({bytes,work});
-    if (assignments) BuildAssignmentValues(graph, plan, use_budget);
+    if (assignments) BuildAssignmentValues(graph, plan, module_index.peers, use_budget);
     if (assignment_proposal && !plan.assignment_values.empty()) *assignment_proposal = AssignmentProposal::kPending;
     if (has_object_rest) {
       TreeCheckBudget rest_budget({bytes, work});

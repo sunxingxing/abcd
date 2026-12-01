@@ -11,6 +11,13 @@ struct ModuleEvaluationIndex {
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
+// The paired guard is a runtime event of this read. It does not consume a
+// second source value independently of the read's actual language uses.
+inline bool IsPairedModuleGuard(const analysis::ValueProgram& graph,
+    std::span<const std::optional<analysis::OpId>> peers, analysis::OpId read, analysis::OpId guard) {
+  return !peers.empty() && peers[read.value] == guard &&
+      std::holds_alternative<analysis::ValueModuleRead>(graph.ops[read.value].operation);
+}
 // Validate exact live-read census and normal adjacency or phased pair order.
 // This checks conditional evaluation structure, NOT original proof/record identity.
 // Guards retain their exceptional effects. Normal-flow reads stay pinned;

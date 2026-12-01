@@ -2,10 +2,11 @@
 // abrupt completion. ABC/source fixtures are not engine inputs to each other.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-const [structure, fixtures, semantic] = process.argv.slice(2);
+import {createContext, SourceTextModule} from 'node:vm';
+const [structure, fixtures, semantic, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-assignment-'));
 try {
   function evaluate(file) {
@@ -57,4 +58,78 @@ try {
   assert.deepEqual(record.source_failure.causes.slice(0,4).map(c=>c.domain.split('::').at(-1)+'='+c.value),
     ['FunctionTreeError=1','ExpressionError=4','CallPlanError=4','CallReferenceError=1']);
 
+  if (compiler && existsSync(compiler)) {
+    const observe = async (text, mode) => {
+      const events = [];
+      const marker = new Error(mode);
+      const identify = error => error === marker ? mode : error.name;
+      let dependency;
+      const receiver = {get f() {
+        events.push('getter');
+        if (mode === 'getter') throw marker;
+        return function(value) {
+          events.push(['call', this === receiver, value]);
+          if (mode === 'call') throw marker;
+          return value;
+        };
+      }};
+      const target = {};
+      for (const [object, name] of [[receiver, 'receiver'], [target, 'target']]) {
+        Object.defineProperty(object, 'p', {set(value) {
+          events.push(['set', name, value]);
+          if (mode === 'setter') throw marker;
+          if (mode === 'replace') Object.defineProperty(receiver, 'f', {value() { events.push('replacement'); }});
+          if (mode === 'rebind') dependency.namespace.update(11);
+        }});
+      }
+      const inspect = run => {
+        try { events.push(['return', run(receiver, target)]); }
+        catch (error) { events.push(['throw', identify(error)]); }
+      };
+      const context = createContext({inspect, report(error) { events.push(['catch', identify(error)]); }});
+      const entry = new SourceTextModule(text, {context});
+      // Start evaluation at the dependency in the cyclic case. The entry has
+      // created its function before the dependency evaluates the export.
+      const prelude = mode === 'tdz' ? 'import { run } from "./entry.js"; inspect(run);' : '';
+      dependency = new SourceTextModule(`${prelude}
+        export let supplied = 7;
+        export function update(value) { supplied = value; }`, {context});
+      const root = mode === 'tdz' ? dependency : entry;
+      await root.link(specifier => {
+        if (specifier === './supplied.js') return dependency;
+        assert.equal(specifier, './entry.js');
+        return entry;
+      });
+      await root.evaluate();
+      if (mode !== 'tdz') inspect(entry.namespace.run);
+      return events;
+    };
+
+    for (const phased of [false, true]) for (const base of ['receiver', 'target']) for (const opt of [0, 2]) {
+      const assignment = `return receiver.f(${base}.p = supplied);`;
+      const body = phased ? `try { ${assignment} } catch (error) { report(error); }` : assignment;
+      const text = `import { supplied } from './supplied.js';
+        export function run(receiver, target) { ${body} }`;
+      const name = `module-${phased ? 'phased' : 'normal'}-${base}-o${opt}`;
+      const input = join(directory, `${name}.js`);
+      const abc = join(directory, `${name}.abc`);
+      writeFileSync(input, text);
+      const compiled = spawnSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input], {encoding:'utf8'});
+      assert.equal(compiled.status, 0, compiled.stderr);
+      const out = join(directory, name);
+      const generated = spawnSync(structure, [abc, out, '--value-source', '--debug-artifacts', '--workers', '8'], {encoding:'utf8'});
+      assert.equal(generated.status, 0, generated.stderr);
+      const result = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(row => row.source_status !== 2);
+      assert.equal(result.source_status, 0, JSON.stringify(result));
+      const recovered = readFileSync(join(out, result.source), 'utf8');
+      for (const mode of ['ok', 'getter', 'setter', 'call', 'replace', 'rebind', 'tdz']) {
+        const expected = await observe(text, mode);
+        if (mode === 'tdz') assert.deepEqual(expected, phased ? ['getter', ['catch', 'ReferenceError'],
+          ['return', undefined]] : ['getter', ['throw', 'ReferenceError']]);
+        if (mode === 'rebind') assert.deepEqual(expected, ['getter', ['set', base, 7], ['call', true, 7], ['return', 7]]);
+        assert.deepEqual(await observe(recovered, mode), expected, `${name} ${mode}`);
+      }
+    }
+  }
 } finally {rmSync(directory,{recursive:true,force:true});}

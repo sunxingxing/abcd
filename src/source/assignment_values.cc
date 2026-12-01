@@ -3,6 +3,7 @@
 #include "effect_order.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "module_evaluation.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -56,7 +57,8 @@ bool AssignmentAvailable(const ValueProgram& graph, OpId store, UseId consumer,
   return order->Before(graph, store, block, position);
 }
 std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::optional<EffectOrder>& order, TreeCheckBudget& budget) {
+    std::span<const std::optional<OpId>> module_peers, std::optional<EffectOrder>& order,
+    TreeCheckBudget& budget) {
   std::vector<Observations> counts; budget.Array(counts, graph.values.size());
   const auto retained = budget.ActiveBytes();
   {
@@ -81,6 +83,10 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       const auto operand = ResolveEvaluationOperand(plan, use.operand);
       const auto* value = std::get_if<ValueId>(&operand);
       if (!value || !graph.values[value->value].domain.IsLanguage()) return {};
+      if (owner && use.role == OperandRole::kGuardValue) {
+        const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
+        if (origin && IsPairedModuleGuard(graph, module_peers, origin->op, *owner)) return {};
+      }
       // An owned construction's destination is internal to its value. Count
       // RHS/key uses, staged writes, and observations of other allocations.
       if (owner && graph.ops[owner->value].first_use.value == u) {
@@ -182,7 +188,8 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& g
   const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
   return result ? std::optional{result->op} : std::nullopt;
 }
-void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
+    std::span<const std::optional<OpId>> module_peers, TreeCheckBudget& budget) {
   bool needed = false;
   for (const auto& op : graph.ops) {
     budget.Step(); const auto shape = DescribeEvaluation(op.operation);
@@ -190,7 +197,7 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan, Tree
   }
   if (!needed) return;
   std::optional<EffectOrder> order;
-  const auto counts = Census(graph, plan, order, budget);
+  const auto counts = Census(graph, plan, module_peers, order, budget);
   for (const auto& item : counts) {
     budget.Step(); if (!item.Proposed()) continue;
     const auto store = std::get<OpId>(graph.uses[item.store->value].owner);
@@ -206,11 +213,12 @@ void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan, Tree
     plan.assignment_consumers[store.value] = item.consumer;
   }
 }
-void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
+void VerifyAssignmentValues(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const std::optional<OpId>> module_peers, TreeCheckBudget& budget) {
   if (plan.assignment_values.empty()) { Require(plan.assignment_consumers.empty()); return; }
   Require(plan.assignment_values.size() == graph.uses.size() && plan.assignment_consumers.size() == graph.ops.size());
   std::optional<EffectOrder> order;
-  const auto counts = Census(graph, plan, order, budget);
+  const auto counts = Census(graph, plan, module_peers, order, budget);
   std::vector<std::uint8_t> seen; budget.Array(seen, graph.ops.size());
   for (std::size_t u = 0; u < plan.assignment_values.size(); ++u) {
     budget.Step(); if (!plan.assignment_values[u]) continue;

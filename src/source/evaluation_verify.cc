@@ -482,7 +482,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     // Recompute actual observations after identity projection, including uses
     // transported through phi/copy aliases. Each original use is visited once.
     TreeCheckBudget use_budget({bytes,work});
-    VerifyAssignmentValues(graph, plan, use_budget);
+    VerifyAssignmentValues(graph, plan, module_index.peers, use_budget);
     Require(bool(plan.object_rest) == has_object_rest, Error::kOwnership);
     if (has_object_rest) {
       TreeCheckBudget rest_budget({bytes, work});

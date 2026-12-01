@@ -57,8 +57,7 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
       if (plan.operations[owner->value].kind == EvaluationKind::kAlias ||
           plan.operations[owner->value].kind == EvaluationKind::kElidedPure ||
           (plan.operations[owner->value].kind == EvaluationKind::kPostfixUpdate || plan.operations[owner->value].kind == EvaluationKind::kCellUpdate)) continue;
-      if (!modules.peers.empty() && modules.peers[id.value] == *owner &&
-          std::holds_alternative<ValueModuleRead>(graph.ops[id.value].operation)) continue;
+      if (IsPairedModuleGuard(graph, modules.peers, id, *owner)) continue;
       if (!class_projection.empty() && class_projection[owner->value]) continue;
       if (initialized_cells && IsInitializedCellGuard(graph,*initialized_cells,*owner)) continue;
       if (!receiver_guards.empty()) {

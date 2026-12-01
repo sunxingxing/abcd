@@ -8,7 +8,9 @@ namespace abcd::source {
 // have to consume the complete reference/RHS/write subtree at that occurrence.
 std::optional<analysis::OpId> AssignmentProducer(const EvaluationPlan&, analysis::UseId);
 std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram&, const EvaluationPlan&, analysis::UseId);
-void BuildAssignmentValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
-void VerifyAssignmentValues(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
+void BuildAssignmentValues(const analysis::ValueProgram&, EvaluationPlan&,
+    std::span<const std::optional<analysis::OpId>> module_peers, TreeCheckBudget&);
+void VerifyAssignmentValues(const analysis::ValueProgram&, const EvaluationPlan&,
+    std::span<const std::optional<analysis::OpId>> module_peers, TreeCheckBudget&);
 }  // namespace abcd::source
 #endif

@@ -6,6 +6,36 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 赋值实参复用模块守卫的用值证明（2026-12-02）
+
+- **首因与共性。** `WifiListBaseController/3060045` 的方法 `3060635`
+  在 PC 217 读取调用成员，PC 227 读取模块绑定，PC 231 执行配对守卫，
+  PC 237 将该值写入属性，最后 PC 244 把写入的值作为实参。调用保存了成员
+  读取，`CallReferenceError::kNotInline` 是后果。赋值求值统计把守卫当成
+  第三个源码用值，丢失了写入结果与实参的关系。普通和分相赋值共用这份统计。
+- **共用机制。** 赋值发现和重放借用 `IndexModuleEvaluations` 已验证的
+  读与守卫索引，并与源码求值统计使用同一个配对检查。只扣除确切配对守卫对
+  读取结果的观察，守卫的 TDZ、异常顺序和值沿原路径验证。原赋值调度继续验证
+  写入成功后的可用性、getter、接收者、顺序和 catch，不建立额外图或索引。
+- **等价与反例。** API 18 O0/O2 的名字属性、相同及独立赋值对象、具有和
+  不具有 catch 的八个独立编译变体通过，旧引擎复现同一成员拒绝。
+  56 项 Node 行为对照覆盖真实循环导入 TDZ、setter 和调用异常身份、
+  setter 替换已求值的 callee、setter 重绑导入值后仍传入原写入值。
+  原普通/计算赋值及独立 callee 保存照常工作，未证实的计算键夹具仍拒绝。
+  9 项定向 CTest 通过。
+- **8 worker 对照。** 以 `da52cd80` 的设置 ABC 整文件结果作基线，2,675
+  条记录中只有目标由拒绝转完整，2,649 份旧源码逐字节一致，当前为 2,649
+  完整、1 部分、25 仅结构。墙钟 22.134 → 22.047 秒，峰值 RSS
+  387,858,432 → 377,946,112 字节。15 条配对选区重现投影 +48、活跃性 +55
+  及其他阶段的计数变化，效果排序构造整文件 +47，选区 +46，尚有一次未归因。
+- **输出。** 恢复 10,958 字节源码，通过 Node 语法检查。未执行 Ark 应用，
+  未重跑全量语料。
+
+[原指令](../../../artifacts/decompile/wifi-list-base-ordered/method-instructions.json) ·
+[旧拒绝](../../../artifacts/decompile/wifi-list-base-ordered/record-source.json) ·
+[回归](../../../artifacts/decompile/wifi-list-base-ordered/final-ctest.log) ·
+[整文件和选区对照](../../../artifacts/decompile/wifi-list-base-ordered/comparison.json)
+
 ## 仓内动态语料 · 类成员打印区分峰值与保留量（2026-12-02）
 
 - **首因与共性。** `MenuComponent/2791445` 的入口 `func_main_0/2796696`
