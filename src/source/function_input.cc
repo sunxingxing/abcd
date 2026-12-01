@@ -174,11 +174,16 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     InputBudget quota(budget); quota.Admit(1, sizeof(FunctionInput));
     if (!private_fields.empty()) {
       const auto* context = owner ? owner->ClassContext() : nullptr;
-      const auto klass = context ? context->PrivateFieldOwner() : std::nullopt;
+      const auto initializer = owner ? owner->InitializerSite() : std::nullopt;
+      const auto* creation = owner ? owner->CreationSite() : nullptr;
+      const bool instance = initializer && initializer->kind == ClassInitializerKind::kInstance &&
+          initializer->private_class && creation;
+      const auto klass = instance ? std::optional{std::pair{creation->creator, *initializer->private_class}}
+          : context ? context->PrivateFieldOwner() : std::nullopt;
       if (!klass) throw Error::kOwner;
       for (const auto& access : private_fields) {
         quota.Step();
-        if (access.action == analysis::PrivateFieldAction::kDefine ||
+        if ((!instance && access.action == analysis::PrivateFieldAction::kDefine) ||
             *klass != std::pair{access.field.creator, access.field.creation})
           throw Error::kOwner;
       }

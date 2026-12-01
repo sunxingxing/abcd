@@ -10,6 +10,7 @@
 #include "../../../src/source/instruction_sources.h"
 #include "../../../src/source/module_aliases.h"
 #include "../../../src/source/tree_constants.h"
+#include "../../../src/source/syntax_resolution.h"
 #include "../../../src/source/tree_print_tokens.h"
 #include "../../../tools/tree_position_json.h"
 #include <nlohmann/json.hpp>
@@ -33,62 +34,55 @@ using namespace abcd;
 using namespace abcd::source;
 
 void CheckPrivateInitializerTree(const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::MethodLookup& lookup, RouteInputIdentity identity,
-    abc::EntityOffset creator, const PrivateNamePreparation& site) {
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const FileFunction& parent,
+    const ClassPrivateInstallations& installations) {
   using namespace analysis;
-  const auto pool = [&](abc::PoolIndex operand, abc::PoolEntityKind kind) {
-    return std::get<abc::PoolReference>(abc::ResolvePoolReference(file, header, index, creator, operand, kind)).offset;
-  };
-  const auto literal = std::get<abc::LiteralArray>(
-      abc::ReadLiteralArray(file, header, pool(site.creation.methods, abc::PoolEntityKind::kLiteralArray)));
-  const auto buffer = std::get<abc::PrivateClassBuffer>(abc::DecodePrivateClassBuffer(literal));
-  const auto window = std::get<PrivateNameWindow>(
-      ProvePrivateNameWindow(site.creation, buffer, site.allocation, site.direct_domains));
-  const auto& retained = *site.retained_member;
-  const auto position = lookup.Find(pool(retained.method, abc::PoolEntityKind::kMethod));
-  test::Check(position.has_value());
-  const auto& method = index.methods[position->value];
-  test::Check(method.code.has_value());
-  const auto call = std::get<abc::CallType>(abc::ReadCallType(file, header, index, method.annotations));
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(
-      method.code->registers, method.code->arguments, abc::DecodeCallFlags(call.value)));
-  const auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code));
-  const auto fields = std::get<PrivateFieldInitialization>(ProvePrivateFieldInitialization(
-      body, header.profile, frame, window, retained.class_depth));
-  test::Check(!fields.declarations.empty());
-  std::vector<PrivateFieldSite> premises;
-  for (const auto& field : fields.sites) {
-    premises.push_back({field.pc, field.address, {creator, site.class_site,
-        static_cast<std::uint16_t>(field.address.slot.value - window.first.value)}, PrivateFieldAction::kDefine});
+  const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(file, header, index, lookup));
+  const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
+  for (const auto& installation : installations.sites) {
+    const auto instances = InstanceInitializersAt(parent.values.initializers.instances, installation.Creation());
+    const auto instance = std::ranges::find(instances, installation.Store(), &ClassInstanceInitializer::store);
+    test::Check(instance != instances.end());
+    const auto read = [&](const ClassPrivateInstallation* proof) {
+      return ReadClassInstanceInitializer(file, header, index, lookup, roles, sites, parent, *instance,
+          {}, nullptr, InputCaptureMode::kClosed, proof);
+    };
+    const auto refused = read(nullptr);
+    const auto& failure = std::get<FunctionInputFailure>(std::get<FunctionFileFailure>(
+        std::get<ClassInitializerReadFailure>(refused)));
+    test::Check(std::get<SemanticFailure>(failure.cause).kind == SemanticError::kUnprovedPrivateName);
+    if (installations.sites.size() > 1) {
+      const auto& other = &installation == &installations.sites.front() ? installations.sites.back() : installations.sites.front();
+      const auto wrong = read(&other);
+      test::Check(std::get<ClassInitializerError>(std::get<ClassInitializerReadFailure>(wrong)) == ClassInitializerError::kInput);
+    }
+    auto loaded = read(&installation);
+    const auto* body = std::get_if<ClassInitializerFunction>(&loaded);
+    test::Check(body && body->function.input.MatchesOwner(body->context));
+    const auto& graph = body->function.values.graph;
+    auto syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(file, header, index,
+        body->context, body->function.body, graph, {0}));
+    const auto view = syntax.View();
+    const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+    const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+    const auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax.syntax), view);
+    const auto* verified = std::get_if<ConstructedFunction>(&built);
+    test::Check(verified && verified->flow && verified->flow->original);
+    std::vector<std::uint16_t> ordinals;
+    for (const auto& operation : verified->tree.operations) {
+      const auto* expression = std::get_if<ExprId>(&operation.node);
+      if (!expression) continue;
+      const auto* definition = std::get_if<FieldDefinitionExpr>(&verified->tree.expressions[expression->value].expression);
+      if (!definition) continue;
+      const auto* key = std::get_if<PrivateFieldId>(&definition->key);
+      if (!key) continue;
+      test::Check(key->creator == parent.input.Method() && key->creation == body->context.InitializerSite()->private_class);
+      ordinals.push_back(key->ordinal);
+    }
+    test::Check(ordinals.size() == installation.FieldWindow()->fields);
+    std::ranges::sort(ordinals);
+    test::Check(std::adjacent_find(ordinals.begin(), ordinals.end()) == ordinals.end());
   }
-  const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, header.profile, frame.registers,
-      {}, {}, &frame, premises));
-  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers, frame.locals));
-  auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
-  test::Check(std::holds_alternative<ValueSimplifyStats>(SimplifyValues(graph, graph.revision)));
-  auto constants = std::get<TreeConstants>(ResolveTreeConstants(file, header, index, method.offset, graph));
-  FunctionSyntax syntax{identity, method.offset, {0}, CallableKind::kMethod, Strictness::kStrict};
-  syntax.names = std::move(constants.names);
-  syntax.texts = std::move(constants.texts);
-  auto view = constants.View();
-  view.name_count = syntax.names.size();
-  view.text_count = syntax.texts.size();
-  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
-  const auto built = BuildFunctionTree(graph, control, evaluation, std::move(syntax), view);
-  const auto* verified = std::get_if<ConstructedFunction>(&built);
-  test::Check(verified && verified->flow && verified->flow->original);
-  std::vector<std::uint16_t> checked;
-  for (const auto& operation : verified->tree.operations) {
-    const auto* expression = std::get_if<ExprId>(&operation.node);
-    if (!expression) continue;
-    const auto* definition = std::get_if<FieldDefinitionExpr>(&verified->tree.expressions[expression->value].expression);
-    if (!definition) continue;
-    const auto key = std::get<PrivateFieldId>(definition->key);
-    test::Check(key.creator == creator && key.creation == site.class_site);
-    checked.push_back(key.ordinal);
-  }
-  test::Check(std::ranges::equal(checked, fields.declarations, {}, std::identity{}, &PrivateFieldDeclaration::ordinal));
 }
 
 void CheckPrivateInitializerTargets() {
@@ -652,7 +646,7 @@ int main(int argc, char** argv) {
       test::Check(!private_classes->sites.front().Matches(other_graph));
       evaluation->private_installations.reset();
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, *evaluation)));
-      CheckPrivateInitializerTree(*file, header, index, lookup, result.input.Identity(), method->offset, *site);
+      CheckPrivateInitializerTree(*file, header, index, lookup, *entry, *private_classes);
       std::cout << "installation PC " << installation.pc.value << " after class PC " << site->class_site.value
                 << " before " << site->module_stores.size() << " verified module stores; "
                 << installations << " private installations in the full entry\n";

@@ -1,5 +1,6 @@
 #include "class_initializer_file.h"
 #include "phased_function_file.h"
+#include "tree_checks.h"
 #include <algorithm>
 namespace abcd::source {
 struct ClassInitializerContextAccess {
@@ -44,7 +45,8 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const ClassCreator& parent, std::variant<FunctionContext, ClassInitializerReadFailure> resolved,
-    analysis::SemanticBudget budget, const RecordModuleContext* modules, InputCaptureMode mode) {
+    analysis::SemanticBudget budget, const RecordModuleContext* modules, InputCaptureMode mode,
+    std::span<const analysis::PrivateFieldSite> fields = {}) {
   using Error = ClassInitializerError;
   if (const auto* failure = std::get_if<ClassInitializerReadFailure>(&resolved)) return *failure;
   auto context = std::get<FunctionContext>(std::move(resolved));
@@ -62,7 +64,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
   const auto inherited = parent.Phase() ? parent.Phase()->ModuleInputBefore(*site) : std::nullopt;
   auto loaded = ReadFunctionValues(file, header, index, context.Position(), context.Identity(),
       mode, budget, modules, &context, entry ? &*entry : nullptr, FunctionBodyMode::kOriginal,
-      inherited ? &*inherited : nullptr);
+      inherited ? &*inherited : nullptr, nullptr, 0, fields);
   if (const auto* failure = std::get_if<FunctionFileFailure>(&loaded)) return ClassInitializerReadFailure{*failure};
   auto function = std::get<FileFunction>(std::move(loaded));
   std::uint64_t module_work = 0;
@@ -116,7 +118,8 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const FileFunction& parent,
-    const ClassInstanceInitializer& instance, analysis::SemanticBudget budget) {
+    const ClassInstanceInitializer& instance, analysis::SemanticBudget budget,
+    const ClassPrivateInstallation* private_class) {
   using Error = ClassInitializerError;
   const auto& values = parent.values;
   const auto instances = InstanceInitializersAt(values.initializers.instances, instance.creation);
@@ -125,16 +128,72 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
   if (!values.initializers.Matches(values.graph) ||
       found == instances.end() || *found != instance)
     return ClassInitializerReadFailure{Error::kInput};
-  return ResolveInitializer(file, header, index, lookup, roles,
-      sites, ClassCreator{parent}, {instance.creation, instance.method, ClassInitializerKind::kInstance}, budget);
+  ClassInitializerOccurrence occurrence{instance.creation, instance.method, ClassInitializerKind::kInstance};
+  if (private_class) {
+    if (!private_class->Matches(values.graph) || private_class->Creation() != instance.creation ||
+        private_class->Store() != instance.store || !private_class->FieldWindow() || !parent.cleanup)
+      return ClassInitializerReadFailure{Error::kInput};
+    const auto& origin = values.graph.origins[values.graph.ops[instance.creation.value].origin.value];
+    occurrence.private_class = origin.original.value_or(origin.pc);
+  }
+  return ResolveInitializer(file, header, index, lookup, roles, sites, ClassCreator{parent}, occurrence, budget);
 }
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInstanceInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const FileFunction& parent,
     const ClassInstanceInitializer& instance, analysis::SemanticBudget budget, const RecordModuleContext* modules,
-    InputCaptureMode mode) {
-  return ReadInitializer(file, header, index, parent, ResolveClassInstanceInitializerContext(
-      file, header, index, lookup, roles, sites, parent, instance, budget), budget, modules, mode);
+    InputCaptureMode mode, const ClassPrivateInstallation* private_class) {
+  auto resolved = ResolveClassInstanceInitializerContext(
+      file, header, index, lookup, roles, sites, parent, instance, budget, private_class);
+  const auto* context = std::get_if<FunctionContext>(&resolved);
+  if (!private_class || !context)
+    return ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode);
+  using Error = ClassInitializerError;
+  try {
+    TreeCheckBudget checked(budget);
+    const auto& graph = parent.values.graph;
+    const auto& install = graph.origins[graph.ops[private_class->Installation().value].origin.value];
+    const auto& proof = parent.cleanup->Proof();
+    const auto* site = proof.PrivateNamesAt(install.original.value_or(install.pc));
+    if (!site || !site->retained_member || site->class_site != context->InitializerSite()->private_class)
+      return ClassInitializerReadFailure{Error::kInput};
+    const auto& retained = *site->retained_member;
+    const auto targets = proof.PrivateTargetsAt(retained.creation);
+    if (std::ranges::none_of(targets, [&](const auto& target) {
+          checked.Step();
+          return target.method == context->Position();
+        })) return ClassInitializerReadFailure{Error::kInput};
+    const auto accesses = proof.PrivateAccessesFor(context->Position());
+    const auto& window = *private_class->FieldWindow();
+    std::vector<analysis::PrivateFieldSite> fields;
+    checked.Admit(accesses.size(), sizeof(analysis::PrivateFieldSite));
+    fields.reserve(accesses.size());
+    checked.Admit(fields.capacity() - accesses.size(), sizeof(analysis::PrivateFieldSite));
+    bool defines = false;
+    for (const auto& access : accesses) {
+      checked.Step();
+      if (access.cell.depth != retained.class_depth || access.cell.slot.value < window.first.value)
+        continue;
+      const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
+      if (ordinal >= window.fields) continue;
+      // The capture summary stores the unresolved raw definition as an
+      // action-less observation. The lifter still checks the wire operands.
+      const auto action = access.action.value_or(analysis::PrivateFieldAction::kDefine);
+      if (action == analysis::PrivateFieldAction::kDefine) {
+        if (access.receiver != PrivateReceiver::kEntryThis) return ClassInitializerReadFailure{Error::kInput};
+        defines = true;
+      }
+      fields.push_back({access.pc, access.address, {parent.input.Method(), site->class_site, ordinal}, action});
+    }
+    if (!defines) return ClassInitializerReadFailure{Error::kInput};
+    auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved),
+        checked.Remaining(), modules, mode, fields);
+    if (auto* body = std::get_if<ClassInitializerFunction>(&loaded)) body->verification_work += checked.Work();
+    return loaded;
+  } catch (TreeStructureError error) {
+    return ClassInitializerReadFailure{error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit};
+  } catch (const std::bad_alloc&) { return ClassInitializerReadFailure{Error::kResourceLimit};
+  } catch (const std::length_error&) { return ClassInitializerReadFailure{Error::kResourceLimit}; }
 }
 }  // namespace abcd::source

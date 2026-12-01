@@ -542,13 +542,22 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
               task.operation};
         }
       }
+      const ClassPrivateInstallation* private_class = nullptr;
+      if (input.private_installations) {
+        const auto& sites = input.private_installations->sites;
+        const auto found = std::ranges::lower_bound(sites, task.operation, [&](auto a, auto b) {
+          q.Step();
+          return a < b;
+        }, &ClassPrivateInstallation::Creation);
+        if (found != sites.end() && found->Creation() == task.operation) private_class = &*found;
+      }
       auto completed = BuildClassTree(
           input.file, input.header, input.index, input.lookup, input.roles,
           input.functions, input.classes, input.creator, task.operation,
           input.identity, globals, q.Left(), task.initializer, task.definitions,
           recovery, {static_cast<std::uint32_t>(next)}, parent,
           &*task.preparation, input.storage,
-          certified_initializer ? &*certified_initializer : nullptr);
+          certified_initializer ? &*certified_initializer : nullptr, private_class);
       if (class_diagnostic)
         if (const auto* error = std::get_if<ClassTreeFailure>(&completed))
           if (const auto* prepare = std::get_if<FamilyPrepareFailure>(error))

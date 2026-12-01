@@ -20,6 +20,7 @@ struct CreatorClassInput {
   RouteInputIdentity identity;
   CreatorClassOccurrence occurrence;
   const CaptureStorage* storage = nullptr;
+  const ClassPrivateInstallations* private_installations = nullptr;
 };
 struct ClassOwnerRange {
   std::uint64_t begin, end;  // Half-open; end may be UINT32_MAX + 1.

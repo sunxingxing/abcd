@@ -24,6 +24,11 @@ struct FunctionInputAccess {
         budget, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations);
   }
 };
+struct ClassPrivateInstallationAccess {
+  static void SetWindow(ClassPrivateInstallation& installation, analysis::PrivateNameWindow window) {
+    installation.window_ = window;
+  }
+};
 
 struct PrivateClassSignatureAccess {
   static PrivateClassSignature Seal(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
@@ -359,7 +364,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     analysis::SemanticBudget budget, const RecordModuleContext* modules, const FunctionContext* owner,
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
     const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
-    std::uint32_t instruction_count_hint) {
+    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields) {
   using Error = FunctionFileError;
   try {
     auto bytes = budget.bytes;
@@ -426,7 +431,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         ? analysis::GlobalReadValues::kLanguage : analysis::GlobalReadValues::kUnknown;
     const auto verify_input = [&] {
       return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,
-          input_budget,owner,modules_input,globals,inherited);
+          input_budget,owner,modules_input,globals,inherited,private_fields);
     };
     auto proven = [&] {
       if (!private_class_entry) return verify_input();
@@ -628,8 +633,16 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       if (const auto* error = std::get_if<Error>(&bound)) return *error;
       auto& fact = std::get<ClassPrivateInstallation>(bound);
       checked.Step(fact.Work());
+      checked.Step(1 + site.direct_domains.size());
+      const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site, checked.Remaining());
+      if (!window) return Error::kInput;
+      ClassPrivateInstallationAccess::SetWindow(fact, *window);
       result->sites.push_back(std::move(fact));
     }
+    std::sort(result->sites.begin(), result->sites.end(), [&](const auto& a, const auto& b) {
+      checked.Step();
+      return a.Creation() < b.Creation();
+    });
     if (file.CheckUnchanged()) return Error::kInput;
     result->allocated_bytes = checked.ActiveBytes();
     result->work = checked.Work();

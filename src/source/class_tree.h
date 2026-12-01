@@ -297,7 +297,8 @@ struct ClassPreparation {
     FunctionOwnerId first_owner = {}, const CaptureTree* parent = nullptr,
     ClassPreparation* preparation = nullptr,
     const CaptureStorage* creator_storage = nullptr,
-    ClassStaticFields* certified_initializer = nullptr);
+    ClassStaticFields* certified_initializer = nullptr,
+    const ClassPrivateInstallation* private_class = nullptr);
 struct PrintedClassTree {
   // Each member's positions remain relative to its own byte offset, preserving
   // the existing family source maps without expanding their origin graphs.

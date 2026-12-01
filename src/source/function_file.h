@@ -104,7 +104,8 @@ enum class FunctionBodyMode : std::uint8_t {
     const FunctionContext* owner = nullptr, const ParentModuleInput* modules_input = nullptr,
     FunctionBodyMode body_mode = FunctionBodyMode::kOriginal,
     const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr,
-    std::uint32_t instruction_count_hint = 0);
+    std::uint32_t instruction_count_hint = 0,
+    std::span<const analysis::PrivateFieldSite> private_fields = {});
 // A complete cleanup entry may pass these original class installation
 // identities to evaluation. Ownership and effect placement are checked by the
 // common class projection. No proof is minted for a truncated entry.

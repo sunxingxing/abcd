@@ -23,6 +23,9 @@ struct ClassInitializerOccurrence {
   // A committed write of this invocation's own class, in its original
   // Sendable head. Only the actual static initializer borrows this fact.
   std::optional<analysis::LexicalSlot> sendable_receiver;
+  // Set only by the original class and stored instance-initializer resolver.
+  // This is the class creation PC, not the initializer method's creation PC.
+  std::optional<abc::CodeOffset> private_class;
 };
 }  // namespace abcd::source
 #endif
