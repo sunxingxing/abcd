@@ -70,7 +70,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         parent.Identity(), budget, modules.context, initializer, modules.owner,
         FamilyClassMode::kRetainDescendants, input_modules ? &*input_modules : nullptr, {},
         parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
-        nullptr, ClassRootBinding::kRequirements, modules.destination, modules.iterator_surface);
+        nullptr, ClassRootBinding::kRequirements, modules.destination, modules.iterator_surface,
+        modules.lexical_bindings, modules.sendable_slots ? &*modules.sendable_slots : nullptr);
     auto* family = std::get_if<FileFamily>(&read);
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       failure.input_failure = ClassSelfInputCause(*error);

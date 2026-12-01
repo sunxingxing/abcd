@@ -104,6 +104,27 @@ function observeIterator({run}, fault) {
   }
 }
 
+const sendableClass = 'class Cell { constructor() { "use sendable"; } }';
+const asyncCell = 'async () => { try { return new Cell(); } catch (error) { return null; } }';
+const classReads = {
+  nested: ['static make = () => new Cell();', module => module.Consumer.make()],
+  asyncNested: [`static make = ${asyncCell};`, module => module.Consumer.make()],
+  instance: [`make = ${asyncCell};`, module => new module.Consumer().make()],
+  member: ['make() { return new Cell(); }', module => new module.Consumer().make()],
+  hoisted: [`static make = ${asyncCell};`, module => module.Consumer.make(),
+    'export const readClass = () => Cell;'],
+};
+
+async function observeSendable(module, construct) {
+  const {Consumer, readClass} = module;
+  assert.equal(Consumer.self, Consumer);
+  const first = await construct(module), second = await construct(module);
+  assert.notEqual(first, second);
+  assert.equal(first.constructor, second.constructor);
+  if (readClass) assert.equal(first.constructor, readClass());
+  return {name: first.constructor.name, ownKeys: Reflect.ownKeys(first)};
+}
+
 const scratch = mkdtempSync(join(tmpdir(), 'abcd-class-module-reads-'));
 let cases = 0;
 try {
@@ -119,7 +140,7 @@ try {
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, out, '--value-source']);
+      execFileSync(engine, [abc, out, '--value-source', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
       assert.equal(record.source_complete, true, `${name}/O${level}: ${JSON.stringify(record)}`);
@@ -146,6 +167,45 @@ try {
           observe(await load(reference + nonce), failure), nonce);
         cases++;
       }
+    }
+  }
+  for (const [name, [member, construct, prefix = '']] of Object.entries(classReads)) {
+    const source = `${sendableClass}
+      ${prefix}
+      export class Consumer { static self = Consumer; ${member} }
+    `;
+    const expected = await load(source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const out = join(scratch, `sendable-${name}-API${api}-O${level}`);
+      const compile = (file, abc) => execFileSync(compiler,
+        ['--module', '--merge-abc', '--extension=ts', `--target-api-version=${api}`,
+          `--opt-level=${level}`, `--output=${abc}`, file]);
+      const read = (abc, output) => {
+        execFileSync(engine, [abc, output, '--value-source', '--workers', '8']);
+        const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        return manifest.records.find(row => row.source_status !== 2);
+      };
+      const input = out + '.ts', abc = out + '.abc';
+      writeFileSync(input, source);
+      compile(input, abc);
+      const record = read(abc, out);
+      assert.equal(record?.source_complete, true, `${name}/O${level} ${JSON.stringify(record)}`);
+      const text = readFileSync(join(out, record.source), 'utf8');
+      assert.match(text, /"use sendable";/);
+      const emitted = out + '-emitted.ts';
+      writeFileSync(emitted, text);
+      compile(emitted, out + '-emitted.abc');
+      const actual = await load(text);
+      assert.deepEqual(await observeSendable(actual, construct), await observeSendable(expected, construct));
+      ++cases;
+      if (name !== 'asyncNested' || api !== 18) continue;
+      const rewritten = source + 'export function rewrite(value) { Cell = value; }';
+      writeFileSync(input, rewritten);
+      compile(input, abc);
+      const refusal = read(abc, out + '-rewritten');
+      assert.equal(refusal?.source_status, 3, JSON.stringify(refusal));
+      assert.ok(refusal.source_failure?.causes.some(cause =>
+        cause.domain === 'abcd::analysis::InternalValueInput'), JSON.stringify(refusal));
     }
   }
 } finally {

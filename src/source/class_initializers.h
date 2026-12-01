@@ -80,6 +80,28 @@ struct SendableClassStore {
   std::optional<analysis::OpId> initializer_call;
   bool operator==(const SendableClassStore&) const = default;
 };
+// Original module storage can be needed while reading class initializer
+// families, before their own source placement is proved. Keep the same
+// slot facts for the subsequent member projection on this unchanged graph.
+class NativeModuleClassStorage {
+ public:
+  [[nodiscard]] static std::variant<NativeModuleClassStorage, ClassInitializerError> Build(
+      const analysis::ValueProgram&, const analysis::ValueEnvironments&, analysis::SemanticBudget);
+  [[nodiscard]] bool Matches(const analysis::ValueProgram&, const analysis::ValueEnvironments&) const;
+  std::optional<analysis::OpId> Allocation() const { return allocation_; }
+  std::size_t RetainedBytes() const { return stores_.capacity() * sizeof(SendableClassStore); }
+  std::uint64_t Work() const { return work_; }
+  std::vector<SendableClassStore> TakeStores() { return std::move(stores_); }
+ private:
+  NativeModuleClassStorage() = default;
+  const analysis::ValueProgram* graph_ = nullptr;
+  const analysis::ValueEnvironments* topology_ = nullptr;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_revision_;
+  std::vector<SendableClassStore> stores_;
+  std::optional<analysis::OpId> allocation_;
+  std::uint64_t work_ = 0;
+};
 struct ClassProjection {
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
@@ -138,6 +160,7 @@ struct ClassPrivateInstallations {
     std::span<const ClassPrototypeRead> = {}, const analysis::ValueEnvironments* sendable = nullptr,
     ClassStorageSource storage = ClassStorageSource::kExplicit,
     const ClassInitializerCalls* checked_initializers = nullptr,
-    std::span<const ClassPrivateInstallation> private_installations = {});
+    std::span<const ClassPrivateInstallation> private_installations = {},
+    NativeModuleClassStorage* module_storage = nullptr);
 }
 #endif
