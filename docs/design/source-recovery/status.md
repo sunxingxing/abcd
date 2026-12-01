@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 内层迭代器耗尽与外层跳出（2026-12-01）
+
+- **首个失败事实。** f0976/51708 `CodeValuePltQuery` 的方法 `51959`
+  在 PC 1096 拒绝分相循环控制。耗尽边源物理上属于内层循环，编排后它的
+  词法出口却可能跨过外层。延伸出口走廊用后者重验了前者。检查现在复用已建立
+  的物理循环所有者，外层出口的种子仍按词法范围登记。保持既有唯一性、继续边
+  和异属路径检查，没有新图或额外求解。
+- **等价和反例。** API 17/24 的 O0/O2 编译覆盖同步和异步选择后 `break`、
+  `return` 及继续迭代，已比较 13,824 个原始和恢复源码的事件序列，包括拒绝、
+  抛错和迭代器关闭。1、200、201、400、800 块的单测核对物理归属，错误所有者
+  和循环内边仍拒绝，旧实现不能通过该测试。带外部 `catch` 的 O2 选择变体已越过
+  此门，仍受后续 `LoopControl::Exit` 约束。Release 定向回归 9 项通过。
+- **8 worker 对照。** 目标文件 101 条记录中完整 88→89，仅结构 11，拒绝
+  2→1。新源码通过 Node 语法检查。匹配的 46 个文件共 487 份既有源码逐字节
+  相同，另外 45 个文件的 23 类阶段计数全部一致。目标新增记录用到原处理阶段，
+  `close_solve` 计数不变。目标峰值 RSS 为 50,970,624 字节，旧版 51,003,392 字节。
+- **顺序。** 下一条 `52178` `ConcurrentQuery` 的方法 `52348` 停在树阶段
+  语义工作区容量，仍需追踪实际分配。
+
+[源码](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0976-loop-exits8-after/sources/entry/src/main/ets/query/CodeValuePltQuery.mjs) ·
+[等价探针](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0976-compiled-proofs.log) ·
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0976-adjacent8-matched.log)
+
 ## 外部动态语料 · 在正式预算下恢复完整 stateMgmt 脚本（2026-12-01）
 
 - **首个失败事实。** f0975 的方法 `102250` 在打印变量规划触及家族剩余容量。
