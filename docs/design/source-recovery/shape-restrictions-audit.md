@@ -7118,6 +7118,22 @@ later spread or a throwing conversion, need no new structural route. A
 staged private object's field definitions still need one published owner
 across the existing object and array routes.
 
+A staged object's definitions can join an enclosing array when the array
+owns the exact use of the completed object. The literal plan still proves
+the private staging interval and field correspondence. The enclosing
+array checks each field's original key and value, unique external use,
+full operation order, and catch state. The literal event view supplies the
+same definition owners in normal and phased evaluation. Statement lowering
+keeps using its own proof for unowned objects, including externally observed
+instances and staged indexed arrays. The source verifier still checks the
+actual property or array element carrying each original event.
+
+The current array composition still needs to connect consecutive operands
+through an already checked selection in a later operand's predicate. This
+is a composition limit of the present linear continuation representation.
+An intervening unrelated branch, escape, or independently observable event
+must not be absorbed under the same rule.
+
 ## Exception scope of an incoming phi expression (2026-11-24)
 
 An inert normal continuation can leave a protected body or handler before

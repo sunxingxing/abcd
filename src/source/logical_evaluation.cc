@@ -447,7 +447,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   if (plan.literals) for (std::size_t i = 0; i < plan.literals->objects.size(); ++i) {
     budget.Step(); const auto& object = plan.literals->objects[i];
-    if (object.form != LiteralForm::kStatements) continue;
+    if (object.form != LiteralForm::kStatements || ArrayOwnsStagedObject(*plan.literals, object)) continue;
     index.objects[object.allocation.value] = i;
     for (std::uint32_t j = 0; j < object.count; ++j) {
       budget.Step(); index.fields[plan.literals->definitions[object.first + j].value] = object.allocation;
@@ -2517,7 +2517,8 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   if (!plan.logical_objects.empty() && plan.logical_objects[operation])
     return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   if (placement.kind == EvaluationKind::kInitializer &&
-      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(operation)}))
+      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(operation)}) &&
+      !ArrayOwnsStagedField(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, {}};
   if (FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
@@ -3211,7 +3212,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       if ((!plan.logical_objects.empty() && plan.logical_objects[i] && !RetainedArrayAllocation(plan, id)) ||
           plan.operations[i].kind == EvaluationKind::kLogicalValue ||
           (plan.operations[i].kind == EvaluationKind::kInitializer &&
-            IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) && !RetainedArrayOwner(plan, id)) ||
+            IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
+            !RetainedArrayOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id)) ||
           FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id))
         throw EvaluationFailure{EvaluationError::kOwnership,
             EvaluationAt(graph, plan, id, EvaluationObligation::kLogicalCoverage)};
@@ -3498,7 +3500,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
     if (IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
         plan.operations[i].kind == EvaluationKind::kInitializer &&
-        !RetainedArrayOwner(plan, id)) require_consumer(consumed[i]);
+        !RetainedArrayOwner(plan, id) && !ArrayOwnsStagedField(graph, plan, id))
+      require_consumer(consumed[i]);
     if (plan.operations[i].kind == EvaluationKind::kLogicalValue ||
         FieldValue(graph, plan, id) || CrossLogicalInline(graph, plan, id)) require_consumer(consumed[i]);
     if (i < plan.linear_reference_operands.size() && plan.linear_reference_operands[i])

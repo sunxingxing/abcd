@@ -16,7 +16,8 @@ bool CheckStagedLiteralNames(const LiteralPlan& plan,
     std::span<const std::optional<analysis::OpId>> native_objects, ExpressionConstants constants,
     std::span<const std::u16string> names, Step step, Admit admit) {
   for (const auto& object : plan.objects) {
-    step(1); if (object.form != LiteralForm::kStatements) continue;
+    step(1);
+    if (object.form != LiteralForm::kStatements || ArrayOwnsStagedObject(plan, object)) continue;
     if (!native_objects.empty()) {
       if (object.allocation.value >= native_objects.size()) return false;
       if (native_objects[object.allocation.value]) continue;

@@ -32,7 +32,7 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
   };
   for (const auto& object : plan.objects) {
     budget.Step();
-    if (object.form != LiteralForm::kExpression) continue;
+    if (object.form != LiteralForm::kExpression && !ArrayOwnsStagedObject(plan, object)) continue;
     valid(object.allocation);
     Require(!roles[object.allocation.value], LiteralEventError::kOwnership);
     roles[object.allocation.value] = LiteralEventRole::kAllocation;

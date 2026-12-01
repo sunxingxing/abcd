@@ -831,6 +831,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         if(TemplateOwned(plan,{static_cast<std::uint32_t>(index)})){plan.operations[index]={EvaluationKind::kTemplateConstruction,{},{}};continue;}
         if (IsArrayInitialization(plan, {static_cast<std::uint32_t>(index)})) continue;
+        if (ArrayOwnsStagedField(graph, plan, {static_cast<std::uint32_t>(index)})) {
+          plan.operations[index] = {EvaluationKind::kInitializer, {}, {}};
+          continue;
+        }
         if (op.life != analysis::ValueLife::kLive ||
             plan.operations[index].kind == EvaluationKind::kElidedPure ||
             plan.operations[index].kind == EvaluationKind::kAlias ||
@@ -1246,6 +1250,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       for (const auto& object : plan.literals->objects) {
         literal_storage.Step();
         if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
+            ArrayOwnsStagedObject(*plan.literals, object) ||
             !RequiresNativeObjectLiteral(graph, *plan.literals, object, literal_storage)) continue;
         step(literal_storage.Work());
         auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);

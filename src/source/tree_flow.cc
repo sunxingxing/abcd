@@ -2036,7 +2036,8 @@ class FlowCheck {
     budget_.Array(grouped, graph_.ops.size());
     if (evaluation_.literals) for (const auto& object : evaluation_.literals->objects) {
       budget_.Step(); if (object.form == LiteralForm::kStatements &&
-          (evaluation_.logical_objects.empty() || !evaluation_.logical_objects[object.allocation.value])) continue;
+          (evaluation_.logical_objects.empty() || !evaluation_.logical_objects[object.allocation.value]) &&
+          !ArrayOwnsStagedObject(*evaluation_.literals, object)) continue;
       const auto expression = flow_.expressions[object.allocation.value];
       Require(expression.has_value(), Error::kPlacement);
       const auto* syntax = std::get_if<ObjectExpr>(&tree_.expressions[expression->value].expression);

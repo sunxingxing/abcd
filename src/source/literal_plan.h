@@ -100,6 +100,11 @@ struct LiteralPlan {
 inline bool IsStagedLiteral(const LiteralPlan* plan, analysis::OpId id) {
   return plan && id.value < plan->staged.size() && plan->staged[id.value];
 }
+// The array's exact-use and effect replay can publish a staged object's
+// definitions inside the containing array. Staged indexed arrays keep their
+// own cursor proof. Staged field discovery itself does not change.
+[[nodiscard]] bool ArrayOwnsStagedObject(const LiteralPlan&, const ObjectInit&);
+[[nodiscard]] bool ArrayOwnsStagedField(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId);
 inline bool HasLateComputedKey(const LiteralPlan* plan, analysis::OpId id) {
   return plan && id.value < plan->late_computed_keys.size() &&
       plan->late_computed_keys[id.value];

@@ -126,7 +126,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   auto& selected = result.ends;
   if (!plan.literals) return result;
   bool staged = false;
-  for (const auto& object : plan.literals->objects) { budget.Step(); staged |= object.form == LiteralForm::kStatements; }
+  for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    staged |= object.form == LiteralForm::kStatements && !ArrayOwnsStagedObject(*plan.literals, object);
+  }
   if (!staged) return result;
   // Operand ownership is checked separately by the phase expression/selection
   // analyses. The projected effect chain proves allocation/definition count and
@@ -161,7 +164,7 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     const auto allocation = object.allocation.value;
-    if (RetainedArrayAllocation(plan, object.allocation) ||
+    if (RetainedArrayAllocation(plan, object.allocation) || ArrayOwnsStagedObject(*plan.literals, object) ||
         (mode != ObjectMode::kDiscover && !plan.logical_objects[allocation])) continue;
     if (object.form == LiteralForm::kExpression) {
       // An independently proved expression already projects onto its own
@@ -851,7 +854,8 @@ void VerifyPhasedObjectOperands(const ValueProgram& graph, const EvaluationPlan&
     budget.Step();
     const auto allocation = object.allocation;
     if (RetainedArrayAllocation(plan, allocation)) continue;
-    const bool published = !plan.logical_objects.empty() && plan.logical_objects[allocation.value];
+    const bool published = (!plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
+        ArrayOwnsStagedObject(*plan.literals, object);
     if (!published && object.form != LiteralForm::kStatements) continue;
     for (std::uint32_t p = 0; p < object.count; ++p) {
       budget.Step();
