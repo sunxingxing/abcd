@@ -230,6 +230,88 @@ async function compareNestedConstructionOperands() {
   return comparisons;
 }
 
+async function compareStagedCopyArms() {
+  const shapes = [
+    ['retained', 'value.code'],
+    ['two-destinations', '(state = value.code, state)'],
+    ['different-catch-state', '(state = next, value.code)', {refused: true}],
+    ['two-getters', '(head = value.code, tail = value.followup, state = head, other = tail, head)', {paired: true}],
+    ['early-write', '(state = value.code, other = value.followup, state)', {paired: true, refused: true}],
+  ];
+  const observe = async (run, missing, fault) => {
+    const events = [];
+    const marker = new Error(fault);
+    const at = (event, result) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return result;
+    };
+    const target = {get finish() {
+      return at('lookup', function (value) {
+        assert.equal(this, target);
+        return at('invoke', value);
+      });
+    }};
+    const input = {
+      initial: 'initial', prior: 'prior', next: 'next', other: 'initial other',
+      read() {
+        return at('read', missing ? null : {
+          get code() { return at('getter', 'code'); },
+          get followup() { return at('second getter', 'followup'); },
+        });
+      },
+      observe(value, state, other) { return at('observe', [value, state, other]); },
+      caught(error, state, other) { return at('caught', [error === marker, state, other]); },
+    };
+    return {value: await run(target, input), events};
+  };
+  let comparisons = 0;
+  for (const [name, alternate, {paired = false, refused = false} = {}] of shapes) {
+    const extra = paired ? ', other' : '';
+    const nullArm = paired ? '(state = prior, other = next, undefined)' : '(state = prior, undefined)';
+    const source = `export async function run(target, input) {
+      let state = input.initial;
+      ${paired ? 'let other = input.other, head, tail;' : ''}
+      const prior = input.prior, next = input.next;
+      try {
+        const value = await input.read();
+        const result = target.finish(value == null ? ${nullArm} : ${alternate});
+        return input.observe(result, state${extra});
+      } catch (error) {
+        return input.caught(error, state${extra});
+      }
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `staged-copy-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = `staged-copy-${name}-O${level}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      if (refused) {
+        assert.equal(row.source_status, 3, label);
+        assert.ok(row.source_failure?.call_reference, label);
+        continue;
+      }
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      const faults = ['', 'read', 'lookup', 'getter', 'invoke', 'observe'];
+      if (paired) faults.push('second getter');
+      for (const missing of [false, true]) for (const fault of faults) {
+        assert.deepEqual(await observe(recovered, missing, fault), await observe(original, missing, fault),
+          `${label}/${missing}/${fault}`);
+        comparisons++;
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function loadModulePredicate(file) {
   const dependency = join(dirname(file), 'dependency.mjs');
   writeFileSync(dependency, `import {run} from ${JSON.stringify('./' + basename(file))};
@@ -322,6 +404,7 @@ async function compareModulePredicateSnapshots() {
 }
 
 try {
+  const stagedCopies = await compareStagedCopyArms();
   const nestedConstruction = await compareNestedConstructionOperands();
   const modulePredicates = await compareModulePredicateSnapshots();
   let comparisons = await compareConstruction();
@@ -363,6 +446,7 @@ try {
   }
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
   console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
+  console.log(`Staged copy arms: ${stagedCopies} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

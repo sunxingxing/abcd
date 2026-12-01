@@ -98,8 +98,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
   const auto Require = [&](bool condition, Error error) { if (!condition) throw EvaluationFailure{error, witness.Get()}; };
   try {
     Require(plan.flow == flow, Error::kUnsupportedOperation);
-    Require(!pending_emission || (flow == EvaluationFlow::kPhased && plan.result_saved &&
-        plan.result_saved->selection_prefixes), Error::kOwnership);
+    Require(!pending_emission || (flow == EvaluationFlow::kPhased &&
+        (plan.retained_copy_arms || (plan.result_saved && plan.result_saved->selection_prefixes))), Error::kOwnership);
+    Require(!plan.retained_copy_arms || (flow == EvaluationFlow::kPhased &&
+        plan.phase_prefix_domain == PhasePrefixDomain::kSelection &&
+        plan.exception_stage_domain == ExceptionStageDomain::kUniform &&
+        plan.phase_selection_placement != PhaseSelectionPlacement::kStatements), Error::kOwnership);
     Require(plan.phase_prefix_domain == PhasePrefixDomain::kPredicate ||
         (flow == EvaluationFlow::kPhased && plan.phase_prefix_domain == PhasePrefixDomain::kSelection),
         Error::kOwnership);

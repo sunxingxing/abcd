@@ -763,18 +763,26 @@ class ForestBuilder {
       for (std::size_t i = effects.size(); i != 0;) {
         Step(); const auto effect = effects[--i];
         Require(forest_.operations[effect.value].has_value(), Error::kOwnership);
-        result = Add(SequenceExpr{*forest_.operations[effect.value], result}, branch_origin);
+        auto expression = *forest_.operations[effect.value];
+        if (evaluation_.operations[effect.value].temporary) {
+          const auto& op = graph_.ops[effect.value];
+          Require(op.result.has_value(), Error::kOwnership);
+          const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[op.result->value]);
+          Require(symbol != nullptr, Error::kBinding);
+          expression = Add(AssignmentExpr{SymbolTarget{*symbol}, expression}, TreeOriginId{op.origin.value});
+        }
+        result = Add(SequenceExpr{expression, result}, branch_origin);
       }
       return result;
     };
-    Require(region.arm_effects.empty() || (region.consequent && !region.logical && !region.copy_arms), Error::kOwnership);
+    Require(region.arm_effects.empty() || (region.consequent && !region.logical), Error::kOwnership);
     const auto right = region.copy_arms ? copy_arm(region.evaluate_input) :
         operand(region.logical && region.logical->shared_right ? *region.logical->shared_right :
             region.logical && !region.logical->keep_consequent ? *region.consequent : region.right);
     const auto expression = region.logical
         ? Add(LogicalExpr{region.logical->operation, left, right}, branch_origin)
         : region.consequent ? Add(ConditionalExpr{left,
-              region.copy_arms ? copy_arm(region.keep_input) : arm(operand(*region.consequent), true),
+              arm(region.copy_arms ? copy_arm(region.keep_input) : operand(*region.consequent), true),
               arm(right, false)}, branch_origin)
         : Combine(Add(LogicalExpr{region.operation, left, right}, boolean_origin), branch_origin);
     if (region.logical) {

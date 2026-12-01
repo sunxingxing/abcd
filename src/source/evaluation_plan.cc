@@ -1809,14 +1809,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (const auto* error = std::get_if<EvaluationFailure>(&proposal)) return *error;
   const auto& aliases = std::get<CatchSnapshotAliases>(proposal);
   existing->work += aliases.work;
-  if (aliases.values.empty()) return current;
   left.work -= aliases.work;
   const auto live = aliases.values.capacity() * sizeof(decltype(aliases.values)::value_type);
-  if (live > left.bytes) return Error::kResourceLimit;
+  if (live > left.bytes) {
+    if (aliases.values.empty()) return current;
+    return Error::kResourceLimit;
+  }
   left.bytes -= live;
 
   for (const auto catch_bindings : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse}) {
-    if (catch_bindings == CatchPhiBindings::kReuse && !aliases.has_catch_phi_candidate) break;
+    if (aliases.values.empty() || (catch_bindings == CatchPhiBindings::kReuse && !aliases.has_catch_phi_candidate)) break;
     std::uint64_t spent = 0;
     bool exact = false;
     auto alternative = build_selected(left, ExceptionStageDomain::kUniform, aliases.values, &spent, &exact, catch_bindings);
@@ -1833,6 +1835,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     left.work -= spent;
     if (!exact) break;
   }
+  // A newly representable copy arm cannot displace a complete legacy
+  // snapshot route. Extend the still-unresolved plan in place, after all of
+  // its existing alternatives. This retains its phi schedules and checked
+  // placements, and avoids a new full evaluation attempt.
+  left.work /= 2;
+  TreeCheckBudget copy_arms(left);
+  try {
+    TryRetainedCopyArms(graph, *existing, copy_arms, missing->call, for_of, exception_regions);
+  } catch (const EvaluationFailure&) {
+    copy_arms.Step(copy_arms.Remaining().work);
+  } catch (Error) {
+    copy_arms.Step(copy_arms.Remaining().work);
+  } catch (TreeStructureError) {
+    copy_arms.Step(copy_arms.Remaining().work);
+  }
+  existing->work += copy_arms.Work() * 2;
   return current;
 }
 }  // namespace abcd::source
