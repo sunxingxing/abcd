@@ -6616,6 +6616,16 @@ continue edges, multiple slots, nested loops, and a shared outer catch.
 An invariant value at a native step with a separately saved setup value
 still needs a source coverage relation for its implicit throw port.
 
+A step may use a retained copy of the current header phi. The shared
+placement proof checks the exact copy, that its input is available at the
+header, and that the copy still dominates the step's exceptional read.
+The original copy and other observations retain their source placement.
+The first entry can supply that phi from a value already sampled before
+acquisition. Both that sample's availability at acquisition and dominance of
+the physical entry source are required. Changed values and entries bypassing
+acquisition or the relevant copy do not satisfy the proof. Both protocols
+continue to check reached saves and each exception outcome independently.
+
 ## Forward regions around native exception closes (2026-11-23)
 
 The forward layout can introduce a label for a separate exceptional close

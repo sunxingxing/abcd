@@ -533,7 +533,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
           // Keep the original copies for snapshot equality and exit coverage.
           // Only this physical save may read an earlier equivalent value.
           budget.Step();
-          const auto input = CatchSnapshotInputAt(graph, plan, *value, start, order->dominators);
+          const auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->dominators);
           Require(input.has_value());
           source = *input;
         }

@@ -61,7 +61,7 @@ void IndexEnumerationSteps(const ValueProgram& graph, const EvaluationPlan& eval
     const auto& arc = graph.edges[edge.value];
     return !view.forwarded_blocks[arc.source.value] && !view.forwarded_blocks[arc.target.value];
   };
-  view.step_stages = PlaceLoopStepStages(graph, phis, bundles, dominators, sites, setup, normalize, eligible, q);
+  view.step_stages = PlaceLoopStepStages(graph, evaluation, phis, bundles, dominators, sites, setup, normalize, eligible, q);
 }
 
 // Snapshot the terminal catch's operands before every original entry into an

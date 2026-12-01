@@ -1266,7 +1266,7 @@ LoopStepStages PlanStepStages(const ValueProgram& graph, const EvaluationPlan& e
     return !view.close_blocks[graph.edges[edge.value].source.value] &&
         view.exit_copies.Placement(edge) == ForOfCopyPlacement::kOriginal && !removed(edge);
   };
-  return PlaceLoopStepStages(graph, copies, bundles, availability.Dominators(), sites, setup, canonical, eligible, quota);
+  return PlaceLoopStepStages(graph, evaluation, copies, bundles, availability.Dominators(), sites, setup, canonical, eligible, quota);
 }
 
 void IndexStepStages(const ValueProgram& graph, const EvaluationPlan& evaluation,

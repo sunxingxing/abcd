@@ -37,10 +37,13 @@ struct CatchSnapshotAliases {
 [[nodiscard]] std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::SemanticBudget,
     const analysis::DominatorTree* dominators = nullptr);
-// Rebase one pure exceptional snapshot copy to a checked Before port.
+enum class SnapshotRead : std::uint8_t { kBeforeCopy, kCurrent };
+// Match a pure exceptional snapshot with its input at a proposed earlier
+// save or at a point dominated by the copy. Keep the original SSA identity.
 [[nodiscard]] std::optional<analysis::ValueId> CatchSnapshotInputAt(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::ValueId snapshot,
-    const analysis::ValueOp& entry, const analysis::DominatorTree&);
+    analysis::WorkBlockId, std::uint32_t order, const analysis::DominatorTree&,
+    SnapshotRead = SnapshotRead::kBeforeCopy);
 // Checks local copy equations/flat roots against independently checked
 // phi/copy SCC identities. A caller can lend the proof from cell verification.
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(

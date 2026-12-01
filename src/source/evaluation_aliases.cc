@@ -365,19 +365,24 @@ enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 }  // namespace
 
 std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
-    const EvaluationPlan& plan, ValueId snapshot, const ValueOp& entry,
-    const DominatorTree& dominators) {
+    const EvaluationPlan& plan, ValueId snapshot, WorkBlockId block, std::uint32_t order,
+    const DominatorTree& dominators, SnapshotRead read) {
   const auto* definition = std::get_if<OpResult>(&graph.values[snapshot.value].origin);
   if (!definition) return {};
   const auto& copy = graph.ops[definition->op.value];
   const auto input = StorageCopyInput(graph, copy);
   if (!input || !HasRetainedEvaluationValue(graph, plan, *input) ||
-      !ValueAvailableAt(graph, dominators, *input, entry.block, entry.order)) return {};
+      !ValueAvailableAt(graph, dominators, *input, block, order)) return {};
+  if (read == SnapshotRead::kCurrent) {
+    // Every new input activation reaching this read still needs the
+    // dominating copy. Both values represent the same activation here.
+    return ValueAvailableAt(graph, dominators, snapshot, block, order) ? input : std::nullopt;
+  }
   // The input definition precedes the proposed save. Dominance of the copy
   // by that save forces every new activation reaching the copy to pass it.
   // This use-specific proof leaves alias identities and raw snapshots intact.
-  if (copy.block == entry.block ? copy.order < entry.order :
-      !dominators.Dominates({entry.block.value}, {copy.block.value})) return {};
+  if (copy.block == block ? copy.order < order :
+      !dominators.Dominates({block.value}, {copy.block.value})) return {};
   return input;
 }
 
