@@ -130,37 +130,43 @@ void FindSendableClassStores(const analysis::ValueProgram& graph,
   });
 }
 
+bool IsSendableTopology(const analysis::ValueProgram& graph,
+    const analysis::ValueEnvironments& topology) {
+  return !graph.phases.empty() && topology.space == analysis::ValueEnvironmentSpace::kSendableModule &&
+      topology.revision == graph.revision && topology.cfg_revision == graph.cfg_revision &&
+      topology.flow.before.size() == graph.ops.size();
+}
+
 // The pinned frontend creates the module environment in InitializeLexEnv,
 // after its ordinary frame, and initializes each lexical class name after
 // class creation and before its static initializer. Accept only that source
 // timing. Allocation/use coverage is independent of register and block layout.
 // The family must still verify the named class syntax that owns every store.
-void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
+std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& topology, const EffectOrder& order,
-    ClassProjection& result, TreeCheckBudget& budget) {
+    std::span<const SendableClassStore> stores, TreeCheckBudget& budget) {
   using namespace analysis;
   const auto& flow = topology.flow;
-  if (flow.allocations.size() != 1 || result.sendable_stores.empty() ||
-      flow.bindings.size() != result.sendable_stores.size()) return;
+  if (flow.allocations.size() != 1 || stores.empty() || flow.bindings.size() != stores.size()) return {};
   const auto& allocation = flow.allocations.front();
   const auto* storage = flow.environments.Find(allocation.environment);
   const OpId push{allocation.instruction};
-  if (!storage || storage->allocation.slots != result.sendable_stores.size() ||
+  if (!storage || storage->allocation.slots != stores.size() ||
       !std::holds_alternative<CapturedDepth>(storage->parent) ||
-      push.value >= graph.ops.size()) return;
+      push.value >= graph.ops.size()) return {};
   const auto& operation = graph.ops[push.value];
   if (!std::holds_alternative<PushSendableEnvironment>(operation.operation) ||
       !operation.result || graph.values[operation.result->value].first_use ||
-      !HasOrderedEffect(operation)) return;
-  if (!order->first || !std::holds_alternative<EntryEffect>(order->before[order->first->value])) return;
+      !HasOrderedEffect(operation)) return {};
+  if (!order->first || !std::holds_alternative<EntryEffect>(order->before[order->first->value])) return {};
   if (order->first != push) {
     if (!std::holds_alternative<ValueEnvironmentPush>(graph.ops[order->first->value].operation) ||
         order->after[order->first->value] != push ||
-        order->before[push.value] != EffectPredecessor{*order->first}) return;
+        order->before[push.value] != EffectPredecessor{*order->first}) return {};
   }
   for (const auto& exit : graph.exceptional_exits) {
     budget.Step();
-    if (exit.handler && (exit.op == push || exit.op == *order->first)) return;
+    if (exit.handler && (exit.op == push || exit.op == *order->first)) return {};
   }
   {
     // Effect order ignores catch arrivals. Traverse the original graph as
@@ -179,7 +185,7 @@ void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
       for (std::uint32_t i = 0; i < block.edge_count; ++i) {
         budget.Step();
         const auto target = graph.edges[block.first_edge.value + i].target;
-        if (target == entry || target == operation.block) return;
+        if (target == entry || target == operation.block) return {};
         if (seen[target.value]) continue;
         seen[target.value] = 1;
         pending[tail++] = target;
@@ -187,28 +193,89 @@ void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
     }
   }
   std::vector<std::uint8_t> slots, classes;
-  budget.Array(slots, result.sendable_stores.size());
+  budget.Array(slots, stores.size());
   budget.Array(classes, graph.ops.size());
-  for (const auto& store : result.sendable_stores) {
+  for (const auto& store : stores) {
     budget.Step();
     const auto& creation = graph.ops[store.creation.value];
     if (store.environment != allocation.environment || store.slot.value >= slots.size() ||
         slots[store.slot.value] || classes[store.creation.value] ||
         !order.Before(graph, push, creation.block, creation.order) ||
         order->before[store.store.value] != EffectPredecessor{store.creation} ||
-        order->after[store.creation.value] != store.store ||
-        (!result.owners.empty() && result.owners[store.store.value])) return;
+        order->after[store.creation.value] != store.store) return {};
     slots[store.slot.value] = 1;
     classes[store.creation.value] = 1;
   }
-  // Mark the class-owned writes only after the complete slot inventory passes.
+  return push;
+}
+
+void BindNativeModuleStorage(const analysis::ValueProgram& graph, analysis::OpId allocation,
+    ClassProjection& result, TreeCheckBudget& budget) {
+  // Source placement cannot steal a site already owned by a separate
+  // projection, even when its underlying Sendable slot was proved earlier.
+  if (!result.owners.empty()) for (const auto& store : result.sendable_stores) {
+    budget.Step();
+    if (result.owners[store.store.value]) return;
+  }
   if (result.owners.empty()) budget.Array(result.owners, graph.ops.size());
   for (const auto& store : result.sendable_stores) {
     budget.Step(); result.owners[store.store.value] = store.creation;
   }
-  result.sendable_allocation = push;
+  result.sendable_allocation = allocation;
 }
 }  // namespace
+
+std::variant<NativeModuleClassStorage, ClassInitializerError> NativeModuleClassStorage::Build(
+    const analysis::ValueProgram& graph, const analysis::ValueEnvironments& topology,
+    analysis::SemanticBudget budget) {
+  using Error = ClassInitializerError;
+  using Availability = analysis::ValueAvailabilityError;
+  if (!IsSendableTopology(graph, topology)) return Error::kInput;
+  const auto initial_work = budget.work;
+  try {
+    NativeModuleClassStorage result;
+    result.graph_ = &graph;
+    result.topology_ = &topology;
+    result.revision_ = graph.revision;
+    result.cfg_revision_ = graph.cfg_revision;
+    const auto step = [&](std::uint64_t work = 1) {
+      MethodTiming::Poll();
+      if (work > budget.work) throw Error::kWorkLimit;
+      budget.work -= work;
+    };
+    const auto admit = [&](std::size_t count, std::size_t width) {
+      if (count > budget.bytes / width) throw Error::kResourceLimit;
+      budget.bytes -= count * width;
+    };
+    FindSendableClassStores(graph, topology, budget, result.stores_, step, admit);
+    if (!result.stores_.empty()) {
+      auto built = BuildEffectOrder(graph, budget);
+      if (const auto* error = std::get_if<Availability>(&built)) {
+        if (*error == Availability::kResourceLimit) return Error::kResourceLimit;
+        if (*error == Availability::kWorkLimit) return Error::kWorkLimit;
+        return Error::kFlow;
+      }
+      const auto& order = std::get<EffectOrder>(built);
+      step(order.work);
+      admit(order.allocated_bytes, 1);
+      TreeCheckBudget checked(budget);
+      result.allocation_ = ProveNativeModuleStorage(graph, topology, order, result.stores_, checked);
+      step(checked.Work());
+    }
+    result.work_ = initial_work - budget.work;
+    return result;
+  } catch (Error error) { return error;
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+bool NativeModuleClassStorage::Matches(const analysis::ValueProgram& graph,
+    const analysis::ValueEnvironments& topology) const {
+  return graph_ == &graph && topology_ == &topology && revision_ == graph.revision &&
+      cfg_revision_ == graph.cfg_revision && IsSendableTopology(graph, topology);
+}
 
 std::variant<ClassPrivateInstallation, ClassInitializerError> ClassPrivateInstallation::Bind(
     const analysis::ValueProgram& graph, const ClassPrivateInstallationInput& request,
@@ -243,7 +310,8 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
     std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable,
     ClassStorageSource storage, const ClassInitializerCalls* checked_initializers,
-    std::span<const ClassPrivateInstallation> private_installations) {
+    std::span<const ClassPrivateInstallation> private_installations,
+    NativeModuleClassStorage* module_storage) {
   using namespace analysis;
   using Error = ClassInitializerError;
   const auto initial = budget;
@@ -255,12 +323,15 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const auto admit = [&](std::size_t n, std::size_t width) {
       require(n <= budget.bytes / width, Error::kResourceLimit); budget.bytes -= n * width;
     };
-    require(!sendable || (!graph.phases.empty() && sendable->space == ValueEnvironmentSpace::kSendableModule &&
-        sendable->revision == graph.revision && sendable->cfg_revision == graph.cfg_revision &&
-        sendable->flow.before.size() == graph.ops.size()));
+    require(!sendable || IsSendableTopology(graph, *sendable));
     ClassProjection result;
-    if (sendable)
+    if (module_storage) {
+      require(sendable && storage == ClassStorageSource::kModulePrologue && module_storage->Matches(graph, *sendable));
+      admit(module_storage->RetainedBytes(), 1);
+      result.sendable_stores = module_storage->TakeStores();
+    } else if (sendable) {
       FindSendableClassStores(graph, *sendable, budget, result.sendable_stores, step, admit);
+    }
     // Stored instance initializers are discovered from this same graph, so
     // every projection consumer sees them; class syntax must then print them.
     require(!checked_initializers || checked_initializers->Matches(graph));
@@ -282,7 +353,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { step(); return a < b; });
     const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
         !result.sendable_stores.empty();
-    const bool combined_order = native_storage || !requested.empty() || !instances.empty() ||
+    const bool combined_order = (native_storage && !module_storage) || !requested.empty() || !instances.empty() ||
         !private_installations.empty();
     EffectOrder order;
     auto member_result = ProjectClassDefinitions(graph, definitions, budget, self_order,
@@ -338,10 +409,12 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           owner = site.creation; result.prototypes.push_back(site.read);
         }
       }
-      if (native_storage && effects) {
+      if (native_storage && (effects || module_storage)) {
         TreeCheckBudget checked(budget);
         const auto capacity = result.owners.capacity();
-        ProjectNativeModuleStorage(graph, *sendable, *effects, result, checked);
+        const auto allocation = module_storage ? module_storage->Allocation()
+            : ProveNativeModuleStorage(graph, *sendable, *effects, result.sendable_stores, checked);
+        if (allocation) BindNativeModuleStorage(graph, *allocation, result, checked);
         step(checked.Work());
         admit(result.owners.capacity() - capacity, sizeof(std::optional<OpId>));
       }

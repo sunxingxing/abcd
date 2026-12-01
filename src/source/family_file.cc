@@ -15,10 +15,12 @@
 #include "class_self_deferred.h"
 #include "class_self_initialization_file.h"
 #include "creator_classes.h"
+#include "effect_order.h"
 #include "family_cells.h"
 #include "generator_completion.h"
 #include "module_aliases.h"
 #include "phased_capture_evaluation.h"
+#include "recovery_scratch.h"
 
 namespace abcd::source {
 namespace {
@@ -626,22 +628,50 @@ class FamilyReader {
     }
     return false;
   }
-  void PrepareClassProjection(FileFamilyMember& member, FamilyId id) {
+  void PrepareClassProjection(FileFamilyMember& member, FamilyId id) try {
     auto* phase = member.function.Phase();
+    const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
+    const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
+        phase && phase->IsModuleEntry() ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+    const auto* sendable = creator.SendableEnvironments();
+    std::optional<ScopedEffectOrder> order;
+    std::optional<NativeModuleClassStorage> module_storage;
+    std::optional<MethodTiming> timing;
+    if (storage == ClassStorageSource::kModulePrologue && sendable && !sendable->flow.allocations.empty() &&
+        IsModuleFamilyDestination(result_.destination) &&
+        !creator.Initializers().empty() && creator.Cells() && creator.Environments() &&
+        !sendable_slots_checked_ && SupportsModuleClassSlots(creator.Record())) {
+      // Self-order preparation reads initializer families. Qualify their
+      // Sendable inputs first, with the same storage and effect facts that the
+      // source class projection will consume on this unchanged graph.
+      timing.emplace(member.function.Method(), member.function.Elapsed());
+      order.emplace(creator.Graph(), bytes_);
+      Admit(order->Bytes(), 1);
+      auto read = NativeModuleClassStorage::Build(creator.Graph(), *sendable, Remaining());
+      if (const auto* error = std::get_if<ClassInitializerError>(&read)) Fail(*error);
+      module_storage.emplace(std::get<NativeModuleClassStorage>(std::move(read)));
+      Admit(module_storage->RetainedBytes(), 1);
+      Step(module_storage->Work());
+      QualifyModuleClassSlots(member, module_storage->Allocation());
+    }
     // Requirement readers schedule class edges through their own worklist.
     if (class_mode_ != FamilyClassMode::kRetainDescendants) {
       if (phase) SelfOrder(*phase, id);
       else SelfOrder(member.function.Normal(), id);
     }
-    const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
-    const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
-        phase && phase->IsModuleEntry() ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+    // The projection adopts the already-live store vector and charges it
+    // before its other allocations. Release the caller's copy of that charge.
+    if (module_storage) bytes_ += module_storage->RetainedBytes();
     auto projected = ProjectClassMembers(creator.Graph(), creator.Initializers(), Remaining(),
-        creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(), storage,
-        creator.InitializerFacts());
+        creator.Definitions(), creator.SelfOrder(), {}, sendable, storage,
+        creator.InitializerFacts(), {}, module_storage ? &*module_storage : nullptr);
+    if (order) { const auto bytes = order->Bytes(); order.reset(); bytes_ += bytes; }
     if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
     member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
     Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);
+    if (timing) timing->Finish();
+  } catch (const MethodTimeout& timeout) {
+    throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
   }
   bool SupportsModuleClassSlots(abc::EntityOffset record) const {
     if (!modules_) return false;
@@ -675,16 +705,26 @@ class FamilyReader {
     auto& root = result_.members.front();
     const auto* entry = root.function.Phase();
     const auto record_offset = index_.methods[position.value].owner_offset;
-    if (!entry || !entry->IsModuleEntry() || entry->Record() != record_offset) return nullptr;
-    sendable_slots_checked_ = true;
-    if (!SupportsModuleClassSlots(record_offset)) return nullptr;
-    MethodTiming timing(root.function.Method(), root.function.Elapsed());
+    if (!entry || !entry->IsModuleEntry() || entry->Record() != record_offset ||
+        !SupportsModuleClassSlots(record_offset)) return nullptr;
     // A hoisted function can be discovered before the first class barrier.
     // Both discovery orders borrow the same creator projection.
     if (!root.class_projection) PrepareClassProjection(root, FileFamily::kRoot);
-    if (!root.class_projection->sendable_allocation) return nullptr;
+    if (!sendable_slots_checked_) {
+      MethodTiming timing(root.function.Method(), root.function.Elapsed());
+      QualifyModuleClassSlots(root, root.class_projection->sendable_allocation);
+      timing.Finish();
+    }
+    return result_.sendable_slots ? &*result_.sendable_slots : nullptr;
+  } catch (const MethodTimeout& timeout) {
+    throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
+  }
+  void QualifyModuleClassSlots(const FileFamilyMember& root, std::optional<analysis::OpId> allocation) {
+    sendable_slots_checked_ = true;
+    if (!allocation) return;
+    const auto record_offset = root.function.Phase()->Record();
     const auto count = std::get<analysis::PushSendableEnvironment>(
-        root.function.Graph().ops[root.class_projection->sendable_allocation->value].operation).slots;
+        root.function.Graph().ops[allocation->value].operation).slots;
     // Shared records supply the same module object. Ordinary records may use
     // its clone; both must keep the original head (GenerateSendableFuncModule
     // and RuntimeCreateSharedClass in the pinned runtime).
@@ -695,9 +735,8 @@ class FamilyReader {
     const auto record = std::lower_bound(index_.records.begin(), index_.records.end(), record_offset,
         [](const auto& item, auto offset) { return item.offset < offset; });
     if (record == index_.records.end() || record->offset != record_offset ||
-        record->first_method > position.value ||
-        record->method_count > index_.methods.size() - record->first_method ||
-        position.value - record->first_method >= record->method_count) return nullptr;
+        record->first_method > index_.methods.size() ||
+        record->method_count > index_.methods.size() - record->first_method) return;
     const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
     SendableClassSlots::Census readers;
     Grow(readers.slots, count); readers.slots.resize(count);
@@ -712,9 +751,9 @@ class FamilyReader {
           sites_.HasOpenLiteralTargets(candidate.offset) ||
           (candidate.code && candidate.offset != root.function.Method() &&
            VisitsSendableStorage(candidate, SendableStorageAccess::kWrite, readers.slots, &reads_class_slot)))
-        return nullptr;
+        return;
       if (reads_class_slot) {
-        if (record->first_method + ordinal > UINT32_MAX) return nullptr;
+        if (record->first_method + ordinal > UINT32_MAX) return;
         AppendRoom(readers.methods);
         Step();
         readers.methods.push_back({static_cast<std::uint32_t>(record->first_method + ordinal)});
@@ -723,16 +762,20 @@ class FamilyReader {
         MethodTiming::Poll();
         Step(); const auto* site = sites_.At(id);
         if (!site || site->resolved.position.value >= index_.methods.size() ||
-            index_.methods[site->resolved.position.value].owner_offset != record->offset) return nullptr;
+            index_.methods[site->resolved.position.value].owner_offset != record->offset) return;
       }
     }
-    timing.Finish();
-    auto shared = std::allocate_shared<const SendableClassSlots::Census>(
-        ActiveAllocator<SendableClassSlots::Census>{bytes_}, std::move(readers));
-    result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
-    return &*result_.sendable_slots;
-  } catch (const MethodTimeout& timeout) {
-    throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
+    // This shared proof outlives the reader. Debit the real allocation now;
+    // destroying the census must not refund into the reader's stack ledger.
+    TreeCheckBudget admission(Remaining());
+    try {
+      auto shared = std::allocate_shared<const SendableClassSlots::Census>(
+          RecoveryAllocator<SendableClassSlots::Census>{admission}, std::move(readers));
+      Admit(admission.ActiveBytes(), 1);
+      result_.sendable_slots.emplace(SendableClassSlots{identity_, record->offset, count, std::move(shared)});
+    } catch (TreeStructureError) {
+      Fail(Error::kResourceLimit);
+    }
   }
   std::optional<FrameSlotRangeEvidence> FindCloseSlotRange(
       std::span<const CloseCaptureDemand> demands, CaptureCreation occurrence) {
@@ -985,7 +1028,8 @@ class FamilyReader {
     failure.class_self_initialization = ConsumeClassSelfInitialization(
         file_, header_, index_, lookup_, roles_, sites_, *class_sites_,
         parent, call, {*root_, result_.first_owner, {creator.value}},
-        left, {modules_, module_owner_, result_.destination, iterator_surface_, result_.lexical_bindings});
+        left, {modules_, module_owner_, result_.destination, iterator_surface_, result_.lexical_bindings,
+               result_.sendable_slots});
     if (!failure.class_self_initialization->recovery) return false;
     const auto& recovery = *failure.class_self_initialization->recovery;
     const auto* self = ClassCreator{parent}.Self(call.creation);

@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 类初始化子家族借用模块存储证明（2026-12-01）
+
+- **首个失败事实。** f0980/62553 的类静态初始化器 `62967` 创建异步闭包
+  `62739`。闭包在原始 PC 342 从本模块的 Sendable 头读取类，输入校验在工作
+  PC 345 报 `ExceptionInputError::kInternalValue`。模块存储和外部写入原本已有
+  证明，但家族先调用 `SelfOrder`，其后备输入读取尚拿不到这份证明。
+- **共用机制。** 模块入口先沿同一分相图核对原 Sendable 环境和类值写入，再用
+  原有记录范围普查排除其他头安装和槽写入。类自身绑定检查、初始化器子家族及
+  成员读取共享证据。最终类投影接收同一 store 向量，复用相同图和修订的效果顺序，
+  独立复核静态初始化、成员发射及源位置的归属。图、存储和方法时限沿用现有所有者。
+  共享普查证据在分配时计费，销毁不访问已结束的读取器账本。
+- **等价和反例。** SDK API 18/24 的 O0/O2 组覆盖静态和实例初始化闭包、普通
+  成员、async 异常区及先于类声明创建的读取闭包。20 个新增编译和 Node 行为
+  对照、两个额外槽写入反例通过。规模单测在 200、201、402 槽比较直接和移交
+  两条路线，另以同版本的另一图和环境证明验证跨输入复用仍拒绝。
+  Release 定向回归 8 项通过。
+- **8 worker 对照。** f0980 恢复 `TripleDesCryptVarKey.ets` 3,677 字节。
+  108 条记录中完整 97→98，仅结构 9，拒绝 2→1，原 97 份源码逐字节一致。
+  107 条非目标的 23 类阶段计数全部一致。目标完整恢复新增 34 次投影和 1 次打印，
+  与整文件的变化完全相同，关闭和端口求解不变。最终峰值 RSS 82,526,208 字节。
+  实际源码通过 TypeScript 语法及 SDK O0/O2 重编；Sendable 类环境和原并发加载集合
+  仍在，通知证明通过。未在带真实应用依赖的 Ark Taskpool 中执行。
+- **顺序。** f0980/67648 `EBDPXMLParserUtil` 是文件余下的一条拒绝。
+  方法 `67884` PC 94 的调用读取需要跨区域引用证明。
+
+[源码](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-class-storage8-verified/sources/@ifop/openplatformhsp/src/main/ets/com.icbc.ebdp.openplatform/security/TripleDesCryptVarKey.ets) ·
+[整文件统计](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-class-storage8-verified.log) ·
+[阶段归因](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-class-storage-attribution.log) ·
+[定向回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-class-init-final-ctest.log)
+
 ## 仓内动态语料 · 属性读取之前完成的选择保持原有归属（2026-12-01）
 
 - **首个失败事实。** record `1216561` 的异步方法 `1224194` 在 PC 725

@@ -215,6 +215,19 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
   const auto topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
   const auto projection = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
       &topology, ClassStorageSource::kModulePrologue));
+  auto storage = std::get<NativeModuleClassStorage>(NativeModuleClassStorage::Build(graph, topology, {}));
+  test::Check(storage.Allocation() == projection.sendable_allocation);
+  if (count == 1) {
+    const auto other_graph = graph;
+    const auto other_topology = std::get<ValueEnvironments>(BuildPhasedSendableEnvironments(graph));
+    test::Check(!storage.Matches(other_graph, topology) && !storage.Matches(graph, other_topology));
+    test::Check(std::get<ClassInitializerError>(ProjectClassMembers(other_graph, {}, {}, {}, nullptr, {},
+        &topology, ClassStorageSource::kModulePrologue, nullptr, {}, &storage)) == ClassInitializerError::kInput);
+  }
+  const auto reused = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, {}, nullptr, {},
+      &topology, ClassStorageSource::kModulePrologue, nullptr, {}, &storage));
+  test::Check(reused.owners == projection.owners && reused.sendable_stores == projection.sendable_stores &&
+      reused.sendable_allocation == projection.sendable_allocation);
   test::Check(projection.sendable_stores.size() == count);
   if (early_read) test::Check(!projection.sendable_allocation);
   else test::Check(projection.sendable_allocation == OpId{topology.flow.allocations.front().instruction});
