@@ -190,8 +190,12 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     admit(instances.size(), sizeof(OpId)); home_consumers.reserve(instances.size());
     for (const auto& instance : instances) { step(); home_consumers.push_back(instance.method); }
     std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { step(); return a < b; });
-    auto member_result =
-        ProjectClassDefinitions(graph, definitions, budget, self_order, home_consumers);
+    const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
+        !result.sendable_stores.empty();
+    const bool combined_order = native_storage || !requested.empty() || !instances.empty();
+    EffectOrder order;
+    auto member_result = ProjectClassDefinitions(graph, definitions, budget, self_order,
+        home_consumers, combined_order ? &order : nullptr);
     if (const auto* error = std::get_if<ClassDefinitionError>(&member_result)) {
       switch (*error) {
         case ClassDefinitionError::kInput: return Error::kInput;
@@ -205,8 +209,6 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     result.owners = std::move(member_projection.owners);
     result.prototypes = std::move(member_projection.prototypes);
     result.key_evaluations = std::move(member_projection.key_evaluations);
-    const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
-        !result.sendable_stores.empty();
     const auto finish = [&](const EffectOrder* effects = nullptr) {
       if (!prototype_reads.empty()) {
         auto discovered = FindClassPrototypeReads(graph, budget);
@@ -261,17 +263,20 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       result.work = initial.work - budget.work;
       return std::move(result);
     };
-    if (!native_storage && requested.empty() && instances.empty()) {
-      return finish();
+    if (!combined_order) return finish();
+    // Discovery and the independent installation check left their immutable
+    // order on this same graph. The combined corridor must not solve it again.
+    if (definitions.empty()) {
+      auto available = BuildEffectOrder(graph,budget);
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&available)) {
+        if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kFlow;
+      }
+      order = std::get<EffectOrder>(std::move(available));
+      step(order.work);
     }
-    const auto available = BuildEffectOrder(graph,budget);
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&available)) {
-      if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
-      if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
-      return Error::kFlow;
-    }
-    const auto& order = std::get<EffectOrder>(available);
-    admit(order.allocated_bytes, 1); step(order.work);
+    admit(order.allocated_bytes, 1);
     if (requested.empty() && instances.empty()) return finish(&order);
     if (!checked_initializers) discover();
     const auto& candidates = *checked_initializers;

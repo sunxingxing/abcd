@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 类成员安装共用效果顺序（2026-12-01）
+
+- **重复求解。** 成员重新发现、安装走廊和初始化器走廊各对同一原始值图
+  请求一次 `EffectOrder`。发现阶段将结果移交给安装走廊，只有后续存在实例或
+  静态初始化器、原生模块存储时才继续保留。两处独立的归属、执行顺序及观察
+  检查仍执行，对象成员复用同一次发现结果。没有新拓扑或邻接副本。
+- **定向回归。** 有静态初始化器的成员安装从 3 次求解降到 1 次，跨块与连续
+  安装在 200/201/400/800 个成员均通过。7 项 Release CTest 中 6 项通过。
+  `class_initializer_composition_source_test` 的 `computed` 夹具在 `a317fef4`
+  与候选都留下相同的树表达式拒绝链，测试仍期待旧语义诊断。
+- **仓内配对。** 只用 8 worker，对照保留的同配置导出。257 条记录清单一致，
+  246 份源码逐字节一致。汇总 `effect_order` 调用 7,658 → 7,378，
+  其余已记录阶段调用和校验计数一致。候选峰值 RSS 64,225,280 字节，
+  导出约 1.335 秒。效果顺序的累计线程 CPU 相近，两次导出在不同时间执行。
+- **`yocto-queue` 的下一项义务。** 在独立重编夹具里内联 `[Symbol.iterator]`，
+  O0/O2 与原始 ABC 的官方反汇编均确认：类帧分配、全局与属性读取、键转换、类创建、
+  描述符安装、保留初始化器、私有名安装及模块导出顺序一致。键读取、转换和安装
+  都在类帧清理区内。Ark Previewer 两个优化级别都匹配原记录的 Queue 夹具和
+  106 个扩展跟踪项。引擎仍从原位置保留 `INCOMPLETE`，完整发布需要把实际安装及
+  键输入接入已验证的类树和原始异常对应。
+
+[8 worker 对照](../../../artifacts/decompile/repo-dynamic-097-class-effect-order-8/compare.txt) ·
+[夹具基线拒绝](../../../artifacts/decompile/repo-dynamic-097-class-effect-order-8/computed-baseline.txt) ·
+[原始与 O0/O2 的安装对照](../../../artifacts/decompile/repo-dynamic-097-private-install-order/native-key.json)
+
 ## 外部动态语料 · f0975 按实际语法节点计费（2026-12-01）
 
 - **首个失败事实。** `performDelayedUpdate`（方法 `136292`）的表达式森林实际

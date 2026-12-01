@@ -3382,6 +3382,11 @@ ProjectClassMembers消费共同EffectOrder，原前驱身份加新增after的全
 本次额外核查并登记class_self及literal_class_fields的局部限制，未扩大旧
 fast path，也不宣称全仓每个条件已逐行迁移完成。验证及剩余gate见status。
 
+2026-12-01 补充：重新发现成员时生成的原始 `EffectOrder` 直接移交安装走廊，
+有初始化器或原生存储需要合并校验时，再移交同一结果。成员发现、效果排序和
+安装归属仍分别验证。带计算键的执行点排序以及不同投影或图版本的校验独立进行。
+没有新增类、对象或初始化器的源码准入条件。
+
 ### 2026-10-04：规则93，class self 私有初始化与捕获的跨块证明
 
 FindClassSelfStores复用共同EffectOrder：allocation支配creation，creation

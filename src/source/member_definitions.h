@@ -5,6 +5,7 @@
 #include <array>
 #include <span>
 namespace abcd::source {
+class EffectOrder;
 struct AccessorDefinition {
   std::optional<analysis::OpId> getter;
   std::optional<analysis::OpId> setter;
@@ -82,9 +83,10 @@ enum class DefinitionReceiver : std::uint8_t { kClass, kObject };
 // absence of observation, property order, capture correctness or source syntax.
 // Computed class sites retain the actual key use. Key conversion, collision
 // and source evaluation order are separate from method/home discovery.
+// Nonempty discovery can transfer its checked order for this same graph.
 [[nodiscard]] std::variant<MemberDefinitionSites, MemberDefinitionError>
 FindMemberDefinitions(const analysis::ValueProgram&, DefinitionReceiver,
-                      analysis::SemanticBudget = {});
+                      analysis::SemanticBudget = {}, EffectOrder* retained_order = nullptr);
 struct MemberDefinitionProjection {
   std::vector<std::optional<analysis::OpId>> owners;
   std::vector<analysis::OpId> prototypes;
