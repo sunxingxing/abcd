@@ -2,6 +2,7 @@
 
 #include "abcd/analysis/transparent_rethrow.h"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -13,6 +14,7 @@
 #include "class_tree_context.h"
 #include "function_context.h"
 #include "function_file.h"
+#include "environment_cleanup.h"
 #include "generator_completion.h"
 #include "cell_plan.h"
 #include "cell_lifetime.h"
@@ -186,6 +188,96 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
   } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
 }
 
+std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PreparePrivateKeyInput(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    abc::MethodPosition position, RouteInputIdentity identity, const FileFunction& parent,
+    std::size_t member_ordinal, const GlobalScope* scope, analysis::SemanticBudget allowance) {
+  try {
+    if (!parent.cleanup || !parent.record_prefix_gap || parent.frame.parameters ||
+        position.value >= index.methods.size()) throw Error::kContext;
+    const auto& method = index.methods[position.value];
+    if (!method.code || parent.input.Identity() != identity || parent.input.Method() != method.offset ||
+        parent.input.Record() != method.owner_offset) throw Error::kContext;
+    const auto& gap = *parent.record_prefix_gap;
+    const auto& cleanup = parent.cleanup->Proof();
+    const auto* site = cleanup.PrivateNamesAt(gap.failed_pc);
+    if (!site || site->allocation_site != gap.begin) throw Error::kContext;
+    const auto members = cleanup.PrivateMemberCreationsAt(site->class_site);
+    if (member_ordinal >= members.size()) throw Error::kContext;
+    const auto* key = std::get_if<ComputedPrivateMemberKey>(&members[member_ordinal].key);
+    if (!key || !key->conversion ||
+        !(*key->conversion > site->allocation_site && *key->conversion < site->class_site))
+      throw Error::kContext;
+    const auto& raw = parent.cleanup->Original().instructions;
+    PreparationBudget budget(allowance);
+    const auto find = [&](abc::CodeOffset pc) {
+      return std::ranges::lower_bound(raw, pc, [&](auto left, auto right) {
+        budget.Step(1);
+        return left < right;
+      }, &abc::BodyInstruction::offset);
+    };
+    const auto begin = find(site->allocation_site);
+    const auto end = find(*key->conversion);
+    if (begin == raw.end() || end == raw.end() || begin->offset != site->allocation_site ||
+        end->offset != *key->conversion) throw Error::kBody;
+    const auto lifted = analysis::LiftSemanticInstruction(*end, header.profile, parent.frame.registers, &parent.frame);
+    const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
+    const auto* scalar = operation ? std::get_if<analysis::ScalarAssignment>(&operation->operation) : nullptr;
+    const auto* unary = scalar ? std::get_if<analysis::UnaryExpression>(&scalar->expression) : nullptr;
+    if (!unary || unary->op != analysis::UnaryOperator::kToPropertyKey ||
+        !std::holds_alternative<analysis::Accumulator>(unary->input)) throw Error::kBody;
+    // Projection begins with the original class-frame allocation. An external
+    // branch may enter only there. Before the single conversion, only verified
+    // cleanup handlers can leave by throwing; no earlier return can supply a
+    // different key. Closed input analysis separately refuses missing values.
+    for (const auto& instruction : raw) {
+      budget.Step(1);
+      MethodTiming::Poll();
+      const bool in = instruction.offset >= begin->offset && instruction.offset < end->offset;
+      if (in) {
+        const auto transfer = abc::GetControlTransfer(instruction.decoded.opcode);
+        if (!transfer || *transfer == abc::ControlTransfer::kReturn || *transfer == abc::ControlTransfer::kSuspend ||
+            (instruction.branch_target &&
+             (*instruction.branch_target < begin->offset || *instruction.branch_target > end->offset)))
+          throw Error::kBody;
+      } else if (instruction.branch_target && *instruction.branch_target > begin->offset &&
+                 *instruction.branch_target <= end->offset) {
+        throw Error::kBody;
+      }
+    }
+    const auto count = static_cast<std::size_t>(end - begin) + 1;
+    budget.Admit(count, sizeof(abc::BodyInstruction));
+    budget.Admit(1, sizeof(Storage));
+    abc::MethodBody body;
+    body.instructions.reserve(count);
+    budget.Admit(body.instructions.capacity() - count, sizeof(abc::BodyInstruction));
+    const auto rebase = [first = begin->offset](abc::CodeOffset pc) {
+      return abc::CodeOffset{pc.value - first.value};
+    };
+    for (auto instruction = begin; instruction != end; ++instruction) {
+      auto& copy = body.instructions.emplace_back(*instruction);
+      copy.offset = rebase(copy.offset);
+      if (copy.branch_target) copy.branch_target = rebase(*copy.branch_target);
+    }
+    body.instructions.push_back({.offset=rebase(end->offset),
+        .decoded={.opcode=abc::Opcode::kRETURN, .size=end->decoded.size, .accumulator_read=true}});
+    // Prepare owns the same projected arena from here and charges it once.
+    auto prepared = Prepare(file, header, index, std::make_unique<Storage>(Storage{
+        FunctionContext(EntryTreeContext{identity,position,method.offset,parent.frame}), {}, {}, {}}),
+        {allowance.bytes, budget.Remaining().work}, scope, {}, nullptr, std::move(body));
+    if (const auto* verified = std::get_if<VerifiedFunction>(&prepared)) {
+      const auto& abi = verified->Abi();
+      if (abi.receiver.operands || abi.receiver.references || abi.frame_receiver_reads || abi.frame_function_reads ||
+          abi.self_references || abi.callable != AbiObservation::kUnobserved ||
+          abi.new_target != AbiObservation::kUnobserved || abi.arguments != AbiObservation::kUnobserved)
+        throw Error::kAbi;
+    }
+    return prepared;
+  } catch (Error error) { return FunctionPrepareFailure{error, {}, {}};
+  } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}};
+  } catch (const std::length_error&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
+}
+
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PrepareCreated(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -210,7 +302,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     const abc::MetadataIndex& index, std::unique_ptr<Storage> storage,
     analysis::SemanticBudget allowance, const GlobalScope* scope,
     std::span<const analysis::PrivateFieldSite> private_fields,
-    const PrivateClassSignature* private_constructor) {
+    const PrivateClassSignature* private_constructor, std::optional<abc::MethodBody> projected_body) {
   std::optional<MethodRouteReceipt> receipt;
   try {
     PreparationBudget budget(allowance);
@@ -220,7 +312,9 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     budget.Admit(context->AllocatedBytes(), 1);
     budget.Step(context->Work());
     const auto& method = index.methods[context->Position().value];
-    auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.Remaining().bytes});
+    auto decoded = projected_body
+        ? std::variant<abc::MethodBody, abc::BodyFailure>{std::move(*projected_body)}
+        : abc::DecodeMethodBody(file, header.profile, *method.code, {budget.Remaining().bytes});
     auto* body = std::get_if<abc::MethodBody>(&decoded);
     if (!body) {
       const auto& failure = std::get<abc::BodyFailure>(decoded);
