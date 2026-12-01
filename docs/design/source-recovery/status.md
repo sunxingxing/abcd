@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 分相条件中的后续操作数归属（2026-12-01）
+
+- **首个失败和共性。** `PafSettingPage/3036126` 的异步方法
+  `initDeregisterServicePage/3042792` 在 `EvaluationError::kOwnership >
+  EvaluationObligation::kProjection` 拒绝。PC 153 的属性读取属于 PC 157
+  比较的右操作数，但条件前缀索引又把它交给 PC 160 的分支。前者沿左侧选择的
+  合流回放，已把这个读取安置在比较的正确操作数。独立编译的 O0/O2 属性读取、
+  嵌套读取及调用变体同样在发布时遇到双重归属。`&&` 和 `||` 的后续测试
+  曾先发布前缀，再试图发布同一操作的内联归属，同样拒绝。直接保存比较结果的
+  变体不生成外层分支，在修复前已完整。
+- **共用机制。** 分相选择计划复用 `LaterOperands` 核对的原始执行区间、
+  `UseId` 和异常路径。只有把操作收入已通过区间验证的组，且其内联根属于
+  当前测试，才移除重复的前缀归属。原头部和条件链中的后续测试使用同一规则，
+  并用已有组依赖撤回失效的组合。发现和复验共享该归属，树验证仍独立校验原始
+  效果、求值顺序和控制路径。未增加图、邻接副本或求解器。
+- **等价和反例。** API 18 O0/O2 合计 800 组 Node 差分覆盖 `await` 的正常和
+  抛错路径、左右 getter、嵌套属性、方法接收者、短路、写入 setter 和局部 catch。
+  独立 catch 中先执行的读取保留原位置，跳过左分支时仍只执行必要的读取。
+  真实记录恢复出 84,260 字节源码并通过 Node 语法检查。真实 ABC 未在 Ark VM 运行。
+- **8 worker 对照。** 同一 ABC 的 2,944 条记录中，只有 `3036126` 转完整。
+  现有 2,814 完整、129 仅结构、1 拒绝。此前的 2,813 份源码逐字节一致。
+  整包耗时 35.83 → 37.83 秒，峰值 RSS 277,921,792 → 270,778,368 字节。
+  投影构建 +995、求值 +119，关闭入口、关闭求解和完成端口次数不变。23 个
+  阶段的计数变化和单独恢复这条记录的增量完全一致。下一条拒绝为
+  `CardSkillComponent/3702974`。证据在 `artifacts/decompile/repo-dynamic-3036126-witness/`
+  的 `suffix-summary.json`、`trace-owner-placement.log`、`fixtures-suffix-before.log`、
+  `fixtures/chained-probe.log`、`isolated-baseline.log`、`isolated-candidate.log`、
+  `predicate-suffix-ctest.log`。
+- **相邻回归。** 新增夹具和 13 项相邻测试通过。其中 `isa_phased_selections_source_test`
+  以当前 Release 二进制直接运行原测试，避开脚本固定的旧构建路径。
+  `phase_reference_test` 的 `std::bad_variant_access` 在重新链接原实现的基线上
+  同样复现。见 `neighbor-ctest.log`、`isa-phased-selections.log` 和
+  `phase-reference-baseline.log`。
+
 ## 仓内动态语料 · 数组解构的成员写入（2026-12-01）
 
 - **首个失败和共性。** `CVShapeElement/2865907` 的 `changeColors`（方法
