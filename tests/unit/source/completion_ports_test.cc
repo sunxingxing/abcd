@@ -199,21 +199,20 @@ int main(int argc, char** argv) {
           phased.Graph(), frozen.input, frozen.regions, frozen.control, {0, 1}, &frozen.ownership,
           TryExitMode::kSingleContinuation)));
       if (frozen.ownership.Summary().completion_ports) {
+        const auto& checked = frozen.ownership.CheckedEvaluation();
+        Check(checked && checked->allocated_bytes <= phased.AllocatedBytes());
         EvaluationPlan evaluation;
-        SemanticBudget evaluation_budget;
-        std::shared_ptr<const ForOfEvaluationPlan> reuse;
-        Check(!BuildForOfEvaluation(phased.Graph(), frozen, evaluation, evaluation_budget, &reuse));
-        Check(reuse && evaluation.for_of == reuse);
-        Check(Take<std::uint64_t>(VerifyForOfEvaluationPlan(phased.Graph(), frozen, *reuse, {0, 1})) == 1);
-        EvaluationPlan retry;
-        SemanticBudget retry_budget{reuse->allocated_bytes, 1};
-        Check(!BuildForOfEvaluation(phased.Graph(), frozen, retry, retry_budget, &reuse));
-        Check(retry.for_of == evaluation.for_of && retry_budget.bytes == 0);
-        const ForOfEvaluationInput proposal{frozen.body, frozen.input, frozen.regions, frozen.control,
-            frozen.ownership, frozen.contract};
-        Check(std::holds_alternative<ForOfIterationFailure>(
-            VerifyForOfEvaluationPlan(phased.Graph(), proposal, *reuse, {0, 1})));
-        auto changed = *reuse;
+        SemanticBudget borrow{0, 1};
+        Check(!BuildForOfEvaluation(phased.Graph(), frozen, evaluation, borrow, nullptr));
+        Check(evaluation.for_of == checked && borrow.bytes == 0 && borrow.work == 0);
+        Check(Take<std::uint64_t>(VerifyForOfEvaluationPlan(phased.Graph(), frozen, *checked, {0, 1})) == 1);
+        for (const auto* control : {&frozen.control, &copied_control}) {
+          const ForOfEvaluationInput proposal{frozen.body, frozen.input, frozen.regions, *control,
+              frozen.ownership, frozen.contract};
+          Check(std::holds_alternative<ForOfIterationFailure>(
+              VerifyForOfEvaluationPlan(phased.Graph(), proposal, *checked, {0, 1})));
+        }
+        auto changed = *checked;
         changed.uses.clear();
         Check(std::holds_alternative<ForOfIterationFailure>(
             VerifyForOfEvaluationPlan(phased.Graph(), frozen, changed)));

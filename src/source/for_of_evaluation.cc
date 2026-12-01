@@ -355,9 +355,12 @@ class ForOfEvaluationPublication {
   }
   static bool Matches(const ValueProgram& graph, const ForOfEvaluationInput& input,
       const ForOfEvaluationPlan& plan) {
-    return plan.sealed_ == &plan && plan.graph_ == &graph && plan.control_ == &input.control &&
-        plan.ownership_ == &input.ownership &&
-        plan.completion_ports == input.ownership.Summary().completion_ports && Eligible(graph, input);
+    if (plan.sealed_ != &plan || plan.graph_ != &graph || plan.control_ != &input.control ||
+        plan.ownership_ != &input.ownership ||
+        plan.completion_ports != input.ownership.Summary().completion_ports) return false;
+    if (input.ownership.CheckedEvaluation().get() != &plan) return Eligible(graph, input);
+    return input.HasPreparedControl() && input.contract == input.ownership.Contract() &&
+        input.ownership.MatchesCheckedControl(input.body, graph, input.input, input.regions, input.control);
   }
   static std::shared_ptr<const ForOfEvaluationPlan> Publish(const ValueProgram& graph,
       const ForOfEvaluationInput& input, ForOfEvaluationPlan plan, std::size_t bytes, bool checked) {
@@ -414,6 +417,14 @@ std::optional<EvaluationFailure> BuildForOfEvaluation(const ValueProgram& graph,
     const ForOfEvaluationInput& input, EvaluationPlan& plan, SemanticBudget& left,
     std::shared_ptr<const ForOfEvaluationPlan>* reuse) {
   const auto* ports = input.ownership.Summary().completion_ports.get();
+  if (const auto& prepared = input.ownership.CheckedEvaluation();
+      prepared && ForOfEvaluationPublication::Matches(graph, input, *prepared)) {
+    if (!left.work) return EvaluationError::kWorkLimit;
+    --left.work;
+    // This allocation is charged to the PhasedBody that owns the receipt.
+    plan.for_of = prepared;
+    return {};
+  }
   if (reuse && *reuse && ForOfEvaluationPublication::Matches(graph, input, **reuse)) {
     if ((*reuse)->allocated_bytes > left.bytes) return EvaluationError::kResourceLimit;
     plan.for_of = *reuse;

@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_PROTOCOL_REGION_OWNERSHIP_H_
 #define ABCD_SOURCE_PROTOCOL_REGION_OWNERSHIP_H_
+#include <memory>
 #include <optional>
 
 #include "close_completion.h"
@@ -7,6 +8,7 @@
 namespace abcd::source {
 class PhasedBody;
 struct ExceptionControl;
+struct ForOfEvaluationPlan;
 // A summary is diagnostic data. Only independent original-flow verification
 // can mint ownership; one missing close prevents projection of the whole method.
 class VerifiedProtocolRegionOwnership {
@@ -20,6 +22,7 @@ class VerifiedProtocolRegionOwnership {
   abc::ProfileId Profile() const { return profile_; }
   SourceContract Contract() const { return contract_; }
   std::uint64_t VerificationWork() const { return verification_work_; }
+  const std::shared_ptr<const ForOfEvaluationPlan>& CheckedEvaluation() const { return checked_evaluation_; }
   // Only PhasedBody publishes the independently verified result against its
   // unchanged, owner-held input. Standalone callers still replay verification.
   bool MatchesPrepared(const abc::MethodBody&, const analysis::ValueProgram&,
@@ -84,6 +87,8 @@ class VerifiedProtocolRegionOwnership {
   BodyIdentity body_;
   InputIdentity input_;
   std::optional<ControlInput> checked_control_;
+  // Placement proof owned with the unchanged prepared control.
+  std::shared_ptr<const ForOfEvaluationPlan> checked_evaluation_;
   bool prepared_ = false;
   friend std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
