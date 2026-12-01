@@ -14,6 +14,7 @@
 #include "phase_evaluation.h"
 #include "call_plan.h"
 #include "module_evaluation.h"
+#include "numeric_update.h"
 #include "reference_arguments.h"
 #include <bit>
 #include <limits>
@@ -143,7 +144,7 @@ std::size_t Events(const ValueOp& op, const OpEvaluation& placement) {
   // main planner. A cell or module
   // guard belongs to its paired read, and a derived constructor's receiver
   // guard to the native `this` access it precedes.
-  if (placement.kind == EvaluationKind::kElidedPure ||
+  if (PostfixConstituent(placement.kind) || placement.kind == EvaluationKind::kElidedPure ||
       placement.kind == EvaluationKind::kCellGuard || placement.kind == EvaluationKind::kModuleGuard ||
       placement.kind == EvaluationKind::kReceiverGuard) return 0;
   if (std::holds_alternative<ValueModuleRead>(op.operation)) return 2;

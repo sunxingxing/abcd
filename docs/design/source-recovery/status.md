@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 普通成员调用内的后缀更新（2026-12-01）
+
+- **首个失败事实。** `f0980/67648` 的 `alertMsg`（方法 `67884`）在
+  PC 34 读取 `substring`，PC 42 转换旧值，PC 46 更新局部值，PC 52
+  计算第一个实参，条件实参结束后在 PC 94 使用原接收者调用。普通选择区间
+  已有正确的后缀更新放置，但把 PC 46 同时计为独立事件，隔断第一个实参的
+  ToNumeric，后续成员引用校验因原 getter 仍为跨区域根而拒绝。
+- **共用机制。** `PostfixConstituent` 让普通求值、独立求值验证和选择区间
+  复用相同的已证放置语义。原转换承担当次后缀表达式，私有更新、已吸收的
+  词法槽读写保留原流位置和结果观测，选择区间不重复计数。现有值身份、
+  转换到更新的必经和效果次序、选择区间及树级原始端口验证均保留。
+  没有新图、复制、求解或恢复重试。该修复仅涉及普通选择的事件计数，
+  分相调用继续由其原有验证负责。
+- **等价与反例。** API 18/24、SDK O0/O2 的 32 个独立编译变体从引用
+  拒绝转完整，覆盖命名和计算成员、递增与递减、普通及捕获的局部槽、
+  后续实参读取更新值、先评估条件及位于更新和条件之间的 getter。
+  另有 8 个对照在更新先于读取成员或没有更新时保持完整。行为测试比较
+  Number、BigInt、NaN、字符串转换，以及 getter 替换成员、不可调用值和
+  逐事件抛错。真实 `alertMsg` 通过 Node 语法检查和独立据原指令编写的
+  104 个日志行为对照。真实模块语法仅为 SDK 重编在临时副本去掉同名导出
+  标识符外的引号，O0/O2 重编通过。未运行依赖 HarmonyOS 模块的真实应用。
+- **正式构建与 8 worker 对照。** 基线为 `b81470bd` 的匹配 Release。
+  108 条记录中只改 `67648`，完整 98 → 99，9 条仅结构，拒绝 1 → 0。
+  原 98 份源码逐字节一致，新增 `EBDPXMLParserUtil.mjs` 3,673 字节，
+  SHA-256 为 `65c126624917fbdfa7a4d7162ba57a95a40791ca0cb38f249a0256b5f57d10cd`。
+  另外 107 条的 23 类阶段调用/验证次数一致，新增 40 次投影图可完全归因于
+  新获准的记录，关闭入口、关闭求解和完成端口计数一致。
+  整文件墙钟 2.278 → 2.278 秒，峰值 RSS 82,378,752 → 81,018,880 字节。
+  14 项 Release 定向测试全过。
+- **后续顺序。** 同一冻结工具复查 `f0981–f0988`，8 个 ABC 均无部分或拒绝
+  记录。下一条为 `f0989/65663 PCBatteryCharge`，方法 `66949` 的完整树
+  在叶符号打印处仍报 `TreePrintError::kUnsupportedContext`。
+
+[原指令](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-67884-instructions.log) ·
+[首个区间失败](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-67648-trace8.log) ·
+[行为回归](../../../tests/integration/short_circuit_reference_prefix.mjs) ·
+[8 worker 配对及归因](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-postfix-pair.json) ·
+[正式回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-postfix-final-ctest.log)
+
 ## 仓内动态语料 · 条件快照保留导入绑定的 TDZ 守卫（2026-12-01）
 
 - **首个失败事实。** record `1343237` 的方法 `1344339` 在 PC 32
