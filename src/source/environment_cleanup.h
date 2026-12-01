@@ -66,6 +66,21 @@ struct PrivateClassDirectUse {
 };
 // A missing allocation means the resolved slot could alias a local frame.
 using PrivateSlotUse = std::pair<std::optional<abc::CodeOffset>, std::uint16_t>;
+struct ResolvedCaptureRead {
+  PrivateSlotUse storage;
+  abc::CodeOffset creation;
+  analysis::CapturedDepth depth;
+  analysis::ExceptionNodeId before;
+};
+// Same original frame and slot, with one successful direct store at the
+// creation. This does not turn the live cell into a snapshot or prove writes
+// through closures, source visibility, or any later invocation.
+struct CaptureInitialization {
+  abc::CodeOffset creation;
+  analysis::CapturedSlot address;
+  abc::CodeOffset allocation;
+  abc::CodeOffset store;
+};
 struct PrivateNameDirectEffects {
   std::vector<PrivateSlotUse> accesses;
   std::vector<abc::CodeOffset> reinstalled_frames;
@@ -120,6 +135,7 @@ class EnvironmentCleanup {
   bool CapturesKeepNamesPrivate(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   bool EntryPreserves(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
+  std::span<const CaptureInitialization> CaptureInitializationsAt(abc::CodeOffset creation) const;
   std::span<const PrivateCaptureTarget> PrivateTargetsAt(abc::CodeOffset creation) const;
   std::span<const CapturedPrivateAccess> PrivateAccessesFor(abc::MethodPosition) const;
   std::span<const BufferedMemberOccurrence> BufferedMembersAt(abc::CodeOffset creation) const;
@@ -140,8 +156,8 @@ class EnvironmentCleanup {
       const analysis::EnvironmentFrames&, const CleanupCaptureContext&, analysis::SemanticBudget);
   PrivateNameDirectEffects direct_effects_;
   std::optional<std::vector<PrivateSlotUse>> captured_writes_;
-  using CapturedRead = std::pair<PrivateSlotUse, abc::CodeOffset>;
-  std::vector<CapturedRead> captured_reads_;
+  std::vector<ResolvedCaptureRead> captured_reads_;
+  std::vector<CaptureInitialization> capture_initializations_;
   std::vector<PrivateMemberCreation> private_members_;
   std::vector<PrivateCaptureTarget> private_targets_;
   std::vector<CapturedPrivateAccess> private_accesses_;

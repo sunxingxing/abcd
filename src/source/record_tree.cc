@@ -115,6 +115,81 @@ void AppendPrivateKeyInput(std::string& output, const corpus::AbcFile& file, con
   }
 }
 
+// Follow the original store through the checked working operation and cell
+// to the parent AST's actual declaration. A coincident slot number or name
+// carries no identity across the projection boundary.
+std::u16string_view PrefixCaptureName(const FileFunction& parent, const RecordPrefixGap& gap,
+    const ConstructedFunction& result, const CellPlan& cells, const CaptureInitialization& capture) {
+  if (capture.allocation >= gap.begin || capture.store >= gap.begin) return {};
+  const auto& graph = parent.values.graph;
+  const auto& instructions = parent.input.Input().instructions;
+  const auto store = std::ranges::lower_bound(instructions,capture.store,{},&analysis::SemanticInstruction::pc);
+  if (store == instructions.end() || store->pc != capture.store) return {};
+  const auto site = static_cast<std::size_t>(store - instructions.begin());
+  if (site >= graph.input.sites.size() || !graph.input.sites[site]) return {};
+  const auto op = graph.input.sites[site]->value;
+  if (op >= cells.operations.size() || !cells.operations[op] ||
+      op >= graph.ops.size() || !std::holds_alternative<analysis::ValueLexicalStore>(graph.ops[op].operation))
+    return {};
+  const auto cell = cells.operations[op]->value;
+  const auto& original = *result.flow->original;
+  if (cell >= cells.cells.size() || cell >= original.cells->bindings.size() ||
+      op >= original.operations.size() || !original.operations[op].write) return {};
+  const auto* local = std::get_if<AllocatedCell>(&cells.cells[cell].storage);
+  const auto& source = original.cells->bindings[cell];
+  const auto wrote_source = std::visit([&](auto site) {
+    const auto& definitions = [&]() -> const std::vector<std::optional<OriginalSourceDefinition>>& {
+      if constexpr (std::is_same_v<decltype(site),ExprId>) return original.definitions;
+      else return original.declarations;
+    }();
+    return site.value < definitions.size() && definitions[site.value] &&
+        definitions[site.value]->binding == source.binding;
+  }, *original.operations[op].write);
+  if (!wrote_source) return {};
+  if (!local || local->slot.value != capture.address.slot.value || local->allocation.value >= graph.ops.size() ||
+      !source.activation || source.activation->operation != local->allocation || !source.declaration ||
+      source.binding.value >= result.tree.symbols.size()) return {};
+  const auto& origin = graph.origins[graph.ops[local->allocation.value].origin.value];
+  if (origin.original.value_or(origin.pc) != capture.allocation) return {};
+  const auto& symbol = result.tree.symbols[source.binding.value];
+  if (symbol.kind != BindingKind::kLocal || symbol.name.value >= result.tree.names.size()) return {};
+  return result.tree.names[symbol.name.value];
+}
+
+void AppendPrefixCaptureBindings(std::string& output, const FileFunction& parent, const RecordPrefixGap& gap,
+    const ConstructedFunction& result, const CellPlan& cells, std::size_t limit) {
+  if (!limit || !parent.cleanup || !gap.class_signature || !result.flow ||
+      !result.flow->original || !result.flow->original->cells) return;
+  const auto& cleanup = parent.cleanup->Proof();
+  const auto klass = gap.class_signature->ClassSite();
+  const auto members = cleanup.PrivateMemberCreationsAt(klass);
+  if (members.size() >= limit / sizeof(abc::CodeOffset)) return;
+  std::vector<abc::CodeOffset> creations;
+  creations.reserve(members.size()+1);
+  creations.push_back(klass);
+  for (const auto& member : members) creations.push_back(member.creation);
+  std::ranges::sort(creations);
+  const auto duplicate = std::ranges::unique(creations);
+  creations.erase(duplicate.begin(),duplicate.end());
+  for (const auto creation : creations) {
+    for (const auto& capture : cleanup.CaptureInitializationsAt(creation)) {
+      MethodTiming::Poll();
+      const auto name = PrefixCaptureName(parent,gap,result,cells,capture);
+      if (!IsSourceIdentifier(name)) continue;
+      const auto heading = "// Outer capture at PC " + std::to_string(creation.value) +
+          ", depth " + std::to_string(capture.address.depth.value) +
+          ", slot " + std::to_string(capture.address.slot.value) +
+          " uses prefix store PC " + std::to_string(capture.store.value) + " (source binding ";
+      constexpr std::string_view ending = ")\n";
+      auto room = limit - output.size();
+      if (heading.size()+ending.size() > room || name.size() > room-heading.size()-ending.size()) return;
+      output.append(heading);
+      for (const auto unit : name) output.push_back(static_cast<char>(unit));
+      output.append(ending);
+    }
+  }
+}
+
 void AppendPrivateClassSignatures(std::string& output, std::string& bodies, const RecordPrefixGap& gap,
     const EnvironmentCleanup& cleanup, const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
@@ -493,7 +568,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       retain(function->allocated_bytes);
     }
     if (function) record_gap = function->record_prefix_gap.get();
-    std::string gap_notice;
+    std::string gap_notice, capture_notice;
     if (record_gap) {
       gap_notice = "/* INCOMPLETE record: omitted initializer PC " + std::to_string(record_gap->begin.value) +
           ".." + std::to_string(record_gap->end.value) + ". Unproved private name at PC " +
@@ -1036,6 +1111,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // missing realm/intrinsic bindings still fail their existing checks.
     const auto globals = VerifyTreeGlobals(result->tree, &class_scope, {budget.bytes});
     if (!std::holds_alternative<TreeGlobals>(globals)) return fail(Error::kValue);
+    if (record_gap && evaluation->cells && gap_notice.size() < budget.output.bytes) {
+      AppendPrefixCaptureBindings(capture_notice,*function,*record_gap,*result,evaluation->cells->cells,
+          std::min(budget.bytes/4,budget.output.bytes-gap_notice.size()));
+      if (!capture_notice.empty()) retain(capture_notice.capacity()+1);
+    }
     if (entry_tree_timing) entry_tree_timing->Finish();
     else timing.Finish();
     if (prepared_family) {
@@ -1454,6 +1534,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       if (record_gap) {
         if (gap_notice.size()>budget.output.bytes-*prelude_bytes) throw fail(Error::kOutputLimit);
+        if (capture_notice.size() <= budget.output.bytes-*prelude_bytes-gap_notice.size()) {
+          output << capture_notice;
+          *prelude_bytes += capture_notice.size();
+        }
         output << gap_notice;
         *prelude_bytes += gap_notice.size();
       }
