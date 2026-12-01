@@ -19,7 +19,6 @@ const programs = Object.fromEntries(Object.entries(subclasses).map(([key, member
   [key, `var library; class Reader { ${member} }\n`]));
 const guarded = 'let count = 0; class Reader extends before() { read() { return ++count; } } out = new Reader();';
 const refused = {
-  privateScope: ['class Reader { read() { return Reader; } }', 'TreePrintError', 0],
   userCatch: [`var out; try { ${guarded} } catch (error) { observe(error); }`, 'CleanupError', 1],
   userFinally: [`var out; try { ${guarded} } finally { observe(); }`, 'CleanupError', 4],
 };
@@ -31,6 +30,8 @@ const privatePrograms = {
   capturedSelf: 'var saved; { class Reader { read() { return Reader; } } saved = new Reader(); } probe.result = saved.read() === saved.constructor;',
   capturedTdz: 'var saved; { const reader = () => later; saved = reader; probe.result = saved(); let later = probe.right(); }',
   globalInitializer: 'const lexicalFence = probe.object.x += probe.flag ? probe.left() : probe.right();',
+  globalMutable: 'let lexicalFence = probe.object.x += probe.flag ? probe.left() : probe.right(); ++lexicalFence;',
+  classSelf: 'class Reader { read() { return Reader; } } const saved = new Reader(); const original = Reader; Reader = {}; probe.result = [saved.read() === original, original.name];',
 };
 
 function observePrivate(source, truth, fault, privateNames) {
@@ -53,7 +54,7 @@ function observePrivate(source, truth, fault, privateNames) {
     get flag() { return step('flag', truth); },
     before: () => step('before', 10), after: () => step('after', 20),
     left: () => step('left', 3), right: () => step('right', 4), sink: value => step('sink', value),
-    set result(value) { result = step('result', value); },
+    set result(value) { result = step('result', Array.isArray(value) ? Array.from(value) : value); },
   }});
   const run = text => {
     try { return vm.runInContext(text, env); }
@@ -61,7 +62,7 @@ function observePrivate(source, truth, fault, privateNames) {
   };
   const completion = run(source);
   for (const name of privateNames) assert.equal(run(`typeof ${name}`), 'undefined');
-  return {events, stored, result, completion, before: run('beforeFence'), after: run('afterFence')};
+  return {events, stored, result, completion, before: run('beforeFence'), after: run('afterFence'), lexical: run('lexicalFence')};
 }
 
 async function observe(text, name, fault) {
@@ -114,7 +115,7 @@ try {
       const out = join(scratch, label);
       execFileSync(compiler, ['--extension=js', `--target-api-version=${api}`,
         `--opt-level=${opt}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
       assert.equal(record.source_language, 'javascript-script', label);
@@ -143,15 +144,10 @@ try {
       const out = join(scratch, label);
       execFileSync(compiler, ['--extension=js', '--merge-abc', `--record-name=${name}`,
         `--target-api-version=${api}`, `--opt-level=${opt}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
       assert.equal(record.source_language, 'javascript-script', label);
-      if (name === 'globalInitializer') {
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_printing?.structure_error, 2, label); // TreeStructureError::kScope
-        continue;
-      }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record)}`);
       const recovered = readFileSync(join(out, record.source), 'utf8');
       const privateNames = [...recovered.matchAll(/\b(?:let|const) (\$[\w$]+)/g)].map(match => match[1]);
