@@ -104,15 +104,17 @@ bool OwnedGuard(const ValueProgram& graph, const EvaluationPlan& evaluation,
     const auto* check = std::get_if<ValueSuperCheck>(&graph.ops[id].operation);
     return check && check->kind == SuperCheckKind::kRequireInitialized;
   }
-  // The checked pair retains its throwing guard inside the same selected
-  // subtree. Never ignore arbitrary guards or a separately rooted module read.
+  // The checked pair keeps its throwing guard at the read's expression
+  // occurrence, including the assignment that initializes a predicate
+  // snapshot. Later observations of the snapshot do not repeat the guard.
   if (modules.peers.empty() || !modules.peers[id] ||
       evaluation.operations[id].kind != EvaluationKind::kModuleGuard ||
       !std::holds_alternative<ValueGuard>(graph.ops[id].operation)) return false;
   const auto read = modules.peers[id]->value;
   const auto kind = evaluation.operations[read].kind;
   return graph.ops[read].block == graph.ops[id].block &&
-      (kind == EvaluationKind::kInline || kind == EvaluationKind::kPhiInput);
+      (kind == EvaluationKind::kInline || kind == EvaluationKind::kPhiInput ||
+       kind == EvaluationKind::kPredicateSnapshot);
 }
 // The ControlPlan owns single-entry region membership. This structural summary
 // locates an arm's terminal; expression discovery separately closes its prefix.

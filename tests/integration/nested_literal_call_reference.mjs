@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -172,7 +172,99 @@ async function compareConstruction() {
   return comparisons;
 }
 
+async function loadModulePredicate(file) {
+  const dependency = join(dirname(file), 'dependency.mjs');
+  writeFileSync(dependency, `import {run} from ${JSON.stringify('./' + basename(file))};
+    function beforeInitialization(flag) {
+      const events = [];
+      const target = {get call() {
+        events.push('lookup');
+        return value => { events.push('invoke'); return value; };
+      }};
+      const probes = {get flag() { events.push('flag'); return flag; }, right() { return []; }};
+      try { return {value: run(target, probes), events}; }
+      catch (error) { return {tdz: error instanceof ReferenceError, events}; }
+    }
+    export const preInit = [beforeInitialization(false), beforeInitialization(true)];
+    export let device;
+    export function install(value) { device = value; }
+  `);
+  // Import the dependency first so run is installed in the cycle while the
+  // dependency's own let binding is still in its temporal dead zone.
+  const {install, preInit} = await import(pathToFileURL(dependency));
+  const {run} = await import(pathToFileURL(file));
+  return {run, install, preInit};
+}
+
+function observeModulePredicate({run, install}, flag, value, fault) {
+  const events = [];
+  const failure = new Error('sentinel');
+  const at = (event, result) => {
+    events.push(event);
+    if (event === fault) throw failure;
+    return result;
+  };
+  const target = {get call() {
+    return at('lookup', function (argument) {
+      assert.equal(this, target);
+      return at('invoke', argument);
+    });
+  }};
+  const probes = {
+    get flag() { return at('flag', flag); },
+    get fallback() { return at('fallback', {mode: 'on'}); },
+    left() { return at('left', ['left']); },
+    right() { return at('right', ['right']); },
+  };
+  install(value == null ? value : {get mode() { return at('mode', value); }});
+  try { return {value: run(target, probes), events}; }
+  catch (error) { return {fault: error === failure, events}; }
+}
+
+async function compareModulePredicateSnapshots() {
+  const variants = [
+    ['optional', 'device?.mode === "on"', '{kind: 1, params: []}', '{kind: 2, params: []}'],
+    ['nullish', '(device ?? probes.fallback).mode === "on"', '1', '2'],
+    ['effectful', 'device?.mode === "on"', '{params: probes.left()}', '{params: probes.right()}'],
+  ];
+  let comparisons = 0;
+  for (const [name, predicate, left, right] of variants) {
+    const folder = join(directory, 'module-predicate-' + name);
+    mkdirSync(folder);
+    const fixture = join(folder, 'reader.mjs');
+    writeFileSync(fixture, `import {device} from "./dependency.mjs";
+      export function run(target, probes) {
+        return target.call(probes.flag && ${predicate} ? ${left} : ${right});
+      }`);
+    const original = await loadModulePredicate(fixture);
+    assert.deepEqual(original.preInit[0].events, ['lookup', 'flag', 'invoke']);
+    assert.deepEqual(original.preInit[1], {tdz: true, events: ['lookup', 'flag']});
+    for (const level of [0, 2]) {
+      const output = join(folder, 'O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, fixture]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      const label = `${name}/O${level}`;
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = await loadModulePredicate(join(output, row.source));
+      assert.deepEqual(recovered.preInit, original.preInit, `${label}/TDZ`);
+      for (const flag of [false, true]) for (const value of [null, undefined, 'on', 'off']) {
+        for (const fault of ['', 'lookup', 'flag', 'mode', 'fallback', 'left', 'right', 'invoke']) {
+          assert.deepEqual(observeModulePredicate(recovered, flag, value, fault),
+            observeModulePredicate(original, flag, value, fault), `${label}/${flag}/${value}/${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const modulePredicates = await compareModulePredicateSnapshots();
   let comparisons = await compareConstruction();
   for (const [name, argument] of Object.entries(argumentsByShape)) {
     const awaited = name !== 'nativeChild';
@@ -211,6 +303,7 @@ try {
     }
   }
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
+  console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
