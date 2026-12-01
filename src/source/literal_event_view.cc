@@ -100,22 +100,24 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     parents[i] = *owner;
     if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
   }
+  const auto attach_guard = [&](OpId read, OpId guard) {
+    budget.Step();
+    Require(read.value < roles.size(), LiteralEventError::kCorrespondence);
+    if (!roles[read.value]) return;
+    valid(read); valid(guard);
+    Require(std::holds_alternative<ValueGuard>(graph.ops[guard.value].operation),
+            LiteralEventError::kCorrespondence);
+    if (roles[guard.value]) {
+      Require(roles[guard.value] == LiteralEventRole::kGuard && parents[guard.value] == read,
+              LiteralEventError::kOwnership);
+      return;
+    }
+    roles[guard.value] = LiteralEventRole::kGuard;
+    parents[guard.value] = read;
+  };
   if (evaluation) {
-    const auto attach_guard = [&](OpId read, OpId guard) {
-      budget.Step();
-      Require(read.value < roles.size(), LiteralEventError::kCorrespondence);
-      if (!roles[read.value]) return;
-      valid(read); valid(guard);
-      Require(std::holds_alternative<ValueGuard>(graph.ops[guard.value].operation),
-              LiteralEventError::kCorrespondence);
-      if (roles[guard.value]) {
-        Require(roles[guard.value] == LiteralEventRole::kGuard && parents[guard.value] == read,
-                LiteralEventError::kOwnership);
-        return;
-      }
-      roles[guard.value] = LiteralEventRole::kGuard;
-      parents[guard.value] = read;
-    };
+    Require(!evaluation->cells || evaluation->operations.size() == graph.ops.size(),
+        LiteralEventError::kCorrespondence);
     for (const auto& module : evaluation->modules) {
       budget.Step();
       if (module.pair.guard) attach_guard(module.pair.read, *module.pair.guard);
@@ -128,8 +130,17 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     std::size_t depth = 0, at = i;
     while (!state[at]) {
       budget.Step();
+      const OpId id{static_cast<std::uint32_t>(at)};
+      // An initialized lexical guard belongs to the same literal as its
+      // proved read. Keep its original phase and catch event in the census.
+      if (evaluation && evaluation->cells && evaluation->operations[at].kind == EvaluationKind::kCellGuard) {
+        if (const auto input = InitializedCellGuardInput(graph, *evaluation->cells, id)) {
+          const auto& read = std::get<OpResult>(graph.values[input->value].origin);
+          attach_guard(read.op, id);
+        }
+      }
       state[at] = 1;
-      stack[depth++] = OpId{static_cast<std::uint32_t>(at)};
+      stack[depth++] = id;
       if (!parents[at]) {
         if (roles[at] == LiteralEventRole::kAllocation)
           roots[at] = OpId{static_cast<std::uint32_t>(at)};
