@@ -5,6 +5,31 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 脚本词法初始化器保留私有前缀（2026-12-01）
+
+- **首个失败事实。** f0975 的内层类值在 PC 947 创建，PC 1048 首次提交给全局
+  const。`PlanScriptPrivateBlocks` 的私有绑定最后一次读取正好在全局声明的
+  初始化器。此前把该位置当作不可跨越的边界，拒绝已验证的类构造前缀。
+- **共用机制。** 复用原私有块和已验证的绑定使用区间，允许一个原生顶层 let/const
+  的初始化器拥有此前仍在同一段内的私有语句。保持声明所在的全局词法域和执行顺序，
+  在词法箭头中发射私有前缀并返回已核对的原始值。用已有语句归属核对 break/continue
+  不越界，名字规划使用实际返回位置。无新增控制图、重建或绑定求解。
+- **等价和反例。** Release 5 项通过。O0/O2 等变体累计 1,024 组 Node 行为比较，
+  包含分支实参、成员更新的 const/let、全局类绑定替换后的类自身捕获及运行时名字、
+  getter/写入异常、TDZ 和后续全局效果。原生测试保留跨另一全局声明的读取、无法
+  发射的全局提交、跨界跳转和 var 声明的拒绝。
+- **8 worker 对照。** 45 个文件的 398 份旧源码逐字节一致，目标外的 23 类阶段
+  计数一致。目标的 55 处初始化投影均越过原门。真实目标新到达 875 次
+  `PrepareSourceVariables`，独立候选约 0.946 秒，峰值 RSS 188,071,936 字节。
+- **后续。** record `98078` 仍拒绝。首个剩余事实是打印变量规划的
+  `m136103`、`kBindings > kResourceLimit`。隔离构建量到该次局部预算为
+  36,180 字节。主线合并验证命中同一方法和同一检查，但清单没有预算字节叶。
+
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-initializer-proof8-matched.log) ·
+[定向回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-initializer-shared-tests.log) ·
+[原生脚本行为](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-initializer-proof-node.log) ·
+[主线目标](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-initializer-current-main.log)
+
 ## 仓内动态语料 · 实例私有字段的类内打印（2026-12-01）
 
 - **首个失败事实。** SDK O0、O2 编译样本的实例初始化器已经生成带原类身份的

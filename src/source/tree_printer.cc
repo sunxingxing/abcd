@@ -807,6 +807,15 @@ class TreePrinter {
       for (std::size_t at = 0; at < Tree().statements.size(); ++at) {
         Step(); if (Initializers().omitted[at]) continue;
         const auto& statement = Tree().statements[at].statement;
+        if (script_body_ && ProgramBody() &&
+            script_private_.At({static_cast<std::uint32_t>(at)}) == ScriptPrivateBlocks::Placement::kInitializer) {
+          // This initializer is returned by the private scope. The common
+          // name planner must use its actual destination rather than
+          // expecting the global declaration to perform NamedEvaluation.
+          const auto expression = std::get<ExpressionStmt>(statement).expression;
+          push(*std::get<GlobalNameExpr>(Tree().expressions[expression.value].expression).value);
+          continue;
+        }
         if(const auto& completion=Initializers().declaration_completions[at]) {
           if(completion->evaluation)push(*completion->evaluation);
           continue;
@@ -882,16 +891,27 @@ class TreePrinter {
   bool ScriptPrivateBlock(BlockCursor at) {
     if (!script_body_ || !ProgramBody() || at.id != Tree().body ||
         script_block_ == script_private_.blocks.size()) return false;
-    const auto& block = script_private_.blocks[script_block_];
-    if (at.index == block.end) {
-      Run(Indent{at.depth});
-      Append("}\n");
-      ++script_block_;
-      return false;
+    const auto& ending = script_private_.blocks[script_block_];
+    if (at.index == ending.end) {
+      if (!ending.initializer) {
+        Run(Indent{at.depth});
+        Append("}\n");
+      }
+      if (++script_block_ == script_private_.blocks.size()) return false;
     }
+    const auto& block = script_private_.blocks[script_block_];
     if (at.index == block.begin) {
       Run(Indent{at.depth});
-      Append("{\n");
+      if (const auto expression = block.initializer) {
+        const auto& root = std::get<BlockStmt>(Tree().statements[at.id.value].statement);
+        const auto statement = Tree().children[root.first_child + block.end - 1];
+        const auto& global = std::get<GlobalNameExpr>(Tree().expressions[expression->value].expression);
+        Result().statements[statement.value].begin = written_;
+        BeginExpression(*expression);
+        Append(global.declaration == GlobalDeclaration::kConst ? "const " : "let ");
+        Identifier(Tree().names[global.name.value]);
+        Append(" = (() => {\n");
+      } else Append("{\n");
       for (; script_move_ < script_private_.declarations.size() &&
              script_private_.declarations[script_move_].block == block.begin; ++script_move_) {
         Step();
@@ -904,6 +924,19 @@ class TreePrinter {
       }
     }
     return at.index >= block.begin;
+  }
+  void PrintScriptInitializer(StmtId statement, ExprId expression, std::size_t depth) {
+    const auto& global = std::get<GlobalNameExpr>(Tree().expressions[expression.value].expression);
+    Run(Indent{depth + 1});
+    Append("return ");
+    const auto base = actions_.size();
+    Push(ExpressionOperand{*global.value, {ExpressionGrammar::kAssignmentValue}});
+    Drain(base);
+    Append(";\n");
+    Run(Indent{depth});
+    Append("})();\n");
+    Result().expressions[expression.value].end = written_;
+    Result().statements[statement.value].end = written_;
   }
   void CheckScriptBody() {
     const auto& tree=Tree();
@@ -3449,8 +3482,15 @@ class TreePrinter {
     const auto child = Tree().children[block.first_child + at.index];
     // A continuation program can own later siblings as well as descendants.
     // Its retained expression/transfer ranges must not be erased a second time.
-    if (script_body_ && ProgramBody() && at.id == Tree().body && !script_private_.moved.empty() &&
-        script_private_.moved[child.value]) return;
+    if (script_body_ && ProgramBody() && at.id == Tree().body) {
+      switch (script_private_.At(child)) {
+        case ScriptPrivateBlocks::Placement::kOriginal: break;
+        case ScriptPrivateBlocks::Placement::kRelocated: return;
+        case ScriptPrivateBlocks::Placement::kInitializer:
+          PrintScriptInitializer(child, *script_private_.blocks[script_block_].initializer, at.depth);
+          return;
+      }
+    }
     if(Nullish().Omission(child))return;
     if (const auto read = DiscardedInvocationRead(Tree(), child)) {
       Result().statements[child.value] = {written_, written_};

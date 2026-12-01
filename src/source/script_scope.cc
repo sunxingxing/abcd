@@ -472,10 +472,14 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
   RequireTree(!root.label && bindings.scope_uses.size() == tree.symbols.size(), Error::kScope);
   const auto before = budget.ActiveBytes();
   {
-    std::vector<std::optional<std::uint32_t>> owner, segments;
+    enum class PositionKind : std::uint8_t { kStatement, kInitializer, kDeclaration };
+    struct Position { std::uint32_t begin; PositionKind kind; };
+    struct End { std::uint32_t index; bool initializer; };
+    std::vector<std::optional<std::uint32_t>> owner;
+    std::vector<Position> segments;
     std::vector<std::optional<StmtId>> declarations;
     std::vector<StmtId> pending;
-    std::vector<std::uint32_t> ends;
+    std::vector<End> ends;
     budget.Array(owner, tree.statements.size());
     budget.Array(segments, children.size());
     budget.Array(declarations, tree.symbols.size());
@@ -487,8 +491,16 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       const auto id = children[i];
       const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
       const auto* global = statement ? std::get_if<GlobalNameExpr>(&tree.expressions[statement->expression.value].expression) : nullptr;
-      if (global && global->declaration != GlobalDeclaration::kNone) segment = i + 1;
-      else segments[i] = segment;
+      auto kind = PositionKind::kStatement;
+      if (global && global->declaration != GlobalDeclaration::kNone) {
+        const bool lexical = global->declaration == GlobalDeclaration::kLet ||
+            global->declaration == GlobalDeclaration::kConst;
+        const bool unchanged = !bindings.omitted[id.value] && !bindings.statement_values[id.value] &&
+            !bindings.declaration_values[id.value] && !bindings.declaration_completions[id.value];
+        kind = lexical && global->value && unchanged ? PositionKind::kInitializer : PositionKind::kDeclaration;
+      }
+      segments[i] = {segment, kind};
+      if (kind != PositionKind::kStatement) segment = i + 1;
       std::size_t count = 1;
       pending[0] = id;
       while (count) {
@@ -515,7 +527,13 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
         }
       }
     }
+    const auto place = [&](StmtId statement, ScriptPrivateBlocks::Placement where) {
+      if (result.placements.empty()) budget.Array(result.placements, tree.statements.size());
+      RequireTree(result.At(statement) == ScriptPrivateBlocks::Placement::kOriginal, Error::kScope);
+      result.placements[statement.value] = where;
+    };
     std::size_t moves = 0, groups = 0;
+    bool has_initializer = false;
     for (std::uint32_t i = 0; i < tree.symbols.size(); ++i) {
       budget.Step();
       if (!local({i})) continue;
@@ -531,9 +549,12 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
       const auto at = *owner[declaration->value];
       const auto first = use.first ? owner[use.first->value] : std::optional{at};
       const auto last = use.last ? owner[use.last->value] : std::optional{at};
-      RequireTree(first && last && segments[*first] && segments[*first] == segments[*last], Error::kScope);
-      const auto group = *segments[*first];
-      const bool stays = segments[at] == group;
+      RequireTree(first && last, Error::kScope);
+      const auto begin = segments[*first], end = segments[*last];
+      RequireTree(begin.kind != PositionKind::kDeclaration && end.kind != PositionKind::kDeclaration &&
+          begin.begin == end.begin, Error::kScope);
+      const auto group = begin.begin;
+      const bool stays = segments[at].begin == group && segments[at].kind == PositionKind::kStatement;
       if (!stays) {
         // Only an empty, unobserved declaration can move. This mirrors the
         // class-element printer's relocation of a proven private declaration.
@@ -541,13 +562,31 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
                     Error::kScope);
         if (result.declarations.empty()) {
           budget.Array(result.declarations, local_count);
-          budget.Array(result.moved, tree.statements.size());
         }
         result.declarations[moves++] = {group, *declaration};
-        result.moved[declaration->value] = 1;
+        place(*declaration, ScriptPrivateBlocks::Placement::kRelocated);
       }
-      groups += ends[group] == 0;
-      ends[group] = std::max(ends[group], std::max(*last, stays ? at : *first) + 1);
+      groups += ends[group].index == 0;
+      ends[group].index = std::max(ends[group].index, std::max(*last, stays ? at : *first) + 1);
+      ends[group].initializer |= end.kind == PositionKind::kInitializer;
+      has_initializer |= ends[group].initializer;
+    }
+    if (has_initializer) {
+      // A break/continue within an initializer must still target its same
+      // original statement. Borrow the ownership census already built above.
+      for (std::size_t i = 0; i < tree.statements.size(); ++i) {
+        budget.Step();
+        if (!owner[i]) continue;
+        const auto position = segments[*owner[i]];
+        if (!ends[position.begin].initializer) continue;
+        const auto& statement = tree.statements[i].statement;
+        const auto* broken = std::get_if<BreakStmt>(&statement);
+        const auto* continued = std::get_if<ContinueStmt>(&statement);
+        if (!broken && !continued) continue;
+        const auto target = broken ? broken->target : continued->target;
+        RequireTree(owner[target.value] && segments[*owner[target.value]].begin == position.begin,
+                    Error::kScope);
+      }
     }
     result.declarations.resize(moves);
     std::sort(result.declarations.begin(), result.declarations.end(), [&](const auto& a, const auto& b) {
@@ -558,11 +597,20 @@ ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree& tree,
     std::size_t next = 0;
     for (std::uint32_t i = 0; i < ends.size(); ++i) {
       budget.Step();
-      if (ends[i]) result.blocks[next++] = {i, ends[i]};
+      const auto end = ends[i];
+      if (!end.index) continue;
+      std::optional<ExprId> initializer;
+      if (end.initializer) {
+        const auto statement = children[end.index - 1];
+        initializer = std::get<ExpressionStmt>(tree.statements[statement.value].statement).expression;
+        place(statement, ScriptPrivateBlocks::Placement::kInitializer);
+      }
+      result.blocks[next++] = {i, end.index, initializer};
     }
   }
   const auto retained = result.blocks.capacity() * sizeof(ScriptPrivateBlock) +
-      result.declarations.capacity() * sizeof(ScriptPrivateDeclaration) + result.moved.capacity();
+      result.declarations.capacity() * sizeof(ScriptPrivateDeclaration) +
+      result.placements.capacity() * sizeof(ScriptPrivateBlocks::Placement);
   budget.Release(budget.ActiveBytes() - before - retained);
   return result;
 }

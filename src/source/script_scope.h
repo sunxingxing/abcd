@@ -50,18 +50,24 @@ std::variant<std::uint64_t, ScriptScopeError> VerifyScriptScope(
     analysis::SemanticBudget = {});
 struct ScriptPrivateBlock {
   std::uint32_t begin, end;  // Consecutive root child positions.
+  std::optional<ExprId> initializer;
 };
 struct ScriptPrivateDeclaration {
   std::uint32_t block;
   StmtId statement;
 };
 struct ScriptPrivateBlocks {
+  enum class Placement : std::uint8_t { kOriginal, kRelocated, kInitializer };
   std::vector<ScriptPrivateBlock> blocks;
   std::vector<ScriptPrivateDeclaration> declarations;
-  std::vector<std::uint8_t> moved;
+  Placement At(StmtId id) const {
+    return placements.empty() ? Placement::kOriginal : placements[id.value];
+  }
+  std::vector<Placement> placements;
 };
 // Consume the committed binding projection. New blocks have no original
-// control effects, and every original global declaration stays at script root.
+// control effects. A single lexical initializer can own the preceding private
+// statements when they produce its value and all transfers stay inside.
 ScriptPrivateBlocks PlanScriptPrivateBlocks(const FunctionTree&,
     const BindingInitializers&, TreeCheckBudget&);
 // The checked scope is sealed only after original event correspondence and

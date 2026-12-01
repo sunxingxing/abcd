@@ -1,4 +1,6 @@
 #include "../../../src/source/script_scope.h"
+#include "../../../src/source/binding_initializer.h"
+#include "../../../src/source/tree_checks.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -33,8 +35,61 @@ struct Fixture {
     graph.blocks.push_back({{0}, count, {0}, 0});
   }
 };
+
+void CheckInitializerScope() {
+  FunctionTree tree;
+  tree.body = {0};
+  tree.body_scope = {0};
+  tree.symbols.push_back({{0}, {0}, BindingKind::kCompilerTemporary,
+      DeclarationKind::kLet, NameEvidence::kSynthesized, TemporaryReason::kMultipleUses});
+  tree.expressions = {{SymbolExpr{{0}}, {}},
+      {GlobalNameExpr{{1}, ExprId{0}, GlobalOp::kInitConst, GlobalDeclaration::kConst}, {}}};
+  tree.statements = {{BlockStmt{{0}, 0, 4, {}}, {}},
+      {DeclarationStmt{{0}, {}}, {}}, {BlockStmt{{1}, 4, 1, LabelId{0}}, {}},
+      {ExpressionStmt{{1}}, {}}, {ExpressionStmt{{0}}, {}}, {BreakStmt{{2}}, {}}};
+  tree.children = {{1}, {2}, {3}, {4}, {5}};
+  BindingInitializers bindings;
+  bindings.scope_uses.push_back({StmtId{1}, StmtId{1}, StmtId{3}, false, true});
+  const auto statements = tree.statements.size();
+  bindings.omitted.resize(statements);
+  bindings.statement_values.resize(statements);
+  bindings.declaration_values.resize(statements);
+  bindings.declaration_completions.resize(statements);
+  bindings.statements.resize(statements);
+  bindings.storage.resize(tree.symbols.size());
+  bindings.aliases.resize(tree.symbols.size());
+  const auto verify = [&] {
+    TreeCheckBudget budget(SemanticBudget{});
+    return PlanScriptPrivateBlocks(tree, bindings, budget);
+  };
+  const auto refuse = [&] {
+    try {
+      (void)verify();
+      Check(false);
+    } catch (TreeStructureError error) {
+      Check(error == TreeStructureError::kScope);
+    }
+  };
+  const auto result = verify();
+  Check(result.blocks.size() == 1 && result.blocks.front().begin == 0 &&
+      result.blocks.front().end == 3 && result.blocks.front().initializer == ExprId{1} &&
+      result.At({3}) == ScriptPrivateBlocks::Placement::kInitializer);
+  auto& global = std::get<GlobalNameExpr>(tree.expressions[1].expression);
+  global.declaration = GlobalDeclaration::kVar;
+  refuse();
+  global.declaration = GlobalDeclaration::kConst;
+  bindings.scope_uses[0].last = StmtId{4};
+  refuse();
+  bindings.scope_uses[0].last = StmtId{3};
+  bindings.omitted[3] = 1;
+  refuse();
+  bindings.omitted[3] = 0;
+  std::get<BreakStmt>(tree.statements[5].statement).target = {0};
+  refuse();
+}
 }  // namespace
 int main() {
+  CheckInitializerScope();
   // The entry effect precedes a store even when its operation ID is greater:
   // first-store admission must use original edges, never physical op order.
   Fixture reordered(1);

@@ -128,6 +128,16 @@ site of every closure that captures it using the verified cell census and
 expression ownership. A closure created in that range retains the private
 cell after the block exits. An incomplete census or unresolved creation site
 prevents block placement.
+When the final use is the initializer of the next native global `let` or
+`const`, that same range may be placed in a private lexical arrow. The
+original global declaration remains in the script, and the arrow returns the
+original operand at the end of the range. No statement crosses an intervening
+global declaration. A jump inside the range must still target an original
+statement inside it. The printer applies function and class name inference to
+the actual return expression. Hoisted globals retain the original boundary.
+The language scope census and binding projection already supply the declaration
+position and use range.
+
 An empty private declaration may move into the earlier part of the range
 containing every use. Its original declaration must precede the range, and
 the checked binding projection must prove that its only initializer is
