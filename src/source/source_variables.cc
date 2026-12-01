@@ -129,6 +129,17 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     RequireTree(nullish_storage<=result.nullish.allocated_bytes,TreeStructureError::kOwnership);
     budget.Release(result.nullish.allocated_bytes-nullish_storage);
     result.loops=consume(PlanLoopSyntax(tree,budget.Remaining(),&result.nullish));
+    const auto bytes = []<class T>(const std::vector<T>& values) {
+      return values.capacity() * sizeof(T);
+    };
+    // Keep the loop syntax, including completion meanings used by emission.
+    // Its walks, dependency indexes and work queues have already ended.
+    const auto& loops = result.loops;
+    const auto loop_storage = bytes(loops.meanings) + bytes(loops.conditions) +
+        bytes(loops.transitions) + bytes(loops.tail_starts) + bytes(loops.initializer_roots) +
+        bytes(loops.initializers) + bytes(loops.initializer_owners);
+    RequireTree(loop_storage <= loops.allocated_bytes, TreeStructureError::kOwnership);
+    budget.Release(loops.allocated_bytes - loop_storage);
     GeneratorInvocationSyntax invocation;
     if (tree.generator_method_entry && original)
       invocation = AnalyzeGeneratorInvocation(tree, *original, budget);
@@ -143,7 +154,7 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     std::vector<std::uint32_t>{}.swap(invocation.statement_roots);
     // The binding planner and its revision facts have been destroyed. Keep
     // its peak admission in Bytes(), but do not retain that scratch for every
-    // subsequent family member. Syntax storage remains conservatively charged.
+    // subsequent family member.
     const auto binding_storage=BindingStorage(result.bindings);
     RequireTree(binding_storage<=result.bindings.allocated_bytes,TreeStructureError::kOwnership);
     budget.Release(result.bindings.allocated_bytes-binding_storage);
@@ -155,7 +166,15 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     result.braces=BuildBracePlan(tree,result.bindings,result.nullish,result.loops,budget);
     // Publish the plan built against these immutable inputs. The comparison
     // verifier rebuilds the same plan for externally supplied proposals.
+    const auto before_readable = budget.ActiveBytes();
     result.readable=BuildReadableStatements(tree,result.bindings,result.nullish,result.loops,original,budget);
+    const auto& readable = result.readable;
+    const auto readable_storage = bytes(readable.guards) + bytes(readable.branches) +
+        bytes(readable.plain_breaks) + bytes(readable.omit_labels) + bytes(readable.omit_snapshots) +
+        bytes(readable.omit_continues) + bytes(readable.switch_values);
+    const auto readable_charge = budget.ActiveBytes() - before_readable;
+    RequireTree(readable_storage <= readable_charge, TreeStructureError::kOwnership);
+    budget.Release(readable_charge - readable_storage);
     result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,budget);
     result.readable_equalities=BuildReadableEqualityTargets(tree,result.bindings.replacements,budget);
     result.retained_bytes=budget.ActiveBytes();
