@@ -345,7 +345,10 @@ class TreePrinter {
       }
       AccessorPrefix(member->MemberKind());
       if (native_generator) Append("*");
-      Key(function_->Name());
+      if (const auto key = member->UnresolvedMemberKey()) {
+        if (private_fields_.empty()) throw Error::kUnsupportedContext;
+        Append("["); Append(UnresolvedMemberKeyName(*key)); Append("]");
+      } else Key(function_->Name());
     }
     Append("(");
     for (std::size_t i = 0; i < Tree().parameters.size(); ++i) {

@@ -70,13 +70,18 @@ struct PrivateNameDirectEffects {
   std::vector<PrivateSlotUse> accesses;
   std::vector<abc::CodeOffset> reinstalled_frames;
 };
+struct ComputedPrivateMemberKey {
+  // Original Commit of a uniquely identified ToPropertyKey value, when
+  // present. This is an origin fact, never a proof of moving the evaluation.
+  std::optional<abc::CodeOffset> conversion;
+};
 struct PrivateMemberCreation {
   abc::CodeOffset class_site;
   abc::CodeOffset creation;
   analysis::CapturedDepth class_depth;
   abc::PoolIndex prototype_key;
   abc::CodeOffset installation;
-  std::optional<abc::PoolIndex> member_key;
+  std::variant<std::monostate, abc::PoolIndex, ComputedPrivateMemberKey> key;
   abc::ClassMethodKind kind;
 };
 

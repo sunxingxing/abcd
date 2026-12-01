@@ -165,11 +165,14 @@ PrivateClassUses FindClassUses(
   const auto instruction = [&](ExceptionNodeId phase) -> const SemanticInstruction& {
     return flow.instructions[flow.nodes[phase.value].instruction.value];
   };
-  const auto string_key = [&](SsaValueId value) -> std::optional<abc::PoolIndex> {
+  const auto value_origin = [&](SsaValueId value) -> const SemanticInstruction* {
     const auto root = roots.roots[value.value];
     const auto producer = root ? defining_commit(*root) : std::nullopt;
-    if (!producer) return {};
-    const auto* text = std::get_if<StringLoad>(&instruction(*producer).operation);
+    return producer ? &instruction(*producer) : nullptr;
+  };
+  const auto string_key = [&](SsaValueId value) -> std::optional<abc::PoolIndex> {
+    const auto* origin = value_origin(value);
+    const auto* text = origin ? std::get_if<StringLoad>(&origin->operation) : nullptr;
     return text && text->kind == PoolTextKind::kString ? std::optional{text->value} : std::nullopt;
   };
   const auto class_commit = [&](SsaValueId value) -> std::optional<ExceptionNodeId> {
@@ -432,12 +435,23 @@ PrivateClassUses FindClassUses(
         const auto accessor = std::holds_alternative<DefineAccessor>(op);
         const auto kind = !accessor ? abc::ClassMethodKind::kOrdinary :
             read.ordinal == members->first ? abc::ClassMethodKind::kGetter : abc::ClassMethodKind::kSetter;
-        // Keep only a key established by the installation operand. A method's
-        // encoded name cannot stand in for an unknown computed key.
-        std::optional<abc::PoolIndex> key;
+        // The computed input belongs to this actual installation even when
+        // its evaluation cannot be kept in the partial entry. Names are only
+        // taken from the installation, never from its target method template.
+        std::variant<std::monostate, abc::PoolIndex, ComputedPrivateMemberKey> key;
         if (named) key = named->name;
-        else if (accessor && compatible_members()) key = string_key(args[1].value);
-        else if (std::holds_alternative<ComputedOwnWrite>(op)) key = string_key(args[1].value);
+        else if ((accessor && compatible_members()) || std::holds_alternative<ComputedOwnWrite>(op)) {
+          const auto* origin = value_origin(args[1].value);
+          const auto* text = origin ? std::get_if<StringLoad>(&origin->operation) : nullptr;
+          if (text && text->kind == PoolTextKind::kString) {
+            key = text->value;
+          } else {
+            const auto* scalar = origin ? std::get_if<ScalarAssignment>(&origin->operation) : nullptr;
+            const auto* unary = scalar ? std::get_if<UnaryExpression>(&scalar->expression) : nullptr;
+            key = ComputedPrivateMemberKey{
+                unary && unary->op == UnaryOperator::kToPropertyKey ? std::optional{origin->pc} : std::nullopt};
+          }
+        }
         quota.Append(result.members,PrivateMemberCreation{instruction(receiver.klass).pc,
             instruction(home.capture->creation).pc,home.capture->depth,receiver.key,
             instruction(observer).pc,key,kind});

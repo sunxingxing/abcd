@@ -2,9 +2,17 @@
 #define ABCD_SOURCE_MEMBER_KEY_H_
 
 #include <algorithm>
+#include <string>
 #include <string_view>
 
+#include "abcd/abc/method_body.h"
+
 namespace abcd::source {
+// Only a commented class fragment can require a caller-supplied key. A
+// getter and setter installed by the same operation refer to the same key.
+inline std::string UnresolvedMemberKeyName(abc::CodeOffset installation) {
+  return "$key" + std::to_string(installation.value);
+}
 enum class MemberKeySyntax { kIdentifier, kQuoted };
 // MemberExpression uses IdentifierName, not BindingIdentifier: keywords are
 // legal after '.'. This must not select class/object declaration syntax

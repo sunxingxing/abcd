@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · yocto-queue 计算键成员正文（2026-12-01）
+
+- **共性原因。** 类归属证明已确认 PC 108 在同一 `Queue.prototype` 安装方法
+  99109。部分发布以前只接受常量池字符串键，使独立可验证的方法体一并丢失。
+  O0/O2 编译夹具的动态 getter 触发同一限制。
+- **统一机制。** 沿用入口的原寄存器 SSA、原型归属及成员安装证明。记录安装
+  的实际键操作数，并在来源为唯一转换结果时保留 `ToPropertyKey` 的原位置。
+  同一个安装操作的 getter 和 setter 使用同一个键。部分源码的
+  `[$key108]() { … }` 要求外部已求值的键，正文继续使用已有方法、私有字段及
+  分相生成器校验。完整类的求值、作用域和异常验证保持独立。
+- **验证与边界。** 九项定向 CTest 通过。编译夹具分别给定字符串键和符号键，
+  重编译后核对访问器行为。真实类的七段正文提供实际键后，Ark O0/O2 各 93 项
+  与原 ABC 一致，其中十项检查迭代器、反射、提前关闭和读取次序。对原 ABC
+  另行替换全局 `Symbol`，观察到全局读取、`iterator` getter、字符串提示转换
+  各一次，最终安装替换符号，转换抛错则模块加载失败。键表达式的正式发布仍需
+  重建真实创建位置的效果顺序和异常边。`enqueue` 也仍有外层捕获缺口，
+  record `98993` 保持部分。
+- **性能及原有输出。** 1 和 8 worker 导出分别用时 2.384/1.258 秒，峰值 RSS
+  48,365,568/65,093,632 字节。245 份原完整源码逐字节一致，两种并发的
+  246 份输出及 257 条记录的状态一致。增量是一份此前省略的方法体、一次树
+  构建与两次源码投影。入口图、关闭求解和端口求解没有增加。验证限于目标样本
+  及定向夹具。
+
+[源码片段](../../../artifacts/decompile/repo-dynamic-097-computed-member-1/sources/yocto-queue/index.mjs) ·
+[已求值键的成员差分](../../../artifacts/decompile/repo-dynamic-097-computed-member-first/ark-computed-member-compare.json) ·
+[原 ABC 的键求值与异常](../../../artifacts/decompile/repo-dynamic-097-computed-member-first/original-key-effects.json) ·
+[配对导出](../../../artifacts/decompile/repo-dynamic-097-computed-member-1/compare.txt) ·
+[编译夹具](../../../tests/integration/private_record_prefix.py)
+
 ## 外部动态语料 · f0975 脚本根树的存活空间（2026-12-01）
 
 - **共性原因。** `UpdateElement`（方法 `123544`）只有 217 条原指令。进入独立的
