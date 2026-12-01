@@ -698,7 +698,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       quota.Step();
       const auto root = plan.aliases[i];
       if ((plan.for_in && plan.for_in->values[i]) || ForOfValue(plan,{static_cast<std::uint32_t>(i)})) {
-        Require(root == identities.canonical[i], Error::kOwnership);
+        // Iterator ownership supplies the raw equality; a different source root
+        // can only come from independently checked storage for that anchor. A
+        // raw fixed point must name itself, so it cannot validate its own alias.
+        const auto anchor = identities.canonical[i];
+        Require(root == (anchor.value == i ? anchor : plan.aliases[anchor.value]), Error::kOwnership);
         continue;
       }
       Require(root.value < graph.values.size() && plan.aliases[root.value] == root, Error::kOwnership);

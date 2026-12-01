@@ -144,6 +144,34 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     }
     const SemanticBudget budget{};
     ControlQuota q(budget);auto topology=ProjectProtocolControl(graph,plan,input,owner,q);
+    // Ordinary try composition keeps these original phase IDs, even when
+    // it inserts lexical ports. Exhaustion must still cut the same loop arc.
+    std::vector<std::optional<ControlNodeId>> phases(input.flow.nodes.size());
+    for (std::uint32_t n = 0; n < topology.mapping.units.size(); ++n) {
+      if (const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[n]))
+        phases[graph.phases[phase->block.value].input.value] = ControlNodeId{n};
+    }
+    std::size_t cuts = 0;
+    for (const auto& loop : owner.Summary().iterations) {
+      if (!loop.loop_header) continue;
+      const auto header = phases[loop.loop_header->value];
+      const auto source = phases[loop.exhausted.source.value];
+      test::Check(header && source);
+      const auto& block = topology.blocks[source->value];
+      bool exhausted = false;
+      for (std::uint32_t e = block.first_arc.value; e < block.first_arc.value + block.arc_count; ++e) {
+        const auto origin = topology.mapping.arcs[e].edge;
+        if (!origin || graph.edges[origin->value].successor != loop.exhausted.successor) continue;
+        const auto kind = topology.edges[e].kind;
+        test::Check(std::ranges::any_of(topology.loop_exit_constraints, [&](const auto& cut) {
+          return cut.header == header && cut.source == source && cut.kind == kind;
+        }));
+        exhausted = true;
+      }
+      test::Check(exhausted);
+      ++cuts;
+    }
+    test::Check(cuts == topology.loop_exit_constraints.size());
     SemanticBudget used{budget.bytes-q.Remaining().bytes,budget.work-q.RemainingWork()};
     if(ordinary_region!=control.regions.end()) {
       // Delegated loop discovery releases its scratch before returning the
