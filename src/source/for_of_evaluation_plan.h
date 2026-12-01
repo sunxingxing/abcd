@@ -3,6 +3,7 @@
 #include "for_of_events.h"
 namespace abcd::source {
 struct EvaluationPlan;
+struct ForOfEvaluationPlan;
 // Borrowed only for construction/verification. PhasedBody owns every referent.
 struct ForOfEvaluationInput {
   ForOfEvaluationInput(const abc::MethodBody& body, analysis::PhasedValueInput input,
@@ -17,15 +18,24 @@ struct ForOfEvaluationInput {
   SourceContract contract;
   bool HasPreparedControl() const { return prepared_control_ == &control; }
   bool MatchesTreeEvaluation(const analysis::ValueProgram& graph, const EvaluationPlan& plan) const {
-    return tree_graph_ == &graph && tree_evaluation_ == &plan;
+    return tree_evaluation_ == &plan && MatchesTreeGraph(graph);
+  }
+  bool MatchesTreeIteration(const analysis::ValueProgram& graph, const ForOfEvaluationPlan& plan) const {
+    return tree_iteration_ == &plan && MatchesTreeGraph(graph);
   }
  private:
   friend class PhasedBody;
   friend class FunctionTreeEvaluationCheck;
   const ExceptionControl* prepared_control_ = nullptr;
+  bool MatchesTreeGraph(const analysis::ValueProgram& graph) const {
+    return tree_graph_ == &graph && tree_revision_ == graph.revision && tree_cfg_revision_ == graph.cfg_revision;
+  }
   // The verified context is borrowed only inside one function-tree build.
   const analysis::ValueProgram* tree_graph_ = nullptr;
   const EvaluationPlan* tree_evaluation_ = nullptr;
+  const ForOfEvaluationPlan* tree_iteration_ = nullptr;
+  analysis::IrRevision tree_revision_{};
+  analysis::CfgRevision tree_cfg_revision_{};
 };
 struct ForOfUseDisposition {
   std::optional<IteratorProtocolId> protocol;

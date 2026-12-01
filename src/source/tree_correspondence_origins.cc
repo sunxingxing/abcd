@@ -1,7 +1,5 @@
-#include "iterator_continuation.h"
 #include "carried_declarations.h"
 #include "environment_renewal_binding.h"
-#include "phased_parameter_defaults.h"
 #include "tree_correspondence.h"
 
 namespace abcd::source {
@@ -20,22 +18,7 @@ bool SameSite(const Origin& tree, const analysis::ValueOrigin& input) {
 }  // namespace
 
 void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const FunctionTree& tree, const TreeFlow& flow, TreeCheckBudget& budget, const OriginalFlow& original, const ForOfEvaluationInput* iteration) {
-  VerifyPhasedDefaultInput(graph, tree, budget);
-  if(iteration && iteration->control.single_pass) {
-    auto checked=VerifySinglePassScopes(iteration->body,graph,iteration->input,iteration->regions,
-        iteration->control,iteration->ownership,*iteration->control.single_pass,budget.Remaining());
-    if(const auto* f=std::get_if<SinglePassFailure>(&checked))throw f->kind==SinglePassError::kResourceLimit?TreeStructureError::kResourceLimit:f->kind==SinglePassError::kWorkLimit?TreeStructureError::kWorkLimit:TreeStructureError::kOwnership;
-    budget.Step(std::get<std::uint64_t>(checked));
-  }
-  if (iteration && iteration->control.continuations) {
-    auto checked = VerifyIteratorContinuations(iteration->body, graph, iteration->input,
-        iteration->regions, iteration->ownership, *iteration->control.continuations, budget.Remaining());
-    if (const auto* f = std::get_if<ForOfPlacementFailure>(&checked))
-      throw f->kind == ForOfPlacementError::kResourceLimit ? TreeStructureError::kResourceLimit :
-          f->kind == ForOfPlacementError::kWorkLimit ? TreeStructureError::kWorkLimit : TreeStructureError::kOwnership;
-    budget.Step(std::get<std::uint64_t>(checked));
-  }
+    const EvaluationPlan& evaluation, const FunctionTree& tree, const TreeFlow& flow, TreeCheckBudget& budget, const OriginalFlow& original) {
   RequireMeaning(tree.origins.size() >= graph.origins.size(), Error::kOrigin);
   for (std::size_t i = 0; i < graph.origins.size(); ++i) {
     budget.Step();

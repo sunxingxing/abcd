@@ -13,7 +13,9 @@ inline void RequireMeaning(bool condition, TreeSemanticError error) {
 void CheckTreeOperands(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     const TreeFlow& flow, ExpressionConstants constants, TreeCheckBudget& budget, OriginalFlow& original, const ForOfEvaluationInput* iteration = nullptr);
+// The preceding operand check has verified phased defaults, single-pass
+// scopes and iterator continuations against these unchanged inputs.
 void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
-    const EvaluationPlan& evaluation, const FunctionTree& tree, const TreeFlow& flow, TreeCheckBudget& budget, const OriginalFlow& original, const ForOfEvaluationInput* iteration = nullptr);
+    const EvaluationPlan& evaluation, const FunctionTree& tree, const TreeFlow& flow, TreeCheckBudget& budget, const OriginalFlow& original);
 }  // namespace abcd::source
 #endif

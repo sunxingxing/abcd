@@ -377,7 +377,10 @@ class ForOfEvaluationPublication {
 };
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvaluationPlan(
     const ValueProgram& g,const ForOfEvaluationInput& i,const ForOfEvaluationPlan& p,SemanticBudget budget){
-  if (ForOfEvaluationPublication::Matches(g, i, p)) {
+  // During one tree build the complete evaluation check already verified
+  // this exact iterator plan. Emission and lifetime validation still check
+  // their own placements without solving its original control again.
+  if (i.MatchesTreeIteration(g, p) || ForOfEvaluationPublication::Matches(g, i, p)) {
     if (!budget.work) return ForOfIterationFailure{Error::kWorkLimit};
     return std::uint64_t{1};
   }

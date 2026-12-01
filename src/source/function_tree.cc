@@ -45,12 +45,16 @@ class FunctionTreeEvaluationCheck {
       const EvaluationPlan& plan, analysis::SemanticBudget budget, ForOfEvaluationInput& input) {
     input.tree_graph_ = nullptr;
     input.tree_evaluation_ = nullptr;
+    input.tree_iteration_ = nullptr;
     auto checked = VerifyPhasedEvaluationPlan(graph, plan, budget, &input);
     if (std::holds_alternative<std::uint64_t>(checked)) {
       // The plan and its original graph stay immutable during expression and
       // statement assembly. Consumers still prove their own placements.
       input.tree_graph_ = &graph;
       input.tree_evaluation_ = &plan;
+      input.tree_iteration_ = plan.for_of.get();
+      input.tree_revision_ = graph.revision;
+      input.tree_cfg_revision_ = graph.cfg_revision;
     }
     return checked;
   }
