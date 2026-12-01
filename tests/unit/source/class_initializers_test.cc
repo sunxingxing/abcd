@@ -4,6 +4,7 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_members.h"
 #include "../../../src/source/instance_initialization.h"
+#include "../../../src/source/method_performance.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "abcd/analysis/value_import.h"
@@ -645,7 +646,18 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
       test::Check(calls.calls.empty()); return;
     }
     test::Check(calls.calls.size() == 1 && result.sites.size() == count);
-    const auto projected = ProjectClassMembers(graph, calls.calls, {}, result.sites);
+    const auto projected = [&] {
+      unsigned solves = 0;
+      MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+        if (sample.phase == MethodPhase::kEffectOrder) ++*static_cast<unsigned*>(state);
+      }, &solves);
+      auto projection = ProjectClassMembers(graph, calls.calls, {}, result.sites);
+      if (tail == StaticTail::kValid || tail == StaticTail::kSplit) {
+        std::cout << "installations=" << count << " order solves=" << solves << std::endl;
+        test::Check(solves == 1);
+      }
+      return projection;
+    }();
     if (tail == StaticTail::kBarrier || tail == StaticTail::kEscape) {
       test::Check(std::holds_alternative<ClassInitializerError>(projected)); return;
     }

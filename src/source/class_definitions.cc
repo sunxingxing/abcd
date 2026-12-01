@@ -9,7 +9,7 @@
 namespace abcd::source {
 static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMemberDefinitions(
     const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget,
-    const ClassInitializerCalls* checked_initializers) {
+    const ClassInitializerCalls* checked_initializers, EffectOrder* retained_order) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -205,9 +205,10 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
         if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
         return Error::kFlow;
       }
-      const auto& order = std::get<EffectOrder>(built);
+      auto& order = std::get<EffectOrder>(built);
       admit(order.allocated_bytes, 1); step(order.work);
       for (auto& site : result.sites) { step(); site.order = {order->position[site.definition.value]}; }
+      if (retained_order) *retained_order = std::move(order);
     }
     result.allocated_bytes = initial.bytes - budget.bytes; result.work = initial.work - budget.work;
     return result;
@@ -216,13 +217,14 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 std::variant<MemberDefinitionSites, MemberDefinitionError> FindMemberDefinitions(
-    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget) {
-  return DiscoverMemberDefinitions(graph, receiver, budget, nullptr);
+    const analysis::ValueProgram& graph, DefinitionReceiver receiver, analysis::SemanticBudget budget,
+    EffectOrder* retained_order) {
+  return DiscoverMemberDefinitions(graph, receiver, budget, nullptr, retained_order);
 }
 std::variant<ClassDefinitionSites, ClassDefinitionError> FindClassDefinitions(
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget,
     const ClassInitializerCalls* checked_initializers) {
-  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, budget, checked_initializers);
+  return DiscoverMemberDefinitions(graph, DefinitionReceiver::kClass, budget, checked_initializers, nullptr);
 }
 
 }

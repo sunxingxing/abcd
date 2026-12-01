@@ -32,11 +32,13 @@ using ClassDefinitionProjection = MemberDefinitionProjection;
 // Total O((blocks + edges) log blocks + uses log uses + values +
 //         (ops + sites) log(ops + sites + 1)),
 // including repeated definitions on the same class; no per-class CFG walks.
+// With nonempty sites, success can transfer the same order to a subsequent
+// check on the unchanged graph. The caller accounts for its storage.
 [[nodiscard]] std::variant<ClassDefinitionProjection, ClassDefinitionError>
 ProjectClassDefinitions(const analysis::ValueProgram&,
                         std::span<const ClassDefinitionSite>,
                         analysis::SemanticBudget = {},
                         const ClassSelfOrder* = nullptr,
-    std::span<const analysis::OpId> home_consumers = {});
+    std::span<const analysis::OpId> home_consumers = {}, EffectOrder* retained_order = nullptr);
 }
 #endif

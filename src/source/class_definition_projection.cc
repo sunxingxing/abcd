@@ -20,7 +20,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                         analysis::SemanticBudget budget,
                         const ClassSelfOrder* self_order,
                         std::span<const analysis::OpId> home_consumers,
-                        DefinitionReceiver receiver) {
+                        DefinitionReceiver receiver, EffectOrder* retained_order) {
   using namespace analysis;
   using Error = ClassDefinitionError;
   const auto initial = budget;
@@ -34,18 +34,12 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     };
     ClassDefinitionProjection result;
     if (requested.empty()) return result;
-    auto discovered = FindMemberDefinitions(graph, receiver, budget);
+    EffectOrder order;
+    auto discovered = FindMemberDefinitions(graph, receiver, budget, &order);
     if (const auto* error = std::get_if<Error>(&discovered)) return *error;
     const auto& candidates = std::get<ClassDefinitionSites>(discovered);
+    require(!candidates.sites.empty());
     admit(candidates.allocated_bytes, 1); step(candidates.work);
-    auto built = BuildEffectOrder(graph, budget);
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
-      if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
-      if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
-      return Error::kFlow;
-    }
-    const auto& order = std::get<EffectOrder>(built);
-    admit(order.allocated_bytes, 1); step(order.work);
     // Private member effects must form one identity-preserving predecessor
     // chain rooted at creation. Pure splits/joins/loops are transparent;
     // branch-skipped installs and intervening effects cannot join this chain.
@@ -425,6 +419,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         result.prototypes.capacity() * sizeof(OpId) +
         result.key_evaluations.capacity() * sizeof(ClassKeyEvaluation);
     result.work = initial.work - budget.work;
+    if (retained_order) *retained_order = std::move(order);
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
@@ -436,16 +431,16 @@ ProjectClassDefinitions(const analysis::ValueProgram& graph,
                         std::span<const ClassDefinitionSite> requested,
                         analysis::SemanticBudget budget,
                         const ClassSelfOrder* self_order,
-                        std::span<const analysis::OpId> home_consumers) {
+                        std::span<const analysis::OpId> home_consumers, EffectOrder* retained_order) {
   return ProjectDefinitions(graph, requested, budget, self_order, home_consumers,
-                            DefinitionReceiver::kClass);
+                            DefinitionReceiver::kClass, retained_order);
 }
 std::variant<MemberDefinitionProjection, MemberDefinitionError>
 ProjectObjectDefinitions(const analysis::ValueProgram& graph,
                          std::span<const MemberDefinitionSite> requested,
                          analysis::SemanticBudget budget) {
   return ProjectDefinitions(graph, requested, budget, nullptr, {},
-                            DefinitionReceiver::kObject);
+                            DefinitionReceiver::kObject, nullptr);
 }
 
 }
