@@ -445,13 +445,13 @@ static std::variant<std::uint64_t, CaptureTreeError> CheckClassSyntax(
               Error::kCreation);
     } else {
       const auto* defined = owner.ClassContext()->DefinedMember();
-      const auto* operation = defined ? std::get_if<analysis::OpId>(&defined->definition) : nullptr;
-      Require(operation && !owner.ClassContext()->Occurrence() && defined->function.creator == cells.parent &&
+      const auto* live = defined ? std::get_if<LiveClassMember>(&defined->definition) : nullptr;
+      Require(live && !owner.ClassContext()->Occurrence() && defined->function.creator == cells.parent &&
           cells.input.pc == defined->function.pc && cells.input.target == owner.Position(), Error::kCreation);
       step(std::bit_width(layout.definitions.size()) + 1);
-      const auto found = std::lower_bound(layout.definitions.begin(), layout.definitions.end(), *operation,
+      const auto found = std::lower_bound(layout.definitions.begin(), layout.definitions.end(), live->operation,
           [](const auto& definition, auto wanted) { return definition.site.definition < wanted; });
-      Require(found != layout.definitions.end() && found->site.definition == *operation &&
+      Require(found != layout.definitions.end() && found->site.definition == live->operation &&
           found->site.creation == creation && found->site.Method(defined->kind) == cells.creation &&
           defined->placement == (found->site.prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic), Error::kCreation);
     }

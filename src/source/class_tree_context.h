@@ -31,19 +31,24 @@ struct PrivateMemberInstallation {
   abc::CodeOffset class_site;
   std::optional<abc::CodeOffset> computed_key;
 };
+struct LiveClassMember {
+  analysis::OpId operation;
+  abc::CodeOffset class_site;
+  std::optional<analysis::CapturedDepth> private_depth;
+};
 struct ClassDefinedMember {
   analysis::FunctionCreationSite function;
   // An operation in the creator's live value graph, or an installation
   // retained by the cleanup proof after that graph has been released.
-  std::variant<analysis::OpId, PrivateMemberInstallation> definition;
+  std::variant<LiveClassMember, PrivateMemberInstallation> definition;
   abc::ClassPlacement placement;
   abc::ClassMethodKind kind;
   // The runtime name is assigned by installation. The method body has no
   // lexical binding for this key and the encoded name cannot print it.
   std::optional<analysis::UseId> computed_key;
   bool AtOperation(analysis::OpId op) const {
-    const auto* id = std::get_if<analysis::OpId>(&definition);
-    return id && *id == op;
+    const auto* live = std::get_if<LiveClassMember>(&definition);
+    return live && live->operation == op;
   }
 };
 struct ClassContextFailure {
@@ -110,9 +115,12 @@ class ClassTreeContext {
   [[nodiscard]] std::optional<std::pair<abc::EntityOffset, abc::CodeOffset>> PrivateFieldOwner() const {
     if (occurrence_) return std::pair{Site().creator, Site().pc};
     if (const auto* constructor = Constructor()) return std::pair{constructor->creator, constructor->pc};
-    if (const auto* member = DefinedMember())
+    if (const auto* member = DefinedMember()) {
       if (const auto* location = std::get_if<PrivateMemberInstallation>(&member->definition))
         return std::pair{member->function.creator, location->class_site};
+      const auto& live = std::get<LiveClassMember>(member->definition);
+      if (live.private_depth) return std::pair{member->function.creator, live.class_site};
+    }
     return std::nullopt;
   }
   const ClassDefinedMember* DefinedMember() const { return std::get_if<ClassDefinedMember>(&site_); }

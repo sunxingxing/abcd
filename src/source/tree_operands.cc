@@ -54,9 +54,6 @@ class OperandCheck {
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
         constants_(constants), budget_(budget), original_(original) {}
   void Run() {
-    // Scheduling can attach the installation to a class. Publishing its
-    // syntax still requires closing the private fields and members together.
-    RequireMeaning(PrivateInstallations(evaluation_).empty(), Error::kUnsupportedOperation);
     if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_, budget_);
     VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
     VerifyRenewalTopologyInput(graph_, budget_);
@@ -68,6 +65,7 @@ class OperandCheck {
     RequireMeaning(constants_.operations.size() == graph_.ops.size() &&
                    constants_.name_count <= tree_.names.size() &&
                    constants_.text_count <= tree_.texts.size(), Error::kConstant);
+    CheckPrivateClassInstallations();
     if (const auto* arrays = ArrayInitializations(evaluation_)) {
       // VerifyTreeFlow has checked this plan's array structure and ownership.
       // The operand phase independently verifies the pool facts it consumed.
@@ -1409,6 +1407,53 @@ class OperandCheck {
   }
 
  private:
+  void CheckPrivateClassInstallations() {
+    for (const auto& installation : PrivateInstallations(evaluation_)) {
+      budget_.Step();
+      const auto creation = installation.Creation();
+      const auto store = installation.Store();
+      const auto event = installation.Installation();
+      const auto& owners = evaluation_.class_projection.owners;
+      const auto& window = installation.FieldWindow();
+      RequireMeaning(installation.Matches(graph_) && window && !window->methods &&
+          !window->instance_brand && window->fields &&
+          creation.value < flow_.expressions.size() && flow_.expressions[creation.value] &&
+          store.value < owners.size() && owners[store.value] == creation &&
+          event.value < owners.size() && owners[event.value] == creation,
+          Error::kUnsupportedOperation);
+      const auto& klass = Node<ClassExpr>(*flow_.expressions[creation.value]);
+      const auto* definition = std::get_if<std::shared_ptr<const ClassTree>>(&constants_.operations[creation.value]);
+      RequireMeaning(definition && *definition && klass.definition == *definition &&
+          (*definition)->operation == creation, Error::kConstant);
+      const auto& tree = **definition;
+      // The unchanged layout can construct the parent's capture destinations.
+      // Its members become executable only after the record fills this object
+      // and checks the completed instance initializer against the same event.
+      if (!tree.constructor) {
+        RequireMeaning(!tree.instance_fields, Error::kConstant);
+        continue;
+      }
+      RequireMeaning(tree.BodiesPrepared() && tree.instance_fields, Error::kConstant);
+      const auto& fields = *tree.instance_fields;
+      const auto& occurrence = fields.context.InitializerSite();
+      const auto* site = fields.context.CreationSite();
+      const auto pc = tree.creation.original_pc.value_or(tree.creation.pc);
+      const auto method_id = fields.site.method;
+      RequireMeaning(method_id.value < owners.size() && owners[method_id.value] == creation &&
+          method_id.value < graph_.ops.size(), Error::kConstant);
+      const auto& method = graph_.ops[method_id.value];
+      const auto* created = std::get_if<analysis::ValueFunctionCreation>(&method.operation);
+      RequireMeaning(fields.site.creation == creation && fields.site.store == store &&
+          occurrence && occurrence->kind == ClassInitializerKind::kInstance &&
+          occurrence->creation == creation && occurrence->method == method_id &&
+          occurrence->private_class == pc && occurrence->private_field_count == window->fields &&
+          site && site->creator == tree_.method && created && site->creation.method == created->method &&
+          method.origin.value < graph_.origins.size() &&
+          site->pc == graph_.origins[method.origin.value].original.value_or(graph_.origins[method.origin.value].pc) &&
+          fields.Tree().identity == tree_.identity && fields.Tree().method == site->target &&
+          fields.Flow().original, Error::kConstant);
+    }
+  }
   std::vector<std::uint8_t> functions_seen_;
   void ConsumeFunction(analysis::OpId creation, std::uint32_t property, ExprId expression) {
     const auto key = std::pair(creation, property);

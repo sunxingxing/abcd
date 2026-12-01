@@ -394,7 +394,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names,
     RecordPrintDiagnostics* diagnostics, const HostOperationBindings* host, RecordSourceMode mode,
-    RecordPositionOutput position_output) {
+    RecordPositionOutput position_output, PrivateEntryAttempt* private_entry) {
   const auto record_limit=budget.bytes;
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
@@ -541,7 +541,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity,
           {budget.bytes}, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
-          class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings);
+          class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings,
+          nullptr, nullptr, private_entry);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
@@ -1813,8 +1814,23 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     const analysis::ClassMethodSites* classes, RecordPrintDiagnostics* diagnostics,
     const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput position_output) {
   bool proposed = false;
+  PrivateEntryAttempt private_entry;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output);
+      budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output,
+      mode == RecordSourceMode::kVerified && classes ? &private_entry : nullptr);
+  if (private_entry.selected && !std::holds_alternative<PrintedSource>(result)) {
+    const auto* refused = std::get_if<RouteRefusal>(&result);
+    const auto* failed = std::get_if<RecordProgramFailure>(&result);
+    if ((refused && refused->failure.method_timeout) ||
+        (failed && (failed->kind == RecordProgramError::kFileChanged || failed->kind == RecordProgramError::kRead)))
+      return result;
+    // The entry graph covered the entire original method. An independently
+    // verified prefix has a different boundary and cannot borrow its flow.
+    // The failed attempt has already released its graph before this retry.
+    proposed = false;
+    result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
+        budget, lookup, roles, functions, classes, true, proposed, diagnostics, host, mode, position_output, nullptr);
+  }
   if (!proposed || std::holds_alternative<PrintedSource>(result)) return result;
   // Metadata is a naming hint, not authority to capture a descendant's global.
   // A failed name-bearing tree is destroyed before this one bounded retry with
@@ -1829,7 +1845,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
   if (!retry) return result;
   bool unused = false;
   return BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      budget, lookup, roles, functions, classes, false, unused, diagnostics, host, mode, position_output);
+      budget, lookup, roles, functions, classes, false, unused, diagnostics, host, mode, position_output, nullptr);
 }
 
 }

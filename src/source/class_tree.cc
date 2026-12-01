@@ -783,7 +783,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       for (std::size_t i = 0; i < methods.size(); ++i) {
         if (!methods[i].operation) continue;
         auto prepared = preparation ? finish() : PreparedFamily::PrepareDefinedMember(file, header, index, lookup, roles,
-            functions, creator, definition.site.definition, methods[i].kind, identity, destination(), budget, recovery);
+            functions, creator, definition.site.definition, methods[i].kind, identity, destination(), budget, recovery,
+            private_class);
         if (auto gap = omission(prepared, [&] {
               return Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
                   roles, functions, creator, definition.site.definition, methods[i].kind, identity, budget));

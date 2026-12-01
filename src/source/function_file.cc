@@ -252,15 +252,19 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
     add(site.installation,{});
     if (site.retained_member) add(site.retained_member->creation,site.retained_member->class_depth);
     const auto proved = cleanup.PrivateClassUsesAt(site.class_site);
-    using MemberCapture = std::tuple<abc::PoolIndex,abc::CodeOffset,analysis::CapturedDepth>;
-    std::optional<MemberCapture> previous;
+    const auto members = cleanup.PrivateMemberCreationsAt(site.class_site);
     std::optional<abc::PoolIndex> last;
     bool prototype = false;
-    for (const auto& member : cleanup.PrivateMemberCreationsAt(site.class_site)) {
-      check.Step();
-      const auto capture = MemberCapture{member.prototype_key,member.creation,member.class_depth};
-      if (capture == previous) continue;
-      previous = capture;
+    for (auto current = members.begin(); current != members.end();) {
+      const auto& member = *current;
+      bool same_depth = true;
+      do {
+        check.Step();
+        same_depth &= member.class_depth == current->class_depth;
+        ++current;
+      } while (current != members.end() && current->prototype_key == member.prototype_key &&
+          current->creation == member.creation);
+      if (!same_depth) continue;
       if (last != member.prototype_key) {
         check.Step(std::bit_width(proved.size())+1);
         prototype = std::ranges::binary_search(proved,std::optional{member.prototype_key},{},
@@ -364,7 +368,8 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     analysis::SemanticBudget budget, const RecordModuleContext* modules, const FunctionContext* owner,
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
     const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
-    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields) {
+    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
+    PrivateEntryAttempt* private_entry) {
   using Error = FunctionFileError;
   try {
     auto bytes = budget.bytes;
@@ -433,8 +438,10 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,
           input_budget,owner,modules_input,globals,inherited,private_fields);
     };
-    auto proven = [&] {
-      if (!private_class_entry) return verify_input();
+    const auto try_private_entry = [&]() -> std::optional<decltype(verify_input())> {
+      const bool consider_full_entry = private_entry && module_cleanup && !owner && !modules_input && !inherited &&
+          !cleanup->Proof().PrivateNames().empty();
+      if (!private_class_entry && !consider_full_entry) return std::nullopt;
       // CleanupBody::Project detached only the verified cleanup handlers.
       // Bind the original private-name window before editing any instruction.
       TreeCheckBudget checked(input_budget);
@@ -449,13 +456,22 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         checked.Step(1 + candidate.direct_domains.size());
         const auto window = ReadPrivateNameWindow(
             file, header, index, method.offset, candidate, checked.Remaining());
-        if (window && proof.CapturesPreserve(candidate, *window) &&
-            proof.EntryPreserves(candidate, *window) && proof.CapturesKeepNamesPrivate(candidate, *window))
-          installations.push_back({candidate.installation, candidate.creation});
+        const bool bound = window && proof.CapturesPreserve(candidate, *window) &&
+            proof.EntryPreserves(candidate, *window) && proof.CapturesKeepNamesPrivate(candidate, *window);
+        if (!private_class_entry &&
+            (!bound || !candidate.retained_member || candidate.module_stores.empty() ||
+             !window->fields || window->methods || window->instance_brand))
+          return std::nullopt;
+        if (bound) installations.push_back({candidate.installation, candidate.creation});
       }
-      // Missing premises are diagnosed by the common lifter at their real
-      // instruction. This draft never falls back to a synthetic prefix.
+      if (consider_full_entry) private_entry->selected = true;
+      // Explicit probes still diagnose missing premises at their original
+      // instructions. Automatic admission requires every private site above.
       return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, checked.Remaining(), installations);
+    };
+    auto proven = [&] {
+      if (auto candidate = try_private_entry()) return std::move(*candidate);
+      return verify_input();
     }();
     std::optional<RecordPrefixGap> prefix;
     if (auto* error = std::get_if<FunctionInputFailure>(&proven)) {
@@ -469,7 +485,8 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         failure->work_units += method.code->instruction_bytes;
       }
       if (auto* failure = std::get_if<analysis::SemanticFailure>(&error->cause);
-          module_cleanup && !private_class_entry && failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
+          module_cleanup && !private_class_entry && (!private_entry || !private_entry->selected) &&
+          failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
         const auto window = site ? ReadPrivateNameWindow(file,header,index,method.offset,*site,{bytes,budget.work})
                                  : std::nullopt;

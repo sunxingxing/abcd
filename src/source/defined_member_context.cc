@@ -5,6 +5,7 @@
 #include "environment_cleanup.h"
 #include "abcd/abc/string_entity.h"
 #include <algorithm>
+#include <bit>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -148,10 +149,25 @@ ClassTreeContext::ResolveDefinedMember(
       if (const auto* error = std::get_if<ClassContextFailure>(&decoded)) throw *error;
       return std::get<std::u16string>(std::move(decoded));
     };
+    if (found->creation.value >= graph.ops.size() || graph.ops[found->creation.value].origin.value >= graph.origins.size())
+      return fail(Error::kSite);
+    const auto& class_origin = graph.origins[graph.ops[found->creation.value].origin.value];
+    LiveClassMember live{definition, class_origin.original.value_or(class_origin.pc), {}};
     if (found->prototype) {
       if (found->prototype->value >= graph.ops.size()) return fail(Error::kSite);
       const auto* prototype = std::get_if<analysis::ValueNamedRead>(&graph.ops[found->prototype->value].operation);
       if (!prototype || prototype->lookup != analysis::PropertyLookup::kObject || read(prototype->name) != u"prototype") return fail(Error::kName);
+      if (const auto* normal = creator.Normal(); normal && normal->cleanup) {
+        const auto& event = graph.ops[definition.value];
+        if (event.origin.value >= graph.origins.size()) return fail(Error::kSite);
+        const auto& installed = graph.origins[event.origin.value];
+        step(2 * (std::bit_width(creator.Instructions().size()) + 1));
+        const auto matches = normal->cleanup->Proof().PrivateMemberInstallationAt(live.class_site,
+            prototype->name, context.Site().pc, installed.original.value_or(installed.pc), kind);
+        // Identical placements with competing capture depths are not one
+        // recoverable class scope. The original phase proof owns this depth.
+        if (matches.size() == 1) live.private_depth = matches.front().class_depth;
+      }
     }
     const auto placement = found->prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic;
     std::u16string name;
@@ -164,7 +180,7 @@ ClassTreeContext::ResolveDefinedMember(
     ClassTreeContext result;
     result.identity_ = identity; result.position_ = context.Position(); result.frame_ = context.Frame();
     result.name_ = std::move(name); result.callable_ = context.Callable();
-    result.site_ = ClassDefinedMember{context.Site(), definition, placement, kind,
+    result.site_ = ClassDefinedMember{context.Site(), live, placement, kind,
         computed_key ? std::optional{computed_key->use} : std::nullopt};
     result.work_ = initial.work - budget.work;
     return result;

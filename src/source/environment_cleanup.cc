@@ -799,8 +799,8 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   quota.Step(class_uses.unresolved.size());
   direct_uses.assign(class_uses.unresolved.begin(),class_uses.unresolved.end());
   const auto member_key = [](const auto& member) {
-    return std::tuple(member.class_site,member.prototype_key,member.creation,member.class_depth.value,
-        member.installation,member.kind);
+    return std::tuple(member.class_site,member.prototype_key,member.creation,member.installation,
+        member.kind,member.class_depth.value);
   };
   std::ranges::sort(class_uses.members,ordered,member_key);
   const auto repeated_members = std::ranges::unique(class_uses.members,
@@ -1119,6 +1119,15 @@ bool EnvironmentCleanup::EntryPreserves(const PrivateNamePreparation& site, cons
 
 std::span<const PrivateMemberCreation> EnvironmentCleanup::PrivateMemberCreationsAt(abc::CodeOffset klass) const {
   return std::ranges::equal_range(private_members_,klass,{},&PrivateMemberCreation::class_site);
+}
+
+std::span<const PrivateMemberCreation> EnvironmentCleanup::PrivateMemberInstallationAt(
+    abc::CodeOffset klass, abc::PoolIndex prototype, abc::CodeOffset creation,
+    abc::CodeOffset installation, abc::ClassMethodKind kind) const {
+  return std::ranges::equal_range(private_members_, std::tuple(klass, prototype, creation, installation, kind),
+      {}, [](const auto& member) {
+        return std::tuple(member.class_site, member.prototype_key, member.creation, member.installation, member.kind);
+      });
 }
 
 std::span<const CaptureInitialization> EnvironmentCleanup::CaptureInitializationsAt(abc::CodeOffset creation) const {

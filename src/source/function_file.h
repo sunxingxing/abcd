@@ -82,6 +82,9 @@ enum class FunctionFileError : std::uint8_t {
 using FunctionFileFailure = std::variant<FunctionFileError, abc::BodyFailure,
     abc::MetadataError, abc::FrameError, FunctionInputFailure, FunctionValueFailure,
     ModuleReadFailure, CleanupFailure, InstanceInitializationError>;
+// Record-scoped selection. Only a proved full private entry can select it.
+// On a later refusal the record may retry using its existing prefix route.
+struct PrivateEntryAttempt { bool selected = false; };
 enum class FunctionBodyMode : std::uint8_t {
   kOriginal, kCleanupEntry, kSelectReceiverPhase,
   // Preserve all entry instructions with proved private installation premises.
@@ -105,7 +108,8 @@ enum class FunctionBodyMode : std::uint8_t {
     FunctionBodyMode body_mode = FunctionBodyMode::kOriginal,
     const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr,
     std::uint32_t instruction_count_hint = 0,
-    std::span<const analysis::PrivateFieldSite> private_fields = {});
+    std::span<const analysis::PrivateFieldSite> private_fields = {},
+    PrivateEntryAttempt* private_entry = nullptr);
 // A complete cleanup entry may pass these original class installation
 // identities to evaluation. Ownership and effect placement are checked by the
 // common class projection. No proof is minted for a truncated entry.

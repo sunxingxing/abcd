@@ -26,6 +26,7 @@ struct ClassInitializerOccurrence {
   // Set only by the original class and stored instance-initializer resolver.
   // This is the class creation PC, not the initializer method's creation PC.
   std::optional<abc::CodeOffset> private_class;
+  std::uint16_t private_field_count = 0;
 };
 }  // namespace abcd::source
 #endif

@@ -139,7 +139,8 @@ class PreparedFamily {
                        const analysis::FunctionCreationSites&, ClassCreator,
                        analysis::OpId, abc::ClassMethodKind, RouteInputIdentity,
                        FamilyDestination, analysis::SemanticBudget = {},
-                       RecoveryMode recovery = RecoveryMode::kCompleteOnly);
+                       RecoveryMode recovery = RecoveryMode::kCompleteOnly,
+                       const ClassPrivateInstallation* private_class = nullptr);
   // Preparation storage is already admitted. Returned cost covers this stage only.
   static std::variant<PreparedFamily, FamilyPrepareFailure> Finish(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
