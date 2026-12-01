@@ -619,6 +619,8 @@ if(BUILD_TESTING)
     add_test(NAME isa_environment_renewal_source_test COMMAND ${CMAKE_COMMAND} -E env
       "ABCD_STRUCTURE=$<TARGET_FILE:abc_structure>" ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_test.py)
+    add_test(NAME isa_phase_nested_callees_source_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/phase_nested_callees_test.py $<TARGET_FILE:abc_structure>)
     add_test(NAME isa_protected_conditions_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/protected_conditions_test.py)
     add_test(NAME isa_module_entry_try_source_test COMMAND ${Python3_EXECUTABLE}
