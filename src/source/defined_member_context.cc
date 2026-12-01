@@ -31,19 +31,23 @@ bool IsDefinedClassMemberName(std::u16string_view name, const CreationTreeContex
 
 std::optional<ClassTreeContext> ClassTreeContext::ResolvePrivateMember(
     const CreationTreeContext& context, const PrivateMemberCreation& member,
-    std::u16string name) {
+    std::optional<std::u16string> name) {
   constexpr auto placement = abc::ClassPlacement::kPrototype;
-  if (!member.member_key || context.Site().pc != member.creation ||
-      ValidateClassAccessorSignature(context, member.kind) ||
-      !IsDefinedClassMemberName(name, context, placement)) return std::nullopt;
+  if (context.Site().pc != member.creation || ValidateClassAccessorSignature(context, member.kind))
+    return std::nullopt;
+  const bool computed = std::holds_alternative<ComputedPrivateMemberKey>(member.key);
+  if (computed ? name.has_value() :
+      !std::holds_alternative<abc::PoolIndex>(member.key) || !name || !IsDefinedClassMemberName(*name, context, placement))
+    return std::nullopt;
   ClassTreeContext result;
   result.identity_ = context.Identity();
   result.position_ = context.Position();
   result.frame_ = context.Frame();
-  result.name_ = std::move(name);
+  if (name) result.name_ = std::move(*name);
   result.callable_ = context.Callable();
   result.site_ = ClassDefinedMember{context.Site(),
-      PrivateMemberInstallation{member.class_site}, placement, member.kind, {}};
+      PrivateMemberInstallation{member.class_site, computed ? std::optional{member.installation} : std::nullopt},
+      placement, member.kind, {}};
   result.work_ = context.Work();
   return result;
 }

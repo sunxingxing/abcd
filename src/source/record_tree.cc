@@ -105,9 +105,12 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     return;
   }
   const auto append_member = [&](std::u16string_view key, abc::ClassPlacement placement,
-                                 abc::ClassMethodKind kind, CallableKind callable, std::uint32_t count) {
+                                 abc::ClassMethodKind kind, CallableKind callable, std::uint32_t count,
+                                 const PrivateMemberCreation* installation = nullptr) {
     const auto line = output.size();
+    const auto* computed = installation ? std::get_if<ComputedPrivateMemberKey>(&installation->key) : nullptr;
     const auto print_key = [&] {
+      if (computed) return append("[") && append(UnresolvedMemberKeyName(installation->installation)) && append("]");
       if (IsSourceIdentifier(key)) {
         for (const auto unit : key) {
           const char ascii = static_cast<char>(unit);
@@ -126,13 +129,20 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       }
       return true;
     };
-    const bool complete = append("  ") &&
+    bool complete = append("  ") &&
         (placement != abc::ClassPlacement::kStatic || append("static ")) &&
         (!IsAsyncCallable(callable) || append("async ")) &&
         (!IsGeneratorCallable(callable) || append("*")) &&
         (kind != abc::ClassMethodKind::kGetter || append("get ")) &&
         (kind != abc::ClassMethodKind::kSetter || append("set ")) &&
         print_key() && parameters(count);
+    if (complete && computed) {
+      complete = append("    ") && append(UnresolvedMemberKeyName(installation->installation)) &&
+          append(": unresolved property key operand at installation PC ") &&
+          append(std::to_string(installation->installation.value)) &&
+          (!computed->conversion || (append(", ToPropertyKey at PC ") &&
+              append(std::to_string(computed->conversion->value)))) && append("\n");
+    }
     if (!complete) output.resize(line);
     return complete;
   };
@@ -213,7 +223,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   for (const auto& member : cleanup.PrivateMemberCreationsAt(signature.ClassSite())) {
     if (remaining.work == 0 || output.size()+bodies.size() >= limit) return;
     --remaining.work;
-    if (!member.member_key) continue;
+    if (std::holds_alternative<std::monostate>(member.key)) continue;
     remaining.bytes = limit-output.size()-bodies.size();
     if (checked_prototype != member.prototype_key) {
       checked_prototype = member.prototype_key;
@@ -235,14 +245,18 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       if (context->Frame().parameters != context->Site().creation.length.value ||
           context->AllocatedBytes() > remaining.bytes) continue;
       remaining.bytes -= context->AllocatedBytes();
-      auto decoded = ReadClassMemberKey(file,header,index,creator,*member.member_key,remaining);
-      auto* key = std::get_if<std::u16string>(&decoded);
-      if (!key) continue;
-      selected_member = ClassTreeContext::ResolvePrivateMember(*context,member,std::move(*key));
+      std::optional<std::u16string> name;
+      if (const auto* constant = std::get_if<abc::PoolIndex>(&member.key)) {
+        auto decoded = ReadClassMemberKey(file,header,index,creator,*constant,remaining);
+        auto* key = std::get_if<std::u16string>(&decoded);
+        if (!key) continue;
+        name.emplace(std::move(*key));
+      }
+      selected_member = ClassTreeContext::ResolvePrivateMember(*context,member,std::move(name));
     }
     if (!selected_member) continue;
     if (!append_member(selected_member->Name(),selected_member->Placement(),selected_member->MemberKind(),
-        selected_member->Callable(),selected_member->Frame().parameters)) return;
+        selected_member->Callable(),selected_member->Frame().parameters,&member)) return;
     append_body(member.creation,method,&*selected_member);
   }
 }

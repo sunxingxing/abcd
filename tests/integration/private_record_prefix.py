@@ -2,6 +2,7 @@
 """Verify only the published prefix of a module with unsupported private names."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -115,14 +116,21 @@ def check_member_fragments(source, original, work, level, variant):
             break
         members.append(line[3:])
     fragment = work / f"{original.stem}-fragment-{level}.mjs"
-    fragment.write_text("export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
+    key_binding = ""
+    if variant == "dynamic_key":
+        key = re.search(r"get \[(\$key\d+)\]", "".join(members)).group(1)
+        key_binding = f"const {key} = globalThis.resolvedMemberKey;\n"
+    fragment.write_text(key_binding + "export default class {\n  #field0 = 7;\n" + "".join(members) + "}\n", encoding="utf-8")
     subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}", "--record-name=fragment",
                     f"--output={fragment.with_suffix('.abc')}", str(fragment)], check=True, timeout=30)
     runner = """import {pathToFileURL} from 'node:url';
-const Class = (await import(pathToFileURL(process.argv[1]))).default;
 const variant = process.argv[2];
+const key = process.argv[3] === 'symbol' ? Symbol.for('chosen') : 'chosen';
+globalThis.memberKey = key;
+globalThis.resolvedMemberKey = key;
+const Class = (await import(pathToFileURL(process.argv[1]))).default;
 const own = variant === 'constructor' ? new Class(21) : new Class();
-const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, 'secret');
+const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, variant === 'dynamic_key' ? key : 'secret');
 const read = descriptor?.get ?? own.read;
 const trace = [read.call(own)];
 try { trace.push(read.call({})); } catch (error) { trace.push(error.name); }
@@ -145,10 +153,11 @@ if (variant === 'field_actions') {
 }
 console.log(JSON.stringify(trace));
 """
-    observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
-                                            variant], text=True, timeout=20)
-                    for path in (original, fragment)]
-    assert observations[0] == observations[1], observations
+    for key_form in ("string", "symbol") if variant == "dynamic_key" else ("string",):
+        observations = [subprocess.check_output(["node", "--input-type=module", "-e", runner, str(path),
+                                                variant, key_form], text=True, timeout=20)
+                        for path in (original, fragment)]
+        assert observations[0] == observations[1], observations
 
 
 def check_private_capture_slots(work):
@@ -242,8 +251,8 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             if name == "accessors":
                 assert "  set secret($arg0);" in contents, contents
             if name == "dynamic_key":
-                assert "  get " not in contents and "  [" not in contents, contents
-                assert "// get " not in contents, contents
+                assert re.search(r"// get \[\$key\d+\]\(\)", contents), contents
+                assert "unresolved property key operand" in contents, contents
             if name in {"same_receiver", "mixed_receiver"}:
                 expected = "  read($arg0, $arg1);" if name == "mixed_receiver" else "  read($arg0);"
                 assert expected in contents, contents
@@ -268,7 +277,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
             if name == "generator":
                 assert "// *items() {" in contents and "yield this.#field0" in contents, contents
             if name in {"closed", "field_actions", "getter", "getter_only", "accessors", "constructor",
-                        "phase_member", "generator"}:
+                        "phase_member", "generator", "dynamic_key"}:
                 assert "return this.#field0;" in contents, contents
                 check_member_fragments(contents, original, work, level, name)
             if name == "closed":

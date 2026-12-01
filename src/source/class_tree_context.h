@@ -29,6 +29,7 @@ struct ClassConstructorSite {
 };
 struct PrivateMemberInstallation {
   abc::CodeOffset class_site;
+  std::optional<abc::CodeOffset> computed_key;
 };
 struct ClassDefinedMember {
   analysis::FunctionCreationSite function;
@@ -99,7 +100,13 @@ class ClassTreeContext {
   // The record has checked the installation's actual prototype key. Join
   // the cleanup proof with the resolved file occurrence, without a new CFG.
   [[nodiscard]] static std::optional<ClassTreeContext> ResolvePrivateMember(
-      const CreationTreeContext&, const PrivateMemberCreation&, std::u16string name);
+      const CreationTreeContext&, const PrivateMemberCreation&, std::optional<std::u16string> name);
+  [[nodiscard]] std::optional<abc::CodeOffset> UnresolvedMemberKey() const {
+    if (const auto* member = DefinedMember())
+      if (const auto* installation = std::get_if<PrivateMemberInstallation>(&member->definition))
+        return installation->computed_key;
+    return {};
+  }
   [[nodiscard]] std::optional<std::pair<abc::EntityOffset, abc::CodeOffset>> PrivateFieldOwner() const {
     if (occurrence_) return std::pair{Site().creator, Site().pc};
     if (const auto* constructor = Constructor()) return std::pair{constructor->creator, constructor->pc};
