@@ -228,11 +228,15 @@ function observeNestedObject(run, absent, fault) {
       } };
     },
   };
+  const nested = {
+    get() { assert.equal(this, nested); event('nested get'); return 29; },
+  };
   let shared;
   const host = {
     first() { assert.equal(this, host); event('first'); return 13; },
     get n() { event('n'); return 17; },
     get state() { event('state'); return absent ? null : state; },
+    get nested() { event('nested state'); return absent === 'both' ? null : nested; },
     handle(error) { event('catch'); assert.equal(error, token); return 'caught'; },
     observe(object) { event('observe'); shared = object; object.extra = 19; },
     observeSelection() { event('observe selection'); },
@@ -387,6 +391,7 @@ try {
       host.state?.get() ?? host.first(), ...tail];`,
     observedLogicalLeft: `const selected = host.state?.get();
       host.observeSelection(selected); return [...items, selected ?? host.first(), ...tail];`,
+    nestedNullishFallback: 'return [...items, host.state?.get() ?? host.nested?.get() ?? host.first(), ...tail];',
   };
   for (const [name, body] of Object.entries(nestedObjects)) {
     const source = join(directory, `${name}.mjs`);
@@ -394,10 +399,13 @@ try {
     const original = (await import(pathToFileURL(source))).run;
     for (const level of [0, 2]) {
       const emitted = await decompile(source, name, level, 18);
-      for (const absent of [false, true]) {
-        for (const fault of [null, 'first iterator', 'first next', 'first done', 'first value',
-          'first', 'n', 'state', 'get', 'convert', 'Entry', 'Group', 'tail iterator',
-          'tail next', 'tail done', 'tail value', 'observe', 'observe selection']) {
+      const states = name === 'nestedNullishFallback' ? [false, true, 'both'] : [false, true];
+      const faults = [null, 'first iterator', 'first next', 'first done', 'first value',
+        'first', 'n', 'state', 'get', 'convert', 'Entry', 'Group', 'tail iterator',
+        'tail next', 'tail done', 'tail value', 'observe', 'observe selection'];
+      if (name === 'nestedNullishFallback') faults.push('nested state', 'nested get');
+      for (const absent of states) {
+        for (const fault of faults) {
           assert.deepEqual(observeNestedObject(emitted, absent, fault),
             observeNestedObject(original, absent, fault), `${name}-O${level}: ${absent} / ${fault}`);
         }
