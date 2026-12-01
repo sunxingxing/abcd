@@ -834,7 +834,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (op.life != analysis::ValueLife::kLive ||
             plan.operations[index].kind == EvaluationKind::kElidedPure ||
             plan.operations[index].kind == EvaluationKind::kAlias ||
-            plan.operations[index].kind == EvaluationKind::kPostfixUpdate || plan.operations[index].kind == EvaluationKind::kCellUpdate ||
+            PostfixConstituent(plan.operations[index].kind) ||
             plan.operations[index].kind == EvaluationKind::kNestedLiteral) continue;
         if (std::binary_search(plan.receiver_guards.begin(), plan.receiver_guards.end(), analysis::OpId{static_cast<std::uint32_t>(index)})) {
           plan.operations[index].kind = EvaluationKind::kReceiverGuard;
@@ -962,8 +962,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           const auto& occurrence = graph.uses[use.value];
           const auto result = EvaluationProducer(graph, plan, use);
           if (!result || visible[result->value].first != use || visible[result->value].multiple) return;
-          if (pinned[result->value] || plan.operations[result->value].kind == EvaluationKind::kPostfixUpdate ||
-              plan.operations[result->value].kind == EvaluationKind::kCellUpdate) return;
+          if (pinned[result->value] || PostfixConstituent(plan.operations[result->value].kind)) return;
           if (shape->NeedsSnapshot(plan, {index}, occurrence.role)) return;
           if (PredicateSnapshot(graph, op, occurrence.operand)) return;
           const auto& producer = graph.ops[result->value];

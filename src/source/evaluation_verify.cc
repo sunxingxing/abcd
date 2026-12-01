@@ -882,8 +882,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         }
         while (expected < end && (TemplateOwned(plan,{expected_op()}) || graph.ops[expected_op()].life != analysis::ValueLife::kLive ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kArrayCursor ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kPostfixUpdate ||
-                                  BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kCellUpdate ||
+                                  PostfixConstituent(BeforeLogicalFusion(graph, plan, expected_op()).kind) ||
                                   ForInOperation(plan, {expected_op()}) || ForOfOperation(plan,{expected_op()}) ||
                                   BeforeLogicalFusion(graph,plan,expected_op()).kind == EvaluationKind::kConcurrentNotification ||
                                   BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kMemberProjection ||

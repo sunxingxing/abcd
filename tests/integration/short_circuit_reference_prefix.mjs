@@ -451,7 +451,84 @@ async function checkSharedArmLiterals() {
   }
 }
 
+function observePostfixArgument(run, setup, counter, threshold, fault) {
+  const events = [];
+  const marker = new Error('numeric reference');
+  const step = event => { events.push(event); if (fault === event) throw marker; };
+  const target = {
+    key() { step('key'); return 'emit'; },
+    get threshold() { step('threshold'); return threshold; },
+    get branch() { step('branch'); return 37; },
+    get middle() { step('middle'); return 63; },
+  };
+  Object.defineProperty(target, 'emit', {configurable: true, get() {
+    step('callee');
+    if (fault === 'not callable') return 42;
+    return function (...args) {
+      assert.equal(this, target);
+      step('call');
+      return args;
+    };
+  }});
+  const initial = {[Symbol.toPrimitive]() {
+    step('coerce');
+    Object.defineProperty(target, 'emit', {value() { step('replacement'); }});
+    return counter;
+  }};
+  const factor = typeof counter === 'bigint' ? 2n : 2;
+  try {
+    const result = setup ? run(target, initial, factor, factor)() : run(target, initial, factor, factor);
+    return {events, result};
+  } catch (error) {
+    if (error !== marker && !(error instanceof TypeError)) throw error;
+    return {events, error: error === marker ? 'marker' : error.name};
+  }
+}
+
+async function checkPostfixReferenceArguments() {
+  const select = 'target.threshold > counter * scale ? target.branch : counter * fallback';
+  const variants = [
+    {name: 'named', expression: `target.emit(counter++ * scale, ${select})`},
+    {name: 'computed', expression: `target[target.key()](counter++ * scale, ${select})`},
+    {name: 'decrement', expression: `target.emit(counter-- * scale, ${select})`},
+    {name: 'captured', expression: `target.emit(counter++ * scale, ${select})`, setup: true},
+    {name: 'captured-computed', expression: `target[target.key()](counter-- * scale, ${select})`, setup: true},
+    {name: 'later-observation', expression: `target.emit(counter++ * scale, ${select}, counter)`},
+    {name: 'earlier-selection', expression: `target.emit(${select}, counter++ * scale, counter)`},
+    {name: 'observable-argument', expression: `target.emit(counter++ * scale, target.middle, ${select})`},
+    {name: 'prior-update', expression: `target.emit(previous * scale, ${select})`, prefix: 'const previous = counter++;'},
+    {name: 'without-update', expression: `target.emit(counter * scale, ${select})`},
+  ];
+  for (const {name, expression, setup, prefix = ''} of variants) {
+    const args = setup ? 'target, initial, scale, fallback' : 'target, counter, scale, fallback';
+    const code = `export function run(${args}) { ${setup ? 'let counter = initial; return function () {' : ''}
+      ${prefix} return ${expression}; ${setup ? '};' : ''} }\n`;
+    const source = join(root, `postfix-reference-${name}.js`);
+    writeFileSync(source, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(root, `postfix-reference-${name}-${api}-O${level}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const counter of [0, 4, NaN, 0n, 4n, '3']) for (const threshold of [0, 100]) {
+        const expected = observePostfixArgument(original, setup, counter, threshold);
+        for (const fault of [undefined, 'not callable', ...new Set(expected.events)])
+          assert.deepEqual(observePostfixArgument(run, setup, counter, threshold, fault),
+            observePostfixArgument(original, setup, counter, threshold, fault),
+            `${output} ${counter} ${threshold} ${fault}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkPostfixReferenceArguments();
   await checkSharedArmLiterals();
   for (const form of ['retained-nested', 'retained', 'concat', 'direct'])
     await checkSelectionCallObservations(form);
