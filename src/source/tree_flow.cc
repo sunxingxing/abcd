@@ -1342,6 +1342,12 @@ class FlowCheck {
                 return;
             }
             const auto* result = std::get_if<analysis::OpResult>(&graph_.values[current.logical->value.value].origin);
+            if (result && evaluation_.operations[result->op.value].kind == EvaluationKind::kLogicalLeft &&
+                evaluation_.operations[result->op.value].consumer == current.logical->input) {
+              // This exact operand already owns the original test and keep.
+              Require(flow_.expressions[result->op.value] == actual, Error::kPlacement);
+              return;
+            }
             if (result && evaluation_.operations[result->op.value].kind == EvaluationKind::kPredicateSnapshot &&
                 evaluation_.operations[result->op.value].consumer == current.logical->input) {
               if (flow_.receivers[result->op.value] != ReceiverValue::kNone) {
