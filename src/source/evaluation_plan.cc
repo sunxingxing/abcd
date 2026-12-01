@@ -1064,7 +1064,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.operations[i] = {
             EvaluationKind::kPhiInput, plan.literal_arm_inputs[i], {}};
       }
-      admit(arm_budget.Bytes(), 1);
+      admit(plan.literal_arm_inputs.capacity(), sizeof(std::optional<analysis::UseId>));
       step(arm_budget.Work());
     }
     if (plan.phis) {
@@ -1076,7 +1076,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           std::vector<std::optional<analysis::OpId>>{};
       const auto phi_inputs = IndexPhiExpressionInputs(graph, *plan.phis, module_index.peers,
           literal_ends, phi_budget, plan.aliases, &plan, exception_regions);
-      admit(phi_budget.Bytes(), 1); step(phi_budget.Work());
+      // These two indexes die after proposal placement. The child
+      // allowance already covered them and their simultaneous scratch.
+      step(phi_budget.Work());
       for (std::size_t i = 0; i < phi_inputs.size(); ++i) {
         step(); if (!phi_inputs[i] || pinned[i]) continue;
         auto& placement = plan.operations[i];
@@ -1140,11 +1142,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         plan.operations[i] = {EvaluationKind::kInline, use, {}};
       }
     }
-    const auto expressions = BuildPhaseExpressions(graph, plan, {bytes, work});
-    if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
-    const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
-    admit(phase_cost.bytes, 1); step(phase_cost.work);
     if (flow == EvaluationFlow::kPhased) {
+      const auto expressions = BuildPhaseExpressions(graph, plan, {bytes, work});
+      if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
+      // Only argument prefixes outlive corridor scheduling. Its private
+      // indexes and provisional expression partition have ended.
+      admit(plan.argument_prefixes.RetainedBytes(), 1);
+      step(std::get<PhaseEvaluationCost>(expressions).work);
       TreeCheckBudget selection_budget({bytes, work});
       try {
         BuildPhaseSelectionOperands(graph, plan, selection_budget);
@@ -1266,9 +1270,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.allocated_bytes = (plan.member_updates ? plan.member_updates->allocated_bytes : 0) +
         plan.literal_fields.objects.capacity()*sizeof(LiteralFieldObject) +
         plan.literal_fields.fields.capacity()*sizeof(LiteralFieldRange) +
-        plan.argument_prefixes.roots.capacity() * sizeof(analysis::OpId) +
-        plan.argument_prefixes.owners.capacity() * sizeof(std::optional<analysis::UseId>) +
-        plan.argument_prefixes.operands.capacity() * sizeof(ArgumentPrefixes::Range) +
+        plan.argument_prefixes.RetainedBytes() +
         (plan.literal_fields.prefixes.capacity()+plan.literal_fields.nested.capacity())*sizeof(analysis::OpId) +
         (plan.literal_fields.prefix_fields.capacity()+plan.literal_fields.members.capacity()+plan.literal_fields.commits.capacity())*sizeof(std::optional<analysis::OpId>) +
         plan.literal_arm_inputs.capacity() *
@@ -1334,7 +1336,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           call.operands.capacity() * sizeof(PhaseArgumentOperand);
     if (plan.derived_protocol)
       plan.allocated_bytes += plan.derived_protocol->AllocatedBytes();
-    if (plan.for_of) plan.allocated_bytes += plan.for_of->allocated_bytes;
+    if (plan.for_of && (!for_of || plan.for_of != for_of->ownership.CheckedEvaluation()))
+      plan.allocated_bytes += plan.for_of->allocated_bytes;
     if (plan.for_in) plan.allocated_bytes += plan.for_in->allocated_bytes + plan.for_in_events->allocated_bytes;
     if (plan.self_order) plan.allocated_bytes += plan.self_order->AllocatedBytes();
     if (plan.cells) plan.allocated_bytes += plan.cells->allocated_bytes;

@@ -67,6 +67,7 @@ struct ForOfEvaluationPlan {
   std::uint64_t work=0;
  private:
   friend class ForOfEvaluationPublication;
+  friend class PhasedBody;
   // Identity only. Dereference comes from the caller's live prepared input.
   // A mutable copy or standalone proposal must be verified by reconstruction.
   const ForOfEvaluationPlan* sealed_ = nullptr;

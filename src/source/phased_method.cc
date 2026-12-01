@@ -1142,6 +1142,42 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       auto regions=std::get<ExceptionPlan>(std::move(planned_regions));
       quota.Admit(regions.allocated_bytes); quota.Step(regions.work);
       std::optional<VerifiedProtocolRegionOwnership> protocols;
+      std::shared_ptr<ForOfEvaluationPlan> checked_iteration;
+      const auto check_placement = [&](const ExceptionControl& control, bool provisional)
+          -> std::optional<ForOfIterationFailure> {
+        const ForOfEvaluationInput source{body, input, regions, control, *protocols,
+                                         context.Identity().contract};
+        const auto size = std::uint64_t(imported.graph.ops.size()) + imported.graph.uses.size() +
+            imported.graph.edges.size() + 1;
+        if (size > UINT32_MAX) return ForOfIterationFailure{ForOfIterationError::kResourceLimit};
+        constexpr std::uint64_t kPlacementWorkPerInput = 65536;
+        const auto grant = [&] {
+          auto allowance = quota.Remaining();
+          if (provisional) {
+            allowance.work = std::min(allowance.work, kPlacementWorkPerInput * size * (1 + std::bit_width(size)));
+            quota.Step(allowance.work);
+          }
+          return allowance;
+        };
+        auto proposed = BuildForOfEvaluationPlan(imported.graph, source, grant());
+        if (const auto* error = std::get_if<ForOfIterationFailure>(&proposed)) return *error;
+        auto& plan = std::get<ForOfEvaluationPlan>(proposed);
+        if (!provisional) quota.Step(plan.work);
+        {
+          auto allowance = grant();
+          allowance.bytes -= plan.allocated_bytes;
+          auto emission = BuildForOfEmissionView(imported.graph, source, plan, allowance);
+          if (const auto* error = std::get_if<ForOfIterationFailure>(&emission)) return *error;
+          if (!provisional) quota.Step(std::get<ForOfEmissionView>(emission).work);
+        }
+        // Emission independently verified the exact proposal before consuming
+        // it. Only the plan survives this check. The view is local scratch.
+        quota.Admit(plan.allocated_bytes);
+        const auto admitted = quota.Bytes();
+        checked_iteration = quota.Shared<ForOfEvaluationPlan>(std::move(plan));
+        checked_iteration->allocated_bytes += quota.Bytes() - admitted;
+        return {};
+      };
       struct MixedAdvanceContext {
         MixedIteratorAdvance advance;
         std::vector<IteratorRegionCandidate> regions;
@@ -1202,6 +1238,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       // iteration. Ordinary publication proves the pinned Ark lowering.
       const bool explicit_iteration = mixed_advance && iterator_surface == IteratorSurface::kAllowHost;
       const auto exit_mode = acquisition && !explicit_iteration ? TryExitMode::kSingleContinuation : TryExitMode::kLexical;
+      bool retained_control = false;
       auto controlled = BuildExceptionControl(body, imported.graph, input, regions, quota.Remaining(),
           protocols ? &*protocols : nullptr, {}, {}, exit_mode);
       if(const auto* refused=std::get_if<ExceptionControlRegionFailure>(&controlled);
@@ -1300,37 +1337,22 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         // consumer before replacing the legacy typed refusal/partial omission.
         // An acyclic iterator needs its own source representation; it cannot
         // borrow an enclosing loop's native wrapper.
-        const auto& placement=std::get<ExceptionControl>(controlled);
-        const ForOfEvaluationInput source{body,input,regions,placement,*protocols,context.Identity().contract};
-        constexpr std::uint64_t kPlacementWorkPerInput=65536;
-        const auto size=std::uint64_t(imported.graph.ops.size())+imported.graph.uses.size()+imported.graph.edges.size()+1;
-        if(size>UINT32_MAX)return stop(CompletionPortFailure{CompletionPortError::kResourceLimit});
-        auto allowance=quota.Remaining();allowance.work=std::min(allowance.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));
-        quota.Step(allowance.work);
-        auto evaluation=BuildForOfEvaluationPlan(imported.graph,source,allowance);
+        const auto& placement = std::get<ExceptionControl>(controlled);
+        quota.Admit(placement.allocated_bytes); quota.Step(placement.work);
+        retained_control = true;
         const auto placement_failure=[&](const ForOfIterationFailure& error) {
           CompletionPortFailure failure{CompletionPortError::kTarget,{},{},error.kind};
           failure.placement=error.scope;
           if(error.operation)failure.location=OperationLocation(imported.graph,*error.operation,context.Target());
           return stop(std::move(failure));
         };
-        std::optional<ForOfIterationFailure> missing;
-        if(const auto* error=std::get_if<ForOfIterationFailure>(&evaluation))missing=*error;
-        else {
-          const auto& plan=std::get<ForOfEvaluationPlan>(evaluation);quota.Admit(plan.allocated_bytes);
-          auto view_budget=quota.Remaining();view_budget.work=std::min(view_budget.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(view_budget.work);
-          auto view=BuildForOfEmissionView(imported.graph,source,plan,view_budget);
-          if(const auto* error=std::get_if<ForOfIterationFailure>(&view))missing=*error;
-          else quota.Admit(std::get<ForOfEmissionView>(view).allocated_bytes);
-        }
-        if(missing) {
+        if (const auto missing = check_placement(placement, true)) {
           if(!missing->scope)return placement_failure(*missing);
           if(input_gap) {
             // Preserve the exact independently omittable legacy member outcome.
             // A later body proof must not erase already verified partial output.
             omission_refusal=quota.Shared<PhasedOmissionRefusal>(placement_failure(*missing));
           }
-          quota.Admit(placement.allocated_bytes);quota.Step(placement.work);
           auto proved=ProveSinglePassScopes(body,imported.graph,input,regions,placement,*protocols,*missing->scope,quota.Remaining());
           if(const auto* error=std::get_if<SinglePassFailure>(&proved)) {
             auto failure=placement_failure(*missing);failure.kind=PhaseError(*error,Error::kControl);failure.completion_ports_failure->single_pass=*error;return failure;
@@ -1344,14 +1366,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             if(kind==Error::kResourceLimit||kind==Error::kWorkLimit)failure.kind=kind;
             failure.completion_ports_failure->single_pass=SinglePassFailure{kind==Error::kResourceLimit?SinglePassError::kResourceLimit:kind==Error::kWorkLimit?SinglePassError::kWorkLimit:SinglePassError::kCorrespondence};return failure;
           }
-          controlled=std::move(planned);
-          const ForOfEvaluationInput fresh{body,input,regions,std::get<ExceptionControl>(controlled),*protocols,context.Identity().contract};
-          auto next=BuildForOfEvaluationPlan(imported.graph,fresh,quota.Remaining());
-          if(const auto* error=std::get_if<ForOfIterationFailure>(&next))return placement_failure(*error);
-          auto& plan=std::get<ForOfEvaluationPlan>(next);quota.Admit(plan.allocated_bytes);quota.Step(plan.work);
-          auto view=BuildForOfEmissionView(imported.graph,fresh,plan,quota.Remaining());
-          if(const auto* error=std::get_if<ForOfIterationFailure>(&view))return placement_failure(*error);
-          const auto& checked=std::get<ForOfEmissionView>(view);quota.Admit(checked.allocated_bytes);quota.Step(checked.work);
+          const auto replaced_bytes = placement.allocated_bytes;
+          const auto& replacement = std::get<ExceptionControl>(planned);
+          quota.Admit(replacement.allocated_bytes); quota.Step(replacement.work);
+          controlled = std::move(planned);
+          quota.Release(replaced_bytes);
+          if (const auto error = check_placement(std::get<ExceptionControl>(controlled), false))
+            return placement_failure(*error);
 
         }
       }
@@ -1373,26 +1394,15 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         return PhasedControlFailure{kind, *error, context.Target()};
       }
       auto control = std::get<ExceptionControl>(std::move(controlled));
-      quota.Admit(control.allocated_bytes); quota.Step(control.work);
+      if (!retained_control) {
+        quota.Admit(control.allocated_bytes); quota.Step(control.work);
+      }
       if(protocols && !control.single_pass && !protocols->Summary().completion_ports) {
         bool absent=false;for(const auto& region:protocols->Summary().regions){quota.Step();absent|=!region.iteration.loop_header;}
         if(absent) {
           // Headerless facts select a query, never admission. Replay the actual
           // old placement first; only its typed missing/borrowed witness retries.
-          const ForOfEvaluationInput source{body,input,regions,control,*protocols,context.Identity().contract};
-          constexpr std::uint64_t kPlacementWorkPerInput=65536;
-          const auto size=std::uint64_t(imported.graph.ops.size())+imported.graph.uses.size()+imported.graph.edges.size()+1;
-          if(size>UINT32_MAX)return Error::kResourceLimit;
-          auto grant=quota.Remaining();grant.work=std::min(grant.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(grant.work);
-          auto evaluation=BuildForOfEvaluationPlan(imported.graph,source,grant);
-          std::optional<ForOfIterationFailure> missing;
-          if(const auto* error=std::get_if<ForOfIterationFailure>(&evaluation))missing=*error;
-          else {
-            const auto& plan=std::get<ForOfEvaluationPlan>(evaluation);quota.Admit(plan.allocated_bytes);
-            grant=quota.Remaining();grant.work=std::min(grant.work,kPlacementWorkPerInput*size*(1+std::bit_width(size)));quota.Step(grant.work);
-            auto view=BuildForOfEmissionView(imported.graph,source,plan,grant);
-            if(const auto* error=std::get_if<ForOfIterationFailure>(&view))missing=*error;
-          }
+          const auto missing = check_placement(control, true);
           if(missing && missing->kind==ForOfIterationError::kResourceLimit)return Error::kResourceLimit;
           if(missing && missing->kind==ForOfIterationError::kWorkLimit)return Error::kWorkLimit;
           if(missing && missing->scope) {
@@ -1410,8 +1420,12 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             auto proof=std::get<SinglePassScopes>(std::move(proved));quota.Admit(proof.allocated_bytes);quota.Step(proof.work);
             auto shared=quota.Shared<SinglePassScopes>(std::move(proof));
             auto rebuilt=BuildExceptionControl(body,imported.graph,input,regions,quota.Remaining(),&*protocols,control.continuations,shared);
-            if(const auto* next=std::get_if<ExceptionControl>(&rebuilt)){quota.Admit(next->allocated_bytes);quota.Step(next->work);control=std::get<ExceptionControl>(std::move(rebuilt));}
-            else {
+            if (auto* next = std::get_if<ExceptionControl>(&rebuilt)) {
+              const auto replaced_bytes = control.allocated_bytes;
+              quota.Admit(next->allocated_bytes); quota.Step(next->work);
+              control = std::move(*next);
+              quota.Release(replaced_bytes);
+            } else {
               const auto kind=std::visit([](const auto& value){if constexpr(std::is_same_v<std::decay_t<decltype(value)>,ExceptionControl>)return Error::kControl;else return PhaseError(value,Error::kControl);},rebuilt);
               return stop(SinglePassFailure{kind==Error::kResourceLimit?SinglePassError::kResourceLimit:kind==Error::kWorkLimit?SinglePassError::kWorkLimit:SinglePassError::kCorrespondence});
             }
@@ -1465,6 +1479,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if (storage->protocols) {
         storage->protocols->checked_control_.emplace(*storage->protocol_body,
             storage->graph, storage->Input(), storage->regions, storage->control);
+        if (checked_iteration) {
+          checked_iteration->sealed_ = checked_iteration.get();
+          checked_iteration->graph_ = &storage->graph;
+          checked_iteration->control_ = &storage->control;
+          checked_iteration->ownership_ = &*storage->protocols;
+          storage->protocols->checked_evaluation_ = std::move(checked_iteration);
+        }
       }
       return PhasedBody(std::move(storage));
     }

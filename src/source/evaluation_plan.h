@@ -72,6 +72,11 @@ struct ArgumentPrefixes {
   std::vector<Range> operands;
   std::vector<analysis::OpId> roots;
   std::vector<std::optional<analysis::UseId>> owners;
+  std::size_t RetainedBytes() const {
+    return roots.capacity() * sizeof(analysis::OpId) +
+        owners.capacity() * sizeof(std::optional<analysis::UseId>) +
+        operands.capacity() * sizeof(Range);
+  }
   std::span<const analysis::OpId> For(analysis::UseId use) const {
     if (use.value >= operands.size()) return {};
     const auto range = operands[use.value];
