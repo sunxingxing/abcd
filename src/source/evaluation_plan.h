@@ -283,6 +283,9 @@ struct EvaluationPlan {
   std::optional<HoleProtocol> holes;
   std::vector<ClassInitializerCall> class_initializers;
   ClassProjection class_projection;
+  // Original install identities share the unchanged creator arena. The class
+  // projection still checks that each belongs to its actual effect corridor.
+  std::shared_ptr<const ClassPrivateInstallations> private_installations;
   // Prepared method input owns this topology. The plan retains its lifetime
   // for independent checking of retained Sendable class stores.
   std::shared_ptr<const analysis::ValueEnvironments> sendable_environments;
@@ -433,6 +436,14 @@ struct ArraySourceInput {
   ExpressionConstants constants;
   std::span<const std::u16string> names;
 };
+struct EvaluationClassInput {
+  const ClassInitializerCalls* initializers = nullptr;
+  std::shared_ptr<const ClassPrivateInstallations> private_installations;
+};
+inline std::span<const ClassPrivateInstallation> PrivateInstallations(const EvaluationPlan& plan) {
+  return plan.private_installations ? std::span{plan.private_installations->sites}
+                                    : std::span<const ClassPrivateInstallation>{};
+}
 inline bool TemplateOwned(const EvaluationPlan& p, analysis::OpId op) { return p.templates && p.templates->owners[op.value].has_value(); }
 inline bool TemplateHidden(const EvaluationPlan& p, analysis::UseId use) { return p.templates && p.templates->hidden[use.value]; }
 inline const TemplateConstruction* TemplateSite(const EvaluationPlan& p, analysis::OpId op) {
@@ -766,7 +777,8 @@ BuildEvaluationPlan(
     std::span<const MemberDefinitionSite> object_definitions = {},
     std::span<const CellStorage> binding_demands = {},
     EvaluationPlan::CellCoverage cell_coverage = EvaluationPlan::CellCoverage::kAccesses,
-    ReceiverUses receiver_uses = ReceiverUses::kMemberReference);
+    ReceiverUses receiver_uses = ReceiverUses::kMemberReference,
+    const EvaluationClassInput& class_input = {});
 // Iteratively expands the proposed forest in the declared input order, checking
 // exact ordered occurrences and availability. Cross-phase expressions require
 // contiguous effect intervals and equal catch snapshots at their final roots.

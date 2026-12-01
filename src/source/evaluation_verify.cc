@@ -268,7 +268,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     auto projected = ProjectClassMembers(graph, plan.class_initializers, {bytes, work}, plan.class_definitions,
         plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads, plan.sendable_environments.get(),
-        plan.class_projection.sendable_allocation ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit);
+        plan.class_projection.sendable_allocation ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit,
+        nullptr, PrivateInstallations(plan));
     if (const auto* error = std::get_if<ClassInitializerError>(&projected))
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;

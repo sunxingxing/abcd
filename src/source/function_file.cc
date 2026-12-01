@@ -9,7 +9,9 @@
 #include "abcd/abc/call_type.h"
 #include "abcd/abc/method_attributes.h"
 #include "abcd/source/method_context.h"
+#include "class_creator.h"
 #include "class_prototype.h"
+#include "recovery_scratch.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -581,5 +583,60 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
   } catch (Error error) { return FunctionFileFailure{error};
   } catch (const std::bad_alloc&) { return FunctionFileFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FunctionFileFailure{Error::kResourceLimit}; }
+}
+std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
+ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const FileFunction& function, analysis::SemanticBudget budget) {
+  using Error = ClassInitializerError;
+  if (!function.cleanup || function.record_prefix_gap) return Error::kInput;
+  const auto candidates = function.cleanup->Proof().PrivateNames();
+  if (candidates.empty()) return std::shared_ptr<const ClassPrivateInstallations>{};
+  const auto& input = function.input;
+  const auto position = lookup.Find(input.Method());
+  if (!position || position->value >= index.methods.size()) return Error::kInput;
+  const auto& method = index.methods[position->value];
+  if (method.offset != input.Method() || method.owner_offset != input.Record() ||
+      file.CheckUnchanged()) return Error::kInput;
+  try {
+    TreeCheckBudget checked(budget);
+    auto result = std::allocate_shared<ClassPrivateInstallations>(
+        RecoveryAllocator<ClassPrivateInstallations>(checked));
+    checked.Admit(candidates.size(), sizeof(ClassPrivateInstallation));
+    result->sites.reserve(candidates.size());
+    checked.Admit(result->sites.capacity() - candidates.size(), sizeof(ClassPrivateInstallation));
+    const ClassCreator creator{function};
+    const auto& graph = creator.Graph();
+    const auto at = [&](abc::CodeOffset pc) -> std::optional<analysis::OpId> {
+      checked.Step(std::bit_width(creator.Instructions().size()) + 1);
+      const auto site = creator.FindSite(pc);
+      return site && site->value < graph.input.sites.size() ? graph.input.sites[site->value] : std::nullopt;
+    };
+    for (const auto& site : candidates) {
+      checked.Step();
+      if (!site.retained_member) return Error::kInput;
+      const auto installation = at(site.installation);
+      const auto creation = at(site.class_site);
+      const auto store = at(site.retained_member->store);
+      if (!installation || !creation || !store) return Error::kInput;
+      const auto call = ReadPrivateInitializerCall(file, header, index, lookup, method, site,
+          input.Identity(), checked.Remaining());
+      if (!call || !call->signature) return Error::kInput;
+      const analysis::PrivateInstallationSite witness{site.installation, site.creation};
+      auto bound = ClassPrivateInstallation::Bind(graph, {*creation, *store, *installation,
+          *function.cleanup, *call->signature, witness, header.profile, function.frame}, checked.Remaining());
+      if (const auto* error = std::get_if<Error>(&bound)) return *error;
+      auto& fact = std::get<ClassPrivateInstallation>(bound);
+      checked.Step(fact.Work());
+      result->sites.push_back(std::move(fact));
+    }
+    if (file.CheckUnchanged()) return Error::kInput;
+    result->allocated_bytes = checked.ActiveBytes();
+    result->work = checked.Work();
+    return std::shared_ptr<const ClassPrivateInstallations>(std::move(result));
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace abcd::source

@@ -105,5 +105,11 @@ enum class FunctionBodyMode : std::uint8_t {
     FunctionBodyMode body_mode = FunctionBodyMode::kOriginal,
     const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr,
     std::uint32_t instruction_count_hint = 0);
+// A complete cleanup entry may pass these original class installation
+// identities to evaluation. Ownership and effect placement are checked by the
+// common class projection. No proof is minted for a truncated entry.
+[[nodiscard]] std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
+ReadClassPrivateInstallations(const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, const FileFunction&, analysis::SemanticBudget = {});
 }  // namespace abcd::source
 #endif

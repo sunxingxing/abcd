@@ -14,7 +14,7 @@
 namespace abcd::source {
 namespace {
 bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
-    const ClassPrivateInstallation& request, TreeCheckBudget& budget) {
+    const ClassPrivateInstallationInput& request, TreeCheckBudget& budget) {
   using namespace analysis;
   const auto& [klass, store, installation, original, signature, witness, profile, frame] = request;
   const auto& cleanup = original.Proof();
@@ -209,6 +209,34 @@ void ProjectNativeModuleStorage(const analysis::ValueProgram& graph,
   result.sendable_allocation = push;
 }
 }  // namespace
+
+std::variant<ClassPrivateInstallation, ClassInitializerError> ClassPrivateInstallation::Bind(
+    const analysis::ValueProgram& graph, const ClassPrivateInstallationInput& request,
+    analysis::SemanticBudget budget) {
+  try {
+    TreeCheckBudget checked(budget);
+    if (!MatchesPrivateInstallation(graph, request, checked)) return ClassInitializerError::kInput;
+    ClassPrivateInstallation result;
+    result.operations_ = graph.ops;
+    result.uses_ = graph.uses;
+    result.revision_ = graph.revision;
+    result.cfg_revision_ = graph.cfg_revision;
+    result.creation_ = request.creation;
+    result.store_ = request.initializer_store;
+    result.installation_ = request.installation;
+    result.work_ = checked.Work();
+    return result;
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? ClassInitializerError::kWorkLimit :
+        ClassInitializerError::kResourceLimit;
+  }
+}
+
+bool ClassPrivateInstallation::Matches(const analysis::ValueProgram& graph) const {
+  return operations_.data() == graph.ops.data() && operations_.size() == graph.ops.size() &&
+      uses_.data() == graph.uses.data() && uses_.size() == graph.uses.size() &&
+      revision_ == graph.revision && cfg_revision_ == graph.cfg_revision;
+}
 
 std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
@@ -545,12 +573,10 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     }
     for (const auto& request : private_installations) {
       step();
-      TreeCheckBudget checked(budget);
-      require(MatchesPrivateInstallation(graph, request, checked));
-      step(checked.Work());
-      const auto klass = request.creation;
-      const auto store = request.initializer_store;
-      const auto installation = request.installation;
+      require(request.Matches(graph));
+      const auto klass = request.Creation();
+      const auto store = request.Store();
+      const auto installation = request.Installation();
       const auto& event = graph.ops[installation.value];
       // The existing initializer projection must own the stored body. A PC or
       // matching slot number on its own cannot tie the install to this class.
@@ -576,7 +602,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       step();
       // Installation closes this class's construction region. All its known
       // ordered member effects must reach that tail on normal execution.
-      require(!successors[request.installation.value], Error::kFlow);
+      require(!successors[request.Installation().value], Error::kFlow);
     }
     return finish(&order);
   } catch (TreeStructureError error) {

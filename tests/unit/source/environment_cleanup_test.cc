@@ -8,6 +8,7 @@
 #include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/closed_class_fields.h"
 #include "../../../src/source/instruction_sources.h"
+#include "../../../src/source/module_aliases.h"
 #include "../../../src/source/tree_constants.h"
 #include "../../../src/source/tree_print_tokens.h"
 #include "../../../tools/tree_position_json.h"
@@ -604,9 +605,10 @@ int main(int argc, char** argv) {
       };
       const auto without = std::get<ClassProjection>(project({}));
       test::Check(!without.owners[installed.value]);
-      const ClassPrivateInstallation request{klass, save, installed, *entry->cleanup,
+      const ClassPrivateInstallationInput request{klass, save, installed, *entry->cleanup,
           *gap->class_signature, installation, header.profile, frame};
-      const auto with = std::get<ClassProjection>(project({&request, 1}));
+      const auto fact = std::get<ClassPrivateInstallation>(ClassPrivateInstallation::Bind(graph, request));
+      const auto with = std::get<ClassProjection>(project({&fact, 1}));
       test::Check(with.owners[installed.value] == klass && with.owners[save.value] == klass);
       test::Check(with.key_evaluations == without.key_evaluations && with.owners.size() == without.owners.size());
       for (std::size_t i = 0; i < with.owners.size(); ++i)
@@ -614,14 +616,42 @@ int main(int argc, char** argv) {
       for (const auto pc : site->module_stores) {
         test::Check(!with.owners[operation(pc).value]);
       }
-      const std::array duplicate{request, request};
+      const std::array duplicate{fact, fact};
       test::Check(std::get<ClassInitializerError>(project(duplicate)) == ClassInitializerError::kFlow);
       auto wrong_store = request;
       wrong_store.initializer_store = klass;
-      test::Check(std::get<ClassInitializerError>(project({&wrong_store, 1})) == ClassInitializerError::kInput);
+      test::Check(std::get<ClassInitializerError>(ClassPrivateInstallation::Bind(graph, wrong_store)) ==
+          ClassInitializerError::kInput);
       auto wrong_event = request;
       wrong_event.installation = save;
-      test::Check(std::get<ClassInitializerError>(project({&wrong_event, 1})) == ClassInitializerError::kInput);
+      test::Check(std::get<ClassInitializerError>(ClassPrivateInstallation::Bind(graph, wrong_event)) ==
+          ClassInitializerError::kInput);
+      const auto private_classes = std::get<std::shared_ptr<const ClassPrivateInstallations>>(
+          ReadClassPrivateInstallations(*file, header, index, lookup, *entry));
+      test::Check(private_classes && private_classes->sites.size() == cleanup.PrivateNames().size());
+      auto constants = std::get<TreeConstants>(ResolveTreeConstants(*file, header, index, method->offset, graph));
+      const auto aliases = std::get<ModuleAliases>(BindModuleAliases(
+          *file, header, index, entry->input, entry->values, context, {0}));
+      auto evaluated = BuildEvaluationPlan(graph, {}, IncomingCells::kReject, {}, aliases.evaluations, {},
+          initializers.calls, analysis::ClosureWrites::kLanguage, definitions.sites, {}, {}, nullptr, {},
+          {identity.contract, constants.View(), constants.names}, nullptr, {}, {}, {},
+          EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference,
+          {&initializers, private_classes});
+      if (const auto* error = std::get_if<EvaluationFailure>(&evaluated))
+        std::cerr << "private entry evaluation: " << static_cast<unsigned>(error->kind)
+                  << ", pc " << error->evaluation.location.pc.value_or(abc::CodeOffset{}).value << '\n';
+      auto* evaluation = std::get_if<EvaluationPlan>(&evaluated);
+      test::Check(evaluation && evaluation->private_installations == private_classes &&
+          std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph, *evaluation)));
+      for (const auto& private_class : private_classes->sites) {
+        const auto op = private_class.Installation();
+        test::Check(evaluation->operations[op.value].kind == EvaluationKind::kMemberProjection &&
+            evaluation->class_projection.owners[op.value] == private_class.Creation());
+      }
+      auto other_graph = graph;
+      test::Check(!private_classes->sites.front().Matches(other_graph));
+      evaluation->private_installations.reset();
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, *evaluation)));
       CheckPrivateInitializerTree(*file, header, index, lookup, result.input.Identity(), method->offset, *site);
       std::cout << "installation PC " << installation.pc.value << " after class PC " << site->class_site.value
                 << " before " << site->module_stores.size() << " verified module stores; "

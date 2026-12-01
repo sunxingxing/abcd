@@ -54,6 +54,9 @@ class OperandCheck {
       : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
         constants_(constants), budget_(budget), original_(original) {}
   void Run() {
+    // Scheduling can attach the installation to a class. Publishing its
+    // syntax still requires closing the private fields and members together.
+    RequireMeaning(PrivateInstallations(evaluation_).empty(), Error::kUnsupportedOperation);
     if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_, budget_);
     VerifyObjectPropertyConstants(graph_, evaluation_, tree_, flow_, constants_, budget_);
     VerifyRenewalTopologyInput(graph_, budget_);
