@@ -1,9 +1,30 @@
 #ifndef ABCD_SOURCE_RECOVERY_SCRATCH_H_
 #define ABCD_SOURCE_RECOVERY_SCRATCH_H_
 #include "tree_checks.h"
+#include <limits>
 #include <memory_resource>
 #include <memory>
 namespace abcd::source {
+// Published syntax uses stable integer IDs. Grow its existing contiguous
+// storage geometrically and admit both buffers during relocation. Return
+// the old buffer's charge only after reserve has destroyed it.
+template<class T>
+bool GrowSyntax(std::vector<T>& items, std::size_t additional, std::size_t& available) {
+  constexpr auto kMax = std::numeric_limits<std::uint32_t>::max();
+  if (items.size() > kMax || additional > kMax - items.size()) return false;
+  const auto required = items.size() + additional;
+  const auto previous = items.capacity();
+  if (required <= previous) return true;
+  const auto limit = std::min(std::size_t{kMax}, available / sizeof(T));
+  if (required > limit) return false;
+  const auto geometric = previous > limit / 2 ? limit : 2 * previous;
+  items.reserve(std::max(required, geometric));
+  if (items.capacity() > limit) return false;
+  available -= items.capacity() * sizeof(T);
+  available += previous * sizeof(T);
+  return true;
+}
+
 // Immutable shared owners debit the allocator's actual rebound control block.
 // Admission is borrowed only while constructing; destruction never reads it.
 template<class T> struct RecoveryAllocator {

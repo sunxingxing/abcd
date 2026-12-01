@@ -166,10 +166,6 @@ class ForestBuilder {
     for (std::size_t i = 1; i < module_order_.size(); ++i) {
       Step(); Require(modules_[module_order_[i - 1]] != modules_[module_order_[i]], Error::kBinding);
     }
-    // Largest admitted lowering is TrueOrNonzeroNumber: three leaf reads,
-    // three comparisons/type tests and two logical nodes. Reserve a generous
-    // fixed per-op bound; each input use additionally needs at most one leaf.
-    constexpr std::size_t kNodesPerOperation = 12;
     constexpr std::size_t kOriginPartsPerOperation = 2;
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     std::size_t buffered_properties = 0;
@@ -255,7 +251,6 @@ class ForestBuilder {
     const auto catch_copies = evaluation_.exceptions ? evaluation_.exceptions->slots.size() : 0;
     const auto commits = evaluation_.exceptions ? evaluation_.exceptions->commits.size() : 0;
     Require(catch_copies <= kMaxId - copies, Error::kResourceLimit);
-    copies += catch_copies;
     if (std::any_of(logicals_.begin(), logicals_.end(), [&](const auto& region) {
           Step(); return region.copy_arms;
         })) {
@@ -267,50 +262,15 @@ class ForestBuilder {
         if (edge) selection_bundles_[edge->value] = i;
       }
     }
-    // RHS leaf and assignment, plus a sequence link for an embedded copy.
-    const std::size_t kNodesPerCopy = selection_bundles_.empty() ? 2 : 3;
-    Require(graph_.ops.size() <= kMaxId / kNodesPerOperation &&
-            graph_.uses.size() <= kMaxId - graph_.ops.size() * kNodesPerOperation &&
-            graph_.origins.size() <= kMaxId - graph_.ops.size(), Error::kResourceLimit);
-    const auto operation_nodes = graph_.uses.size() + graph_.ops.size() * kNodesPerOperation;
-    Require(copies <= (kMaxId - operation_nodes) / kNodesPerCopy &&
-            bundles <= kMaxId - graph_.origins.size() - graph_.ops.size(), Error::kResourceLimit);
-    Require(commits <= kMaxId - graph_.origins.size() - graph_.ops.size() - bundles, Error::kResourceLimit);
-    std::size_t prefixes = 0;
-    for (const auto& call : evaluation_.phase_selections) {
-      Step(); Require(call.prefix.size() <= kMaxId - prefixes, Error::kResourceLimit);
-      prefixes += call.prefix.size();
-      Require(call.condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
-      prefixes += call.condition_prefixes.size();
-    }
-    for (const auto& region : logicals_) {
-      Step(); Require(region.arm_effects.size() <= kMaxId - prefixes, Error::kResourceLimit);
-      prefixes += region.arm_effects.size();
-      if (region.original_prefix) {
-        Require(region.original_prefix->size() <= kMaxId - prefixes, Error::kResourceLimit);
-        prefixes += region.original_prefix->size();
-      }
-      Require(region.original_condition_prefixes.size() <= kMaxId - prefixes, Error::kResourceLimit);
-      prefixes += region.original_condition_prefixes.size();
-    }
-    Require(evaluation_.literal_fields.prefixes.size() <= kMaxId-prefixes, Error::kResourceLimit);
-    prefixes += evaluation_.literal_fields.prefixes.size();
-    Require(evaluation_.argument_prefixes.roots.size() <= kMaxId - prefixes, Error::kResourceLimit);
-    prefixes += evaluation_.argument_prefixes.roots.size();
-    constexpr std::size_t kNodesPerPrefix = 2; // Optional snapshot assignment, then sequence.
-    Require(prefixes <= (kMaxId - operation_nodes - copies * kNodesPerCopy) / kNodesPerPrefix, Error::kResourceLimit);
-    const auto close_nodes=iteration_view_?iteration_view_->closes.size():0;
-    Require(close_nodes<=kMaxId-operation_nodes-copies*kNodesPerCopy-prefixes*kNodesPerPrefix,Error::kResourceLimit);
-    const auto expression_nodes = operation_nodes + copies * kNodesPerCopy + prefixes * kNodesPerPrefix + close_nodes;
-    Require(buffered_properties <= (kMaxId - expression_nodes) / 2, Error::kResourceLimit);
-    constexpr std::size_t kNodesPerIndexedArgument = 3; // Snapshot leaf, numeric key, member read.
-    Require(indexed_arguments <= (kMaxId - expression_nodes - buffered_properties * 2) / kNodesPerIndexedArgument &&
+    Require(graph_.ops.size() <= kMaxId / kOriginPartsPerOperation &&
+        graph_.uses.size() <= kMaxId &&
         indexed_arguments <= kMaxId - graph_.uses.size() &&
-        buffered_properties <= kMaxId - graph_.uses.size() - indexed_arguments, Error::kResourceLimit);
-    const auto normal_saves = result_index_ ? result_index_->writes.size() : 0;
-    const auto ordinary_nodes = expression_nodes + buffered_properties * 2 + indexed_arguments * kNodesPerIndexedArgument;
-    Require(normal_saves <= kMaxId - ordinary_nodes, Error::kResourceLimit);
-    Reserve(forest_.expressions, ordinary_nodes + normal_saves);
+        buffered_properties <= kMaxId - graph_.uses.size() - indexed_arguments,
+        Error::kResourceLimit);
+    Require(graph_.origins.size() <= kMaxId - graph_.ops.size() &&
+        bundles <= kMaxId - graph_.origins.size() - graph_.ops.size() &&
+        commits <= kMaxId - graph_.origins.size() - graph_.ops.size() - bundles,
+        Error::kResourceLimit);
     Reserve(forest_.arguments, graph_.uses.size() + indexed_arguments + buffered_properties);
     const auto copy_origins = graph_.origins.size() + graph_.ops.size() + bundles + commits;
     Require(projected + forwarded <= kMaxId - copy_origins, Error::kResourceLimit);
@@ -641,7 +601,7 @@ class ForestBuilder {
       Step(); if (evaluation_.operations[region.branch.value].kind != EvaluationKind::kLogicalValue) LogicalTree(region);
     }
     const auto copied = AppendCopyExpressions(
-        graph_, evaluation_, forest_, owner_, callable_, work_, selected_edges,
+        graph_, evaluation_, forest_, owner_, callable_, bytes_, work_, selected_edges,
         result_index_ ? &*result_index_ : nullptr, iteration_view_, enumeration_);
     if (const auto* error = std::get_if<ExpressionFailure>(&copied)) throw error->kind;
     Step(std::get<std::uint64_t>(copied));
@@ -673,6 +633,8 @@ class ForestBuilder {
   void StageResult(analysis::OpId operation) {
     if (!result_index_ || !result_index_->producers[operation.value].count) return;
     Require(forest_.operations[operation.value].has_value(), Error::kUnavailableValue);
+    Require(GrowSyntax(forest_.expressions, result_index_->producers[operation.value].count, bytes_),
+        Error::kResourceLimit);
     TreeCheckBudget checked({bytes_, work_});
     forest_.operations[operation.value] = result_emitter_->Emit(operation,
         *forest_.operations[operation.value], TreeOriginId{graph_.ops[operation.value].origin.value},
@@ -785,7 +747,7 @@ class ForestBuilder {
     const auto copy_arm = [&](std::optional<analysis::EdgeId> edge) {
       Require(edge && selection_bundles_[edge->value], Error::kOwnership);
       const auto range = AppendSelectedEdgeCopies(graph_, evaluation_, forest_, owner_, callable_,
-          *selection_bundles_[edge->value], work_, iteration_view_, enumeration_);
+          *selection_bundles_[edge->value], bytes_, work_, iteration_view_, enumeration_);
       const auto* symbol = std::get_if<SymbolId>(&forest_.bindings.values[region.merged.value]);
       Require(symbol && range.count, Error::kBinding);
       auto value = Add(SymbolExpr{*symbol}, branch_origin);
@@ -1435,7 +1397,7 @@ class ForestBuilder {
   }
   ExprId Add(TreeExpression expression, TreeOriginId origin) {
     Step();
-    Require(forest_.expressions.size() < forest_.expressions.capacity(), Error::kResourceLimit);
+    Require(GrowSyntax(forest_.expressions, 1, bytes_), Error::kResourceLimit);
     const ExprId id{static_cast<std::uint32_t>(forest_.expressions.size())};
     forest_.expressions.push_back({std::move(expression), origin});
     return id;

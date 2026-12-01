@@ -6,6 +6,7 @@
 #include "../../../src/source/family_print.h"
 #include "../../../src/source/named_tdz.h"
 #include "../../../src/source/recovery_flow.h"
+#include "../../../src/source/recovery_scratch.h"
 #include "../../../src/source/tree_constants.h"
 #include "abcd/abc/metadata_index.h"
 #include "abcd/analysis/hole_guard.h"
@@ -23,6 +24,32 @@ using namespace abcd;
 using namespace abcd::source;
 void Check(bool condition, std::source_location where = std::source_location::current()) {
   if (!condition) { std::fprintf(stderr, "check failed at %u\n", static_cast<unsigned>(where.line())); std::abort(); }
+}
+void SyntaxGrowthBudget() {
+  constexpr auto width = sizeof(ExprId);
+  std::size_t available = 5 * width;
+  std::vector<ExprId> values;
+  Check(GrowSyntax(values, 2, available));
+  values.push_back({0});
+  values.push_back({1});
+  Check(available == 3 * width);
+  Check(GrowSyntax(values, 1, available));
+  values.push_back({2});
+  Check(available == 2 * width);
+  Check(!GrowSyntax(values, 1, available));
+  Check(values == std::vector<ExprId>{{0}, {1}, {2}} && available == 2 * width);
+
+  for (const std::uint32_t count : {200U, 201U, 400U, 800U}) {
+    std::vector<ExprId> arena;
+    constexpr auto allocation = 3 * 1024 * width;
+    auto left = allocation;
+    for (std::uint32_t n = 0; n < count; ++n) {
+      Check(GrowSyntax(arena, 1, left));
+      arena.push_back({n});
+      Check(left == allocation - arena.capacity() * width);
+    }
+    for (std::uint32_t n = 0; n < count; ++n) Check(arena[n].value == n);
+  }
 }
 FunctionTree Minimal() {
   FunctionTree tree{};
@@ -657,6 +684,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   NamedTdz();
+  SyntaxGrowthBudget();
   StaticElementSequences();
   SuperContext();
   YieldContext();

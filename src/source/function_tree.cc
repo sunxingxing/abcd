@@ -15,6 +15,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 
 #include "abcd/source/global_reference.h"
 #include "abcd/source/scalar_expression.h"
@@ -34,6 +35,7 @@
 #include "for_of_emission.h"
 #include "for_of_evaluation.h"
 #include "recovery_flow.h"
+#include "recovery_scratch.h"
 #include "tree_labels.h"
 #include "tree_semantics.h"
 #include "tree_structure.h"
@@ -79,12 +81,6 @@ constexpr ScopeId kParameterScope{0};
 constexpr ScopeId kBodyScope{1};
 constexpr ScopeId kCaptureScope{2};
 constexpr std::size_t kFunctionScopes = 2;
-constexpr std::size_t kBranchArms = 2;
-// Bound expression decision links and the extra structured breaks per
-// statement decision, including the final predicate and fallback.
-constexpr std::size_t kDecisionExpressionSlots = 4;
-constexpr std::size_t kDecisionCopyExpressionSlots = 3;
-constexpr std::size_t kDecisionBreakSlots = 3;
 
 enum class TreeBuildPurpose : std::uint8_t {
   kFunction,
@@ -421,16 +417,15 @@ class TreeBuilder {
       tree_.origins.emplace_back(BindingOrigin{symbol});
       std::optional<ExprId> initializer;
       if (tree_.hole == symbol) {
-        Grow(tree_.expressions, tree_.expressions.size() + 1);
         initializer = ExprId{static_cast<std::uint32_t>(tree_.expressions.size())};
-        tree_.expressions.push_back({EmptyObjectExpr{}, origin});
+        PushSyntax(tree_.expressions, {EmptyObjectExpr{}, origin});
       }
       Append(root, Statement(DeclarationStmt{symbol, initializer}, origin));
     }
     // Formal defaults execute before the body. MethodEntry copies execute once
     // after private declarations, outside all loops and before original ops.
     if (entry_range_) EmitCopies(*entry_range_, root);
-    tasks_.push_back({control_.entry, root});
+    PushSyntax(tasks_, {control_.entry, root});
     while (!tasks_.empty()) {
       Step();
       const auto task = tasks_.back();
@@ -471,7 +466,7 @@ class TreeBuilder {
           // owns the loop. Visit that label before the continuation.
           const bool resume = (enumeration_ || iteration_) &&
               std::holds_alternative<RegionControl>(region.synthetic) && following && following != task.stop;
-          if (resume) tasks_.push_back({*following, task.draft, task.stop});
+          if (resume) PushSyntax(tasks_, {*following, task.draft, task.stop});
           EmitRegion(region, task.draft);
           if (resume) { next = task.stop; break; }
         }
@@ -515,6 +510,11 @@ class TreeBuilder {
       tree_.operations.push_back({{o},*IterationStatement(l)});iteration_recorded_[o]=1;
     }}
     Flatten();
+    ReleaseStorage(drafts_);
+    ReleaseStorage(links_);
+    ReleaseStorage(tasks_);
+    ReleaseStorage(decision_path_);
+    ReleaseStorage(decision_roots_);
     const auto labels = AssignTreeLabels(tree_, {bytes_, work_});
     if (const auto* error = std::get_if<TreeStructureError>(&labels)) {
       if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
@@ -589,13 +589,13 @@ class TreeBuilder {
 
  private:
   void CompactTreeStorage() {
-    // Assembly reserves for potential syntax expansion. After the last
-    // structural edit, all references use IDs and validation can start with
-    // the smaller arenas. Both buffers must fit during each move.
-    const auto compact_arena = [&]<class T>(std::vector<T>& items) {
+    // After the last structural edit, references use stable IDs. Recover
+    // unused arena capacity before retaining syntax alongside later methods.
+    // Both buffers must fit during each move.
+    const auto compact_arena = [&]<class T>(std::vector<T>& items, bool exact = false) {
       const auto used = items.size();
       const auto reserved = items.capacity();
-      if (used >= reserved - used || used > bytes_ / sizeof(T)) return;
+      if (used == reserved || (!exact && used >= reserved - used) || used > bytes_ / sizeof(T)) return;
       Step(used);
       auto released = reserved;
       {
@@ -610,11 +610,11 @@ class TreeBuilder {
       }
       bytes_ += released * sizeof(T);
     };
-    compact_arena(tree_.expressions);
-    compact_arena(tree_.statements);
+    compact_arena(tree_.expressions, true);
+    compact_arena(tree_.statements, true);
     compact_arena(tree_.origins);
     compact_arena(tree_.anchors);
-    compact_arena(tree_.scopes);
+    compact_arena(tree_.scopes, true);
     compact_arena(tree_.origin_parts);
     compact_arena(tree_.children);
     compact_arena(tree_.operations);
@@ -773,6 +773,15 @@ class TreeBuilder {
     values.reserve(count);
     Admit(values.capacity() - count, sizeof(T));
   }
+  template<class T> void PushSyntax(std::vector<T>& items, std::type_identity_t<T> value) {
+    Require(GrowSyntax(items, 1, bytes_), Error::kResourceLimit);
+    items.push_back(std::move(value));
+  }
+  template<class T> void ReleaseStorage(std::vector<T>& items) {
+    const auto bytes = items.capacity() * sizeof(T);
+    std::vector<T>{}.swap(items);
+    bytes_ += bytes;
+  }
   bool PlainFieldValue(PropertyId id) const {
     const auto& property = tree_.properties[id.value];
     return property.kind == ObjectPropertyKind::kData &&
@@ -800,49 +809,10 @@ class TreeBuilder {
   }
   void Reserve() {
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
-    const auto capture_scopes =
-        syntax_.captures.empty() && !class_outer_ ? 0U : 1U;
-    const auto module_scopes = syntax_.modules.empty() ? 0U : 1U;
-    const auto self_scopes =
-        (forest_.bindings.self ? 1U : 0U) + (class_input_ ? 1U : 0U);
-    std::size_t decisions = 0;
-    std::size_t region_prefixes = 0;
-    const auto break_scopes = iteration_ ? iteration_->exit_copies.routes.size() : 0;
-    std::size_t resumes = 0;
-    if (iteration_) for (const auto& route : iteration_->exit_copies.routes) {
-      Step();
-      resumes += route.resume.has_value();
-    }
-    std::size_t exhaustion_scopes = break_scopes;
-    if (iteration_) for (const auto& loop : iteration_->loops) {
-      Step();
-      const auto protocol = loop.protocol.value;
-      const auto& copies = iteration_->exit_copies;
-      exhaustion_scopes += copies.First(protocol) != copies.First(protocol + 1) ||
-          !copies.Exhaustion(protocol).empty() || !loop.exhaustion_only;
-    }
-    if (enumeration_) for (const auto& loop : enumeration_->loops) {
-      Step(); exhaustion_scopes += loop.NeedsExhaustionScope(true);
-    }
-    for (const auto& node : control_.nodes) {
-      Step();
-      if (!node.decision) continue;
-      ++decisions;
-      if (node.decision->prefix == DecisionPrefix::kRegion) ++region_prefixes;
-    }
-    const auto staged = !exceptions_ || region_prefixes ? decisions : 0;
-    const auto scope_limit = kMaxId - kFunctionScopes - capture_scopes - module_scopes - self_scopes;
-    Require(region_prefixes <= scope_limit && exhaustion_scopes <= scope_limit - region_prefixes &&
-        staged <= (scope_limit - region_prefixes - exhaustion_scopes) / kBranchArms,
-        Error::kResourceLimit);
-    const auto extra_blocks = region_prefixes + exhaustion_scopes + kBranchArms * staged;
-    Require(control_.nodes.size() <= (scope_limit - extra_blocks) / kBranchArms, Error::kResourceLimit);
-    const auto blocks = control_.nodes.size() * kBranchArms + extra_blocks + 1;
     const auto original_controls=exceptions_?exceptions_->control.units.size():graph_.blocks.size();
     Require(original_controls<=control_.nodes.size(),Error::kControl);
     const auto synthetic = control_.nodes.size() - original_controls;
     const auto carried_bindings = carried_ ? carried_->loop_cells.size() : 0;
-    const auto carried_seeds = carried_ ? carried_->seed_cells.size() : 0;
     for (const auto& stage : forest_.throws) {
       Step();
       const auto property = forest_.initializers[stage.root.value];
@@ -867,79 +837,19 @@ class TreeBuilder {
         field_snapshots_ <= kMaxId - forest_.bindings.symbols.size() - syntax_.modules.size() - carried_bindings,
         Error::kResourceLimit);
     const auto symbols = forest_.bindings.symbols.size() + syntax_.modules.size() + carried_bindings + field_snapshots_;
-    Require(symbols < kMaxId && graph_.ops.size() <= kMaxId - blocks &&
-            symbols <= kMaxId - blocks - graph_.ops.size(), Error::kResourceLimit);
-    const auto original_statements = graph_.ops.size() + blocks + symbols;
-    Require(synthetic <= kMaxId - original_statements &&
-        forest_.edge_assignments.size() <= kMaxId - original_statements - synthetic, Error::kResourceLimit);
-    auto statements = original_statements + synthetic + forest_.edge_assignments.size();
-    Require(break_scopes <= kMaxId - statements, Error::kResourceLimit);
-    statements += break_scopes;
-    Require(resumes <= kMaxId - statements, Error::kResourceLimit);
-    statements += resumes;
-    Require(forest_.throw_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
-    statements += forest_.throw_assignments.size();
-    Require(forest_.close_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
-    statements += forest_.close_assignments.size();
-    Require(forest_.catch_assignments.size() <= kMaxId - statements, Error::kResourceLimit);
-    statements += forest_.catch_assignments.size();
-    Require(carried_bindings <= kMaxId - statements &&
-        carried_seeds <= kMaxId - statements - carried_bindings, Error::kResourceLimit);
-    statements += carried_bindings + carried_seeds;
-    Require(tree_.names.size() <= kMaxId - symbols &&
-            tree_.origins.size() <= kMaxId - symbols &&
-            synthetic <= kMaxId - symbols - tree_.origins.size() &&
-            tree_.expressions.size() <= kMaxId - symbols, Error::kResourceLimit);
-    // Reserve every possible comma and logical link once. Per-root reserve(size
-    // + 1) would repeatedly copy the expression arena on long predicate chains.
-    std::size_t decision_expressions = 0;
-    if (decisions) {
-      Require(graph_.ops.size() <= kMaxId - control_.nodes.size(), Error::kResourceLimit);
-      Require(control_.nodes.size() <= (kMaxId - graph_.ops.size()) / kDecisionExpressionSlots, Error::kResourceLimit);
-      decision_expressions = graph_.ops.size() + kDecisionExpressionSlots * control_.nodes.size();
-      if (decision_copies_) {
-        Require(control_.nodes.size() <= (kMaxId - decision_expressions) / kDecisionCopyExpressionSlots, Error::kResourceLimit);
-        decision_expressions += kDecisionCopyExpressionSlots * control_.nodes.size();
-        Require(forest_.edge_assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
-        decision_expressions += forest_.edge_assignments.size();
-      }
-    }
-    // Catch saves can live in native selected operands even without a control
-    // decision node. Reserve every slot once, alongside all other tree growth.
-    if (decisions || !logicals_.empty()) {
-      Require(forest_.throw_assignments.size() <= kMaxId - decision_expressions, Error::kResourceLimit);
-      decision_expressions += forest_.throw_assignments.size();
-    }
-    Require(carried_bindings <= kMaxId - decision_expressions &&
-        carried_seeds <= (kMaxId - decision_expressions - carried_bindings) / 2,
-        Error::kResourceLimit);
-    decision_expressions += carried_bindings + 2 * carried_seeds;
-    Require(decision_expressions <= kMaxId - symbols - tree_.expressions.size(), Error::kResourceLimit);
-    Require(staged <= (kMaxId - statements) / kDecisionBreakSlots, Error::kResourceLimit);
-    statements += kDecisionBreakSlots * staged;
-    if(control_.switches) {
-      const auto extra=control_.switches->clauses.size()+control_.switches->regions.size();
-      Require(extra <= kMaxId-statements,Error::kResourceLimit);statements+=extra;
-    }
+    Require(symbols < kMaxId && tree_.names.size() <= kMaxId - symbols &&
+        tree_.origins.size() <= kMaxId - symbols &&
+        synthetic <= kMaxId - symbols - tree_.origins.size(), Error::kResourceLimit);
     Grow(tree_.names, tree_.names.size() + symbols);
     Grow(tree_.origins, tree_.origins.size() + symbols + synthetic);
-    Grow(tree_.expressions, tree_.expressions.size() + symbols + decision_expressions);
     Grow(tree_.symbols, symbols);
     Grow(tree_.parameters, forest_.bindings.SourceParameterCount());
     Grow(tree_.captures, syntax_.captures.size());
     if (class_input_ && evaluation_.cells)
       Grow(tree_.capture_requirements, evaluation_.cells->cells.cells.size());
     Grow(tree_.modules, syntax_.modules.size());
-    Grow(tree_.scopes, blocks + 1 + capture_scopes + module_scopes + self_scopes);
-    Grow(tree_.statements, statements);
-    Grow(tree_.children, statements);
     Grow(tree_.anchors, graph_.ops.size());
     Grow(tree_.operations, graph_.ops.size());
-    Grow(drafts_, blocks);
-    Grow(links_, statements);
-    Grow(tasks_, blocks);
-    Grow(decision_path_, control_.nodes.size());
-    if (decisions) Grow(decision_roots_, graph_.ops.size() + forest_.throw_assignments.size());
     Grow(name_order_, forest_.bindings.SourceParameterCount());
     Grow(reserved_names_, constants_.name_count);
     Grow(loops_, control_.loops.size());
@@ -1122,15 +1032,15 @@ class TreeBuilder {
       tree_.capture_scope = kCaptureScope;
     if (!syntax_.modules.empty())
       tree_.module_scope = ScopeId{static_cast<std::uint32_t>(kFunctionScopes + (tree_.capture_scope ? 1U : 0U))};
-    tree_.scopes.push_back({ScopeKind::kParameters, tree_.capture_scope ? tree_.capture_scope : tree_.module_scope});
-    tree_.scopes.push_back({ScopeKind::kFunctionBody, kParameterScope});
-    if (tree_.capture_scope) tree_.scopes.push_back({ScopeKind::kCaptures, tree_.module_scope});
-    if (tree_.module_scope) tree_.scopes.push_back({ScopeKind::kModule, {}});
+    PushSyntax(tree_.scopes, {ScopeKind::kParameters, tree_.capture_scope ? tree_.capture_scope : tree_.module_scope});
+    PushSyntax(tree_.scopes, {ScopeKind::kFunctionBody, kParameterScope});
+    if (tree_.capture_scope) PushSyntax(tree_.scopes, {ScopeKind::kCaptures, tree_.module_scope});
+    if (tree_.module_scope) PushSyntax(tree_.scopes, {ScopeKind::kModule, {}});
     if (class_input_) {
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       tree_.class_inner = FunctionTree::ClassScope{class_input_->scope.binding,
                                                    scope, class_input_->name};
-      tree_.scopes.push_back(
+      PushSyntax(tree_.scopes,
           {ScopeKind::kClassInner,
            tree_.capture_scope ? tree_.capture_scope : tree_.module_scope});
       tree_.scopes[kParameterScope.value].parent = scope;
@@ -1142,7 +1052,7 @@ class TreeBuilder {
       if (!CanNameSelf(*tree_.inferred_name)) tree_.self_form = SelfForm::kCreationBinding;
       tree_.self = forest_.bindings.self;
       self_scope = ScopeId{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kFunctionSelf, tree_.scopes[kParameterScope.value].parent});
+      PushSyntax(tree_.scopes, {ScopeKind::kFunctionSelf, tree_.scopes[kParameterScope.value].parent});
       tree_.scopes[kParameterScope.value].parent = self_scope;
     }
     for (std::size_t i = 0; i < forest_.bindings.SourceParameterCount(); ++i) {
@@ -1354,24 +1264,22 @@ class TreeBuilder {
   }
   StmtId Statement(TreeStatement statement, TreeOriginId origin) {
     Step();
-    Require(tree_.statements.size() < tree_.statements.capacity(), Error::kResourceLimit);
     const StmtId id{static_cast<std::uint32_t>(tree_.statements.size())};
-    tree_.statements.push_back({std::move(statement), origin});
+    PushSyntax(tree_.statements, {std::move(statement), origin});
     return id;
   }
   std::size_t Block(ScopeId scope, TreeOriginId origin, std::optional<ScopeId> activation = {}) {
     const auto id = Statement(BlockStmt{scope, 0, 0}, origin);
-    Require(drafts_.size() < drafts_.capacity(), Error::kResourceLimit);
-    drafts_.push_back({id, scope, activation.value_or(scope), {}, {}, 0});
+    PushSyntax(drafts_, {id, scope, activation.value_or(scope), {}, {}, 0});
     return drafts_.size() - 1;
   }
   std::size_t Arm(std::size_t parent, TreeOriginId origin,
                   std::optional<ControlId> first, analysis::EdgeId edge, bool copies = true) {
     const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-    tree_.scopes.push_back({ScopeKind::kBlock, drafts_[parent].scope});
+    PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[parent].scope});
     const auto draft = Block(scope, origin);
     if (copies) EmitEdge(edge, draft);
-    if (first) tasks_.push_back({*first, draft});
+    if (first) PushSyntax(tasks_, {*first, draft});
     return draft;
   }
   void RequireNoCopies(analysis::EdgeId edge) const {
@@ -1409,10 +1317,9 @@ class TreeBuilder {
     }
   }
   void Append(std::size_t draft, StmtId statement) {
-    Require(links_.size() < links_.capacity(), Error::kResourceLimit);
     auto& block = drafts_[draft];
     const auto next = links_.size();
-    links_.push_back({statement, {}});
+    PushSyntax(links_, {statement, {}});
     if (block.last) links_[*block.last].next = next;
     else block.first = next;
     block.last = next;
@@ -1613,9 +1520,8 @@ class TreeBuilder {
       Require(read && read->symbol == *symbol, Error::kBinding);
       return expression;
     }
-    Require(tree_.expressions.size() < tree_.expressions.capacity(), Error::kResourceLimit);
     const ExprId evaluated{static_cast<std::uint32_t>(tree_.expressions.size())};
-    tree_.expressions.push_back({AssignmentExpr{SymbolTarget{*symbol}, expression}, TreeOriginId{op.origin.value}});
+    PushSyntax(tree_.expressions, {AssignmentExpr{SymbolTarget{*symbol}, expression}, TreeOriginId{op.origin.value}});
     return evaluated;
   }
   void EmitDecisionBlock(const ControlNode& linear, std::size_t draft, analysis::OpId root) {
@@ -1647,7 +1553,7 @@ class TreeBuilder {
         if (throw_ranges_[id.value] && (embedded_stage_entries_.empty() || !embedded_stage_entries_[id.value])) {
           const auto& range = forest_.throws[*throw_ranges_[id.value]];
           for (std::uint32_t j = 0; j < range.count; ++j) {
-            Step(); decision_roots_.push_back(forest_.throw_assignments[range.first + j]);
+            Step(); PushSyntax(decision_roots_, forest_.throw_assignments[range.first + j]);
           }
         }
         if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
@@ -1686,7 +1592,7 @@ class TreeBuilder {
       Require(expression.has_value(), Error::kOwnership);
       witness_.ownership = ExpressionOwnershipError::kPlacement;
       if (GuardedPeer(evaluation_, id)) {
-        if (const auto root = EmitCheckedRead(id, expression)) decision_roots_.push_back(*root);
+        if (const auto root = EmitCheckedRead(id, expression)) PushSyntax(decision_roots_, *root);
         continue;
       }
       // Module read and TDZ guard share the verified read expression. Its
@@ -1705,7 +1611,7 @@ class TreeBuilder {
             !forest_.initializations[id.value] && !IsReceiverGuard(tree_, id) &&
             !std::holds_alternative<analysis::ValueReturn>(op.operation) &&
             !std::holds_alternative<analysis::ValueThrow>(op.operation), Error::kOwnership);
-        decision_roots_.push_back(RootExpression(id, *expression));
+        PushSyntax(decision_roots_, RootExpression(id, *expression));
       }
       tree_.operations.push_back({id, *expression});
     }
@@ -1803,7 +1709,9 @@ class TreeBuilder {
     const auto added = forest_.throw_assignments.size() + trailing_nodes +
         (selection_stages.empty() ? 0 : 2 * forest_.throws.size()) + 3 * field_snapshots_;
     Require(added <= std::numeric_limits<std::uint32_t>::max() - size, Error::kResourceLimit);
-    Grow(tree_.expressions, size + added);
+    // Keep the concrete staged operands address-stable while appending
+    // their assignments and sequence links below.
+    Require(GrowSyntax(tree_.expressions, added, bytes_), Error::kResourceLimit);
     std::vector<ExprId> field_prefixes;
     if (field_snapshots_) Grow(field_prefixes, field_prefixes_);
     // The forest publishes only writes that require syntax. The exception
@@ -1868,7 +1776,7 @@ class TreeBuilder {
       const ExprId last{static_cast<std::uint32_t>(tree_.expressions.size())};
       for (auto i = range.count; i != 0; --i) {
         Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
-        tree_.expressions.push_back({SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
+        PushSyntax(tree_.expressions, {SequenceExpr{forest_.throw_assignments[range.first + i - 1], expression},
             TreeOriginId{graph_.ops[operation.value].origin.value}}); expression = next;
       }
       if (property) {
@@ -2081,8 +1989,6 @@ class TreeBuilder {
       if (node.decision) {
         const auto orient = [&](const ControlNode& condition, bool taken) {
           const auto branch = DecisionPredicate(condition);
-          const auto& block = DecisionBlock(condition);
-          decision_copies_ |= copied[block.first_edge.value] || copied[block.first_edge.value + 1];
           branch_polarity_[branch.value] = taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
         };
         orient(node, !node.decision->evaluate_on_taken);
@@ -2110,6 +2016,7 @@ class TreeBuilder {
       Step();const auto& test=*clause.test;
       branch_polarity_[test.branch.value]=test.match==graph_.blocks[test.block.value].first_edge?BranchPolarity::kTaken:BranchPolarity::kFallthrough;
     }
+    ReleaseStorage(copied);
   }
   bool DecisionStatements(const ControlNode& root) {
     WitnessScope witness(*this, TreeObligation::kDecisionPrefix, At(root));
@@ -2158,9 +2065,8 @@ class TreeBuilder {
     return false;
   }
   ExprId AddExpression(TreeExpression expression, TreeOriginId origin) {
-    Require(tree_.expressions.size() < tree_.expressions.capacity(), Error::kResourceLimit);
     const ExprId id{static_cast<std::uint32_t>(tree_.expressions.size())};
-    tree_.expressions.push_back({std::move(expression), origin});
+    PushSyntax(tree_.expressions, {std::move(expression), origin});
     return id;
   }
   void EmitStatementDecision(analysis::OpId op, const ControlNode& root, std::size_t parent) {
@@ -2168,7 +2074,7 @@ class TreeBuilder {
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
     const auto scope_block = [&](std::size_t enclosing, TreeOriginId at, bool inherit = false) {
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, drafts_[enclosing].scope});
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[enclosing].scope});
       return Block(scope, at, inherit ? std::optional{drafts_[enclosing].activation} : std::nullopt);
     };
     const auto wrapper = scope_block(parent, origin);
@@ -2214,7 +2120,7 @@ class TreeBuilder {
             [&](const ControlNode& node) { return DecisionSelection(node); })) {
           const auto prefix = scope_block(gates, here, true);
           Append(gates, drafts_[prefix].statement);
-          tasks_.push_back({next, prefix, predicate});
+          PushSyntax(tasks_, {next, prefix, predicate});
           break;
         }
         RequireDecisionContinuation(linear);
@@ -2245,12 +2151,12 @@ class TreeBuilder {
   // can reach it with different phi inputs. No new source binding is needed.
   ExprId DecisionEdge(analysis::EdgeId edge, bool result, TreeOriginId origin) {
     ExprId expression{static_cast<std::uint32_t>(tree_.expressions.size())};
-    tree_.expressions.push_back({TreeLiteral{BooleanLiteral{result}}, origin});
+    PushSyntax(tree_.expressions, {TreeLiteral{BooleanLiteral{result}}, origin});
     if (!edge_ranges_.empty() && edge_ranges_[edge.value]) {
       const auto& range = forest_.edges[*edge_ranges_[edge.value]];
       for (std::size_t i = range.count; i; --i) {
         Step(); const ExprId next{static_cast<std::uint32_t>(tree_.expressions.size())};
-        tree_.expressions.push_back({SequenceExpr{forest_.edge_assignments[range.first + i - 1], expression}, origin});
+        PushSyntax(tree_.expressions, {SequenceExpr{forest_.edge_assignments[range.first + i - 1], expression}, origin});
         expression = next;
       }
     }
@@ -2261,7 +2167,7 @@ class TreeBuilder {
     const auto yes = DecisionEdge(analysis::EdgeId{block.first_edge.value + (taken ? 0U : 1U)}, true, origin);
     const auto no = DecisionEdge(analysis::EdgeId{block.first_edge.value + (taken ? 1U : 0U)}, false, origin);
     const ExprId result{static_cast<std::uint32_t>(tree_.expressions.size())};
-    tree_.expressions.push_back({ConditionalExpr{condition, yes, no}, origin});
+    PushSyntax(tree_.expressions, {ConditionalExpr{condition, yes, no}, origin});
     return result;
   }
   void EmitDecision(analysis::OpId op, const ControlNode& node, std::size_t draft) {
@@ -2288,14 +2194,14 @@ class TreeBuilder {
       }
       auto condition = *forest_.operations[branch.value];
       condition = DecisionEdges(block, condition, selected_taken, TreeOriginId{graph_.ops[branch.value].origin.value});
-      Grow(tree_.expressions, tree_.expressions.size() + decision_roots_.size());
+      Require(GrowSyntax(tree_.expressions, decision_roots_.size(), bytes_), Error::kResourceLimit);
       for (auto i = decision_roots_.size(); i != 0; --i) {
         Step(); const auto prefix = decision_roots_[i - 1];
         const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
-        tree_.expressions.push_back({SequenceExpr{prefix, condition}, TreeOriginId{graph_.ops[branch.value].origin.value}});
+        PushSyntax(tree_.expressions, {SequenceExpr{prefix, condition}, TreeOriginId{graph_.ops[branch.value].origin.value}});
         condition = combined;
       }
-      decision_roots_.clear(); decision_path_.push_back({branch, condition});
+      decision_roots_.clear(); PushSyntax(decision_path_, {branch, condition});
       if (!part->decision) break;
       const auto& decision = *part->decision;
       auto next = decision.evaluate;
@@ -2330,11 +2236,11 @@ class TreeBuilder {
       part = &control_.nodes[predicate.value];
     }
     auto condition = decision_path_.back().condition;
-    Grow(tree_.expressions, tree_.expressions.size() + decision_path_.size() - 1);
+    Require(GrowSyntax(tree_.expressions, decision_path_.size() - 1, bytes_), Error::kResourceLimit);
     for (std::size_t i = decision_path_.size() - 1; i != 0; --i) {
       Step(); const auto left = decision_path_[i - 1];
       const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
-      tree_.expressions.push_back({LogicalExpr{TreeLogical::kOr, left.condition, condition},
+      PushSyntax(tree_.expressions, {LogicalExpr{TreeLogical::kOr, left.condition, condition},
           TreeOriginId{graph_.ops[left.branch.value].origin.value}});
       condition = combined;
     }
@@ -2403,7 +2309,7 @@ class TreeBuilder {
       if (evaluation_.operations[op.value].kind == EvaluationKind::kLogicalValue || LiteralFieldPrefix(evaluation_,op)) {
         tree_.operations.push_back({op, *expression});
       } else if (decision_prefix) {
-        decision_roots_.push_back(*expression);
+        PushSyntax(decision_roots_, *expression);
         tree_.operations.push_back({op, *expression});
       } else {
         const auto statement = Statement(ExpressionStmt{*expression}, origin);
@@ -2434,7 +2340,7 @@ class TreeBuilder {
     const auto& first = *proof.clauses[*switch_tests_[region.entry.value]].test;
     const TreeOriginId origin{graph_.ops[first.branch.value].origin.value};
     const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-    tree_.scopes.push_back({ScopeKind::kBlock, drafts_[parent].scope});
+    PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[parent].scope});
     const auto body = Block(scope, origin);
     const auto statement =
         Statement(SwitchStmt{drafts_[body].statement, {}}, origin);
@@ -2489,7 +2395,7 @@ class TreeBuilder {
               : origin;
       const ScopeId child_scope{
           static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, scope});
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock, scope});
       const auto child = Block(child_scope, here);
       std::optional<ExprId> condition;
       if (clause.test) {
@@ -2501,7 +2407,7 @@ class TreeBuilder {
           body,
           Statement(SwitchCaseStmt{condition, drafts_[child].statement}, here));
       if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
-        tasks_.push_back({*entry, child});
+        PushSyntax(tasks_, {*entry, child});
     }
   }
   void EmitExceptionUnit(ControlId id, std::size_t draft) {
@@ -2566,16 +2472,16 @@ class TreeBuilder {
     Require(tree_.origins.size() < tree_.origins.capacity(), Error::kResourceLimit);
     tree_.origins.emplace_back(TryOrigin{region});
     const ScopeId body_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-    tree_.scopes.push_back({ScopeKind::kBlock, drafts_[parent].scope});
+    PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[parent].scope});
     const ScopeId handler_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-    tree_.scopes.push_back({ScopeKind::kCatch, drafts_[parent].scope});
+    PushSyntax(tree_.scopes, {ScopeKind::kCatch, drafts_[parent].scope});
     const auto body = Block(body_scope, origin), handler = Block(handler_scope, origin);
     Require(tree_.symbols[parameter.value].scope == kBodyScope, Error::kBinding);
     tree_.symbols[parameter.value].scope = handler_scope;
     Append(parent, Statement(TryStmt{drafts_[body].statement,
         CatchClause{parameter, drafts_[handler].statement}, {}}, origin));
-    tasks_.push_back({planned.handler, handler});
-    tasks_.push_back({planned.body, body});
+    PushSyntax(tasks_, {planned.handler, handler});
+    PushSyntax(tasks_, {planned.body, body});
   }
   void EmitCells(analysis::OpId allocation, std::size_t draft, TreeOriginId origin) {
     WitnessScope witness(*this, TreeObligation::kDeferredDeclaration, At(allocation));
@@ -2659,9 +2565,10 @@ class TreeBuilder {
     }
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     Require(tree_.names.capacity() < kMaxId && tree_.properties.capacity() <= kMaxId - writes &&
-        tree_.expressions.capacity() <= kMaxId - reads &&
-        writes <= (kMaxId - reads - tree_.expressions.capacity()) / 2, Error::kResourceLimit);
-    Grow(tree_.expressions, tree_.expressions.capacity() + reads + 2 * writes);
+        tree_.expressions.size() <= kMaxId - reads &&
+        writes <= (kMaxId - reads - tree_.expressions.size()) / 2, Error::kResourceLimit);
+    // The rewrite keeps each source node borrowed through its append.
+    Require(GrowSyntax(tree_.expressions, reads + 2 * writes, bytes_), Error::kResourceLimit);
     Grow(tree_.properties, tree_.properties.capacity() + writes);
     Grow(tree_.names, tree_.names.capacity() + 1);
     const NameId key{static_cast<std::uint32_t>(tree_.names.size())};
@@ -2803,7 +2710,7 @@ class TreeBuilder {
         Append(target, Statement(resume, origin));
       }
     }
-    tasks_.push_back({body, *iteration_drafts_[i]});
+    PushSyntax(tasks_, {body, *iteration_drafts_[i]});
   }
   void EmitIteration(analysis::OpId op,std::size_t draft) {
     const auto member=*evaluation_.for_of->operations[op.value];
@@ -2828,19 +2735,19 @@ class TreeBuilder {
       if (first != end || !iteration_->exit_copies.Exhaustion(i).empty() ||
           (!view.exhaustion_only && HasCopies(view.exhausted))) {
         const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-        tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
+        PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent_scope});
         exhaustion_drafts_[i] = Block(scope, origin);
         parent_scope = scope;
       }
       for (auto r = end; r > first;) {
         Step();
         const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-        tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
+        PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent_scope});
         break_drafts_[--r] = Block(scope, origin);
         parent_scope = scope;
       }
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, parent_scope});
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent_scope});
       const auto body=Block(scope,origin);
       const auto statement=Statement(ForOfStmt{*forest_.operations[op.value],*target,drafts_[body].statement,
           ForOfBinding::kAssignment,{},view.lowering,
@@ -2869,12 +2776,12 @@ class TreeBuilder {
       auto parent = drafts_[draft].scope;
       if (placement.NeedsExhaustionScope(HasCopies(protocol.done_edge))) {
         const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-        tree_.scopes.push_back({ScopeKind::kBlock, parent});
+        PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent});
         enumeration_exhaustion_drafts_[member.loop] = Block(scope, origin);
         parent = scope;
       }
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, parent});
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock, parent});
       const auto body = Block(scope, origin);
       const auto statement = Statement(ForInStmt{*forest_.operations[op.value], *key, drafts_[body].statement}, origin);
       enumeration_drafts_[member.loop] = body; enumeration_parents_[member.loop] = draft; loops_[loop.value] = statement;
@@ -2907,11 +2814,11 @@ class TreeBuilder {
       tree_.origins.emplace_back(RegionOrigin{{node.block.value},
           region.target ? std::optional{ControlId{region.target->value}} : std::nullopt});
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock,drafts_[draft].scope});
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock,drafts_[draft].scope});
       const auto body=Block(scope,origin,drafts_[draft].activation);
       Require(!regions_[wrapper->scope.value],Error::kControl);
       regions_[wrapper->scope.value]=drafts_[body].statement;
-      Append(draft,drafts_[body].statement);tasks_.push_back({region.body,body});return;
+      Append(draft,drafts_[body].statement);PushSyntax(tasks_, {region.body,body});return;
     }
     const auto& transfer=std::get<RegionTransfer>(node.synthetic);
     Require(regions_[transfer.scope.value].has_value(),Error::kControl);
@@ -2950,22 +2857,22 @@ class TreeBuilder {
         const auto target = scope.value_or(draft);
         Append(target, *loops_[wrapper->loop.value]);
         EmitEdge(evaluation_.for_in->loops[i].done_edge, target);
-        if (placement.exhaustion) tasks_.push_back({*placement.exhaustion, target});
-        tasks_.push_back({loop.body, *enumeration_drafts_[i]}); return;
+        if (placement.exhaustion) PushSyntax(tasks_, {*placement.exhaustion, target});
+        PushSyntax(tasks_, {loop.body, *enumeration_drafts_[i]}); return;
       }
       const auto header = exceptions_ ? ExceptionNodeBlock(*exceptions_, {loop.header.value}) :
           std::optional<analysis::WorkBlockId>{loop.header};
       Require(header.has_value(), Error::kOrigin);
       tree_.origins.emplace_back(LoopOrigin{*header});
       const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-      tree_.scopes.push_back({ScopeKind::kBlock, drafts_[draft].scope});
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[draft].scope});
       const auto body = Block(scope, origin);
       const auto statement = Statement(LoopStmt{drafts_[body].statement}, origin);
       EmitCarriedDeclarations(wrapper->loop, body, origin);
       Require(!loops_[wrapper->loop.value], Error::kControl);
       loops_[wrapper->loop.value] = statement;
       Append(draft, statement);
-      tasks_.push_back({loop.body, body});
+      PushSyntax(tasks_, {loop.body, body});
       return;
     }
     const auto& transfer = std::get<LoopTransfer>(region.synthetic);
@@ -3003,6 +2910,7 @@ class TreeBuilder {
     }
   }
   void Flatten() {
+    Grow(tree_.children, links_.size());
     for (const auto& draft : drafts_) {
       Step();
       auto& block = std::get<BlockStmt>(tree_.statements[draft.statement.value].statement);
@@ -3011,7 +2919,7 @@ class TreeBuilder {
       auto child = draft.first;
       while (child) {
         Step();
-        tree_.children.push_back(links_[*child].statement);
+        PushSyntax(tree_.children, links_[*child].statement);
         child = links_[*child].next;
       }
     }
@@ -3136,7 +3044,6 @@ class TreeBuilder {
   std::vector<SelectionPath> selection_paths_;
   std::vector<SelectionRegion> logicals_;
   std::vector<BranchPolarity> branch_polarity_;
-  bool decision_copies_ = false;
   struct DecisionPart { analysis::OpId branch; ExprId condition; };
   std::vector<DecisionPart> decision_path_;
   std::vector<ExprId> decision_roots_;

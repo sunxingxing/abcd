@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 按实际语法节点计费（2026-12-01）
+
+- **首个失败事实。** `performDelayedUpdate`（方法 `136292`）的表达式森林实际
+  生成 143 个节点，原预留按操作、使用和协议位置累加到 14,950 个槽，即
+  837,200 字节。越过森林后，源码树按控制节点预留的表达式、语句和任务槽
+  又独立撞到同一限额。
+- **统一机制。** 森林普通发射、异常/正常边复制、已选边复制和树的语句、块、
+  链接及任务沿用原有 ID 与语义证据，按实际追加几何增长。重分配须同时容纳
+  新旧缓冲，销毁后返还旧容量。扁平化完成即释放组装工作区，并在发布前回收
+  已增长的树容量。精确索引及借用表达式期间的局部批次保留其长度与稳定性约束。
+  同一个容量机制覆盖普通、循环和异常结构，图与额度不变。
+- **等价与反例。** 18 项定向 Release CTest 通过，另一个旧版 ISA 脚本原先
+  硬编码 `build/regression`，重定向到同一 Release 可执行文件后行为对照通过。
+  新断言覆盖 200/201/400/800 个连续 ID、异常边复制和两份缓冲同时超额时的
+  拒绝。398 份既有完整源码逐字节一致，匹配样本 23 类阶段计数一致，目标
+  新增一次树校验；控制、关闭、端口求解和图投影次数一致。
+- **配对实测。** 目标样本在 1/8 配置为 0.627/0.632 秒、峰值 RSS 为
+  158,072,832/157,777,920 字节，8 配置实际启用 4 个 worker。并发状态、
+  拒绝链与计数一致。构建含仓内独立的成员正文改动；隔离试验验证相同推进。
+- **后续。** `_GLOBAL` 仍拒绝，另三条仅结构。目标方法已经组装语法，追踪证实
+  独立校验在重复执行 `FindSelectionExpressions` 时只剩 4,345 字节，无法再申请
+  15,872 字节。下一步共享这份与原图、控制及求值相绑定的选择证据，原 AST
+  对应仍独立核对。
+
+[旧预留与实际节点](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-exact-growth.log) ·
+[原生字节与计数](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-native-growth-parity.log) ·
+[定向 CTest](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-syntax-native-ctest.log) ·
+[旧脚本复验](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-user-try-legacy-managed.log) ·
+[下一处预算追踪](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-syntax-ctor-trace.log)
+
 ## 仓内动态语料 · yocto-queue 捕获成员正文（2026-12-01）
 
 - **首个缺失事实。** 普通私有成员验证只接受封闭输入，record `98993` 的
