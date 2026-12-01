@@ -13,15 +13,20 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Need(bool value) { RequireTree(value, TreeStructureError::kOwnership); }
+struct MotionBlock {
+  bool cyclic = false;
+  bool join = false;
+};
 // Same iterative Kosaraju method as flow_cycles.cc, adapted to normal SSA
 // blocks. A noncyclic block executes at most once per invocation. Cyclic sites
 // need a separate per-iteration lifetime proof and are deliberately not moved.
-std::vector<std::uint8_t> Cyclic(const ValueProgram& g, TreeCheckBudget& q) {
+std::vector<MotionBlock> MotionBlocks(const ValueProgram& g, TreeCheckBudget& q) {
   const auto n=g.blocks.size();
   std::vector<std::uint32_t> incoming, previous, finished, component;
-  std::vector<std::uint8_t> seen, cyclic;
+  std::vector<std::uint8_t> seen;
+  std::vector<MotionBlock> blocks;
   q.Array(incoming,n+1);q.Array(previous,g.edges.size());q.Array(finished,n);
-  q.Array(component,n);q.Array(seen,n);q.Array(cyclic,n);
+  q.Array(component,n);q.Array(seen,n);q.Array(blocks,n);
   for(const auto& e:g.edges){q.Step();Need(e.source.value<n&&e.target.value<n);++incoming[e.target.value+1];}
   for(std::size_t i=1;i<=n;++i){q.Step();incoming[i]+=incoming[i-1];}
   for(const auto& e:g.edges){q.Step();previous[incoming[e.target.value]++]=e.source.value;}
@@ -44,20 +49,30 @@ std::vector<std::uint8_t> Cyclic(const ValueProgram& g, TreeCheckBudget& q) {
     }
     bool cycle=size>1;const auto& block=g.blocks[root];
     for(std::uint32_t i=0;i<block.edge_count;++i){q.Step();cycle|=g.edges[block.first_edge.value+i].target.value==root;}
-    for(std::size_t i=0;i<size;++i){q.Step();cyclic[component[i]]=cycle;}
+    for (std::size_t i = 0; i < size; ++i) {
+      q.Step();
+      const auto id = component[i];
+      blocks[id] = {cycle, incoming[id + 1] - incoming[id] > 1};
+    }
   }
-  return cyclic;
+  return blocks;
 }
 struct Ancestors {
   std::size_t n, levels;
   std::vector<std::uint32_t> up, depth;
+  std::vector<std::optional<WorkBlockId>> joins;
   TreeCheckBudget& q;
-  Ancestors(const DominatorTree& tree,TreeCheckBudget& budget):n(tree.nodes.size()),levels(std::bit_width(n)),q(budget){
+  Ancestors(const DominatorTree& tree, std::span<const MotionBlock> blocks,
+      TreeCheckBudget& budget):n(tree.nodes.size()),levels(std::bit_width(n)),q(budget){
     Need(n&&n<=std::numeric_limits<std::uint32_t>::max());
-    q.Array(up,n*levels);q.Array(depth,n);
+    q.Array(up,n*levels);q.Array(depth,n);q.Array(joins,n);
     std::vector<std::uint32_t> order;q.Array(order,n);
     for(std::uint32_t i=0;i<n;++i){q.Step();Need(tree.nodes[i].begin&&tree.nodes[i].begin<=n);order[tree.nodes[i].begin-1]=i;up[i]=tree.nodes[i].parent?tree.nodes[i].parent->value:i;}
-    for(auto i:order){q.Step();if(up[i]!=i)depth[i]=depth[up[i]]+1;}
+    for (const auto i : order) {
+      q.Step();
+      if (up[i] != i) depth[i] = depth[up[i]] + 1;
+      joins[i] = blocks[i].join ? std::optional{WorkBlockId{i}} : joins[up[i]];
+    }
     for(std::size_t level=1;level<levels;++level)for(std::size_t i=0;i<n;++i){q.Step();up[level*n+i]=up[(level-1)*n+up[(level-1)*n+i]];}
   }
   std::uint32_t Common(std::uint32_t a,std::uint32_t b){
@@ -68,6 +83,18 @@ struct Ancestors {
     return up[a];
   }
 };
+
+// Only operation identities change. Block, edge, origin, and value IDs
+// stay valid through this edit, including on a failed publication.
+void RemapOperations(ValueProgram& graph, std::span<const OpId> operations) noexcept {
+  for (auto& value : graph.values)
+    if (auto* origin = std::get_if<OpResult>(&value.origin)) origin->op = operations[origin->op.value];
+  for (auto& use : graph.uses)
+    if (auto* owner = std::get_if<OpId>(&use.owner)) *owner = operations[owner->value];
+  for (auto& exit : graph.exceptional_exits) exit.op = operations[exit.op.value];
+  for (auto& site : graph.input.sites)
+    if (site) site = operations[site->value];
+}
 
 struct MotionSite {
   WorkBlockId block;
@@ -104,7 +131,8 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     auto identities=AnalyzeValueIdentities(g,q.Remaining());
     if(const auto* error=std::get_if<ValueSimplifyError>(&identities))return *error==ValueSimplifyError::kResourceLimit?ArrayMotionError::kResourceLimit:*error==ValueSimplifyError::kWorkLimit?ArrayMotionError::kWorkLimit:ArrayMotionError::kInput;
     const auto& identity=std::get<ValueIdentities>(identities);q.Admit(identity.allocated_bytes,1);q.Step(identity.work);
-    const auto cyclic=Cyclic(g,q);Ancestors ancestors(flow.dominators,q);
+    const auto regions = MotionBlocks(g, q);
+    Ancestors ancestors(flow.dominators, regions, q);
     std::vector<std::optional<WorkBlockId>> targets;q.Array(targets,g.ops.size());
     std::vector<std::uint8_t> candidate;q.Array(candidate,g.ops.size());
     for(std::size_t i=0;i<g.ops.size();++i){q.Step();const auto& op=g.ops[i];
@@ -115,7 +143,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
           op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible) ||
           BufferedArrayAllocationOnly(op);
       candidate[i] = op.life == ValueLife::kLive && array && op.result && op.use_count == 0 &&
-          resources_only && !cyclic[op.block.value];
+          resources_only && !regions[op.block.value].cyclic;
     }
     // Request relocation only when a spread source is not yet available at
     // allocation. Already-available constructions retain their existing source
@@ -165,6 +193,28 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     q.Array(incompatible_joins,g.ops.size());
     std::size_t pending_count=0;
     bool has_late_join = false;
+    bool has_late_element = false;
+    const auto require_join = [&](OpId array, WorkBlockId block) {
+      has_late_join = true;
+      auto& join = late_join[array.value];
+      if (!join || flow.dominators.Dominates({join->value}, {block.value})) join = block;
+      else if (!flow.dominators.Dominates({block.value}, {join->value})) incompatible_joins[array.value] = 1;
+    };
+    // A completed element can be available at its definition while its
+    // internal field evaluation crosses a join invisible to the value use
+    // chain. A dominating join survives pure block splitting and is only a
+    // motion opportunity. The original use and activation checks still apply.
+    const auto element_join = [&](OpId array, OpId definition) -> std::optional<WorkBlockId> {
+      const auto& op = g.ops[definition.value];
+      const auto& original = g.ops[array.value];
+      const auto join = ancestors.joins[op.block.value];
+      if (!join || *join == original.block ||
+          !flow.dominators.Dominates({original.block.value}, {join->value})) return {};
+      const auto* value = std::get_if<ValueId>(&g.uses[op.first_use.value + 1].operand);
+      if (!value || ValueAvailableAt(g, flow.dominators,
+                        identity.canonical[value->value], original.block, original.order)) return {};
+      return join;
+    };
     const auto constrain=[&](OpId array,OpId dependency){
       const auto& op=g.ops[dependency.value];auto& target=targets[array.value];
       Need(target.has_value());const auto common=WorkBlockId{ancestors.Common(target->value,op.block.value)};
@@ -177,12 +227,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       const auto& original=g.ops[array.value];
       if(ValueAvailableAt(g,flow.dominators,canonical,original.block,original.order))return;
       const auto& definition = g.values[canonical.value].origin;
-      if (const auto* phi = std::get_if<PhiDefinition>(&definition)) {
-        has_late_join = true;
-        auto& join = late_join[array.value];
-        if (!join || flow.dominators.Dominates({join->value}, {phi->block.value})) join = phi->block;
-        else if (!flow.dominators.Dominates({phi->block.value}, {join->value})) incompatible_joins[array.value] = 1;
-      }
+      if (const auto* phi = std::get_if<PhiDefinition>(&definition)) require_join(array, phi->block);
       const auto* origin=std::get_if<OpResult>(&definition);
       if(!origin||origin->op==array)return;
       constrain(array,origin->op);
@@ -196,6 +241,8 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       // return consumes the completed array and does not own its dependencies.
       const auto& op=g.ops[user->value];
       if(use.role!=OperandRole::kDestination&&use.role!=OperandRole::kBase)continue;
+      has_late_element |= use.role == OperandRole::kBase &&
+          PrivateArrayIndexDefinition(g, *user) && element_join(*array, *user).has_value();
       for(std::uint32_t i=0;i<op.use_count;++i)dependency(*array,g.uses[op.first_use.value+i]);
     }
     for(std::size_t i=0;i<pending_count;++i){q.Step();const auto item=pending[i];
@@ -207,22 +254,13 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     // private motion covers an allocation alone or with its early own writes.
     // Actual observations constrain the target,
     // including surviving copies, phi edges, length reads and escapes.
-    std::vector<std::optional<OpId>> private_writes;
-    for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-      q.Step(); const OpId id{i}; const auto& op = g.ops[i];
-      if (op.life != ValueLife::kLive || cyclic[op.block.value] || !PrivateArrayIndexDefinition(g, id)) continue;
-      if (const auto array = allocation(g.uses[op.first_use.value]);
-          array && late_join[array->value] && !incompatible_joins[array->value]) {
-        if (private_writes.empty()) q.Array(private_writes, g.ops.size());
-        private_writes[i] = array;
-      }
-    }
     std::vector<std::optional<MotionSite>> private_destinations;
     std::vector<std::optional<OpId>> first_write, last_write;
     std::vector<std::optional<OpId>> before,next;q.Array(before,g.ops.size());q.Array(next,g.ops.size());
     std::vector<std::uint8_t> moved;q.Array(moved,g.ops.size());
-    if (has_late_join) {
-      if (private_writes.empty()) q.Array(private_writes, g.ops.size());
+    if (has_late_join || has_late_element) {
+      std::vector<std::optional<OpId>> private_writes;
+      q.Array(private_writes, g.ops.size());
       const auto begins_before = [&](OpId operation, MotionSite site) {
         q.Step(); return Precedes(g.ops[operation.value], site, flow.dominators);
       };
@@ -247,8 +285,17 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       // Only writes before the common spread frontier are prefix members.
       // Indexed suffix writes keep their original ordering after iteration.
       for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
-        q.Step(); auto& array = private_writes[i];
-        if (array && (!spreads[array->value] || !begins_before(OpId{i}, *spreads[array->value]))) array.reset();
+        q.Step();
+        const OpId id{i};
+        const auto& op = g.ops[i];
+        if (op.life != ValueLife::kLive || regions[op.block.value].cyclic ||
+            !PrivateArrayIndexDefinition(g, id)) continue;
+        const auto array = allocation(g.uses[op.first_use.value]);
+        if (!array || !spreads[array->value] || !begins_before(id, *spreads[array->value])) continue;
+        private_writes[i] = array;
+        if (has_late_element) {
+          if (const auto join = element_join(*array, id)) require_join(*array, *join);
+        }
       }
       for (const auto& use : g.uses) {
         q.Step(); const auto array = allocation(use); if (!array) continue;
@@ -263,7 +310,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
         q.Step();
         auto& at = private_destinations[i];
         if (!at) continue;
-        if (!g.blocks[at->block.value].op_count || cyclic[at->block.value] ||
+        if (!g.blocks[at->block.value].op_count || regions[at->block.value].cyclic ||
             !begins_before(OpId{static_cast<std::uint32_t>(i)}, *at) ||
             !flow.dominators.Dominates({late_join[i]->value}, {at->block.value})) at.reset();
       }
@@ -310,7 +357,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
         if (first_write[i]) {
           next[i] = first_write[i]; tail = *last_write[i];
         } else if (at.block == op.block && at.order == op.order + 1) continue;
-      } else if (retain[i] || cyclic[at.block.value] ||
+      } else if (retain[i] || regions[at.block.value].cyclic ||
           !Precedes(op, at, flow.dominators) || (at.block == op.block && at.order == op.order + 1)) continue;
       const auto anchor = g.blocks[at.block.value].first_op.value + at.order;
       Need(anchor != i);
@@ -319,36 +366,74 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     }
     if(!result.moved){result.allocated_bytes=q.Bytes();result.work=q.Work();return result;}
     Need(g.revision.value<std::numeric_limits<std::uint64_t>::max());
-    std::vector<ValueOp> ops;std::vector<OpId> map;std::vector<WorkBlock> blocks;
-    q.Array(ops,g.ops.size());q.Array(map,g.ops.size());q.Array(blocks,g.blocks.size());std::size_t cursor=0;
-    for(std::size_t b=0;b<g.blocks.size();++b){q.Step();blocks[b]=g.blocks[b];blocks[b].first_op={static_cast<std::uint32_t>(cursor)};blocks[b].op_count=0;
-      const auto append=[&](OpId old){q.Step();Need(cursor<ops.size());map[old.value]={static_cast<std::uint32_t>(cursor)};ops[cursor]=g.ops[old.value];ops[cursor].block={static_cast<std::uint32_t>(b)};ops[cursor++].order=blocks[b].op_count++;};
-      const auto& block=g.blocks[b];for(std::uint32_t o=0;o<block.op_count;++o){q.Step();const auto id=block.first_op.value+o;for(auto at=before[id];at;at=next[at->value])append(*at);if(!moved[id])append({id});}
+    std::vector<ValueOp> ops;
+    std::vector<WorkBlock> blocks;
+    std::vector<OpId> forward, reverse;
+    q.Array(ops, g.ops.size());
+    q.Array(blocks, g.blocks.size());
+    q.Array(forward, g.ops.size());
+    q.Array(reverse, g.ops.size());
+    std::size_t cursor = 0;
+    for (std::size_t b = 0; b < g.blocks.size(); ++b) {
+      q.Step();
+      blocks[b] = g.blocks[b];
+      blocks[b].first_op = OpId{static_cast<std::uint32_t>(cursor)};
+      blocks[b].op_count = 0;
+      const auto append = [&](OpId old) {
+        q.Step();
+        Need(cursor < ops.size());
+        forward[old.value] = OpId{static_cast<std::uint32_t>(cursor)};
+        reverse[cursor] = old;
+        ops[cursor] = g.ops[old.value];
+        ops[cursor].block = WorkBlockId{static_cast<std::uint32_t>(b)};
+        ops[cursor++].order = blocks[b].op_count++;
+      };
+      const auto& block = g.blocks[b];
+      for (std::uint32_t o = 0; o < block.op_count; ++o) {
+        q.Step();
+        const OpId id{block.first_op.value + o};
+        for (auto at = before[id.value]; at; at = next[at->value]) append(*at);
+        if (!moved[id.value]) append(id);
+      }
     }
-    Need(cursor==g.ops.size());
-    // Build a separate candidate and independently verify SSA availability.
-    // Copy/phi transports remain real uses until canonical simplification has
-    // removed them; an alias equation alone never licenses a read before def.
-    ValueProgram proposed;
-    proposed.revision={g.revision.value+1};proposed.cfg_revision=g.cfg_revision;proposed.arguments=g.arguments;
-    proposed.ops=std::move(ops);proposed.blocks=std::move(blocks);
-    const auto copy=[&](const auto& from,auto& to){q.Array(to,from.size());q.Step(from.size());std::copy(from.begin(),from.end(),to.begin());};
-    copy(g.edges,proposed.edges);copy(g.values,proposed.values);copy(g.uses,proposed.uses);
-    copy(g.origins,proposed.origins);copy(g.exceptional_exits,proposed.exceptional_exits);
-    copy(g.input.sites,proposed.input.sites);copy(g.input.values,proposed.input.values);
-    q.Step(g.values.size()+g.uses.size()+g.exceptional_exits.size()+g.input.sites.size());
-    for(auto& value:proposed.values)if(auto* origin=std::get_if<OpResult>(&value.origin))origin->op=map[origin->op.value];
-    for(auto& use:proposed.uses)if(auto* owner=std::get_if<OpId>(&use.owner))*owner=map[owner->value];
-    for(auto& exit:proposed.exceptional_exits)exit.op=map[exit.op.value];
-    for(auto& site:proposed.input.sites)if(site)site=map[site->value];
-    q.Admit(proposed.uses.size(),sizeof(std::uint8_t));q.Step(proposed.values.size()+proposed.ops.size()+3*proposed.uses.size());
-    Need(!VerifyValueUses(proposed,proposed.uses.size()));
-    const auto verified=VerifyValueFlow(proposed,q.Remaining());
-    if(const auto* error=std::get_if<ValueAvailabilityError>(&verified))return *error==ValueAvailabilityError::kResourceLimit?ArrayMotionError::kResourceLimit:*error==ValueAvailabilityError::kWorkLimit?ArrayMotionError::kWorkLimit:ArrayMotionError::kInput;
-    q.Admit(std::get<ValueFlowProof>(verified).allocated_bytes,1);q.Step(std::get<ValueFlowProof>(verified).work);
-    g=std::move(proposed);
+    Need(cursor == g.ops.size());
+    for (std::uint32_t i = 0; i < forward.size(); ++i) {
+      q.Step();
+      Need(reverse[forward[i].value] == OpId{i});
+    }
+
+    // This method still owns the unpublished graph exclusively. The candidate
+    // borrows its unchanged topology and use chains in place. Reserve rollback
+    // visits before editing so any verifier failure restores original IDs.
+    q.Step(2 * (g.values.size() + g.uses.size() + g.exceptional_exits.size() +
+                g.input.sites.size()));
+    for (const auto site : g.input.sites) {
+      q.Step();
+      Need(!site || site->value < forward.size());
+    }
+    g.blocks.swap(blocks);
+    g.ops.swap(ops);
+    RemapOperations(g, forward);
+    ++g.revision.value;
+    try {
+      const auto verified = VerifyValueFlow(g, q.Remaining());
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&verified))
+        throw *error == ValueAvailabilityError::kResourceLimit ? ArrayMotionError::kResourceLimit :
+            *error == ValueAvailabilityError::kWorkLimit ? ArrayMotionError::kWorkLimit : ArrayMotionError::kInput;
+      const auto& availability = std::get<ValueFlowProof>(verified);
+      q.Admit(availability.allocated_bytes, 1);
+      q.Step(availability.work);
+    } catch (...) {
+      --g.revision.value;
+      RemapOperations(g, reverse);
+      g.ops.swap(ops);
+      g.blocks.swap(blocks);
+      throw;
+    }
     result.allocated_bytes=q.Bytes();result.work=q.Work();return result;
-  }catch(TreeStructureError e){return e==TreeStructureError::kResourceLimit?ArrayMotionError::kResourceLimit:e==TreeStructureError::kWorkLimit?ArrayMotionError::kWorkLimit:ArrayMotionError::kInput;}
+  } catch (ArrayMotionError error) {
+    return error;
+  } catch(TreeStructureError e){return e==TreeStructureError::kResourceLimit?ArrayMotionError::kResourceLimit:e==TreeStructureError::kWorkLimit?ArrayMotionError::kWorkLimit:ArrayMotionError::kInput;}
   catch(const std::bad_alloc&){return ArrayMotionError::kResourceLimit;}
   catch(const std::length_error&){return ArrayMotionError::kResourceLimit;}
 }
