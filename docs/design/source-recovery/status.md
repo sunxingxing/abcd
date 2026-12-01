@@ -23,7 +23,7 @@
   一致。仅退还根树工作区的隔离候选把 `UpdateElement` 的树前预算提高到
   1,717,953 字节，随后停在 `viewPropertyHasChanged` 的内存门；加入语法副本
   费用归属后，该方法 `138522` 报真实的 `TreeSemanticError::kFlow` 和
-  `TreeFlowError::kOwnership`。整样本仍是三条仅结构与一条拒绝。
+  `TreeFlowError::kControl`。整样本仍是三条仅结构与一条拒绝。
 - **目标性能。** 1/8 配置分别用时 0.599/0.607 秒，峰值 RSS
   159,842,304/159,350,784 字节。8 配置有四条记录，实际启用 4 个 worker。
   与基线相比样本进入五个更多的方法求值和树阶段，两个新增源码投影来自随之
