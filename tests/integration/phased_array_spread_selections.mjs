@@ -235,6 +235,7 @@ function observeNestedObject(run, absent, fault) {
     get state() { event('state'); return absent ? null : state; },
     handle(error) { event('catch'); assert.equal(error, token); return 'caught'; },
     observe(object) { event('observe'); shared = object; object.extra = 19; },
+    observeSelection() { event('observe selection'); },
   };
   const iterable = name => ({
     [Symbol.iterator]() {
@@ -377,6 +378,15 @@ try {
     protectedObject: `try { return [...items, ${group}]; } catch (error) { return host.handle(error); }`,
     observedObject: `const shared = {first: host.first(), badge: {count: host.n}, title: host.state?.get()};
       host.observe(shared); return [...items, shared, shared];`,
+    nullishLeftElement: 'return [...items, host.state?.get() ?? host.first(), ...tail];',
+    andLeftElement: 'return [...items, host.state?.get() && host.first(), ...tail];',
+    orLeftElement: 'return [...items, host.state?.get() || host.first(), ...tail];',
+    nullishLeftFields: `return [...items, {first: host.state?.get()},
+      {next: host.n, last: host.state?.get() ?? host.first()}, ...tail];`,
+    repeatedLogicalLeft: `return [...items, host.state?.get() ?? host.first(),
+      host.state?.get() ?? host.first(), ...tail];`,
+    observedLogicalLeft: `const selected = host.state?.get();
+      host.observeSelection(selected); return [...items, selected ?? host.first(), ...tail];`,
   };
   for (const [name, body] of Object.entries(nestedObjects)) {
     const source = join(directory, `${name}.mjs`);
@@ -387,12 +397,31 @@ try {
       for (const absent of [false, true]) {
         for (const fault of [null, 'first iterator', 'first next', 'first done', 'first value',
           'first', 'n', 'state', 'get', 'convert', 'Entry', 'Group', 'tail iterator',
-          'tail next', 'tail done', 'tail value', 'observe']) {
+          'tail next', 'tail done', 'tail value', 'observe', 'observe selection']) {
           assert.deepEqual(observeNestedObject(emitted, absent, fault),
             observeNestedObject(original, absent, fault), `${name}-O${level}: ${absent} / ${fault}`);
         }
       }
     }
+  }
+  for (const count of [200, 201, 400, 800]) {
+    const name = `chainedSeries${count}`;
+    const source = join(directory, `${name}.mjs`);
+    const elements = Array(count).fill('next()?.value ?? fallback()').join(', ');
+    writeFileSync(source, `export function run(items, next, fallback) {
+      return [...items, ${elements}];
+    }`);
+    const emitted = await decompile(source, name, 2, 18);
+    let reads = 0;
+    let fallbacks = 0;
+    const next = () => {
+      const index = ++reads;
+      return index % 2 ? {value: index} : null;
+    };
+    assert.deepEqual(emitted([-1], next, () => -(++fallbacks)),
+      [-1, ...Array.from({length: count}, (_, index) => index % 2 ? -(index + 1) / 2 : index + 1)]);
+    assert.equal(reads, count);
+    assert.equal(fallbacks, Math.floor(count / 2));
   }
   for (const count of [200, 201, 400, 800]) {
     const name = `series${count}`;
