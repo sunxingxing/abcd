@@ -277,13 +277,23 @@ int main() {
   const auto foreign = Build(1, false, false, true);
   test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(foreign, Plan(foreign))));
   const auto duplicate = Build(1, false, false, false, true, true);
-  test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(duplicate, Plan(duplicate))));
+  test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(duplicate, Plan(duplicate))));
   const auto value_call = Build(1, false, false, false, false);
-  const auto unchanged = Plan(value_call);
+  const auto value_plan = Plan(value_call);
   TreeCheckBudget scratch({});
-  const auto base = IndexPhiExpressionInputs(value_call, *unchanged.phis, {}, {}, scratch, unchanged.aliases);
-  const auto seeded = IndexPhiExpressionInputs(value_call, *unchanged.phis, {}, {}, scratch, unchanged.aliases, &unchanged);
-  test::Check(base == seeded);
+  const auto base = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, scratch, value_plan.aliases);
+  const auto proved = IndexPhiExpressionInputs(value_call, *value_plan.phis, {}, {}, scratch, value_plan.aliases, &value_plan);
+  auto unproved = value_plan;
+  unproved.cells->initialization.reads.assign(unproved.cells->initialization.reads.size(), {});
+  const auto revoked = IndexPhiExpressionInputs(value_call, *unproved.phis, {}, {}, scratch, unproved.aliases, &unproved);
+  unsigned captured = 0;
+  for (unsigned i = 0; i < value_call.ops.size(); ++i) {
+    if (!std::holds_alternative<ValueLexicalLoad>(value_call.ops[i].operation)) continue;
+    test::Check(!base[i] && proved[i] && !revoked[i]);
+    ++captured;
+  }
+  test::Check(captured == 2);
+  test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(value_call, unproved)));
   auto split = Build(1, true, true);
   test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(split, split.revision)));
   const auto split_plan = Plan(split);

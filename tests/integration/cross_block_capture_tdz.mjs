@@ -204,7 +204,75 @@ async function checkIterationReads() {
   }
 }
 
+const firstStaticField = 'static first = provider.read().flag() ? low : provider.read().param("first", other);';
+const staticFields = {
+  single: firstStaticField,
+  multiple: `${firstStaticField}
+    static second = provider.read().flag() ? other : provider.read().param("second", low);
+    static combined = "values: " + this.first + "/" + this.second;`,
+  inverse: 'static first = provider.read().flag() ? provider.read().param("positive", low) : other;',
+};
+
+function observeStaticFields(define, flags, fault) {
+  const trace = [];
+  const marker = {};
+  const step = (name, payload) => {
+    trace.push([name, payload]);
+    if (fault === name) throw marker;
+  };
+  let offset = 0;
+  const receiver = {
+    flag() { assert.equal(this, receiver); step('flag'); return flags[offset++]; },
+    param(name, fallback) { assert.equal(this, receiver); step('param', [name, fallback]); return fallback * 3; },
+  };
+  const provider = {
+    get low() { step('low'); return 17; },
+    get other() { step('other'); return 41; },
+    read() { assert.equal(this, provider); step('read'); return receiver; },
+  };
+  try {
+    const klass = define(provider);
+    return {trace, fields: ['first', 'second', 'combined'].map(key => Object.getOwnPropertyDescriptor(klass, key))};
+  } catch (error) {
+    if (error !== marker) throw error;
+    return {trace, aborted: true};
+  }
+}
+
+async function checkConditionalStaticFields() {
+  for (const [name, elements] of Object.entries(staticFields)) {
+    const code = `export function define(provider) {
+      const low = provider.low;
+      const other = provider.other;
+      class Definition { ${elements} }
+      return Definition;
+    }\n`;
+    const input = join(directory, `phi-fields-${name}.js`);
+    writeFileSync(input, code);
+    const {define: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(directory, `phi-fields-${name}-${api}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--extension=js', '--module', '--merge-abc',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record)}`);
+      const {define: emitted} = await import(pathToFileURL(join(output, record.source)));
+      for (const first of [false, true]) for (const second of [false, true]) {
+        const flags = [first, second];
+        const observations = observeStaticFields(original, flags).trace.map(([event]) => event);
+        for (const fault of [undefined, ...new Set(observations)])
+          assert.deepEqual(observeStaticFields(emitted, flags, fault), observeStaticFields(original, flags, fault),
+            `${output}/${flags}/${fault}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkConditionalStaticFields();
   await checkIterationReads();
   const input = join(directory, 'input.js');
   const reference = join(directory, 'reference.mjs');
