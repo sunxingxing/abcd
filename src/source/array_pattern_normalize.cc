@@ -313,14 +313,19 @@ class PatternParser {
     if (!replay_) {
       result_ = Constant(Opcode::kLDUNDEFINED);
       Require(Distinct({iterator, method_, closed_, done_, result_}));
-    } else if (body_.instructions[next_].decoded.opcode == Opcode::kLDUNDEFINED) {
-      // The accumulator is unknown at replay entry. A proven register
-      // initializer can still supply the exhausted route's exact value.
-      Next();
-      if (next_ < body_.instructions.size() && body_.instructions[next_].decoded.opcode == Opcode::kSTA_V8) {
-        const auto slot = Store();
-        Require(Distinct({iterator, method_, closed_, done_, slot}));
-        initialized_undefined_ = slot;
+    } else {
+      // The prelude may refresh an already saved outer register version
+      // before entering the step. Keep the protected entry as its anchor.
+      SkipStableCopies(true);
+      if (next_ < body_.instructions.size() && body_.instructions[next_].decoded.opcode == Opcode::kLDUNDEFINED) {
+        // The accumulator is unknown at replay entry. A proven register
+        // initializer can still supply the exhausted route's exact value.
+        Next();
+        if (next_ < body_.instructions.size() && body_.instructions[next_].decoded.opcode == Opcode::kSTA_V8) {
+          const auto slot = Store();
+          Require(Distinct({iterator, method_, closed_, done_, slot}));
+          initialized_undefined_ = slot;
+        }
       }
     }
     if (replay_) match.normal_writes = registers_;
@@ -507,7 +512,7 @@ class PatternParser {
     const auto& aliases = replay_->AliasesBefore(body_, frame_, begin_);
     return aliases.Origin(*target) == aliases.Origin(*source);
   }
-  void SkipStableCopies() {
+  void SkipStableCopies(bool stop_at_protected_entry = false) {
     if (!replay_) return;
     while (next_ < body_.instructions.size()) {
       MethodTiming::Poll();
@@ -518,6 +523,10 @@ class PatternParser {
       const auto* copy = instruction ? std::get_if<analysis::ScalarAssignment>(&instruction->operation) : nullptr;
       if (!copy || instruction->effects.normal != analysis::LanguageEffect::kNone ||
           instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible || !StableCopy(*copy)) break;
+      if (stop_at_protected_entry) {
+        const auto selected = Dispatch().Find(site.offset);
+        if (selected && body_.tries[selected->region.value].offset == site.offset) break;
+      }
       ++next_;
     }
   }
