@@ -10,6 +10,8 @@
 #include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/evaluation_aliases.h"
 #include "../../../src/source/for_of_evaluation.h"
+#include "../../../src/source/for_in_quota.h"
+#include "../../../src/source/loop_step_placement.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/expression_forest.h"
 #include "../../../src/source/exception_tree.h"
@@ -1201,8 +1203,100 @@ void CatchCarriesCurrentLoopValue() {
         {}, native, ExceptionCopyProjection::kOriginal, &checked)) == ExceptionCopyError::kPhi);
   }
 }
+// The entry and the step snapshots are two independent reads of the same
+// current value. Preserve the physical copy in both places and compare the
+// addressable phi only for its original activation.
+void LoopStepSnapshotCopies() {
+  enum class Case { kCurrent, kDifferentInitial, kDifferentStep, kBypassCopy, kBypassAcquisition };
+  constexpr WorkBlockId acquisition{1}, header{2}, first_step{3}, copy_block{4},
+      second_step{5}, latch{6}, handler{7};
+  constexpr OpId acquisition_op{1}, first_step_op{2}, copy_op{3}, second_step_op{4};
+  constexpr CatchSlotId slot{0};
+  constexpr ValueId input{0}, entry_snapshot{1}, current{2}, step_snapshot{3}, different{4};
+  const auto language = ValueKinds::Language();
+  for (const auto test_case : {Case::kCurrent, Case::kDifferentInitial,
+                               Case::kDifferentStep, Case::kBypassCopy, Case::kBypassAcquisition}) {
+    ValueProgram graph;
+    graph.blocks.resize(8);
+    graph.ops.resize(5);
+    graph.values = {{EntryDefinition{ParameterEntry{0}}, language},
+                    {OpResult{OpId{0}, {}}, language}, {PhiDefinition{header}, language},
+                    {OpResult{copy_op, {}}, language}, {EntryDefinition{ParameterEntry{1}}, language}};
+    const auto block = [&](WorkBlockId source, std::initializer_list<std::pair<WorkBlockId, FlowEdgeKind>> links) {
+      auto& row = graph.blocks[source.value];
+      row.first_edge = EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
+      row.edge_count = static_cast<std::uint8_t>(links.size());
+      std::uint8_t successor = 0;
+      for (const auto& [target, kind] : links) graph.edges.push_back({source, target, kind, successor++});
+    };
+    constexpr auto normal = FlowEdgeKind::kFallthrough;
+    constexpr auto exception = FlowEdgeKind::kException;
+    if (test_case == Case::kBypassAcquisition)
+      block({0}, {{acquisition, normal}, {header, FlowEdgeKind::kTaken}});
+    else block({0}, {{acquisition, normal}});
+    block(acquisition, {{header, normal}});
+    block(header, {{first_step, normal}});
+    if (test_case == Case::kBypassCopy)
+      block(first_step, {{copy_block, normal}, {handler, exception}, {second_step, FlowEdgeKind::kTaken}});
+    else block(first_step, {{copy_block, normal}, {handler, exception}});
+    block(copy_block, {{second_step, normal}});
+    block(second_step, {{latch, normal}, {handler, exception}});
+    block(latch, {{header, normal}});
+    block(handler, {});
+    const auto copy = [&](OpId id, WorkBlockId owner, ValueId result, ValueId source) {
+      auto& op = graph.ops[id.value];
+      op.operation = ValueCopy{};
+      op.block = owner;
+      op.result = result;
+      op.first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
+      op.use_count = 1;
+      graph.uses.emplace_back(id, OperandRole::kInput, ReadPurpose::kOperand, source);
+    };
+    copy({0}, {0}, entry_snapshot, input);
+    copy(copy_op, copy_block, step_snapshot, test_case == Case::kDifferentStep ? input : current);
+    graph.ops[acquisition_op.value].block = acquisition;
+    graph.ops[first_step_op.value].block = first_step;
+    graph.ops[second_step_op.value].block = second_step;
+    EvaluationPlan evaluation;
+    const auto initial = graph.blocks[acquisition.value].first_edge;
+    const auto repeat = graph.blocks[latch.value].first_edge;
+    auto& phis = evaluation.phis.emplace();
+    phis.copies = {{current, test_case == Case::kDifferentInitial ? different : input}, {current, different}};
+    phis.bundles = {{initial, 0, 1}, {repeat, 1, 1}};
+    if (test_case == Case::kBypassAcquisition) {
+      phis.copies.push_back({current, input});
+      phis.bundles.push_back({EdgeId{1}, 2, 1});
+    }
+    std::vector<const PhiBundle*> bundles(graph.edges.size());
+    bundles[initial.value] = &phis.bundles[0];
+    bundles[repeat.value] = &phis.bundles[1];
+    if (test_case == Case::kBypassAcquisition) bundles[1] = &phis.bundles[2];
+    const auto throwing = [&](WorkBlockId block) { return EdgeId{graph.blocks[block.value].first_edge.value + 1}; };
+    std::array sites{LoopStepSite{0, {throwing(first_step), first_step_op, handler}, slot, current},
+                     LoopStepSite{0, {throwing(second_step), second_step_op, handler}, slot, step_snapshot}};
+    const std::array saved{StageAssignment{slot, entry_snapshot}};
+    const auto setup = [&](std::uint32_t loop) -> std::optional<LoopStepSetup> {
+      test::Check(loop == 0);
+      return LoopStepSetup{header, handler, acquisition_op, saved, 0};
+    };
+    const auto dominators = std::get<DominatorTree>(BuildValueDominators(graph));
+    abcd::source::detail::ForInQuota quota({});
+    const auto result = PlaceLoopStepStages(graph, evaluation, phis, bundles, dominators,
+        sites, setup, [](const ValueOperand& operand) { return operand; }, [](EdgeId) { return true; }, quota);
+    if (test_case != Case::kCurrent) {
+      test::Check(result.slots.empty() && result.demands.empty());
+      continue;
+    }
+    test::Check(result.slots.size() == 1 && result.slots[0].repeat_value == current);
+    test::Check(result.demands.size() == 2 && result.At(repeat).count == 1 && !result.At(initial).count);
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--loop-step-snapshot") {
+    LoopStepSnapshotCopies();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--private-iterator-alias") {
     PrivateIteratorAliasThroughPhi();
     return 0;

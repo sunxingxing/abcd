@@ -1,6 +1,7 @@
 #ifndef ABCD_SOURCE_LOOP_STEP_PLACEMENT_H_
 #define ABCD_SOURCE_LOOP_STEP_PLACEMENT_H_
 
+#include "evaluation_aliases.h"
 #include "exception_copy_emission.h"
 #include "loop_step_stages.h"
 #include "abcd/analysis/dominators.h"
@@ -29,7 +30,8 @@ struct LoopStepSetup {
 // Loop-header phis instead refresh after ordinary copies on each repeat edge.
 // Every original entry must agree with the setup save before a demand is owned.
 template<class Quota, class Setup, class Normalize, class Eligible>
-LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const PhiCopies& phis,
+LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const PhiCopies& phis,
     std::span<const PhiBundle* const> bundles, const analysis::DominatorTree& dominators,
     std::span<LoopStepSite> sites,
     Setup setup, Normalize normalize, Eligible eligible, Quota& quota) {
@@ -72,9 +74,19 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
     const LoopStepSite* previous = nullptr;
     const auto& acquisition = graph.ops[saved->acquisition.value];
     std::size_t repeated = 0;
-    for (const auto& site : group) {
+    for (auto& site : group) {
       quota.Step();
       if (site.placement.handler != saved->handler) { valid = false; break; }
+      // This exceptional use can preserve the header phi through a retained
+      // copy. Compare only the exact input available to this activation.
+      if (const auto* snapshot = std::get_if<ValueId>(&site.source)) {
+        const auto input = CatchSnapshotInputAt(graph, evaluation, *snapshot, saved->header, 0, dominators);
+        const auto* phi = input ? std::get_if<PhiDefinition>(&graph.values[input->value].origin) : nullptr;
+        if (phi && phi->block == saved->header) {
+          const auto& action = graph.ops[site.placement.operation.value];
+          if (ValueAvailableAt(graph, dominators, *snapshot, action.block, action.order)) site.source = *input;
+        }
+      }
       if (previous && previous->slot == site.slot) {
         if (!SameStageOperand(previous->source, site.source)) { valid = false; break; }
         continue;
@@ -120,9 +132,20 @@ LoopStepStages PlaceLoopStepStages(const analysis::ValueProgram& graph, const Ph
         if (!slot.repeat_value) continue;
         const auto at = std::lower_bound(contributions.begin(), contributions.end(), *slot.repeat_value,
             [&](auto row, auto value) { quota.Step(); return phis.copies[row].destination < value; });
-        if (at == contributions.end() || phis.copies[*at].destination != *slot.repeat_value ||
-            !SameStageOperand(normalize(phis.copies[*at].source),
-                              normalize(saved->assignments[slot.setup_assignment - saved->first].source))) {
+        if (at == contributions.end() || phis.copies[*at].destination != *slot.repeat_value) {
+          valid = false;
+          break;
+        }
+        const auto initial = normalize(saved->assignments[slot.setup_assignment - saved->first].source);
+        const auto incoming = normalize(phis.copies[*at].source);
+        if (SameStageOperand(initial, incoming)) continue;
+        // The acquisition save must execute again on any new input
+        // activation that reaches this original entry edge.
+        const auto* snapshot = std::get_if<ValueId>(&initial);
+        const auto input = snapshot && dominators.Dominates({acquisition.block.value}, {original.source.value})
+            ? CatchSnapshotInputAt(graph, evaluation, *snapshot, acquisition.block, acquisition.order,
+                                  dominators, SnapshotRead::kCurrent) : std::nullopt;
+        if (!input || !SameStageOperand(normalize(*input), incoming)) {
           valid = false;
           break;
         }
