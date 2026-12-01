@@ -202,19 +202,11 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
       proposed_calls[update.call.value] = 1;
     }
   }
-  std::vector<std::optional<OpId>> calls, callees;
-  std::vector<std::optional<UseId>> arguments;
+  const bool normal = p.flow == EvaluationFlow::kNormal;
   std::vector<std::optional<OpId>> member_reads;
   std::vector<std::uint8_t> member_calls;
-  const bool normal = p.flow == EvaluationFlow::kNormal;
-  if (normal) {
-    budget.Array(member_reads, g.ops.size());
-    budget.Array(member_calls, g.ops.size());
-  } else {
-    budget.Array(calls, g.values.size());
-    budget.Array(callees, g.values.size());
-    budget.Array(arguments, g.values.size());
-  }
+  budget.Array(member_reads, g.ops.size());
+  budget.Array(member_calls, g.ops.size());
   for (std::size_t i = 0; i < g.ops.size(); ++i) {
     budget.Step();
     const OpId call{static_cast<std::uint32_t>(i)};
@@ -225,35 +217,24 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
                           placement.consumer == g.ops[i].first_use &&
                           (!proposed_calls.empty() && proposed_calls[i]);
     if (!proposed && placement.kind != EvaluationKind::kRoot) continue;
-    if (normal) {
-      member_reads[i] = property;
-      member_calls[i] = true;
-      continue;
-    }
-    for (std::uint32_t j = 0; j < g.ops[i].use_count; ++j) {
-      budget.Step();
-      const UseId u{g.ops[i].first_use.value + j};
-      if (g.uses[u.value].role != OperandRole::kArgument) continue;
-      const auto value = ResolveEvaluationOperand(p, g.uses[u.value].operand);
-      if (const auto* v = std::get_if<ValueId>(&value)) {
-        if (arguments[v->value]) {
-          calls[v->value].reset();
-          continue;
-        }
-        calls[v->value] = call;
-        callees[v->value] = property;
-        arguments[v->value] = u;
-      }
-    }
+    member_reads[i] = property;
+    member_calls[i] = true;
   }
   std::vector<std::uint32_t> counts;
-  budget.Array(counts, g.values.size());
   std::vector<std::array<UseId, kReferenceObservations>> observations;
+  budget.Array(counts, g.values.size());
+  budget.Array(observations, g.values.size());
+  // The result can reach an actual argument through its eager expression.
+  // Retain the exact original result use for the mutation certificate; the
+  // member Reference and phase planners verify the intervening operations.
   std::optional<ReferenceArguments> references;
-  if (normal) {
-    budget.Array(observations, g.values.size());
-    references.emplace(g, p, budget, member_calls);
-  }
+  const auto argument_call = [&](const OperandUse& use) {
+    if (const auto* owner = std::get_if<OpId>(&use.owner);
+        !normal && owner && member_calls[owner->value] && use.role == OperandRole::kArgument)
+      return std::optional{*owner};
+    if (!references) references.emplace(g, p, budget, member_calls);
+    return references->ArgumentCall(use);
+  };
   for (std::size_t u = 0; u < g.uses.size(); ++u) {
     budget.Step();
     const auto& use = g.uses[u];
@@ -269,21 +250,17 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     const auto x = ResolveEvaluationOperand(p, use.operand);
     if (const auto* v = std::get_if<ValueId>(&x)) {
       const auto count = counts[v->value]++;
-      if (normal && count < kReferenceObservations)
+      if (count < kReferenceObservations)
         observations[v->value][count] = UseId{static_cast<std::uint32_t>(u)};
     }
   }
   struct Destination { OpId call, callee; UseId use; };
   const auto destination = [&](ValueId value, UseId internal) -> std::optional<Destination> {
-    if (!normal) {
-      if (!calls[value.value] || !callees[value.value] || !arguments[value.value]) return {};
-      return Destination{*calls[value.value], *callees[value.value], *arguments[value.value]};
-    }
     if (counts[value.value] != kReferenceObservations) return {};
     const auto [first, second] = observations[value.value];
     if (first != internal && second != internal) return {};
     const auto use = first == internal ? second : first;
-    const auto call = references->ArgumentCall(g.uses[use.value]);
+    const auto call = argument_call(g.uses[use.value]);
     if (!call || !member_reads[call->value]) return {};
     return Destination{*call, *member_reads[call->value], use};
   };
@@ -605,6 +582,7 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     const auto visible = IndexEvaluationUses(g, p, modules, allocations,
         EvaluationMemberOwners(p), p.cells ? &*p.cells : nullptr,
         p.receiver_guards, budget);
+    if (!references) references.emplace(g, p, budget, member_calls);
     std::vector<std::uint8_t> active;
     budget.Array(active, g.ops.size());
     budget.Array(out.reference_moves, g.ops.size());

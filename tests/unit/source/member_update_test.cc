@@ -15,7 +15,7 @@ using test::Check;
 namespace {
 template <class F>
 auto Graph(unsigned count, bool postfix, bool computed, bool copies, bool split,
-           bool rename, F&& inspect) {
+           bool rename, bool nested, F&& inspect) {
   std::vector<std::uint8_t> code;
   const auto op = [&](abc::Opcode o) {
     const auto n = static_cast<std::uint16_t>(o);
@@ -76,9 +76,17 @@ auto Graph(unsigned count, bool postfix, bool computed, bool copies, bool split,
       op(abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8);
       code.insert(code.end(), {0, 2, 0, reg(2)});
     }
+    const auto result = postfix ? 4U : 3U;
+    if (nested) {
+      op(abc::Opcode::kLDAI_IMM32);
+      code.insert(code.end(), {2, 0, 0, 0});
+      op(abc::Opcode::kMUL2_IMM8_V8);
+      code.insert(code.end(), {0, reg(result)});
+      save(result);
+    }
     load(1);
     op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8);
-    code.insert(code.end(), {0, reg(0), reg(postfix ? 4 : 3)});
+    code.insert(code.end(), {0, reg(0), reg(result)});
   }
   op(abc::Opcode::kRETURN);
   auto body = test::Body(code);
@@ -150,9 +158,9 @@ void CallResultFanout(unsigned count) {
             << " work=" << budget.Work() << '\n';
 }
 void Run(unsigned count, bool postfix = false, bool computed = false,
-         bool copies = false, bool split = false, bool rename = false) {
+         bool copies = false, bool split = false, bool rename = false, bool nested = false) {
   Graph(
-      count, postfix, computed, copies, split, rename,
+      count, postfix, computed, copies, split, rename, nested,
       [&](auto& graph, const auto& body, const auto& input) {
         const auto built = BuildPhasedEvaluationPlan(graph);
         if (const auto* e = std::get_if<EvaluationFailure>(&built))
@@ -160,6 +168,12 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
         Check(std::holds_alternative<EvaluationPlan>(built));
         const auto& plan = std::get<EvaluationPlan>(built);
         Check(MemberUpdates(plan).updates.size() == count);
+        if (nested) for (const auto& update : MemberUpdates(plan).updates) {
+          Check(update.result.has_value());
+          const auto consumer = std::get<OpId>(graph.uses[update.result->value].owner);
+          const auto* binary = std::get_if<ValueBinary>(&graph.ops[consumer.value].operation);
+          Check(binary && binary->op == BinaryOperator::kMultiply);
+        }
         Check(
             std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, plan)));
         TreeCheckBudget budget({});
@@ -277,6 +291,17 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
         rejected();
         if (count == 1) {
           const auto& certificate = MemberUpdates(plan).updates.front();
+          if (nested) {
+            changed = plan;
+            mutation = std::make_shared<MemberUpdatePlan>(MemberUpdates(plan));
+            changed.member_updates = mutation;
+            // The call's direct argument contains the product, not the
+            // original member-update value.
+            mutation->updates.front().result = UseId{
+                graph.ops[certificate.call.value].first_use.value +
+                graph.ops[certificate.call.value].use_count - 1};
+            rejected();
+          }
           const auto rawRejected = [&](const auto& raw) {
             TreeCheckBudget b({});
             bool fail = false;
@@ -406,6 +431,10 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
 }  // namespace
 int main() {
   static_assert(sizeof(MemberMutationExpr) <= sizeof(CallExpr));
+  Run(1, false, false, false, false, false, true);
+  Run(1, true, true, true, true, true, true);
+  Run(200, false, false, false, false, false, true);
+  Run(201, false, false, false, false, false, true);
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
     Run(count);
     CallResultFanout(count);
