@@ -30,6 +30,16 @@
 [等价、反例和整包对照](status.md#仓内动态语料--分相条件中的后续操作数归属2026-12-01)
 
 
+## Dynamically installed generator methods (2026-12-01)
+
+A checked method creation with an accumulator home object carries the serialized
+generator kind into the existing native method context and generator verifier.
+The verified installation, receiver, capture and property key remain independent.
+Accessor signatures still require an ordinary method. Dynamic async generator
+members lack the existing callable representation. No instruction layout or new
+recovery path is added.
+[Equivalence and adverse cases](status.md#外部动态语料--动态生成器方法的可调用类型2026-12-01)
+
 ## Private iterator values and exhaustion (2026-12-01)
 
 A protocol-private copy uses the raw SSA representative. The verifier checks
