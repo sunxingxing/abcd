@@ -1,5 +1,4 @@
 #include "../../../src/source/cleanup_body.h"
-#include "../../../src/source/effect_order.h"
 #include "analysis/ssa_fixture.h"
 #include "../../../src/source/function_values.h"
 #include "../../../src/source/function_tree.h"
@@ -15,9 +14,11 @@
 #include <sstream>
 #include "abcd/abc/call_type.h"
 #include "abcd/analysis/value_import.h"
+#include "abcd/analysis/value_simplify.h"
 #include "abcd/source/capture_preservation.h"
 #include "abcd/source/method_context.h"
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <limits>
 #include <string>
@@ -488,7 +489,7 @@ int main(int argc, char** argv) {
           InputCaptureMode::kConditional, {}, &context, nullptr, nullptr, FunctionBodyMode::kCleanupEntry, nullptr, &lookup);
       const auto& result = std::get<FileFunction>(prepared);
       const auto* gap = result.record_prefix_gap.get();
-      test::Check(gap && gap->private_installation && result.cleanup);
+      test::Check(gap && gap->private_installation && gap->class_signature && result.cleanup);
       const auto& installation = *gap->private_installation;
       const auto& cleanup = result.cleanup->Proof();
       const auto* site = cleanup.PrivateNamesAt(installation.pc);
@@ -501,21 +502,43 @@ int main(int argc, char** argv) {
           frame.registers, {}, {}, &frame, {}, std::span{&installation, 1}));
       const auto checked = analysis::VerifySemanticSource(body, input, frame.registers, frame.locals);
       const auto& semantic = std::get<analysis::SemanticProof>(checked);
-      const auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, input, semantic, frame));
-      const auto order = std::get<EffectOrder>(BuildEffectOrder(graph));
+      auto graph = std::get<analysis::ValueProgram>(analysis::ImportNormalValues(body, input, semantic, frame));
+      test::Check(std::holds_alternative<analysis::ValueSimplifyStats>(analysis::SimplifyValues(graph, graph.revision)));
+      const auto initializers = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
+      const auto definitions = std::get<ClassDefinitionSites>(FindClassDefinitions(graph, {}, &initializers));
       const auto operation = [&](abc::CodeOffset pc) {
         const auto instruction = std::ranges::lower_bound(input.instructions, pc, {}, &analysis::SemanticInstruction::pc);
         test::Check(instruction != input.instructions.end() && instruction->pc == pc);
         return *graph.input.sites[static_cast<std::size_t>(instruction - input.instructions.begin())];
       };
       const auto installed = operation(installation.pc);
-      const auto& event = graph.ops[installed.value];
-      test::Check(std::get<analysis::CreatePrivateNames>(event.operation) == installation.operation);
-      test::Check(order.Before(graph, operation(site->class_site), event.block, event.order));
+      const auto klass = operation(site->class_site);
+      test::Check(site->retained_member.has_value());
+      const auto save = operation(site->retained_member->store);
+      const auto project = [&](std::span<const ClassPrivateInstallation> installations) {
+        return ProjectClassMembers(graph, initializers.calls, {}, definitions.sites,
+            nullptr, {}, nullptr, ClassStorageSource::kExplicit, &initializers, installations);
+      };
+      const auto without = std::get<ClassProjection>(project({}));
+      test::Check(!without.owners[installed.value]);
+      const ClassPrivateInstallation request{klass, save, installed, *result.cleanup,
+          *gap->class_signature, installation, header.profile, frame};
+      const auto with = std::get<ClassProjection>(project({&request, 1}));
+      test::Check(with.owners[installed.value] == klass && with.owners[save.value] == klass);
+      test::Check(with.key_evaluations == without.key_evaluations && with.owners.size() == without.owners.size());
+      for (std::size_t i = 0; i < with.owners.size(); ++i)
+        if (i != installed.value) test::Check(with.owners[i] == without.owners[i]);
       for (const auto pc : site->module_stores) {
-        const auto& observer = graph.ops[operation(pc).value];
-        test::Check(order.Before(graph, installed, observer.block, observer.order));
+        test::Check(!with.owners[operation(pc).value]);
       }
+      const std::array duplicate{request, request};
+      test::Check(std::get<ClassInitializerError>(project(duplicate)) == ClassInitializerError::kFlow);
+      auto wrong_store = request;
+      wrong_store.initializer_store = klass;
+      test::Check(std::get<ClassInitializerError>(project({&wrong_store, 1})) == ClassInitializerError::kInput);
+      auto wrong_event = request;
+      wrong_event.installation = save;
+      test::Check(std::get<ClassInitializerError>(project({&wrong_event, 1})) == ClassInitializerError::kInput);
       std::cout << "installation PC " << installation.pc.value << " after class PC " << site->class_site.value
                 << " before " << site->module_stores.size() << " verified module stores\n";
       return 0;

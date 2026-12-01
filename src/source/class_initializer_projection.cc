@@ -3,14 +3,75 @@
 #include "../analysis/value_phi.h"
 #include "class_self_order.h"
 #include "effect_order.h"
+#include "function_file.h"
 #include "tree_checks.h"
 #include "abcd/analysis/value_environment.h"
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
 namespace {
+bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
+    const ClassPrivateInstallation& request, TreeCheckBudget& budget) {
+  using namespace analysis;
+  const auto& [klass, store, installation, original, signature, witness, profile, frame] = request;
+  const auto& cleanup = original.Proof();
+  if (!cleanup.Matches(profile, frame)) return false;
+  const auto& body = original.Original();
+  budget.Step(std::bit_width(body.instructions.size()) + 1);
+  const auto* site = cleanup.PrivateNamesAt(witness.pc);
+  if (!site || !site->retained_member || site->module_stores.empty() ||
+      signature.ClassSite() != site->class_site) return false;
+  const auto at = [&](OpId id, abc::CodeOffset pc) {
+    if (id.value >= graph.ops.size()) return false;
+    const auto& op = graph.ops[id.value];
+    if (op.life != ValueLife::kLive || op.origin.value >= graph.origins.size()) return false;
+    const auto& origin = graph.origins[op.origin.value];
+    return origin.site.value < graph.input.sites.size() && graph.input.sites[origin.site.value] == id &&
+        origin.original.value_or(origin.pc) == pc;
+  };
+  const auto& member = *site->retained_member;
+  if (!at(klass, site->class_site) || !at(store, member.store) || !at(installation, witness.pc)) return false;
+  const auto* creation = std::get_if<ValueClassCreation>(&graph.ops[klass.value].operation);
+  const auto& expected = signature.Creation();
+  if (!creation || *creation != ValueClassCreation{expected.constructor, expected.literal,
+      expected.length, expected.cache_slot, expected.kind}) return false;
+  const auto& saved = graph.ops[store.value];
+  const auto* slot = std::get_if<ValueLexicalStore>(&saved.operation);
+  if (!slot || slot->address.slot != member.slot || saved.use_count != 1 ||
+      saved.first_use.value >= graph.uses.size()) return false;
+  const auto& use = graph.uses[saved.first_use.value];
+  const auto* value = std::get_if<ValueId>(&use.operand);
+  if (use.role != OperandRole::kStoredValue || !value || value->value >= graph.values.size()) return false;
+  const auto* producer = std::get_if<OpResult>(&graph.values[value->value].origin);
+  if (!producer || !at(producer->op, member.creation)) return false;
+  const auto* method = std::get_if<ValueFunctionCreation>(&graph.ops[producer->op.value].operation);
+  if (!method || method->method != member.method) return false;
+  const auto lift_original = [&](abc::CodeOffset pc) -> InstructionLift {
+    budget.Step(std::bit_width(body.instructions.size()) + 1);
+    const auto insn = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+    if (insn == body.instructions.end() || insn->offset != pc)
+      return SemanticFailure{SemanticError::kMalformedInstruction, pc};
+    return LiftSemanticInstruction(*insn, profile, frame.registers, &frame, PrivateNameUse::kObserve);
+  };
+  const auto stored = lift_original(member.store);
+  const auto* raw_store = std::get_if<SemanticInstruction>(&stored);
+  const auto* original_slot = raw_store ? std::get_if<LexicalStore>(&raw_store->operation) : nullptr;
+  if (!original_slot || original_slot->address.depth != slot->address.depth ||
+      original_slot->address.slot != slot->address.slot) return false;
+  const auto& event = graph.ops[installation.value];
+  const auto* installed = std::get_if<CreatePrivateNames>(&event.operation);
+  if (!installed || *installed != witness.operation || event.result || event.use_count) return false;
+  const auto lifted = lift_original(witness.pc);
+  const auto* raw = std::get_if<SemanticInstruction>(&lifted);
+  const auto* raw_install = raw ? PrivateInstallation(raw->operation) : nullptr;
+  return raw_install && *raw_install == *installed &&
+      raw->effects.normal == event.normal && raw->effects.before_throw == event.before_throw &&
+      raw->effects.exceptional == event.exceptional && raw->effects.exception_cause == event.exception_cause;
+}
+
 // Use one SSA identity index for the local Sendable writes. The environment
 // verifier owns slot addressing, including ancestor slots and Commit state.
 // Static initializer ordering is checked separately on the same write facts.
@@ -153,7 +214,8 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     const analysis::ValueProgram& graph, std::span<const ClassInitializerCall> requested,
     analysis::SemanticBudget budget, std::span<const ClassDefinitionSite> definitions, const ClassSelfOrder* self_order,
     std::span<const ClassPrototypeRead> prototype_reads, const analysis::ValueEnvironments* sendable,
-    ClassStorageSource storage, const ClassInitializerCalls* checked_initializers) {
+    ClassStorageSource storage, const ClassInitializerCalls* checked_initializers,
+    std::span<const ClassPrivateInstallation> private_installations) {
   using namespace analysis;
   using Error = ClassInitializerError;
   const auto initial = budget;
@@ -192,7 +254,8 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { step(); return a < b; });
     const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
         !result.sendable_stores.empty();
-    const bool combined_order = native_storage || !requested.empty() || !instances.empty();
+    const bool combined_order = native_storage || !requested.empty() || !instances.empty() ||
+        !private_installations.empty();
     EffectOrder order;
     auto member_result = ProjectClassDefinitions(graph, definitions, budget, self_order,
         home_consumers, combined_order ? &order : nullptr);
@@ -277,7 +340,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       step(order.work);
     }
     admit(order.allocated_bytes, 1);
-    if (requested.empty() && instances.empty()) return finish(&order);
+    if (requested.empty() && instances.empty() && private_installations.empty()) return finish(&order);
     if (!checked_initializers) discover();
     const auto& candidates = *checked_initializers;
     // The same effect-predecessor identities used by member definitions prove
@@ -480,6 +543,23 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     for (const auto& instance : instances) {
       step(); claimed[instance.creation.value] = 1;
     }
+    for (const auto& request : private_installations) {
+      step();
+      TreeCheckBudget checked(budget);
+      require(MatchesPrivateInstallation(graph, request, checked));
+      step(checked.Work());
+      const auto klass = request.creation;
+      const auto store = request.initializer_store;
+      const auto installation = request.installation;
+      const auto& event = graph.ops[installation.value];
+      // The existing initializer projection must own the stored body. A PC or
+      // matching slot number on its own cannot tie the install to this class.
+      require(claimed[klass.value] && result.owners[store.value] == klass && effects[store.value] == klass &&
+          !result.owners[installation.value] && !effects[installation.value] && HasOrderedEffect(event) &&
+          order.Before(graph, store, event.block, event.order), Error::kFlow);
+      result.owners[installation.value] = klass;
+      effects[installation.value] = klass;
+    }
     // The definitions pass already certified classes with no initializer.
     // Extend that proof only for classes whose initializer is being moved.
     // Their installations, stores and calls still form one effect chain.
@@ -491,6 +571,12 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
           order->after[predecessor->value] == OpId{static_cast<std::uint32_t>(i)} &&
           !successors[predecessor->value], Error::kFlow);
       successors[predecessor->value] = 1;
+    }
+    for (const auto& request : private_installations) {
+      step();
+      // Installation closes this class's construction region. All its known
+      // ordered member effects must reach that tail on normal execution.
+      require(!successors[request.installation.value], Error::kFlow);
     }
     return finish(&order);
   } catch (TreeStructureError error) {
