@@ -93,7 +93,13 @@ int main() {
     auto printed=PrintFunctionTree(tree,real);Check(std::holds_alternative<PrintedFunction>(printed));
     CountingSink sink;std::ostream counted(&sink);auto measured=PrintFunctionTree(tree,counted);
     Check(std::holds_alternative<PrintedFunction>(measured));Check(sink.Bytes()==real.str().size());
-    Check(std::get<PrintedFunction>(printed).allocated_bytes==std::get<PrintedFunction>(measured).allocated_bytes);
+    const auto& positions = std::get<PrintedFunction>(printed);
+    Check(positions.allocated_bytes == std::get<PrintedFunction>(measured).allocated_bytes);
+    const auto retained = positions.statements.capacity() * sizeof(GeneratedRange) +
+        positions.statement_extents.capacity() * sizeof(GeneratedExtent);
+    Check(positions.retained_bytes == retained);
+    Check(positions.retained_bytes == std::get<PrintedFunction>(measured).retained_bytes);
+    Check(positions.retained_bytes < positions.allocated_bytes);
     std::cout<<"scale "<<count<<" bytes "<<sink.Bytes()<<" charged_peak "<<std::get<PrintedFunction>(printed).allocated_bytes<<" work "<<std::get<PrintedFunction>(printed).work<<'\n';
     CountingSink exact_sink;std::ostream exact(&exact_sink);
     const auto peak=std::get<PrintedFunction>(printed).allocated_bytes;

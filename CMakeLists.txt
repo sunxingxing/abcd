@@ -4620,7 +4620,8 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_print_budget.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_guards/guards.abc
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/SystemFeature/Security/CertificateFramework/artifacts/entry/default/default/modules/modules.abc)
+        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/SystemFeature/Security/CertificateFramework/artifacts/entry/default/default/modules/modules.abc
+        "${ABCD_CONCURRENT_COMPILER}")
       add_test(NAME shared_terminal_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_terminal_record.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR})

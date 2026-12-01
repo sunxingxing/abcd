@@ -309,6 +309,8 @@ struct PrintedClassTree {
   std::optional<PrintedFunction> instance_fields;
   std::size_t bytes = 0;
   std::size_t allocated_bytes = 0;
+  std::size_t retained_bytes = 0;
+  std::size_t enclosing_key_bytes = 0;
   std::uint64_t work = 0;
   bool incomplete = false;
   bool arkts = false;
