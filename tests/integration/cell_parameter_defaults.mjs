@@ -35,6 +35,20 @@ async function traceLocalInitializer(path) {
   assert.deepEqual(first(5),[6,7,true]);
   for (const value of [false,null,0]) assert.deepEqual(make(1,value)(2),[undefined,3,value]);
 }
+async function traceHoistedInitializers(path) {
+  const {create}=await import(pathToFileURL(path));
+  const marker={};
+  assert.equal(create.length,1);
+  for (const args of [[],[undefined],[false],[null],[0],[marker],[true,undefined],[true,'value']]) {
+    const [inspect,set]=create(12,...args)();
+    assert.deepEqual(inspect(),[12,args[0]===undefined?false:args[0],args[1]===undefined?'fallback':args[1]]);
+    set(marker);
+    assert.equal(inspect()[1],marker);
+    const [other]=create(15)();
+    assert.notEqual(inspect,other);
+    assert.deepEqual(other(),[15,false,'fallback']);
+  }
+}
 try {
   const fixture=dirname(abc);const oracle=join(dir,'oracle.mjs');writeFileSync(oracle,readFileSync(join(fixture,'behavior.js')));
   const expected=await trace(oracle);
@@ -103,6 +117,21 @@ try {
     run(compile,['--module','--merge-abc','--target-api-version=18',`--opt-level=${optimization}`,'--output='+compiled,localInput]);
     const output=exported(compiled,join(dir,`local-initializer-o${optimization}`),[]);
     await traceLocalInitializer(output.path);
+  }
+  const hoistedSource=`export function create(first, active = false, label = "fallback") {
+    function inspect() { return [first, active, label]; }
+    function set(value) { active = value; }
+    return () => [inspect, set];
+  }`;
+  const hoistedInput=join(dir,'hoisted.mjs');
+  writeFileSync(hoistedInput,hoistedSource);
+  await traceHoistedInitializers(hoistedInput);
+  for (const optimization of [0,2]) {
+    const compiled=join(dir,`hoisted-o${optimization}.abc`);
+    run(compile,['--module','--merge-abc','--extension=js','--target-api-version=18',
+      `--opt-level=${optimization}`,'--output='+compiled,hoistedInput]);
+    const output=exported(compiled,join(dir,`hoisted-o${optimization}`),['--workers','8']);
+    await traceHoistedInitializers(output.path);
   }
   console.log('cell_parameter_defaults_cli_test: both contracts, Node behavior, TDZ mutations, engine-output recompile/ABI/cell/guard round-trip');
 } finally {rmSync(dir,{recursive:true,force:true});}
