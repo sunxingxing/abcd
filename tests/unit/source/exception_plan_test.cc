@@ -581,6 +581,24 @@ void BranchJoin(abc::ProfileId profile, std::ostream* output = nullptr) {
   body.instructions = test::Body(bytes).instructions;
   DecodedControl(body, profile, {}, output, 12);
 }
+void OutlinedHandlerReturn(abc::ProfileId profile, std::ostream* output = nullptr) {
+  // The ordinary return is laid out between the catch entry and the catch's
+  // return of the original exception. The ordinary path never enters catch.
+  constexpr std::uint8_t kBody = 4, kHandler = 8, kOrdinaryReturn = 10, kCaughtReturn = 12;
+  constexpr std::uint8_t kBranch = 2;
+  auto body = test::Body({
+      static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), 0,
+      static_cast<std::uint8_t>(abc::Opcode::kJEQZ_IMM8), kOrdinaryReturn - kBranch,
+      static_cast<std::uint8_t>(abc::Opcode::kLDA_V8), 0, kThrowPrefix, kThrowCode,
+      static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8), kCaughtReturn - kHandler,
+      static_cast<std::uint8_t>(abc::Opcode::kLDFALSE),
+      static_cast<std::uint8_t>(abc::Opcode::kRETURN),
+      static_cast<std::uint8_t>(abc::Opcode::kRETURN)});
+  abc::TryRegion region; region.offset = {kBody}; region.length = kHandler - kBody; region.handler_count = 1;
+  abc::CatchHandler handler; handler.offset = {kHandler};
+  body.tries = {region}; body.handlers = {handler};
+  DecodedControl(body, profile, {}, output);
+}
 void HandlerLoop(abc::ProfileId profile, std::ostream* output = nullptr) {
   // First getter is protected; later reads in the handler's loop are not.
   const std::vector<std::uint8_t> bytes = {
@@ -694,7 +712,16 @@ void PhiScopeTail(abc::ProfileId profile, bool outside, bool split, bool from_ha
 }
 }  // namespace
 int main(int argc, char** argv) {
-  const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
+  const auto mode = argc == 2 ? std::string_view(argv[1]) : std::string_view{};
+  const bool emit = mode == "--emit";
+  if (mode == "--emit-outlined") {
+    std::cout << "export const regions = [\n";
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                              abc::ProfileId::kDynamic1301})
+      OutlinedHandlerReturn(profile, &std::cout);
+    std::cout << "];\n";
+    return 0;
+  }
   if (emit) std::cout << "export const regions = [\n";
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                             abc::ProfileId::kDynamic1301}) {
@@ -705,6 +732,7 @@ int main(int argc, char** argv) {
     HandlerLoop(profile, emit ? &std::cout : nullptr);
     RetryTry(profile, emit ? &std::cout : nullptr);
     HandlerNestedTry(profile, emit ? &std::cout : nullptr);
+    OutlinedHandlerReturn(profile);
     DeadPredecessor(profile);
     for (const bool outside : {false, true}) for (const bool split : {false, true}) {
       PhiScopeTail(profile, outside, split);

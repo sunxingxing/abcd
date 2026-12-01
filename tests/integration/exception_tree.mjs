@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 
+if (process.argv[2] === '--outlined-handler') {
+  const source = execFileSync(process.argv[3], ['--emit-outlined'], { encoding: 'utf8' });
+  const { regions } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  assert.equal(regions.length, 3);
+  assert.ok(!source.includes('INCOMPLETE'));
+  for (const outlined of regions) {
+    assert.equal(outlined(0), false);
+    for (const thrown of [1, true, {}, Symbol('outlined')])
+      assert.ok(Object.is(outlined(thrown), thrown));
+  }
+  process.exit(0);
+}
+
 // Decoded instruction fixtures through the shared draft builder/printer.
 // This does not assert a production exception publication receipt exists.
 const source = execFileSync(process.argv[2], ['--emit'], { encoding: 'utf8' });

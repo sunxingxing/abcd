@@ -171,10 +171,33 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     }
     // Code only the catch entry reaches: walk non-exceptional arcs from the
     // handler start, never entering normally reachable code (the join). The
-    // extent ends after the last instruction reached, so a handler ending in
-    // throw/return stops there and a following sibling handler stays outside.
+    // envelope ends after the last instruction reached. An outlined part
+    // can leave live instructions within that envelope in a different scope.
     // A try that starts inside the handler's own code is nested in it, so its
     // catch (reached only by an exceptional arc) belongs to the handler too.
+    struct HandlerParts { std::size_t first = 0, count = 0; };
+    std::vector<HandlerParts> handler_parts;
+    std::vector<InstructionRange> handler_runs;
+    std::vector<std::uint32_t> live;
+    const auto index_live = [&] {
+      if (!live.empty()) return;
+      reserve(live, count + 1); live.resize(count + 1);
+      for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
+        charge();
+        if (reachable[i]) live[flow.nodes[i].instruction.value + 1] = 1;
+      }
+      for (std::size_t i = 1; i <= count; ++i) { charge(); live[i] += live[i - 1]; }
+    };
+    const auto append_handler_run = [&](InstructionRange run) {
+      if (handler_runs.size() == handler_runs.capacity()) {
+        const auto capacity = handler_runs.capacity();
+        const auto limit = std::min(handler_runs.max_size(), (budget.bytes - spent) / sizeof(InstructionRange));
+        if (capacity >= limit) throw fail(Error::kResourceLimit);
+        reserve(handler_runs, capacity + std::min(std::max<std::size_t>(1, capacity), limit - capacity));
+        spent -= capacity * sizeof(InstructionRange);
+      }
+      handler_runs.push_back(run);
+    };
     std::vector<std::uint32_t> mark, own;
     std::vector<EncodedRegion> nested;
     std::vector<InstructionId> enclosing_end;
@@ -220,7 +243,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       return std::ranges::lower_bound(nested, entry, {},
           [](const auto& region) { return region.body.begin; });
     };
-    const auto handler_extent = [&](InstructionId begin, InstructionRange protect) -> std::uint32_t {
+    const auto handler_extent = [&](TryId region, InstructionId begin, InstructionRange protect) -> std::uint32_t {
       ++generation;
       pending.clear();
       const auto start = before_of[begin.value];
@@ -247,9 +270,11 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
 
       auto end = begin.value;
       auto required_end = begin.value;
+      std::size_t members = 0;
       const auto walk = [&](bool cut) {
         pending.clear();
         end = required_end = begin.value;
+        members = 0;
         const auto eligible = [&](ExceptionNodeId target) {
           // A normal back edge before the encoded catch entry leaves the
           // handler. Counting it as a private path can hide a shared arrival
@@ -272,6 +297,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           const auto& node = flow.nodes[at.value];
           end = std::max(end, node.instruction.value + 1);
           if (node.phase == ExceptionPhase::kBefore) {
+            ++members;
             if (!IsHandlerTransport(flow.instructions[node.instruction.value]))
               required_end = std::max(required_end, node.instruction.value + 1);
             for (auto nested_try = nested_in(node.instruction);
@@ -321,7 +347,39 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (!next || mark[next->value] != generation || (cut && own[next->value] != generation)) break;
         ++required_end;
       }
-      return required_end;
+      const auto finish = std::min(required_end, enclosing_end[region.value].value);
+      if (finish == begin.value || (finish == end && members == finish - begin.value)) return finish;
+      // Only a live instruction outside the handler's actual closure makes
+      // a hole. Keep the ordinary dense layout when the gaps are dead code.
+      index_live();
+      std::erase_if(pending, [&](ExceptionNodeId id) {
+        charge(); const auto& site = flow.nodes[id.value];
+        return !reachable[id.value] || site.phase != ExceptionPhase::kBefore ||
+            site.instruction.value >= finish;
+      });
+      if (pending.empty() || pending.size() == live[finish] - live[begin.value]) return finish;
+      std::sort(pending.begin(), pending.end(), [&](auto a, auto b) {
+        charge(); return flow.nodes[a.value].instruction < flow.nodes[b.value].instruction;
+      });
+      if (handler_parts.empty()) {
+        reserve(handler_parts, result.regions.size());
+        handler_parts.resize(result.regions.size());
+      }
+      const auto first = handler_runs.size();
+      auto run_begin = begin;
+      auto until = begin;
+      for (const auto id : pending) {
+        charge(); const auto site = flow.nodes[id.value].instruction;
+        if (live[site.value] != live[until.value]) {
+          if (run_begin < until) append_handler_run({run_begin, until});
+          run_begin = site;
+        }
+        until = {site.value + 1};
+      }
+      if (live[until.value] == live[finish]) until = {finish};
+      append_handler_run({run_begin, until});
+      handler_parts[region.value] = {first, handler_runs.size() - first};
+      return finish;
     };
     for (std::size_t i = 0; i < result.regions.size(); ++i) {
       charge();
@@ -331,10 +389,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         // block ([b, b)): the pending exception is discarded and execution
         // continues at the join, exactly like a catch that falls through.
         // Bounded by O(R*I) when inferred handlers nest (O(n^2) ceiling).
-        const InstructionId extent{handler_extent(candidate.handler.begin, candidate.body)};
-        // The cut leaves the entire normal edge and its effects in the graph.
-        // Replay normal entry and original dispatch on the resulting layout.
-        candidate.handler.end = std::min(extent, enclosing_end[i]);
+        candidate.handler.end = {handler_extent(TryId{static_cast<std::uint32_t>(i)},
+            candidate.handler.begin, candidate.body)};
       }
       // es2abc ends a protected for-of loop's range before its back-edge
       // `jmp`, leaving that jump in the gap. An unconditional jump cannot
@@ -356,8 +412,9 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     // CatchBinding or edited ValueProgram. Dispatch targets already implement
     // the pinned first matching file-order try (BuildExceptionFlow contract).
     // Prefix sums make nested protected/handler range queries O(1), not O(I*R).
-    std::vector<std::uint32_t> live, nonthrowing, throwing, entered;
-    reserve(live, count + 1); live.resize(count + 1);
+    std::vector<std::uint32_t> nonthrowing, throwing, entered;
+    const bool live_indexed = !live.empty();
+    if (!live_indexed) { reserve(live, count + 1); live.resize(count + 1); }
     reserve(nonthrowing, count + 1); nonthrowing.resize(count + 1);
     reserve(throwing, count + 1); throwing.resize(count + 1);
     reserve(entered, body.tries.size()); entered.resize(body.tries.size());
@@ -365,7 +422,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       charge(); const auto& node = flow.nodes[n];
       if (node.instruction.value >= count) return fail(Error::kInvalidFlow);
       if (!reachable[n]) continue;
-      const auto i = node.instruction.value; live[i + 1] = 1;
+      const auto i = node.instruction.value;
+      if (!live_indexed) live[i + 1] = 1;
       if (node.phase != ExceptionPhase::kBefore) continue;
       if (!node.exception) {
         if (flow.instructions[i].effects.exceptional != ExceptionalCompletion::kImpossible)
@@ -385,7 +443,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       }
     }
     for (std::size_t i = 1; i <= count; ++i) {
-      charge(); live[i] += live[i-1]; nonthrowing[i] += nonthrowing[i-1]; throwing[i] += throwing[i-1];
+      charge(); if (!live_indexed) live[i] += live[i-1];
+      nonthrowing[i] += nonthrowing[i-1]; throwing[i] += throwing[i-1];
     }
     std::size_t active = 0;
     for (std::uint32_t r = 0; r < result.regions.size(); ++r) {
@@ -414,6 +473,26 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     const auto range = [&](CatchScope scope) {
       const auto& region = result.regions[scope.region.value];
       return scope.part == CatchPart::kProtected ? region.body : region.handler;
+    };
+    const auto parts = [&](TryId region) -> std::span<const InstructionRange> {
+      if (handler_parts.empty()) return {};
+      const auto row = handler_parts[region.value];
+      return std::span(handler_runs).subspan(row.first, row.count);
+    };
+    const auto covers = [&](CatchScope scope, InstructionRange child) {
+      const auto enclosing = range(scope);
+      if (child.begin < enclosing.begin || child.end > enclosing.end) return false;
+      if (scope.part == CatchPart::kProtected || child.begin == child.end) return true;
+      const auto runs = parts(scope.region);
+      if (runs.empty()) return true;
+      const auto next = std::upper_bound(runs.begin(), runs.end(), child.begin,
+          [&](auto begin, const auto& run) { charge(); return begin < run.begin; });
+      return next != runs.begin() && child.end <= std::prev(next)->end;
+    };
+    const auto contains = [&](CatchScope scope, std::size_t instruction) {
+      if (handler_parts.empty()) return Contains(range(scope), instruction);
+      return covers(scope, {{static_cast<std::uint32_t>(instruction)},
+                            {static_cast<std::uint32_t>(instruction + 1)}});
     };
     std::vector<std::uint32_t> ordered;
     const auto inert = [&](InstructionId first, InstructionId end) {
@@ -445,7 +524,12 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       // regions open: later regions may still nest in their handlers.
       auto top = stack.size();
       while (top != 0) {
-        const auto& open = result.regions[stack[top - 1].value];
+        const auto open_id = stack[top - 1];
+        const auto& open = result.regions[open_id.value];
+        if (region.body.begin >= open.handler.begin && !parts(open_id).empty() &&
+            !contains({open_id, CatchPart::kHandler}, region.body.begin.value)) {
+          charge(); --top; continue;
+        }
         if (region.body.begin < open.body.end || region.handler.end > open.handler.begin) break;
         charge(); --top;
       }
@@ -466,6 +550,13 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         const auto enclosing = range(scope);
         if (region.body.begin < enclosing.begin || region.handler.end > enclosing.end)
           return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id);
+        if (scope.part == CatchPart::kHandler && !parts(parent_id).empty()) {
+          const auto child_parts = parts(id);
+          if (!covers(scope, region.body) || (child_parts.empty() ? !covers(scope, region.handler) :
+              !std::all_of(child_parts.begin(), child_parts.end(), [&](const auto& run) {
+                charge(); return covers(scope, run);
+              }))) return fail(Error::kCrossingScopes, body.instructions[region.body.begin.value].offset, id);
+        }
         region.parent = scope;
         region.outer_dispatch = scope.part == CatchPart::kProtected
             ? std::optional<TryId>{parent_id} : parent.outer_dispatch;
@@ -483,26 +574,71 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
           result.regions[region.parent->region.value].body.begin == region.body.begin)
         entry_parents[id.value] = entry_parents[region.parent->region.value];
     }
-    stack.clear();
-    std::size_t next = 0;
-    for (std::size_t i = 0; i < count; ++i) {
-      charge();
-      if (flow.instructions[i].pc != body.instructions[i].offset)
-        return fail(Error::kInvalidFlow, body.instructions[i].offset);
-      while (!stack.empty() && result.regions[stack.back().value].handler.end.value <= i) {
-        charge();
-        stack.pop_back();
+    if (!handler_parts.empty()) {
+      // Only outlined handlers need a scope-run sweep. The same per-site
+      // scope table feeds normal entry, dispatch, tree and protocol owners.
+      struct ScopeRun { InstructionRange range; CatchScope scope; std::size_t precedence; };
+      std::vector<ScopeRun> runs;
+      if (order.size() > (std::numeric_limits<std::size_t>::max() - handler_runs.size()) / 2)
+        return fail(Error::kResourceLimit);
+      reserve(runs, order.size() * 2 + handler_runs.size());
+      for (const auto id : order) {
+        charge(); const auto& region = result.regions[id.value];
+        runs.push_back({region.body, {id, CatchPart::kProtected}, runs.size()});
+        const auto handler = parts(id);
+        if (handler.empty()) {
+          if (region.handler.begin < region.handler.end)
+            runs.push_back({region.handler, {id, CatchPart::kHandler}, runs.size()});
+        } else for (const auto run : handler) {
+          charge(); runs.push_back({run, {id, CatchPart::kHandler}, runs.size()});
+        }
       }
-      while (next < order.size() && result.regions[order[next].value].body.begin.value == i) {
+      std::sort(runs.begin(), runs.end(), [&](const auto& a, const auto& b) {
+        charge(); return std::pair{a.range.begin, a.precedence} < std::pair{b.range.begin, b.precedence};
+      });
+      std::vector<std::size_t> active_runs;
+      reserve(active_runs, order.size());
+      std::size_t next = 0;
+      for (std::size_t i = 0; i < count; ++i) {
         charge();
-        stack.push_back(order[next++]);
+        if (flow.instructions[i].pc != body.instructions[i].offset)
+          return fail(Error::kInvalidFlow, body.instructions[i].offset);
+        while (!active_runs.empty() && runs[active_runs.back()].range.end.value <= i) {
+          charge(); active_runs.pop_back();
+        }
+        while (next < runs.size() && runs[next].range.begin.value == i) {
+          charge(); const auto& run = runs[next];
+          const auto parent = result.regions[run.scope.region.value].parent;
+          const auto* outer = active_runs.empty() ? nullptr : &runs[active_runs.back()];
+          if (parent ? (!outer || parent->region != outer->scope.region || parent->part != outer->scope.part ||
+                        run.range.end > outer->range.end) : outer != nullptr)
+            return fail(Error::kCrossingScopes, body.instructions[i].offset, run.scope.region);
+          active_runs.push_back(next++);
+        }
+        if (!active_runs.empty()) result.scopes[i] = runs[active_runs.back()].scope;
       }
-      if (stack.empty()) continue;
-      const auto id = stack.back();
-      const auto& region = result.regions[id.value];
-      if (Contains(region.body, i)) result.scopes[i] = CatchScope{id, CatchPart::kProtected};
-      else if (Contains(region.handler, i)) result.scopes[i] = CatchScope{id, CatchPart::kHandler};
-      else result.scopes[i] = region.parent;
+    } else {
+      stack.clear();
+      std::size_t next = 0;
+      for (std::size_t i = 0; i < count; ++i) {
+        charge();
+        if (flow.instructions[i].pc != body.instructions[i].offset)
+          return fail(Error::kInvalidFlow, body.instructions[i].offset);
+        while (!stack.empty() && result.regions[stack.back().value].handler.end.value <= i) {
+          charge();
+          stack.pop_back();
+        }
+        while (next < order.size() && result.regions[order[next].value].body.begin.value == i) {
+          charge();
+          stack.push_back(order[next++]);
+        }
+        if (stack.empty()) continue;
+        const auto id = stack.back();
+        const auto& region = result.regions[id.value];
+        if (Contains(region.body, i)) result.scopes[i] = CatchScope{id, CatchPart::kProtected};
+        else if (Contains(region.handler, i)) result.scopes[i] = CatchScope{id, CatchPart::kHandler};
+        else result.scopes[i] = region.parent;
+      }
     }
     for (const auto& node : flow.nodes) {
       charge();
@@ -537,11 +673,11 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (flow.nodes[arc.target.value].phase != ExceptionPhase::kBefore ||
             arc.kind == ExceptionArcKind::kException) return fail(Error::kInvalidFlow, pc);
         const auto scope = result.scopes[target];
-        if (!scope || Contains(range(*scope), source)) continue;
+        if (!scope || contains(*scope, source)) continue;
         const auto& region = result.regions[scope->region.value];
         const auto entry_parent = entry_parents[scope->region.value];
         if (scope->part == CatchPart::kProtected && target == region.body.begin.value &&
-            (!entry_parent || Contains(range(*entry_parent), source))) continue;
+            (!entry_parent || contains(*entry_parent, source))) continue;
         return fail(Error::kNormalEntry, pc, scope->region);
       }
     }

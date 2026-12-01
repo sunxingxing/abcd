@@ -24,6 +24,7 @@ struct InactiveExceptionRegion {
 };
 struct CatchRegion {
   InstructionRange body;
+  // Physical envelope. An inferred handler can have live gaps owned by other scopes.
   InstructionRange handler;
   HandlerId handler_id;
   std::optional<CatchScope> parent;
@@ -35,6 +36,7 @@ struct ExceptionRegions {
   std::vector<CatchRegion> regions;
   // Active regions in outer-before-inner source order; original TryIds remain stable.
   std::vector<TryId> source_order;
+  // Innermost lexical ownership at each original instruction.
   std::vector<std::optional<CatchScope>> scopes;
   std::size_t allocated_bytes = 0;
   std::uint64_t work_units = 0;
@@ -50,14 +52,16 @@ struct CatchRegionFailure {
 };
 
 // Matching decoded body and unchanged phased flow. Proves disjoint/nested
-// contiguous try/catch layout, normal entries and actual selected dispatch.
+// lexical scopes, normal entries and actual selected dispatch. Inferred
+// handlers may occupy several runs of original instructions.
 // Gaps between protected body and handler belong to the surrounding scope,
 // except a trailing back edge within the body or an inert tail required to
 // contain a nested handler. Normal entries and actual dispatch are replayed.
 // No inferred finally, shared/typed handlers, dispatcher lowering or code
 // motion. Normal exits still require the common region/AST branch lowering.
 // This is a control-region certificate, not value or source admission.
-// O(R log R + R log I + I + E + N) time; O(I+R) bounded additional storage.
+// Reuses the phased flow and bounds handler reachability and sparse run
+// sorting/sweeping with the shared byte and work budget.
 [[nodiscard]] std::variant<ExceptionRegions, CatchRegionFailure>
 BuildExceptionRegions(const abc::MethodBody& body, const ExceptionFlow& flow,
                       SemanticBudget budget = {});
