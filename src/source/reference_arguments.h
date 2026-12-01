@@ -3,6 +3,7 @@
 #include "call_plan.h"
 #include "evaluation_aliases.h"
 #include "logical_evaluation.h"
+#include "logical_regions.h"
 #include "phase_evaluation.h"
 #include "tree_checks.h"
 #include "../analysis/phased_availability_scope.h"
@@ -74,7 +75,8 @@ struct ReferenceArguments {
   std::vector<std::uint32_t> value_roots;
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       TreeCheckBudget& budget, std::span<const std::uint8_t> member_calls = {},
-      ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced) {
+      ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced,
+      std::span<const SelectionRegion> selections = {}) {
     using namespace analysis;
     RequireTree(member_calls.empty() || member_calls.size() == graph.ops.size(),
                 TreeStructureError::kOwnership);
@@ -214,6 +216,16 @@ struct ReferenceArguments {
       for(std::size_t i=0;i<graph.values.size();++i) {
         budget.Step();if(std::holds_alternative<PhiDefinition>(graph.values[i].origin) && sole[i] && !multiple[i])
           attach(ValueId{static_cast<std::uint32_t>(i)},*sole[i]);
+      }
+      // A discovered normal selection links its predicate to its result
+      // just as an eager operation links its inputs to its output. Earlier
+      // selections may supply the predicate after another selection. Join
+      // the existing ancestry here; the reference's interval still proves
+      // their exact order, ownership and restoration of the callee.
+      for (const auto& selection : selections) {
+        budget.Step();
+        if (!selection.parent && selection.complete_phi)
+          op_parents[selection.branch.value] = selection.merged;
       }
       // A functional use forest reaches arbitrary literal/phi nesting without
       // a fixed propagation count. Cycles acquire no call owner. This is only
