@@ -87,6 +87,8 @@ enum class TreeBuildPurpose : std::uint8_t {
   kForOfDraft,
   kClassInitializerDraft
 };
+}  // namespace
+
 class TreeBuilder {
  public:
   TreeBuilder(const analysis::ValueProgram& graph, const ControlPlan& control,
@@ -287,6 +289,7 @@ class TreeBuilder {
     forest_ = std::get<ExpressionForest>(std::move(expressions));
     Admit(forest_.allocated_bytes, 1);
     Step(forest_.work);
+    ReleaseStorage(modules);
     if (graph_.arguments && NativeArguments(syntax_.identity.contract) && syntax_.strictness == Strictness::kStrict) {
       TreeCheckBudget checked({bytes_,work_});
       const auto result = ProveNativeArguments(graph_, syntax_.callable, checked,
@@ -510,11 +513,7 @@ class TreeBuilder {
       tree_.operations.push_back({{o},*IterationStatement(l)});iteration_recorded_[o]=1;
     }}
     Flatten();
-    ReleaseStorage(drafts_);
-    ReleaseStorage(links_);
-    ReleaseStorage(tasks_);
-    ReleaseStorage(decision_path_);
-    ReleaseStorage(decision_roots_);
+    ReleaseStorage(drafts_, links_, tasks_, decision_path_, decision_roots_);
     const auto labels = AssignTreeLabels(tree_, {bytes_, work_});
     if (const auto* error = std::get_if<TreeStructureError>(&labels)) {
       if (*error == TreeStructureError::kResourceLimit) throw Error::kResourceLimit;
@@ -530,6 +529,7 @@ class TreeBuilder {
               std::move(forest_.bindings),
               std::move(forest_.operations)};
     }
+    ReleaseAssemblyStorage();
     if(iteration_ && purpose_==TreeBuildPurpose::kFunction) {
       CheckSemantics();
       WitnessScope witness(*this,TreeObligation::kForOfRecovery,At(evaluation_.for_of->identity.loops.front().acquisition));
@@ -548,9 +548,12 @@ class TreeBuilder {
       Require(std::holds_alternative<TreeStorage>(measured),Error::kResourceLimit);
       const auto storage=std::get<TreeStorage>(measured);Step(storage.work);
       Require(storage.bytes<=budget_.bytes-bytes_,Error::kResourceLimit);
-      released_bytes_=budget_.bytes-bytes_-storage.bytes;
+      auto assembly = AssemblyFacts(true);
+      released_bytes_ = budget_.bytes - bytes_ - storage.bytes;
       TreeLocation location;
-      auto checked=VerifyExceptionTreeFlow(graph_,*exceptions_,evaluation_,tree_,{bytes_+storage.bytes,work_},TreeControlCheck::kReuseInBuild,&location);
+      auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
+          {bytes_ + storage.bytes, work_}, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
+      iteration_.reset();
       if(const auto* e=std::get_if<TreeFlowError>(&checked)) {
         if(*e==TreeFlowError::kResourceLimit)throw Error::kResourceLimit;
         if(*e==TreeFlowError::kWorkLimit)throw Error::kWorkLimit;
@@ -588,6 +591,13 @@ class TreeBuilder {
   }
 
  private:
+  TreeAssemblyFacts AssemblyFacts(bool transfer_iteration = false) {
+    auto* view = transfer_iteration && iteration_ ? &*iteration_ : nullptr;
+    // The verifier immediately admits the existing reservation. Credit it
+    // only once all other assembly allocations and compaction have finished.
+    if (view) bytes_ += view->allocated_bytes;
+    return TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_, view};
+  }
   void CompactTreeStorage() {
     // After the last structural edit, references use stable IDs. Recover
     // unused arena capacity before retaining syntax alongside later methods.
@@ -697,8 +707,9 @@ class TreeBuilder {
       throw std::get<TreeStorageError>(measured) == TreeStorageError::kWorkLimit
           ? Error::kWorkLimit : Error::kResourceLimit;
     Require(storage->bytes <= budget_.bytes - bytes_, Error::kResourceLimit);
+    auto assembly = AssemblyFacts();
     const auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
-        {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild);
+        {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
     const auto* flow = std::get_if<TreeFlow>(&checked);
     if (!flow) {
       const auto error = std::get<TreeFlowError>(checked);
@@ -777,10 +788,28 @@ class TreeBuilder {
     Require(GrowSyntax(items, 1, bytes_), Error::kResourceLimit);
     items.push_back(std::move(value));
   }
-  template<class T> void ReleaseStorage(std::vector<T>& items) {
+  template<class T, class... Rest> void ReleaseStorage(std::vector<T>& items, Rest&... remaining) {
     const auto bytes = items.capacity() * sizeof(T);
     std::vector<T>{}.swap(items);
     bytes_ += bytes;
+    (ReleaseStorage(remaining), ...);
+  }
+  void ReleaseAssemblyStorage() {
+    // The source tree now owns the actual syntax. Structural and semantic
+    // checkers use it and the original input, leaving only the checked
+    // selections and protocol views available for the handoff.
+    auto& bindings = forest_.bindings;
+    ReleaseStorage(bindings.values, bindings.symbols, bindings.cycle_bases, bindings.cells,
+        bindings.parameters.formals, bindings.catch_slots, bindings.updates, forest_.calls.operations);
+    ReleaseStorage(forest_.initializers, forest_.operations, forest_.initializations,
+        forest_.for_of_exits, forest_.close_assignments, forest_.edge_assignments, forest_.edges,
+        forest_.throw_assignments, forest_.throws, forest_.catch_assignments, forest_.catches);
+    ReleaseStorage(selection_paths_, branch_polarity_, logical_branches_, original_prefixes_,
+        iteration_drafts_, iteration_parents_, exhaustion_drafts_, break_drafts_, single_pass_statements_,
+        iteration_recorded_, enumeration_drafts_, enumeration_parents_, enumeration_exhaustion_drafts_,
+        switch_entries_, switch_tests_, switch_statements_, deferred_drafts_, carry_pending_, name_order_,
+        reserved_names_, edge_ranges_, loops_, regions_, forward_prefixes_, catch_symbols_,
+        embedded_stage_entries_, catch_ranges_, throw_ranges_);
   }
   bool PlainFieldValue(PropertyId id) const {
     const auto& property = tree_.properties[id.value];
@@ -2939,13 +2968,15 @@ class TreeBuilder {
     // At this handoff the syntax is the only retained product of assembly.
     // Shared inputs (including class definitions) were admitted by the caller.
     // Verification can add retained flow, class scope and temporary checks.
+    auto assembly = AssemblyFacts(true);
     released_bytes_ = budget_.bytes - bytes_ - storage->bytes;
     TreeSemanticFailure semantic_failure;
     auto checked = exceptions_
         ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
-                                       {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure)
+              {bytes_ + storage->bytes, work_}, TreeControlCheck::kReuseInBuild, &semantic_failure, &assembly)
         : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
-                              {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild);
+              {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly);
+    iteration_.reset();
     auto* semantics = std::get_if<TreeSemantics>(&checked);
     if (!semantics) {
       const auto error = std::get<TreeSemanticError>(checked);
@@ -3006,9 +3037,12 @@ class TreeBuilder {
           TreeSemanticFailure detail;
           // Class capture projection changes the tree. Build() has already
           // checked the original control for this graph.
+          auto assembly = AssemblyFacts();
           auto checked = exceptions_
-              ? VerifyExceptionTreeSemantics(graph_,*exceptions_,evaluation_,tree_,constants_,q.Remaining(),TreeControlCheck::kReuseInBuild,&detail)
-              : VerifyTreeSemantics(graph_,control_,evaluation_,tree_,constants_,q.Remaining(),&detail,TreeControlCheck::kReuseInBuild);
+              ? VerifyExceptionTreeSemantics(graph_, *exceptions_, evaluation_, tree_, constants_,
+                    q.Remaining(), TreeControlCheck::kReuseInBuild, &detail, &assembly)
+              : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
+                    q.Remaining(), &detail, TreeControlCheck::kReuseInBuild, &assembly);
           if (const auto* error=std::get_if<TreeSemanticError>(&checked)) {
             if (*error==TreeSemanticError::kResourceLimit) throw Error::kResourceLimit;
             if (*error==TreeSemanticError::kWorkLimit) throw Error::kWorkLimit;
@@ -3098,7 +3132,6 @@ class TreeBuilder {
   const ClassInitializerTreeInput* class_input_ = nullptr;
   bool class_outer_ = false;
 };
-}  // namespace
 
 std::variant<ConstructedFunction, FunctionTreeFailure> BuildFunctionTree(
     const analysis::ValueProgram& graph, const ControlPlan& control,

@@ -1054,7 +1054,8 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
   // Control nodes address projection units, not original phase blocks. Close
   // and forwarded-handler removal can change every later index. Bind only
   // PhaseControlUnit identities; wrappers/close ports cannot own a selection.
-  // Both emission and TreeFlow rebuild this binding after control verification.
+  // Assembly can hand this binding to its own TreeFlow check. Standalone
+  // checks derive it for their independently supplied control input.
   const auto source_block = [&](const ControlNode& node) -> std::optional<analysis::WorkBlockId> {
     if (!std::holds_alternative<std::monostate>(node.synthetic)) return {};
     if (!projection) return node.block;

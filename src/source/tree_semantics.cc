@@ -73,7 +73,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget,
     const ExceptionTreeInput* exceptions,
-    TreeControlCheck control_check, TreeSemanticFailure* failure) {
+    TreeControlCheck control_check, TreeSemanticFailure* failure, TreeAssemblyFacts* assembly) {
   if (failure) *failure = {};
   using Error = TreeSemanticError;
   try {
@@ -83,8 +83,10 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     TreeCensusFailure census;
     const auto* carried = constants.carried_cells ? &*constants.carried_cells : nullptr;
     auto checked_flow = exceptions
-        ? VerifyExceptionTreeFlow(graph, *exceptions, evaluation, tree, budget, control_check, failure ? &failure->location : nullptr, &census, carried)
-        : VerifyTreeFlow(graph, control, evaluation, tree, budget, failure ? &failure->location : nullptr, &census, carried, control_check);
+        ? VerifyExceptionTreeFlow(graph, *exceptions, evaluation, tree, budget, control_check,
+              failure ? &failure->location : nullptr, &census, carried, assembly)
+        : VerifyTreeFlow(graph, control, evaluation, tree, budget,
+              failure ? &failure->location : nullptr, &census, carried, control_check, assembly);
     auto* flow = std::get_if<TreeFlow>(&checked_flow);
     if (!flow) {
       const auto error = std::get<TreeFlowError>(checked_flow);
@@ -257,20 +259,22 @@ std::variant<TreeSemantics, TreeSemanticError> VerifyTreeSemantics(
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     ExpressionConstants constants, analysis::SemanticBudget budget, TreeSemanticFailure* failure,
-    TreeControlCheck control_check) {
+    TreeControlCheck control_check, TreeAssemblyFacts* assembly) {
   const MethodPerformanceScope performance(MethodPhase::kTreeValidation);
-  auto result = VerifySemantics(graph, control, evaluation, tree, constants, budget, nullptr, control_check, failure);
+  auto result = VerifySemantics(graph, control, evaluation, tree, constants, budget, nullptr,
+      control_check, failure, assembly);
   if (failure) if (const auto* error = std::get_if<TreeSemanticError>(&result)) failure->kind = *error;
   return result;
 }
 std::variant<TreeSemantics, TreeSemanticError> VerifyExceptionTreeSemantics(
     const analysis::ValueProgram& graph, const ExceptionTreeInput& exceptions,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
-    ExpressionConstants constants, analysis::SemanticBudget budget, TreeControlCheck control_check, TreeSemanticFailure* failure) {
+    ExpressionConstants constants, analysis::SemanticBudget budget, TreeControlCheck control_check,
+    TreeSemanticFailure* failure, TreeAssemblyFacts* assembly) {
   const MethodPerformanceScope performance(MethodPhase::kTreeValidation);
   const auto staged = WithResultStages(exceptions, evaluation);
   auto result = VerifySemantics(graph, staged.control.skeleton, evaluation, tree, constants, budget, &staged,
-      control_check, failure);
+      control_check, failure, assembly);
   if (failure) if (const auto* error = std::get_if<TreeSemanticError>(&result)) failure->kind = *error;
   return result;
 }

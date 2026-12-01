@@ -471,6 +471,10 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     if(const auto* f=std::get_if<FunctionTreeFailure>(&drafted)){std::cerr<<"draft kind="<<unsigned(f->kind);if(const auto* e=std::get_if<ExpressionFailure>(&f->cause))std::cerr<<" expression="<<unsigned(e->kind);if(f->tree){std::cerr<<" obligation="<<unsigned(f->tree->obligation);if(f->tree->location.operation)std::cerr<<" op="<<f->tree->location.operation->value;if(f->tree->location.pc)std::cerr<<" pc="<<f->tree->location.pc->value;}std::visit([](const auto& c){if constexpr(std::is_enum_v<std::decay_t<decltype(c)>>)std::cerr<<" cause="<<unsigned(c);},f->cause);std::cerr<<'\n';}
     auto draft=Take<ForOfTreeDraft>(std::move(drafted),"draft");
     test::Check(draft.flow.for_of && !draft.flow.original);
+    Take<std::uint64_t>(VerifyForOfEmissionView(graph, source, *evaluation.for_of,
+        draft.flow.for_of->view, {}, &evaluation), "transferred-iteration-view");
+    test::Check(std::holds_alternative<FunctionTreeFailure>(
+        BuildForOfTreeDraft(graph, exceptions, missing_exception, syntax, resolved)));
     const auto work=draft.work;
     Take<ForOfTreeDraft>(build_draft({SemanticBudget{}.bytes,work}),"draft-exact-work");
     test::Check(std::get<FunctionTreeFailure>(build_draft({SemanticBudget{}.bytes,work-1})).kind==FunctionTreeError::kWorkLimit);
