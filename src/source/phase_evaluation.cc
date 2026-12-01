@@ -247,9 +247,16 @@ bool CrossEvaluationInline(const ValueProgram& graph, const EvaluationPlan& plan
   const bool closed = plan.flow == EvaluationFlow::kNormal && producer.value < plan.closed_expressions.size() &&
       plan.closed_expressions[producer.value] && plan.closed_expressions[producer.value] == placement.consumer &&
       IsClosedPureValue(graph, producer);
-  if ((plan.flow != EvaluationFlow::kPhased && !closed) || CrossLogicalInline(graph, plan, producer) ||
+  if ((plan.flow != EvaluationFlow::kPhased && !closed) ||
       (placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kNestedLiteral) ||
       !placement.consumer) return false;
+  if (CrossLogicalInline(graph, plan, producer)) {
+    // A transport can retain its already scheduled phased inline placement.
+    // The logical proof still owns the final occurrence. The original
+    // operand traversal must also follow the unchanged cross-phase use.
+    if (producer.value >= plan.phase_transports.size() || !plan.phase_transports[producer.value] ||
+        BeforeLogicalFusion(graph, plan, producer.value) != placement) return false;
+  }
   const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
   return owner && graph.ops[owner->value].block != graph.ops[producer.value].block;
 }

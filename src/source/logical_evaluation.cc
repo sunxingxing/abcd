@@ -2564,6 +2564,23 @@ bool PhasedLiteralOperand(const ValueProgram& graph, const EvaluationPlan& plan,
   return owner && occurrence.role == OperandRole::kStoredValue &&
       IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner);
 }
+namespace {
+const OpEvaluation* PhaseTransportOrigin(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
+  if (id.value >= plan.phase_transports.size() || !plan.phase_transports[id.value]) return nullptr;
+  const auto& copy = graph.ops[id.value];
+  if (copy.use_count != 1 || copy.first_use.value >= graph.uses.size()) return nullptr;
+  // The copy carries the selected Phi. Its logical owner leads to the
+  // proof row through the existing indexes, without a second transport map.
+  const auto operand = ResolveEvaluationOperand(plan, graph.uses[copy.first_use.value].operand);
+  const auto* carried = std::get_if<ValueId>(&operand);
+  if (!carried || carried->value >= plan.logical_values.size()) return nullptr;
+  const auto branch = plan.logical_values[carried->value];
+  if (!branch) return nullptr;
+  const auto* selection = FindPhaseSelectionOperand(graph, plan, *branch);
+  return selection && selection->transport == id && selection->transport_origin
+      ? &*selection->transport_origin : nullptr;
+}
+}  // namespace
 bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer) {
   const auto& placement = plan.operations[producer.value];
   if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
@@ -2595,14 +2612,8 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   if (FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
   if (placement.kind == EvaluationKind::kLogicalValue) return {EvaluationKind::kRoot, {}, {}};
-  // A saved selection can have a singly read transport and a separately
-  // retained phi edge. Restore its actual placement, not an inferred use count.
-  if (graph.ops[operation].result)
-    if (const auto saved = SavedTransport(graph, plan, *graph.ops[operation].result);
-        saved && saved->value < plan.logical_values.size())
-      if (const auto branch = plan.logical_values[saved->value])
-        if (const auto* selected = FindPhaseSelectionOperand(graph, plan, *branch);
-            selected && selected->transport_origin) return *selected->transport_origin;
+  if (const auto* original = PhaseTransportOrigin(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
+    return *original;
   if (CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(operation)})) {
     auto temporary = TemporaryReason::kCrossRegionValue;
     const OpId id{static_cast<std::uint32_t>(operation)};

@@ -175,6 +175,86 @@ async function checkConditionDependencies(directory) {
   return comparisons;
 }
 
+async function observeTransport(run, option, home, fault) {
+  const events = [];
+  const marker = {};
+  function observe(name, value) {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  }
+  const owner = {
+    get key() { return observe("key", "payload"); },
+    get tail() { return observe("tail", 17); },
+    name() { return observe("computed name", "pushPath"); },
+    get pushPath() {
+      return observe("lookup", function (...args) {
+        assert.equal(this, owner);
+        return observe("call", args);
+      });
+    },
+    fail(error) {
+      assert.equal(error, marker);
+      return observe("catch", "caught");
+    },
+  };
+  const config = {
+    get() {
+      Object.defineProperty(owner, "pushPath", {value() { return observe("replacement"); }});
+      return observe("config", {split() { return observe("split", true); }});
+    },
+  };
+  class Info {
+    constructor(key, fields) {
+      observe("construct");
+      this.values = [key, fields.key];
+    }
+  }
+  const result = await run(owner, Info, option, home, config);
+  return {events, result: JSON.stringify(result)};
+}
+
+async function checkTransportPlacement(directory) {
+  let comparisons = 0;
+  for (const [name, declaration, callee, condition, suffix] of [
+    ["and", "function", "owner.pushPath", "home && config.get().split()", ""],
+    ["or", "async function", "owner.pushPath", "home || config.get().split()", ", owner.tail"],
+    ["nullish", "async function", "owner[owner.name()]", "home ?? config.get().split()", ""],
+  ]) {
+    const source = `export ${declaration} run(owner, Info, option, home, config) {
+      try {
+        return ${callee}(new Info("page", {key: owner.key}), option ?? !(${condition})${suffix});
+      } catch (error) { return owner.fail(error); }
+    }`;
+    const input = join(directory, `transport-${name}.js`);
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+    writeFileSync(input, source);
+    for (const api of [12, 18, 24]) {
+      const output = join(directory, `transport-${name}-${api}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
+        `--target-api-version=${api}`, ...(api === 12 ? ["--target-api-sub-version=beta3"] : []),
+        "--opt-level=2", `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts", "--workers", "8"]);
+      const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+        .records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const option of [null, undefined, 0, false, "retained"]) {
+        for (const home of [null, undefined, 0, true]) {
+          const {events} = await observeTransport(expected, option, home, null);
+          for (const fault of [null, ...new Set(events)]) {
+            assert.deepEqual(await observeTransport(actual, option, home, fault),
+              await observeTransport(expected, option, home, fault), `${output}/${option}/${home}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 function eagerFixture(argument, reuse) {
   return `export async function compute(receiver, source, earlier) {
     try {
@@ -1177,6 +1257,7 @@ try {
   }
   console.log(`${toleranceComparisons} shared-test behavior comparisons`);
   console.log(`${await checkConditionDependencies(scratch)} condition dependency behavior comparisons`);
+  console.log(`${await checkTransportPlacement(scratch)} phase transport behavior comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
