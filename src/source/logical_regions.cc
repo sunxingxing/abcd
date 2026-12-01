@@ -447,6 +447,13 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           !OwnedGuard(graph, evaluation, modules, id)) covered = false;
     }
     if (covered) return true;
+    // The selected prefix already accounts for the incoming control edges.
+    // Check its continuation with the same event ownership as a linear arm,
+    // including the definitions and operands of any private literals.
+    if (!entry) {
+      if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
+      if (expression_arms->CoversContinuation(*block, *selected)) return true;
+    }
     if (!std::holds_alternative<ValueConstruct>(graph.ops[selected->value].operation)) return false;
     // Pay for the view only after old coverage fails. Fresh tree/evaluation
     // verification reconstructs the same forest; no allocation exclusion is

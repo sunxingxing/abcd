@@ -34,6 +34,8 @@ const independentVariants = {
 };
 const selectedCall = 'service.wrap(input.base + input.data?.title)';
 const armCalls = `choose ? {first: ${selectedCall}, second: ${selectedCall}} : undefined`;
+const suffixCall = 'service.wrap({own: mark(0), items: []}).own';
+const armSuffix = `choose ? input.base + ${suffixCall} : input.data?.title + ${suffixCall}`;
 const conditionalCallVariants = {
   conditionalFields: `return sink.send({items: ${armCalls}});`,
   conditionalSiblings: `return sink.send({
@@ -41,6 +43,8 @@ const conditionalCallVariants = {
     items: ${armCalls},
     tail: mark(1)
   });`,
+  conditionalFieldSuffix: `return sink.send({title: ${armSuffix}, tail: mark(1)});`,
+  conditionalArgumentSuffix: `return sink.send(${armSuffix});`,
 };
 
 async function checkSendableClassReads() {
@@ -381,7 +385,7 @@ try {
       assert.ok(record?.source_complete, `${name}/API${api}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
       const actual = (await import(pathToFileURL(join(output, record.source)))).run;
       const faults = conditionalCall ? [null, 'get send', 'get brand', 'get wrap', 'get base', 'get data',
-        'get title', 'coerce base', 'wrap', 'replacement', 'mark 1', 'send'] :
+        'get title', 'coerce base', 'wrap', 'replacement', 'mark 0', 'mark 1', 'send'] :
         independent ? [null, 'get View', 'get missing', 'get leading', 'get name', 'get data',
         'get title', 'mark 0', 'get brand', 'get secondary', 'get align', 'construct View'] :
         name === 'selectedFields' || name === 'initializedField' ?
