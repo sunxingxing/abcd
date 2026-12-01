@@ -119,6 +119,112 @@ function observeConstruction(run, enabled, blank, fault) {
   }
 }
 
+async function compareSavedArguments(root) {
+  const literal = '{weak: new kit.Wrapper(key), info: {token: kit.info}}';
+  const program = {
+    retained: `let saved; kit.primary.set(key, saved = ${literal}); return kit.secondary.register(key, saved);`,
+    trailing: `let saved; kit.primary.set(saved = ${literal}, kit.right()); return kit.secondary.register(key, saved);`,
+    leading: `let saved; kit.primary.set(kit.left(), saved = ${literal}); return kit.secondary.register(key, saved);`,
+    reused: `let saved; return kit.primary.set(saved = ${literal}, saved);`,
+    branch: `let saved;
+      if (key) { kit.primary.set(key, saved = ${literal}); } else saved = kit.other();
+      return kit.secondary.register(key, saved);`,
+    prior: `const saved = ${literal}; kit.primary.set(key, saved); return kit.secondary.register(key, saved);`,
+    sole: `return kit.primary.set(key, ${literal});`,
+    constructor: 'let saved; kit.primary.set(key, saved = new kit.Wrapper(key)); return kit.secondary.register(key, saved);',
+  };
+  const observe = (run, key, fault, replace) => {
+    const trace = [];
+    const marker = new RangeError('retained result');
+    const step = (event, result) => {
+      trace.push(event);
+      if (event === fault) throw marker;
+      return result;
+    };
+    const other = {};
+    let passed;
+    const shape = value => {
+      if (value instanceof Wrapper) return ['wrapper', value.key];
+      if (value === other) return 'other';
+      if (value && typeof value === 'object') {
+        return ['literal', Object.getPrototypeOf(value) === Object.prototype,
+          Object.getOwnPropertyDescriptor(value, 'weak')?.value.key,
+          Object.getOwnPropertyDescriptor(value, 'info')?.value.token];
+      }
+      return value;
+    };
+    function Wrapper(value) {
+      assert.equal(new.target, Wrapper);
+      this.key = step('construct', value);
+    }
+    const target = {};
+    Object.defineProperty(target, 'set', {configurable: true, get() {
+      return step('lookup', fault === 'noncallable' ? 42 : function (...args) {
+        assert.equal(this, target);
+        passed = args.find(value => value && typeof value === 'object');
+        step(['arguments', args.map(shape), args.length === 2 && args[0] === args[1]]);
+        return step('invoke', passed);
+      });
+    }});
+    const secondary = {register(which, value) {
+      assert.equal(this, secondary);
+      assert.equal(which, key);
+      step(['registered', shape(value), value === passed]);
+      return step('register', value);
+    }};
+    const kit = {
+      get primary() { return step('receiver', target); },
+      get secondary() { return step('after', secondary); },
+      get Wrapper() {
+        if (replace) Object.defineProperty(target, 'set', {configurable: true, value: function (first, second) {
+          assert.equal(this, target);
+          passed = second;
+          return step('replacement', first);
+        }});
+        return step('constructor', Wrapper);
+      },
+      get info() { return step('nested field', 'info'); },
+      left() { assert.equal(this, kit); return step('left', 13); },
+      right() { assert.equal(this, kit); return step('right', 17); },
+      other() { assert.equal(this, kit); return step('other', other); },
+    };
+    try {
+      const value = run(kit, key);
+      return {trace, value: shape(value), isArgument: value === passed};
+    } catch (error) {
+      return {trace, threw: error === marker ? 'sentinel' : error.name};
+    }
+  };
+  let checks = 0;
+  for (const [name, body] of Object.entries(program)) {
+    const source = `export function run(kit, key) { ${body} }\n`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(root, `saved-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `saved-${name}-API${api}-O${opt}`;
+      const output = join(root, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)).href)).run;
+      for (const fault of [undefined, 'receiver', 'lookup', 'constructor', 'construct', 'nested field',
+        'left', 'right', 'invoke', 'after', 'register', 'noncallable', 'replacement', 'other']) {
+        for (const key of [0, 13]) for (const replace of [false, true]) {
+          assert.deepEqual(observe(actual, key, fault, replace), observe(original, key, fault, replace),
+            `${label}, fault=${fault}, key=${key}, replace=${replace}`);
+          ++checks;
+        }
+      }
+    }
+  }
+  return checks;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-retained-literal-predicate-'));
 const load = file => import(pathToFileURL(file));
 try {
@@ -189,6 +295,7 @@ try {
     }
   }
   console.log(`${constructions} retained construction behavior comparisons`);
+  console.log(`${await compareSavedArguments(root)} retained literal argument behavior comparisons`);
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
