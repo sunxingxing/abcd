@@ -593,7 +593,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     std::span<const ClassDefinitionSite> definitions, RecoveryMode recovery,
     FunctionOwnerId first_owner, const CaptureTree* parent,
     ClassPreparation* preparation, const CaptureStorage* creator_storage,
-    ClassStaticFields* certified_initializer) {
+    ClassStaticFields* certified_initializer, const ClassPrivateInstallation* private_class) {
   auto initial = budget;
   try {
     const auto admit = [&](std::size_t count, std::size_t width) {
@@ -943,6 +943,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       step(1);
       if (tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
       if (preparation && preparation->instance_field_family) {
+        if (private_class) throw ClassTreeFailure{Error::kCreation};
         if (prepared_body >= bodies.size()) throw ClassTreeFailure{Error::kMember};
         const auto* prepared = std::get_if<FamilyPreparation>(&bodies[prepared_body]);
         if (!prepared) throw ClassTreeFailure{Error::kMember};
@@ -956,7 +957,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           instance, budget,
           globals && globals->module_enclosure
               ? &globals->module_enclosure->Context()
-              : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed));
+              : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed, private_class));
       admit(body.function.allocated_bytes, 1);
       admit(body.context.AllocatedBytes(), 1);
       step(body.Work());
@@ -966,6 +967,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       tree.instance_fields = ClassInstanceFields{instance, std::move(body.context), std::move(built.tree),
           body.function.input.Record(), std::move(*built.flow), std::move(captures)};
     }
+    if (private_class && !tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
     if (prepared_body != bodies.size()) throw ClassTreeFailure{Error::kMember};
     if (file.CheckUnchanged()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     tree.initializer = std::move(fields);

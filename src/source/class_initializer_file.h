@@ -9,8 +9,8 @@ struct SendableClassStore;
 struct ClassInitializerFunction {
   FunctionContext context;
   FileFunction function;
-  std::uint64_t module_work = 0;
-  std::uint64_t Work() const { return context.Work() + module_work; }
+  std::uint64_t verification_work = 0;
+  std::uint64_t Work() const { return context.Work() + verification_work; }
 };
 using ClassInitializerReadFailure = std::variant<ClassInitializerError, CreationContextFailure,
     FunctionFileFailure, abc::MetadataError>;
@@ -26,7 +26,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&,
-    analysis::SemanticBudget = {});
+    analysis::SemanticBudget = {}, const ClassPrivateInstallation* = nullptr);
 // Fresh unchanged parent (normal or phased creator) and same-file indexes. Bind the indexed call to the
 // actual DEFINEMETHOD occurrence, then read its body through FunctionInput and
 // FunctionValues with initialized dynamic this. No statement/body substitution.
@@ -45,6 +45,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&,
     analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr,
-    InputCaptureMode mode = InputCaptureMode::kClosed);
+    InputCaptureMode mode = InputCaptureMode::kClosed,
+    const ClassPrivateInstallation* private_class = nullptr);
 }
 #endif

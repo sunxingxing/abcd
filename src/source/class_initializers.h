@@ -114,14 +114,17 @@ class ClassPrivateInstallation {
   analysis::OpId Creation() const { return creation_; }
   analysis::OpId Store() const { return store_; }
   analysis::OpId Installation() const { return installation_; }
+  const std::optional<analysis::PrivateNameWindow>& FieldWindow() const { return window_; }
   std::uint64_t Work() const { return work_; }
  private:
   ClassPrivateInstallation() = default;
+  friend struct ClassPrivateInstallationAccess;
   std::span<const analysis::ValueOp> operations_;
   std::span<const analysis::OperandUse> uses_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_revision_;
   analysis::OpId creation_, store_, installation_;
+  std::optional<analysis::PrivateNameWindow> window_;
   std::uint64_t work_ = 0;
 };
 struct ClassPrivateInstallations {

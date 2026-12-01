@@ -879,6 +879,20 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       };
       return std::visit([&](const auto& error) { return classify(classify, error); }, failure);
     };
+    EvaluationClassInput evaluation_classes{ClassCreator{*function}.InitializerFacts()};
+    if (function->cleanup && !record_gap && !function->cleanup->Proof().PrivateNames().empty()) {
+      auto prepared = ReadClassPrivateInstallations(file, header, index, lookup, *function, {budget.bytes});
+      if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) {
+        if (*error == ClassInitializerError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
+        if (*error == ClassInitializerError::kWorkLimit)
+          return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
+        return fail_with(Error::kInitializer, *error);
+      }
+      evaluation_classes.private_installations =
+          std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
+      if (evaluation_classes.private_installations)
+        retain(evaluation_classes.private_installations->allocated_bytes);
+    }
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
     std::size_t class_preparation_bytes = 0;
@@ -886,7 +900,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (!function->values.classes.classes.empty()) {
       if (!functions || !classes) return fail(Error::kClass);
       class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,*function,identity,
-          {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}}});
+          {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}},
+          nullptr, evaluation_classes.private_installations.get()});
       auto discovered=DiscoverCreatorClasses(*class_input,{budget.bytes});
       if(const auto* failure=std::get_if<CreatorClassFailure>(&discovered))
         return class_failure(failure->cause,failure->operation);
@@ -931,20 +946,6 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     auto deferred = std::get<std::vector<DeferredCellInitialization>>(std::move(requests));
     retain(deferred.capacity() * sizeof(DeferredCellInitialization));
     const auto host_operations = AvailableHostOperations(&class_scope);
-    EvaluationClassInput evaluation_classes{ClassCreator{*function}.InitializerFacts()};
-    if (function->cleanup && !record_gap && !function->cleanup->Proof().PrivateNames().empty()) {
-      auto prepared = ReadClassPrivateInstallations(file, header, index, lookup, *function, {budget.bytes});
-      if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) {
-        if (*error == ClassInitializerError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
-        if (*error == ClassInitializerError::kWorkLimit)
-          return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
-        return fail_with(Error::kInitializer, *error);
-      }
-      evaluation_classes.private_installations =
-          std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
-      if (evaluation_classes.private_installations)
-        retain(evaluation_classes.private_installations->allocated_bytes);
-    }
     auto evaluated = BuildEvaluationPlan(graph, {budget.bytes}, IncomingCells::kReject, children, bindings->evaluations, demands,
         function->values.initializers.calls, closure_writes, function->values.definitions.sites, {}, {}, function->self_order ? &*function->self_order : nullptr, prototype_reads->reads,
         {identity.contract, constants->View(), constants->names}, nullptr, deferred, object_definitions,
