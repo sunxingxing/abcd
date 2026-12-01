@@ -203,7 +203,7 @@ void FirstDispatchedHandler(abc::ProfileId profile, bool written_extent) {
   test::Check(other && other->regions[0].handler == InstructionRange{{4}, {4}});
   test::Check(!other->scopes[3] && !other->scopes[4]);
 }
-void OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool effectful) {
+std::uint64_t OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool effectful, std::size_t groups = 1) {
   // Two sibling catches arrive at the same follow through four interleaved
   // edge blocks. Each normal and exceptional arrival has its own register
   // copy. A lexical hull for the first catch would enclose the second try.
@@ -214,7 +214,7 @@ void OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool effectful) {
       S, 0, N, N, J, 8, S, 0, N, N, J, 2, G, 0, 0, 0, R};
   constexpr unsigned kFirstArm = 3, kSecondArm = 15;
   constexpr unsigned kFirstCatch = 9, kSecondCatch = 21;
-  constexpr unsigned kFirstCatchTransfer = 33;
+  constexpr unsigned kFirstNormalTransfer = 27, kFirstCatchTransfer = 33, kFollow = 45;
   constexpr unsigned kTrySize = 4, kCatchSize = 6;
   if (split) {
     // Replace the padding with another edge without changing either arrival.
@@ -222,27 +222,62 @@ void OutlinedHandlerCopies(abc::ProfileId profile, bool split, bool effectful) {
     bytes[kFirstCatchTransfer + 3] = 2;
   }
   if (effectful) {
-    // An observable read cannot leave the contiguous catch proof as transport.
+    // An observable read belongs to this catch even when its tail is outlined.
     const std::uint8_t getter[]{G, 0, 0, 0};
     std::copy(std::begin(getter), std::end(getter), bytes.begin() + kFirstCatchTransfer);
   }
-  auto inferred = test::Body(bytes);
-  Region(inferred, kFirstArm, kTrySize, kFirstCatch, 0);
-  Region(inferred, kSecondArm, kTrySize, kSecondCatch, 0);
+  auto input = bytes;
+  if (groups > 1) {
+    test::Check(effectful);
+    bytes.back() = N;
+    input.clear();
+    for (std::size_t i = 0; i < groups; ++i) input.insert(input.end(), bytes.begin(), bytes.end());
+    input.insert(input.end(), {U, R});
+  }
+  auto inferred = test::Body(input);
+  for (std::size_t i = 0; i < groups; ++i) {
+    const auto start = static_cast<unsigned>(i * bytes.size());
+    Region(inferred, start + kFirstArm, kTrySize, start + kFirstCatch, 0);
+    Region(inferred, start + kSecondArm, kTrySize, start + kSecondCatch, 0);
+  }
   const auto actual = InferRegions(inferred, profile);
+  const auto* layout = std::get_if<ExceptionRegions>(&actual);
+  test::Check(layout != nullptr);
   if (effectful) {
-    const auto* failure = std::get_if<CatchRegionFailure>(&actual);
-    test::Check(failure && (failure->kind == CatchRegionError::kCrossingScopes ||
-                            failure->kind == CatchRegionError::kNormalEntry));
-    return;
+    const auto scope_at = [&](unsigned offset) {
+      const auto site = std::lower_bound(inferred.instructions.begin(), inferred.instructions.end(),
+          abc::CodeOffset{offset}, [](const auto& instruction, auto pc) { return instruction.offset < pc; });
+      test::Check(site != inferred.instructions.end() && site->offset.value == offset);
+      return layout->scopes[site - inferred.instructions.begin()];
+    };
+    for (std::uint32_t group = 0; group < groups; ++group) {
+      const auto start = static_cast<unsigned>(group * bytes.size());
+      const auto first = scope_at(start + kFirstCatchTransfer);
+      const auto second = scope_at(start + kSecondCatch);
+      test::Check(first && first->region == TryId{2 * group} && first->part == CatchPart::kHandler);
+      test::Check(second && second->region == TryId{2 * group + 1} && second->part == CatchPart::kHandler);
+      test::Check(!layout->regions[2 * group].parent && !layout->regions[2 * group + 1].parent);
+      test::Check(!scope_at(start + kFirstNormalTransfer) && !scope_at(start + kFollow));
+    }
+    if (groups == 1) {
+      // Forcing the enclosing physical extent to be a single written
+      // handler would place a real normal entry and the sibling inside it.
+      auto crossing = inferred;
+      crossing.handlers[0].length = kFirstCatchTransfer + kTrySize - kFirstCatch;
+      const auto rejected = InferRegions(crossing, profile);
+      const auto* failure = std::get_if<CatchRegionFailure>(&rejected);
+      test::Check(failure && (failure->kind == CatchRegionError::kNormalEntry ||
+                              failure->kind == CatchRegionError::kCrossingScopes));
+    }
+    return layout->work_units;
   }
   auto recorded = inferred;
   recorded.handlers[0].length = kCatchSize;
   recorded.handlers[1].length = kCatchSize;
   const auto expected = InferRegions(recorded, profile);
-  const auto* layout = std::get_if<ExceptionRegions>(&actual);
-  test::Check(layout && std::holds_alternative<ExceptionRegions>(expected));
+  test::Check(std::holds_alternative<ExceptionRegions>(expected));
   Same(*layout, std::get<ExceptionRegions>(expected));
+  return layout->work_units;
 }
 }  // namespace
 
@@ -294,5 +329,10 @@ int main() {
   const auto work200 = SharedExceptionalFollow(200, false);
   const auto work201 = SharedExceptionalFollow(201, false);
   test::Check(SharedExceptionalFollow(400, false) < 3 * std::max(work200, work201));
+  const auto outlined200 = OutlinedHandlerCopies(abc::ProfileId::kDynamic1301, false, true, 200);
+  const auto outlined201 = OutlinedHandlerCopies(abc::ProfileId::kDynamic1301, true, true, 201);
+  const auto outlined400 = OutlinedHandlerCopies(abc::ProfileId::kDynamic1301, false, true, 400);
+  test::Check(outlined400 < 3 * std::max(outlined200, outlined201));
+  std::cout << "outlined handler work: " << outlined200 << ", " << outlined201 << ", " << outlined400 << '\n';
   std::cout << "handler extents ok\n";
 }

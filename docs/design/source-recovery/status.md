@@ -5,6 +5,46 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 外排 catch 成员保留原异常作用域（2026-12-02）
+
+- **首个失败与共性。** `SearchItemInfoManager/2236033` 的
+  `insertOrUpdateSearchItemData/2236734` 在 `BuildExceptionRegions` 报
+  `kNormalEntry`。原 PC 9 的普通条件边跳到 PC 785，未进入保护区或处理器；
+  PC 785 在 PC 742 的处理器入口与 PC 839 的处理器私有尾部之间。原推导已走过
+  真实成员，进入作用域验证时却只保留了物理包络。同样的包络会误收独立的兄弟
+  handler、其 try 或普通分支。手写解码夹具复现这一义务，覆盖拆边和有独立效果的尾部。
+- **共用机制。** 在零长度处理器的现有异常区域推导中，只在实际私有闭包
+  的物理包络含有其他活指令时按连续成员段填充原 `ExceptionRegions::scopes`。
+  已有的原始相位边、可达表与搜索队列仍负责成员发现；暂存区间仅用于稀疏作用域验证，
+  所有权、捕获值、效果顺序和派发照常在计划、树构建和发布重放核对。
+  成员段受原工作和字节上限约束，未复制邻接、重建 CFG 或增加其他求解器。
+  编码明确的范围及没有活间隙的处理器沿用原作用域路径。
+- **等价与反例。** 三个动态 ISA 的原生测试覆盖兄弟处理器、独立普通边和拆分后的
+  catch 传输，明确写入整个物理区间且让普通边实际跨入时仍拒绝。200/201/400 组
+  的记账工作为 199,802 / 200,704 / 411,047。60 个 API 12/18/24、O0/O2
+  编译变体覆盖兄弟或内嵌 catch、finally、循环与挂起，原本均能完成，源码和
+  清单逐字节一致。精确的外排布局由解码夹具和真实 ABC 覆盖。
+  新增源码行为测试跨三个 ISA 核对普通返回和原捕获值身份。12 项定向 CTest
+  中 11 项通过，`exception_tree_source_test` 在 `exception_copies_test.cc:770`
+  的既有断言在前后版本均失败。
+- **8 worker 对照。** 基线 `f170937d`。设置 ABC 共 2,675 条，仅目标由拒绝转
+  完整，2,645 份已有源码逐字节一致，其余清单条目逐项相同。现为 2,645 完整、
+  4 拒绝、1 部分、25 仅结构。耗时 22.235 → 22.283 秒，峰值 RSS
+  389,005,312 → 390,201,344 字节。12 条选区复现全部阶段计数增量，
+  实际源码投影构图 +100、求值 +19、效果顺序 +471，均归因于目标新增恢复阶段；
+  关闭证明和端口求解计数一致。
+- **输出与接续。** 20,216 字节源码通过 Node 语法检查。DevEco API 24 拒绝带
+  引号的同名导出，验证副本改用等价标识符后 O0/O2 均可重编。真实 Ark 应用未执行。
+  下一条仓内拒绝为 `PageRouter/2248980` 的 `pushOrReplacePage/2249595`，
+  当前链为 `EvaluationError::kOwnership > EvaluationObligation::kPlan`。
+
+[首个失败](../../../artifacts/decompile/search-item-ordered/first-failure.md) ·
+[设置 ABC 对照](../../../artifacts/decompile/search-item-ordered/comparison.json) ·
+[编译变体](../../../artifacts/decompile/search-item-ordered/fixture-parity.json) ·
+[定向测试](../../../artifacts/decompile/search-item-ordered/final-ctest.log) ·
+[既有失败基线](../../../artifacts/decompile/search-item-ordered/exception_copies_test-baseline.log) ·
+[SDK 检查](../../../artifacts/decompile/search-item-ordered/sdk-source-recompile.json)
+
 ## 仓内动态语料 · 实际 catch 内的对象访问器字面量（2026-12-02）
 
 - **首个失败与共性。** `CloneAppCreateController/2189635` 的方法 `2190349`
