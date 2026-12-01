@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler] = process.argv.slice(2);
-const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-call-reference-'));
+const [engine, compiler, build = tmpdir()] = process.argv.slice(2);
+const directory = mkdtempSync(join(build, 'abcd-nested-call-reference-'));
 const inner = 'nested: {mode: cfg.kind === mode ? cfg.mode : cfg.fallback, tail: cfg.tail}';
 const fieldTests = 'cfg.is(mode, null) || cfg.is(mode, (cfg.discard, undefined))';
 const guardedField = `mode: (${fieldTests})
@@ -565,7 +565,116 @@ async function compareInlineReferencePrefixes() {
   return comparisons;
 }
 
+async function loadArm(file, guarded) {
+  let beforeInitialization;
+  if (guarded) {
+    const dependency = join(dirname(file), 'arm-names.mjs');
+    writeFileSync(dependency, `import {run} from ${JSON.stringify('./' + basename(file))};
+      const output = {set(key, value) { return value; }};
+      const context = {resolver: {read(data) { return data; }}};
+      const report = error => error instanceof ReferenceError ? 'TDZ' : error.name;
+      export const beforeInitialization = [
+        run(null, {context}, report, () => 4),
+        run(output, {context: null}, report, () => 4),
+        run(output, {context}, report, () => 4)
+      ];
+      export const left = 'left', right = 'right';
+    `);
+    ({beforeInitialization} = await import(pathToFileURL(dependency)));
+  }
+  const {run} = await import(pathToFileURL(file));
+  return {run, beforeInitialization};
+}
+
+function observeArm(run, outputPresent, contextPresent, faults) {
+  const events = [];
+  const failures = new Map(faults.map(name => [name, new Error(name)]));
+  const event = (name, result) => {
+    events.push(name);
+    if (failures.has(name)) throw failures.get(name);
+    return result;
+  };
+  const resolver = {
+    get read() {
+      return event('read lookup', function (options) {
+        assert.equal(this, resolver);
+        event('read call');
+        return {options, aliases: options.payload?.first === options.payload?.last};
+      });
+    },
+  };
+  const context = {get resolver() { return event('resolver', resolver); }};
+  const host = {get context() { return event('context', contextPresent ? context : null); }};
+  const target = {
+    get set() {
+      return event('set lookup', function (key, options) {
+        assert.equal(this, target);
+        return event('set call', {key, options});
+      });
+    },
+  };
+  const report = error => {
+    assert.equal(error, failures.get(error.message));
+    return event('report ' + error.message, 'caught');
+  };
+  const supplier = () => event('supplier', 4);
+  try { return {value: run(outputPresent ? target : null, host, report, supplier), events}; }
+  catch (error) {
+    assert.equal(error, failures.get(error.message));
+    return {thrown: error.message, events};
+  }
+}
+
+async function compareLiteralArms() {
+  const cases = [
+    ['empty-array', '[]', false, false],
+    ['array-operand', '[supplier()]', true, false],
+    ['nested-object', '{inner: supplier()}', true, false],
+    ['retained-allocation', '{first: retained, last: retained}', false, true],
+  ];
+  let comparisons = 0;
+  for (const [name, payload, guarded, retain] of cases) {
+    const folder = join(directory, 'literal-arm-' + name);
+    mkdirSync(folder);
+    const source = join(folder, 'entry.mjs');
+    writeFileSync(source, `${guarded ? 'import {left, right} from "./arm-names.mjs";' : ''}
+      export function run(output, host, report, supplier) {
+        ${retain ? 'const retained = [];' : ''}
+        try {
+          return output?.set("caption", host.context?.resolver.read({
+            tag: 20, kind: 100, payload: ${payload},
+            left: ${guarded ? 'left' : '1'}, right: ${guarded ? 'right' : '2'}
+          }));
+        } catch (error) { return report(error); }
+      }`);
+    const original = await loadArm(source, guarded);
+    if (guarded) assert.deepEqual(original.beforeInitialization, [undefined, undefined, 'TDZ']);
+    for (const level of [0, 2]) {
+      const label = `${name}-O${level}`;
+      const output = join(folder, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+        '--target-api-sub-version=beta3', `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = await loadArm(join(output, row.source), guarded);
+      assert.deepEqual(recovered.beforeInitialization, original.beforeInitialization, `${label}/TDZ`);
+      for (const outputPresent of [false, true]) for (const contextPresent of [false, true]) {
+        for (const faults of [[], ['set lookup'], ['context'], ['resolver'], ['read lookup'],
+          ['supplier'], ['read call'], ['set call'], ['read call', 'report read call']]) {
+          assert.deepEqual(observeArm(recovered.run, outputPresent, contextPresent, faults),
+            observeArm(original.run, outputPresent, contextPresent, faults), `${label}/${faults}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const literalArms = await compareLiteralArms();
   const inlineReferences = await compareInlineReferencePrefixes();
   const stagedCopies = await compareStagedCopyArms();
   const nestedStages = await compareNestedStages();
@@ -608,6 +717,7 @@ try {
       }
     }
   }
+  console.log(`Native literal arm ownership: ${literalArms} behavior comparisons passed`);
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
   console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
   console.log(`Staged copy arms: ${stagedCopies} behavior comparisons passed`);

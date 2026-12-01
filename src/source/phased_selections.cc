@@ -259,7 +259,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   }
   std::vector<std::uint8_t> staged;
   budget.Array(staged, graph.ops.size());
-  const auto roots = IndexPhaseInlineRoots(graph, evaluation, budget);
+  const bool native_arms = !evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation);
+  const bool borrow_literals = !native_arms && evaluation.literals && !evaluation.literals->objects.empty();
+  const auto roots = borrow_literals ? IndexPhaseInlineRootsWithLiteralFields(graph, evaluation, budget) :
+      IndexPhaseInlineRoots(graph, evaluation, budget);
   if (evaluation.exceptions && evaluation.exception_stage_domain == ExceptionStageDomain::kOriginal) for (std::size_t i = 0; i < evaluation.exceptions->placements.size(); ++i) {
     budget.Step();
     const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i]);
@@ -272,8 +275,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         InitializedReceiverCheckInput(graph, id).has_value();
   };
   std::optional<LiteralEventView> literal_events;
-  if (!evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation))
-    literal_events = BuildLiteralEventView(graph, evaluation, budget);
+  if (native_arms) literal_events = BuildLiteralEventView(graph, evaluation, budget);
   // tail is absent for a bare arm: the branch edge enters the join directly.
   struct Arm { std::optional<WorkBlockId> tail; EdgeId edge; SelectionOperand value; ValueId merged;
                std::optional<std::size_t> child = {}; std::size_t leaves = 1; bool pure = true; };
@@ -405,6 +407,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto first_effect = arm_effects.size();
     const bool retained_copies = !nest && evaluation.retained_copy_arms;
     bool retained_effect = false;
+    bool borrowed_literal = false;
     DiscardedPhaseOrder discard_order;
     pending.clear();
     phi_roots.clear();
@@ -534,6 +537,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             continue;
           }
         }
+        if (borrow_literals && (kind == EvaluationKind::kNestedLiteral || kind == EvaluationKind::kInitializer) &&
+            root != id && evaluation.operations[root.value].kind == EvaluationKind::kPhiInput) {
+          if (producer && *producer != root) return {};
+          producer = root;
+          borrowed_literal = true;
+          continue;
+        }
         if (evaluation.argument_prefixes.Owns(id) &&
             evaluation.operations[root.value].kind == EvaluationKind::kPhiInput) continue;
         const auto guarded_read = kind == EvaluationKind::kGuardedCellRead && !GuardedInput(evaluation, id)
@@ -580,6 +590,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* value = std::get_if<ValueId>(&use.operand);
         const auto* merged = std::get_if<ValueId>(&use.owner);
         if (!value || !merged) return {};
+        // The original placement still has priority for a closed expression.
+        // Borrow new literal ownership to resolve a genuinely retained member
+        // Reference. The matching phi occurrence owns this argument, while
+        // the later Reference replay checks where the argument runs.
+        if (borrowed_literal && !blocked_argument(*merged)) return {};
         if (copies[edge.value] > 1) {
           if (!pure || !pending.empty()) return {};
           if (arm_effects.size() != first_effect && (!retained_effect || !copy_arm_effects(edge, first_effect)))
@@ -1054,7 +1069,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   // A prefix can feed both a branch predicate and that branch's exact phi
   // edge. Keep incomplete candidates in the ownership input until the nested
   // walk decides which families cover every incoming edge.
-  auto nested = NestedPhaseSelections(graph, evaluation, result, incoming, staged, references(), budget);
+  auto nested = NestedPhaseSelections(graph, evaluation, result, incoming, staged, roots, references(), budget);
   {
     std::size_t kept = 0;
     for (std::size_t i = 0; i < result.size(); ++i) {
