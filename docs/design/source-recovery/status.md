@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 区分数组最终提交和对象选择区间（2026-12-01）
+
+- **首个失败和共性。** `UnlockWaySelector/706814` 的方法 `708799` 已单独
+  证明 PC 575 条件结果通往 PC 657 的属性定义。稍后的提交把 PC 470 的外层
+  数组及其索引写入标为一个原边界上的原生数组。独立复验误把这个标记当作
+  `ObjectRoute` 已负责整个构造的证明，试图给 PC 555 的元素对象重新安置，
+  因而报 `EvaluationError::kOwnership > EvaluationObligation::kLogicalInput`。
+  O0/O2 独立编译的返回、成员写入、早期观察及普通和派生构造器布局均复现。
+- **共用机制。** `ObjectRoute` 查询现有 `RetainedArrayAllocation` 事实，保留
+  已验证的独立元素区间。数组仍由 `IndexRetainedArrayCommits` 独立核对原索引
+  写入、提交、值可用性及异常边界。真正由 `ObjectRoute` 证明的构造仍按原流转和
+  字段所有权回放。未增加图、邻接副本、求解或路径。
+- **等价和反例。** 18 个 O0/O2 缩减产物从同类拒绝转为完整。固定的 O0/O2 夹具
+  共通过 480 组 Node 对照，核查初始化和 getter 顺序、原接收者、派生构造器、
+  原错误身份、索引和属性顺序，另含能直接恢复完整字面量的对照。6 项编译夹具与
+  8 项相邻 CTest 通过。6 个新发布的 JS 文件通过 Node 语法检查，真实 ABC 和
+  另一个新发布的 ArkTS 文件未做运行时差分。
+- **8 worker 对照。** 同一 ABC 共 2,675 条，拒绝 26 → 19，完整 2,620 → 2,627，
+  另有 4 部分、25 仅结构。已有 2,624 份完整或部分源码逐字节一致。转完整的
+  `706814`、`1555683`、`1561892`、`1564728`、`2140001`、`2145085`、`2463224`
+  原来均在上述复验义务拒绝。耗时 24.22 → 22.27 秒，峰值 RSS
+  364,101,632 → 359,251,968 字节。投影构建 +801、求值 +152，关闭入口、
+  关闭求解及完成端口未增加。23 个阶段的计数变化与只处理这 7 条的配对运行一致。
+  证据见 `artifacts/decompile/repo-dynamic-0359211-entry/` 的 `unlock-summary.json`、
+  `unlock-restored-proof-trace.log`、`unlock-retained-probe.log`、`unlock-matched-*.log`、
+  `unlock-fixtures.log` 和 `unlock-ctest.log`。下一条为部分恢复的 `SettingsUtil/800646`。
+
 ## 仓内动态语料 · 条件实参复用字面量归属（2026-12-01）
 
 - **首个失败和共性。** `CardSkillComponent/3702974` 的方法 `3703741` 在

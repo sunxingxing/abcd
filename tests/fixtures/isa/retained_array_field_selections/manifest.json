@@ -1,0 +1,41 @@
+{
+ "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+ "fixtures": [
+  {
+   "path": "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O0.abc",
+   "sha256": "000ef57976b2759c6fa41cb3b7ad3cae234b50b9d296b025f5ba9bd1b386a43b",
+   "source": "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js",
+   "source_sha256": "d6233e3d7b739e8bf564a1de7263c536419de0816bcb7c5b7c49008d788dabeb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=retained_array_field_selections/retained-array-field-selections",
+    "--source-file=retained-array-field-selections.js",
+    "--opt-level=0",
+    "--output=tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O0.abc",
+    "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O2.abc",
+   "sha256": "1890264bd0f902a8f67bb645cd253cb0de8724cef6cb0ae642fc19fc8795bba3",
+   "source": "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js",
+   "source_sha256": "d6233e3d7b739e8bf564a1de7263c536419de0816bcb7c5b7c49008d788dabeb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=retained_array_field_selections/retained-array-field-selections",
+    "--source-file=retained-array-field-selections.js",
+    "--opt-level=2",
+    "--output=tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O2.abc",
+    "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js"
+   ]
+  }
+ ]
+}
