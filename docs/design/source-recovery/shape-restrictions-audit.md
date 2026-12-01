@@ -6988,6 +6988,31 @@ check. Suspended elements work when the corridor verifies their original throw
 state. A suspended arm of a conditional operand still needs its own complete
 selection and continuation proof.
 
+## Retained prefix elements across a normal control join (2026-12-01)
+
+A counterexample to the original direct-phi opportunity is a prefix array
+element whose SSA value is a nested object. Its fields evaluate a selection,
+but the operand's definition is the allocation. The array motion analysis
+uses an existing predecessor census and dominance order to identify a join
+after allocation and before a prefix definition. The join proposes retaining
+element evaluation at its original sites. A real merge may have arbitrary
+pure block splitting before or after it.
+
+Motion still proves the same private allocation and constant own-index
+writes, the first spread/observation frontier, operand availability, execution
+count, and the excluded resource-failure assumptions. A later dominator position
+alone provides no movement permission. Writes after the spread and phased
+exception paths need their existing independent proofs. Evaluation can now
+reuse a completed object as an available operand when the private prefix
+moves. Direct phi, nested objects, optional fields and multiple prefix writes
+share the same motion and ordered publication checks.
+
+Publication swaps only edited operation storage and block ranges and remaps
+operation IDs. It borrows unchanged edges, values, use chains, origins and
+input correspondence from the unpublished method graph. The independent
+availability verifier still checks the candidate. An inverse ID map restores
+the original revision and operation order on failure.
+
 ## Native object fields inside array initialization (2026-12-01)
 
 The array planner already owns each private spread, cursor effect and element

@@ -49,9 +49,21 @@ export function sharedEntry(make) {
   const item = {inner: [shared, {value: make(3, true)}]};
   const result = {items: [...make(2), item], tail: shared};
   return [result.tail === item.inner[0], result];
+}
+export function retainedPrefix(make) {
+  return {
+    items: [
+      make(1, true),
+      {inner: [{value: make.pick ? make(3, true) : make(4, true), tail: make(5, true)}]},
+      make(6, true),
+      ...make(7),
+      {value: make(8, true)},
+    ],
+    tail: make(9, true),
+  };
 }`;
 
-async function observe(fn, form, failingOperand, fault, length) {
+async function observe(fn, form, failingOperand, fault, length, pick) {
   const events = [];
   function step(id, phase) {
     events.push([id, phase]);
@@ -87,6 +99,7 @@ async function observe(fn, form, failingOperand, fault, length) {
   Object.defineProperties(make, {
     value: {get() { step(2, 'field'); return 200; }},
     tail: {get() { step(3, 'field'); return 300; }},
+    pick: {get() { step(2, 'field'); return pick; }},
   });
   function handle(error) { events.push(['catch', error.message]); return {caught: error.message}; }
   try {
@@ -126,6 +139,7 @@ try {
       alternating: ['field', 'spread', 'field', 'spread', 'field', 'field'],
       alternatingCaught: ['spread', 'field', 'field'],
       sharedEntry: ['field', 'spread', 'field'],
+      retainedPrefix: ['field', 'field', 'field', 'field', 'field', 'field', 'spread', 'field', 'field'],
     };
     for (const [form, operands] of Object.entries(traces)) {
       const faults = operands.flatMap((operand, index) => {
@@ -135,10 +149,12 @@ try {
       });
       for (const length of [0, 1, 3]) {
         for (const [id, fault] of [[0, undefined], ...faults]) {
-          assert.deepEqual(await observe(actual[form], form, id, fault, length),
-            await observe(expected[form], form, id, fault, length),
-            `O${level}/${form}/${id}/${fault}/${length}`);
-          ++cases;
+          for (const pick of form === 'retainedPrefix' ? [false, true] : [false]) {
+            assert.deepEqual(await observe(actual[form], form, id, fault, length, pick),
+              await observe(expected[form], form, id, fault, length, pick),
+              `O${level}/${form}/${id}/${fault}/${length}/${pick}`);
+            ++cases;
+          }
         }
       }
     }

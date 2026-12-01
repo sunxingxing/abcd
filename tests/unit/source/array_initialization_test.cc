@@ -654,9 +654,14 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
     }
   }
   const auto original=f.graph;
+  const auto* edges = f.graph.edges.data();
+  const auto* values = f.graph.values.data();
+  const auto* uses = f.graph.uses.data();
   const auto motion=SinkArrayAllocations(f.graph,kSourceContract);
   Check(std::holds_alternative<ArrayAllocationMotion>(motion));
   const auto cost=std::get<ArrayAllocationMotion>(motion);Check(cost.moved==(split?count:0));
+  Check(edges == f.graph.edges.data() && values == f.graph.values.data() &&
+        uses == f.graph.uses.data());
   Check(!VerifyValueUses(f.graph,f.graph.uses.size()));
   Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(f.graph)));
   for(std::size_t i=0;i<original.ops.size();++i){
@@ -669,6 +674,12 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
   --budget.work;auto exhausted=original;
   Check(std::get<ArrayMotionError>(SinkArrayAllocations(exhausted,kSourceContract,budget))==ArrayMotionError::kWorkLimit);
   Check(exhausted.revision==original.revision&&exhausted.input.sites==original.input.sites);
+  Check(std::holds_alternative<ValueFlowProof>(VerifyValueFlow(exhausted)));
+  for (std::size_t i = 0; i < original.ops.size(); ++i) {
+    Check(exhausted.ops[i].origin == original.ops[i].origin &&
+          exhausted.ops[i].block == original.ops[i].block &&
+          exhausted.ops[i].order == original.ops[i].order);
+  }
   budget={};budget.bytes=0;exhausted=original;
   Check(std::get<ArrayMotionError>(SinkArrayAllocations(exhausted,kSourceContract,budget))==ArrayMotionError::kResourceLimit);
   Check(exhausted.revision==original.revision);
