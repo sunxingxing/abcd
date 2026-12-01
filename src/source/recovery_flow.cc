@@ -67,6 +67,12 @@ bool RecoveryFlowInputs::Matches(const FunctionTree& tree, const OriginalFlow* o
 namespace {
 using Error=TreeStructureError;
 using Point=FlowPoint;
+const OriginalCarriedAccess* PendingOriginalCellAccess(const OriginalFlow& original,
+                                                       analysis::OpId operation) {
+  if (operation.value >= original.carried_accesses.size()) return nullptr;
+  const auto& access = original.carried_accesses[operation.value];
+  return access && access->pending ? &*access : nullptr;
+}
 struct HeaderProgram {
   StmtId loop;
   LoopCompletionTransfer transfer;
@@ -713,11 +719,16 @@ class FlowBuilder {
     struct ReferenceSlot {std::optional<SymbolId> binding;std::optional<FlowReferenceId> current;};
     std::pmr::vector<ReferenceSlot> reads(&memory_),writes(&memory_);
     reads.resize(tree_.expressions.size());writes.resize(tree_.expressions.size());
-    for(const auto& reference:cells.references) {
+    for (std::size_t i = 0; i < cells.references.size(); ++i) {
+      const auto& reference = cells.references[i];
       budget_.Step();if(!reference)continue;
       RequireTree(reference->cell.value<cells.bindings.size()&&reference->expression.value<reads.size(),Error::kOwnership);
       auto& slot=reference->kind==CellAccessKind::kLoad?reads[reference->expression.value]:writes[reference->expression.value];
-      const auto binding=cells.bindings[reference->cell.value].binding;
+      // A pending generation reads and writes its checked private binding
+      // before installation. Index that occurrence so scope validation can see it.
+      const auto* pending = PendingOriginalCellAccess(*result.original, analysis::OpId{static_cast<std::uint32_t>(i)});
+      RequireTree(!pending || pending->cell == reference->cell, Error::kOwnership);
+      const auto binding = pending ? pending->binding : cells.bindings[reference->cell.value].binding;
       RequireTree(!slot.binding||slot.binding==binding,Error::kOwnership);slot.binding=binding;
     }
     for(std::size_t i=0;i<result.references.size();++i) {
@@ -1756,6 +1767,8 @@ class FlowBuilder {
     const auto& node=tree_.expressions[at.id.value].expression;
     const auto carry = Carry(at.id);
     using CarryKind = CarriedRecoveryKind;
+    const bool carried_write = carry == CarryKind::kStore || carry == CarryKind::kRestore ||
+        carry == CarryKind::kSeed;
     if(const auto* choice=std::get_if<ConditionalExpr>(&node)) {
       const auto branch=New({FlowEventKind::kTruthBranch,{},{},choice->condition});Link(start,Expr(choice->condition,context.Operand(branch)));
       Link(branch,Expr(choice->consequent,context),FlowCompletion::kTaken);Link(branch,Expr(choice->alternate,context),FlowCompletion::kNotTaken);
@@ -1960,7 +1973,10 @@ class FlowBuilder {
         const auto kind=declaration?FlowDefinitionKind::kInitializer:FlowDefinitionKind::kAssignment;
         const bool private_binding=!projection_.private_bindings.empty() &&
             projection_.private_bindings[Resolve(target->symbol).value];
-        const bool inert=private_binding && (declaration || projection_.normal_stores[at.id.value]);
+        // A checked generation write realizes the lexical unit even if its
+        // result is unused. Other writes to the same binding stay eligible.
+        const bool inert=private_binding && !carried_write &&
+            (declaration || projection_.normal_stores[at.id.value]);
         if(declaration && context.discarded)
           discarded_[context.discarded->value].initializer=Resolve(target->symbol);
         if(declaration && context.discarded)
@@ -1988,9 +2004,8 @@ class FlowBuilder {
     events_[effect.value].effects=required?NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures):SourceEffects{};
     if(context.discarded && required)discarded_[context.discarded->value].effect=ExpressionEvaluation::kRequired;
     if (carry != CarryKind::kOrdinary) {
-      const bool writes = carry == CarryKind::kStore || carry == CarryKind::kRestore || carry == CarryKind::kSeed;
-      CarriedEffect(effect, writes ? SourceEffects{} : CarriedRecoveryEffects(carry));
-      if (writes) {
+      CarriedEffect(effect, carried_write ? SourceEffects{} : CarriedRecoveryEffects(carry));
+      if (carried_write) {
         RequireTree(events_[normal.value].definition.has_value(), Error::kOwnership);
         CarriedEffect(normal, CarriedRecoveryEffects(carry));
       }
@@ -2591,17 +2606,14 @@ const FlowReference* FindFlowOriginalCellReference(const RecoveryFlow& flow,anal
   const auto& original=*cells.references[operation.value];const auto current=flow.original_cell_references[operation.value];
   if(!current||current->value>=flow.references.size()||original.cell.value>=cells.bindings.size())return nullptr;
   const auto& cell=cells.bindings[original.cell.value];const auto& reference=flow.references[current->value];
-  if (operation.value < flow.original->carried_accesses.size()) {
-    const auto& access = flow.original->carried_accesses[operation.value];
-    if (access && access->pending) {
-      // The independently checked generation proof binds this occurrence to
-      // private storage. It has no scope presence in the installed local.
-      return access->cell == original.cell && reference.binding == access->binding &&
-          reference.site == FlowReferenceSite{original.expression} &&
-          reference.kind == (original.kind == CellAccessKind::kLoad ? FlowReferenceKind::kRead : FlowReferenceKind::kWrite) &&
-          flow.BindingPresence(access->binding, reference.point, FlowScopePhase::kBefore) == FlowUnitPresence::kActive
-          ? &reference : nullptr;
-    }
+  if (const auto* access = PendingOriginalCellAccess(*flow.original, operation)) {
+    // The independently checked generation proof binds this occurrence to
+    // private storage. It has no scope presence in the installed local.
+    return access->cell == original.cell && reference.binding == access->binding &&
+        reference.site == FlowReferenceSite{original.expression} &&
+        reference.kind == (original.kind == CellAccessKind::kLoad ? FlowReferenceKind::kRead : FlowReferenceKind::kWrite) &&
+        flow.BindingPresence(access->binding, reference.point, FlowScopePhase::kBefore) == FlowUnitPresence::kActive
+        ? &reference : nullptr;
   }
   if(cell.binding.value>=flow.bindings.size()||reference.binding!=cell.binding||reference.site!=FlowReferenceSite{original.expression}||
       reference.kind!=(original.kind==CellAccessKind::kLoad?FlowReferenceKind::kRead:FlowReferenceKind::kWrite))return nullptr;
@@ -3109,7 +3121,8 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     for(auto& definition:flow.definitions) {
       budget.Step();if(!definition.write || (definition.kind!=FlowDefinitionKind::kAssignment &&
           definition.kind!=FlowDefinitionKind::kInitializer))continue;
-      const bool inert=flow.bindings[definition.binding.value].exposure==FlowBindingExposure::kPrivate &&
+      const bool inert=!flow.events[definition.point.value].carried_intrinsic &&
+          flow.bindings[definition.binding.value].exposure==FlowBindingExposure::kPrivate &&
           (definition.kind==FlowDefinitionKind::kInitializer || normal_stores[definition.write->value]);
       definition.effect=inert?FlowWriteEffect::kInert:FlowWriteEffect::kObservable;
       assignments[definition.write->value]=inert?

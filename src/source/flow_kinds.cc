@@ -583,7 +583,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     if(initialization) {
       std::copy(completion->assignments.begin(),completion->assignments.end(),assignments.begin());
       for(const auto& definition:flow.definitions) {
-        budget.Step();if(!definition.write||flow.bindings[definition.binding.value].exposure!=FlowBindingExposure::kPrivate)continue;
+        budget.Step();
+        if (!definition.write || flow.events[definition.point.value].carried_intrinsic ||
+            flow.bindings[definition.binding.value].exposure != FlowBindingExposure::kPrivate) continue;
         if(definition.kind==FlowDefinitionKind::kInitializer)store_retention[definition.write->value]=StoreRetention::kInitialization;
         else if(definition.kind==FlowDefinitionKind::kAssignment)store_retention[definition.write->value]=StoreRetention::kPrivateAssignment;
       }
