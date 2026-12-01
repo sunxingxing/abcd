@@ -225,7 +225,11 @@ class Construction {
       b_.Step();
       if (operand_arrays_[i]) anchors[i] = ExecutionAnchor::kRequired;
     }
-    auto ordered = BuildEffectOrder(g_, b_.Remaining(), {}, anchors);
+    // Receiver proofs discharge the VM checks as language effects. A check
+    // explicitly paired with an owned read still has its original anchor.
+    const auto receiver_guards = evaluation_ ? std::span<const OpId>{evaluation_->receiver_guards} :
+        std::span<const OpId>{};
+    auto ordered = BuildEffectOrder(g_, b_.Remaining(), {}, anchors, receiver_guards);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&ordered))
       throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrder;

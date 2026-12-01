@@ -7088,6 +7088,14 @@ optimized phased case with a compact call-based construction still require
 array replay to consume staged object definitions. They remain explicitly
 refused at the array use check.
 
+Array replay now gives the anchored effect-order query the existing checked
+receiver-guard sites, like object and predicate replay. A discharged VM
+check adds no language effect between nested array operands. Explicitly
+anchored checks retain their original event positions. Availability,
+iterator effects, catch state and unproved receiver checks still use their
+existing obligations. The same rule covers constructor operands, nested
+fields, multiple spreads, branching super calls and local catch handlers.
+
 ## Exception scope of an incoming phi expression (2026-11-24)
 
 An inert normal continuation can leave a protected body or handler before

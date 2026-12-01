@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
-const directory = mkdtempSync(join(tmpdir(), 'abcd-literal-spread-'));
+const directory = mkdtempSync(join(process.cwd(), 'abcd-literal-spread-'));
 const source = `
 export function plain(make) {
   return {first: [...make(1)], second: [0, ...make(2), 9]};
@@ -61,13 +60,44 @@ export function retainedPrefix(make) {
     ],
     tail: make(9, true),
   };
+}
+class Entry {
+  constructor(options, items) { this.options = options; this.items = items; }
+}
+class SpreadBase {
+  constructor(make, id) { make(id, true); this.make = make; }
+  first() { return this.make(2); }
+  second() { return this.make(3); }
+  tail() { return this.make(4); }
+  consume(result) { this.make(5, true); this.result = result; }
+}
+class DerivedSpread extends SpreadBase {
+  constructor(make) {
+    super(make, 1);
+    this.consume([new Entry({key: "one", order: 7}, [...this.first(), ...this.second()]), ...this.tail()]);
+  }
+}
+class BranchDerivedSpread extends SpreadBase {
+  constructor(make, handle, pick) {
+    if (pick) super(make, 1); else super(make, 6);
+    try {
+      this.consume([new Entry({key: "two", order: 7}, [...this.first(), ...this.second()]), ...this.tail()]);
+    } catch (error) {
+      this.result = handle(error);
+    }
+  }
+}
+export function derivedSpread(make) { return new DerivedSpread(make).result; }
+export function branchDerivedSpread(make, handle, pick) {
+  return new BranchDerivedSpread(make, handle, pick).result;
 }`;
 
 async function observe(fn, form, failingOperand, fault, length, pick) {
   const events = [];
+  const failure = fault ? new Error('fault-' + fault) : null;
   function step(id, phase) {
     events.push([id, phase]);
-    if (id === failingOperand && phase === fault) throw new Error('fault-' + phase);
+    if (id === failingOperand && phase === fault) throw failure;
   }
   function iterable(id) {
     return {
@@ -101,13 +131,16 @@ async function observe(fn, form, failingOperand, fault, length, pick) {
     tail: {get() { step(3, 'field'); return 300; }},
     pick: {get() { step(2, 'field'); return pick; }},
   });
-  function handle(error) { events.push(['catch', error.message]); return {caught: error.message}; }
+  function handle(error) {
+    events.push(['catch', error.message, error === failure]);
+    return {caught: error.message};
+  }
   try {
-    const result = await fn(make, handle);
+    const result = await fn(make, handle, pick);
     // Serialization retains insertion order for the non-index object fields.
     return {value: JSON.stringify(result), events};
   } catch (error) {
-    return {error: error.name, message: error.message, events};
+    return {error: error.name, message: error.message, sameError: error === failure, events};
   }
 }
 
@@ -140,6 +173,8 @@ try {
       alternatingCaught: ['spread', 'field', 'field'],
       sharedEntry: ['field', 'spread', 'field'],
       retainedPrefix: ['field', 'field', 'field', 'field', 'field', 'field', 'spread', 'field', 'field'],
+      derivedSpread: ['field', 'spread', 'spread', 'spread', 'field'],
+      branchDerivedSpread: ['field', 'spread', 'spread', 'spread', 'field', 'field'],
     };
     for (const [form, operands] of Object.entries(traces)) {
       const faults = operands.flatMap((operand, index) => {
@@ -149,7 +184,7 @@ try {
       });
       for (const length of [0, 1, 3]) {
         for (const [id, fault] of [[0, undefined], ...faults]) {
-          for (const pick of form === 'retainedPrefix' ? [false, true] : [false]) {
+          for (const pick of form === 'retainedPrefix' || form === 'branchDerivedSpread' ? [false, true] : [false]) {
             assert.deepEqual(await observe(actual[form], form, id, fault, length, pick),
               await observe(expected[form], form, id, fault, length, pick),
               `O${level}/${form}/${id}/${fault}/${length}/${pick}`);
