@@ -1352,9 +1352,11 @@ class Domain {
     }
     for (const auto* region : route) {
       index_.values[region->merged.value] = region->branch;
-      index_.branches[region->branch.value] = selections.consumers[region->branch.value].InlineUse();
-      const auto owner = std::get<OpId>(graph.uses[index_.branches[region->branch.value]->value].owner);
+      const auto use = *selections.consumers[region->branch.value].InlineUse();
+      index_.branches[region->branch.value] = use;
+      const auto owner = std::get<OpId>(graph.uses[use.value].owner);
       index_.owners[owner.value] = 1;
+      if (reference && !reference_arrays_ && SelectedArrayInput(plan, use)) reference_arrays_ = true;
     }
     if (object_) {
       index_.owners[last_owner_.value] = 1;
@@ -1383,7 +1385,7 @@ class Domain {
   }
   bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {}) {
     if (!OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
-    std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0, array_members = 0;
+    std::size_t serial = 0, definition = 0, objects_consumed = 0, selections_consumed = 0, array_members = 0, expected_array_members = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
       for (auto j = Start(b); j < Count(b); ++j) {
@@ -1391,7 +1393,10 @@ class Domain {
         witness_ = EvaluationAt(graph_, plan_, id, EvaluationObligation::kLogicalInterval);
         if (op.life != ValueLife::kLive) continue;
         if (const auto array = ArrayOwner(id)) {
-          ++array_members;
+          if (array_ || reference_arrays_) {
+            ++array_members;
+            if (reference_arrays_ && id == *array) expected_array_members += selections_.array_regions[array->value].members;
+          }
           const auto step = ArrayEvent(id, *array, serial, /*proposing=*/true);
           if (!step.fits) return false;
           selections_consumed += step.selection.has_value();
@@ -1428,8 +1433,8 @@ class Domain {
           if (logical) ++selections_consumed;
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
-        if (array_ && index_.branches[id.value] && SelectedArrayInput(plan_, *index_.branches[id.value])) {
-          if (!AppendArraySelection(id)) return false;
+        if (const auto array = ArraySelection(id)) {
+          if (!AppendArraySelection(id, *array)) return false;
           ++selections_consumed;
         }
         serial += count;
@@ -1444,12 +1449,12 @@ class Domain {
       if(!Inside(object_->allocation) || intervals_[object_->allocation.value].end!=serial)return false;
       ++objects_consumed;
     }
-    return selections_consumed == route_.size() && ArrayCovers(serial, array_members) &&
+    return selections_consumed == route_.size() && ArrayCovers(serial, array_members, expected_array_members) &&
         (!object_ || (objects_consumed == object_->allocations.size() && definition == object_->definitions.size()));
   }
   void Verify(std::vector<std::uint8_t>& consumed, std::optional<ValueId> enclosed_keep = {}) {
     Require(OwnsConstructionConsumers() && OwnsKeepEdges(enclosed_keep));
-    std::size_t serial = 0, definition = 0, array_members = 0;
+    std::size_t serial = 0, definition = 0, array_members = 0, expected_array_members = 0;
     for (std::size_t b = 0; b < index_.order.size(); ++b) {
       const auto& range = Block(b);
       for (auto j = Start(b); j < Count(b); ++j) {
@@ -1457,7 +1462,10 @@ class Domain {
         witness_ = EvaluationAt(graph_, plan_, id, EvaluationObligation::kLogicalInterval);
         if (op.life != ValueLife::kLive) continue;
         if (const auto array = ArrayOwner(id)) {
-          ++array_members;
+          if (array_ || reference_arrays_) {
+            ++array_members;
+            if (reference_arrays_ && id == *array) expected_array_members += selections_.array_regions[array->value].members;
+          }
           const auto step = ArrayEvent(id, *array, serial, /*proposing=*/false);
           Require(step.fits);
           for (const auto producer : {step.selection, step.owned}) {
@@ -1511,14 +1519,14 @@ class Domain {
           Require(!consumed[id.value]); consumed[id.value] = 1;
           intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition;
         }
-        if (array_ && index_.branches[id.value] && SelectedArrayInput(plan_, *index_.branches[id.value])) {
-          Require(AppendArraySelection(id) && !consumed[id.value]);
+        if (const auto array = ArraySelection(id)) {
+          Require(AppendArraySelection(id, *array) && !consumed[id.value]);
           consumed[id.value] = 1;
         }
         serial += count;
       }
     }
-    Require(ArrayCovers(serial, array_members));
+    Require(ArrayCovers(serial, array_members, expected_array_members));
     Require(!object_ || definition == object_->definitions.size());
     if (object_ && (!object_->consumer || std::holds_alternative<EdgeId>(object_->exit))) {
       const auto allocation=object_->allocation;
@@ -1586,8 +1594,15 @@ class Domain {
         !shape->NeedsSnapshot(plan_, id, occurrence.role) && occurrence.role != OperandRole::kReceiver &&
         !PredicateSnapshot(graph_, op, occurrence.operand);
   }
-  bool AppendArraySelection(OpId branch) {
-    auto& prefix = intervals_[array_->allocation.value];
+  std::optional<OpId> ArraySelection(OpId branch) const {
+    if (!array_ && !reference_arrays_) return {};
+    const auto input = index_.branches[branch.value];
+    if (!input || !SelectedArrayInput(plan_, *input)) return {};
+    if (array_) return array_->allocation;
+    return ArrayOwner(std::get<OpId>(graph_.uses[input->value].owner));
+  }
+  bool AppendArraySelection(OpId branch, OpId allocation) {
+    auto& prefix = intervals_[allocation.value];
     const auto selected = intervals_[branch.value];
     // Attach only the original array operand. Any earlier logical left input
     // is already part of this interval through its checked predicate use.
@@ -1597,10 +1612,10 @@ class Domain {
     prefix = {prefix.count + selected.count, selected.end};
     return true;
   }
-  // A source array rooted at allocation moves no independent event past
-  // its elements. The exact original member census also rules out skipping a
-  // definition hidden inside a selection arm or outside the proved corridor.
-  bool ArrayCovers(std::size_t serial, std::size_t members) const {
+  // A reference may own several complete arrays. Check their existing
+  // event census and leave no definition outside the verified interval.
+  bool ArrayCovers(std::size_t serial, std::size_t members, std::size_t expected) const {
+    if (reference_arrays_ && members != expected) return false;
     if (!array_) return true;
     const auto allocation = array_->allocation;
     return Inside(allocation) && intervals_[allocation.value].end == serial &&
@@ -1618,6 +1633,9 @@ class Domain {
   // This also checks eager operand order relative to earlier spread steps:
   // a selected value cannot move past a previously executed iterator.
   ArrayIntervalStep ArrayEvent(OpId id, OpId array, std::size_t& serial, bool proposing) {
+    // The census is a sum over disjoint event owners. Count a member only
+    // when its allocation is also inside the reference's replay interval.
+    if (reference_arrays_ && !Inside(array)) return {false, {}};
     const auto& op = graph_.ops[id.value];
     auto& prefix = intervals_[array.value];
     if (id == array) {
@@ -1635,9 +1653,10 @@ class Domain {
     const auto input = selections_.array_inputs[id.value];
     const auto producer = input ? Producer(*input) : std::nullopt;
     const bool selected = producer && index_.branches[producer->value] == input;
-    // A complete array route has already attached its selected intervals.
-    // Reference composition can still prove an individual operand here.
-    const bool logical = selected && !array_;
+    // Replay of a complete array attaches its checked selection at the
+    // branch. An independent reference may still prove an ordinary operand.
+    const bool attached = selected && (array_ || (reference_arrays_ && SelectedArrayInput(plan_, *input)));
+    const bool logical = selected && !attached;
     const bool retained = producer && !selected && Inside(*producer);
     const auto proposed = retained && proposing && Candidate(id, graph_.uses[input->value], *producer, false) ?
         std::optional{std::pair{*producer, *input}} : std::nullopt;
@@ -1795,6 +1814,7 @@ class Domain {
   const ArrayInitialization* array_;
   OpId last_owner_;
   bool linear_;
+  bool reference_arrays_ = false;
   // Inline ancestors of the selection consumer, outermost last (see ctor).
   std::vector<OpId> chain_;
 };
@@ -1833,9 +1853,11 @@ struct ReferenceRouteIndex {
       if (!proposed && !consumer.reference_only &&
           (plan.logical_values.empty() || plan.logical_values[region.merged.value] != region.branch)) return {};
       const auto input = consumer.InlineUse();
-      // These operands are sealed by the complete array interval. A reference
-      // may consume the resulting array but may not separately publish a branch.
-      return input && !SelectedArrayInput(plan, *input) ? input : std::nullopt;
+      // A reference can only inherit a selection already placed by the
+      // array. Discovering an array argument never admits an unproved branch.
+      if (!input || !SelectedArrayInput(plan, *input)) return input;
+      return !plan.logical_values.empty() && plan.logical_values[region.merged.value] == region.branch &&
+          plan.operations[region.branch.value].consumer == input ? input : std::nullopt;
     };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       budget.Step(); const OpId id{static_cast<std::uint32_t>(i)};
@@ -1883,11 +1905,27 @@ struct ReferenceRouteIndex {
       // A selection yields a phi rather than an OpResult of its branch.
       // Follow its exact use through a predicate or nested expression just
       // as we do for eager operations, before collecting the reference route.
-      if (const auto use = selection_use(region))
-        parents[region.branch.value] = std::get<OpId>(graph.uses[use->value].owner);
+      if (const auto use = selection_use(region)) {
+        const auto owner = std::get<OpId>(graph.uses[use->value].owner);
+        parents[region.branch.value] = owner;
+        if (SelectedArrayInput(plan, *use) && index.literal_events && !parents[owner.value]) {
+          // A staged field can own an operand without having a separate
+          // executable expression. Borrow its checked array event owner.
+          const auto& event = index.literal_events->events[owner.value];
+          if (event && event->allocation != owner && index.array_allocations[event->allocation.value])
+            parents[owner.value] = event->allocation;
+        }
+      }
     }
     if (index.literal_events) {
       const auto& arrays = *ArrayInitializations(plan);
+      for (const auto& array : arrays.arrays) {
+        budget.Step();
+        const auto i = array.allocation.value;
+        const auto& event = index.literal_events->events[i];
+        if (event && event->allocation != array.allocation && index.array_allocations[event->allocation.value] &&
+            !parents[i]) parents[i] = event->allocation;
+      }
       for (const auto& step : arrays.steps) {
         budget.Step();
         parents[step.operation.value] = arrays.owners[step.operation.value];

@@ -210,7 +210,7 @@ function observeFields(run, value, fault) {
 }
 
 
-function observeNestedObject(run, absent, fault) {
+function observeNestedObject(run, absent, fault, replaceCallee = false) {
   const token = Object.freeze({ fault });
   const events = [];
   const event = name => {
@@ -232,7 +232,14 @@ function observeNestedObject(run, absent, fault) {
     get() { assert.equal(this, nested); event('nested get'); return 29; },
   };
   let shared;
+  const send = name => function (...args) {
+    assert.equal(this, host);
+    event(`call ${name}`);
+    return args;
+  };
   const host = {
+    get send() { event('get original'); return send('original'); },
+    one() { assert.equal(this, host); event('one'); return 31; },
     first() { assert.equal(this, host); event('first'); return 13; },
     get n() { event('n'); return 17; },
     get state() { event('state'); return absent ? null : state; },
@@ -240,10 +247,16 @@ function observeNestedObject(run, absent, fault) {
     handle(error) { event('catch'); assert.equal(error, token); return 'caught'; },
     observe(object) { event('observe'); shared = object; object.extra = 19; },
     observeSelection() { event('observe selection'); },
+    observeArgument(args) { event('observe argument'); args.push('observed'); },
   };
   const iterable = name => ({
     [Symbol.iterator]() {
       event(`${name} iterator`);
+      if (name === 'first' && replaceCallee) {
+        Object.defineProperty(host, 'send', {
+          get() { event('get replacement'); return send('replacement'); },
+        });
+      }
       let index = 0;
       return { next() {
         event(`${name} next`);
@@ -408,6 +421,42 @@ try {
         for (const fault of faults) {
           assert.deepEqual(observeNestedObject(emitted, absent, fault),
             observeNestedObject(original, absent, fault), `${name}-O${level}: ${absent} / ${fault}`);
+        }
+      }
+    }
+  }
+  const element = 'host.state?.get() ?? host.first()';
+  const fallback = 'host.state?.get() ?? host.nested?.get() ?? host.first()';
+  const memberArray = `[...items, ${element}, ...tail]`;
+  const memberArrays = {
+    directMemberArray: `return host.send(${memberArray});`,
+    nestedMemberArrayFallback: `return host.send([...items, ${fallback}, ...tail]);`,
+    beforeMemberArray: `return host.send(host.one(), ${memberArray});`,
+    afterMemberArray: `return host.send(${memberArray}, host.one());`,
+    stagedMemberArrayField: `return host.send([...items, {first: host.one(), last: ${fallback}}, ...tail]);`,
+    parallelMemberArrays: `return host.send([...items, ${element}], [...tail, ${element}]);`,
+    nestedMemberArrays: `return host.send([...[host.one(), ...items, ${element}], ...tail]);`,
+    constructedMemberArray: `return host.send(new Entry(${memberArray}));`,
+    earlierArray: `const args = ${memberArray}; return host.send(args);`,
+    escapedArray: `const args = ${memberArray}; host.observeArgument(args); return host.send(args);`,
+  };
+  const memberFaults = [null, 'get original', 'get replacement', 'one', 'first iterator',
+    'first next', 'first done', 'first value', 'state', 'get', 'first', 'nested state',
+    'nested get', 'Entry', 'tail iterator', 'tail next', 'tail done', 'tail value',
+    'call original', 'call replacement', 'observe argument'];
+  for (const [name, body] of Object.entries(memberArrays)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(items, tail, host, Entry) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 18);
+      for (const absent of [false, true, 'both']) {
+        for (const replace of [false, true]) {
+          for (const fault of memberFaults) {
+            assert.deepEqual(observeNestedObject(emitted, absent, fault, replace),
+              observeNestedObject(original, absent, fault, replace),
+              `${name}-O${level}: ${absent} / ${replace} / ${fault}`);
+          }
         }
       }
     }
