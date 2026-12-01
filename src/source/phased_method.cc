@@ -151,6 +151,7 @@ class PhaseBudget {
     if (count > remaining_.bytes / width) throw Error::kResourceLimit;
     remaining_.bytes -= count * width;
   }
+  void Release(std::size_t bytes) { remaining_.bytes += bytes; }
   void Step(std::uint64_t work = 1) {
     MethodTiming::Poll();
     if (work > remaining_.work) throw Error::kWorkLimit;
@@ -520,7 +521,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     std::span<const analysis::PatternSite> patterns,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
-    analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry) {
+    analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry,
+    std::span<const analysis::PrivateFieldSite> private_fields) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -546,8 +548,43 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       const auto execution = IsAsyncCallable(context.Callable()) ? YieldExecution::kAsynchronous : YieldExecution::kSynchronous;
       if (yield.origin.execution != execution) return Error::kInput;
     }
+    // The caller binds original bytecode occurrences. Suspension/array
+    // normalization may change working coordinates but not their class owner.
+    std::vector<PrivateFieldSite> projected_fields;
+    if (!private_fields.empty()) {
+      const auto* klass = context.ClassContext();
+      const auto owner = klass ? klass->PrivateFieldOwner() : std::nullopt;
+      if (!owner) return Error::kInput;
+      if (!source_pcs.empty()) {
+        for (std::size_t i = 1; i < source_pcs.size(); ++i) {
+          quota.Step();
+          if (source_pcs[i] <= source_pcs[i - 1]) return Error::kInput;
+        }
+        quota.Admit(private_fields.size(), sizeof(PrivateFieldSite));
+        projected_fields.reserve(private_fields.size());
+        quota.Admit(projected_fields.capacity() - private_fields.size(), sizeof(PrivateFieldSite));
+      }
+      for (const auto& field : private_fields) {
+        quota.Step();
+        if (*owner != std::pair{field.field.creator, field.field.creation}) return Error::kInput;
+        if (source_pcs.empty()) continue;
+        const auto original = std::ranges::lower_bound(source_pcs, field.pc, [&](auto left, auto right) {
+          quota.Step();
+          return left < right;
+        });
+        if (original == source_pcs.end() || *original != field.pc) return Error::kInput;
+        auto& projected = projected_fields.emplace_back(field);
+        projected.pc = body.instructions[original - source_pcs.begin()].offset;
+      }
+    }
+    const bool remapped_fields = !projected_fields.empty();
     auto flow_result = BuildExceptionFlow(body, context.Identity().profile,
-        frame.registers, {quota.Remaining().bytes, quota.Remaining().work}, awaits, &frame, yields, patterns);
+        frame.registers, {quota.Remaining().bytes, quota.Remaining().work}, awaits, &frame, yields, patterns,
+        PrivateNameUse::kRejectUnproved, nullptr,
+        remapped_fields ? std::span<const PrivateFieldSite>{projected_fields} : private_fields);
+    const auto field_storage = projected_fields.capacity() * sizeof(PrivateFieldSite);
+    std::vector<PrivateFieldSite>{}.swap(projected_fields);
+    quota.Release(field_storage);
     if (!std::holds_alternative<ExceptionFlow>(flow_result)) {
       return std::visit([&](const auto& failure) -> PhasedFlowFailure {
         using T = std::decay_t<decltype(failure)>;
@@ -603,7 +640,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
     }
     for (std::size_t i = 0; i < source_pcs.size(); ++i) {
-      if (i && source_pcs[i] <= source_pcs[i - 1]) return Error::kInput;
+      if (i && !remapped_fields && source_pcs[i] <= source_pcs[i - 1]) return Error::kInput;
       lifted.instructions[i].origin = source_pcs[i];
     }
     quota.Step(lifted.work_units);
@@ -1437,8 +1474,14 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
 }
 std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::Build(
     const FunctionContext& context, const abc::MethodBody& body, analysis::SemanticBudget budget,
-    const PhasedModuleBinding* binding) {
-  auto built = PhasedBody::Build(context, body, budget, binding);
+    const PhasedModuleBinding* binding, std::span<const analysis::AwaitSite> awaits,
+    std::span<const abc::CodeOffset> source_pcs, std::span<const analysis::YieldSite> yields,
+    std::optional<abc::CodeOffset> generator_method_entry,
+    std::span<const analysis::PrivateFieldSite> private_fields) {
+  auto built = PhasedBody::Build(context, body, budget, binding, analysis::CapturedValues::kReject,
+      analysis::ClosureWrites::kUnknown, awaits, source_pcs, yields, {}, nullptr, {},
+      analysis::EnvironmentCarryMode::kReject, IteratorSurface::kNative, LexicalBindingMode::kStrict,
+      {}, {}, generator_method_entry, private_fields);
   if (const auto* error = std::get_if<PhasedMethodError>(&built)) return *error;
   if (const auto* failure = std::get_if<PhasedFlowFailure>(&built)) return failure->kind;
   if (std::holds_alternative<PhasedInputFailure>(built)) return PhasedMethodError::kValues;

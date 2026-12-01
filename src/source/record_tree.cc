@@ -140,7 +140,8 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   std::vector<std::uint16_t> declared;
   const auto append_body = [&](abc::CodeOffset creation, const abc::MethodInfo& method,
                               ClassTreeContext* context) {
-    if (!fields_published || (context && context->Callable() != CallableKind::kMethod)) return;
+    if (!fields_published || (context && context->Callable() != CallableKind::kMethod &&
+        context->Callable() != CallableKind::kGeneratorMethod)) return;
     const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
         [](const auto& use) { return std::pair{use.creation, use.method}; });
     if (uses.empty() && context) return;

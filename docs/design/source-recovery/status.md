@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · yocto-queue 分相私有成员与 drain（2026-12-01）
+
+- **首个缺失事实。** 方法 99271 `drain` 经既有生成器协议正规化能通过分相值图，
+  但部分成员准备在带异常区时丢弃已绑定字段。O0/O2 编译夹具的私有读
+  `try/catch` 与原生生成器同样缺失正文。
+- **统一机制。** 入口已有的类创建和成员安装证明决定私有字段归属。分相输入以原 PC
+  在现有正规化映射中找回工作位置，沿用同一字段读写表示、严格指令匹配和源码对应。
+  临时位置表用完即释放，入口图和捕获证明均未重建。声明为原生生成器的成员打印
+  星号。普通方法内显式分配生成器沿用原封装与调用时机校验，方法读取的 `this`
+  和返回对象的原型都保留真实语义。
+- **验证及边界。** API 24 O0/O2 夹具覆盖异常处理中的私有读、原生生成器的恢复
+  与借用接收者，按同一编译器重编译并通过 Node 行为对照。原有 raw generator
+  夹具验证需要 home object 的成员仍保留缺口。抽取真实 `Queue` 六段成员重编后的
+  Ark O0/O2 各 83 项与原 ABC 一致，其中 12 项是 `drain` 的调用、恢复、外部
+  中断、属性反射和原型观测。record `98993` 仍为部分。计算的迭代器键和
+  `enqueue` 对原外层绑定的证明仍未闭合。
+- **性能及原有输出。** 12 项定向 CTest 通过。1 和 8 worker 都得到 245 完整、
+  11 仅结构、1 部分。两种并发下 246 份源码逐字节一致，245 份原完整源码与
+  上一版一致。方法尝试数、关闭求解和端口求解次数不变。新通过的正文增加一次
+  源码树构建和三次源码投影构图。用时 2.400/1.262 秒，峰值 RSS
+  48,955,392/65,978,368 字节。验证限于该样本及定向夹具。
+
+[源码片段](../../../artifacts/decompile/repo-dynamic-097-private-generator-1/sources/yocto-queue/index.mjs) ·
+[Ark 差分](../../../artifacts/decompile/repo-dynamic-097-private-generator-first/ark-drain-compare.json) ·
+[配对导出](../../../artifacts/decompile/repo-dynamic-097-private-generator-1/compare.txt) ·
+[编译夹具](../../../tests/integration/private_record_prefix.py)
+
 ## 外部动态语料 · f0975 对象实参的首次真实观察（2026-12-01）
 
 - **共性原因。** `getWeakRef` 方法 `117943` 在 PC 87 使用提前读取的成员引用。

@@ -13,6 +13,7 @@
 #include "class_tree_context.h"
 #include "function_context.h"
 #include "function_file.h"
+#include "generator_completion.h"
 #include "cell_plan.h"
 #include "cell_lifetime.h"
 #include "cell_initialization.h"
@@ -64,6 +65,9 @@ class PreparationBudget {
     remaining_.work -= count;
   }
   template <class T> void Arena(const std::vector<T>& values) { Admit(values.capacity(), sizeof(T)); }
+  template <class T> void ReleaseArena(const std::vector<T>& values) {
+    remaining_.bytes += values.capacity() * sizeof(T);
+  }
   [[nodiscard]] analysis::SemanticBudget Remaining() const { return remaining_; }
  private:
   analysis::SemanticBudget remaining_;
@@ -156,7 +160,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields,
     analysis::SemanticBudget budget) {
   try {
-    if (fields.empty() || !context.PrivateFieldOwner() || context.Callable() != CallableKind::kMethod)
+    if (fields.empty() || !context.PrivateFieldOwner() ||
+        (context.Callable() != CallableKind::kMethod && context.Callable() != CallableKind::kGeneratorMethod))
       throw Error::kContext;
     if (sizeof(Storage) > budget.bytes) throw Error::kResourceLimit;
     return Prepare(file, header, index, std::make_unique<Storage>(Storage{
@@ -227,16 +232,39 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     if (private_constructor && !ApplyBaseInstanceInitialization(*body, private_constructor->InitializerCall()))
       throw Error::kBody;
-    // Exception-transparent rethrow regions are semantically absent.
-    static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
     // No caller-supplied graph/certificate can bypass this fresh input proof.
     // BuildValueStage currently bounds its constituent work passes separately;
     // whole-method work accounting remains distinct from this shared byte cap.
     budget.Arena(body->instructions); budget.Arena(body->tries); budget.Arena(body->handlers);
+    std::optional<GeneratorBody> generator;
+    const auto* member = context->ClassContext();
+    const bool raw_generator = !private_fields.empty() && member && member->MayHavePrivateGeneratorBody() &&
+        !body->tries.empty() && HasRawGeneratorCreation(*body);
+    if (raw_generator || (!private_fields.empty() && context->Callable() == CallableKind::kGeneratorMethod)) {
+      const GeneratorNames names{file, header, index, method.offset};
+      auto normalized = NormalizeGenerator(*body, context->Frame(), header.profile,
+          kSourceResourceFailures, budget.Remaining().bytes, &names, GeneratorExecution::kSynchronous,
+          raw_generator ? GeneratorEntry::kOrdinaryMethod : GeneratorEntry::kNative);
+      auto* checked = std::get_if<GeneratorBody>(&normalized);
+      if (!checked) {
+        if (const auto* error = std::get_if<GeneratorCompletionFailure>(&normalized)) {
+          return FunctionPrepareFailure{error->kind == FunctionEmitError::kResourceLimit
+              ? Error::kResourceLimit : Error::kValues, {}, error->pc};
+        }
+        throw Error::kValues;
+      }
+      generator.emplace(std::move(*checked));
+      budget.ReleaseArena(body->instructions); budget.ReleaseArena(body->tries); budget.ReleaseArena(body->handlers);
+      *body = std::move(generator->body);
+      budget.Arena(body->instructions); budget.Arena(body->tries); budget.Arena(body->handlers);
+      budget.Arena(generator->source_pcs); budget.Arena(generator->yields); budget.Arena(generator->awaits);
+    } else {
+      // Exception-transparent rethrow regions are semantically absent.
+      static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
+    }
     ValueMethod values;
     std::optional<PhasedMethod> phased;
-    if (!body->tries.empty()) {
-      if (!private_fields.empty()) throw Error::kValues;
+    if (generator || !body->tries.empty()) {
       receipt = MethodRouteReceipt{};
       receipt->identity = identity; receipt->method = method.offset; receipt->record = method.owner_offset;
       receipt->route = SourceRoute::kValueTree; receipt->stage = SourceStage::kDecoded;
@@ -251,7 +279,12 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
         }
         modules.emplace(PhasedModuleBinding{file, header, index, enclosure.Context(), enclosure.Owner()});
       }
-      auto built = PhasedMethod::Build(*context, *body, budget.Remaining(), modules ? &*modules : nullptr);
+      auto built = generator
+          ? PhasedMethod::Build(*context, *body, budget.Remaining(), modules ? &*modules : nullptr,
+                generator->awaits, generator->source_pcs, generator->yields,
+                raw_generator ? std::optional{generator->creation} : std::nullopt, private_fields)
+          : PhasedMethod::Build(*context, *body, budget.Remaining(), modules ? &*modules : nullptr,
+                {}, {}, {}, {}, private_fields);
       auto* result = std::get_if<PhasedMethod>(&built);
       if (!result) {
         if (const auto* failure = std::get_if<EvaluationFailure>(&built)) throw *failure;
