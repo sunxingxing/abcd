@@ -6,6 +6,7 @@
 #include <memory_resource>
 #include <set>
 #include <span>
+#include <vector>
 
 #include "abcd/abc/frame_layout.h"
 #include "abcd/analysis/scalar.h"
@@ -17,6 +18,16 @@ namespace abcd::source {
 struct ArrayPatternAlias {
   abc::RegisterId slot, origin;
   bool operator==(const ArrayPatternAlias&) const = default;
+};
+
+struct ArrayWriteFailure {
+  // Registers with the appropriate settled truth value on every route to
+  // this failure (false while active, true after exhaustion).
+  std::vector<abc::RegisterId> done_slots;
+  std::vector<ArrayPatternAlias> aliases;
+  std::size_t Bytes() const noexcept {
+    return done_slots.capacity() * sizeof(abc::RegisterId) + aliases.capacity() * sizeof(ArrayPatternAlias);
+  }
 };
 
 inline abc::RegisterId ArrayPatternAliasOrigin(

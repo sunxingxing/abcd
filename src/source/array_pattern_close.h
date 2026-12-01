@@ -12,6 +12,11 @@
 
 namespace abcd::source {
 
+struct ArrayWriteFailureView {
+  std::span<const abc::RegisterId> done_slots;
+  std::span<const ArrayPatternAlias> aliases;
+};
+
 struct ArrayCloseInput {
   std::size_t begin, abrupt;
   abc::RegisterId iterator, done, closed;
@@ -20,6 +25,8 @@ struct ArrayCloseInput {
   ArrayPatternAliases normal_aliases, abrupt_incoming;
   // Additional facts present only on the shared step-error entry.
   std::span<const ArrayPatternAlias> abrupt_aliases;
+  std::optional<ArrayWriteFailureView> active_write_failure = {};
+  std::optional<ArrayWriteFailureView> exhausted_write_failure = {};
 };
 
 struct ArrayCloseExitDifference {

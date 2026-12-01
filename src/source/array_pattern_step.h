@@ -19,6 +19,9 @@ struct ArrayStepInput {
   ArrayPatternAliases aliases;
   // Exact undefined initialized by the pattern prelude before the first step.
   std::optional<abc::RegisterId> initialized_undefined = {};
+  // A retained strict member Set follows this boundary. Its receiver and
+  // register key must still have their incoming values on every outcome.
+  std::span<const abc::RegisterId> member_inputs = {};
 };
 
 struct ArrayStepResultCopy {
@@ -40,6 +43,8 @@ struct ArrayStepProof {
   std::vector<abc::RegisterId> exhausted_on_throw;
   // Equal external versions at every original throw into the context catch.
   std::vector<ArrayPatternAlias> abrupt_aliases;
+  std::optional<ArrayWriteFailure> active_write_failure;
+  std::optional<ArrayWriteFailure> exhausted_write_failure;
 };
 
 // Check the pinned IteratorStep outcome relation on original bytecode edges.

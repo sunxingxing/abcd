@@ -123,6 +123,29 @@ preserves the original contiguous fold. Declared parameters participate in the
 same exit version comparison as local registers. Hidden invocation slots still
 require an identity-preserving copy within the removed close corridor.
 
+### Retained member assignment targets
+
+An ordinary strict named or computed member Set can consume the element at
+the verified step boundary. Replay checks that its receiver and register key
+retain their incoming values on each outcome, and that the raw write dispatches
+to the same array context. Pure target preparations can remain at their original
+positions ahead of the step. The replay publishes the frame facts at the write
+for both active and exhausted iterators. Across touches to the shared handler,
+each partition keeps only facts common to all matching writes. The existing
+close replay checks the original pending exception and return lookup and call
+in each active case, and the direct rethrow when exhausted. The strict rest
+collector uses the same abrupt-close replay for its active write.
+
+Final printing borrows the original assignment's member target. Its base and
+key expressions must read retained local values or literals without a lookup
+or side effect. These reads can occur before the step in native destructuring.
+Key coercion and the strict Set still occur on the yielded value. A two-statement
+form can combine the step value with the following Set after the committed
+binding plan proves the private temporary's lifetime lies entirely in those two
+statements, with its sole read in the Set's RHS. Effectful target preparation,
+member targets combined with the strict rest collector, and register keys
+materialized by a separate post-step operation require further representation.
+
 The normal continuation's destination is independent of the fold's physical
 end. If every proved normal outcome reaches the same destination and a normal
 route has an original unconditional jump to it, the fold may stop after its

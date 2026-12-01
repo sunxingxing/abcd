@@ -86,6 +86,8 @@ class StepReplay {
     // Partition a yielded value only when the route observes whether it is
     // undefined. An exhausted iteration has the same value, but no value read.
     Replay({false, false, {}});
+    ArrayStepProof proof;
+    if (!input_.member_inputs.empty()) RecordMemberFailure(proof.active_write_failure, false);
     const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;
     struct BindingSites {
@@ -102,6 +104,8 @@ class StepReplay {
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
       if (done.undefined_element && !undefined_partition_) continue;
       Replay(done);
+      if (!input_.member_inputs.empty()) RecordMemberFailure(
+          done.finishes ? proof.exhausted_write_failure : proof.active_write_failure, done.finishes);
       Require(parameter_write_ == parameter);
       accumulator_value &= acc_ == Kind::kUndefined;
       if (rest_ && !done.undefined_element) {
@@ -126,7 +130,6 @@ class StepReplay {
         if (at != slots_.end() && !at->second.copy_source) sites.alternate = at->second.store;
       }
     }
-    ArrayStepProof proof;
     memory_.Observe(writes_.size() * sizeof(abc::RegisterId));
     proof.normal_writes.assign(writes_.begin(), writes_.end());
     memory_.Retain(proof.normal_writes.capacity() * sizeof(abc::RegisterId));
@@ -194,6 +197,29 @@ class StepReplay {
     proof.exhausted_on_throw.assign(exhausted_.begin(), exhausted_.end());
     proof.abrupt_aliases.assign(abrupt_aliases.begin(), abrupt_aliases.end());
     return proof;
+  }
+
+  void RecordMemberFailure(std::optional<ArrayWriteFailure>& facts, bool exhausted) {
+    for (const auto reg : input_.member_inputs) Require(Read(reg) == Incoming(reg));
+    const auto done = [&](Value value) {
+      return exhausted ? value == Kind::kTrue || value == Kind::kTruthyDone :
+          value == Kind::kFalse || value == Kind::kFalsyDone;
+    };
+    if (facts) {
+      std::erase_if(facts->done_slots, [&](auto reg) { return !done(Read(reg)); });
+      std::erase_if(facts->aliases, [&](const auto& alias) {
+        return Read(alias.slot) != Value{Kind::kExternal, alias.origin};
+      });
+      return;
+    }
+    memory_.Observe(slots_.size() * (sizeof(abc::RegisterId) + sizeof(ArrayPatternAlias)));
+    facts.emplace();
+    for (const auto& [reg, state] : slots_) {
+      if (done(state.value)) facts->done_slots.push_back(reg);
+      if (state.value == Kind::kExternal && state.value.origin != reg)
+        facts->aliases.push_back({reg, state.value.origin});
+    }
+    memory_.Retain(facts->Bytes());
   }
 
   struct Slot {

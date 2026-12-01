@@ -9,6 +9,7 @@ struct StatementForm {
   ExprId value;
   std::optional<SymbolId> target;
   std::optional<DeclarationKind> declaration;
+  std::optional<ExprId> member_assignment = {};
 };
 const ArrayPatternExpr* Pattern(const FunctionTree& tree, ExprId id) {
   return std::get_if<ArrayPatternExpr>(&tree.expressions[id.value].expression);
@@ -41,6 +42,22 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
   budget.Array(out.members, tree.statements.size());
   std::vector<std::uint8_t> bound;
   budget.Array(bound, tree.symbols.size());
+  const auto binding_read = [&](ExprId id) -> std::optional<SymbolId> {
+    if (const auto* read = std::get_if<SymbolExpr>(&tree.expressions[id.value].expression))
+      return bindings.ReadBinding(id, read->symbol);
+    return {};
+  };
+  const auto inert_target_operand = [&](ExprId id) {
+    if (At(bindings.replacements, id.value) || At(bindings.transports, id.value)) return false;
+    const auto& expression = tree.expressions[id.value].expression;
+    if (std::holds_alternative<TreeLiteral>(expression)) return true;
+    const auto binding = binding_read(id);
+    if (!binding) return false;
+    if (!bindings.literals.empty() && bindings.ReadLiteral(id, *binding)) return true;
+    const auto kind = tree.symbols[binding->value].kind;
+    return kind == BindingKind::kParameter ||
+        (kind == BindingKind::kCompilerTemporary && At(bindings.scope_uses, binding->value).private_temporary);
+  };
   // A retained binding at its original statement, with either its original
   // RHS or the exact Step replacement certified by the binding plan.
   const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}) -> std::optional<StatementForm> {
@@ -56,10 +73,21 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (initializer && initializer->assignment != expression) return {};
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression)) {
       const auto* target = std::get_if<SymbolTarget>(&assignment->target);
-      if (!target || At(bindings.replacements, assignment->value.value) != transferred ||
+      if (At(bindings.replacements, assignment->value.value) != transferred ||
           At(bindings.transports, assignment->value.value)) return {};
       const auto value = transferred.value_or(assignment->value);
       if (transferred && (At(bindings.replacements, value.value) || At(bindings.transports, value.value))) return {};
+      if (!target) {
+        const auto& member = std::get<MemberTarget>(assignment->target);
+        const auto* key = std::get_if<ComputedKey>(&member.key);
+        // Native destructuring prepares the reference before the step. Only
+        // inert reads of retained inputs commute with that step. Coercion and
+        // the actual Set still happen with the original yielded value.
+        if (tree.strictness != Strictness::kStrict || initializer ||
+            assignment->lookup != analysis::PropertyLookup::kObject || !inert_target_operand(member.base) ||
+            (key && !inert_target_operand(key->expression))) return {};
+        return StatementForm{value, {}, {}, expression};
+      }
       if (!initializer) return StatementForm{value, target->symbol, {}};
       if (initializer->symbol != target->symbol ||
           (initializer->declaration != DeclarationKind::kLet &&
@@ -85,6 +113,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
       bool strict_rest = false;
+      bool member_targets = false;
       bool private_initialization = true;
       std::uint32_t discard_count = 0;
       std::uint32_t j = i + 1;
@@ -92,6 +121,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         budget.Step();
         auto member = tree.children[block->first_child + j];
         auto current = form(member);
+        std::optional<StmtId> member_step;
         if (!current && At(bindings.omitted, member.value) && j + 1 < block->child_count) {
           // The binding plan may remove a private result slot and transfer the
           // very same Step to the following real binding. Use that committed
@@ -108,6 +138,31 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           }
         }
         if (!current) break;
+        if (current->target && j + 1 < block->child_count) {
+          const auto* step = Pattern(tree, current->value, PatternAction::kStep);
+          const auto storage = bindings.Storage(*current->target);
+          const auto use = At(bindings.scope_uses, storage.value);
+          const auto destination = tree.children[block->first_child + j + 1];
+          if (step && ReadsRecord(tree, step->operand, record) && storage != bindings.Storage(record) &&
+              use.private_temporary && !use.unlocated && use.first == member && use.last == destination) {
+            budget.Step();
+            auto next = form(destination);
+            if (next && next->member_assignment && binding_read(next->value) == storage) {
+              const auto& assignment = std::get<AssignmentExpr>(tree.expressions[next->member_assignment->value].expression);
+              const auto& target = std::get<MemberTarget>(assignment.target);
+              const auto* key = std::get_if<ComputedKey>(&target.key);
+              // These two statements contain the entire private lifetime.
+              // The member RHS is its sole read, never the base or key.
+              if (binding_read(target.base) != storage && (!key || binding_read(key->expression) != storage)) {
+                member_step = member;
+                next->value = current->value;
+                current = std::move(next);
+                member = destination;
+                ++j;
+              }
+            }
+          }
+        }
         const auto* step = Pattern(tree, current->value);
         if (step && (step->action == PatternAction::kStep || step->action == PatternAction::kCollectRest)) {
           const bool rest = step->action == PatternAction::kCollectRest;
@@ -122,8 +177,11 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             }
             distinct &= !bound[storage.value];
             bound[storage.value] = 1;
+          } else if (current->member_assignment) {
+            member_targets = assigned = true;
           } else ++discard_count;
-          out.targets.push_back({member, current->target, current->declaration.has_value()});
+          out.targets.push_back({member, current->target, current->declaration.has_value(),
+              current->member_assignment, member_step});
           if (rest) {
             close = member;
             strict_rest = true;
@@ -132,7 +190,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           continue;
         }
         if (const auto* end = Pattern(tree, current->value, PatternAction::kClose);
-            end && !current->target && ReadsRecord(tree, end->operand, record)) close = member;
+            end && !current->target && !current->member_assignment && ReadsRecord(tree, end->operand, record)) close = member;
         break;
       }
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
@@ -145,7 +203,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const bool mixed = declared && assigned;
       // Ordinary indexed assignment requires the same strict Set operation.
       if (!close || (declared && !distinct) || ((mixed || strict_rest) && !private_initialization) ||
-          (strict_rest && tree.strictness != Strictness::kStrict)) {
+          (strict_rest && (member_targets || tree.strictness != Strictness::kStrict))) {
         out.targets.resize(first);
         continue;
       }
@@ -161,6 +219,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       out.patterns.push_back(surface);
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
         budget.Step(); out.members[out.targets[k].statement.value] = 1;
+        if (const auto step = out.targets[k].member_step) out.members[step->value] = 1;
       }
       out.members[close->value] = 1;
       i = j;

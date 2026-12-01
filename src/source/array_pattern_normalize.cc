@@ -29,6 +29,26 @@ void Require(bool condition) { if (!condition) throw Mismatch{}; }
 
 struct Region { std::size_t index; abc::CodeOffset begin, end, handler; };
 struct StepMatch { std::size_t first; };
+
+std::size_t MemberWriteInputs(const analysis::SemanticOperation& operation,
+    std::array<abc::RegisterId, 2>& inputs) {
+  if (const auto* write = std::get_if<analysis::NamedWrite>(&operation);
+      write && write->lookup == analysis::PropertyLookup::kObject) {
+    inputs[0] = write->object;
+    return 1;
+  }
+  if (const auto* write = std::get_if<analysis::ValueWrite>(&operation);
+      write && write->lookup == analysis::PropertyLookup::kObject) {
+    inputs[0] = write->object;
+    if (const auto* key = std::get_if<abc::RegisterId>(&write->key)) {
+      inputs[1] = *key;
+      return 2;
+    }
+    if (std::holds_alternative<analysis::IntegerLiteral>(write->key) ||
+        std::holds_alternative<analysis::Float64Bits>(write->key)) return 1;
+  }
+  return 0;
+}
 struct ResultTransport {
   ArrayStepResultCopy copy;
   std::optional<std::size_t> source_copy;
@@ -295,6 +315,10 @@ class PatternParser {
       : body_(body), next_(begin), begin_(begin), frame_(frame), names_(names), bytes_(bytes), replay_(replay),
         abrupt_aliases_(replay ? &replay->memory : std::pmr::get_default_resource()),
         retained_writes_(abrupt_aliases_.get_allocator().resource()) {}
+  ~PatternParser() {
+    if (active_write_failure_) replay_->memory.Release(active_write_failure_->Bytes());
+    if (exhausted_write_failure_) replay_->memory.Release(exhausted_write_failure_->Bytes());
+  }
   PatternMatch Parse() {
     PatternMatch match{replay_ ? &replay_->memory : std::pmr::get_default_resource()};
     match.begin = begin_;
@@ -340,12 +364,18 @@ class PatternParser {
       if (replay_ && context_end && !rest_prelude_) rest_prelude_ = RestPreludeAt(next_);
       if (rest_prelude_) { ReplayRest(match); break; }
       const auto* found = RegionAt(pc, true);
-      if (!found) break;
-      Require(context_end && found->index != outer_.index);
-      const auto step = *found;
+      const bool prepares_target = replay_ && context_end && (!found || found->index == outer_.index);
+      const auto first = next_;
+      std::optional<Region> prepared;
+      if (prepares_target) prepared = PrepareMemberStep(match);
+      Require(prepared || next_ == first);
+      if (!found && !prepared) break;
+      const auto step = prepared ? *prepared : *found;
+      Require(context_end && step.index != outer_.index);
       match.steps.push_back({next_}); Keep(match, next_);
       if (replay_) ReplayStep(step, match);
       else Step(step, match);
+      if (prepares_target) Require(member_binding_ == next_);
       if (next_ < body_.instructions.size() && Pc() != *context_end && !StepStart(Pc()) && !rest_prelude_) {
         const auto& binding = Next();
         const auto opcode = binding.decoded.opcode;
@@ -353,7 +383,8 @@ class PatternParser {
           const auto slot = BindingOperand(binding);
           Require(!Protocol(slot));
           if (replay_) retained_writes_.insert(slot);
-        } else Require(opcode == Opcode::kSTLEXVAR_IMM4_IMM4 || opcode == Opcode::kSTLEXVAR_IMM8_IMM8 ||
+        } else Require(member_binding_ == next_ - 1 ||
+                     opcode == Opcode::kSTLEXVAR_IMM4_IMM4 || opcode == Opcode::kSTLEXVAR_IMM8_IMM8 ||
                      opcode == Opcode::kWIDE_STLEXVAR_PREF_IMM16_IMM16);
         Keep(match, next_ - 1);
       }
@@ -579,6 +610,32 @@ class PatternParser {
         std::uint64_t(region.offset.value) + region.length > outer_.end.value) return {};
     return Region{target->region.value, region.offset, {region.offset.value + region.length}, target->handler_pc};
   }
+  std::optional<Region> PrepareMemberStep(PatternMatch& match) {
+    // A target may copy its already evaluated receiver/key before entering
+    // the protected iterator step. Retain those copies and their positions.
+    // No call, lookup, protocol read or unproved accumulator transport moves.
+    bool has_accumulator = false;
+    while (Pc() < outer_.end) {
+      MethodTiming::Poll();
+      if (auto step = ProtectedStepAt(Pc())) return step;
+      const auto lifted = analysis::LiftScalarInstruction(body_.instructions[next_].decoded, frame_.registers);
+      const auto* copy = std::get_if<analysis::ScalarAssignment>(&lifted);
+      const auto* value = copy ? std::get_if<analysis::ScalarValue>(&copy->expression) : nullptr;
+      if (!value || copy->completion != analysis::CompletionEffect::kNormal) return {};
+      if (const auto* reg = std::get_if<abc::RegisterId>(value)) {
+        if (Protocol(*reg) || std::ranges::find(match.normal_writes, *reg) != match.normal_writes.end()) return {};
+      } else if (!has_accumulator || !std::holds_alternative<analysis::Accumulator>(*value)) return {};
+      if (const auto* dest = std::get_if<abc::RegisterId>(&copy->destination)) {
+        if (dest->value >= frame_.locals || Protocol(*dest)) return {};
+        std::erase(match.normal_writes, *dest);
+        std::erase(match.normal_bindings, *dest);
+        std::erase_if(match.live_result_candidates, [&](const auto& binding) { return binding.slot == *dest; });
+        retained_writes_.insert(*dest);
+      } else has_accumulator = true;
+      Keep(match, next_++);
+    }
+    return {};
+  }
   ArrayPatternAliases ReplayAliases(std::span<const abc::RegisterId> replaced) {
     return {replay_->AliasesBefore(body_, frame_, begin_), replaced, retained_writes_};
   }
@@ -590,7 +647,15 @@ class PatternParser {
     // and cannot invalidate the external version saved before that failure.
     std::erase_if(abrupt_aliases_, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
     const auto& dispatch = Dispatch();
-    const ArrayCloseInput input{next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, normal, abrupt, abrupt_aliases_};
+    ArrayCloseInput input{next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, normal, abrupt, abrupt_aliases_};
+    const auto write_view = [&](std::optional<ArrayWriteFailure>& facts) -> std::optional<ArrayWriteFailureView> {
+      if (!facts) return {};
+      std::erase_if(facts->aliases, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
+      return ArrayWriteFailureView{facts->done_slots, facts->aliases};
+    };
+    Require(!rest_proof_ || !active_write_failure_);
+    input.active_write_failure = write_view(active_write_failure_);
+    input.exhausted_write_failure = write_view(exhausted_write_failure_);
     auto proof = rest_proof_ ? ProveArrayPatternRestClose(body_, frame_, names_, dispatch,
         {input,rest_proof_->unexhausted_on_throw,rest_proof_->store_failure_aliases},replay_->memory.Available()) :
         ProveArrayPatternClose(body_, frame_, names_, dispatch,input,replay_->memory.Available());
@@ -656,6 +721,8 @@ class PatternParser {
       if (!instruction) break;
       if (const auto* store = std::get_if<analysis::LexicalStore>(&instruction->operation);
           store && std::holds_alternative<analysis::Accumulator>(store->value)) return i;
+      std::array<abc::RegisterId, 2> member_inputs{};
+      if (MemberWriteInputs(instruction->operation, member_inputs)) return i;
       const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
       if (!assignment) break;
       const auto* source = std::get_if<analysis::ScalarValue>(&assignment->expression);
@@ -778,6 +845,19 @@ class PatternParser {
       return !std::binary_search(proof.exhausted_on_throw.begin(), proof.exhausted_on_throw.end(), reg);
     });
   }
+  void RecordWriteFailure(std::optional<ArrayWriteFailure>& combined, ArrayWriteFailure facts) {
+    if (!combined) {
+      replay_->memory.Retain(facts.Bytes());
+      combined = std::move(facts);
+      return;
+    }
+    std::erase_if(combined->done_slots, [&](auto reg) {
+      return !std::binary_search(facts.done_slots.begin(), facts.done_slots.end(), reg);
+    });
+    std::erase_if(combined->aliases, [&](const auto& alias) {
+      return ArrayPatternAliasOrigin(facts.aliases, alias.slot) != alias.origin;
+    });
+  }
   void ReplayRest(PatternMatch& match) {
     const auto& rest=*rest_prelude_;
     for(const auto write:rest.writes)Use(write);
@@ -805,6 +885,7 @@ class PatternParser {
     match.rest=rest.anchor;match.regions.push_back(rest.step.index);next_=end;
   }
   void ReplayStep(Region region, PatternMatch& match) {
+    member_binding_.reset();
     // The original normal exit supplies a candidate continuation. Replay must
     // reach it from every normal outcome, and prove every exceptional outcome
     // reaches the original enclosing handler with the original exception.
@@ -831,9 +912,22 @@ class PatternParser {
     const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
     const auto replay = [&](std::size_t boundary, bool another_step) {
       const bool needs_next = another_step || (boundary < context_end && boundary + 1 < context_end);
+      std::array<abc::RegisterId, 2> inputs{};
+      std::size_t count = 0;
+      if (!another_step && boundary < context_end) {
+        const auto& site = body_.instructions[boundary];
+        const auto decoded = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+        if (const auto* operation = std::get_if<analysis::SemanticInstruction>(&decoded))
+          count = MemberWriteInputs(operation->operation, inputs);
+        if (count) {
+          Require(dispatch.Find(site.offset) == Target(outer_));
+          for (const auto reg : std::span(inputs).first(count))
+            Require(std::ranges::find(match.normal_writes, reg) == match.normal_writes.end());
+        }
+      }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
           {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
-              needs_next, aliases, initialized}, replay_->memory.Available());
+              needs_next, aliases, initialized, std::span(inputs).first(count)}, replay_->memory.Available());
     };
     auto extension = !next_step && !rest_prelude_ && end < context_end ?
         ExtendedStepContinuation(end, context_end) : std::nullopt;
@@ -856,6 +950,12 @@ class PatternParser {
     // The context catch is shared by every step. It may only rely on
     // a snapshot fact common to all of their original exceptional exits.
     RecordStepExits(*proof,match.steps.size()==1);
+    if (proof->active_write_failure) {
+      Require(proof->accumulator_value && proof->exhausted_write_failure.has_value());
+      member_binding_ = end;
+      RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
+      RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
+    }
     if (!next_step && !rest_prelude_ && end != context_end) {
       Require(proof->accumulator_value &&
           (!proof->binding || BindingOperand(body_.instructions[*proof->binding]).value < frame_.locals));
@@ -933,6 +1033,8 @@ class PatternParser {
   std::pmr::vector<ArrayPatternAlias> abrupt_aliases_;
   std::pmr::set<abc::RegisterId> retained_writes_;
   std::optional<abc::RegisterId> initialized_undefined_;
+  std::optional<std::size_t> member_binding_;
+  std::optional<ArrayWriteFailure> active_write_failure_, exhausted_write_failure_;
   std::optional<RestPrelude> rest_prelude_;
   std::optional<ArrayRestStepProof> rest_proof_;
   Region outer_{}, scratch_{};
