@@ -687,6 +687,29 @@ class TreePrinter {
       throw Error::kUnsupportedContext;
     }
   }
+  void WriteConcurrentRequestWitnesses(std::size_t indent) {
+    if (concurrent_proofs_.empty()) throw Error::kUnsupportedContext;
+    const auto& directive = *Tree().concurrent;
+    if (!scope_ || !scope_->module_enclosure ||
+        directive.Identity() != scope_->module_enclosure->Identity() ||
+        directive.Record().value != scope_->module_enclosure->Owner().value) return;
+    const auto& aliases = Names().concurrent_imports;
+    if (aliases.empty()) return;
+    auto& proof = *concurrent_proofs_.back();
+    for (const auto& use : proof.Uses()) {
+      Step();
+      if (use.observed) continue;
+      const auto alias = std::lower_bound(aliases.begin(), aliases.end(), use.request,
+          [&](const auto& entry, auto request) { Step(); return entry.request < request; });
+      if (alias == aliases.end() || alias->request != use.request || !proof.Binds(*alias)) continue;
+      // The Ark binder collects named/default import requests before dead code
+      // elimination. This syntax preserves the annotation's module evaluation
+      // set; the constant-false branch cannot evaluate the imported binding.
+      Run(Indent{indent}); Append("if (false) { void "); Append(alias->name); Append("; }\n");
+      const auto failure = CheckConcurrentUses([&](auto& budget) { return proof.Observe(alias->target, budget); });
+      if (failure) ConcurrentRefusal(*failure);
+    }
+  }
   std::u16string_view ContextName(NameContext context) const {
     if (const auto* name = std::get_if<NameId>(&context)) return Tree().names[name->value];
     if (std::holds_alternative<DefaultInferredName>(context)) return u"default";
@@ -712,7 +735,8 @@ class TreePrinter {
     class_names_ = std::get<ClassNames>(std::move(planned));
     Admit(class_names_.allocated_bytes, 1); Step(class_names_.work);
     std::size_t retained = class_names_.entries.capacity() * sizeof(ClassNames::Entry) +
-        class_names_.prepared.capacity() * sizeof(SourceVariables);
+        class_names_.prepared.capacity() * sizeof(SourceVariables) +
+        class_names_.concurrent_imports.capacity() * sizeof(ConcurrentImportAlias);
     for (const auto& plan : class_names_.prepared) {
       Step();
       retained += plan.retained_bytes;
@@ -3473,7 +3497,11 @@ class TreePrinter {
       Run(Indent{at.depth + 2}); Append("break;\n");
       Run(Indent{at.depth + 1}); Append("}\n");
     }
-    if (at.index == end) { if (!root) { Run(Indent{at.depth}); Append("}"); } return; }
+    if (at.index == end) {
+      if (at.id == Tree().body && Tree().concurrent && !root) WriteConcurrentRequestWitnesses(at.depth + 1);
+      if (!root) { Run(Indent{at.depth}); Append("}"); }
+      return;
+    }
     Push(BlockCursor{at.id, at.index + 1, at.depth, at.form});
     if (relocated) return;
     if (!(script_body_ && ProgramBody()) && at.id == Tree().body && at.index + 1 == block.child_count) {

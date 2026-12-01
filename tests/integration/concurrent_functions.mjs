@@ -32,6 +32,86 @@ function replaceRequest(path, element, replacement, output) {
   writeFileSync(output, data);
 }
 
+function erasedRequestCases() {
+  const cases = [
+    {name: 'named', alias: 'bound', imported: 'import { dependency as bound } from "./request.js";',
+     body: 'return value; bound;'},
+    {name: 'default', alias: 'bound', imported: 'import bound from "./request.js";',
+     body: 'if (false) { void bound; } return value;'},
+    {name: 'awaitDefault', alias: 'bound', imported: 'import bound from "./request.js";',
+     body: 'return await value; bound;', async: true},
+    {name: 'alternate', alias: 'available',
+     imported: 'import { dependency as $arg0, dependency as available } from "./request.js";',
+     body: 'return value; $arg0;'},
+    {name: 'shadowed', imported: 'import { dependency as $arg0 } from "./request.js";',
+     body: 'return value; $arg0;'},
+  ];
+  writeFileSync(join(dir, 'request.js'), 'export const dependency = 6; export default dependency;');
+  writeFileSync(join(dir, 'request-only.js'), '');
+  writeFileSync(join(dir, 'request-namespace.js'), '');
+  const harness = join(dir, 'request-harness.mjs');
+  writeFileSync(harness, 'const {f}=await import(process.argv[2]); console.log(await f(11));');
+  const metadata = abc => inspect(abc).find(row => row.functions.length);
+  const print = (abc, out) => {
+    run(structure, [abc, out, '--workers', '8', '--debug-artifacts']);
+    return JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(row => row.source_status !== 2);
+  };
+  const requestFailure = (row, method, request) => {
+    assert.equal(row.source_status, 3, JSON.stringify(row));
+    const failure = row.source_concurrent;
+    assert.equal(failure?.kind, 9, JSON.stringify(row));
+    assert.equal(failure.method, method);
+    assert.equal(failure.request, request);
+  };
+  for (const variant of cases) for (const api of [18, 24]) for (const level of [0, 2]) {
+    const out = join(dir, `erased-${variant.name}-${api}-${level}`);
+    const compile = (input, abc) => run(compiler, ['--extension=js', '--module', '--merge-abc',
+      `--target-api-version=${api}`, `--opt-level=${level}`, `--record-name=${variant.name}`,
+      `--output=${abc}`, input]);
+    const input = out + '-input.js';
+    writeFileSync(input, variant.imported +
+      'import "./request-only.js"; import * as ns from "./request-namespace.js";\n' +
+      `export ${variant.async ? 'async ' : ''}function f(value) { "use concurrent"; ${variant.body} }\n`);
+    const abc = out + '.abc';
+    compile(input, abc);
+    const before = metadata(abc);
+    const method = before.functions[0];
+    assert.deepEqual(method.requests, ['./request.js']);
+    assert.equal(method.completion_verified, true);
+    const row = print(abc, out);
+    if (!variant.alias) {
+      requestFailure(row, method.method, method.request_elements[0].index);
+      continue;
+    }
+    assert.equal(row.source_status, 0, JSON.stringify(row));
+    const source = readFileSync(join(out, row.source), 'utf8');
+    const witness = `if (false) { void ${variant.alias}; }\n`;
+    assert.ok(source.includes(witness), source);
+    const emitted = out + '-emitted.js';
+    const compiled = out + '-emitted.abc';
+    writeFileSync(emitted, source);
+    compile(emitted, compiled);
+    const after = metadata(compiled);
+    for (const key of ['requests', 'request_phases', 'imports', 'namespace_imports', 'exports'])
+      assert.deepEqual(after[key], before[key], key);
+    const facts = fn => ({kind: fn.kind, present: fn.annotation_present, requests: fn.requests,
+      async: fn.async_protocol, completion: fn.completion_verified});
+    assert.deepEqual(facts(after.functions[0]), facts(method));
+    assert.equal(run(process.execPath, [harness, emitted]), run(process.execPath, [harness, input]));
+    if (variant.name !== 'named' || api !== 24 || level !== 2) continue;
+    writeFileSync(emitted, source.replace(witness, ''));
+    compile(emitted, compiled);
+    assert.deepEqual(metadata(compiled).functions[0].requests, []);
+    for (const unusable of ['./request-only.js', './request-namespace.js']) {
+      const request = before.requests.indexOf(unusable);
+      assert.ok(request >= 0);
+      const mutated = out + '-changed.abc';
+      replaceRequest(abc, method.request_elements[0], request, mutated);
+      requestFailure(print(mutated, out + '-changed-' + request), method.method, request);
+    }
+  }
+}
+
 function classCases() {
   const cases = {
     construction: [' extends Base',
@@ -160,5 +240,6 @@ try {
  assert.equal(unicodeRecord.source_status,3);assert.equal(unicodeRecord.source_failure.concurrent.kind,18);
  assert.equal(unicodeRecord.source_failure.pc,undefined);assert.equal(unicodeRecord.source_failure.creation_pc,undefined);
  classCases();
+ erasedRequestCases();
  console.log('6 concurrent functions: emitted directive; kind/sendable/ordered requests/module table round trip; completion proof on recompilation; normal/phased Node values/types/traces; result mutation detected. Taskpool/cross-thread not executed.');
 } finally {rmSync(dir,{recursive:true,force:true});}
