@@ -301,9 +301,11 @@ class ForestBuilder {
     Reserve(forest_.properties, literal_properties + kPropertiesPerMemberDefinition * evaluation_.object_definitions.size());
     if (evaluation_.literals) {
       for (std::size_t i = 0; i < evaluation_.literals->objects.size(); ++i) {
-        Step(); if (evaluation_.literals->objects[i].form == LiteralForm::kExpression ||
-            (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[evaluation_.literals->objects[i].allocation.value]))
-          objects_[evaluation_.literals->objects[i].allocation.value] = i;
+        Step();
+        const auto& object = evaluation_.literals->objects[i];
+        if (object.form == LiteralForm::kExpression || ArrayOwnsStagedObject(*evaluation_.literals, object) ||
+            (!evaluation_.logical_objects.empty() && evaluation_.logical_objects[object.allocation.value]))
+          objects_[object.allocation.value] = i;
       }
     }
     if (evaluation_.literals) Require(CheckStagedLiteralNames(*evaluation_.literals, evaluation_.logical_objects, constants_, names_,
@@ -430,6 +432,7 @@ class ForestBuilder {
             (!objects_[i] || evaluation_.literals->objects[*objects_[i]].form == LiteralForm::kStatements)) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kInitializer &&
             IsStagedLiteral(evaluation_.literals ? &*evaluation_.literals : nullptr, {static_cast<std::uint32_t>(i)})) {
+          if (ArrayOwnsStagedField(graph_, evaluation_, operation)) return;
           const auto base = std::get<analysis::ValueId>(
               ResolveEvaluationOperand(evaluation_, graph_.uses[op.first_use.value].operand));
           const auto allocation = std::get<analysis::OpResult>(graph_.values[base.value].origin).op;
@@ -970,11 +973,22 @@ class ForestBuilder {
           const auto last = arrays->steps[array->first + array->count - 1].operation;
           after[i] = std::max(after[i], std::optional{last});
         }
-        const auto& op = graph_.ops[i];
-        for (std::uint32_t j = 0; j < op.use_count; ++j) {
-          Step();
-          if (SelectedArrayInput(evaluation_, {op.first_use.value + j}))
-            after[i] = std::max(after[i], std::optional{id});
+        const auto selected = [&](analysis::OpId owner) {
+          const auto& op = graph_.ops[owner.value];
+          for (std::uint32_t j = 0; j < op.use_count; ++j) {
+            Step();
+            if (SelectedArrayInput(evaluation_, {op.first_use.value + j}))
+              after[i] = std::max(after[i], std::optional{owner});
+          }
+        };
+        selected(id);
+        if (objects_[i]) {
+          const auto& literal = evaluation_.literals->objects[*objects_[i]];
+          if (ArrayOwnsStagedObject(*evaluation_.literals, literal))
+            for (const auto field : std::span(evaluation_.literals->definitions).subspan(literal.first, literal.count)) {
+              Step();
+              selected(field);
+            }
         }
       }
       if (!after.empty() && after[i]) {

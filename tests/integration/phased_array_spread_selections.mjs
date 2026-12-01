@@ -209,6 +209,69 @@ function observeFields(run, value, fault) {
   return { events, calls, result: result === sentinel ? 'caught' : result };
 }
 
+
+function observeNestedObject(run, absent, fault) {
+  const token = Object.freeze({ fault });
+  const events = [];
+  const event = name => {
+    events.push(name);
+    if (name === fault) throw token;
+  };
+  const state = {
+    get() {
+      assert.equal(this, state);
+      event('get');
+      return { [Symbol.toPrimitive](hint) {
+        assert.equal(hint, 'default');
+        event('convert');
+        return 'title';
+      } };
+    },
+  };
+  let shared;
+  const host = {
+    first() { assert.equal(this, host); event('first'); return 13; },
+    get n() { event('n'); return 17; },
+    get state() { event('state'); return absent ? null : state; },
+    handle(error) { event('catch'); assert.equal(error, token); return 'caught'; },
+    observe(object) { event('observe'); shared = object; object.extra = 19; },
+  };
+  const iterable = name => ({
+    [Symbol.iterator]() {
+      event(`${name} iterator`);
+      let index = 0;
+      return { next() {
+        event(`${name} next`);
+        const current = index++;
+        return {
+          get done() { event(`${name} done`); return current === 2; },
+          get value() { event(`${name} value`); return current; },
+        };
+      } };
+    },
+  });
+  function Entry(x) { event('Entry'); this.x = x; }
+  function Group(meta, fields) {
+    event('Group');
+    assert.notEqual(fields[0].x, fields[1].x);
+    assert.notEqual(fields[0].x.badge.params, fields[1].x.badge.params);
+    this.meta = meta;
+    this.fields = fields;
+  }
+  const describe = value => value === null || typeof value !== 'object' ? value : {
+    type: Object.getPrototypeOf(value)?.constructor?.name,
+    properties: Object.keys(value).map(key => [key, describe(value[key])]),
+  };
+  try {
+    const value = run(iterable('first'), iterable('tail'), host, Entry, Group);
+    if (shared) assert.ok(value.at(-1) === shared && value.at(-2) === shared);
+    return { events, value: describe(value) };
+  } catch (error) {
+    if (error !== token) throw error;
+    return { events, value: 'thrown' };
+  }
+}
+
 try {
   const lateSpreads = {
     twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',
@@ -300,6 +363,33 @@ try {
           'items done', 'items value', 'keys acquire', 'keys next', 'keys done', 'keys value', 'original', 'replacement']) {
           assert.deepEqual(observeFields(emitted, value, fault), observeFields(original, value, fault),
             `${name}-${api}-O${level}: ${String(value)} / ${fault}`);
+        }
+      }
+    }
+  }
+  const object = '{first: host.first(), badge: {count: host.n, params: []}, title: host.state?.get() + "!"}';
+  const group = `new Group({name: "g"}, [new Entry(${object}), new Entry(${object})])`;
+  const nestedObjects = {
+    bareObject: `return [...items, ${object}];`,
+    objectArgument: `return [...items, new Entry(${object})];`,
+    nestedConstructors: `return [...items, ${group}, ...tail];`,
+    directSelectedField: `return [...items, ${object.replace(' + "!"', '')}];`,
+    protectedObject: `try { return [...items, ${group}]; } catch (error) { return host.handle(error); }`,
+    observedObject: `const shared = {first: host.first(), badge: {count: host.n}, title: host.state?.get()};
+      host.observe(shared); return [...items, shared, shared];`,
+  };
+  for (const [name, body] of Object.entries(nestedObjects)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(items, tail, host, Entry, Group) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 18);
+      for (const absent of [false, true]) {
+        for (const fault of [null, 'first iterator', 'first next', 'first done', 'first value',
+          'first', 'n', 'state', 'get', 'convert', 'Entry', 'Group', 'tail iterator',
+          'tail next', 'tail done', 'tail value', 'observe']) {
+          assert.deepEqual(observeNestedObject(emitted, absent, fault),
+            observeNestedObject(original, absent, fault), `${name}-O${level}: ${absent} / ${fault}`);
         }
       }
     }

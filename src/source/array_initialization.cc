@@ -502,8 +502,7 @@ class Construction {
         (fields_->nested.empty() || fields_->nested.size() == g_.ops.size()), Error::kCorrespondence);
     const auto found = std::lower_bound(fields_->objects.begin(), fields_->objects.end(), allocation,
         [&](const ObjectInit& object, OpId id) { b_.Step(); return object.allocation < id; });
-    return found != fields_->objects.end() && found->allocation == allocation &&
-        found->form == LiteralForm::kExpression ? &*found : nullptr;
+    return found != fields_->objects.end() && found->allocation == allocation ? &*found : nullptr;
   }
   std::span<const OpId> Definitions(const ObjectInit& object) const {
     auto definitions = std::span(fields_->definitions);
@@ -643,7 +642,10 @@ class Construction {
           operand_arrays_[field.value] = id;
           for (std::uint32_t i = 1; i < definition.use_count; ++i) {
             b_.Step(); const UseId use{definition.first_use.value + i};
-            if (LiteralOperand(use)) own(use, *operand_arrays_[id.value]);
+            // A staged field has no native operand ownership yet. Check its
+            // actual inputs with the array's full use and interval proof.
+            if (object->form == LiteralForm::kStatements || LiteralOperand(use))
+              own(use, *operand_arrays_[id.value]);
           }
         }
       }

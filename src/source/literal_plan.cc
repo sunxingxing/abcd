@@ -10,6 +10,7 @@
 #include "../analysis/value_edits.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "evaluation_plan.h"
 #include "expression_observation.h"
 #include "phase_corridor.h"
 #include "effect_order.h"
@@ -1463,6 +1464,24 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
   catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
+bool ArrayOwnsStagedObject(const LiteralPlan& plan, const ObjectInit& object) {
+  if (object.form != LiteralForm::kStatements || object.indexed_first || !plan.arrays) return false;
+  const auto& uses = plan.arrays->nested;
+  return object.allocation.value < uses.size() && uses[object.allocation.value].has_value();
+}
+
+bool ArrayOwnsStagedField(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+    analysis::OpId operation) {
+  const auto* arrays = ArrayInitializations(plan);
+  if (!arrays || !IsStagedLiteral(&*plan.literals, operation)) return false;
+  const auto& field = graph.ops[operation.value];
+  const auto base = ResolveEvaluationOperand(plan, graph.uses[field.first_use.value].operand);
+  const auto* value = std::get_if<analysis::ValueId>(&base);
+  const auto* allocation = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
+  return allocation && allocation->op.value < arrays->nested.size() && arrays->nested[allocation->op.value] &&
+      std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[allocation->op.value].operation);
+}
+
 std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
     const analysis::ValueProgram& graph, const LiteralPlan* plan, const analysis::ValueOperand& operand) {
   if (!plan || plan->repeated_immediates.empty()) return {};
