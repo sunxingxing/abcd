@@ -182,6 +182,9 @@ authorized. Linked specialist contracts remain binding.
   exclusive thread CPU, wall time, and waiting separately. Check output bytes
   and report measured peak RSS on authorized full-corpus runs. State the sample
   or full-run scope of each result and preserve the matched evidence.
+- For decompiled source parity, run exports with `--workers 8` only. Compare
+  byte for byte with the retained eight-worker baseline for the same inputs,
+  selection, and output options. Reuse that baseline when it matches.
 
 ## 3. Function Tasks
 - Default asynchronous, parallel, lazy function decompilation: proven bounded
