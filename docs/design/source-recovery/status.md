@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 脚本根树的存活空间（2026-12-01）
+
+- **共性原因。** `UpdateElement`（方法 `123544`）只有 217 条原指令。进入独立的
+  类成员树前，记录只剩 722,020 字节预算。根树构造峰值 3,672,059 字节，已有
+  995,933 字节工作区退役，脚本仍保留峰值收费。另外 93,312 字节的名字、文本
+  副本预收费与已经转入根树的同一存储重复。单成员类家族原本已启用输入退休，
+  对照否证了提前释放普通入口家族能改善这个阻塞。
+- **共用机制。** 脚本根和传统类字段体与普通模块入口、普通成员采用同一
+  `ConstructedFunction::RetainedBytes()`。名字副本在实际分配前仍检查，成功
+  移交后由根树计费。类准备使用的旧源流在最后一个借用结束后销毁，再保留新
+  源流的存活费用。组装的 by-value 读所有者销毁后返还已计费的私有数组，
+  共享证据及移交的捕获仍保留。记录额度不变，没有新增分析、构图或重试。
+- **验证。** 11 项定向 CTest 通过；旧脚本 ISA 套件用受管理构建路径，3 项在
+  基线和候选分别通过，覆盖 200/201/400/800。扩展类组合的 `computed` 诊断
+  期望在冻结基线也失败，实际链相同。398 份旧源码逐字节一致，23 个阶段计数
+  一致。仅退还根树工作区的隔离候选把 `UpdateElement` 的树前预算提高到
+  1,717,953 字节，随后停在 `viewPropertyHasChanged` 的内存门；加入语法副本
+  费用归属后，该方法 `138522` 报真实的 `TreeSemanticError::kFlow` 和
+  `TreeFlowError::kOwnership`。整样本仍是三条仅结构与一条拒绝。
+- **目标性能。** 1/8 配置分别用时 0.599/0.607 秒，峰值 RSS
+  159,842,304/159,350,784 字节。8 配置有四条记录，实际启用 4 个 worker。
+  与基线相比样本进入五个更多的方法求值和树阶段，两个新增源码投影来自随之
+  访问的既有路径。数据范围是目标与匹配回归。
+
+[根树费用证据](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/script-root-trace-before.log) ·
+[名字费用及类成员](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/script-accounting-trace-after.log) ·
+[配对导出](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-account-compare.log) ·
+[定向测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-account-final-ctest.log)
+
 ## 仓内动态语料 · yocto-queue 分相私有成员与 drain（2026-12-01）
 
 - **首个缺失事实。** 方法 99271 `drain` 经既有生成器协议正规化能通过分相值图，
