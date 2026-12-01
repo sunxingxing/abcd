@@ -98,7 +98,7 @@ class CloseReplay {
  public:
   CloseReplay(const abc::MethodBody& body, const abc::FrameLayout& frame,
       const GeneratorNames& names, const ExceptionDispatch& dispatch,
-      ArrayCloseInput input, std::size_t bytes, std::optional<ArrayRestCloseInput> rest = {})
+      ArrayCloseInput input, std::size_t bytes, bool rest = false)
       : body_(body), frame_(frame), names_(names), dispatch_(dispatch), input_(input), rest_(rest),
         memory_(bytes), slots_(&memory_), visited_(&memory_),
         writes_(&memory_), changed_(&memory_), normal_writes_(&memory_),
@@ -118,9 +118,12 @@ class CloseReplay {
     Replay(Route::kDone);
     Require(end_.has_value());
     for (const auto route : {Route::kMissing, Route::kNull, Route::kObject, Route::kPrimitive,
-             Route::kLookupError, Route::kCallError, Route::kNonCallable, Route::kStepError}) {
-      Replay(route, rest_.has_value() && route != Route::kStepError);
+             Route::kLookupError, Route::kCallError, Route::kNonCallable}) {
+      if (!rest_) Replay(route);
+      if (input_.active_write_failure) Replay(route, &*input_.active_write_failure);
     }
+    Replay(Route::kStepError);
+    if (input_.exhausted_write_failure) Replay(Route::kStepError, &*input_.exhausted_write_failure);
     CheckAccumulator();
     // The first normal continuation is a live CFG destination. It can be
     // physically beyond another arm. Only the instructions on the replayed
@@ -149,10 +152,10 @@ class CloseReplay {
   Value Initial(abc::RegisterId reg, Route route) const {
     if (reg == input_.iterator) return {Kind::kIterator};
     if (reg == input_.closed) return {Kind::kFalse};
-    if (rest_throw_) {
-      if (std::binary_search(rest_->unexhausted_on_throw.begin(), rest_->unexhausted_on_throw.end(), reg))
-        return {Kind::kFalsy};
-      const auto origin = ArrayPatternAliasOrigin(rest_->store_failure_aliases, reg);
+    if (write_failure_) {
+      if (std::binary_search(write_failure_->done_slots.begin(), write_failure_->done_slots.end(), reg))
+        return {route == Route::kStepError ? Kind::kTruthy : Kind::kFalsy};
+      const auto origin = ArrayPatternAliasOrigin(write_failure_->aliases, reg);
       if (origin != reg) return {Kind::kExternal, origin};
       return {Kind::kExternal, input_.abrupt_incoming.Origin(reg)};
     }
@@ -233,13 +236,13 @@ class CloseReplay {
   bool Inside(std::size_t site) const {
     return site >= input_.begin && (!end_ || site < *end_);
   }
-  Kind CompletionError() const { return rest_throw_ ? Kind::kStepError : ExpectedError(route_); }
+  Kind CompletionError() const { return write_failure_ ? Kind::kStepError : ExpectedError(route_); }
   Event CompletionEvent() const {
-    if (rest_throw_ && (route_ == Route::kPrimitive || route_ == Route::kObject)) return Event::kCheck;
+    if (write_failure_ && (route_ == Route::kPrimitive || route_ == Route::kObject)) return Event::kCheck;
     return ExpectedEvent(route_);
   }
   void AtExit(bool normal) {
-    const auto& incoming = (rest_throw_ || route_ == Route::kStepError) ? input_.abrupt_incoming : input_.normal_aliases;
+    const auto& incoming = (write_failure_ || route_ == Route::kStepError) ? input_.abrupt_incoming : input_.normal_aliases;
     for (const auto reg : writes_) {
       MethodTiming::Poll();
       const auto before = Initial(reg, route_), after = Read(reg);
@@ -324,10 +327,10 @@ class CloseReplay {
         exit_differences_.push_back({arrival, reg});
     }
   }
-  void Replay(Route route, bool rest_throw = false) {
+  void Replay(Route route, const ArrayWriteFailureView* write_failure = nullptr) {
     route_ = route;
-    rest_throw_ = rest_throw;
-    const bool abrupt = rest_throw || route == Route::kStepError;
+    write_failure_ = write_failure;
+    const bool abrupt = write_failure || route == Route::kStepError;
     event_ = Event::kLookup;
     raised_ = false;
     slots_.clear();
@@ -467,8 +470,8 @@ class CloseReplay {
   const GeneratorNames& names_;
   const ExceptionDispatch& dispatch_;
   ArrayCloseInput input_;
-  std::optional<ArrayRestCloseInput> rest_;
-  bool rest_throw_ = false;
+  bool rest_;
+  const ArrayWriteFailureView* write_failure_ = nullptr;
   detail::IdfScratch memory_;
   std::pmr::map<abc::RegisterId, Value> slots_;
   std::pmr::set<std::size_t> visited_;
@@ -503,7 +506,8 @@ std::optional<ArrayCloseProof> ProveArrayPatternRestClose(const abc::MethodBody&
     const abc::FrameLayout& frame, const GeneratorNames& names,
     const analysis::ExceptionDispatch& dispatch, ArrayRestCloseInput input, std::size_t bytes) {
   try {
-    return CloseReplay(body, frame, names, dispatch, input.close, bytes, input).Prove();
+    input.close.active_write_failure = ArrayWriteFailureView{input.unexhausted_on_throw, input.store_failure_aliases};
+    return CloseReplay(body, frame, names, dispatch, input.close, bytes, true).Prove();
   } catch (const Unproved&) { return {}; }
 }
 

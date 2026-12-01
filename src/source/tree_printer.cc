@@ -202,6 +202,7 @@ struct PropertyKey { NameId id; bool optional = false; };
 struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
 struct ArrayRestCursor { const ArrayPatternSurface* pattern; };
+struct ArrayPatternCursor { const ArrayPatternSurface* pattern; std::uint32_t index; };
 struct ObjectRestCursor { const ObjectRestSurface* pattern; std::uint32_t index; };
 struct TemplateChunk { ExprId object; std::uint32_t index; };
 struct TemplateStart { ExprId object; };
@@ -227,7 +228,7 @@ struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, NullishValue, NullishEffects, QuotedKey,
     Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments,
-    ObjectCursor, ObjectRestCursor, ArrayRestCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
+    ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
@@ -2883,6 +2884,19 @@ class TreePrinter {
     Append("_rest");
     Append(role);
   }
+  void Run(ArrayPatternCursor at) {
+    if (at.index == at.pattern->target_count) return;
+    if (at.index) Append(", ");
+    const auto index = at.pattern->first_target + at.index;
+    const auto& target = Variables().array_patterns.targets[index];
+    Push(ArrayPatternCursor{at.pattern, at.index + 1});
+    if (target.symbol) Name(*target.symbol);
+    else if (target.member_assignment) {
+      const auto& assignment = std::get<AssignmentExpr>(Tree().expressions[target.member_assignment->value].expression);
+      const auto& member = std::get<MemberTarget>(assignment.target);
+      Member(member.base, member.key);
+    } else DiscardedPatternElement(index);
+  }
   void Run(ArrayRestCursor at) {
     const auto& pattern = *at.pattern;
     const auto targets = std::span(Variables().array_patterns.targets).subspan(pattern.first_target, pattern.target_count);
@@ -2979,7 +2993,7 @@ class TreePrinter {
         for (std::uint32_t k = 0; k < pattern.target_count; ++k) {
           Step();
           const auto index = pattern.first_target + k;
-          if (patterns.targets[index].symbol) continue;
+          if (patterns.targets[index].symbol || patterns.targets[index].member_assignment) continue;
           if (!first) Append(", ");
           DiscardedPatternElement(index);
           first = false;
@@ -2993,15 +3007,10 @@ class TreePrinter {
         BeginExpression(assignment->value);
       if(pattern.declaration) Append(*pattern.declaration==DeclarationKind::kConst?"const ":"let ");
       Append("[");
-      for(std::uint32_t k=0;k<pattern.target_count;++k) {
-        Step();
-        if(k) Append(", ");
-        if(const auto symbol=patterns.targets[pattern.first_target+k].symbol) Name(*symbol);
-        else DiscardedPatternElement(pattern.first_target + k);
-      }
       Push(std::string_view(local_discards ? "; }" : ";"));
       Push(ExpressionOperand{pattern.iterable,{ExpressionGrammar::kAssignmentValue}});
       Push(std::string_view("] = "));
+      Push(ArrayPatternCursor{&pattern, 0});
       return;
     }
     if(!Variables().object_rests.empty()&&Variables().object_rests[at.id.value]) {

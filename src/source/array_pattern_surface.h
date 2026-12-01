@@ -7,9 +7,12 @@ namespace abcd::source {
 class TreeCheckBudget;
 struct ArrayPatternTarget {
   StmtId statement;
-  // Absent: the printer supplies private storage to preserve IteratorValue.
+  // With neither destination the printer supplies private storage to
+  // preserve IteratorValue.
   std::optional<SymbolId> symbol;
   bool introduces_binding = false;
+  std::optional<ExprId> member_assignment;
+  std::optional<StmtId> member_step;
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of effective ExpressionStmts in one block (array-patterns.md). It prints as
