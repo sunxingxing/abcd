@@ -6901,6 +6901,17 @@ operand of the later expression still need source placement proofs. The
 compiled comparison covers direct and nested use, with failures before the
 decision, during conversion and during invocation.
 
+A shared catch save can also use the earlier input of a storage copy
+when the original result is unavailable at the entry. The existing copy
+equation checks that the wire operation is pure and preserves the value
+domain. The input must be retained and available at the entry, and the entry
+must dominate the copy. This forces every reactivation reaching the copy
+through the same save. The original raw copy, group signature, handler and
+exception edges still drive coverage and independent source validation. The
+rule uses the same dominators and retention facts for direct and split
+copies. A source created later, a differing snapshot, and a changed physical
+assignment in the proof retain the existing refusal.
+
 ## Discarded results in an eager call operand (2026-11-24)
 
 An invocation can evaluate an expression after acquiring its member Reference

@@ -1,6 +1,7 @@
 #include "evaluation_aliases.h"
 #include "for_of_evaluation.h"
 #include "flow_cycles.h"
+#include "evaluation_liveness.h"
 #include "function_object.h"
 #include "phi_copy_checks.h"
 #include "receiver_cell.h"
@@ -362,6 +363,23 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
 }
 enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 }  // namespace
+
+std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
+    const EvaluationPlan& plan, ValueId snapshot, const ValueOp& entry,
+    const DominatorTree& dominators) {
+  const auto* definition = std::get_if<OpResult>(&graph.values[snapshot.value].origin);
+  if (!definition) return {};
+  const auto& copy = graph.ops[definition->op.value];
+  const auto input = StorageCopyInput(graph, copy);
+  if (!input || !HasRetainedEvaluationValue(graph, plan, *input) ||
+      !ValueAvailableAt(graph, dominators, *input, entry.block, entry.order)) return {};
+  // The input definition precedes the proposed save. Dominance of the copy
+  // by that save forces every new activation reaching the copy to pass it.
+  // This use-specific proof leaves alias identities and raw snapshots intact.
+  if (copy.block == entry.block ? copy.order < entry.order :
+      !dominators.Dominates({entry.block.value}, {copy.block.value})) return {};
+  return input;
+}
 
 bool IsIdentityPhiInput(const EvaluationPlan& plan, const analysis::OperandUse& use) {
   const auto* phi = std::get_if<analysis::ValueId>(&use.owner);
