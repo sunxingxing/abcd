@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [structure, compiler] = process.argv.slice(2);
-const directory = mkdtempSync(join(tmpdir(), 'abcd-spread-selections-'));
+const directory = mkdtempSync(join(process.cwd(), 'abcd-spread-selections-'));
 const cases = {
   argument: 'receiver.send(input.first, input.second, ...[input.third, value ?? new Fallback()])',
   nested: '[input.first, ...[input.second, value ?? finish()]]',
@@ -137,6 +136,7 @@ async function observeOrdinary(run, absent, fault) {
     get state() {
       readState();
       return absent === 'state' ? null : {
+        get label() { event('label'); return 'selected base'; },
         get first() {
           event('first');
           return absent === 'first' ? undefined : {
@@ -218,6 +218,8 @@ try {
     nullishAfterSpread: '[...items, ...(input.list ?? other)]',
     logicalAfterSpread: '[...items, ...(input.list || other)]',
     selectedElementBetweenSpreads: '[...items, input.state?.first?.label, ...(input.list ?? other), input.prefix]',
+    optionalBeforeConversion: '[...items, input.state?.label + "!", ...other]',
+    conditionalBeforeConversion: '[...items, (value ? input.prefix : finish()) + "!"]',
   };
   const ordinary = {
     optionalChain: 'receiver.send(...input.state?.first?.second?.map(finish))',
