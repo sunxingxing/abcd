@@ -495,7 +495,78 @@ async function compareModulePredicateSnapshots() {
   return comparisons;
 }
 
+async function compareInlineReferencePrefixes() {
+  const cases = [
+    ['nullish', 'log.write', 'support.get(input.key ?? "fallback")', '??'],
+    ['truthy', 'log[input.logKey]', 'support.get(input.key || "fallback")', '||'],
+    ['siblings', 'log.write', 'support.get(input.key ?? "fallback") + support.get(input.extra ?? "other")', '??'],
+  ];
+  const observe = (run, key, fault) => {
+    const events = [];
+    const marker = new Error(fault);
+    const at = (event, value) => {
+      events.push(event);
+      if (event === fault) throw marker;
+      return value;
+    };
+    const log = {get write() {
+      return at('outer lookup', fault === 'noncallable' ? 5 : function (tag, value) {
+        assert.equal(this, log);
+        return at('outer invoke', [tag, value]);
+      });
+    }};
+    const support = {get get() {
+      return at('inner lookup', function (value) {
+        assert.equal(this, support);
+        return at('inner invoke', {[Symbol.toPrimitive]() { return at('coerce', String(value)); }});
+      });
+    }};
+    const input = {
+      preflight() { at('preflight'); },
+      handle(error) { at('catch', error === marker); },
+      get tag() { return at('tag', 'tag'); },
+      get logKey() { return at('outer key', 'write'); },
+      get key() {
+        if (fault === 'replace') Object.defineProperty(log, 'write', {value() { return at('replacement'); }});
+        return at('key', key);
+      },
+      get extra() { return at('extra', undefined); },
+      get tail() { return at('tail', ':tail'); },
+    };
+    try { return {value: run(log, support, input), events}; }
+    catch (error) { return {error: error === marker ? 'original' : error.name, events}; }
+  };
+  let comparisons = 0;
+  for (const [name, callee, call, selection] of cases) {
+    const source = `export function run(log, support, input) {
+      try { input.preflight(); } catch (error) { input.handle(error); }
+      return ${callee}(input.tag, ("start:" + ${call} + ":" + input.tail) ${selection} "missing");
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `inline-reference-prefix-${name}.js`);
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const label = `inline-reference-prefix-${name}-O${level}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const key of [undefined, null, '', 'key']) for (const fault of ['', 'preflight', 'outer key', 'outer lookup',
+        'tag', 'inner lookup', 'inner invoke', 'key', 'extra', 'tail', 'coerce', 'outer invoke', 'noncallable', 'replace']) {
+        assert.deepEqual(observe(recovered, key, fault), observe(original, key, fault), `${label}/${key}/${fault}`);
+        comparisons++;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const inlineReferences = await compareInlineReferencePrefixes();
   const stagedCopies = await compareStagedCopyArms();
   const nestedStages = await compareNestedStages();
   const nestedConstruction = await compareNestedConstructionOperands();
@@ -541,6 +612,7 @@ try {
   console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
   console.log(`Staged copy arms: ${stagedCopies} behavior comparisons passed`);
   console.log(`Nested stage references: ${nestedStages} behavior comparisons passed`);
+  console.log(`Inline reference prefixes: ${inlineReferences} behavior comparisons passed`);
   console.log(`Guarded module predicates: ${modulePredicates} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

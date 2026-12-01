@@ -13,6 +13,7 @@ const variants = {
   twoAncestors: `o.outer(o.wrap(${earlier}, p.f), y ? p.d : p.e)`,
   siblings: `o.outer(x ? p.a : p.b, o.mid(o.inner(seed, y ? p.d : p.e), p.c), z ? p.f : p.g)`,
   shortCircuit: 'o.outer(o.mid(o.inner(seed, p.a && p.b), p.c), p.d || p.e)',
+  independentEffect: `o.outer(o.mid(p.before(), ${inner}), y ? p.d : p.e)`,
   awaited: `o.outer(o.mid(${inner}, await p.c), y ? p.d : p.e)`,
 };
 const cases = Object.fromEntries(Object.entries(variants).map(([name, expression]) => [name,
@@ -20,10 +21,6 @@ const cases = Object.fromEntries(Object.entries(variants).map(([name, expression
     try { return ${expression}; } catch (error) { return error; }
   }`]));
 const refusals = {
-  independentEffect: `export function run(o, p, seed, x, y) {
-    try { return o.outer(o.mid(p.before(), ${inner}), y ? p.d : p.e); }
-    catch (error) { return error; }
-  }`,
   changingSnapshot: `export function run(o, p, seed, x, y) {
     let state = 0;
     try {
@@ -55,6 +52,12 @@ async function observe(run, mask, options = {}) {
       });
     }});
   }
+  Object.defineProperty(input, 'before', {get() {
+    return step('get before', function () {
+      assert.equal(this, input);
+      return step('call before', -1);
+    });
+  }});
   // Computed references use a separate object for key lookup, so key access,
   // key conversion and method access each remain independently observable.
   const properties = Object.create(input);
@@ -93,7 +96,7 @@ try {
       const out = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
       if (name in refusals) {
