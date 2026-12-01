@@ -3196,8 +3196,11 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
 }
 static bool PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
     std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, TreeCheckBudget& budget,
-    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
+    std::optional<OpId> retained_call = {}) {
   SelectionPublication publication(plan, budget, saved_count);
+  if (retained_call) publication.Assign(plan.operations[retained_call->value],
+      OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kCrossRegionValue});
   ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
   ExceptionCopyEmission emission;
   const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
@@ -3321,7 +3324,12 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
   auto replaced = plan.phase_selections.capacity() * sizeof(PhaseSelectionOperand) +
       plan.saved_selections.capacity() * sizeof(ValueId);
   bool covers = false;
-  for (const auto& row : operands) {
+  std::optional<OpId> retained_call;
+  const auto& emission = plan.exception_emission;
+  const auto stage_group = !plan.result_saved && missing_call.value < emission.entries.size() &&
+      plan.operations[missing_call.value].kind == EvaluationKind::kInline ?
+      emission.entries[missing_call.value] : std::nullopt;
+  for (auto& row : operands) {
     budget.Step(row.prefix.size() + row.trailing.size() + row.condition_prefixes.size() +
         row.ancestors.size() + row.operands.size() + 1);
     retained += SelectionOperandBytes(row);
@@ -3333,13 +3341,29 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
     saved_count += row.saved;
     if (!row.copy_arms) continue;
     const auto* reference = row.StagedCall();
-    covers |= reference && reference->call == missing_call;
+    if (!reference || reference->call != missing_call) continue;
+    covers = true;
+    if (!stage_group || !std::holds_alternative<PhaseCallReference>(row.owner)) continue;
+    const auto& stage = emission.groups[*stage_group];
+    if (stage.root == missing_call || stage.root != row.execution ||
+        stage.position != StagePosition::kPrefix || !stage.count) continue;
+    // A certified ancestor can carry the later snapshot inside this
+    // expression. Otherwise the enclosing root would stage before the
+    // selected arguments. Retain the invocation result at its original
+    // Commit and recheck the selected execution owner in the same replay.
+    Require(row.staged_ancestors <= row.ancestors.size());
+    const auto ancestors = std::span(row.ancestors).first(row.staged_ancestors);
+    if (std::any_of(ancestors.begin(), ancestors.end(), [&](const auto& ancestor) {
+          budget.Step(); return ancestor.call == stage.root;
+        })) continue;
+    retained_call = missing_call;
+    row.execution = missing_call;
   }
   if (!covers || sealed != plan.phase_selections.end()) return false;
   Require(replaced <= plan.allocated_bytes);
   budget.Release(budget.ActiveBytes() - retained);
   if (!PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
-      for_of, exception_regions)) return false;
+      for_of, exception_regions, retained_call)) return false;
   plan.allocated_bytes -= replaced;
   placement.adopted = true;
   return true;

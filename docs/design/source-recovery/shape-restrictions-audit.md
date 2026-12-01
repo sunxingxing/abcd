@@ -8237,3 +8237,29 @@ Ark 的并发请求注解控制模块求值集合。编译优化可以先消除�
    同一字节区分等式候选和关闭存储。现有重放独立核对隐藏槽、
    赋值和处理器效果。无重复 CFG 或求解，509 份既有产物逐字节一致，
    [诊断、定向对照和行为](status.md#外部动态语料--f1021-flushpostback-的关闭槽和公开绑定2026-12-02)。
+
+## Retained selections after verified catch aliases (2026-12-02)
+
+The phased fallback continues its existing retained-arm publication on a
+successful catch snapshot alias plan with an unresolved member reference.
+Search uses the plan's actual reference obligations. It borrows the phase
+program and phi schedule and admits one existing bounded selection trial.
+A completed plan bypasses this trial.
+
+A split reference can move a shared exception prefix from its previous
+expression owner. The existing emission entry identifies the original
+invocation Before and the enclosing execution root. A certified staged
+ancestor can still carry that owner's snapshot. Otherwise the selected
+invocation can finish separately, and the enclosing operation can read the
+retained result in its own schedule. The placement and selection update share
+the existing publication transaction and replay. Source-flow validation still
+checks the dynamic reaching snapshot at each throw. Sealed selections remain
+unchanged and invalid ownership rolls back the trial.
+
+The compiled equivalents cover sibling calls, ordinary property writes,
+returns, nested invocations, and handler/finally combinations. A stage-only
+candidate is rejected when the enclosing property write overwrites an earlier
+snapshot. Blindly separating a call with a certified staged ancestor loses a
+valid nested reference. Actual getters, setters and calls are independently
+observed in the behavioral fixture. A rebind involving a distinct catch
+snapshot still requires its own proof.
