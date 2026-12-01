@@ -66,8 +66,10 @@ class OperandCheck {
                    constants_.name_count <= tree_.names.size() &&
                    constants_.text_count <= tree_.texts.size(), Error::kConstant);
     if (const auto* arrays = ArrayInitializations(evaluation_)) {
-      const auto checked = VerifyArrayInitializations(graph_, *arrays, tree_.identity.contract,
-          constants_, tree_.names, budget_.Remaining(), &evaluation_);
+      // VerifyTreeFlow has checked this plan's array structure and ownership.
+      // The operand phase independently verifies the pool facts it consumed.
+      const auto checked = VerifyArrayInitializationMetadata(graph_, *arrays, tree_.identity.contract,
+          constants_, tree_.names, budget_.Remaining());
       if (const auto* error = std::get_if<ArrayInitializationError>(&checked)) {
         if (*error == ArrayInitializationError::kResourceLimit) throw Error::kResourceLimit;
         if (*error == ArrayInitializationError::kWorkLimit) throw Error::kWorkLimit;

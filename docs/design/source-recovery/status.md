@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 数组结构和池事实分开校验（2026-12-01）
+
+- **首个失败事实。** `restoreObject`（`123950`）的 515 个操作已通过求值
+  所有权校验。树的操作数检查带着原始来源索引，只剩 113,449 字节，又从同图
+  同计划重新计算数组效果顺序、值身份与使用清点，资源耗尽。
+- **共用机制。** 普通及相位树流检查把完整的数组结构校验交给现有求值验证。
+  后续操作数校验借用同一份结果，按图、CFG 修订及源契约逐项比较独立解析的
+  常量池前缀和 `length` 读取。此处无需临时元数据数组。真实 AST 元素位置、
+  求值次数、原始输入与异常路径仍各自校验。
+- **等价和反例。** 数组单测覆盖原有 200/201/400/800 规模、分块及实参变体。
+  固定数组的校验计数证明该树的效果求解与求值结构一致，换回基线操作数对象
+  在此断言失败。伪造 `length`、缓冲前缀、结构步骤或改变实际 AST 均拒绝。
+  分相数组展开和脚本构造回归通过，后者重新核对了 Previewer O0/O2 轨迹。
+- **8 worker 对照。** 45 个文件的 398 份已有源码逐字节一致。效果顺序调用
+  10,930 → 10,793，目标文件 1,249 → 1,192。其他计数一致，目标新进入一次
+  源码流投影。实测约 0.687 秒，峰值 RSS 169,328,640 字节，实际 4 worker。
+- **后续。** 方法通过树语义校验后，for-in 初始源码流实际还剩 66,436 字节。
+  读映射后剩 7,416 字节，在建立语句事件前拒绝。record `98078` 仍拒绝，
+  同文件另有 3 条仅结构。
+
+[首次失败](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-restore-object-semantic-trace.log) ·
+[八 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-restore-array-proof8-matched.log) ·
+[原生测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-array-proof-native-green.log) ·
+[重复求解反例](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-array-proof-native-red.log) ·
+[下一阶段](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-restore-object-protocol-trace.log)
+
 ## 仓内动态语料 · 私有字段定义接入类字段语法（2026-12-01）
 
 - **共性和归属。** 私有名分析已核对初始化器的实际字段窗口、接收者和提交顺序。

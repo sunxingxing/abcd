@@ -9,6 +9,7 @@
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/effect_order.h"
 #include "../../../src/source/literal_event_view.h"
+#include "../../../src/source/method_performance.h"
 #include <iostream>
 #include <cstdlib>
 #include <source_location>
@@ -203,6 +204,20 @@ void Counterexamples() {
   forged = built; forged.arrays[0].has_spread = false; reject(forged);
   forged = built; forged.metadata.length_reads[2] = 0; reject(forged);
   forged = built; forged.contract = SourceContract::kLanguageSourceV5; reject(forged);
+
+  const auto metadata = [&](const ArrayInitializationPlan& plan) {
+    return VerifyArrayInitializationMetadata(original.graph, plan, contract,
+        original.Constants(), original.names, {0});
+  };
+  Check(std::holds_alternative<std::uint64_t>(metadata(built)));
+  forged = built; forged.metadata.length_reads[2] = 0;
+  Check(std::get<ArrayInitializationError>(metadata(forged)) == ArrayInitializationError::kCorrespondence);
+  forged = built; forged.metadata.buffers[0] = 1;
+  Check(std::get<ArrayInitializationError>(metadata(forged)) == ArrayInitializationError::kCorrespondence);
+  forged = built; forged.steps.pop_back();
+  Check(std::holds_alternative<std::uint64_t>(metadata(forged)));
+  Check(std::get<ArrayInitializationError>(VerifyArrayInitializationStructure(original.graph, forged)) ==
+        ArrayInitializationError::kCorrespondence);
 }
 void Trees() {
   for (unsigned count : {1U, 200U, 201U, 400U, 800U}) for (bool split : {false, true}) for (bool late : {false, true}) {
@@ -226,6 +241,37 @@ void Trees() {
     Check(std::holds_alternative<ConstructedFunction>(built));
     const auto& tree = std::get<ConstructedFunction>(built).tree;
     Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(sample.graph, control, evaluation, tree, sample.Constants())));
+    if (count == 1 && !split && !late) {
+      const auto effect_solves = [&](const auto& verify) {
+        unsigned solves = 0;
+        MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+          if (sample.phase == MethodPhase::kEffectOrder) ++*static_cast<unsigned*>(state);
+        }, &solves);
+        MethodPerformanceFrame frame(tree.method);
+        Check(verify());
+        return solves;
+      };
+      const auto structure = effect_solves([&] {
+        return std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(sample.graph, evaluation));
+      });
+      const auto semantics = effect_solves([&] {
+        return std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(sample.graph, control, evaluation, tree, sample.Constants()));
+      });
+      Check(structure > 0 && semantics == structure);
+      auto constants = sample.constants;
+      const auto& reads = evaluation.literals->arrays->metadata.length_reads;
+      const auto length = std::find(reads.begin(), reads.end(), std::uint8_t{1});
+      Check(length != reads.end());
+      constants[length - reads.begin()] = std::monostate{};
+      auto view = sample.Constants();
+      view.operations = constants;
+      const auto pool = VerifyTreeSemantics(sample.graph, control, evaluation, tree, view);
+      Check(std::get_if<TreeSemanticError>(&pool) && std::get<TreeSemanticError>(pool) == TreeSemanticError::kOperand);
+      auto invalid = evaluation;
+      invalid.literals->arrays->steps.pop_back();
+      const auto schedule = VerifyTreeSemantics(sample.graph, control, invalid, tree, sample.Constants());
+      Check(std::get_if<TreeSemanticError>(&schedule) && std::get<TreeSemanticError>(schedule) == TreeSemanticError::kFlow);
+    }
     std::ostringstream text; Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, text)));
     Check(text.str().find("...") != std::string::npos);
     Check(text.str().find("input") != std::string::npos);
