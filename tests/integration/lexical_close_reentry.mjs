@@ -221,8 +221,88 @@ async function checkFixedCloseFrames() {
   return cases;
 }
 
+async function checkClassEntryFrames() {
+  async function run(receiver, close, decision) {
+    const events = [];
+    const saved = [];
+    const marker = new Error('fixture');
+    let position = 0;
+    const iterator = {
+      next() {
+        assert.equal(this, iterator);
+        events.push('next');
+        return ++position > 2 ? {done: true} : {value: position, done: false};
+      },
+      get return() {
+        events.push('get return');
+        if (close === 'getter') throw marker;
+        if (close === 'absent') return undefined;
+        return function () {
+          assert.equal(this, iterator);
+          events.push('return');
+          if (close === 'call') throw marker;
+          return close === 'primitive' ? 1 : {done: true};
+        };
+      },
+    };
+    const items = {[Symbol.iterator]() { return iterator; }};
+    const result = await receiver.probe(items, (read, outer, base) => {
+      saved.push(read);
+      events.push([read(), outer.num, base.num]);
+      if (decision === 'throw') throw marker;
+      return decision === 'stop';
+    }, error => events.push(['catch', error === marker ? 'marker' : error.name]));
+    return {result, events, saved: saved.map(read => read())};
+  }
+
+  let cases = 0;
+  for (const nested of [false, true]) for (const staticMethod of [false, true]) {
+    for (const suspends of [false, true]) for (const abrupt of ['return 5;', 'break;']) {
+      for (const level of [0, 2]) {
+        const method = `${staticMethod ? 'static ' : ''}${suspends ? 'async ' : ''}probe(items, decide, log) {
+          try {
+            for (const item of items) {
+              const read = () => item;
+              if (${suspends ? 'await ' : ''}decide(read, outer, base)) { ${abrupt} }
+            }
+          } catch (error) {
+            log(error);
+            return 13;
+          }
+          return 17;
+        }`;
+        const source = 'const base = {num: 3};\n' + (nested ?
+          `export let Fixture; { const outer = {num: 2}; Fixture = class Fixture { ${method} }; }` :
+          `const outer = {num: 2}; export class Fixture { ${method} }`);
+        const label = `class-entry-${nested}-${staticMethod}-${suspends}-${abrupt.startsWith('break')}-O${level}`;
+        const input = join(directory, label + '.js'), output = join(directory, label), binary = output + '.abc';
+        writeFileSync(input, source);
+        compile(input, binary, 18, level);
+        execFileSync(structure, [binary, output, '--debug-artifacts', '--workers', '8']);
+        const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const record = manifest.records.find(row => row.source_status !== 2);
+        assert.equal(record.source_status, 0, label);
+        assert.equal(record.source_conditional_bindings, undefined, label);
+        const Original = (await load(source)).Fixture;
+        const Recovered = (await load(readFileSync(join(output, record.source), 'utf8'))).Fixture;
+        const original = staticMethod ? Original : new Original();
+        const recovered = staticMethod ? Recovered : new Recovered();
+        for (const close of ['ok', 'absent', 'getter', 'call', 'primitive']) {
+          for (const decision of ['stop', 'continue', 'throw']) {
+            assert.deepEqual(await run(recovered, close, decision), await run(original, close, decision),
+              `${label}/${close}/${decision}`);
+            ++cases;
+          }
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 try {
   const fixedCloseFrames = await checkFixedCloseFrames();
+  const classEntryFrames = await checkClassEntryFrames();
   if (semantic) {
     // Suspension and a module capture need the same contextual inspection
     // even when neither the source nor the record contains an iterator.
@@ -395,7 +475,7 @@ export class Fixture {
       }
     }
   }
-  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, compiledDrafts, nativeComparisons, fixedCloseFrames}));
+  console.log(JSON.stringify({compiledRefusals: 12, partialClasses, compiledDrafts, nativeComparisons, fixedCloseFrames, classEntryFrames}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
