@@ -3,6 +3,7 @@
 #include "exception_result_stages.h"
 #include "for_of_emission.h"
 #include "for_in_emission.h"
+#include "recovery_scratch.h"
 
 #include <bit>
 #include <limits>
@@ -17,7 +18,7 @@ class CopyExpressions {
   CopyExpressions(const analysis::ValueProgram& graph,
                   const EvaluationPlan& evaluation, ExpressionForest& forest,
                   FunctionOwnerId owner, CallableKind callable,
-                  std::uint64_t work,
+                  std::size_t& available, std::uint64_t work,
                   std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
                   const ForOfEmissionView* iteration, const ForInEmissionView* enumeration)
       : graph_(graph),
@@ -25,6 +26,7 @@ class CopyExpressions {
         forest_(forest),
         owner_(owner),
         callable_(callable),
+        available_(available),
         work_(work),
         selected_edges_(selected_edges), results_(results), iteration_(iteration), enumeration_(enumeration) {}
   EdgeExpressions Normal(std::size_t b) {
@@ -125,6 +127,7 @@ class CopyExpressions {
   }
   ExprId Add(TreeExpression expression, TreeOriginId origin) {
     Step();
+    Require(GrowSyntax(forest_.expressions, 1, available_), Error::kResourceLimit);
     const ExprId id{static_cast<std::uint32_t>(forest_.expressions.size())};
     Push(forest_.expressions, ExprNode{std::move(expression), origin});
     return id;
@@ -312,6 +315,7 @@ class CopyExpressions {
   ExpressionForest& forest_;
   FunctionOwnerId owner_;
   CallableKind callable_;
+  std::size_t& available_;
   std::uint64_t work_;
   std::span<const std::uint8_t> selected_edges_;
   const ExceptionResultStageIndex* results_;
@@ -322,10 +326,11 @@ class CopyExpressions {
 std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     ExpressionForest& forest, FunctionOwnerId owner, CallableKind callable,
-    std::uint64_t work, std::span<const std::uint8_t> selected_edges, const ExceptionResultStageIndex* results,
+    std::size_t& available, std::uint64_t work, std::span<const std::uint8_t> selected_edges,
+    const ExceptionResultStageIndex* results,
     const ForOfEmissionView* iteration, const ForInEmissionView* enumeration) {
   try {
-    CopyExpressions builder(graph, evaluation, forest, owner, callable, work,
+    CopyExpressions builder(graph, evaluation, forest, owner, callable, available, work,
                             selected_edges, results, iteration, enumeration);
     builder.Append();
     return work - builder.Remaining();
@@ -333,9 +338,10 @@ std::variant<std::uint64_t, ExpressionFailure> AppendCopyExpressions(
 }
 EdgeExpressions AppendSelectedEdgeCopies(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, ExpressionForest& forest, FunctionOwnerId owner,
-    CallableKind callable, std::size_t bundle, std::uint64_t& work,
+    CallableKind callable, std::size_t bundle, std::size_t& available, std::uint64_t& work,
     const ForOfEmissionView* iteration, const ForInEmissionView* enumeration) {
-  CopyExpressions copies(graph, evaluation, forest, owner, callable, work, {}, nullptr, iteration, enumeration);
+  CopyExpressions copies(graph, evaluation, forest, owner, callable, available, work,
+      {}, nullptr, iteration, enumeration);
   const auto result = copies.Normal(bundle);
   work = copies.Remaining();
   return result;

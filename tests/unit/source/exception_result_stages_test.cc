@@ -99,7 +99,6 @@ void GroupedCopies(const ValueProgram& graph, EvaluationPlan plan, const Excepti
         static_cast<std::uint32_t>(b), first, bundle.count});
   }
   ExpressionForest forest;
-  forest.expressions.reserve(plan.phis->copies.size() * 2);
   forest.origins.reserve(plan.phis->bundles.size());
   forest.throws.reserve(plan.phis->bundles.size());
   forest.throw_assignments.reserve(plan.phis->copies.size());
@@ -111,8 +110,10 @@ void GroupedCopies(const ValueProgram& graph, EvaluationPlan plan, const Excepti
     forest.bindings.values.push_back(SymbolId{static_cast<std::uint32_t>(slots) + i});
     forest.bindings.symbols.push_back(ParameterBinding{i});
   }
+  auto available = SemanticBudget{}.bytes;
   const auto copied = AppendCopyExpressions(graph, plan, forest, FunctionOwnerId{0}, CallableKind::kFunction,
-      kDefaultSemanticWork, {}, &index);
+      available, kDefaultSemanticWork, {}, &index);
+  test::Check(SemanticBudget{}.bytes - available == forest.expressions.capacity() * sizeof(ExprNode));
   test::Check(std::holds_alternative<std::uint64_t>(copied));
   const auto retained = std::count(index.saved_slots.begin(), index.saved_slots.end(), 0);
   test::Check(forest.throw_assignments.size() == retained * plan.phis->bundles.size());
