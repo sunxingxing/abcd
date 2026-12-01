@@ -619,7 +619,69 @@ async function checkSequentialSelections() {
   }
 }
 
+async function checkNestedShortCircuitDecision() {
+  const argument = `(gate.ready && (config.read().lookup("a") !== undefined ||
+    config.read().lookup("b") !== undefined || config.read().lookup("c") === undefined)
+      ? config.read() + "yes" + "end" : config.read())`;
+  const observe = (run, ready, values, fault) => {
+    const events = [];
+    const marker = new Error(fault);
+    const at = (event, value) => {
+      events.push(event);
+      if (fault === event) throw marker;
+      return value;
+    };
+    const gate = {get ready() { return at('gate', ready); }};
+    const output = {get finish() {
+      return at('callee', fault === 'noncallable' ? 5 : function (original, selected) {
+        assert.equal(this, output);
+        assert.equal(original, config);
+        return at('call', selected === reader ? 'reader' : selected);
+      });
+    }};
+    const reader = {
+      lookup(key) { assert.equal(this, reader); return at(key, values['abc'.indexOf(key)]); },
+      [Symbol.toPrimitive]() { return at('coerce', 'selected'); },
+    };
+    let reads = 0;
+    const config = {read() {
+      assert.equal(this, config);
+      if (fault === 'replace') Object.defineProperty(output, 'finish', {value() { return at('replacement'); }});
+      return at(`read ${++reads}`, reader);
+    }};
+    try { return {value: run(output, gate, config), events}; }
+    catch (error) { return {error: error === marker ? 'original' : error.name, events}; }
+  };
+  let comparisons = 0;
+  for (const [name, suffix] of [['direct', ''], ['comparison', ' === 0']]) for (const level of [0, 2]) {
+    const label = `nested-short-circuit-decision-${name}-O${level}`;
+    const output = join(root, label);
+    const source = `export function run(output, gate, config) { return output.finish(config, ${argument}${suffix}); }`;
+    const input = `${output}.js`, abc = `${output}.abc`;
+    writeFileSync(input, source);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(entry => entry.source_status !== 2);
+    assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+    const {run} = await import(pathToFileURL(join(output, record.source)));
+    for (const ready of [false, true]) for (const values of [[1, 0, 0], [undefined, 0, undefined],
+      [undefined, undefined, 0], [undefined, undefined, undefined]]) {
+      for (const fault of [undefined, 'callee', 'noncallable', 'gate', 'read 1', 'read 2', 'read 3',
+        'read 4', 'a', 'b', 'c', 'coerce', 'call', 'replace']) {
+        assert.deepEqual(observe(run, ready, values, fault), observe(original, ready, values, fault),
+          `${label}/${ready}/${values}/${fault}`);
+        comparisons++;
+      }
+    }
+  }
+  console.log(`Nested short-circuit decision: ${comparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkNestedShortCircuitDecision();
   await checkSequentialSelections();
   await checkPostfixReferenceArguments();
   await checkSharedArmLiterals();

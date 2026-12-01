@@ -395,14 +395,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         producer && graph.ops[producer->op.value].block == block) return false;
     return HasRetainedEvaluationValue(graph, evaluation, *value);
   };
+  const auto logical_left = [&](OpId operation, OpId test) {
+    return evaluation.operations[operation.value] ==
+        OpEvaluation{EvaluationKind::kLogicalLeft, graph.ops[test.value].first_use, {}};
+  };
   const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input,
                           std::optional<UseId> occurrence = {}, std::optional<EdgeId> entry = {},
-                          std::span<const SelectionCondition> shared = {}) {
+                          std::span<const SelectionCondition> shared = {}, bool keeps_logical_left = false) {
     const auto assignment = occurrence ? AssignmentProducer(evaluation, *occurrence) : std::nullopt;
-    if (!assignment && retained(block,input)) {
-      // Availability is already proved by the input flow. An empty arm may
-      // forward its snapshot, but cannot hide another effect or replay a getter.
-      // A bare branch edge has no operation at all.
+    if (!assignment && (keeps_logical_left || retained(block, input))) {
+      // The original input is already available on this edge. Forwarding
+      // may neither hide an arm effect nor replay the tested producer.
       if (!block) return true;
       const auto& range = graph.blocks[block->value];
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
@@ -956,6 +959,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               const auto kind = evaluation.operations[id].kind;
               if (kind != EvaluationKind::kInline && kind != EvaluationKind::kPredicateSnapshot &&
                   kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
+                  !logical_left(OpId{id}, prefix.boolean) &&
                   !OwnedGuard(graph, evaluation, modules, id) && !pending_callee(OpId{id})) decision_closed = false;
             }
             if (!decision_closed) break;
@@ -1112,10 +1116,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (!arm.incoming || !edge_inputs[arm.incoming->value]) return {};
       const auto& value = graph.uses[edge_inputs[arm.incoming->value]->value].operand;
       const auto input = *edge_inputs[arm.incoming->value];
+      // A short-circuit prefix can own the producer at its test instead of
+      // storing it in a temporary. Its keep edge still forwards that value.
+      const auto* kept = std::get_if<ValueId>(&value);
+      const auto* left = kept ? std::get_if<OpResult>(&graph.values[kept->value].origin) : nullptr;
+      const auto& test = graph.ops[producer->op.value];
+      const bool keeps_logical_left = left && test.use_count == 1 &&
+          SameValue(graph.uses[test.first_use.value].operand, *kept) && logical_left(left->op, producer->op);
       const auto shared = arm.entry == taken->entry
           ? std::span<const SelectionCondition>(conditions).first(condition_count)
           : std::span<const SelectionCondition>{};
-      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared)) {
+      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared, keeps_logical_left)) {
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
         if (!proposed || !argument || (!joint_replay &&
@@ -1123,7 +1134,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             !arm_sequence(arm, input, arm_effects)) return {};
       }
       if (AssignmentProducer(evaluation, input)) return SelectionAssignment{input};
-      if (retained(arm.block,value)) return SelectionSnapshot{std::get<ValueId>(value)};
+      if (keeps_logical_left || retained(arm.block, value)) return SelectionSnapshot{*kept};
       return SelectionLeaf(value);
     };
     const auto consequent = operand(yes);
@@ -1489,15 +1500,21 @@ std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& grap
   if (regions.empty()) return inputs;
   budget.Array(inputs, graph.ops.size());
   for (const auto& region : regions) {
-    budget.Step(); if (region.consequent) continue;
-    const auto& value = graph.values[region.left.value];
+    budget.Step();
+    const auto* projected = region.consequent && region.logical ? &*region.logical : nullptr;
+    if (region.consequent && (!projected || projected->shared_owner || projected->shared_right)) continue;
+    const auto& value = graph.values[projected ? projected->value.value : region.left.value];
     const auto* result = std::get_if<OpResult>(&value.origin);
     if (!result) continue;
     const auto& op = graph.ops[result->op.value];
     const auto placement = BeforeLogicalFusion(graph, evaluation, result->op.value);
     if (op.block != region.header || op.order >= graph.ops[region.boolean.value].order ||
         (placement.kind != EvaluationKind::kRoot && placement.kind != EvaluationKind::kLogicalLeft)) continue;
-    const auto predicate = graph.ops[region.boolean.value].first_use;
+    // The surrounding decision may expose the old logical LHS through a
+    // projected conditional. Recheck its exact test and keep occurrences.
+    if (projected && placement.kind != EvaluationKind::kLogicalLeft) continue;
+    const auto predicate = projected ? projected->input : graph.ops[region.boolean.value].first_use;
+    const auto keep = !projected || projected->keep_consequent ? region.keep_input : region.evaluate_input;
     bool saw_predicate = false, saw_keep = false, exclusive = true;
     // Eligible producers belong to distinct headers. Their use chains and
     // trailing header intervals are disjoint; no per-region graph search.
@@ -1506,7 +1523,7 @@ std::vector<std::optional<UseId>> FindLogicalLeftInputs(const ValueProgram& grap
       if (use.life != ValueLife::kLive) continue;
       if (*id == predicate) { saw_predicate = true; continue; }
       const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
-      if (use.owner == decltype(use.owner){region.merged} && edge && *edge == region.keep_input &&
+      if (use.owner == decltype(use.owner){region.merged} && edge && *edge == keep &&
           use.role == OperandRole::kPhiInput && use.purpose == ReadPurpose::kOperand && !saw_keep)
         saw_keep = true;
       else exclusive = false;
