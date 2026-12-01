@@ -892,16 +892,25 @@ class TreePrinter {
         tree.method!=tree.script_scope->Entry() || !GlobalScripts(tree.identity.contract))throw Error::kUnsupportedContext;
     CheckProgramBody(); // Shared body grammar, not module storage/ownership.
     if (!ImplicitTailCompletion(tree)) throw Error::kUnsupportedContext;
-    for(const auto& declaration:tree.script_scope->Declarations()) {
+    const auto declarations = tree.script_scope->Declarations();
+    if (declarations.empty()) return;
+    std::size_t matched = 0;
+    // The sealed scope lists original stores by OpId. The current tree's
+    // placements follow structural emission order. Check every required store
+    // against the unique placements verified by CheckStructure.
+    for (const auto& placement : tree.operations) {
       Step();
-      const auto at=std::lower_bound(tree.operations.begin(),tree.operations.end(),declaration.store,
-          [](const auto& item,analysis::OpId id){return item.operation<id;});
-      if(at==tree.operations.end()||at->operation!=declaration.store)throw Error::kUnsupportedContext;
-      const auto* expression=std::get_if<ExprId>(&at->node);
-      if(!expression)throw Error::kUnsupportedContext;
-      const auto* global=std::get_if<GlobalNameExpr>(&tree.expressions[expression->value].expression);
-      if(!global||global->name!=declaration.name||global->declaration!=declaration.kind)throw Error::kUnsupportedContext;
+      const auto declaration = std::lower_bound(declarations.begin(), declarations.end(), placement.operation,
+          [&](const auto& item, analysis::OpId id) { Step(); return item.store < id; });
+      if (declaration == declarations.end() || declaration->store != placement.operation) continue;
+      const auto* expression = std::get_if<ExprId>(&placement.node);
+      if (!expression) throw Error::kUnsupportedContext;
+      const auto* global = std::get_if<GlobalNameExpr>(&tree.expressions[expression->value].expression);
+      if (!global || global->name != declaration->name || global->declaration != declaration->kind)
+        throw Error::kUnsupportedContext;
+      ++matched;
     }
+    if (matched != declarations.size()) throw Error::kUnsupportedContext;
   }
   void CheckProgramBody() {
     const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
@@ -917,11 +926,10 @@ class TreePrinter {
     }
     for (const auto& node : Tree().expressions) {
       Step();
-      // Module code is strict and its entry runs with `this` undefined, both
-      // natively and on Ark (SourceTextModule::Evaluate passes undefined), so
-      // top-level `this` is exact there. A script/CommonJS `this` is not.
-      if ((script_body_ && std::holds_alternative<ThisExpr>(node.expression)) ||
-          std::holds_alternative<AwaitExpr>(node.expression) ||
+      // Script and module entries both preserve native top-level `this`.
+      // CommonInvokeEcmaEntrypoint passes the script's realm object, while
+      // SourceTextModule::Evaluate passes undefined for modules.
+      if (std::holds_alternative<AwaitExpr>(node.expression) ||
           std::holds_alternative<YieldExpr>(node.expression) ||
           std::holds_alternative<ArgumentSnapshotExpr>(node.expression)) throw Error::kUnsupportedContext;
     }
@@ -3874,11 +3882,12 @@ std::variant<PrintedFamilyDraft, TreePrintFailure> PrintFamilyDraft(const Constr
 }
 std::variant<PrintedFamilyDraft, TreePrintFailure> PrintScriptFamilyDraft(const ConstructedFamily& family,
     std::ostream& output, EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope) {
+  TreePrintTrace trace;
   try { return TreePrinter(family,output,limit,scratch,nullptr,scope).Draft(0,false,{},true); }
-  catch(const TreePrintFailure& failure){return failure;}
-  catch(TreePrintError error){return TreePrintFailure{error};}
-  catch(const std::bad_alloc&){return TreePrintFailure{TreePrintError::kResourceLimit};}
-  catch(const std::length_error&){return TreePrintFailure{TreePrintError::kResourceLimit};}
+  catch (const TreePrintFailure& failure) { return failure; }
+  catch (Error error) { return trace.Capture(error); }
+  catch (const std::bad_alloc&) { PrintCharge(TreePrintBudgetKind::kHostAllocation,{},0,0); return trace.Capture(Error::kResourceLimit); }
+  catch (const std::length_error&) { PrintCharge(TreePrintBudgetKind::kCapacityOverflow,{},0,0); return trace.Capture(Error::kResourceLimit); }
 }
 std::variant<PrintedFamilyDraft, TreePrintFailure> PrintModuleFamilyDraft(const ConstructedFamily& family,
     std::ostream& output, EmitBudget limit, analysis::SemanticBudget scratch, const GlobalScope* scope, std::optional<ModuleDefaultExport> default_export) {

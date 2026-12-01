@@ -5,6 +5,26 @@
 complete; earlier round-10 results below remain historical evidence. See
 [isa-misc-constructors.md](isa-misc-constructors.md) for current acceptance.
 
+## Native script receiver and declaration correspondence (2026-12-01)
+
+For an ordinary script, the pinned runtime passes the current realm's global
+object to the entry. ES modules receive undefined, and CommonJS has its own
+dispatch. The script destination uses the native top-level `this` spelling,
+including when a lexical binding shadows the name `globalThis`. Source
+publication still requires the same-file script entry proof.
+[CommonInvokeEcmaEntrypoint](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/ecma_vm.cpp#L2261)
+· [Script evaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-runtime-semantics-scriptevaluation)
+
+The certified declaration list is ordered by original operation ID. The tree's
+operation placements follow source structure, including branches. The printer
+checks each placement against the existing declaration list and requires every
+original store to have its correct name, declaration kind and expression.
+Structurally verified uniqueness makes the matched count exact. The scan uses
+O(T log D) checks for T placements and D script stores, with no additional
+index or topology. O0/O2 and both packaging modes cover receiver identity,
+shadowed names and branch-shaped declaration placement.
+[Script regression](../../../tests/integration/script_entry_receiver.py)
+
 ## Strict checked global writes in modules (2026-11-29)
 
 `Hook.doHookForHsp` in the external dynamic corpus writes `getContext` using

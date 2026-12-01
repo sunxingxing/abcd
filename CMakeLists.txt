@@ -1791,6 +1791,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_construct_spread.py"
         $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
         "${CMAKE_CURRENT_BINARY_DIR}/script-construct-spread")
+      add_test(NAME script_entry_receiver_source_test COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_entry_receiver.py"
+        $<TARGET_FILE:abc_structure> "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/script-entry-receiver")
     endif()
     add_test(NAME staged_field_roundtrip_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/staged_field_roundtrip.py"
