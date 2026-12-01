@@ -11,6 +11,9 @@ HARNESS=ROOT/'tests/integration/array_patterns.mjs'
 LOOP_HARNESS=ROOT/'tests/integration/array_pattern_iterator_loop.mjs'
 CAPTURE_HARNESS=ROOT/'tests/integration/array_pattern_captured.mjs'
 PARAMETER_HARNESS=ROOT/'tests/integration/array_pattern_parameters.mjs'
+JOIN_HARNESS=ROOT/'tests/integration/array_pattern_close_join.mjs'
+COMPILER=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/'
+              'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
 class ArrayPatterns(unittest.TestCase):
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -75,6 +78,30 @@ class ArrayPatterns(unittest.TestCase):
     observed=json.loads(subprocess.check_output(['node',PARAMETER_HARNESS,source,emitted],text=True))
     self.assertEqual(observed['cases'],180)
     record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,dependencies=[PARAMETER_HARNESS])
+
+ @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+ def test_shared_close_continuation(self):
+  bodies = {
+   'local': ('let a,b,c; if (xs.length > 2) { [a,b,c] = xs; } else { [a,b] = xs; }'
+             ' out.a=a; out.b=b; out.c=c; return out;'),
+   'parameter': 'if (key) { [key,out] = xs; } else { [out] = xs; } return [key,out];',
+  }
+  for name, body in bodies.items():
+   for level in (0, 2):
+    with self.subTest(target=name, level=level), tempfile.TemporaryDirectory() as directory:
+     root = Path(directory)
+     source = root/'entry.mjs'
+     source.write_text(f'export function run(xs,out,key) {{ {body} }}\n')
+     abc = root/'entry.abc'
+     subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+                     f'--opt-level={level}', f'--output={abc}', source], check=True, capture_output=True)
+     out = root/'recovered'
+     subprocess.run([ABC_STRUCTURE, abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
+     record = json.loads((out/'manifest.json').read_text())['records'][-1]
+     self.assertEqual(record['source_status'], 0, record.get('source_failure'))
+     emitted = out/record['source']
+     observed = json.loads(subprocess.check_output(['node', JOIN_HARNESS, source, emitted], text=True))
+     self.assertEqual(observed['cases'], 324)
 
  def check_iterator_loop(self, fixture, cases, *options):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))

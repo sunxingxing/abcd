@@ -36,6 +36,9 @@ struct ArrayCloseRestore {
 
 struct ArrayCloseProof {
   std::size_t end;
+  // When every normal outcome skips unrelated code, keep one original jump
+  // to their shared continuation. The physical fold ends before that gap.
+  std::optional<std::size_t> continuation_jump;
   // Internal close catches. The caller separately owns the context catch.
   std::vector<std::size_t> regions;
   // Only changed versions at a normal or exceptional exit. Local restores of

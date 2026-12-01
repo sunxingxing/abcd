@@ -123,6 +123,14 @@ preserves the original contiguous fold. Declared parameters participate in the
 same exit version comparison as local registers. Hidden invocation slots still
 require an identity-preserving copy within the removed close corridor.
 
+The normal continuation's destination is independent of the fold's physical
+end. If every proved normal outcome reaches the same destination and a normal
+route has an original unconditional jump to it, the fold may stop after its
+last replayed instruction and retain that jump. The normal liveness query uses
+the jump destination. Exception-region ownership and checks for external entries
+use the physical fold interval. Routes with a retained tail or different live
+destinations still require the independent continuation checks above.
+
 Exit liveness tracks normal and exceptional writes separately. An exceptional
 edge sees the frame before a potentially throwing instruction writes its
 result. The incoming single-entry corridor establishes exact identities for
