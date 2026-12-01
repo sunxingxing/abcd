@@ -1358,6 +1358,7 @@ class OperandCheck {
               std::is_same_v<T, analysis::ValueEnvironmentPush> ||
               std::is_same_v<T, analysis::ValueEnvironmentPop> ||
               std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
+              std::is_same_v<T, analysis::CreatePrivateNames> ||
               std::is_same_v<T, analysis::PushSendableEnvironment> ||
               std::is_same_v<T, analysis::SendableStore> ||
               std::is_same_v<T, analysis::ValueNop> ||

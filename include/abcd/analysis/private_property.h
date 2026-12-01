@@ -29,6 +29,7 @@ struct PrivateHas { PrivateNameRef name; };
 struct CreatePrivateNames {
   std::uint16_t fields;
   abc::PoolIndex methods;
+  bool operator==(const CreatePrivateNames&) const = default;
 };
 enum class PrivatePropertyError {
   kUnsupportedOpcode,
@@ -40,6 +41,15 @@ using PrivatePropertyResult = std::variant<PrivateLoad, PrivateStore,
 // Retains a raw event while its class and lexical slot are unproved.
 using PrivateNameOperation = std::variant<PrivateLoad, PrivateStore,
     PrivateHas, CreatePrivateNames, DefinePrivateProperty>;
+
+// The caller proves the actual slot window is hidden from ordinary entry and
+// capture accesses before passing this premise for the unchanged method. The
+// lifter checks the exact PC and wire operands. Native class placement and
+// ordinary/exceptional execution still need their own proof.
+struct PrivateInstallationSite {
+  abc::CodeOffset pc;
+  CreatePrivateNames operation;
+};
 
 enum class PrivateFieldAction : std::uint8_t { kRead, kWrite, kHas };
 // Identity within the unchanged file. A different class creation can have

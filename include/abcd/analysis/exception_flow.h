@@ -81,6 +81,7 @@ struct ExceptionFlowBudget {
     std::span<const PatternSite> patterns = {},
     PrivateNameUse private_names = PrivateNameUse::kRejectUnproved,
     ExceptionDispatch* retained_dispatch = nullptr,
-    std::span<const PrivateFieldSite> private_fields = {});
+    std::span<const PrivateFieldSite> private_fields = {},
+    std::span<const PrivateInstallationSite> private_installations = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_EXCEPTION_FLOW_H_

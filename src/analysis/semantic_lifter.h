@@ -15,17 +15,23 @@ class SemanticLifter {
                  std::span<const YieldSite> yields = {},
                  std::span<const PatternSite> patterns = {},
                  PrivateNameUse private_names = PrivateNameUse::kRejectUnproved,
-                 std::span<const PrivateFieldSite> private_fields = {})
+                 std::span<const PrivateFieldSite> private_fields = {},
+                 std::span<const PrivateInstallationSite> private_installations = {})
       : profile_(profile), frame_size_(frame_size), awaits_(awaits), frame_(frame), yields_(yields),
-        patterns_(patterns), private_names_(private_names), private_fields_(private_fields) {}
+        patterns_(patterns), private_names_(private_names), private_fields_(private_fields),
+        private_installations_(private_installations) {}
   InstructionLift Lift(const abc::BodyInstruction& site);
   bool Complete() const {
     return next_await_ == awaits_.size() && next_mode_ == awaits_.size() &&
         next_yield_ == yields_.size() && next_yield_mode_ == yields_.size() &&
-        next_pattern_ == patterns_.size() && private_fields_.empty();
+        next_pattern_ == patterns_.size() && private_fields_.empty() && private_installations_.empty();
   }
-  std::optional<abc::CodeOffset> UnusedPrivateField() const {
-    return private_fields_.empty() ? std::nullopt : std::optional{private_fields_.front().pc};
+  std::optional<SemanticFailure> UnusedPrivatePremise() const {
+    if (!private_installations_.empty())
+      return SemanticFailure{SemanticError::kPrivateInstallationPremise, private_installations_.front().pc};
+    if (!private_fields_.empty())
+      return SemanticFailure{SemanticError::kPrivateFieldPremise, private_fields_.front().pc};
+    return {};
   }
 
  private:
@@ -41,6 +47,7 @@ class SemanticLifter {
   std::size_t next_pattern_ = 0;
   PrivateNameUse private_names_;
   std::span<const PrivateFieldSite> private_fields_;
+  std::span<const PrivateInstallationSite> private_installations_;
 };
 }  // namespace abcd::analysis::detail
 #endif

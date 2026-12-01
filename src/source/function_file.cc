@@ -461,12 +461,12 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         if (window) {
           input_budget.work -= std::min<std::uint64_t>(input_budget.work,body.instructions.size());
           prefix = ProjectRecordPrefix(body,*cleanup,*site,input_budget);
-          bool private_names_hidden = false;
           if (prefix) {
             prefix->private_slots_preserved_by_captures = cleanup->Proof().CapturesPreserve(*site, *window);
             prefix->private_slots_preserved_by_entry = cleanup->Proof().EntryPreserves(*site, *window);
-            private_names_hidden = prefix->private_slots_preserved_by_captures &&
-                prefix->private_slots_preserved_by_entry && cleanup->Proof().CapturesKeepNamesPrivate(*site,*window);
+            if (prefix->private_slots_preserved_by_captures && prefix->private_slots_preserved_by_entry &&
+                cleanup->Proof().CapturesKeepNamesPrivate(*site,*window))
+              prefix->private_installation = analysis::PrivateInstallationSite{site->installation, site->creation};
           }
           if (prefix && lookup && site->retained_member &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
@@ -482,9 +482,9 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               call_budget.bytes -= declarations.capacity() * sizeof(PrivateFieldDeclaration);
               if (auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, *site, identity, call_budget)) {
                 prefix->verified_private_initializer_call = call->pc;
-                if (private_names_hidden) prefix->class_signature = std::move(call->signature);
+                if (prefix->private_installation) prefix->class_signature = std::move(call->signature);
               }
-              if (private_names_hidden && prefix->verified_private_initializer_call && !declarations.empty() &&
+              if (prefix->private_installation && prefix->verified_private_initializer_call && !declarations.empty() &&
                   declarations.capacity() <= bytes / sizeof(PrivateFieldDeclaration)) {
                 arena(declarations);
                 input_budget.bytes = bytes;
@@ -492,7 +492,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
               }
             }
           }
-          if (prefix && private_names_hidden &&
+          if (prefix && prefix->private_installation &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
             auto bound = BindPrivateFields(file,header,index,method,cleanup->Proof(),*site,*window,input_budget);
             arena(bound);

@@ -241,6 +241,7 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
                     std::is_same_v<T, analysis::ValueLexicalLoad> || std::is_same_v<T, analysis::ValueLexicalStore> ||
                     std::is_same_v<T, analysis::ValueEnvironmentPush> || std::is_same_v<T, analysis::ValueEnvironmentPop> ||
                     std::is_same_v<T, analysis::ValueCurrentEnvironment> ||
+                    std::is_same_v<T, analysis::CreatePrivateNames> ||
                     std::is_same_v<T, analysis::ValueNop>);
       return {};
     }
@@ -324,6 +325,7 @@ bool OrderedEvaluation(const analysis::ValueOp& op) {
     else {
       static_assert(std::is_same_v<T, analysis::ValueDynamicImport> || std::is_same_v<T, analysis::ValueObjectRest> || std::is_same_v<T, analysis::ValueCopyProperties> || std::is_same_v<T, analysis::ValueThisProperty> || std::is_same_v<T, analysis::ValueAwait> || std::is_same_v<T, analysis::ValueYield> || std::is_same_v<T, analysis::ValueNamedRead> ||
                     std::is_same_v<T, analysis::ValuePrivateField> ||
+                    std::is_same_v<T, analysis::CreatePrivateNames> ||
                     std::is_same_v<T, analysis::ValueConcurrentNotification> || std::is_same_v<T, analysis::ValueDebugger> ||
                     std::is_same_v<T, analysis::ValueNewTarget> || std::is_same_v<T, analysis::ValueFrameThis> ||
                     std::is_same_v<T, analysis::ValueFrameFunction> ||
