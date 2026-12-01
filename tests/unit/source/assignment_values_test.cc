@@ -102,7 +102,7 @@ std::uint64_t Assignments(std::uint32_t count, bool earlier_read = false) {
     auto changed = fixture.graph;
     changed.uses[use.value].operand = ValueId{0};
     bool refused = false;
-    try { TreeCheckBudget check({}); VerifyAssignmentValues(changed, plan, check); }
+    try { TreeCheckBudget check({}); VerifyAssignmentValues(changed, plan, {}, check); }
     catch (EvaluationError error) { refused = error == EvaluationError::kOwnership; }
     Check(refused); // Stored RHS and argument no longer have the same SSA identity.
     if (count > 1) break; // A small mutation oracle; scale test itself is linear.
