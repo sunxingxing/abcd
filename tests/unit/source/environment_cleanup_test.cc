@@ -4,6 +4,8 @@
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/class_self.h"
 #include "../../../src/source/class_creator.h"
+#include "../../../src/source/class_tree.h"
+#include "../../../src/source/family_route_failure.h"
 #include "../../../src/source/class_self_order.h"
 #include "../../../src/source/class_initializer_file.h"
 #include "../../../src/source/closed_class_fields.h"
@@ -20,6 +22,7 @@
 #include "abcd/analysis/value_simplify.h"
 #include "abcd/source/capture_preservation.h"
 #include "abcd/source/method_context.h"
+#include "abcd/source/tree_printer.h"
 #include <algorithm>
 #include <array>
 #include <ranges>
@@ -533,6 +536,81 @@ int main(int argc, char** argv) {
           if (cleanup.CapturesPreserve(*site, analysis::PrivateNameWindow{{slot}, 1, 0, {}}))
             std::cout << ' ' << slot;
         std::cout << '\n';
+      }
+      return 0;
+    }
+    if (argc == 4 && std::string_view(argv[3]) == "private-field-class") {
+      const auto record = std::ranges::find(index.records, method->owner_offset, &abc::RecordInfo::offset);
+      test::Check(record != index.records.end());
+      const auto module = std::get<RecordModuleContext>(ReadRecordModuleContext(
+          *file, header, index, *record, abc::FilePackaging::kMerged));
+      const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+      const auto roles = std::get<analysis::MethodRoleIndex>(analysis::MethodRoleIndex::Build(*file, header, index, lookup));
+      const auto functions = std::get<analysis::FunctionCreationSites>(
+          analysis::FunctionCreationSites::Build(*file, header, index, lookup));
+      const auto classes = std::get<analysis::ClassMethodSites>(
+          analysis::ClassMethodSites::Build(*file, header, index, lookup));
+      const auto identity = MakeRouteInputIdentity(fingerprint, header);
+      const auto entry = std::get<FileFunction>(ReadFunctionValues(*file, header, index,
+          *lookup.Find(method->offset), identity, InputCaptureMode::kConditional, {}, &module, nullptr,
+          nullptr, FunctionBodyMode::kPrivateClassEntry, nullptr, &lookup));
+      const auto private_classes = std::get<std::shared_ptr<const ClassPrivateInstallations>>(
+          ReadClassPrivateInstallations(*file, header, index, lookup, entry));
+      test::Check(private_classes && !private_classes->sites.empty());
+      const GlobalScope globals{};
+      for (const auto& proof : private_classes->sites) {
+        auto prepared = BuildClassTree(*file, header, index, lookup, roles, functions, classes,
+            entry, proof.Creation(), identity, &globals, {}, nullptr, {}, RecoveryMode::kCompleteOnly,
+            {1}, nullptr, nullptr, nullptr, nullptr, &proof);
+        if (const auto* failure = std::get_if<ClassTreeFailure>(&prepared)) {
+          std::cerr << "private class preparation variant " << failure->index() << '\n';
+          if (const auto* family = std::get_if<FamilyPrepareFailure>(failure)) {
+            const auto detail = FamilyRouteFailure(*family);
+            if (detail.method) std::cerr << "method " << detail.method->value << '\n';
+            if (detail.pc) std::cerr << "PC " << detail.pc->value << '\n';
+            for (const auto& cause : detail.causes.View())
+              std::cerr << cause.domain << ' ' << cause.value << '\n';
+          }
+        }
+        auto* klass = std::get_if<ClassTree>(&prepared);
+        test::Check(klass && klass->instance_fields);
+        const auto& fields = *klass->instance_fields;
+        std::ostringstream detached;
+        test::Check(std::holds_alternative<TreePrintFailure>(PrintStaticFields(fields.Tree(), detached,
+            {}, {}, 0, &globals, record->offset, fields.Flow().original.get(), true)));
+        const auto original_pc = klass->creation.original_pc;
+        klass->creation.original_pc = abc::CodeOffset{UINT32_MAX};
+        std::ostringstream mismatched;
+        test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, mismatched, {}, {}, &globals)));
+        klass->creation.original_pc = original_pc;
+        std::ostringstream native;
+        const auto printed = PrintClassTree(*klass, native, {}, {}, &globals);
+        if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) {
+          std::cerr << "private class print " << static_cast<unsigned>(failure->kind)
+                    << " at site " << static_cast<unsigned>(failure->site);
+          if (const auto* cause = std::get_if<TreeStructureError>(&failure->cause))
+            std::cerr << ", structure " << static_cast<unsigned>(*cause);
+          if (failure->location.pc) std::cerr << ", PC " << failure->location.pc->value;
+          std::cerr << '\n' << native.str() << '\n';
+        }
+        test::Check(std::holds_alternative<PrintedClassTree>(printed));
+        test::Check(!std::get<PrintedClassTree>(printed).incomplete);
+        auto& single = std::get<ClassFieldBody::Body>(klass->instance_fields->source);
+        analysis::PrivateFieldId* first = nullptr;
+        for (auto& expression : single.tree.expressions) {
+          auto* definition = std::get_if<FieldDefinitionExpr>(&expression.expression);
+          auto* name = definition ? std::get_if<analysis::PrivateFieldId>(&definition->key) : nullptr;
+          if (!name) continue;
+          if (!first) {
+            first = name;
+            continue;
+          }
+          name->ordinal = first->ordinal;
+          std::ostringstream duplicate;
+          test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, duplicate, {}, {}, &globals)));
+          break;
+        }
+        std::cout << native.str() << '\n';
       }
       return 0;
     }
