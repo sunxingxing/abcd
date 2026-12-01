@@ -1867,6 +1867,17 @@ class OperandSelections {
     return graph_.ops[id.value].exceptional == ExceptionalCompletion::kMayThrow &&
         !corridors_.SameCatch(id, dispatch.value_or(call)) ? std::nullopt : argument;
   }
+  // Attribute a raw update to its already-proved source evaluation when
+  // that evaluation is inline. The corridor still visits the update and
+  // checks its exception dispatch at the original site.
+  OpId InlineEvaluationSite(OpId id) const {
+    if (plan_.operations[id.value].kind != EvaluationKind::kPostfixUpdate) return id;
+    const auto source = PostfixSource(graph_, plan_, id);
+    if (!source || PostfixUpdateOf(graph_, plan_, *source) != id ||
+        BeforeLogicalFusion(graph_, plan_, source->value).kind != EvaluationKind::kInline) return id;
+    return *source;
+  }
+
   struct CompletedCall { OpId call; WorkBlockId commit; EvaluationKind placement; };
   struct EagerSuffix { UseId input; OpId consumer; std::size_t events = 0; };
   void IndexEagerSuffixes(std::span<const std::optional<UseId>> last) {
@@ -1893,7 +1904,8 @@ class OperandSelections {
     if (eager_suffixes_.empty()) return;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step(); const auto& op = graph_.ops[i];
-      auto& suffix = eager_suffixes_[roots_[i].value];
+      const auto site = InlineEvaluationSite(OpId{static_cast<std::uint32_t>(i)});
+      auto& suffix = eager_suffixes_[roots_[site.value].value];
       if (suffix && op.life == ValueLife::kLive && !Pure(op)) ++suffix->events;
     }
   }
@@ -2121,8 +2133,8 @@ class OperandSelections {
     if (input.role != OperandRole::kCallee) return {};
     return std::get<OpId>(input.owner);
   }
-  OpId InlinePrefixOwner(OpId id) const {
-    const auto root = roots_[id.value];
+  OpId InlinePrefixOwner(OpId site) const {
+    const auto root = roots_[site.value];
     if (const auto call = CompletedReference(root)) return roots_[call->value];
     return root;
   }
@@ -2212,9 +2224,11 @@ class OperandSelections {
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         budget_.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
+        const auto site = InlineEvaluationSite(id);
+        const auto root = roots_[site.value];
         if (inline_root == id) inline_root.reset();
         else if (inline_root && (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]) &&
-                 InlinePrefixOwner(id) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
+                 InlinePrefixOwner(site) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
           if (const auto* field = CompletedFieldArgument(id, call); field && field->input < *limit) {
@@ -2268,7 +2282,7 @@ class OperandSelections {
             continue;
           }
         }
-        if (earlier_result && id != *earlier_result && roots_[id.value] != *earlier_result &&
+        if (earlier_result && id != *earlier_result && root != *earlier_result &&
             (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]))
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (id == chained_consumer) chained_consumer.reset();
@@ -2286,7 +2300,7 @@ class OperandSelections {
         // to the exact operand use. They must stay after the child value,
         // rather than becoming an unconditional predicate prefix.
         if (chained_consumer && !eager_suffixes_.empty()) {
-          const auto& suffix = eager_suffixes_[roots_[id.value].value];
+          const auto& suffix = eager_suffixes_[root.value];
           if (suffix && suffix->consumer == *chained_consumer) continue;
         }
         // Family receiver proof has discharged this check. Its VM anchor is
@@ -2302,7 +2316,6 @@ class OperandSelections {
         if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, dispatch)) return Refuse(call, CallRouteGate::kPrefixCatch, id);
         if (saved_root == id) saved_root.reset();
         else if (!saved_roots.empty()) {
-          const auto root = roots_[id.value];
           if (saved_root && root != *saved_root && !Pure(op))
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
           if (root != id && !Pure(op)) {
@@ -2356,7 +2369,7 @@ class OperandSelections {
           completed_argument = inner->commit;
           break;
         }
-        if (kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
+        if (site != id || kind == EvaluationKind::kInline || kind == EvaluationKind::kModuleGuard ||
             kind == EvaluationKind::kCellGuard) continue;
         if (earlier_result == id && earlier_argument && id != *earlier_argument) {
           const auto& link = earlier_links_[id.value];
@@ -2500,7 +2513,8 @@ class OperandSelections {
           completed_argument = field->commit;
           break;
         }
-        const auto root = roots_[id.value];
+        const auto site = InlineEvaluationSite(id);
+        const auto root = roots_[site.value];
         if (!eager_suffixes_.empty()) {
           const auto& suffix = eager_suffixes_[root.value];
           if (suffix && suffix->consumer == consumer && suffix->input > last) {
@@ -2591,9 +2605,10 @@ class OperandSelections {
         if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
           return Refuse(consumer, CallRouteGate::kLaterCatch, id);
         if (pending_argument) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-        if (IsLaterArgument(argument_inputs_[id.value], consumer, last) && !follows(*argument_inputs_[id.value]))
+        const auto input = argument_inputs_[site.value];
+        if (IsLaterArgument(input, consumer, last) && !follows(*input))
           return Refuse(consumer, CallRouteGate::kLaterEvent, id);
-        if (!OwnsLaterInput(id, consumer, last)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
+        if (!OwnsLaterInput(site, consumer, last)) return Refuse(consumer, CallRouteGate::kLaterEvent, id);
       }
       if (completed_argument) { at = *completed_argument; continue; }
       if (join) { at = *join; selected_join = true; continue; }
