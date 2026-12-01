@@ -76,6 +76,9 @@ struct PhasedControlFailure {
   // the control proof itself supplies the omission evidence.
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
+  // Present only for the file owner that can replay the same instructions
+  // with the proved caller-only dispatch projected out of the working body.
+  std::optional<std::uint64_t> caller_cleanup_work;
 };
 // A genuine earlier refusal, retained only as an omission alternative. It
 // never supplies a graph, grants a body, or weakens a later proof.
@@ -116,7 +119,8 @@ class PhasedBody {
       std::optional<std::uint16_t> sendable_class_slots = {},
       analysis::EntryFrameCount entry_frames = {},
       std::optional<abc::CodeOffset> generator_method_entry = {},
-      std::span<const analysis::PrivateFieldSite> private_fields = {});
+      std::span<const analysis::PrivateFieldSite> private_fields = {},
+      bool allow_caller_cleanup = false);
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(

@@ -11,6 +11,7 @@
 #include "../../../src/source/phase_corridor.h"
 #include "../../../src/source/for_in_events.h"
 #include "../../../src/source/exception_forwarding.h"
+#include "../../../src/source/caller_exit.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
 #include "abcd/abc/metadata_index.h"
@@ -408,6 +409,8 @@ void ForwardingPaths() {
   const auto graph = Import(Body(1, true, true, bytes), 0, 5);
   Check(Prove(graph).forwarding.size() == 1);
   const auto summary = std::get<ExceptionForwarding>(AnalyzeExceptionForwarding(graph));
+  SemanticBudget caller_budget;
+  Check(CallerExits(graph).AllLocalHandlersForward(caller_budget));
   Check(std::holds_alternative<ExceptionForwarding>(AnalyzeExceptionForwarding(graph, {SemanticBudget{}.bytes, summary.work})));
   Check(std::get<ForInFailure>(AnalyzeExceptionForwarding(graph, {SemanticBudget{}.bytes, summary.work - 1})).kind == ForInError::kWorkLimit);
   Check(std::get<ForInFailure>(AnalyzeExceptionForwarding(graph, {0})).kind == ForInError::kResourceLimit);
@@ -417,6 +420,8 @@ void ForwardingPaths() {
   returns[9] = static_cast<std::uint8_t>(abc::Opcode::kNOP);
   const auto ordinary = Import(Body(1, true, false, returns), 0, 5);
   Check(std::get<ForInFailure>(BuildForInPlan(ordinary)).kind == ForInError::kExceptionCorrespondence);
+  SemanticBudget return_budget;
+  Check(!CallerExits(ordinary).AllLocalHandlersForward(return_budget));
   // A normal cycle with a throwing alternative is not guaranteed to forward.
   auto cycle = bytes; cycle[8] = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8); cycle[9] = 252;
   const auto loops = Import(Body(1, true, false, cycle), 0, 5);
@@ -431,6 +436,8 @@ void ForwardingPaths() {
   const auto result = AnalyzeExceptionForwarding(effect);
   Check(std::holds_alternative<ExceptionForwarding>(result));
   Check(!std::get<ExceptionForwarding>(result).blocks[handler.value]);
+  SemanticBudget effect_budget;
+  Check(!CallerExits(effect).AllLocalHandlersForward(effect_budget));
 }
 
 void ForwardingFramePops(bool unequal) {

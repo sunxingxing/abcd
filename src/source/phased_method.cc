@@ -13,6 +13,7 @@
 #include "abcd/analysis/exception_captures.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/exception_modules.h"
+#include "caller_exit.h"
 #include "function_object.h"
 #include "for_of_emission.h"
 #include "for_of_evaluation.h"
@@ -535,7 +536,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface,
     LexicalBindingMode lexical_bindings, std::optional<std::uint16_t> sendable_class_slots,
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_method_entry,
-    std::span<const analysis::PrivateFieldSite> private_fields) {
+    std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -1150,7 +1151,22 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if (const auto* failure=std::get_if<ExceptionPlanFailure>(&planned_regions)) {
         std::optional<abc::CodeOffset> original, working;
         if(failure->exception_region){original=failure->exception_region->body_pc;working=failure->exception_region->working_body_pc;}
-        return PhasedControlFailure{Error::kRegion,*failure,context.Target(),original,working};
+        PhasedControlFailure stopped{Error::kRegion,*failure,context.Target(),original,working};
+        if (allow_caller_cleanup && failure->cause.kind == CatchRegionError::kNormalEntry &&
+            !conditional_binding_join && awaits.empty() && yields.empty()) {
+          // The original input already verified the actual frame pops and
+          // imported every live exception edge. Reuse it to prove caller
+          // propagation before the file owner changes the working dispatch.
+          auto grant = quota.Remaining();
+          try {
+            if (CallerExits(imported.graph).AllLocalHandlersForward(grant))
+              stopped.caller_cleanup_work = quota.Work() + (quota.Remaining().work - grant.work);
+          } catch (const ForInFailure& error) {
+            if (error.kind == ForInError::kWorkLimit) return Error::kWorkLimit;
+            if (error.kind == ForInError::kResourceLimit) return Error::kResourceLimit;
+          }
+        }
+        return stopped;
       }
       if(const auto* error=std::get_if<ExceptionPlanError>(&planned_regions))return PhaseError(*error,Error::kRegion);
       auto regions=std::get<ExceptionPlan>(std::move(planned_regions));

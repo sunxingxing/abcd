@@ -349,10 +349,33 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // File families retain the same Language-write premise in Locals below;
     // VerifyFamilyWrites must discharge every descendant store. The lower-level
     // standalone builder keeps Unknown, and no cell read becomes a snapshot.
-    auto analyzed = PhasedBody::Build(context, body, left, modules,
-        mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
-        analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-        carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry, private_fields);
+    const auto build_phases = [&](bool allow_caller_cleanup) {
+      return PhasedBody::Build(context, body, left, modules,
+          mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
+          analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
+          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry,
+          private_fields, allow_caller_cleanup);
+    };
+    auto analyzed = build_phases(true);
+    if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
+        failure && failure->caller_cleanup_work) {
+      step(*failure->caller_cleanup_work);
+      // Dispatch and catch reachability changed. Rebuild the affected phase
+      // and SSA facts from the working body; original instructions and PCs
+      // remain available for occurrence and ABI correspondence.
+      if (!original) {
+        const auto count = body.instructions.size();
+        admit(count, sizeof(abc::BodyInstruction));
+        step(count);
+        auto instructions = body.instructions;
+        admit(instructions.capacity() - count, sizeof(abc::BodyInstruction));
+        original.emplace(std::move(body));
+        body.instructions = std::move(instructions);
+      }
+      std::vector<abc::TryRegion>{}.swap(body.tries);
+      std::vector<abc::CatchHandler>{}.swap(body.handlers);
+      analyzed = build_phases(false);
+    }
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {
       failure->allocated_bytes += budget.bytes - left.bytes;
       failure->work += budget.work - left.work;
@@ -393,10 +416,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       admit(parameter_defaults->AllocatedBytes()); step(parameter_defaults->Work());
       auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual(left));
       admit(residual.allocated_bytes); step(residual.work); body = std::move(residual.body);
-      phases = Take<PhasedBody>(PhasedBody::Build(context, body, left, modules,
-          mode == InputCaptureMode::kConditional ? analysis::CapturedValues::kLanguage : analysis::CapturedValues::kReject,
-          analysis::ClosureWrites::kLanguage, awaits, source_pcs, yields, initialized, &entry_modules, patterns,
-          carry, iterator_surface, lexical_bindings, slot_count, entry_frames, generator_method_entry, private_fields));
+      phases = Take<PhasedBody>(build_phases(false));
       admit(phases.AllocatedBytes()); step(phases.Work());
     }
     const auto input = phases.TreeInput(body).input;
