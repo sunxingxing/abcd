@@ -64,6 +64,10 @@ bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPla
 // failed full evaluation replay, the original composition remains unmodified.
 bool TryResultSavedSelections(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
+// Extend an unresolved phased plan without replacing any sealed selection,
+// phi schedule, or snapshot correspondence.
+bool TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);

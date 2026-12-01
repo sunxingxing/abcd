@@ -14,6 +14,7 @@
 #include "logical_regions.h"
 #include "phase_corridor.h"
 #include "phase_predicate_prefix.h"
+#include "phi_copy_checks.h"
 #include <bit>
 #include <type_traits>
 #include "phased_selection_paths.h"
@@ -33,14 +34,14 @@ struct DiscardedPhaseOrder {
   bool value_started = false;
 
   DiscardedEvent Observe(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-      analysis::OpId id, analysis::OpId root, const auto& scalar_prefix) {
+      analysis::OpId id, analysis::OpId root, const auto& scalar_prefix, bool retained_copy_source = false) {
     const auto& parent = graph.ops[root.value];
     const auto placement = BeforeLogicalFusion(graph, plan, root.value);
     const bool ordered = HasOrderedEffect(graph.ops[id.value]);
     const bool discarded = placement.kind == EvaluationKind::kRoot &&
         !plan.argument_prefixes.Owns(root) && NormalDiscardedExpression(parent, placement) &&
         graph.values[parent.result->value].domain.IsLanguage();
-    if (!discarded) {
+    if (!discarded && !retained_copy_source) {
       if (!ordered) return DiscardedEvent::kOther;
       if (open) return DiscardedEvent::kInterleaved;
       // A retained scalar input is already a candidate for its test's
@@ -339,7 +340,38 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<OpId> phi_roots;
   RecoveryScratch arm_scratch(budget);
   std::pmr::vector<OpId> arm_effects(&arm_scratch);
+  std::pmr::vector<OpId> copy_sources(&arm_scratch);
   const bool expanded_prefix = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection;
+  const auto copy_arm_effects = [&](EdgeId edge, std::size_t first) {
+    if (first == arm_effects.size()) return true;
+    const auto& bundles = evaluation.phis->bundles;
+    const auto bundle = std::lower_bound(bundles.begin(), bundles.end(), IncomingKey{edge},
+        [&](const PhiBundle& item, const IncomingKey& key) {
+          budget.Step(); return IncomingLess(item.incoming, key);
+        });
+    RequireTree(bundle != bundles.end() && SameIncoming(bundle->incoming, IncomingKey{edge}),
+        TreeStructureError::kOwnership);
+    copy_sources.clear();
+    for (const auto& step : bundle->schedule.steps) {
+      budget.Step();
+      const auto* operand = std::get_if<ValueOperand>(&step.source);
+      if (!operand) continue;
+      const auto canonical = ResolveEvaluationOperand(evaluation, *operand);
+      const auto* value = std::get_if<ValueId>(&canonical);
+      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (result) copy_sources.push_back(result->op);
+    }
+    const auto less = [&](OpId a, OpId b) { budget.Step(); return a < b; };
+    std::sort(copy_sources.begin(), copy_sources.end(), less);
+    // Bind every moved root to an actual scheduled source. The snapshot
+    // executes before any parallel copy can overwrite a live destination.
+    for (const auto root : std::span{arm_effects}.subspan(first)) {
+      budget.Step();
+      if (!evaluation.operations[root.value].temporary ||
+          !std::binary_search(copy_sources.begin(), copy_sources.end(), root, less)) return false;
+    }
+    return true;
+  };
   const auto arm = [&](EdgeId entry, std::size_t first_incoming, bool nest,
                        std::vector<std::size_t>& prefixes) -> std::optional<Arm> {
     auto at = graph.edges[entry.value].target;
@@ -348,6 +380,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     bool from_join = false;
     bool pure = true;
     const auto first_effect = arm_effects.size();
+    const bool retained_copies = !nest && evaluation.retained_copy_arms;
+    bool retained_effect = false;
     DiscardedPhaseOrder discard_order;
     pending.clear();
     phi_roots.clear();
@@ -434,9 +468,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         budget.Step(); const OpId id{block.first_op.value + i}; const auto& op = graph.ops[id.value];
         if (op.life != ValueLife::kLive) continue;
         if (staged[id.value]) return {};
-        pure &= op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
-            op.exceptional == ExceptionalCompletion::kImpossible;
         const auto kind = evaluation.operations[id.value].kind;
+        const auto root = roots[id.value];
+        const auto value = graph.ops[root.value].result;
+        const bool retain = retained_copies && value &&
+            evaluation.operations[root.value].kind == EvaluationKind::kRoot &&
+            !evaluation.argument_prefixes.Owns(root) &&
+            HasRetainedEvaluationValue(graph, evaluation, *value);
+        pure &= retain || (op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
+            op.exceptional == ExceptionalCompletion::kImpossible);
         // The initialized-receiver proof has already discharged the guard.
         // Its source anchor does not interrupt a child predicate's prefix.
         if (discharged_receiver(id, kind)) continue;
@@ -451,14 +491,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
               op.exceptional != ExceptionalCompletion::kImpossible) return {};
           continue;
         }
-        const auto root = roots[id.value];
         if (expanded_prefix) {
-          switch (discard_order.Observe(graph, evaluation, id, root, [] { return false; })) {
+          switch (discard_order.Observe(graph, evaluation, id, root, [] { return false; }, retain)) {
             case DiscardedEvent::kOther: break;
             case DiscardedEvent::kInterleaved: return {};
             case DiscardedEvent::kRoot:
               if (!pending.empty() || expected_predicate || expected_producer) return {};
               arm_effects.push_back(root);
+              retained_effect |= retain;
               continue;
             case DiscardedEvent::kOperand: continue;
           }
@@ -517,9 +557,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* value = std::get_if<ValueId>(&use.operand);
         const auto* merged = std::get_if<ValueId>(&use.owner);
         if (!value || !merged) return {};
-        if (arm_effects.size() != first_effect && !producer) return {};
         if (copies[edge.value] > 1) {
           if (!pure || !pending.empty()) return {};
+          if (arm_effects.size() != first_effect && (!retained_effect || !copy_arm_effects(edge, first_effect)))
+            return {};
           // Every operation from this path has a placement in the existing
           // copy schedule. Other phi destinations can be live in any caller.
           for (const auto root : phi_roots) {
@@ -538,7 +579,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
             return Arm{at, edge, *result, *merged};
           return inert(at, edge);
         }
-        if (phi_roots.size() > 1) return {};
+        if (retained_effect || (arm_effects.size() != first_effect && !producer) || phi_roots.size() > 1) return {};
         if (producer) {
           // Phased graphs keep register copies; a verified alias of the
           // producer's result is the same value on this edge.
@@ -812,7 +853,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     // selection with discarded effects. General field/argument reachability
     // does not identify this first-use route or justify changing its placement.
     if ((!arm_effects.empty() || effect_count) &&
-        (region.copy_arms || uses[yes->merged.value] != leaves ||
+        ((region.copy_arms && effect_count) || uses[yes->merged.value] != leaves ||
          (!blocked_argument(region.merged) && !argument_dependency(region.merged, kRetainedArgument)))) return;
     if (!arm_effects.empty()) {
       budget.Array(region.arm_effects, arm_effects.size());

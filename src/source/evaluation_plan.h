@@ -319,6 +319,9 @@ struct EvaluationPlan {
   std::vector<PhaseSelectionOperand> phase_selections;
   PhasePrefixDomain phase_prefix_domain = PhasePrefixDomain::kPredicate;
   PhaseSelectionPlacement phase_selection_placement = PhaseSelectionPlacement::kExpression;
+  // A late selection can retain the original producers of a parallel copy
+  // arm. Keep that admission available to independent source replay.
+  bool retained_copy_arms = false;
   // Original phase-block indexed branch owners in checked forward value regions.
   std::vector<std::optional<PhaseSelectionControl>> phase_selection_controls;
   std::optional<abc::CodeOffset> invocation_end;

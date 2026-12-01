@@ -1069,7 +1069,13 @@ class OperandSelections {
     const bool split_catch = EvaluationMayThrow(graph_, plan_, callee) && !corridors_.SameCatch(callee, consumer);
     bool separate_stages = false;
     if (local_stage || split_catch) {
-      separate_stages = allow_separate_stages && execution == consumer &&
+      // A retained Reference may itself be an inline operand. Its invocation
+      // stage can stay inside it when the enclosing root has that same catch
+      // snapshot. The argument stage still belongs to the Reference's read.
+      separate_stages = allow_separate_stages &&
+          (execution == consumer ||
+           (plan_.retained_copy_arms && roots_[consumer.value] == execution &&
+            corridors_.SameCatch(consumer, execution))) &&
           StagedReference(region, consumer, input, callee, *result->commit, staged_operand);
       if (!separate_stages) {
         Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
@@ -2703,7 +2709,7 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
     else slot = value;
   };
   const auto place = [&](OpId op, OpEvaluation placement) {
-    if (publication) {
+    if (publication && plan.result_saved) {
       auto& original = plan.result_saved->original[op.value];
       // A slot already replaced by result composition retains that owner.
       Require(original == plan.operations[op.value]);
@@ -2983,6 +2989,27 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
   refresh_sealed(operands);
   return true;
 }
+static bool PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
+    std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, TreeCheckBudget& budget,
+    const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+  SelectionPublication publication(plan, budget, saved_count);
+  ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
+  ExceptionCopyEmission emission;
+  const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
+      EvaluationFlow::kPhased, for_of, exception_regions, &emission);
+  if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
+    budget.Step(*work);
+    budget.Admit(emission.AllocatedBytes(), 1);
+    plan.allocated_bytes -= plan.exception_emission.AllocatedBytes();
+    plan.exception_emission = std::move(emission);
+    publication.Accept();
+    plan.allocated_bytes += budget.ActiveBytes();
+    return true;
+  }
+  // A rejected complete replay does not report partial work.
+  budget.Step(budget.Remaining().work);
+  return false;
+}
 bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
   Require(plan.result_saved && plan.result_saved->selection_prefixes && budget.ActiveBytes() == 0);
@@ -3029,23 +3056,88 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   }
   if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
   budget.Release(budget.ActiveBytes() - retained);
-  SelectionPublication publication(plan, budget, saved_count);
-  ApplyPhaseSelections(graph, plan, std::move(operands), budget, &publication);
-  ExceptionCopyEmission emission;
-  const auto verified = VerifyEvaluationForFlow(graph, plan, budget.Remaining(),
-      EvaluationFlow::kPhased, for_of, exception_regions, &emission);
-  if (const auto* work = std::get_if<std::uint64_t>(&verified)) {
-    budget.Step(*work);
-    budget.Admit(emission.AllocatedBytes(), 1);
-    plan.allocated_bytes -= plan.exception_emission.AllocatedBytes();
-    plan.exception_emission = std::move(emission);
-    publication.Accept();
-    plan.allocated_bytes += budget.ActiveBytes();
-    return true;
+  return PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
+      for_of, exception_regions);
+}
+bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+    OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions) {
+  if (!plan.phis || plan.phase_prefix_domain != PhasePrefixDomain::kSelection ||
+      plan.exception_stage_domain != ExceptionStageDomain::kUniform ||
+      plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
+  // Most unresolved methods have no retained producer in any normal
+  // parallel copy bundle. Use the existing schedules before walking arms.
+  const bool has_copy_source = std::any_of(plan.phis->bundles.begin(), plan.phis->bundles.end(),
+      [&](const PhiBundle& bundle) {
+        budget.Step();
+        const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
+        if (!edge || bundle.schedule.steps.size() < 2 || graph.edges[edge->value].kind == FlowEdgeKind::kException)
+          return false;
+        return std::any_of(bundle.schedule.steps.begin(), bundle.schedule.steps.end(), [&](const CopyStep& step) {
+          budget.Step();
+          const auto* source = std::get_if<ValueOperand>(&step.source);
+          if (!source) return false;
+          const auto resolved = ResolveEvaluationOperand(plan, *source);
+          const auto* value = std::get_if<ValueId>(&resolved);
+          const auto* origin = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+          return origin && plan.operations[origin->op.value].kind == EvaluationKind::kRoot &&
+              HasRetainedEvaluationValue(graph, plan, *value);
+        });
+      });
+  if (!has_copy_source) return false;
+  Require(!plan.retained_copy_arms);
+  struct RetainedCopyPlacement {
+    bool& mode;
+    bool adopted = false;
+    ~RetainedCopyPlacement() { mode = adopted; }
+  } placement{plan.retained_copy_arms};
+  plan.retained_copy_arms = true;
+  std::vector<PhaseSelectionOperand> operands;
+  {
+    std::optional<ReferenceArguments> arguments;
+    const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
+    if (std::none_of(regions.begin(), regions.end(), [&](const SelectionRegion& region) {
+          budget.Step(); return region.copy_arms && !region.arm_effects.empty();
+        })) return false;
+    std::vector<std::optional<WorkBlockId>> joins;
+    for (const auto& row : plan.phase_selections) {
+      budget.Step(); if (!row.composed_join) continue;
+      budget.Array(joins, graph.uses.size());
+      IncludeSealedJoins(plan, joins, budget);
+      break;
+    }
+    OperandSelections proof(graph, plan, budget, regions);
+    operands = proof.CheckAll(regions, arguments, joins);
+    proof.Account();
   }
-  // A rejected complete replay does not report partial work.
-  budget.Step(budget.Remaining().work);
-  return false;
+  if (operands.size() <= plan.phase_selections.size()) return false;
+  auto sealed = plan.phase_selections.begin();
+  auto saved_count = plan.saved_selections.size();
+  auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
+  auto replaced = plan.phase_selections.capacity() * sizeof(PhaseSelectionOperand) +
+      plan.saved_selections.capacity() * sizeof(ValueId);
+  bool covers = false;
+  for (const auto& row : operands) {
+    budget.Step(row.prefix.size() + row.trailing.size() + row.condition_prefixes.size() +
+        row.ancestors.size() + row.operands.size() + 1);
+    retained += SelectionOperandBytes(row);
+    if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
+      if (*sealed != row) return false;
+      replaced += SelectionOperandBytes(*sealed++);
+      continue;
+    }
+    saved_count += row.saved;
+    if (!row.copy_arms) continue;
+    const auto* reference = row.StagedCall();
+    covers |= reference && reference->call == missing_call;
+  }
+  if (!covers || sealed != plan.phase_selections.end()) return false;
+  Require(replaced <= plan.allocated_bytes);
+  budget.Release(budget.ActiveBytes() - retained);
+  if (!PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
+      for_of, exception_regions)) return false;
+  plan.allocated_bytes -= replaced;
+  placement.adopted = true;
+  return true;
 }
 void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget) {
   Require(plan.phase_selection_placement != PhaseSelectionPlacement::kStatements || plan.phase_selections.empty());
