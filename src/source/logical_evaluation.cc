@@ -1006,6 +1006,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   const auto first = *index.selection_fields[route.front()->branch.value];
   if (!index.fields[first.value]) return {};
   const auto allocation = *index.object_roots[index.fields[first.value]->value];
+  // The retained array owns only its indexed definitions at the final
+  // commit. Its element expressions keep their independently proved
+  // selections. A later retained commit cannot publish an object route.
+  if (RetainedArrayAllocation(plan, allocation)) return {};
   const auto& group = index.groups[allocation.value];
   const auto definitions = std::span(index.group_fields).subspan(group.first_field, group.field_count);
   const auto allocations = std::span(index.group_objects).subspan(group.first_object, group.object_count);
