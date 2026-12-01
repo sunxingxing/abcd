@@ -15,19 +15,20 @@ struct SelectionRegion;
 class TreeBuilder;
 // Facts proved from the immutable plan before assembling syntax. Only the
 // synchronous builder can issue this handoff; the checker still proves the
-// actual AST independently. The view's charge transfers with its ownership.
+// actual AST independently. Storage charges transfer with the views.
 class TreeAssemblyFacts {
  public:
   [[nodiscard]] bool Matches(const analysis::ValueProgram&, const ControlPlan&,
       const EvaluationPlan&, const ExceptionTreeInput*) const;
   [[nodiscard]] std::span<const SelectionRegion> Selections() const;
   [[nodiscard]] ForOfEmissionView* TakeIteration();
+  [[nodiscard]] ForInEmissionView* TakeEnumeration();
   TreeAssemblyFacts(const TreeAssemblyFacts&) = delete;
  private:
   friend class TreeBuilder;
   TreeAssemblyFacts(const analysis::ValueProgram&, const ControlPlan&,
       const EvaluationPlan&, const ExceptionTreeInput*, std::span<const SelectionRegion>,
-      ForOfEmissionView*);
+      ForOfEmissionView*, ForInEmissionView*);
   const analysis::ValueProgram& graph_;
   const ControlPlan& control_;
   const EvaluationPlan& evaluation_;
@@ -37,6 +38,7 @@ class TreeAssemblyFacts {
   analysis::CfgRevision cfg_revision_;
   std::span<const SelectionRegion> selections_;
   ForOfEmissionView* iteration_;
+  ForInEmissionView* enumeration_;
 };
 // Reuse is confined to one synchronous construction: the builder has checked
 // this exact control input and has not modified it. Independent callers must

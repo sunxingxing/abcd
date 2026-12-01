@@ -181,7 +181,7 @@ class TreeBuilder {
         Fail(Error::kControl, ForInEvaluationFailure(graph_, *error), TreeObligation::kForInCorrespondence);
       }
       enumeration_ = std::get<ForInEmissionView>(std::move(projected));
-      Admit(enumeration_->allocated_bytes, 1); Step(enumeration_->work);
+      Admit(enumeration_->RetainedBytes(), 1); Step(enumeration_->work);
       const auto copies = VerifyForInCopyState(graph_, evaluation_, *enumeration_, {bytes_, work_});
       if (const auto* error = std::get_if<ForInFailure>(&copies)) {
         if (error->kind == ForInError::kResourceLimit) throw Error::kResourceLimit;
@@ -555,6 +555,7 @@ class TreeBuilder {
       auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_,
           {bytes_ + storage.bytes, work_}, TreeControlCheck::kReuseInBuild, &location, nullptr, nullptr, &assembly);
       iteration_.reset();
+      enumeration_.reset();
       if(const auto* e=std::get_if<TreeFlowError>(&checked)) {
         if(*e==TreeFlowError::kResourceLimit)throw Error::kResourceLimit;
         if(*e==TreeFlowError::kWorkLimit)throw Error::kWorkLimit;
@@ -593,12 +594,14 @@ class TreeBuilder {
   }
 
  private:
-  TreeAssemblyFacts AssemblyFacts(bool transfer_iteration = false) {
-    auto* view = transfer_iteration && iteration_ ? &*iteration_ : nullptr;
-    // The verifier immediately admits the existing reservation. Credit it
-    // only once all other assembly allocations and compaction have finished.
-    if (view) bytes_ += view->allocated_bytes;
-    return TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_, view};
+  TreeAssemblyFacts AssemblyFacts(bool transfer_protocols = false) {
+    auto* iteration = transfer_protocols && iteration_ ? &*iteration_ : nullptr;
+    auto* enumeration = transfer_protocols && enumeration_ ? &*enumeration_ : nullptr;
+    // The verifier admits the existing reservations before its own checks.
+    // Transfer them once assembly has finished using the exact same views.
+    if (iteration) bytes_ += iteration->allocated_bytes;
+    if (enumeration) bytes_ += enumeration->RetainedBytes();
+    return TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_, iteration, enumeration};
   }
   void CompactTreeStorage() {
     // After the last structural edit, references use stable IDs. Recover
@@ -2979,6 +2982,7 @@ class TreeBuilder {
         : VerifyTreeSemantics(graph_, control_, evaluation_, tree_, constants_,
               {bytes_ + storage->bytes, work_}, &semantic_failure, TreeControlCheck::kReuseInBuild, &assembly);
     iteration_.reset();
+    enumeration_.reset();
     auto* semantics = std::get_if<TreeSemantics>(&checked);
     if (!semantics) {
       const auto error = std::get<TreeSemanticError>(checked);
