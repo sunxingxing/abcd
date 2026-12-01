@@ -11,6 +11,33 @@
 
 namespace abcd::source {
 struct ExceptionTreeInput;
+struct SelectionRegion;
+class TreeBuilder;
+// Facts proved from the immutable plan before assembling syntax. Only the
+// synchronous builder can issue this handoff; the checker still proves the
+// actual AST independently. The view's charge transfers with its ownership.
+class TreeAssemblyFacts {
+ public:
+  [[nodiscard]] bool Matches(const analysis::ValueProgram&, const ControlPlan&,
+      const EvaluationPlan&, const ExceptionTreeInput*) const;
+  [[nodiscard]] std::span<const SelectionRegion> Selections() const;
+  [[nodiscard]] ForOfEmissionView* TakeIteration();
+  TreeAssemblyFacts(const TreeAssemblyFacts&) = delete;
+ private:
+  friend class TreeBuilder;
+  TreeAssemblyFacts(const analysis::ValueProgram&, const ControlPlan&,
+      const EvaluationPlan&, const ExceptionTreeInput*, std::span<const SelectionRegion>,
+      ForOfEmissionView*);
+  const analysis::ValueProgram& graph_;
+  const ControlPlan& control_;
+  const EvaluationPlan& evaluation_;
+  const ExceptionTreeInput* exceptions_;
+  const ForOfEvaluationPlan* iterator_plan_;
+  analysis::IrRevision value_revision_;
+  analysis::CfgRevision cfg_revision_;
+  std::span<const SelectionRegion> selections_;
+  ForOfEmissionView* iteration_;
+};
 // Reuse is confined to one synchronous construction: the builder has checked
 // this exact control input and has not modified it. Independent callers must
 // retain kFresh; this does not skip checking the tree or evaluation plan.
@@ -158,7 +185,8 @@ struct TreeFlow {
     const analysis::ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     analysis::SemanticBudget budget = {}, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
-    const CarriedExpressionCells* incoming = nullptr, TreeControlCheck control_check = TreeControlCheck::kFresh);
+    const CarriedExpressionCells* incoming = nullptr, TreeControlCheck control_check = TreeControlCheck::kFresh,
+    TreeAssemblyFacts* assembly = nullptr);
 // Checks the actual tree against freshly verified original exceptional control
 // and staged copies. Same expression/ABI limitations as normal flow above.
 // Exceptional indexing/traversal adds O(B + E + O + V + R + C) work/storage
@@ -169,6 +197,6 @@ struct TreeFlow {
     const EvaluationPlan& evaluation, const FunctionTree& tree,
     analysis::SemanticBudget budget = {},
     TreeControlCheck control_check = TreeControlCheck::kFresh, TreeLocation* failure_location = nullptr, TreeCensusFailure* census = nullptr,
-    const CarriedExpressionCells* incoming = nullptr);
+    const CarriedExpressionCells* incoming = nullptr, TreeAssemblyFacts* assembly = nullptr);
 }  // namespace abcd::source
 #endif

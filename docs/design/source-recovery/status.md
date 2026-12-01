@@ -5,6 +5,39 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f0975 树组装证据的移交（2026-12-01）
+
+- **首个失败事实。** 同一图和求值计划先供语法组装发现 4 个选择区域，随后
+  `FlowCheck` 再发现一次。`performDelayedUpdate`（`136292`）的校验构造器
+  可用额度由 319,259 降到 4,345 字节，再申请 15,872 字节时失败。复用该
+  结果后，独立 AST 控制与顺序验证通过，仍重复造出了 147,114 字节的迭代
+  发射视图，重复计 17,343 单位工作。
+- **共用机制。** 树组装方在同一同步调用内借用选择结果，并一次向校验器移交
+  发射视图及实际存活费用。核对原图和控制对象、IR/CFG 版本、求值和迭代计划、
+  方法体、异常路径及所有权。独立入口继续导出并验证自己的输入。AST 分支、
+  异常、复制和操作数仍独立校验。树持有最终节点后，组装操作数、绑定、调用和
+  临时索引已无消费者，销毁后返还实际容量，目标可回收 229,516 字节。
+- **等价和反例。** 23 项 Release 定向测试通过。原 `phased_decision_prefix_test`
+  的 271 行断言在相同库的三源文件基线中也失败；其编译夹具和其他条件路径
+  测试通过。原生 for-of、异常转移、循环外活跃值和嵌套用户异常覆盖复用；
+  移交后的视图和独立计算一致，删除原异常事件仍拒绝，变更实际树的反例保持拒绝。
+- **8 worker 对照。** 同范围 398 份已发布源码逐字节一致、记录状态一致。
+  保持类投影实现相同，六个外部文件合计少 751 次 `effect_order`，其中目标
+  732 → 662，其余 22 类阶段计数一致。目标 0.637 → 0.665 秒，峰值 RSS
+  158,810,112 → 162,217,984 字节，实际均启用 4 个 worker。
+- **后续。** 已越过 `OriginalFlow` 的基本图与操作快照，源流保留阶段先按
+  原节点分配 23,928 字节的 close 角色表，再投影到工作图时又请求同等容量，
+  当时只剩 18,956 字节。下一步用已有相位来源映射读取同一份角色表。记录
+  仍为 1 拒绝、3 仅结构；本轮未扩大到外部全量。
+
+[旧重复发现](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-syntax-ctor-trace.log) ·
+[视图移交](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-placement-transfer.log) ·
+[工作区与快照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-retire-assembly.log) ·
+[8 worker 配对](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-placement8-final-matched.log) ·
+[定向 CTest](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-placement-final-ctest.log) ·
+[已有断言的基线](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-phased-prefix-baseline.log) ·
+[下一处重复角色表](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/member136292-retained-flow-trace.log)
+
 ## 仓内动态语料 · 类成员安装共用效果顺序（2026-12-01）
 
 - **重复求解。** 成员重新发现、安装走廊和初始化器走廊各对同一原始值图
