@@ -652,7 +652,7 @@ int main(int argc, char** argv) {
       auto wrong_tree = tree;
       for (auto& expression : wrong_tree.expressions) {
         if (const auto* field = std::get_if<FieldDefinitionExpr>(&expression.expression)) {
-          expression.expression = AssignmentExpr{MemberTarget{field->receiver, field->name}, field->value};
+          expression.expression = AssignmentExpr{MemberTarget{field->receiver, std::get<NameId>(field->key)}, field->value};
           break;
         }
       }

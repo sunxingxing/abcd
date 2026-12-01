@@ -15,7 +15,7 @@ enum class PrivateFieldInitializationError : std::uint8_t {
 };
 struct PrivateFieldInitializationSite {
   abc::CodeOffset pc;
-  analysis::LexicalSlot slot;
+  analysis::LexicalAddress address;
 };
 using PrivateFieldLiteral = std::variant<analysis::SpecialValue, analysis::IntegerLiteral, analysis::Float64Bits>;
 struct PrivateFieldDeclaration {

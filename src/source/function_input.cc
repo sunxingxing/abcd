@@ -167,7 +167,8 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
       if (!klass) throw Error::kOwner;
       for (const auto& access : private_fields) {
         quota.Step();
-        if (*klass != std::pair{access.field.creator, access.field.creation})
+        if (access.action == analysis::PrivateFieldAction::kDefine ||
+            *klass != std::pair{access.field.creator, access.field.creation})
           throw Error::kOwner;
       }
     }

@@ -876,8 +876,9 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
   if (!instruction) return lifted;
   const auto* operation = std::get_if<PrivateNameOperation>(&instruction->operation);
   if (!operation) return Fail(SemanticError::kPrivateFieldPremise, site.offset);
-  const auto bind = [&](const auto* access, std::optional<abc::RegisterId> object = {}) -> InstructionLift {
-    if (!access || access->name.level != fact.address.depth.value || access->name.slot != fact.address.slot.value)
+  const auto bind = [&](std::uint16_t level, std::uint16_t slot,
+                        std::optional<abc::RegisterId> object) -> InstructionLift {
+    if (level != fact.address.depth.value || slot != fact.address.slot.value)
       return Fail(SemanticError::kPrivateFieldPremise, site.offset);
     // Refine identity only. Keep the raw operation's reads, write, effects
     // and throw state until the source destination proves compatible behavior.
@@ -886,13 +887,22 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
     return std::move(*instruction);
   };
   switch (fact.action) {
-    case PrivateFieldAction::kRead: return bind(std::get_if<PrivateLoad>(operation));
-    case PrivateFieldAction::kWrite: {
-      const auto* store = std::get_if<PrivateStore>(operation);
-      if (!store) return Fail(SemanticError::kPrivateFieldPremise, site.offset);
-      return bind(store, store->object);
-    }
-    case PrivateFieldAction::kHas: return bind(std::get_if<PrivateHas>(operation));
+    case PrivateFieldAction::kRead:
+      if (const auto* load = std::get_if<PrivateLoad>(operation))
+        return bind(load->name.level, load->name.slot, {});
+      break;
+    case PrivateFieldAction::kWrite:
+      if (const auto* store = std::get_if<PrivateStore>(operation))
+        return bind(store->name.level, store->name.slot, store->object);
+      break;
+    case PrivateFieldAction::kHas:
+      if (const auto* has = std::get_if<PrivateHas>(operation))
+        return bind(has->name.level, has->name.slot, {});
+      break;
+    case PrivateFieldAction::kDefine:
+      if (const auto* define = std::get_if<DefinePrivateProperty>(operation))
+        return bind(define->lexical_level, define->lexical_slot, define->object);
+      break;
   }
   return Fail(SemanticError::kPrivateFieldPremise, site.offset);
 }

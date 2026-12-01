@@ -84,6 +84,7 @@ std::variant<ValueOperands, OperandError> DescribeValueOperands(
           plan.write = Accumulator{};
           break;
         case PrivateFieldAction::kWrite:
+        case PrivateFieldAction::kDefine:
           if (!op.object) return false;
           Append(plan, OperandRole::kBase, *op.object);
           Append(plan, OperandRole::kStoredValue, Accumulator{});

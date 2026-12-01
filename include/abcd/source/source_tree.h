@@ -340,7 +340,13 @@ struct DataProperty {
 };
 // This operation is not [[Set]]. Only a field-definition destination may
 // print it; ordinary function expression output must refuse it.
-struct FieldDefinitionExpr { ExprId receiver; NameId name; ExprId value; };
+// Private names retain their class identity until the enclosing class owns
+// publication. A synthesized spelling is not a substitute for that identity.
+struct FieldDefinitionExpr {
+  ExprId receiver;
+  std::variant<NameId, analysis::PrivateFieldId> key;
+  ExprId value;
+};
 struct DynamicImportExpr { ExprId specifier; };
 struct HostIteratorExpr { IteratorHostOperation operation; ExprId operand; };
 struct HostReceiverCallExpr { ExprId callee, receiver; ArgumentRange arguments; };

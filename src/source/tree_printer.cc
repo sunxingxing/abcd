@@ -820,7 +820,9 @@ class TreePrinter {
           NameContext name;
           if (const auto* assignment = std::get_if<AssignmentExpr>(&expression); assignment && child == assignment->value) {
             if (const auto* target = std::get_if<SymbolTarget>(&assignment->target)) name = Tree().symbols[Initializers().Storage(target->symbol).value].name;
-          } else if (const auto* field = std::get_if<FieldDefinitionExpr>(&expression); field && child == field->value) name = field->name;
+          } else if (const auto* field = std::get_if<FieldDefinitionExpr>(&expression); field && child == field->value) {
+            if (const auto* key = std::get_if<NameId>(&field->key)) name = *key;
+          }
           else if (const auto* global = std::get_if<GlobalNameExpr>(&expression); global && global->value == child)
             name = global->name;
           push(child, name);
@@ -1511,7 +1513,9 @@ class TreePrinter {
     Push(ExpressionOperand{condition, {ExpressionGrammar::kConditionalTest}, {}, ExpressionObservation::kTruthiness, false, statement_start});
   }
   void Expression(const FieldDefinitionExpr& node) {
-    if (!StaticBody() || static_scope_) throw Error::kUnsupportedContext;
+    const auto* key = std::get_if<NameId>(&node.key);
+    // Standalone field printing has no proof of the private-name installation.
+    if (!StaticBody() || static_scope_ || !key) throw Error::kUnsupportedContext;
     // Only committed expression replacements can remove the explicit
     // receiver's storage. Native syntax supplies the remaining initialized this.
     auto projected = node.receiver;
@@ -1537,7 +1541,7 @@ class TreePrinter {
     if (!available) throw Error::kUnsupportedContext;
     if (projected != node.receiver || !receiver)
       Push(ProjectedExpression{node.receiver, written_, written_, GeneratedExtent::kBoundary, {}});
-    const auto& name = Tree().names[node.name.value];
+    const auto& name = Tree().names[key->value];
     if (!instance_fields_) Append("static ");
     if (static_field_types_) {
       // The pinned frontend records static slot descriptors in declaration
@@ -1577,7 +1581,7 @@ class TreePrinter {
       return;
     }
     Append(" = ");
-    Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}, node.name});
+    Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue}, *key});
   }
   void Expression(const AssignmentExpr& node, bool statement_start = false) {
     const auto* symbol = std::get_if<SymbolTarget>(&node.target);

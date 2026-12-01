@@ -1993,6 +1993,43 @@ void ReceiverFields() {
     Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(changed)));
   }
 }
+void PrivateReceiverFields() {
+  using namespace analysis;
+  constexpr PrivateFieldId id{{7}, {11}, 2};
+  for (const bool split : {false, true}) {
+    Fixture fixture;
+    fixture.Add(0, 0, 0, ValueFrameThis{}, true, {});
+    if (split) fixture.Add(0, 1, 1, ValueJump{}, false, {});
+    const auto field = fixture.Add(split ? 1 : 0, split ? 0 : 1, 2, ValuePrivateField{id, PrivateFieldAction::kDefine}, false,
+        {{OperandRole::kBase, ValueId{2}}, {OperandRole::kStoredValue, analysis::IntegerLiteral{42}}}, kWrite);
+    fixture.Add(split ? 1 : 0, split ? 1 : 2, 3, ValueReturn{}, false,
+        {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
+    fixture.graph.blocks = split ? std::vector<WorkBlock>{{{0}, 2, {0}, 1}, {{2}, 2, {1}, 0}} :
+        std::vector<WorkBlock>{{{0}, 3, {0}, 0}};
+    if (split) fixture.graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0}};
+    auto built = fixture.Build();
+    Check(std::holds_alternative<ConstructedFunction>(built));
+    const auto& tree = std::get<ConstructedFunction>(built).tree;
+    Check(std::holds_alternative<TreeSemantics>(fixture.Verify(tree)));
+    const auto expression = std::get<ExprId>(tree.operations[field.value].node);
+    const auto* definition = std::get_if<FieldDefinitionExpr>(&tree.expressions[expression.value].expression);
+    Check(definition && std::get<PrivateFieldId>(definition->key) == id);
+    auto changed = tree;
+    changed.expressions[expression.value].expression = PrivateFieldExpr{
+        id, PrivateFieldAction::kWrite, definition->receiver, definition->value};
+    Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(changed)));
+    changed = tree;
+    auto wrong_key = *definition;
+    wrong_key.key = PrivateFieldId{id.creator, id.creation, 3};
+    changed.expressions[expression.value].expression = wrong_key;
+    Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(changed)));
+    changed = tree;
+    changed.expressions[definition->receiver.value].expression = SymbolExpr{tree.parameters[0].symbol};
+    Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(changed)));
+    std::ostringstream standalone;
+    Check(std::get<TreePrintFailure>(PrintFunctionTree(tree, standalone)) == TreePrintError::kUnsupportedContext);
+  }
+}
 void DebuggerTree() {
   using namespace analysis;
   Fixture fixture;
@@ -2477,6 +2514,7 @@ int main(int argc,char** argv) {
   RetainedReceiverTrees();
   RetainedReceiverBranches();
   ReceiverFields();
+  PrivateReceiverFields();
   SuperTree();
   ConstructorGuardAnchors();
   DerivedEntryValue();

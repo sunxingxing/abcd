@@ -74,6 +74,7 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
       switch (op.action) {
         case analysis::PrivateFieldAction::kRead:
         case analysis::PrivateFieldAction::kHas: return EvaluationShape{kNamedRead, true};
+        case analysis::PrivateFieldAction::kDefine: return EvaluationShape{kNamedWrite, false};
         case analysis::PrivateFieldAction::kWrite: {
           EvaluationShape shape{kNamedWrite, false};
           shape.stored_value = StoredValuePlacement::kMaterialize;

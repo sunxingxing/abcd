@@ -464,7 +464,10 @@ class StructureCheck {
             expression.stored_value.has_value() == (expression.action == analysis::PrivateFieldAction::kWrite),
             Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) {
-        RequireTree(expression.name.value < tree_.names.size(), Error::kName);
+        if (const auto* name = std::get_if<NameId>(&expression.key))
+          RequireTree(name->value < tree_.names.size(), Error::kName);
+        else
+          RequireTree(tree_.strictness == Strictness::kStrict, Error::kUnsupportedSyntax);
         // The receiver may be the original read's retained binding. Common
         // operand correspondence proves its identity; structure must not force
         // a new inline this read. Native field publication closes its context.

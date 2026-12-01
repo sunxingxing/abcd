@@ -213,7 +213,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       if (!root) return FieldError::kReceiver;
       if (!detail::IsEntryRegister(ssa->Values()[root->value],*frame.this_value))
         return FieldError::kReceiver;
-      result.sites.push_back({instruction.pc, {field->lexical_slot}});
+      result.sites.push_back({instruction.pc, {{field->lexical_level}, {field->lexical_slot}}});
     }
     if (result.sites.empty()) return FieldError::kBinding;
 

@@ -866,6 +866,16 @@ class OperandCheck {
           InputAt(0, assignment.value);
           Store(expression,target->symbol,assignment.value,input(0));
         } else if constexpr (std::is_same_v<T, analysis::ValuePrivateField>) {
+          if (operation.action == analysis::PrivateFieldAction::kDefine) {
+            const auto& field = Node<FieldDefinitionExpr>(expression);
+            RequireMeaning(IsReceiverField(graph_, op, evaluation_.aliases), Error::kOperand);
+            const auto* key = std::get_if<analysis::PrivateFieldId>(&field.key);
+            RequireMeaning(key && *key == operation.field, Error::kOperator);
+            original_.operations[i].intrinsic_expression = expression;
+            InputAt(0, field.receiver);
+            InputAt(1, field.value);
+            return;
+          }
           const auto& access = Node<PrivateFieldExpr>(expression);
           RequireMeaning(access.field == operation.field && access.action == operation.action &&
               access.stored_value.has_value() == (operation.action == analysis::PrivateFieldAction::kWrite),
@@ -995,7 +1005,8 @@ class OperandCheck {
             const auto& field = Node<FieldDefinitionExpr>(expression);
             original_.operations[i].intrinsic_expression=expression;
             const auto* name = std::get_if<NameId>(&constants_.operations[i]);
-            RequireMeaning(name && field.name == *name, Error::kConstant);
+            const auto* key = std::get_if<NameId>(&field.key);
+            RequireMeaning(name && key && *name == *key, Error::kConstant);
             InputAt(0, field.receiver); InputAt(1, field.value);
             return;
           }

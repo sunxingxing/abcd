@@ -308,14 +308,19 @@ int main() {
     append(method, receiver);
     const auto get_pc = append(method, read);
     const auto set_pc = append(method, store);
+    const auto define_pc = append(method, define);
     append(method, receiver);
     const auto has_pc = append(method, test);
     append(method, returned);
     const PrivateFieldId field{{300}, {17}, 2};
     const LexicalAddress address{{loaded.name.level}, {loaded.name.slot}};
+    const auto definition = std::get<DefinePrivateProperty>(LiftDefineInstruction(define, frame.registers));
+    const LexicalAddress defined_address{{definition.lexical_level}, {definition.lexical_slot}};
+    const PrivateFieldId defined_field{field.creator, field.creation, 1};
     const std::array sites{
         PrivateFieldSite{get_pc, address, field, PrivateFieldAction::kRead},
         PrivateFieldSite{set_pc, address, field, PrivateFieldAction::kWrite},
+        PrivateFieldSite{define_pc, defined_address, defined_field, PrivateFieldAction::kDefine},
         PrivateFieldSite{has_pc, address, field, PrivateFieldAction::kHas}};
     const auto absence = std::get<SemanticFailure>(BuildSemanticMethod(method, profile, frame.registers));
     Check(absence.kind == SemanticError::kUnprovedPrivateName && absence.pc == get_pc);
@@ -324,22 +329,23 @@ int main() {
     auto graph = std::get<ValueProgram>(ImportNormalValues(method, bound, proof, frame));
     Check(!VerifyImportedValues(graph, bound, proof, frame));
     const auto check_graph = [&](const ValueProgram& graph) {
-      const std::array at{1U, 2U, 4U};
+      const std::array at{1U, 2U, 3U, 5U};
       for (std::size_t i = 0; i < sites.size(); ++i) {
         const auto& op = graph.ops[at[i]];
-        Check(std::get<ValuePrivateField>(op.operation) == ValuePrivateField{field, sites[i].action});
+        Check(std::get<ValuePrivateField>(op.operation) == ValuePrivateField{sites[i].field, sites[i].action});
         const auto raw = std::get<SemanticInstruction>(LiftSemanticInstruction(method.instructions[at[i]],
             profile, frame.registers, &frame, PrivateNameUse::kObserve));
         Check(op.normal == raw.effects.normal && op.before_throw == raw.effects.before_throw &&
               op.exceptional == raw.effects.exceptional && op.exception_cause == raw.effects.exception_cause);
-        Check(op.use_count == (i == 1 ? 2U : 1U) && op.result.has_value() == (i != 1));
+        const bool writes = i == 1 || i == 2;
+        Check(op.use_count == (writes ? 2U : 1U) && op.result.has_value() == !writes);
         Check(graph.uses[op.first_use.value].role == OperandRole::kBase);
-        if (i == 1) {
+        if (writes) {
           Check(graph.uses[op.first_use.value + 1].role == OperandRole::kStoredValue);
           Check(std::get<ValueId>(graph.uses[op.first_use.value + 1].operand) == *graph.ops[1].result);
         }
       }
-      Check(graph.values[graph.ops[4].result->value].domain == ValueKinds::Boolean());
+      Check(graph.values[graph.ops[at.back()].result->value].domain == ValueKinds::Boolean());
     };
     check_graph(graph);
     auto altered = sites;
@@ -354,16 +360,22 @@ int main() {
     altered[0].action = PrivateFieldAction::kHas;
     rejected(altered, get_pc);
     altered = sites;
+    altered[2].action = PrivateFieldAction::kWrite;
+    rejected(altered, define_pc);
+    altered = sites;
+    ++altered[2].address.depth.value;
+    rejected(altered, define_pc);
+    altered = sites;
     altered[0].pc = {};
     rejected(altered, {});
-    rejected(std::array{sites[0], sites[0], sites[1], sites[2]}, get_pc);
+    rejected(std::array{sites[0], sites[0], sites[1], sites[2], sites[3]}, get_pc);
     const PrivateFieldSite unused{{has_pc.value + test.size + returned.size}, address, field, PrivateFieldAction::kHas};
-    rejected(std::array{sites[0], sites[1], sites[2], unused}, unused.pc);
-    ++std::get<ValuePrivateField>(graph.ops[1].operation).field.ordinal;
+    rejected(std::array{sites[0], sites[1], sites[2], sites[3], unused}, unused.pc);
+    std::get<ValuePrivateField>(graph.ops[3].operation).action = PrivateFieldAction::kWrite;
     Check(VerifyImportedValues(graph, bound, proof, frame).has_value());
 
     const auto handler = append(method, returned);
-    method.tries.push_back({get_pc, std::uint32_t{read.size} + store.size, 0, 1});
+    method.tries.push_back({get_pc, std::uint32_t{read.size} + store.size + define.size, 0, 1});
     method.handlers.push_back({{}, handler, returned.size});
     const auto phases = std::get<ExceptionFlow>(BuildExceptionFlow(method, profile, frame.registers,
         {}, {}, &frame, {}, {}, PrivateNameUse::kRejectUnproved, nullptr, sites));
@@ -382,10 +394,10 @@ int main() {
     const PhasedValueInput phase_input{phases, ssa, environments, values, inputs, frame};
     const auto imported = std::get<ImportedPhases>(BuildPhasedValues(phase_input));
     check_graph(imported.graph);
-    const auto throwing = phases.nodes[phase_at(phases, set_pc).value].exception;
+    const auto throwing = phases.nodes[phase_at(phases, define_pc).value].exception;
     Check(throwing && throwing->target && throwing->target->handler_pc == handler);
     auto wrong_phase = imported.graph;
-    ++std::get<ValuePrivateField>(wrong_phase.ops[1].operation).field.ordinal;
+    std::get<ValuePrivateField>(wrong_phase.ops[3].operation).action = PrivateFieldAction::kWrite;
     Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(wrong_phase, phase_input)));
   }
   {

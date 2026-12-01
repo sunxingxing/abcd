@@ -40,7 +40,8 @@ std::variant<ValueRule, ScalarError> DescribeRegisterValue(
       switch (operation.action) {
         case PrivateFieldAction::kRead: return ValueRule{ValueRuleKind::kLanguageOperation, {}};
         case PrivateFieldAction::kHas: return ValueRule{ValueRuleKind::kFixed, ValueKinds::Boolean()};
-        case PrivateFieldAction::kWrite: return ScalarError::kMalformedInstruction;
+        case PrivateFieldAction::kWrite:
+        case PrivateFieldAction::kDefine: return ScalarError::kMalformedInstruction;
       }
       return ScalarError::kMalformedInstruction;
     } else if constexpr (std::is_same_v<T, AsyncEnter> ||
