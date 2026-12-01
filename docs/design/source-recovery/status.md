@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 连续选择进入同一个成员实参（2026-12-01）
+
+- **首个失败事实。** `f0994/68376 UPInstalmentItem` 的方法 `68905` 在
+  PC 93 读取 `Flex.border`，先后计算两个可选链的结果，然后严格比较，
+  在 PC 205 定义对象的颜色字段，PC 212 用原接收者调用。第一个选择值跨过
+  第二个选择才被读取。引用祖先索引在比较的外层分支停止，遗漏该分支已经
+  发现的结果 φ，先前选择因此无法纳入调用的原求值区间。
+- **共用机制。** 普通 `IndexSelections` 把已经发现的完整选择结果交给
+  `ReferenceArguments` 的原 def-use 祖先求解。它继续使用原唯一活观察
+  和已有字面量所有权。未完成的 φ、同一 φ 内部的子分支及循环依赖无额外
+  候选归属。后续 `Domain` 分别验证全部选择区间、成员读取及接收者、实参
+  效果和顺序。成员读取前已完成的选择仍留在原处。没有新图、复制、新路线或重试。
+- **等价与反例。** SDK O0/O2 的 18 个独立变体恢复，覆盖标量实参、成员计算键、
+  对象/数组、闭包和前后字段。没有外层条件、只有一个可选值或没有成员引用的
+  8 个对照原源码逐字节一致。正式行为回归另覆盖 API18/24、在 callee 读取前
+  完成第一个选择、空值、getter 替换 callee、不可调用的成员值及逐事件抛错。
+  测试的 1/16/50/100/200/201/400 组选择全完整，400 组隔离探针约
+  0.248 秒、峰值 RSS 82,296,832 字节。真实 `Flex.border` 输出片段对照
+  原指令顺序通过 166 组行为，Node 语法检查通过。真实整文件的 SDK 临时副本
+  仅对一个同名导出去掉引号，四种编译配置通过。未执行完整 HarmonyOS 界面。
+- **正式 8 worker 对照。** 基线 `f4464ca0`，二进制与 `7562ffed`
+  一致。87 条中仅目标记录改变，完整 77 → 78、9 条仅结构、拒绝 1 → 0。
+  原 77 份源码逐字节一致。其余 86 条的 23 阶段调用/验证次数一致。
+  新增 23 次投影图完全归因于新恢复的记录，关闭入口、关闭求解与完成端口
+  不变。墙钟 0.403 → 0.395 秒、峰值 RSS 56,655,872 → 55,246,848 字节。
+  新文件 5,339 字节，SHA-256 为
+  `2a14dfeb8e458368d5da5f9dcaddc150961268113132b33b9fa197f4222d0608`。
+  六个旧文件的 454 份源码逐字节一致。同类独立文件 `f0997/68583`
+  同样转完整，另 77 份旧源码未变。11 项 Release 定向测试全过。
+- **后续顺序。** `f0995` 的第一条未完整记录为 `21923 DbHelper`，
+  `queryRcsGroupInfo`（`23485`）在操作数语义验证报 `kOperand`。
+  同文件的 `38272` 已有部分源码，缺口为 `EnvironmentRenewalError`。
+
+[原指令](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0994-68905-instructions.log) ·
+[原归属跟踪](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0994-68376-logical8-trace.log) ·
+[编译行为回归](../../../tests/integration/short_circuit_reference_prefix.mjs) ·
+[8 worker 配对与归因](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0994-branch-final-pair.json) ·
+[旧样本对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0994-branch-final-targets.json) ·
+[真实行为对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0994-branch-final-real.log) ·
+[正式回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0994-branch-final-ctest.log)
+
 ## 仓内动态语料 · 并行复制前求值的候选与回归（2026-12-01）
 
 - **首个失败事实。** record `1655256` 的 `getAllMainHelp`（方法

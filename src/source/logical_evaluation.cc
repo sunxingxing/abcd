@@ -473,7 +473,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     while(count){budget.Step();const auto id=header_path[--count];index.headers[id.value]=header;terminals[id.value]=terminal;header_state[id.value]=2;}
   }
   }
-  const ReferenceArguments references(graph, plan, budget);
+  const ReferenceArguments references(graph, plan, budget, {}, ReferenceArgumentCalls::kUnplaced, regions);
   std::vector<std::uint8_t> array_calls;
   if (const auto* arrays = ArrayInitializations(plan); arrays && !regions.empty()) {
     budget.Array(index.array_inputs, graph.ops.size());

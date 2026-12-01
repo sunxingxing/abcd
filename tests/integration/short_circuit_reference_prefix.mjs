@@ -527,7 +527,100 @@ async function checkPostfixReferenceArguments() {
   }
 }
 
+const leftSelection = 'left.node?.group?.id';
+const rightSelection = 'right.node?.id';
+const predicate = `${leftSelection} === ${rightSelection}`;
+const payload = `${predicate} ? left.yes : right.no`;
+const sequentialSelections = [
+  {name: 'scalar-condition', result: `target.emit(${payload})`},
+  {name: 'object-condition', result: `target.emit({alignment: ${payload}})`},
+  {name: 'array-condition', result: `target.emit([${payload}])`},
+  {name: 'nested-object-condition', result: `target[target.key()]({first: left.leading,
+      nested: {alignment: ${payload}}, tail: right.tail})`},
+  {name: 'deferred-condition', result: `() => target.emit({alignment: ${payload}})`, deferred: true},
+  {name: 'precomputed-left', prefix: `const first = ${leftSelection};`,
+    result: `target.emit({alignment: first === ${rightSelection} ? left.yes : right.no})`},
+  {name: 'without-outer-condition', result: `target.emit(${predicate})`},
+];
+
+function observeSequentialSelections(run, leftState, rightState, missing, fault, deferred) {
+  const trace = [];
+  const abrupt = Error('selected type');
+  const step = event => { trace.push(event); if (fault === event) throw abrupt; };
+  const target = {key() { step('key'); return 'emit'; }};
+  const leftNode = {get group() {
+    step('left group');
+    if (leftState === 1) return missing;
+    return {get id() { step('left id'); return leftState === 2 ? 0 : 1; }};
+  }};
+  const left = {
+    get node() {
+      step('left node');
+      Object.defineProperty(target, 'emit', {value(value) {
+        assert.equal(this, target);
+        step('replacement');
+        return value;
+      }});
+      return leftState === 0 ? missing : leftNode;
+    },
+    get leading() { step('first field'); return 42; },
+    get yes() { step('yes'); return 'yes'; },
+  };
+  const right = {
+    get node() {
+      step('right node');
+      return rightState === 0 ? missing : {get id() { step('right id'); return rightState === 1 ? 0 : 1; }};
+    },
+    get tail() { step('last field'); return 13; },
+    get no() { step('no'); return 'no'; },
+  };
+  Object.defineProperty(target, 'emit', {configurable: true, get() {
+    step('callee');
+    if (fault === 'noncallable') return 7;
+    return function (value) {
+      assert.equal(this, target);
+      step('call');
+      return value;
+    };
+  }});
+  try {
+    const value = run(target, left, right);
+    return {trace, result: deferred ? value() : value};
+  } catch (error) {
+    if (error !== abrupt && !(error instanceof TypeError)) throw error;
+    return {trace, error: error === abrupt ? 'selected' : error.name};
+  }
+}
+
+async function checkSequentialSelections() {
+  for (const {name, result, prefix = '', deferred} of sequentialSelections) {
+    const code = `export function run(target, left, right) { ${prefix} return ${result}; }\n`;
+    const input = join(root, `sequential-selections-${name}.js`);
+    writeFileSync(input, code);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const output = join(root, `sequential-selections-${name}-${api}-O${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const l of [0, 1, 2, 3]) for (const r of [0, 1, 2]) for (const missing of [null, undefined]) {
+        const expected = observeSequentialSelections(original, l, r, missing, undefined, deferred);
+        for (const fault of [undefined, 'noncallable', ...new Set(expected.trace)])
+          assert.deepEqual(observeSequentialSelections(run, l, r, missing, fault, deferred),
+            observeSequentialSelections(original, l, r, missing, fault, deferred),
+            `${output}/${l}/${r}/${missing}/${fault}`);
+      }
+    }
+  }
+}
+
 try {
+  await checkSequentialSelections();
   await checkPostfixReferenceArguments();
   await checkSharedArmLiterals();
   for (const form of ['retained-nested', 'retained', 'concat', 'direct'])
