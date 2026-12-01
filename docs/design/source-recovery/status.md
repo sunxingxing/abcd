@@ -5,6 +5,34 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · yocto-queue 捕获成员正文（2026-12-01）
+
+- **首个缺失事实。** 普通私有成员验证只接受封闭输入，record `98993` 的
+  `enqueue`（方法 99353）因此无法消费此前已证的 `$local1`。其捕获读取在
+  PC 0，PC 4 有原 TDZ 守卫。
+- **共用机制。** 前缀建树并完成对应后，按同一文件、原创建者、创建点及
+  `IncomingCell` 匹配前缀符号。普通值流以现有捕获域核对每处守卫读取，
+  正文复用既有控制、树及 ABI 校验。未证明的捕获、写入和带真实异常处理的
+  捕获成员继续省略正文。标记的部分源码恢复包括 `new $local1($arg0)`、
+  空队列和非空队列两条链接路径及原大小更新。
+- **等价与反例。** O0/O2 夹具覆盖缓冲成员、独立的计算键访问器、创建后写入和
+  分支写入合流。正例用实际输出的声明和正文重编，在 Node 核对读值与异常，
+  6 项定向 Release CTest 通过。
+  使用真实样本的前缀、字段、计算键及全部成员正文重编后，Ark Previewer
+  O0/O2 各通过原 Queue 夹具和 106 个扩展跟踪项。新增观测包括入队前后队列、
+  大小强制转换、转换抛错、多个接收者及错误接收者。
+- **配对和边界。** 257 条记录仍为 245 完整、11 仅结构、1 部分。
+  245 份原完整源码逐字节不变，两种并发的 246 份源码及阶段计数一致。
+  新通过的正文增加一次求值、树构建及树校验和三次原有源码投影；关闭及端口
+  求解次数未变。构建含同时验证的表达式存储调整。1/8 worker 用时
+  2.301/1.260 秒，峰值 RSS 47,890,432/65,175,552 字节。
+  完整记录仍待证明原位置的类创建、计算键转换和成员安装。
+
+[设计](private-names.md#模块入口的部分发布) ·
+[部分源码](../../../artifacts/decompile/repo-dynamic-097-captured-member-final/1/sources/yocto-queue/index.mjs) ·
+[配对计数](../../../artifacts/decompile/repo-dynamic-097-captured-member-final/compare.txt) ·
+[Ark 差分](../../../artifacts/decompile/repo-dynamic-097-captured-member-final/ark-captured-member-compare.json)
+
 ## 仓内动态语料 · yocto-queue 的外层捕获与前缀绑定（2026-12-01）
 
 - **首个缺失事实。** record `98993` 的截断工作图保留了 PC 42 的外层 `Node`

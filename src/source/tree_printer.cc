@@ -287,7 +287,8 @@ class TreePrinter {
     const bool raw_generator = Tree().generator_method_entry.has_value();
     if (!member || (private_fields_.empty() ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
         (!native_generator && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
-        Tree().strictness != Strictness::kStrict || Tree().self || Tree().capture_scope || !Tree().captures.empty())
+        Tree().strictness != Strictness::kStrict || Tree().self ||
+        (private_fields_.empty() && (Tree().capture_scope || !Tree().captures.empty())))
       throw Error::kUnsupportedContext;
     if (raw_generator) {
       if (private_fields_.empty() || !member->MayHavePrivateGeneratorBody() || !Original())

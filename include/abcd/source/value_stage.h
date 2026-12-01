@@ -7,6 +7,7 @@
 
 namespace abcd::source {
 class FunctionContext;
+struct PrefixCaptureBinding;
 struct ValueMethod {
   MethodRouteReceipt receipt;
   std::optional<analysis::ValueProgram> graph;
@@ -21,6 +22,7 @@ struct ValueMethod {
     RouteInputIdentity identity, abc::EntityOffset method,
     abc::EntityOffset record, const abc::MethodBody& body,
     const abc::FrameLayout& frame, analysis::SemanticBudget budget = {},
-    const FunctionContext* owner = nullptr, std::span<const analysis::PrivateFieldSite> private_fields = {});
+    const FunctionContext* owner = nullptr, std::span<const analysis::PrivateFieldSite> private_fields = {},
+    std::span<const PrefixCaptureBinding> prefix_captures = {});
 }  // namespace abcd::source
 #endif
