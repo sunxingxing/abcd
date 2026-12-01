@@ -6061,6 +6061,18 @@ locals must either refuse without publishing source or pass the runtime oracle.
 Native planning retains reordered arena IDs, 200/201/geometric scales and exact
 resource bounds. General cross-field value representation remains unfinished.
 
+The selected nullish projection may retire its reference-forming private store
+when the completed RHS already executes in a native field. Reuse the final
+flow's normal PutValue and closed storage facts, and the nullish projection's
+occurrence ownership. An omitted guard read releases its name demand only for
+that selected guard. A live read, another write, a capture, a staged snapshot or
+a named creation keeps the binding. The original RHS still supplies the same
+value at the same occurrence. A detached optional call retains GetValue even
+if the RHS is a member, and the native field retains its own DefineField
+commit. This rule cannot carry a Phi assigned by earlier statements across a
+class-element boundary. Fixtures distinguish that remaining representation gap
+from reference formation within the field.
+
 ## Common values after optional effects
 
 Nullish statement meanings distinguish the guarded operation from a value read

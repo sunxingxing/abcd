@@ -350,8 +350,10 @@ class Initializers {
     }
     PublishScopeUses(CurrentFlow());
     AnalyzeExpressions();
+    const auto& flow = CurrentFlow();
     plan_.normal_stores = std::move(CurrentFacts().projection->expressions.normal_stores);
     plan_.evaluations = std::move(CurrentFacts().projection->expressions.evaluations);
+    RetireFieldGuardStorage(flow);
     return Finish();
   }
  private:
@@ -2210,6 +2212,88 @@ class Initializers {
       }
     }
   }
+  void RetireFieldGuardStorage(const RecoveryFlow& flow) {
+    if (!has_field_definitions_ || nullish_.projections.empty()) return;
+    struct Save {
+      ExprId guard, store, value;
+      StmtId field, declaration;
+      bool retained = false;
+    };
+    std::vector<std::optional<Save>> saves;
+    for (std::size_t i = 0; i < nullish_.projections.size(); ++i) {
+      budget_.Step();
+      if (!nullish_.projections[i]) continue;
+      const ExprId guard{static_cast<std::uint32_t>(i)};
+      const auto store = nullish_.Base(tree_, guard);
+      if (!plan_.normal_stores[store.value] || nullish_.Omission(guard) || nullish_.Omission(store)) continue;
+      const auto owner = flow.expression_owners[guard.value];
+      if (!owner || owner != flow.expression_owners[store.value]) continue;
+      const auto* statement = std::get_if<ExpressionStmt>(&tree_.statements[owner->value].statement);
+      if (!statement || !std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[statement->expression.value].expression)) continue;
+      const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[store.value].expression);
+      const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+      if (!target || plan_.Storage(target->symbol) != target->symbol) continue;
+      const auto binding = target->symbol.value;
+      const auto& scope = plan_.scope_uses[binding];
+      const auto& use = uses_[binding];
+      if (!scope.private_temporary || !scope.declaration || scope.unlocated ||
+          use.escaped || use.outside_body || use.named_creation || use.RetainsStorage()) continue;
+      if (saves.empty()) budget_.Array(saves, tree_.symbols.size());
+      auto& save = saves[binding];
+      if (save) save->retained = true;
+      else save = Save{guard, store, assignment->value, *owner, *scope.declaration};
+    }
+    if (saves.empty()) return;
+    // The flow deliberately keeps the original null/undefined control and
+    // its reads. Only the selected guard may remove those name observations.
+    // The completed RHS stays at its original occurrence and lexical scope.
+    for (std::size_t i = 0; i < tree_.symbols.size(); ++i) {
+      budget_.Step();
+      const SymbolId binding{static_cast<std::uint32_t>(i)};
+      const auto storage = plan_.Storage(binding);
+      if (storage != binding && saves[storage.value]) saves[storage.value]->retained = true;
+    }
+    for (const auto& reference : flow.references) {
+      budget_.Step();
+      auto& save = saves[reference.binding.value];
+      if (!save || save->retained) continue;
+      if (reference.kind == FlowReferenceKind::kWrite) {
+        save->retained = reference.site != FlowReferenceSite{save->store} &&
+            reference.site != FlowReferenceSite{save->declaration};
+      } else {
+        const auto* read = std::get_if<ExprId>(&reference.site);
+        save->retained = !read || reference.owner != save->field ||
+            nullish_.Omission(*read) != NullishRoot{save->guard};
+      }
+    }
+    // Also check the canonical occurrences. The printer selects nullish
+    // syntax before binding replacements, so a read removed by a different
+    // flow edit cannot by itself justify removing a declaration here.
+    for (const auto expression : std::span(completions_).first(completion_count_)) {
+      budget_.Step();
+      const auto& node = tree_.expressions[expression.value].expression;
+      if (const auto* read = std::get_if<SymbolExpr>(&node)) {
+        const auto binding = plan_.Storage(plan_.ReadBinding(expression, read->symbol));
+        auto& save = saves[binding.value];
+        if (save && nullish_.Omission(expression) != NullishRoot{save->guard}) save->retained = true;
+      } else if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
+        if (const auto* target = std::get_if<SymbolTarget>(&assignment->target)) {
+          auto& save = saves[plan_.Storage(target->symbol).value];
+          if (save && save->store != expression) save->retained = true;
+        }
+      }
+    }
+    for (std::size_t i = 0; i < saves.size(); ++i) {
+      budget_.Step();
+      const auto& save = saves[i];
+      if (!save || save->retained) continue;
+      plan_.replacements[save->store.value] = save->value;
+      plan_.normal_stores[save->store.value] = 0;
+      plan_.evaluations[save->store.value] = plan_.evaluations[save->value.value];
+      plan_.omitted[save->declaration.value] = 1;
+      plan_.scope_uses[i] = {};
+    }
+  }
   BindingInitializers Finish() {
     // Scope and TDZ facts belong to the committed projection. Speculative
     // snapshot moves can cross a reference during analysis; output can only
@@ -2261,6 +2345,7 @@ class Initializers {
         expressions_[pending++] = {visit.expression, true, visit.field_receiver};
         const auto first_child=pending;
         const auto* field = std::get_if<FieldDefinitionExpr>(&node);
+        has_field_definitions_ |= field != nullptr;
         VisitExpressionChildren(tree_, node, [&](ExprId child) {
           budget_.Step(); RequireTree(pending < expressions_.size(), TreeStructureError::kOwnership);
           expressions_[pending++] = {child, false, visit.field_receiver || (field && child == field->receiver)};
@@ -2378,6 +2463,7 @@ class Initializers {
   std::vector<SourceBindingScope> original_binding_scopes_;
   std::vector<std::uint8_t> private_bindings_;
   bool has_private_bindings_ = false;
+  bool has_field_definitions_ = false;
   std::vector<std::uint8_t> stable_entries_;
   bool mapped_arguments_=false;
   std::vector<std::optional<StmtId>> expression_owners_;

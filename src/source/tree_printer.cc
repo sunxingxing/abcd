@@ -2504,9 +2504,19 @@ class TreePrinter {
       if(spine.expression==spine.access && spine.effects)Push(GuardedArguments{call.arguments,*spine.effects});
       else Push(ArgumentCursor{call.arguments,0});
       Push(std::string_view(spine.expression == spine.access ? "?.(" : "("));
-      if (spine.expression == spine.access) Push(ExpressionOperand{spine.base,{PostfixContext::kCallCallee}});
+      if (spine.expression == spine.access) OptionalValueCallee(spine.base);
       else Push(PostfixSpine{call.callee,spine.access,spine.base,spine.effects});
     }
+  }
+  void OptionalValueCallee(ExprId base) {
+    if (StaticBody() && !static_scope_ && Initializers().replacements[base.value] &&
+        std::holds_alternative<AssignmentExpr>(Tree().expressions[base.value].expression)) {
+      // Native fields can retire the guard's private assignment. The original
+      // assignment yielded a value even if its RHS was a property Reference.
+      Push(std::string_view(")"));
+      Push(ExpressionOperand{base, {ExpressionGrammar::kAssignmentValue}});
+      Push(std::string_view("(0, "));
+    } else Push(ExpressionOperand{base,{PostfixContext::kCallCallee}});
   }
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
@@ -2590,7 +2600,7 @@ class TreePrinter {
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
             Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base,syntax.effects});
-          } else Push(ExpressionOperand{syntax.base, {PostfixContext::kCallCallee}});
+          } else OptionalValueCallee(syntax.base);
         } else if constexpr(std::is_same_v<T,OptionalContinuationSyntax>) {
           std::visit([&](auto root) {
             if constexpr(std::is_same_v<decltype(root),ExprId>)Push(ExpressionOperand{root,{}, {},observation});

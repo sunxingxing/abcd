@@ -14,6 +14,11 @@ const variants = {
   guarded: `static a = source.flag ? (${a} ?? []) : source.other;`,
   receiver: 'static a = this.lookup() ?? []; static lookup() { return source.read().info.a; }',
   leaked: `static ready; static { source.observe(this); } ${fields}`,
+  optionalFields: 'static a = source.select()?.item; static b = this.a;',
+  optionalComputed: 'static a = source.select()?.[source.key()];',
+  optionalMemberCall: 'static a = source.select()?.run(source.argument());',
+  optionalValueCall: 'static a = (0, source.callable)?.(source.argument());',
+  retainedReference: 'static a = source.callable?.(source.argument());',
 };
 const harness = '__abcdStaticFieldSelection';
 const moduleUrl = text => 'data:text/javascript;base64,' + Buffer.from(text).toString('base64');
@@ -23,6 +28,7 @@ ${prefix}export class A${base ? ' extends Base' : ''} { ${body} }`;
 const cases = Object.fromEntries(Object.entries(variants).map(([name, body]) =>
   [name, template(body, name === 'inherited' || name === 'leaked')]));
 const externalStore = template(`static a = (saved = ${a}) ?? []; static b = saved;`, false, 'let saved;\n');
+const externalOptionalStore = template('static a = (saved = source.select())?.item; static b = saved;', false, 'let saved;\n');
 let moduleId = 0;
 
 async function observe(text, left, right, gate, fault) {
@@ -38,6 +44,12 @@ async function observe(text, left, right, gate, fault) {
   for (const key of ['a', 'b']) Object.defineProperty(Base, key, {set(value) {
     at(`setter ${key}`, value);
   }});
+  const selected = {
+    get item() { return at('get item', left); },
+    get run() { return at('get run', function (value) {
+      return at(this === selected ? 'call run' : 'wrong run receiver', value);
+    }); },
+  };
   const source = {
     get read() {
       return at('lookup read', function () {
@@ -51,6 +63,12 @@ async function observe(text, left, right, gate, fault) {
     get other() { return at('get other', 'other'); },
     fallback() { return at('fallback', 'new fallback'); },
     observe(owner) { exposed = owner; at('expose class'); },
+    select() { return at('select', gate ? selected : left === null ? null : undefined); },
+    key() { return at('key', 'item'); },
+    argument() { return at('argument', right); },
+    get callable() { return at('get callable', gate ? function (value) {
+      return at(this === undefined ? 'call detached' : this === source ? 'call member' : 'wrong callable receiver', value);
+    } : left === null ? null : undefined); },
   };
   const properties = ['ready', 'pending', 'a', 'b'];
   const own = owner => {
@@ -75,7 +93,7 @@ async function observe(text, left, right, gate, fault) {
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-static-field-selection-'));
 let compared = 0;
 try {
-  for (const [name, text] of Object.entries({...cases, externalStore})) {
+  for (const [name, text] of Object.entries({...cases, externalStore, externalOptionalStore})) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, text);
     for (const version of [12, 18]) for (const opt of [0, 2]) {
@@ -83,10 +101,10 @@ try {
       const output = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${version}`,
         `--opt-level=${opt}`, `--output=${output}.abc`, input]);
-      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
-      if (name === 'externalStore') {
+      if (name === 'externalStore' || name === 'externalOptionalStore') {
         assert.equal(record.source_status, 3, label);
         assert.equal(record.source_printing.kind, 0, label);
         continue;
@@ -114,6 +132,8 @@ try {
     await observe(inherited, undefined, undefined, true));
   const duplicate = inherited.replace(a, `(source.read(), ${a})`);
   assert.notDeepEqual(await observe(duplicate, 1, undefined, true), await observe(inherited, 1, undefined, true));
+  assert.notDeepEqual(await observe(cases.optionalValueCall, 1, undefined, true),
+    await observe(cases.retainedReference, 1, undefined, true));
   console.log(`${compared} static field initializer comparisons`);
 } finally {
   rmSync(scratch, {recursive: true, force: true});

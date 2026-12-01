@@ -5,6 +5,32 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 静态字段可选链保留值并消除私有暂存（2026-12-01）
+
+- **首个失败。** `CommonUtil/1724600` 的静态初始化器 `1724985` 已证明空值分区和
+  原生可选成员语法。字段值仍含有形成接收者的私有暂存写入，打印器发现编译器临时变量
+  所在静态块对后续字段不可见，以 `TreePrintError::kUnsupportedContext` 拒绝。
+- **共用证明。** [绑定准备](../../../src/source/binding_initializer.cc)借用已提交的
+  控制流引用、正常 `PutValue`、封闭的暂存储存与
+  [空值投影](../../../src/source/nullish_syntax.cc)的表达式归属。暂存只有在剩余读取
+  全被同一个已验证的空值投影吸收，且没有其他写入或原始异常快照义务时才退休。
+  RHS 保留在原位，字段继续通过原生字段定义提交。解绑的可选调用保留 `GetValue`，
+  不会错误地用成员对象作为 `this`。未新建图、邻接或求解。
+- **等价例与边界。** [API 12/18 O0/O2 夹具](../../../tests/integration/static_field_selection.mjs)
+  通过 5,576 次 Node 行为对照。新增用例覆盖计算键、可选成员调用、解绑调用、原生字段
+  之间的观察、空值短路、异常顺序与成员接收者。外部可观察写入继续拒绝，接收者本来
+  绑定的可选调用保留其行为。`(src.left ?? src.read())?.resourceManager` 的 O0/O2
+  在此前静态块中生成 Phi，字段随后真实读取该值。该跨元素的值传递仍需独立证明。
+  [形状限制审计](shape-restrictions-audit.md#static-initialization-grammar-and-lexical-destinations)
+- **8 worker 整文件对照。** 与 `e85a6069` 比较，2,675 条只变更 `1724600`，
+  13 拒绝、2 部分、25 仅结构、2,635 完整，原 2,636 份完整或部分源码逐字节一致。
+  耗时 21.843 → 21.850 秒，峰值 RSS 358,563,840 → 355,827,712 字节，
+  投影图 132,724 → 132,670，求值及关闭求解次数不变。新源码通过 Node 语法检查。
+  实际应用未执行 Ark VM 差分。主线证据在 `artifacts/decompile/commonutil-main-review/`
+  的 `summary.json`、`ctest.log`，独立混合用例在 `repo-dynamic-0359211-entry/commonutil/`。
+- **顺序下一项。** `TransitionAnimationController/1802122` 在求值计划阶段拒绝。
+  较早的 `SettingsUtil/800646` 继续按已有记录保留部分源码。
+
 ## 外部动态语料 · 恢复没有正常完成尾部的短 async 方法（2026-12-01）
 
 - **首个失败与机制。** `f1003/74379` 方法 `75386` 在 PC 9 被 `AsyncCompletionCheck::kInput`
@@ -71,9 +97,6 @@
   各少 3 次。Release 定向 4/4。两份新增完整源码通过 Node 语法检查。真实应用
   未执行 Ark VM 差分。证据在 `artifacts/decompile/repo-dynamic-0359211-entry/iam/`
   的 `summary.json`、`entry-facts.log`、`probe-report.log` 和 `ctest.log`。
-- **顺序下一项。** `CommonUtil/1724600` 方法 `1724985` 在发布时报告
-  `TreePrintError`，已记录发布 owner 和 site。
-
 ## 仓内动态语料 · 保留分支内的数组前缀求值（2026-12-01）
 
 - **首个失败。** `HotspotLimitSheetPageController/1344478` 方法 `1345073`
