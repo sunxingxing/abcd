@@ -6988,6 +6988,28 @@ check. Suspended elements work when the corridor verifies their original throw
 state. A suspended arm of a conditional operand still needs its own complete
 selection and continuation proof.
 
+## Native object fields inside array initialization (2026-12-01)
+
+The array planner already owns each private spread, cursor effect and element
+definition. Object verification borrows their allocation-to-definition
+extent in its existing interval stack. An array enters an enclosing object
+through the same exact operand ownership as other field values. Within that
+array, an object can keep its own definitions while the array replay proves
+the actual element and producer chain. The enclosing interval still verifies
+completion order and catch compatibility. The array replay independently
+checks exact use, execution order, catch state and escape, including candidates
+whose projected ownership survives storage pruning.
+
+The inner final definition must execute before the enclosing interval closes.
+This uses the existing effect-order query. The extent keeps its original
+event IDs and adds no graph, adjacency, or owner table. The existing native
+interval verifier still has limitations when it cannot place an object with
+staged definitions. API 18 O0/O2 differential coverage exercises alternating
+depths, an inner spread, catch and shared object identity. An accessor and an
+optimized phased case with a compact call-based construction still require
+array replay to consume staged object definitions. They remain explicitly
+refused at the array use check.
+
 ## Exception scope of an incoming phi expression (2026-11-24)
 
 An inert normal continuation can leave a protected body or handler before
