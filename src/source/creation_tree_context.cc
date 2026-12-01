@@ -95,10 +95,9 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
       else throw CreationContextFailure{Error::kKind};
     } else if (mode == CreationContextMode::kMethodBody) {
       Require(!concurrent,Error::kKind);
-      // OH7 ObjectFactory::NewJSFunctionForDefineMethod selects AsyncFunction
-      // for ASYNC_FUNCTION, the no-prototype class for NONE, and installs the
-      // actual accumulator home. Keep that callable kind through common body
-      // normalization; async methods must not become synchronous methods.
+      // OH7 ObjectFactory::NewJSFunctionForDefineMethod selects the callable
+      // class from FunctionKind and preserves the accumulator home. Keep native
+      // generator methods on the common generator body and member route.
       // This enables common body analysis only; it does not authorize emitting
       // an ordinary function or replacing a home-object/super relationship.
       Require(creation.kind == analysis::CreationKind::kMethod &&
@@ -106,6 +105,7 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
       switch (occurrence->resolved.attributes.kind) {
         case abc::FunctionKind::kNone: callable = CallableKind::kMethod; break;
         case abc::FunctionKind::kAsync: callable = CallableKind::kAsyncMethod; break;
+        case abc::FunctionKind::kGenerator: callable = CallableKind::kGeneratorMethod; break;
         default: throw CreationContextFailure{Error::kKind};
       }
     } else {

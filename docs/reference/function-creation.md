@@ -23,6 +23,12 @@ Pinned reference evidence:
   near 5663-5692 selects async/generator/async-generator classes specially and
   otherwise uses a function class without a prototype, then sets home object.
 
+A dynamically installed native generator method carries its serialized generator
+kind into the existing method-body context and generator validation. That
+context still requires the accumulator-derived home object and a proved
+installation. Accessors separately require a synchronous non-generator callable.
+Dynamically installed async generator methods still need a member representation.
+
 Both runtime stubs explicitly set length from the instruction. That byte must
 not be replaced with `FrameLayout::parameters`: source default/rest parameters
 and observable function length require separate recovery. This IR does not
