@@ -1808,6 +1808,10 @@ class ForestBuilder {
         return Add(SymbolExpr{*forest_.bindings.hole}, origin);
       }
       else if constexpr (std::is_same_v<T, analysis::ValuePrivateField>) {
+        if (operation.action == analysis::PrivateFieldAction::kDefine) {
+          Require(IsReceiverField(graph_, op, evaluation_.aliases), Error::kUnsupportedOperation);
+          return Add(FieldDefinitionExpr{operands[0], operation.field, operands[1]}, origin);
+        }
         const auto stored = operation.action == analysis::PrivateFieldAction::kWrite
             ? std::optional{operands[1]} : std::nullopt;
         return Add(PrivateFieldExpr{operation.field,operation.action,operands[0],stored},origin);

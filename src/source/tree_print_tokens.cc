@@ -129,6 +129,7 @@ ExpressionPrecedence TreeExpressionPrecedence(const TreeExpression& node) {
         case analysis::PrivateFieldAction::kRead: return P::kPostfix;
         case analysis::PrivateFieldAction::kWrite: return P::kAssignment;
         case analysis::PrivateFieldAction::kHas: return TreeBinarySyntax(analysis::BinaryOperator::kIn).precedence;
+        case analysis::PrivateFieldAction::kDefine: break;
       }
       throw TreePrintError::kUnsupportedContext;
     }

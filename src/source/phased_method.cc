@@ -566,7 +566,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       for (const auto& field : private_fields) {
         quota.Step();
-        if (*owner != std::pair{field.field.creator, field.field.creation}) return Error::kInput;
+        if (field.action == PrivateFieldAction::kDefine ||
+            *owner != std::pair{field.field.creator, field.field.creation}) return Error::kInput;
         if (source_pcs.empty()) continue;
         const auto original = std::ranges::lower_bound(source_pcs, field.pc, [&](auto left, auto right) {
           quota.Step();

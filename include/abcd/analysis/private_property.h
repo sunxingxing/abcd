@@ -51,7 +51,7 @@ struct PrivateInstallationSite {
   CreatePrivateNames operation;
 };
 
-enum class PrivateFieldAction : std::uint8_t { kRead, kWrite, kHas };
+enum class PrivateFieldAction : std::uint8_t { kRead, kWrite, kHas, kDefine };
 // Identity within the unchanged file. A different class creation can have
 // the same lexical address, and a class instantiated twice has distinct keys
 // at runtime. Source ownership must still select the actual class instance.
@@ -75,7 +75,7 @@ struct BoundPrivateField {
   PrivateFieldId field;
   LexicalAddress address;
   PrivateFieldAction action;
-  // Only the store has an explicit receiver, separate from its value in acc.
+  // Writes and definitions have an explicit receiver and take the value from acc.
   std::optional<abc::RegisterId> object;
 };
 
