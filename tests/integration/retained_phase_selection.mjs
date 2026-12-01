@@ -132,8 +132,88 @@ async function checkConditionPrefixes(root) {
   return compared;
 }
 
+async function observeRetainedOperand(module, captured, initial, enabled, fault) {
+  const events = [];
+  const failure = new Error('sentinel');
+  const at = (site, value) => {
+    events.push(site);
+    if (site === fault) throw failure;
+    return value;
+  };
+  let current = initial;
+  let field = 'before callee';
+  const host = {
+    get dispatch() {
+      at('callee');
+      current = 'changed by callee';
+      field = 'after callee';
+      return function (...operands) {
+        at('invoke');
+        const result = [this === host, operands];
+        return fault === 'reject' ? Promise.reject(failure) : Promise.resolve(result);
+      };
+    },
+  };
+  const origin = () => {
+    at('origin');
+    return current == null ? current : {get flag() { return at('flag', current); }};
+  };
+  const input = {
+    get allow() { return at('allow', enabled); },
+    get field() { return at('field', field); },
+    handle(error, value) { return at('catch', [error === failure, value]); },
+  };
+  const value = captured
+    ? await module.make(host)('first', 'second', origin, input)
+    : await module.run(host, 'first', 'second', origin, input);
+  return {value, events};
+}
+
+async function checkRetainedOperands(root) {
+  let compared = 0;
+  for (const captured of [false, true]) for (const conditionalTest of [false, true]) {
+    const condition = conditionalTest ? '(published && input.allow ? true : false)' : '!!published';
+    const name = 'retained-operands-' + Number(captured) + '-' + Number(conditionalTest);
+    const fixture = join(root, name + '.mjs');
+    const params = ['first', 'second', 'origin', 'input'];
+    if (!captured) params.unshift('host');
+    const implementation = `async function run(${params.join(', ')}) {
+      let observed = first;
+      try {
+        const published = origin()?.flag;
+        observed = second;
+        return await host.dispatch(first, second, ${condition} ? published : "", input.field ?? "");
+      } catch (error) { return input.handle(error, observed); }
+    }`;
+    writeFileSync(fixture, captured
+      ? `export function make(host) { return ${implementation}; }`
+      : `export ${implementation}`);
+    const original = await import(pathToFileURL(fixture));
+    for (const opt of [0, 2]) {
+      const output = join(root, name + '-O' + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, fixture]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = await import(pathToFileURL(join(output, record.source)));
+      for (const initial of [null, undefined, false, 0, 'old value']) for (const enabled of [false, true]) {
+        for (const fault of [null, 'origin', 'flag', 'callee', 'allow', 'field', 'invoke', 'reject']) {
+          assert.deepEqual(await observeRetainedOperand(emitted, captured, initial, enabled, fault),
+            await observeRetainedOperand(original, captured, initial, enabled, fault), `${name}/O${opt}/${fault}`);
+          ++compared;
+        }
+      }
+    }
+  }
+  return compared;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-retained-phase-selection-'));
 try {
+  const retainedOperands = await checkRetainedOperands(root);
   writeFileSync(join(root, 'receiver.mjs'), provider);
   const originalProvider = await import(pathToFileURL(join(root, 'receiver.mjs')));
   let compared = 0;
@@ -168,7 +248,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({compared, conditionPrefixes: await checkConditionPrefixes(root)}));
+  console.log(JSON.stringify({compared, retainedOperands, conditionPrefixes: await checkConditionPrefixes(root)}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
