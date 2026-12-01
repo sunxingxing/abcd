@@ -15,7 +15,12 @@ class PhasedMethod {
   ~PhasedMethod();
   [[nodiscard]] static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Build(
       const FunctionContext& context, const abc::MethodBody& body,
-      analysis::SemanticBudget budget = {}, const PhasedModuleBinding* modules = nullptr);
+      analysis::SemanticBudget budget = {}, const PhasedModuleBinding* modules = nullptr,
+      std::span<const analysis::AwaitSite> awaits = {},
+      std::span<const abc::CodeOffset> source_pcs = {},
+      std::span<const analysis::YieldSite> yields = {},
+      std::optional<abc::CodeOffset> generator_method_entry = {},
+      std::span<const analysis::PrivateFieldSite> private_fields = {});
   // Total allowance includes the body's retained storage and recorded work.
   // Missing child ownership still rejects; staged discovery cannot publish.
   [[nodiscard]] static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Evaluate(

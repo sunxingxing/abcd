@@ -31,6 +31,13 @@ sources = {
   read()""") + "export { Hidden as default };\n",
     "constructor": prefix + private_class.replace("  read()", """  constructor(input) { this.#secret = input; }
   read()""") + "export { Hidden as default };\n",
+    "phase_member": prefix + private_class.replace("return this.#secret;", """try {
+    return this.#secret;
+  } catch (error) {
+    return error.name;
+  }""") + "export { Hidden as default };\n",
+    "generator": prefix + private_class.replace("  read()", """  *items() { yield this.#secret; }
+  read()""") + "export { Hidden as default };\n",
     "effectful_initializer": prefix + private_class.replace("#secret = 7", "#secret = globalThis.makeSecret()") +
                              "export { Hidden as default };\n",
     "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
@@ -118,7 +125,13 @@ const own = variant === 'constructor' ? new Class(21) : new Class();
 const descriptor = Object.getOwnPropertyDescriptor(Class.prototype, 'secret');
 const read = descriptor?.get ?? own.read;
 const trace = [read.call(own)];
-try { read.call({}); } catch (error) { trace.push(error.name); }
+try { trace.push(read.call({})); } catch (error) { trace.push(error.name); }
+if (variant === 'generator') {
+  const iterator = own.items();
+  trace.push(iterator.next(), iterator.return(21), iterator.next());
+  const wrong = own.items.call({});
+  try { wrong.next(); } catch (error) { trace.push(error.name); }
+}
 if (variant === 'accessors') {
   trace.push(descriptor.get.name, descriptor.set.name, descriptor.set.length);
   own.secret = 11;
@@ -214,7 +227,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert observe_module(partial) == {"prior": 6, "keys": ["prior"]}
                 continue
             assert "Verified private slots are preserved by the entry" in contents, contents
-            bound = {"accessors": 4, "getter": 3, "field_actions": 5, "constructor": 3}.get(name, 2)
+            bound = {"accessors": 4, "getter": 3, "field_actions": 5, "constructor": 3, "generator": 3}.get(name, 2)
             on_receiver = {"mixed_receiver": 1, "field_actions": 4}.get(name, bound)
             assert f"Bound {bound} private field references, {on_receiver} on the entry receiver" in contents, contents
             assert "Recovered instance field declarations" in contents, contents
@@ -250,7 +263,12 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                 assert "// get secret() {" in contents, contents
             if name == "accessors":
                 assert "// set secret(" in contents, contents
-            if name in {"closed", "field_actions", "getter", "getter_only", "accessors", "constructor"}:
+            if name == "phase_member":
+                assert "//   try {" in contents and "} catch " in contents, contents
+            if name == "generator":
+                assert "// *items() {" in contents and "yield this.#field0" in contents, contents
+            if name in {"closed", "field_actions", "getter", "getter_only", "accessors", "constructor",
+                        "phase_member", "generator"}:
                 assert "return this.#field0;" in contents, contents
                 check_member_fragments(contents, original, work, level, name)
             if name == "closed":

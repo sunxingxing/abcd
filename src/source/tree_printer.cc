@@ -283,15 +283,26 @@ class TreePrinter {
     TreePrintCensusScope::Visit(Tree());
     const auto* member = function_->ClassContext();
     const bool constructor = member && member->Constructor();
+    const bool native_generator = !private_fields_.empty() && Tree().callable == CallableKind::kGeneratorMethod;
+    const bool raw_generator = Tree().generator_method_entry.has_value();
     if (!member || (private_fields_.empty() ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
-        Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod) ||
+        (!native_generator && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
         Tree().strictness != Strictness::kStrict || Tree().self || Tree().capture_scope || !Tree().captures.empty())
       throw Error::kUnsupportedContext;
+    if (raw_generator) {
+      if (private_fields_.empty() || !member->MayHavePrivateGeneratorBody() || !Original())
+        throw Error::kUnsupportedContext;
+      class_root_ = member;
+    }
     const auto private_owner = member->PrivateFieldOwner();
     // Standalone printing has no verified family/child lookup. Reject before
     // writing the header, never leave a partial fake function body behind.
     for (const auto& expression : Tree().expressions) {
       Step();
+      if (raw_generator) {
+        generator_method_receiver_ |= std::holds_alternative<ThisExpr>(expression.expression);
+        generator_method_arguments_ |= std::holds_alternative<ArgumentSnapshotExpr>(expression.expression);
+      }
       if (const auto* field = std::get_if<PrivateFieldExpr>(&expression.expression)) {
         if (private_fields_.empty() || private_owner != std::pair{field->field.creator, field->field.creation})
           throw Error::kUnsupportedContext;
@@ -323,7 +334,7 @@ class TreePrinter {
     Array(Result().statement_extents, Tree().statements.size());
     Array(Result().anchors, Tree().anchors.size());
     PrepareAnchors();
-    if (Variables().array_patterns.needs_discard_bindings) PrepareClassNames();
+    if (Variables().array_patterns.needs_discard_bindings || raw_generator) PrepareClassNames();
     if (constructor) {
       Append("constructor");
     } else {
@@ -333,6 +344,7 @@ class TreePrinter {
         default: throw Error::kUnsupportedContext;
       }
       AccessorPrefix(member->MemberKind());
+      if (native_generator) Append("*");
       Key(function_->Name());
     }
     Append("(");
@@ -355,10 +367,16 @@ class TreePrinter {
       Result().parameters[i].end = written_;
     }
     Append(") ");
-    Push(Statement{Tree().body, 0});
+    if (raw_generator) {
+      if (!Names().private_generator_group) throw Error::kUnsupportedContext;
+      Push(EndFunction{});
+      Push(BeginGeneratorMethodBody{});
+    } else {
+      Push(Statement{Tree().body, 0});
+    }
     Drain();
     FinalizeNullishRanges();
-    for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {
+    for (std::size_t i = 0; !raw_generator && i < Tree().anchors.size(); ++i) {
       Step();
       if (std::holds_alternative<FunctionExit>(Tree().anchors[i].position))
         Result().anchors[i] = written_;
@@ -961,7 +979,7 @@ class TreePrinter {
     Result().symbol_binding = PrintedFunction::SymbolBinding{std::u16string{*binding}};
     Admit(Result().symbol_binding->name.capacity() - binding->size(), sizeof(char16_t));
   }
-  bool ClassRoot() const { return class_root_ && current_ == family_->root.value; }
+  bool ClassRoot() const { return class_root_ && (!family_ || current_ == family_->root.value); }
   std::u16string& HostBinding(HostOperation operation) {
     switch (operation) {
       case HostOperation::kAcquireIterator:
