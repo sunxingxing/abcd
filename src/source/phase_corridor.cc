@@ -374,8 +374,9 @@ std::optional<bool> PhaseCorridors::SavedSemantics(OpId producer, OpId consumer,
 }
 std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer, UseId use, bool saved) const {
   if (GuardedPeer(plan_, consumer)) return {};
-  if (GuardedPeer(plan_, producer) &&
-      (checked_ != CheckedReadFusion::kCompose || !GuardedInput(plan_, producer))) return {};
+  const auto guard = GuardedPeer(plan_, producer);
+  const bool checked_read = guard && checked_ == CheckedReadFusion::kCompose && GuardedInput(plan_, producer);
+  if (guard && !checked_read) return {};
   // Native literals have their own verified operand forest. An external value
   // read by that forest must remain available at construction; ordinary phase
   // fusion cannot attach a new child to an already owned expression.
@@ -406,8 +407,12 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // Operation IDs are storage identities. CanFuse checks CFG coordinates;
   // composition checks the original ordered events. Neither proof needs an
   // additional numeric-ID ordering condition here.
+  // The checked pair is a source read even if the raw operation has
+  // no standalone spelling. Composition still visits both original events
+  // with their observed use, exception route and pre-throw state.
   if (child.life != ValueLife::kLive ||
-      (!child.result && !assignment) || (!Expression(child.operation) && !closed && !assignment && !suspending) ||
+      (!child.result && !assignment) ||
+      (!Expression(child.operation) && !checked_read && !closed && !assignment && !suspending) ||
       (!Expression(parent.operation) && !ConsumesOperands(parent.operation))) return std::nullopt;
   if (!assignment && !saved) {
     const auto& uses = uses_[child.result->value];

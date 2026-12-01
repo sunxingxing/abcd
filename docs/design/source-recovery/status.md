@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+
+## 仓内动态语料 · 复用已守卫的 Sendable 实参读取（2026-12-02）
+
+- **首个失败与共性。** `StorageAppUninstallController/2676537` 的
+  `getTotalUnusedAppSize/2677084` 在原 PC 179 的成员调用报
+  `kNotInline > GuardedCallError::kUse`。构造实参的 `SendableLoad`
+  在原 PC 130 读取模块槽，原 PC 135 的配对守卫和两处寄存器复制均已证明。
+  只有构造的一个语言观察。相位组合已识别守卫和该使用，裸读取却没有独立
+  的表达式拼写，通用求值检查因此遗漏了整对读取。
+- **共用机制。** 相位组合沿用已证明的 `GuardedPeer`，在已有的 checked
+  组合域接受由读取和守卫组成的一个语义事件。没有守卫证明的裸读取、
+  守卫本身和普通组合域仍维持原条件。实际使用、两处原始求值点、
+  异常处理器和抛出前状态仍由原相位证书和发布重放独立核对。未增加图、
+  邻接表或求解。
+- **等价与反例。** 90 个 API 12/18/24、O0/O2 编译变体覆盖同步、async、
+  直接读取、嵌套构造、条件、后续实参和 await。66 个转完整，其中 54 个
+  有原守卫使用拒绝链，另 12 个条件例的旧诊断只给成员引用失败。12 个
+  既有完整源码逐字节一致，12 个带独立静态成员调用的例子保留原拒绝。
+  120 次 Node 差分核对接收者、未选实参、同步异常与 Promise 拒绝身份。
+  两个 API 的编译复现和重编均检查实际 Sendable 读取和 TDZ 守卫。
+  11 项定向 CTest 通过，包含普通词法 TDZ、Sendable 模块和引用的既有回归。
+- **8 worker 对照。** 基线 `96c99fca3`，设置 ABC 的 2,675 条只有目标
+  由拒绝转完整，2,647 份旧源码逐字节一致。现为 2,647 完整、
+  2 拒绝、1 部分、25 仅结构。耗时 22.386 → 22.118 秒，峰值 RSS
+  401,833,984 → 388,464,640 字节。14 条选区复现全部阶段计数变化。
+  投影构图 +55、求值 +9、效果顺序 +35 均来自目标继续恢复后的工作。
+- **输出与接续。** 8,595 字节原样 ArkTS 通过 DevEco API 24 O0/O2 重编。
+  实际 Ark 应用未执行。下一条仓内拒绝为 `MenuComponent/2791445`，
+  `func_main_0/2796696` 在类成员保留阶段达到打印 scratch 上限，
+  正式导出也复现。
+
+[首因跟踪](../../../artifacts/decompile/storage-unused-ordered/guard-use-index.log) ·
+[设置 ABC 对照](../../../artifacts/decompile/storage-unused-ordered/comparison.json) ·
+[编译变体](../../../artifacts/decompile/storage-unused-ordered/fixture-final.json) ·
+[行为回归](../../../artifacts/decompile/storage-unused-ordered/behavior-final.log) ·
+[SDK 重编](../../../artifacts/decompile/storage-unused-ordered/sdk-exact.json)
+
 ## 外部动态语料 · f1024 BatchInstallManager 的选择臂字面量归属（2026-12-02）
 
 - **首个失败与共性。** `110415/BatchInstallManager` 的方法 `112019` 在

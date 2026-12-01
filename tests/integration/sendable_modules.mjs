@@ -11,6 +11,96 @@ const compile=(path,name)=>{const abc=join(dir,name.replaceAll('/','_')+'.abc');
 function exported(abc,label,entity){const out=join(dir,label);run(structure,[abc,out,'--value-source','--language-source']);const m=JSON.parse(readFileSync(join(out,'manifest.json')));const r=m.records.find(r=>entity?r.entity===entity:r.source_status!==2);assert.equal(r.source_complete,true,JSON.stringify(r));assert.equal(r.source_language,'arkts');assert.match(r.source,/\.ets$/);return {r,text:readFileSync(join(out,r.source),'utf8'),meta:JSON.parse(readFileSync(join(out,r.metadata)))};}
 const proof=(abc,record)=>JSON.parse(run(probe,record?[abc,String(record)]:[abc]));
 const erase=s=>s.replace(/^\s*(?:lock_|books_)\s*:\s*library\.[A-Za-z.]+\s*;\s*$/gm,'');
+async function observeCheckedArgument(Bridge, take, fault) {
+  const events = [];
+  const token = {};
+  function observe(site, value) {
+    events.push(site);
+    if (fault === site) throw token;
+    return value;
+  }
+  const receiver = {
+    get push() {
+      return observe('lookup', function (...args) {
+        assert.equal(this, receiver);
+        observe('invoke');
+        if (fault === 'reject') return Promise.reject(token);
+        return args;
+      });
+    },
+    fail(error) {
+      assert.equal(error, token);
+      return observe('catch', 'caught');
+    },
+  };
+  const input = {
+    get value() { return observe('value', 7); },
+    get tail() { return observe('tail', 9); },
+    get take() { return observe('condition', take); },
+    get other() { return observe('other', 'other'); },
+  };
+  try {
+    const result = await new Bridge().run(receiver, input);
+    return {events, result: structuredClone(result)};
+  } catch (error) {
+    assert.equal(error, token);
+    return {events, result: 'rejected'};
+  }
+}
+async function checkedSendableArguments() {
+  const eraseTypes = text => text.replace(/^\s*value\s*:\s*number\s*;\s*$/gm, '')
+    .replace(/\bvalue: number\b/g, 'value');
+  let comparisons = 0;
+  for (const [name, qualifier, expression] of [
+    ['constructor', '', 'return owner.push(new Packet(input.value));'],
+    ['await', 'async ', 'return await owner.push("first", new Packet(input.value), input.tail);'],
+    ['selection', '', 'return owner.push(input.take ? new Packet(input.value) : input.other);'],
+  ]) {
+    const source = `
+class Packet {
+  value: number;
+  constructor(value: number) { "use sendable"; this.value = value; }
+}
+export class Bridge {
+  constructor() { "use sendable"; }
+  ${qualifier}run(owner, input) {
+    try { ${expression} } catch (error) { return owner.fail(error); }
+  }
+}
+`;
+    const sourcePath = join(dir, `pair-${name}.ts`);
+    writeFileSync(sourcePath, source);
+    const {Bridge: expected} = await import(`data:text/javascript,${encodeURIComponent(eraseTypes(source))}`);
+    for (const api of [12, 24]) for (const opt of [0, 2]) {
+      const label = `pair-${name}-${api}-O${opt}`;
+      const pack = (path, abc) => run(compiler, ['--module', '--merge-abc', '--extension=ts',
+        '--dump-assembly', `--target-api-version=${api}`,
+        ...(api === 12 ? ['--target-api-sub-version=beta3'] : []), `--opt-level=${opt}`,
+        `--output=${abc}`, path]);
+      const abc = join(dir, label + '.abc');
+      const original = pack(sourcePath, abc);
+      assert.match(original, /\bldsendablevar\b/);
+      assert.match(original, /\bthrow\.undefinedifholewithname\b/);
+      const recovered = exported(abc, label);
+      const output = join(dir, label + '.ets');
+      writeFileSync(output, recovered.text);
+      const recompiled = pack(output, join(dir, label + '-again.abc'));
+      assert.match(recompiled, /\bldsendablevar\b/);
+      assert.match(recompiled, /\bthrow\.undefinedifholewithname\b/);
+      const {Bridge: actual} = await import(`data:text/javascript,${encodeURIComponent(eraseTypes(recovered.text))}`);
+      for (const take of [false, true]) {
+        const {events} = await observeCheckedArgument(expected, take);
+        const faults = [null, ...events, ...(name === 'await' ? ['reject'] : [])];
+        for (const fault of faults) {
+          assert.deepEqual(await observeCheckedArgument(actual, take, fault),
+            await observeCheckedArgument(expected, take, fault), `${label}/${take}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
 try {
   const base=exported(input,'plain'),shared=exported(sharedInput,'shared');
   assert.match(shared.text,/^"use shared";/);assert(!base.text.includes('"use shared"'));
@@ -150,5 +240,6 @@ export function replace() {
     const t=proof(target,24892)[0];assert.equal(t.shared,true);assert.equal(t.common_js,false);assert.equal(t.tla,false);assert.equal(t.classes[0].length,0);assert.deepEqual(t.classes[0].fields.map(f=>[f.name,f.mask]),[['lock_',32],['books_',32]]);
     const cli=JSON.parse(run(semantic,[target,'25192','--record-source','--language-source']));assert.equal(cli.source_language,'arkts');assert.equal(cli.source_failure,undefined);
   }
+  console.log(`${await checkedSendableArguments()} guarded Sendable argument comparisons`);
   console.log('sendable domain/guard, async member captures, GENERIC spelling, shared table and actual round trips; Node ordinary-call differential; 200/201/400/800 budgets and mutations passed');
 }finally{rmSync(dir,{recursive:true,force:true});}
