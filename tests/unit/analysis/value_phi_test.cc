@@ -155,6 +155,11 @@ void TrivialPhiInsideVaryingCycle() {
           AnalyzeValueIdentities(graph, {}, ValueIdentityMode::kTrivialEquations));
       Check(identities.canonical[header.value] == header);
       Check(identities.canonical[join.value] == (different ? join : header));
+      const auto components = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+      const auto borrowed = std::get<ValueIdentities>(RefineValueIdentities(graph, components.canonical));
+      Check(borrowed.canonical == identities.canonical);
+      if (!different) Check(components.canonical[join.value] == join);
+
       if (different) continue;
       if (copies == 201) work_at_201 = identities.work;
       if (copies == 402) work_at_402 = identities.work;
@@ -169,6 +174,10 @@ void TrivialPhiInsideVaryingCycle() {
         const auto refined = std::get<ValueIdentities>(
             AnalyzeValueIdentities(graph, {}, ValueIdentityMode::kTrivialEquations));
         Check(refined.canonical[join.value] == join);
+        const auto components = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+        const auto reused = std::get<ValueIdentities>(RefineValueIdentities(graph, components.canonical));
+        Check(reused.canonical == refined.canonical);
+
       }
     }
   }

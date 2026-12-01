@@ -26,6 +26,10 @@ enum class ValueIdentityMode : std::uint8_t { kComponents, kTrivialEquations };
 [[nodiscard]] std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
     const ValueProgram& graph, SemanticBudget budget = {},
     ValueIdentityMode mode = ValueIdentityMode::kComponents);
+// Refine the verified copy/Phi component map for the same immutable graph.
+// Reuses those components and the IR's use owners without rebuilding SCCs.
+[[nodiscard]] std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
+    const ValueProgram&, std::span<const ValueId> components, SemanticBudget budget = {});
 // Candidate-only operation after copy canonicalization and input flow checking.
 // Failure requires discarding the candidate. Caller checks resulting flow before
 // committing. Budget covers additional scratch, not the already admitted graph.

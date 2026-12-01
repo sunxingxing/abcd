@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 私有迭代器关闭复用已证明的捕获值（2026-12-02）
+
+- **首个失败事实与共性。** `ResourceUtil/1988123` 的方法 `1988366` 在原 PC 2385
+  的隐式关闭入口缺少外层捕获槽的可运输快照。关闭出口 1778 和 1791 要求同一槽，
+  分别指向 SSA 值 `73` 和当前 Catch Phi `91`。原入边及纯拷贝证明 `73` 和
+  中间 Phi `107` 都只传递 `91`。粗身份索引仍保留多输入组件，无法直接得出该等式。
+  等式成立后，私有关闭内的异常边 1647、1698、1750 还要证明保存发生在原处理器内。
+  原放置只从含 `CompletionPorts` 的路径取得这项事实，单迭代器路径在此拒绝。
+- **共用机制。** [SSA 细化](../../../src/analysis/value_phi.cc)在既有退出拷贝检查确有
+  隐藏 Phi 快照需求时细化已有身份，沿用原图的 def-use 索引和同一套 Phi 等式工作表。
+  完整求解继续复用已有操作数链。下游索引与放置共用细化结果，并在原关闭成员表上
+  核对边的两端由同一个关闭区间独占、目的仍是原 Catch，且所有暂存只用于该区间。
+  成员表每项增加 3 字节；不复制邻接或重建图。Phi 等式不合并独立异常激活，原路径仍
+  独立校验值可用性、阶段顺序、保存覆盖和实际处理器。
+- **适用边界与反例。** [Phi 回归](../../../tests/unit/analysis/value_phi_test.cc)在
+  1、200、201、402、4,096 个副本上核对借用路径与完整求解一致，保留不同输入及更强
+  值域的反例。现有 CTest 同时验证外层处理器、迭代推进和关闭的行为。外部 f1021
+  的对照仍停在关闭后的私有 Catch Phi 活跃用点校验，需独立证明，参与对照的源码和
+  状态不变。没有执行真实应用。12 项定向 CTest 通过。
+- **8 worker 对照。** 相对 `e86bcddd`，设置 ABC 共 2,675 条。唯一变更为
+  `ResourceUtil/1988123` 由部分转为完整，现为 2,642 完整、1 部分、7 拒绝、25 仅结构。
+  其余 2,642 份原有源码逐字节一致。耗时 21.804 → 21.838 秒，峰值 RSS
+  386,760,704 → 377,094,144 字节。9 条匹配导出复现所有阶段增量，投影图 +17、
+  投影表达式 +32，均源自新恢复的记录。关闭入口、关闭求解及求值计数不变。
+  新源码通过 `node --check`。DevEco API 24 O0/O2 仍拒绝新旧源码共同保留的
+  `export { ResourceUtil as "ResourceUtil" }` 拼写，未完成该 SDK 的重编译验证。
+- **顺序接续。** 下一条仓内拒绝为 `FindDeviceDataManager/2164723`，保留此前
+  `SettingsUtil/800646` 的部分源码及独立缺口。
+
+[关闭沿革](../../../artifacts/decompile/resourceutil-ordered/first-failure.md) ·
+[形状限制审计](shape-restrictions-audit.md#inline-iterator-close-and-handler-re-entry-2026-11-23) ·
+[匹配比较](../../../artifacts/decompile/resourceutil-ordered/close-comparison.json) ·
+[回归](../../../artifacts/decompile/resourceutil-ordered/close-ctest-final.log) ·
+[SDK](../../../artifacts/decompile/resourceutil-ordered/close-sdk-recompile.json)
+
 ## 外部动态语料 · f1016 IdleUpdateProcess 的成员参数谓词（2026-12-02）
 
 - **首个事实与共性。** 记录 `33743` 的方法 `34092` 在 PC 125
