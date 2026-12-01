@@ -297,10 +297,71 @@ export { Hidden, Other };
         assert witness.endswith("; 2 private installations in the full entry\n"), witness
 
 
+def check_native_private_fields(work):
+    original = work / "native_private_fields.mjs"
+    original.write_text('''export class Hidden {
+  #secret = 7;
+  #unset;
+  #fromCall = globalThis.makePrivateValue();
+  snapshot = [this.#secret, this.#unset, #unset in this, this.#fromCall.name];
+  native = globalThis.makePublicValue();
+}
+''', encoding="utf-8")
+    runner = '''import {pathToFileURL} from 'node:url';
+const trace = [];
+globalThis.makePrivateValue = () => {
+  trace.push('private');
+  if (process.argv[2] === 'throw') throw new Error('private initializer failed');
+  return function expectedName() {};
+};
+globalThis.makePublicValue = () => { trace.push('public'); return 23; };
+const {Hidden} = await import(pathToFileURL(process.argv[1]));
+try {
+  const value = new Hidden();
+  trace.push(value.snapshot, value.native, Reflect.ownKeys(value));
+} catch (error) {
+  trace.push(error.message);
+}
+console.log(JSON.stringify(trace));
+'''
+    for level in (0, 2):
+        abc = work / f"native-private-fields-{level}.abc"
+        output = work / f"native-private-fields-{level}"
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", "--record-name=native_private_fields",
+                        f"--output={abc}", str(original)], check=True, timeout=30)
+        subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                       check=True, capture_output=True, timeout=30)
+        entry, = [method["entity"] for record in (output / "records").glob("*.record.json")
+                  for method in json.loads(record.read_text(encoding="utf-8"))["methods"]
+                  if method["encoded_name"] == "func_main_0"]
+        result = subprocess.run([capture_probe, str(abc), str(entry), "private-field-class"],
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        native = result.stdout.strip()
+        assert re.search(r"#field\d+;", native), native
+        assert re.search(r"this\.#field\d+", native), native
+        restored = work / f"native-private-fields-out-{level}.mjs"
+        restored.write_text(f"export const Hidden = {native};\n", encoding="utf-8")
+        subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                        f"--opt-level={level}", "--record-name=native_private_fields",
+                        f"--output={restored.with_suffix('.abc')}", str(restored)], check=True, timeout=30)
+        for mode, expected in (
+            ("normal", ["private", "public", [7, None, True, "expectedName"], 23, ["snapshot", "native"]]),
+            ("throw", ["private", "private initializer failed"]),
+        ):
+            for module in (original, restored):
+                trace = subprocess.check_output(
+                    ["node", "--input-type=module", "-e", runner, str(module), mode],
+                    text=True, timeout=20)
+                assert json.loads(trace) == expected, (module, trace)
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
     check_entry_installations(work)
+    check_native_private_fields(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")
