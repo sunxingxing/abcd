@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler, source] = process.argv.slice(2);
-const programs = ['swallow', 'branchCatch', 'captured', 'mixed', 'rethrow'];
+const programs = ['swallow', 'branchCatch', 'captured', 'mixed', 'rethrow',
+  'closeSnapshot', 'closeActivations'];
 
 function trace(fn, values, stepFailure, bodyFailure, closeFailure, stop, stepOccurrence = 1) {
   const events = [];
@@ -259,6 +260,14 @@ try {
                   `${name} O${level}, step ${stepFailure}, body ${bodyFailure}, close ${closeFailure}`);
                 ++comparisons;
               }
+    // A failed close and a failed body use the same observable stage
+    // convention. Two laps use independent stages even at one allocation.
+    assert.deepEqual(trace(expected.closeSnapshot, [1, 2], undefined, 0, 'getter', true).at(-1),
+      ['caught', 19, 2, 'close']);
+    assert.deepEqual(trace(expected.closeSnapshot, [1, 2], undefined, 2, 'getter', true).at(-1),
+      ['caught', 19, 2, 'body']);
+    assert.deepEqual(trace(expected.closeActivations, [1, 2], undefined, 3, undefined, true).at(-1),
+      ['caught', 2, 1, 'body']);
     const invoke = run => (items, event) => run({
       fixed() { event('fixed'); return 19; },
       get items() { event('get items'); return items; },

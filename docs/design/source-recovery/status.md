@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f1021 FlushPostback 的关闭槽和公开绑定（2026-12-02）
+
+- **首个可操作的失败。** `96552/FlushPostback` 的方法 `96817`
+  已通过输入恢复，在隐式迭代器关闭的 PC 10373 读取 `return` 后留下
+  异常边 5166 的孤立暂存表达式。源和处理器已经证明落在同一个私有关闭
+  区域，但末尾的活跃用点普查撤销整份放置。公开 Catch Phi 116 与私有
+  暂存槽中的值同身份，公开 PC 11829 读取绑定时被误报为私有值外泄。
+  加严后还复现 Use 4486、5099，它们依赖定义在关闭内的 Phi，但原
+  异常边 5482、7499 已由控制所有者证明不可达。
+- **共用证明。** [关闭放置](../../../src/source/for_of_emission.cc)
+  在原一字节索引内区分值等式与定义是否属于关闭作用域。公开 Catch
+  的活跃读点继续读取原存储。活用检查借用原边替代证明和
+  `PhiCopySource` 的精确来源；未被替代的外部使用仍须由同一普查
+  验证。复制结果只有仍在关闭本地、或由原求值别名持续跟踪时，才可以
+  传递。每个原槽与激活仍独立核对，不新增图、工作表或求解。
+- **等价与反例。** 在 [caught iteration](../../../tests/integration/for_of_caught_iteration.mjs)
+  加入公开 Catch 的关闭值和同一迭代器分配站点的两次独立激活，新添
+  1,728 次 O0/O2 差分。显式检查关闭 getter 抛错时观察到正确状态，
+  循环体抛错仍保持原异常，第二次激活读取本轮而非前轮状态。
+  另有 API 12 beta3、18、24 的 96 个关闭、返回、自然耗尽、挂起、
+  捕获及标签对照，87 份旧源码、9 个更早拒绝链均一致；39,150 次
+  Node 差分通过。独立编译未触发真实样本的孤立暂存门，同类修改
+  的来源和拒绝边界另由原图定向见证验证。两项相关本机单测通过，
+  `for_of_cell_lifetime_test` 在同库基线和候选都于第 174 行拒绝。
+- **8 worker 对照。** 以 `cec9ec3d` 为基线，f1021 的 245 条中
+  唯一变化是 96552 部分转完整，现为 235 完整、10 仅结构。原 234 份
+  源码逐字节一致，f0958/f1015 另有 266 份含部分源码与清单及计数全等。
+  仓内 ResourceUtil 及八条控制的源码、清单和 23 阶段计数一致。
+  f1021 耗时 1.064 → 1.168 秒，峰值 RSS 71,663,616 → 71,090,176
+  字节。投影 +12、投影表达式 +23 全部来自目标记录，关闭求解、效果序和
+  求值次数一致。新源码 13,985 字节，通过 Node 语法与 DevEco API24
+  O0/O2 原样重编译。范围为定向对照，不执行真实应用。继续 f1022。
+
+[匹配导出](../../../artifacts/decompile/f1021-ordered/recovery8/summary.json) ·
+[边归属](../../../artifacts/decompile/f1021-ordered/edge-placement-trace.log) ·
+[行为回归](../../../artifacts/decompile/f1021-ordered/candidate-caught-iteration.log) ·
+[SDK 重编译](../../../artifacts/decompile/f1021-ordered/sdk-source-recompile.json) ·
+[仓内控制](../../../artifacts/decompile/f1021-ordered/resource-control.json)
+
 ## 仓内动态语料 · 字面量选择臂携带已证明初始化的词法守卫（2026-12-02）
 
 - **首个失败事实与共性。** 设置 ABC 的 `FindDeviceDataManager/2164723`，方法

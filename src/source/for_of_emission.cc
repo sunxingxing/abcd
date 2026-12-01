@@ -7,6 +7,7 @@
 #include "edge_copy_index.h"
 #include "method_timing.h"
 #include "loop_step_placement.h"
+#include "phi_copy_checks.h"
 #include "../analysis/idf_scratch.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
@@ -483,7 +484,16 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     covered.resize(graph.edges.size());
   }
   std::pmr::vector<std::uint8_t> hidden_slots(exceptions.slots.size(), 0, &quota.memory);
-  std::pmr::vector<std::uint8_t> hidden_phis(graph.values.size(), 0, &quota.memory);
+  // One membership index carries the value-equivalence census and the
+  // separate binding result. Equivalent values can live in different
+  // Catch scopes, including a binding read by the ordinary source tree.
+  constexpr std::uint8_t kCloseSlotRoot = 1u << 0;
+  constexpr std::uint8_t kCloseStorage = 1u << 1;
+  std::pmr::vector<std::uint8_t> close_values(graph.values.size(), 0, &quota.memory);
+  const auto private_value = [&](ValueId value) { return (close_values[value.value] & kCloseStorage) != 0; };
+  const auto hidden_phi = [&](ValueId value) {
+    return private_value(value) && std::holds_alternative<PhiDefinition>(graph.values[value.value].origin);
+  };
   std::pmr::vector<std::optional<ForOfCloseStageSite>> before(graph.ops.size(), {}, &quota.memory);
   std::pmr::vector<std::uint8_t> transfers(view.closes.size(), 0, &quota.memory);
   const auto canonical = [&](ValueId value) {
@@ -542,12 +552,17 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     quota.Step(); const auto& slot = exceptions.slots[i];
     if (!hidden(slot.block)) continue;
     hidden_slots[i] = 1;
-    hidden_phis[canonical(slot.destination).value] = 1;
+    close_values[canonical(slot.destination).value] |= kCloseSlotRoot;
   }
   for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
     quota.Step();
-    if (std::holds_alternative<PhiDefinition>(graph.values[i].origin) && hidden_phis[canonical(ValueId{i}).value])
-      hidden_phis[i] = 1;
+    const auto& origin = graph.values[i].origin;
+    std::optional<WorkBlockId> definition;
+    if (const auto* phi = std::get_if<PhiDefinition>(&origin)) definition = phi->block;
+    else if (const auto* event = std::get_if<OpResult>(&origin)) definition = graph.ops[event->op.value].block;
+    else if (const auto* caught = std::get_if<CatchDefinition>(&origin)) definition = caught->block;
+    if (definition && hidden(*definition) && (close_values[canonical(ValueId{i}).value] & kCloseSlotRoot))
+      close_values[i] |= kCloseStorage;
   }
   std::pmr::vector<EdgeId> replaced(&quota.memory);
   std::pmr::vector<std::uint8_t> consumed(graph.uses.size(), 0, &quota.memory);
@@ -569,7 +584,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
         quota.Step(); if (phis.projection[i] != PhiCopyUse::kRetained) continue;
         const auto& copy = phis.copies[i];
         const auto* value = std::get_if<ValueId>(&copy.source);
-        if (value && hidden_phis[copy.destination.value] && canonical(copy.destination) == canonical(*value)) {
+        if (value && hidden_phi(copy.destination) && canonical(copy.destination) == canonical(*value)) {
           hidden = true; consumed[phis.inputs[i].value] = 1;
         } else retained = true;
       }
@@ -652,13 +667,28 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   // transparent alias or an original copy covered by the composed route.
   for (std::size_t i = 0; i < graph.uses.size(); ++i) {
     quota.Step(); const auto& use = graph.uses[i];
-    const auto* source = std::get_if<ValueId>(&use.operand);
-    if (!source || use.life != ValueLife::kLive || !hidden_phis[canonical(*source).value] || consumed[i]) continue;
+    if (use.life != ValueLife::kLive || consumed[i]) continue;
+    // This census uses the same executable edges as the bundle walk above.
+    // The control owner already accounted for the replaced phi occurrence.
+    if (const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+        edge && view.exit_copies.Suppresses(*edge)) continue;
+    // Retained phi edges can borrow a public binding through a verified,
+    // erased close copy. Check the same source used by the copy planner.
+    const auto operand = PhiCopySource(graph, UseId{static_cast<std::uint32_t>(i)}, plan.uses);
+    const auto* source = std::get_if<ValueId>(&operand);
+    if (!source || (!private_value(*source) &&
+        !private_value(ResolveEvaluationValue(evaluation, *source)))) continue;
+    const auto transparent = [&](ValueId result) {
+      // Subsequent reads are covered by this census only when the result is
+      // also close-local or the existing evaluation plan resolves it as an
+      // alias. A retained foreign copy would still need the private binding.
+      return (private_value(result) || ResolveEvaluationValue(evaluation, result) != result) &&
+          canonical(result) == canonical(*source);
+    };
     if (const auto* owner = std::get_if<OpId>(&use.owner)) {
       const auto& op = graph.ops[owner->value];
-      if (op.result && std::holds_alternative<ValueCopy>(op.operation) &&
-          canonical(*op.result) == canonical(*source)) continue;
-    } else if (canonical(std::get<ValueId>(use.owner)) == canonical(*source)) continue;
+      if (op.result && std::holds_alternative<ValueCopy>(op.operation) && transparent(*op.result)) continue;
+    } else if (transparent(std::get<ValueId>(use.owner))) continue;
     return;
   }
   std::pmr::vector<ForOfCloseStageCoverage> shared_coverage(&quota.memory);
@@ -754,7 +784,10 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   };
   retain(stages.before, before); retain(stages.transfers, transfers);
   retain(stages.coverage, shared_coverage);
-  retain(exits.private_slots, hidden_slots); retain(exits.private_phis, hidden_phis);
+  retain(exits.private_slots, hidden_slots);
+  quota.Array(exits.private_phis, close_values.size());
+  for (std::uint32_t i = 0; i < close_values.size(); ++i)
+    exits.private_phis[i] = hidden_phi(ValueId{i});
 }
 void IndexPhiBundles(const ValueProgram& graph, const PhiCopies& phis,
     std::pmr::vector<const PhiBundle*>& bundles, Quota& quota) {
