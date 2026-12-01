@@ -14,6 +14,15 @@ const relayed = transfer => `for (const item of iterable) {
   try { if (choose(item)) { ${transfer} } after(item); }
   catch (error) { throw error; }
 }`;
+const capturedCounter = update => `
+  const reads = [], writes = [];
+  for (let i = 0; i < 3; ${update}) {
+    reads.push(() => i);
+    writes.push(value => { i = value; });
+  }
+  writes[0](9);
+  result = [reads[0](), reads[1](), reads[2]()];
+`;
 const bodies = {
   sharedCatch: {reentry: true,
     body: `try { after('enter handler'); } catch (error) { ${loop} ${loop} return error; }`},
@@ -29,6 +38,8 @@ const bodies = {
     body: `${relayed('return item;')} result = before(1); ${relayed('return item;')}`},
   relayedBreak: {initial: 'before(0)', reentry: true,
     body: `${relayed('break;')} result = before(1); ${relayed('break;')}`},
+  renewedAfterClose: {body: `${relayed('break;')} ${capturedCounter('++i')}`},
+  renewedBeforeClose: {body: `${capturedCounter('i = i + 1')} ${relayed('break;')}`},
 };
 
 function trace(assess, selected, failure, selectedLoop) {
@@ -104,10 +115,11 @@ try {
         const abc = out + '.abc';
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
           `--opt-level=${level}`, `--output=${abc}`, input]);
-        execFileSync(structure, [abc, out, '--value-source']);
+        execFileSync(structure, [abc, out, '--value-source', '--workers', '8']);
         const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
         const record = manifest.records.find(entry => entry.source_status !== 2);
-        assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
+        assert.ok(record.source_complete,
+          `${label} ${JSON.stringify(record.source_failure ?? record.source_printing)}`);
         const {assess} = await import(pathToFileURL(join(out, record.source)));
         const failures = [undefined, 'before', 'after value', 'after value:2', 'after exception', 'choose null',
           'acquire', 'read next', 'step 0', 'step 1', 'done 1', 'value 1', 'read return', 'close'];
