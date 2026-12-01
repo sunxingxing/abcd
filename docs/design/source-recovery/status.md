@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 脚本入口接收者与全局声明对应（2026-12-01）
+
+- **首个失败事实。** f0975 record `98078` 的入口 `107919` 有两个
+  `ThisExpr`。打印器拒绝了已经验证为原生脚本的接收者。移除此门后发现，
+  原全局写入的打印复验对按结构发射的操作数组做了按 `OpId` 的二分查找。
+- **共用机制。** 同文件脚本验证排除 CommonJS 与模块，原生 `this` 保留实际
+  realm 接收者。全局声明复验一次遍历已验证唯一的树操作，通过 `ScriptScopeProof`
+  已按原始操作排序的声明匹配来源，继续校验实际表达式、名字、种类和完整覆盖。
+  没有新增索引、图或求解。脚本入口复用现有打印诊断的阶段和方法位置。
+- **等价和反例。** 3 项 Release CTest 通过。新 SDK 回归的 16 个输入覆盖
+  O0/O2、bundle 和 merged，验证直接
+  接收者、局部遮蔽 `globalThis`、两路全局写入、分支后的声明，以及无原生
+  `this` 的同类声明。Node 的 32 组原源码/产物行为一致。bundle 的原/恢复脚本
+  重编后再由 DevEco Previewer 比较 16 组。只应用接收者修复时，四种分支声明
+  编码仍复现排序错误。
+- **8 worker 对照。** 45 文件的 398 份既有源码逐字节一致，目标外 44 个输入的
+  23 类计数一致。目标启动了此前未到达的源码投影分析，候选峰值 RSS 175,685,632
+  字节（实际 4 worker）。
+- **后续。** record `98078` 仍停在打印时私有绑定作用域。PC 947 创建的类在
+  PC 1048 才提交到全局 const，私有临时量最后一次读就在该声明的实际初始化器内。
+  需要同一源作用域覆盖类构造前缀与初始化器，并保持原全局声明和异常行为。
+
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-entry-exact8-matched.log) ·
+[Release 定向测试](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-entry-shared-tests.log) ·
+[编译与运行差分](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-entry-exact-behavior.log) ·
+[下一条作用域义务](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0975-script-scope-detail.log)
+
 ## 仓内动态语料 · 实例初始化器继承私有类的槽证明（2026-12-01）
 
 - **首个失败事实。** 入口求值已经证明私有安装归属，普通实例初始化器读入仍丢失
