@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 字面量选择臂携带已证明初始化的词法守卫（2026-12-02）
+
+- **首个失败事实与共性。** 设置 ABC 的 `FindDeviceDataManager/2164723`，方法
+  `2165227` 在原 PC 28 读取成员引用，两个条件臂分别在 PC 51 和 74 守卫捕获读取，
+  再把对象送到 PC 87 的调用。故障最先出在 `LiteralArmIndex::Derive`。每个臂的
+  支配区间有四个事件，字面量表只登记分配、字段读取和定义三项。两个臂都没有获得
+  原始 Phi 输入，属性读取因跨区域留在根，后续调用报 `kNotInline`。
+- **共用机制。** [字面量事件表](../../../src/source/literal_event_view.cc)查询既有
+  `InitializedCellGuardInput`，将 `kCellGuard` 附到同一字面量中确切的词法读取上。
+  使用现有父关系、角色及遍历，无新增图、索引、求解、重试或额外遍历。守卫保留原
+  Commit 和异常出口；原始区域覆盖、唯一观察、复制边、顺序和捕获状态检查仍各自验证。
+  其他守卫继续按既有读与守卫配对证明归属。
+- **等价与反例。** [独立编译测试](../../../tests/integration/initialized_literal_arms.mjs)
+  覆盖类方法、同步与异步、普通函数、局部类、捕获与不同选择臂绑定。基线的 DevEco
+  API 24 O0/O2 隔离矩阵在 14 份编译产物复现 `kNotInline` 并恢复。正式回归 138 组
+  Node 对照核对成员读取顺序、接收者和参数、两臂字段、同步异常、异步拒绝和真实
+  `ReferenceError`。具有独立副作用的臂保持拒绝。15 项定向 CTest 中 14 项通过，
+  `phased_literal_test` 在替换为同一基线对象后仍抛出 `std::bad_variant_access`。
+- **8 worker 对照。** 相对 `50671ce7`，2,675 条中只有 `2164723` 从拒绝转完整，
+  其余 2,643 份已有源码逐字节一致。现为 2,643 完整、6 拒绝、1 部分、25 仅结构。
+  整文件耗时 22.076 → 22.236 秒，峰值 RSS 401,850,368 → 375,357,440 字节。
+  10 条匹配选区复现全部阶段增量，投影图 +45、求值 +12、效果序 +158，均来自该记录
+  继续走完原有恢复。迭代关闭和端口求解计数不变。7,496 字节的完整源码通过 Node
+  语法检查及 DevEco API 24 O0/O2 原样重编。真实应用未执行，仓内全集沿用旧基线与
+  定向复验累计。
+- **顺序接续。** 下一条设置 ABC 拒绝为 `CloneAppCreateController/2189635`，方法
+  `2190349` 在 PC 170 拒绝 `FamilyCreationCheck`；仍保留此前的部分源码边界。
+
+[首个失败与原始事件](../../../artifacts/decompile/find-device-ordered/arm-traced.log) ·
+[完整和选区对照](../../../artifacts/decompile/find-device-ordered/comparison.json) ·
+[定向回归](../../../artifacts/decompile/find-device-ordered/ctest.log) ·
+[单测基线复核](../../../artifacts/decompile/find-device-ordered/unit-baseline.log) ·
+[SDK 重编译](../../../artifacts/decompile/find-device-ordered/sdk-source-recompile.json)
+
 ## 仓内动态语料 · 私有迭代器关闭复用已证明的捕获值（2026-12-02）
 
 - **首个失败事实与共性。** `ResourceUtil/1988123` 的方法 `1988366` 在原 PC 2385

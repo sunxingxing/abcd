@@ -6818,6 +6818,13 @@ proof. Additional external observations still require separate materialization
 or a stronger evaluation proof. Tests cover effectful field preparation,
 named and computed setters, closure capture, iterator spread and abrupt exits.
 
+An initialized lexical guard can share its verified read's original literal
+membership. The event view resolves that exact read using the cell
+initialization proof and retains the guard's Commit and throw exit. The arm
+proof still checks complete coverage, the original phi observation, normal
+order, and handler staging. A real TDZ check or an independent arm effect
+cannot be discarded by the initialization proof.
+
 ## Discarded expression results inside native fields (2026-11-24)
 
 An original getter or call may execute as part of a field value even when
