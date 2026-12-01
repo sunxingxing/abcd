@@ -94,7 +94,7 @@ try {
       const out = join(scratch, `${name}_${opt}`);
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`, "--extension=js",
         `--record-name=${name}`, `--output=${out}.abc`, file]);
-      execFileSync(decompiler, [`${out}.abc`, out, "--value-source"]);
+      execFileSync(decompiler, [`${out}.abc`, out, "--value-source", "--workers", "8"]);
       const { records } = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_complete);
       assert.ok(record, JSON.stringify(records));
@@ -125,34 +125,79 @@ try {
     function other(input) { "use concurrent"; return input; }
     function later(input) { "use concurrent"; return input + 7; }
   `;
+  const sendable = `
+    class SendableCell { constructor() { "use sendable"; } }
+    export function klass() { return SendableCell; }
+  `;
   const hook = "__abcdCaptureWorker";
   for (const [name, source] of Object.entries({
     ordinary: worker,
     phased: worker + `try { globalThis.${hook}(entry); } catch (error) { globalThis.${hook}(error); }`,
+    sendableBefore: sendable + worker,
+    sendableAfter: worker + sendable,
   })) {
     const observed = [];
     globalThis[hook] = value => observed.push(value);
     try {
-      const {entry: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-      assert.deepEqual(observed.splice(0), name === "phased" ? [original] : []);
+      const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
+      assert.deepEqual(observed.splice(0), name === "phased" ? [original.entry] : []);
       const input = join(scratch, `${name}.ts`);
       writeFileSync(input, source);
       for (const opt of [0, 2]) {
         const out = join(scratch, `${name}_${opt}`);
         execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts", "--target-api-version=18",
           `--opt-level=${opt}`, `--output=${out}.abc`, input]);
-        execFileSync(decompiler, [`${out}.abc`, out, "--value-source"]);
+        execFileSync(decompiler, [`${out}.abc`, out, "--value-source", "--workers", "8"]);
         const {records} = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
         const record = records.find(row => row.source_status !== 2);
         assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
-        const {entry: recovered} = await import(pathToFileURL(join(out, record.source)));
-        assert.deepEqual(observed.splice(0), name === "phased" ? [recovered] : []);
+        const text = readFileSync(join(out, record.source), "utf8");
+        const recovered = await import(`data:text/javascript,${encodeURIComponent(text)}#${name}-${opt}`);
+        assert.deepEqual(observed.splice(0), name === "phased" ? [recovered.entry] : []);
         for (const fault of [null, "ready", "value", "convert"])
-          assert.deepEqual(await checkWorker(recovered, fault), await checkWorker(original, fault), `${name}/O${opt}/${fault}`);
+          assert.deepEqual(await checkWorker(recovered.entry, fault), await checkWorker(original.entry, fault),
+              `${name}/O${opt}/${fault}`);
+        if (original.klass) {
+          assert.match(text, /"use sendable";/);
+          const first = recovered.klass();
+          assert.equal(first.name, original.klass().name);
+          assert.equal(recovered.klass(), first);
+          assert.ok(new first() instanceof first);
+        }
       }
     } finally {
       delete globalThis[hook];
     }
+  }
+  // A real observer before the ordinary initializer still sees the TDZ when
+  // the same module also installs a Sendable environment.
+  const observedEarly = sendable + `
+    export function entry() {
+      try { return late; }
+      catch (error) { return error.name; }
+    }
+    export const early = globalThis.${hook}(entry);
+    const late = 19;
+  `;
+  globalThis[hook] = callback => callback();
+  try {
+    const input = join(scratch, "sendable-observed.ts");
+    writeFileSync(input, observedEarly);
+    for (const opt of [0, 2]) {
+      const out = join(scratch, `sendable-observed-${opt}`);
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts", "--target-api-version=18",
+        `--opt-level=${opt}`, `--output=${out}.abc`, input]);
+      execFileSync(decompiler, [`${out}.abc`, out, "--value-source", "--workers", "8"]);
+      const {records} = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, JSON.stringify(record));
+      const text = readFileSync(join(out, record.source), "utf8");
+      const recovered = await import(`data:text/javascript,${encodeURIComponent(text)}#early-${opt}`);
+      assert.equal(recovered.early, "ReferenceError");
+      assert.equal(recovered.entry(), 19);
+    }
+  } finally {
+    delete globalThis[hook];
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });

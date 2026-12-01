@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · Sendable 环境安装不观察普通捕获（2026-12-01）
+
+- **首个失败事实。** f0980/62553 `TripleDesCryptVarKey` 在方法 `62767`
+  PC 6 创建 `taskpool3DESEncrypt`。这个子函数在 PC 22 读入普通词法槽 1，
+  同一模块入口在 PC 25 安装该槽的兄弟函数。PC 3 安装另一条 Sendable 模块环境链，
+  被原分相前缀检查当作普通词法槽的潜在观察，导致 `ScopeError::kInitialization`。
+- **共用机制。** `BuildPhasedCapturePrefixes` 继续使用原始阶段、支配范围及
+  捕获所有者。锁定运行时 `RuntimeNewSendableEnv` 安装以 Hole 填充的模块环境头，
+  不持有当前普通词法帧也不调用用户代码。在已核对的模块入口对普通捕获证明排除
+  这个观察事件。模块写入继续留在原有的求值和异常图，后续观察仍须落在初始化成功
+  的支配范围内。没有新增图、复制或求解。
+- **等价和反例。** API 18/24 的 O0/O2 独立夹具中 16 个有 Sendable 环境的
+  普通、异步及并发兄弟函数组合复现并越过同一门，4 个只有普通环境的对照保持完整。
+  集成覆盖前后声明顺序、捕获引用、类身份和四种用户抛错时机。两个带真实提前
+  回调的 Sendable 变体继续分别在写入前返回 `ReferenceError`、写入后读到 19。
+  Release 定向 11 项通过，包含前一轮并发指令与模块围闭回归。
+- **8 worker 对照。** 108 条中 97 完整、9 仅结构、2 拒绝，97 份源码逐字节
+  不变。唯一清单差异为 `62553` 的首失败。投影、关闭和完成求解次数不变，
+  目标峰值 RSS 82,165,760→83,607,552 字节。
+- **下一门。** `62553` 仍拒绝，已推进到类静态初始化器 `62967` 的子家族。
+  方法 `62739` 的 Sendable 槽读在工作 PC 345 缺输入前提。现有
+  `PrepareClassProjection` 会先调用 `SelfOrder`，晚于它才建立模块槽 census。
+  后续需把同一存储证明交给早期类验证，保留写入、调用顺序和源码发布的独立检查。
+
+[前缀诊断](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-capture-before.log) ·
+[编译变体](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-capture-fixtures.log) ·
+[8 worker 对照](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0980-capture-prefix8-matched.log) ·
+[定向回归](../../../artifacts/decompile/f0973-ordered.hHbkIxeg/f0979-f0980-ctest.log)
+
 ## 动态语料 · 并发模块加载请求独立于正文读取（2026-12-01）
 
 - **首个失败事实。** 外部 f0979/37882 `DisposeRecover` 的并发异步方法
