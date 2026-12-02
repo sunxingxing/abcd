@@ -224,21 +224,22 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     // A shared continuation belongs to one lexical scope. Keep the same
     // projection and replace only the failed structured ownership proposal.
     const auto fallback = single_pass ? ControlFallback::kNone : ControlFallback::kForward;
+    ControlQuota skeleton_quota(quota.Remaining());
     auto skeleton = [&] {
       try {
         if (!topology.loops.loops.empty())
-          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), quota,
+          return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), skeleton_quota,
               fallback, topology.nested_transfers, topology.loop_exit_constraints);
         if (!topology.nested_transfers.empty()) {
-          const auto roots = Roots(topology, quota);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, quota);
+          const auto roots = Roots(topology, skeleton_quota);
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers, skeleton_quota);
         }
-        try { return BuildControlSkeleton(view, topology.entries, quota); }
+        try { return BuildControlSkeleton(view, topology.entries, skeleton_quota); }
         catch (const ControlFailure& failure) {
           if (fallback != ControlFallback::kForward || failure.kind != ControlError::kCrossEntry) throw;
           try {
-            const auto roots = Roots(topology, quota);
-            return BuildScopedForwardControl(view, roots, {}, quota);
+            const auto roots = Roots(topology, skeleton_quota);
+            return BuildScopedForwardControl(view, roots, {}, skeleton_quota);
           } catch (ControlError error) {
             if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
             throw failure;
@@ -269,6 +270,10 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
         throw ExceptionControlFailure{Translate(failure.kind), failure};
       }
     }();
+    // Layout scratch is gone. Independent verification must fit alongside
+    // both the projected topology and the surviving skeleton.
+    quota.Work(quota.RemainingWork() - skeleton_quota.RemainingWork());
+    quota.Admit(skeleton.allocated_bytes, 1);
     if (skeleton.forward_regions) ForwardEntries(graph, input.flow, topology, skeleton, quota);
     else if(discover_protocol_loops) {
       std::vector<ControlNodeId> roots;quota.Size(roots,topology.entries.size());
@@ -282,11 +287,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     }
     auto result = std::move(topology.mapping);
     result.skeleton = std::move(skeleton);
-    result.allocated_bytes = result.skeleton.allocated_bytes + result.units.capacity() * sizeof(ExceptionControlUnit) +
-        result.arcs.capacity() * sizeof(ControlArc) + result.regions.capacity() * sizeof(std::optional<TryControlRegion>) +
-        result.inactive_phases.capacity() * sizeof(WorkBlockId) +
-        result.inactive_forward_controls.capacity() * sizeof(ControlId) +
-        result.region_roles.capacity()*sizeof(ExceptionRegionRole) + result.protocol_ports.capacity()*sizeof(CloseOutcomeLeaving);
+    result.allocated_bytes = result.skeleton.allocated_bytes + ControlMappingBytes(result);
     if(single_pass) {
       Require(protocols!=nullptr,Error::kInput);
       auto checked=VerifySinglePassScopes(body,graph,input,regions,result,*protocols,*single_pass,quota.Remaining());

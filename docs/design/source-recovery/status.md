@@ -5,6 +5,41 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 异常控制投影的临时与持有量（2026-12-03）
+
+- `RdbTaskPool` 3214807 的第二次异常控制验证可用 4,205,733 字节。旧实现
+  把协议原投影、普通 try 包装和循环组合累计扣在同一授权内。另一个持续
+  扣账来自控制骨架，实样中曾扣 4,536,175 字节，调用返回时其中实际保留
+  703,432 字节。独立验证之前的已销毁临时状态仍占用授权。
+- 投影、普通 try 包装、循环组合和控制布局在各自的临时索引销毁后，只交接
+  仍持有的容量，工作量仍逐阶段累计。包装替换拓扑时同时计入旧与新缓冲；
+  布局之后的验证同时计入拓扑和骨架。原图、边、关闭出口和验证路线复用。
+  迭代器分析单独观察投影各阶段的峰值，随后仅保留活拓扑；循环发现沿已有
+  授权传递临时上界。没有新增图或求解。
+- 200/201/400/800 个填充点的普通 try 加迭代器夹具对照结构相同。
+  800 个填充点的构建最低授权由 2,406,657 降到 1,272,029 字节，
+  独立验证由 1,389,505 降到 1,272,029 字节。精确授权能通过，
+  少一个字节或少一个工作单位分别给对应资源拒绝。删掉真实普通 try
+  包装仍由独立验证拒绝。无 ordinary try 的协议投影也验证同一峰值合同。
+- 最终 Release 15 项定向 CTest 通过，含 O0/O2 发布对照。与 `9ff1c15c`
+  用 8 worker 对照四包共 6,569 条，状态一致。6,501 份既有源码和两类
+  位置映射逐字节相同。仓内包 60.715 → 60.182 秒，四包峰值
+  313,638,912 字节。三个外部包阶段计数一致；仓内新增 1 次异常控制、
+  1 次独立校验和 1 次关闭证明复用，整包与 8 条选区的计数差完全一致，
+  投影构图、关闭求解和端口求解次数保持相同。
+- 只有 3210827 的拒绝诊断变化。3214807 通过残差控制验证，记录随后
+  停在另一个并发 async 方法 3214347 的 `AsyncCompletionCheck::kBudget`。
+  新探针给该方法 962,381 字节；解码后 688,317 字节，随后可交给
+  normalizer 的有 258,981 字节。通知证明的旧扣账 149,160 字节，
+  实际持有 15,200 字节。其生命周期另行验证。
+
+[原独立校验探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/trace-protocol-verify.log) ·
+[规模对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/control-grant-matrix.json) ·
+[固定 CTest](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-control-ctest.log) ·
+[四包正式对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-control-lifetime-9ff1c15c/summary.json) ·
+[诊断与计数归因](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-control-lifetime-9ff1c15c/diagnostic-attribution.json) ·
+[后续并发 async 探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/trace-concurrent-budget.log)
+
 ## 外部 f1076/157015 · 异常关闭后的词法帧续期（2026-12-03）
 
 - 首个拒绝在 `getProperty`（158588）PC 1180。关闭异常、非抛出比较与其他
@@ -20,8 +55,10 @@
   进入该后缀的阶段和原边最多处理一次，状态与现有阶段数线性相关。
 - 四项通用性核验覆盖了普通与异常到达、循环活捕获、无观察后缀及真实帧
   不足。独立 SDK API 18/24 的 O0/O2 变体仅改变外围本地绑定的捕获：
-  实际帧可供给的等价正例从相同拒绝链恢复，四份合计通过 3,960 组 Node
-  对照。对应少一层且仍要弹栈的四份仍拒绝。固定 CTest 6 项通过，含
+  实际帧可供给的每轮捕获与内层迭代器关闭从相同拒绝链恢复，八份合计
+  通过 7,920 组 Node 对照。对应少一层且仍要弹栈的四份仍拒绝。
+  另四份持续保留捕获的源码与位置不变，逃逸捕获的四份通过帧阶段后仍因
+  独立的树绑定义务被拒绝。固定 CTest 6 项通过，含
   200/201/800 个纯拆分点、原抛出边和破坏证明的反例。effectful 外层
   catch 变体现在通过帧证明，仍由独立的 catch 正常入口检查拒绝；
   会重新观察当前帧的关闭路径仍由固定反例覆盖。
@@ -45,7 +82,9 @@
 [定向测试](../../../artifacts/decompile/f1076-ordered/root-renewal-1aa88ce1/final-ctest.log) ·
 [f1076 的 Ark 对照](../../../artifacts/decompile/f1076-ordered/root-renewal-1aa88ce1/f1076-final-ark.json) ·
 [仓内行为对照](../../../artifacts/decompile/f1076-ordered/root-renewal-1aa88ce1/page-transfer-node.json) ·
-[仓内变化归因](../../../artifacts/decompile/f1076-ordered/root-renewal-1aa88ce1/page-transition-attribution.json)
+[仓内变化归因](../../../artifacts/decompile/f1076-ordered/root-renewal-1aa88ce1/page-transition-attribution.json) ·
+[独立编译回归](../../../artifacts/decompile/f1076-ordered/outer-frame-b1114ddc/summary.json) ·
+[仓内原始帧轨迹](../../../artifacts/decompile/f1076-ordered/page-3573654-frame-audit.json)
 
 ## 仓内 3210827 · 默认参数工作体与证书的持有量（2026-12-03）
 

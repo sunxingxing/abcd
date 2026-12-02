@@ -12,8 +12,11 @@ struct EntryIndex {
   bool retained_continuation = false;
   bool operator<(const EntryIndex& b) const {return edge<b.edge;}
 };
-}
-ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionPlan& plan,
+struct ProtocolTopology {
+  ExceptionTopology topology;
+  bool ordinary;
+};
+ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPlan& plan,
     const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& ownership, ControlQuota& q,
     std::shared_ptr<const IteratorContinuationProof> continuations) {
   const auto& summary=ownership.Summary();
@@ -261,6 +264,25 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     }
     t.loop_exit_constraints.resize(cuts);
   }
-  return ordinary?ComposeOrdinaryEnclosures(std::move(t),plan,g,q):std::move(t);
+  return {std::move(t), ordinary};
 }
+}  // namespace
+ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const ExceptionPlan& regions,
+    const PhasedValueInput& input, const VerifiedProtocolRegionOwnership& owner, ControlQuota& quota,
+    std::shared_ptr<const IteratorContinuationProof> continuations, std::size_t* peak_bytes) {
+  const auto grant = quota.Remaining();
+  ControlQuota projection(grant);
+  auto base = BuildProtocolTopology(graph, regions, input, owner, projection, std::move(continuations));
+  quota.Work(quota.RemainingWork() - projection.RemainingWork());
+  // The phase/edge indexes already died. The enclosure receives the same base
+  // topology and must budget both it and the replacement while both are live.
+  if (base.ordinary) {
+    auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph, quota, peak_bytes);
+    if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);
+    return topology;
+  }
+  quota.Admit(ControlTopologyBytes(base.topology, quota), 1);
+  if (peak_bytes) *peak_bytes = grant.bytes - projection.Remaining().bytes;
+  return std::move(base.topology);
 }
+}  // namespace abcd::source

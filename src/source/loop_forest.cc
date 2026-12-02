@@ -26,6 +26,7 @@ class LoopBudget {
   }
   analysis::SemanticBudget Remaining() const { return remaining_; }
   std::uint64_t Work() const { return initial_.work - remaining_.work; }
+  std::size_t Bytes() const { return initial_.bytes - remaining_.bytes; }
  private:
   analysis::SemanticBudget initial_;
   analysis::SemanticBudget remaining_;
@@ -292,10 +293,17 @@ std::variant<LoopForest, LoopError> BuildLoopForest(
 std::variant<LoopForest, LoopError> BuildLoopForest(
     ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget,
     analysis::DominatorTree* dominance) {
+  return BuildLoopForest(graph, entries, budget, dominance, nullptr);
+}
+std::variant<LoopForest, LoopError> BuildLoopForest(
+    ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget,
+    analysis::DominatorTree* dominance, std::size_t* peak_bytes) {
   try {
     LoopBudget quota(budget);
     quota.Admit(1, sizeof(LoopBuilder));
-    return LoopBuilder(graph, entries, quota).Build(dominance);
+    auto forest = LoopBuilder(graph, entries, quota).Build(dominance);
+    if (peak_bytes) *peak_bytes = quota.Bytes();
+    return forest;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

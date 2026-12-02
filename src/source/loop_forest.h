@@ -43,5 +43,10 @@ enum class LoopError : std::uint8_t {
 [[nodiscard]] std::variant<LoopForest, LoopError> BuildLoopForest(
     ControlGraphView graph, std::span<const ControlNodeId> entries,
     analysis::SemanticBudget budget = {}, analysis::DominatorTree* dominance = nullptr);
+// Report the discovery grant consumed during this call, including discarded
+// work arrays rather than only the returned forest.
+[[nodiscard]] std::variant<LoopForest, LoopError> BuildLoopForest(
+    ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::SemanticBudget budget,
+    analysis::DominatorTree* dominance, std::size_t* peak_bytes);
 }  // namespace abcd::source
 #endif

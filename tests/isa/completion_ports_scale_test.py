@@ -37,6 +37,8 @@ class CompletionPortScale(unittest.TestCase):
     bound = 4 * target['work'] * row['nodes'] * math.log2(row['nodes'] + 1) / (target['nodes'] * math.log2(target['nodes'] + 1))
     self.assertLessEqual(row['work'], bound, row)
     rows.append(row)
+  for count in (200, 201):
+   run(FIXTURE, 'caught', count, 'control-budget')
   for variant in ('registers', 'copies', 'split'):
    row = run(FIXTURE, base['method'], 0, variant)
    self.assertEqual(row['entries'], base['entries'], (variant,row))

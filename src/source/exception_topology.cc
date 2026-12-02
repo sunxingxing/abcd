@@ -11,6 +11,9 @@ namespace {
 using namespace analysis;
 using Error = ExceptionControlError;
 void Require(bool valid, Error error) { if (!valid) throw error; }
+template <class T> std::size_t Bytes(const std::vector<T>& rows) {
+  return rows.capacity() * sizeof(T);
+}
 struct ControlScope {
   TryId region;
   CatchPart part;
@@ -501,9 +504,27 @@ std::vector<std::optional<CatchScope>> ProjectExceptionScopes(const ValueProgram
     const ExceptionPlan& regions,std::span<const std::uint8_t> retained,ControlQuota& quota) {
   quota.Admit(1,sizeof(Projection));return Projection(graph,regions,quota,retained).Scopes();
 }
+std::size_t ControlMappingBytes(const ExceptionControl& mapping) {
+  return Bytes(mapping.units) + Bytes(mapping.arcs) + Bytes(mapping.regions) +
+      Bytes(mapping.inactive_phases) + Bytes(mapping.inactive_forward_controls) +
+      Bytes(mapping.region_roles) + Bytes(mapping.protocol_ports) + Bytes(mapping.iterator_scopes);
+}
+std::size_t ControlTopologyBytes(const ExceptionTopology& topology, ControlQuota& quota) {
+  quota.Work(topology.ports.size());
+  auto bytes = Bytes(topology.blocks) + Bytes(topology.edges) + Bytes(topology.entries) +
+      Bytes(topology.owners) + Bytes(topology.ports) + Bytes(topology.scoped_entries) +
+      Bytes(topology.nested_transfers) + Bytes(topology.loop_exit_constraints) +
+      Bytes(topology.loops.loops) + Bytes(topology.loops.owners) + ControlMappingBytes(topology.mapping);
+  for (const auto& ports : topology.ports) bytes += Bytes(ports);
+  return bytes;
+}
 ExceptionTopology ProjectExceptionControl(const ValueProgram& graph,
     const ExceptionPlan& regions, ControlQuota& quota, TryExitMode mode) {
-  quota.Admit(1, sizeof(Projection));
-  return Projection(graph, regions, quota).Build(mode);
+  ControlQuota projection(quota.Remaining());
+  projection.Admit(1, sizeof(Projection));
+  auto topology = Projection(graph, regions, projection).Build(mode);
+  quota.Work(quota.RemainingWork() - projection.RemainingWork());
+  quota.Admit(ControlTopologyBytes(topology, quota), 1);
+  return topology;
 }
 }  // namespace abcd::source

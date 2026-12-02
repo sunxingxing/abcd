@@ -20,11 +20,15 @@ class Composition {
   Composition(ExceptionTopology& topology, TryLoopLayout regions,
       const ValueProgram& graph, ControlQuota& quota, TryExitMode mode)
       : t_(topology), regions_(regions), graph_(graph), quota_(quota), mode_(mode) {}
-  void Run() {
-    Discover(); Inherit(); IndexLoops(); Route(); Compact();
+  void Run(std::size_t* peak_bytes) {
+    const auto grant = quota_.Remaining();
+    const auto discovery_peak = Discover(peak_bytes != nullptr);
+    Inherit(); IndexLoops(); Route(); Compact();
+    if (peak_bytes) *peak_bytes = std::max(discovery_peak, grant.bytes - quota_.Remaining().bytes);
   }
  private:
-  void Discover() {
+  std::size_t Discover(bool report_peak) {
+    const auto grant = quota_.Remaining();
     std::size_t extra_nodes = 0, extra_arcs = 0;
     for (const auto& ports : t_.ports) {
       quota_.Work();
@@ -85,8 +89,11 @@ class Composition {
     }
     Require(edge == arcs.size());
     for (std::size_t i = 0; i < roots.size(); ++i) roots[i] = {t_.entries[i].value};
+    const auto discovery = quota_.Remaining();
+    std::size_t forest_peak = 0;
     auto found = BuildLoopForest(ControlGraphView{ControlProjection{
-        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, quota_.Remaining());
+        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, discovery, nullptr,
+        report_peak ? &forest_peak : nullptr);
     if (const auto* error = std::get_if<LoopError>(&found)) {
       switch (*error) {
         case LoopError::kResourceLimit: throw Error::kResourceLimit;
@@ -107,6 +114,7 @@ class Composition {
     ExtendLoopExitCorridors(ControlGraphView{ControlProjection{
         graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots, t_.loops, quota_, t_.loop_exit_constraints);
     t_.loops.owners.resize(t_.blocks.size());
+    return grant.bytes - discovery.bytes + forest_peak;
   }
   void Inherit() {
     quota_.Size(inherited_, t_.ports.size());
@@ -441,7 +449,7 @@ class Composition {
 };
 }  // namespace
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
-    const ValueProgram& graph, ControlQuota& quota, TryExitMode mode) {
+    const ValueProgram& graph, ControlQuota& quota, TryExitMode mode, std::size_t* peak_bytes) {
   // Standalone try and protocol-enclosed try share the same statement
   // boundary. A wrapper or its exit can never become a linear condition.
   for (std::size_t n = 0; n < topology.mapping.units.size(); ++n) {
@@ -450,6 +458,6 @@ void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
     if (std::holds_alternative<TryControlUnit>(unit) || std::holds_alternative<TryExitUnit>(unit))
       topology.blocks[n].prefix = ControlPrefixPlacement::kExcluded;
   }
-  Composition(topology, regions, graph, quota, mode).Run();
+  Composition(topology, regions, graph, quota, mode).Run(peak_bytes);
 }
 }  // namespace abcd::source

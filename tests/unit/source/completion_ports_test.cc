@@ -364,6 +364,30 @@ int main(int argc, char** argv) {
         graph,input,plan,keys,scan,std::move(composed)));
     auto controlled=Take<ExceptionControl>(BuildExceptionControl(body,graph,input,plan,{},&owner));
     Take<std::uint64_t>(VerifyExceptionControl(body,graph,input,plan,controlled,{},&owner));
+    if (mode == "control-budget") {
+      // The padded ordinary try owns a separate lexical wrapper on the
+      // iterator projection. Reuse one grant across disjoint scratch phases;
+      // the old cumulative debit exhausted it while building the skeleton.
+      constexpr std::size_t kScopedControlBytes = 700'000;
+      constexpr SemanticBudget grant{kScopedControlBytes, kDefaultSemanticWork};
+      const auto bounded = Take<ExceptionControl>(BuildExceptionControl(body, graph, input, plan, grant, &owner));
+      Check(bounded.allocated_bytes == controlled.allocated_bytes && bounded.work == controlled.work);
+      const auto verify_control = [&](const ExceptionControl& proposal, SemanticBudget budget) {
+        return VerifyExceptionControl(body, graph, input, plan, proposal, budget, &owner);
+      };
+      Take<std::uint64_t>(verify_control(bounded, grant));
+      Check(Take<ExceptionControlError>(verify_control(bounded, {0, grant.work})) ==
+          ExceptionControlError::kResourceLimit);
+      Check(Take<ExceptionControlError>(verify_control(bounded, {grant.bytes, 0})) ==
+          ExceptionControlError::kWorkLimit);
+      auto changed = bounded;
+      const auto role = std::ranges::find(changed.region_roles, ExceptionRegionRole::kOrdinaryTry);
+      Check(role != changed.region_roles.end());
+      auto& region = changed.regions[role - changed.region_roles.begin()];
+      Check(region.has_value());
+      region.reset();
+      Check(Take<ExceptionControlError>(verify_control(changed, grant)) == ExceptionControlError::kStructure);
+    }
     for(std::uint32_t t=0;t<plan.regions.size();++t) {
       bool compiler=false;for(const auto& region:scan.regions)compiler|=region.region.value==t;
       if(compiler || plan.layout.regions[t].inactive)continue;
