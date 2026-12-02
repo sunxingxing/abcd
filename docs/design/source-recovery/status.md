@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1075/51231 · 撤回谓词快照后的操作数顺序（2026-12-03）
+
+- 在 `86bc7902`，`UnhyphenatedWordWrapStrategy.breakLine`（51450）的
+  `measuredTokens`（PC 16）和 `breakingTokenIdx`（PC 24）原先随 PC 30
+  的下标读取内联。计划收紧后，PC 24 恢复到原读取点，PC 16 仍留在 PC 30
+  的内联表达式。最终校验因此在 PC 16 拒绝操作数归属。这两个 getter 的顺序可见。
+- `RestoreSnapshotEvaluations` 使用原求值计划的消费者边，把恢复点向实际
+  求值所有者传播，再恢复各相关表达式的快照前缀。该过程只借已有块的操作
+  顺序，沿已有边双向各访问一次，不重建图。原恢复队列继续检查赋值依赖，
+  最终域检查继续验证执行顺序。无关表达式和恢复点之后的快照保留。
+- 同一义务也覆盖成员读取、对象键及外层调用实参。独立 SDK18/24 的 O0/O2
+  源码用例在旧构建复现拒绝，在候选上通过 5,664 组行为对照。原样输出的
+  `breakLine` 函数在 Node 及 Ark O0/O2 各通过 921 组，覆盖 getter 抛错、
+  动态键转换、两次方法查找和空值回退。调换读取、重复读取键、复用方法查找
+  分别被 921、705、255 组检出。跨谓词控制边的执行条件仍由原域检查核对。
+- 主线 Release 用 8 worker 复验 f1072–f1075 共 859 条，只变化 51231。
+  818 份旧源码及两类位置映射逐字节一致。f1075 为 221 完整、1 拒绝、
+  9 仅结构，整包墙钟 0.724 → 0.832 秒，RSS 52,330,496 → 50,708,480
+  字节。四包峰值为 101,302,272 字节。目标与七条结构记录的独立选区解释
+  全部阶段增量，包括投影图 +70、效果序 +31、求值 +3。其他三包阶段计数、
+  关闭路径求解和端口求解不变。隔离构建同四包的 f1075 墙钟
+  0.724 → 0.723 秒。本轮没有把两次单点实测视作吞吐量改善。
+- 主线定向 CTest 三项通过，含 200/201/800 层的恢复范围和线性工作量。
+  对 `86bc7902` 原求值单元重链，新增恢复前缀断言复现失败。
+  两个旧 eager snapshot 目标在主线与重链基线都因同一个既有预期失败。
+  下一条外部为 f1075/66909 `CppBridgeUtils`，方法 67434、PC 161
+  缺少 staged literal 的证明。
+
+[原始指令](../../../artifacts/decompile/f1075-ordered/bytecode-51450.txt) ·
+[四包和选区](../../../artifacts/decompile/f1075-ordered/root-index-86bc7902/summary.json) ·
+[实样位置](../../../artifacts/decompile/f1075-ordered/root-index-86bc7902/root-f1075-positions.json) ·
+[实样 Node](../../../artifacts/decompile/f1075-ordered/root-index-86bc7902/root-real-node.json) ·
+[实样 Ark](../../../artifacts/decompile/f1075-ordered/root-index-86bc7902/root-real-ark.json) ·
+[定向 CTest](../../../artifacts/decompile/f1075-ordered/root-index-86bc7902/ctest.log) ·
+[基线重链](../../../artifacts/decompile/f1075-ordered/root-index-86bc7902/eager-baseline.log)
+
 ## 仓内 3177772 · 构造器内连续选择参数（2026-12-03）
 
 - `LauncherLayoutCacheUtil.filterDuplicateElement`（3181960）在 PC 765

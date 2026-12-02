@@ -1,8 +1,11 @@
 #include <iostream>
 #include <sstream>
+#include <string_view>
 
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/instruction_sources.h"
+#include "../../../src/source/logical_evaluation.h"
+#include "../../../src/source/tree_checks.h"
 #include "../../../src/source/tree_semantics.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
@@ -192,8 +195,69 @@ std::string Source(const Fixture& fixture, const EvaluationPlan& evaluation) {
       std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, output)));
   return output.str();
 }
+
+std::uint64_t RestoreEagerPrefix(std::uint32_t width) {
+  ValueProgram graph;
+  EvaluationPlan plan{};
+  graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  // Exercise the restoration boundary directly. The compiled integration
+  // fixture proves the original snapshot placements and evaluates the source.
+  const auto add = [&](ValueOperation operation, std::initializer_list<OpId> operands) {
+    const OpId id{static_cast<std::uint32_t>(graph.ops.size())};
+    const ValueId result{static_cast<std::uint32_t>(graph.values.size())};
+    const UseId first{static_cast<std::uint32_t>(graph.uses.size())};
+    graph.values.push_back({OpResult{id}, ValueKinds::Language(), {}});
+    if (std::holds_alternative<ValueNamedRead>(operation))
+      graph.uses.emplace_back(id, OperandRole::kBase, ReadPurpose::kOperand, ValueId{0});
+    for (const auto operand : operands) {
+      const UseId consumer{static_cast<std::uint32_t>(graph.uses.size())};
+      const auto role = std::holds_alternative<ValueInvoke>(operation) ?
+          (consumer == first ? OperandRole::kCallee : OperandRole::kArgument) : OperandRole::kInput;
+      graph.uses.emplace_back(id, role, ReadPurpose::kOperand, *graph.ops[operand.value].result);
+      auto& placement = plan.operations[operand.value];
+      placement.consumer = consumer;
+    }
+    graph.ops.push_back({operation, {0}, id.value, first, static_cast<std::uint32_t>(graph.uses.size()) - first.value,
+        result, LanguageEffect::kNone, LanguageEffect::kNone, ExceptionalCompletion::kImpossible, {}});
+    plan.operations.push_back({EvaluationKind::kRoot, {}, {}});
+    return id;
+  };
+  const auto snapshot = [&] {
+    const auto id = add(ValueNamedRead{{0}}, {});
+    plan.operations[id.value] = {EvaluationKind::kPredicateSnapshot, {}, TemporaryReason::kMultipleUses};
+    return id;
+  };
+  const auto independent = snapshot();
+  add(ValueCopy{}, {independent});
+  std::vector<OpId> earlier;
+  auto nested = snapshot();
+  earlier.push_back(nested);
+  for (std::uint32_t i = 1; i < width; ++i) {
+    const auto next = snapshot();
+    earlier.push_back(next);
+    nested = add(ValueInvoke{InvokeReceiver::kUndefined, 1}, {nested, next});
+    plan.operations[nested.value].kind = EvaluationKind::kInline;
+  }
+  const auto rejected = snapshot();
+  const auto suffix = snapshot();
+  add(ValueInvoke{InvokeReceiver::kUndefined, 2}, {nested, rejected, suffix});
+  graph.blocks.push_back({{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0});
+  TreeCheckBudget budget({});
+  RestoreSnapshotEvaluations(graph, plan, std::span(&rejected, 1), budget, nullptr);
+  for (const auto id : earlier) Check(plan.operations[id.value].kind == EvaluationKind::kRoot);
+  Check(plan.operations[rejected.value].kind == EvaluationKind::kRoot);
+  Check(plan.operations[suffix.value].kind == EvaluationKind::kPredicateSnapshot);
+  Check(plan.operations[independent.value].kind == EvaluationKind::kPredicateSnapshot);
+  return budget.Work();
+}
 }  // namespace
-int main(int argc, char**) {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--restore-prefix") {
+    const auto restoring = RestoreEagerPrefix(200);
+    Check(RestoreEagerPrefix(201) <= restoring + restoring / 10);
+    Check(RestoreEagerPrefix(800) <= restoring * 5);
+    return 0;
+  }
   const bool emit = argc == 2;
   if (emit) std::cout << '[';
   bool first = true;
