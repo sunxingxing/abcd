@@ -2383,6 +2383,7 @@ class TreeBuilder {
     switch_statements_[index] = statement;
     // Only the first test has an unconditional prelude. Later test programs
     // must already be wholly owned by their case expression (or pure anchors).
+    std::optional<analysis::EdgeId> default_exit;
     auto at = region.entry;
     while (true) {
       Step();
@@ -2405,15 +2406,19 @@ class TreeBuilder {
         }
       EmitBlock(control_.nodes[at.value], parent, true);
       const auto test = switch_tests_[at.value];
-      for (std::uint8_t e = 0; e < source.edge_count; ++e) {
-        const analysis::EdgeId incoming{source.first_edge.value + e};
-        if (!test || !proof.clauses[*test].entry_break ||
-            proof.clauses[*test].test->match != incoming) RequireNoCopies(incoming);
-      }
       const auto edge =
           test ? proof.clauses[*test].test->miss : source.first_edge;
       Require(source.edge_count != 0, Error::kControl);
       const auto next = graph_.edges[edge.value].target;
+      // The last test can miss directly to the follow without a default body.
+      // Its edge program belongs to that outcome, before the shared follow.
+      if (test && region.follow == next && HasCopies(edge)) default_exit = edge;
+      for (std::uint8_t e = 0; e < source.edge_count; ++e) {
+        const analysis::EdgeId incoming{source.first_edge.value + e};
+        if (default_exit == incoming) continue;
+        if (!test || !proof.clauses[*test].entry_break ||
+            proof.clauses[*test].test->match != incoming) RequireNoCopies(incoming);
+      }
       if (!proof.blocks[next.value] ||
           proof.blocks[next.value]->region != index ||
           proof.blocks[next.value]->clause)
@@ -2421,6 +2426,11 @@ class TreeBuilder {
       at = next;
     }
     Append(parent, statement);
+    const auto clause_block = [&](TreeOriginId here) {
+      const ScopeId child_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
+      PushSyntax(tree_.scopes, {ScopeKind::kBlock, scope});
+      return Block(child_scope, here);
+    };
     for (std::uint32_t c = region.first_clause;
          c < region.first_clause + region.clause_count; ++c) {
       Step();
@@ -2444,6 +2454,11 @@ class TreeBuilder {
           Statement(SwitchCaseStmt{condition, drafts_[child].statement}, here));
       if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
         PushSyntax(tasks_, {*entry, child});
+    }
+    if (default_exit) {
+      const auto child = clause_block(origin);
+      EmitEdge(*default_exit, child);
+      Append(body, Statement(SwitchCaseStmt{{}, drafts_[child].statement}, origin));
     }
   }
   void EmitExceptionUnit(ControlId id, std::size_t draft) {
