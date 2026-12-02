@@ -35,11 +35,19 @@ struct ConstructionArmInput {
   analysis::EdgeId entry;
   analysis::UseId input;
 };
+// Several complete source operands may execute within one original arm. Its
+// interval and original use are checked together by the evaluation verifier.
+struct ConstructionArmInterval { ConstructionArmInput input; };
+using ConstructionArmPlacement = std::variant<std::monostate, ConstructionArmInput, ConstructionArmInterval>;
+inline const ConstructionArmInput* ConstructionInput(const ConstructionArmPlacement& arm) {
+  if (const auto* interval = std::get_if<ConstructionArmInterval>(&arm)) return &interval->input;
+  return std::get_if<ConstructionArmInput>(&arm);
+}
 struct ConstructionSelection {
   analysis::OpId branch;
   // One branch has two original arms. Only the arms that needed construction
   // coverage are recorded here, keyed by the original entry edge.
-  std::array<std::optional<ConstructionArmInput>, 2> arms;
+  std::array<ConstructionArmPlacement, 2> arms;
 };
 // kPhiInput owns a sole executable incoming-copy RHS at its original edge.
 // Original availability, effects and exceptional staging prove placement;

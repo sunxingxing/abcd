@@ -11,6 +11,10 @@ struct ClosedPureOperands;
 // Module peers come from the verified pair index for the same graph and plan.
 class ConstructionDependencies {
  public:
+  struct Arm {
+    const SelectionRegion* selection;
+    const SelectionConstructionArm* construction;
+  };
   ConstructionDependencies(const analysis::ValueProgram&, const EvaluationPlan&,
       std::span<const SelectionRegion>, const ClosedPureOperands&, TreeCheckBudget&, std::span<const JointSelectionUse> = {},
       std::span<const std::optional<analysis::OpId>> module_peers = {});
@@ -18,6 +22,11 @@ class ConstructionDependencies {
   ConstructionDependencies(const ConstructionDependencies&) = delete;
   ConstructionDependencies& operator=(const ConstructionDependencies&) = delete;
   [[nodiscard]] bool Ready(const SelectionRegion&) const;
+  [[nodiscard]] bool Ready(const Arm&) const;
+  // Full arm entry and event coverage precedes every proposed operand move.
+  // The group includes same-Phi descendants whose own branch may be absent
+  // from the enclosing Reference route.
+  [[nodiscard]] std::span<const Arm> CoveredArms(const SelectionRegion&) const;
   void Refresh(analysis::OpId);
   void Refresh(analysis::ValueId);
  private:

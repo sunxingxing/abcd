@@ -280,9 +280,196 @@ async function checkForwardValueRegions() {
   return comparisons;
 }
 
+async function checkConstructionArmOperands() {
+  const loadRun = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+  const operand = 'row.map(row.history()?.period)';
+  const shapes = {
+    nested: `{params: [${operand}]}`, object: `{params: ${operand}}`, array: `[${operand}]`, scalar: operand,
+  };
+  function observe(run, flag, prior, fault) {
+    const trace = [];
+    const raised = new Error('sentinel');
+    const step = label => {
+      trace.push(label);
+      if (label === fault) throw raised;
+    };
+    const sink = {get write() {
+      step('outer getter');
+      if (fault === 'noncallable outer') return 0;
+      return function (tag, value) {
+        assert.equal(this, sink);
+        step('outer call');
+        return [tag, value];
+      };
+    }};
+    let visits = 0;
+    const row = {
+      get key() { step('early key'); return 'k'; },
+      get history() {
+        step('history getter');
+        return function () {
+          assert.equal(this, row);
+          step('history call');
+          if (visits++ === 0)
+            Object.defineProperty(sink, 'write', {value() { step('replacement call'); }});
+          if (prior === 'null') return null;
+          if (prior === 'undefined') return undefined;
+          return {get period() { step('period'); return 17 + visits; }};
+        };
+      },
+      get map() {
+        step('map getter');
+        return function (value) { assert.equal(this, row); step('map call'); return value ?? 2; };
+      },
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'Number');
+    Object.defineProperty(globalThis, 'Number', {configurable: true, get() {
+      step('converter getter');
+      if (fault === 'noncallable converter') return 0;
+      const captured = visits;
+      return function (value) {
+        assert.equal(this, undefined);
+        step('converter call');
+        trace.push(captured);
+        return original.value(value);
+      };
+    }});
+    try {
+      const result = run(sink, row, flag, function (...args) {
+        assert.equal(this, undefined);
+        step('value call');
+        trace.push(args);
+        return 87;
+      });
+      return {trace, result};
+    } catch (error) {
+      if (error instanceof assert.AssertionError) throw error;
+      return {trace, error: error === raised ? fault : error.name};
+    } finally {
+      Object.defineProperty(globalThis, 'Number', original);
+    }
+  }
+
+  let comparisons = 0;
+  for (const [name, argument] of Object.entries(shapes)) {
+    const source = `export function run(sink, row, flag, fn) {
+      return sink.write('record', flag ? String(${operand}) + '!' :
+          '-' + fn(row.key, ${argument}, Number(${operand})) + String(${operand}));
+    }`;
+    const input = join(scratch, `arm-${name}.mjs`);
+    writeFileSync(input, source);
+    const original = await loadRun(source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `arm-${name}-${api}-O${level}`, out = join(scratch, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const emitted = await loadRun(readFileSync(join(out, record.source), 'utf8'));
+      for (const flag of [false, true]) for (const prior of ['null', 'undefined', 'object']) {
+        const {trace} = observe(original, flag, prior);
+        const faults = [undefined, 'noncallable outer', 'noncallable converter',
+          ...new Set(trace.filter(event => typeof event === 'string'))];
+        for (const fault of faults) {
+          assert.deepEqual(observe(emitted, flag, prior, fault), observe(original, flag, prior, fault),
+            `${label}/${flag}/${prior}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
+async function checkArrayArmOperands() {
+  const first = 'row?.tide.format(from, to)';
+  const later = 'row?.tide.format(to)';
+  const shapes = {
+    string: `${first} + ':' + ${later}`,
+    add: `(${first} + from) + ${later}`,
+    call: `view.join(${first} + ':', ${later})`,
+  };
+  const loadRun = async source => (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+  function observe(run, active, present, from, to, fault) {
+    const trace = [];
+    const raised = new Error('sentinel');
+    const step = label => {
+      trace.push(label);
+      if (fault === label) throw raised;
+    };
+    const view = {get active() { step('active'); return active; }, get join() {
+      step('join getter');
+      return function (...values) { assert.equal(this, view); step('join'); return values.join('/'); };
+    }};
+    let reads = 0;
+    const row = present ? {
+      get tide() {
+        const read = ++reads;
+        step(`tide ${read}`);
+        const tide = {format(...args) {
+          assert.equal(this, tide);
+          step(`format ${read}`);
+          return {[Symbol.toPrimitive]() { step(`convert ${read}`); return args.length + read; }};
+        }};
+        return tide;
+      },
+      get single() { step('single'); return 'single'; },
+      get tail() { step('tail'); return 'tail'; },
+    } : null;
+    const items = {[Symbol.iterator]() {
+      step('iterator');
+      let pending = true;
+      return {next() {
+        step('next');
+        if (!pending) return {done: true};
+        pending = false;
+        return {done: false, value: 'prefix'};
+      }, return() { step('close'); return {done: true}; }};
+    }};
+    try {
+      return {trace, result: run(view, row, items, from, to)};
+    } catch (error) {
+      if (error !== raised) throw error;
+      return {trace, error: fault};
+    }
+  }
+
+  let comparisons = 0;
+  for (const [name, expression] of Object.entries(shapes)) {
+    const source = `export function run(view, row, items, from, to) {
+      return [...items, (!view.active || from <= to ? row?.single : ${expression}), row?.tail];
+    }`;
+    const input = join(scratch, `array-arm-${name}.mjs`);
+    writeFileSync(input, source);
+    const original = await loadRun(source);
+    for (const level of [0, 2]) {
+      const label = `array-arm-${name}-O${level}`, out = join(scratch, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records.find(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const emitted = await loadRun(readFileSync(join(out, record.source), 'utf8'));
+      for (const active of [false, true]) for (const present of [false, true]) for (const [from, to] of [[0,1], [1,0]]) {
+        const {trace} = observe(original, active, present, from, to);
+        for (const fault of [undefined, ...new Set(trace)]) {
+          assert.deepEqual(observe(emitted, active, present, from, to, fault), observe(original, active, present, from, to, fault),
+            `${label}/${active}/${present}/${from}/${to}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 let compared = 0;
 try {
   console.log(`${await checkForwardValueRegions()} comparisons of scoped loop value regions`);
+  console.log(`${await checkConstructionArmOperands()} comparisons of complete construction arm intervals`);
+  console.log(`${await checkArrayArmOperands()} comparisons of ordered siblings in array elements`);
   for (const loading of ['', 'lazy ']) {
     const source = `import ${loading}{ log } from "dep";
 export function run(tag, sender, list) {

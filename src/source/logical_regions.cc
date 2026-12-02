@@ -265,10 +265,11 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     budget.Array(published, graph.ops.size());
     for (const auto& selection : evaluation.construction_selections) {
       budget.Step();
-      RequireTree(selection.branch.value < graph.ops.size() && !published[selection.branch.value] &&
-          selection.arms.front().has_value(), TreeStructureError::kOwnership);
-      if (selection.arms.back())
-        RequireTree(selection.arms.front()->entry != selection.arms.back()->entry, TreeStructureError::kOwnership);
+      const auto* first = ConstructionInput(selection.arms.front());
+      const auto* last = ConstructionInput(selection.arms.back());
+      RequireTree(selection.branch.value < graph.ops.size() && !published[selection.branch.value] && first,
+          TreeStructureError::kOwnership);
+      if (last) RequireTree(first->entry != last->entry, TreeStructureError::kOwnership);
       published[selection.branch.value] = &selection;
     }
   }
@@ -386,6 +387,41 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // produced by an enclosing arm. This proposes the nested selection only.
     // The enclosing domain still proves its original effects and edges.
     return candidate_roots[decider->value].has_value();
+  };
+  // A retained operand can belong to a later arm result even before fusion.
+  // Extend the existing roots only on demand, using the original unique uses.
+  // The query proposes ownership; Domain still checks original effect order.
+  enum class SuffixVisit : std::uint8_t { kUnseen, kActive, kDone };
+  struct SuffixRoot { SuffixVisit visit{}; std::optional<OpId> root; };
+  std::vector<SuffixRoot> suffix_roots;
+  RecoveryScratch suffix_scratch(budget);
+  std::pmr::vector<OpId> suffix_path(&suffix_scratch);
+  const auto eager_suffix_root = [&](OpId at) -> std::optional<OpId> {
+    if (candidate_roots[at.value]) return candidate_roots[at.value];
+    if (suffix_roots.empty()) budget.Array(suffix_roots, graph.ops.size());
+    std::optional<OpId> root;
+    while (true) {
+      budget.Step();
+      if (candidate_roots[at.value]) { root = candidate_roots[at.value]; break; }
+      auto& suffix = suffix_roots[at.value];
+      if (suffix.visit == SuffixVisit::kDone) { root = suffix.root; break; }
+      if (suffix.visit == SuffixVisit::kActive) break;
+      suffix.visit = SuffixVisit::kActive;
+      suffix_path.push_back(at);
+      const auto& op = graph.ops[at.value];
+      const auto placement = BeforeLogicalFusion(graph, evaluation, at.value);
+      if (!op.result || (placement.kind != EvaluationKind::kInline &&
+          !(placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue))) break;
+      const auto value = ResolveEvaluationValue(evaluation, *op.result);
+      const auto& uses = value_uses[value.value];
+      if (!uses.use || uses.multiple) break;
+      const auto* owner = std::get_if<OpId>(&graph.uses[uses.use->value].owner);
+      if (!owner) break;
+      at = *owner;
+    }
+    for (const auto op : suffix_path) { budget.Step(); suffix_roots[op.value] = {SuffixVisit::kDone, root}; }
+    suffix_path.clear();
+    return root;
   };
   const auto retained = [&](std::optional<WorkBlockId> block, const ValueOperand& input) {
     const auto* value = std::get_if<ValueId>(&input);
@@ -730,12 +766,42 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           const auto predicate_contains = [&](OpId id) {
             return predicate_roots[id.value] == later.branch || candidate_roots[id.value] == later.branch;
           };
+          bool suffix_checked = false;
+          std::optional<OpId> sibling_suffix;
+          const auto shared_eager_suffix = [&]() -> std::optional<OpId> {
+            if (!HasArraySelections(evaluation)) return {};
+            if (suffix_checked) return sibling_suffix;
+            suffix_checked = true;
+            const auto root_of = [&](ValueId value) -> std::optional<OpId> {
+              const auto& uses = value_uses[value.value];
+              const auto* owner = uses.use && !uses.multiple ? std::get_if<OpId>(&graph.uses[uses.use->value].owner) : nullptr;
+              return owner ? eager_suffix_root(*owner) : std::nullopt;
+            };
+            const auto root = root_of(current->merged);
+            if (!root || root != root_of(later.merged)) return {};
+            const auto& placement = evaluation.operations[root->value];
+            if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer) return {};
+            const auto* merged = std::get_if<ValueId>(&graph.uses[placement.consumer->value].owner);
+            if (!merged || (enclosing_value && *enclosing_value != *merged)) return {};
+            const auto& observation = value_uses[merged->value];
+            if (!observation.use || observation.multiple) return {};
+            // This completion is for a consumer with a pending eager operand
+            // obligation. Existing statement-backed values remain available
+            // at their verified storage and do not need another projection.
+            if (SelectedArrayInput(evaluation, *observation.use) == *merged) sibling_suffix = root;
+            return sibling_suffix;
+          };
           for(std::uint32_t j=0;j<header.op_count;++j) {
             budget.Step();const OpId id{header.first_op.value+j};const auto& op=graph.ops[id.value];
             const auto kind=evaluation.operations[id.value].kind;
             if (op.life != ValueLife::kLive || id == later.branch || kind == EvaluationKind::kAlias ||
                 kind == EvaluationKind::kElidedPure || argument_literal_member(id, enclosing_value)) continue;
-            if (!predicate_contains(id)) return {};
+            if (!predicate_contains(id)) {
+              // An earlier eager operand can finish in the later header.
+              // Retain it only for their identical original arm result.
+              const auto suffix = shared_eager_suffix();
+              if (!suffix || eager_suffix_root(id) != suffix) return {};
+            }
           }
           const auto use=value_uses[current->merged.value];
           const auto* owner=use.use?std::get_if<OpId>(&graph.uses[use.use->value].owner):nullptr;
@@ -779,7 +845,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                   (later.complete_phi || later.keep_input == edge || later.evaluate_input == edge);
             }
           }
-          if(!transferred) return {};
+          if (!transferred && !shared_eager_suffix()) return {};
           if(predicate_prefixes[next] && predicate_prefixes[next]!=child)return {};
           predicate_prefixes[next]=child;prefixes=child;child=next;current=&later;following=bridge.next;
           if(following && control.nodes[following->value].block!=current->join)return {};
@@ -1028,8 +1094,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
                                 std::span<const SelectionCondition> shared = {}) -> std::optional<Path> {
       std::optional<UseId> expected;
       if (replay)
-        for (const auto& input : replay->arms)
-          if (input && input->entry == entry) expected = input->input;
+        for (const auto& arm : replay->arms)
+          if (const auto* input = ConstructionInput(arm); input && input->entry == entry) expected = input->input;
       std::optional<Path> ordinary;
       if (!expected) {
         ordinary = path(at, entry, enclosing_value);
@@ -1435,7 +1501,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
     std::size_t expected_arms = 0;
     for (const auto& selection : evaluation.construction_selections) {
       budget.Step();
-      expected_arms += 1 + selection.arms.back().has_value();
+      expected_arms += 1 + (ConstructionInput(selection.arms.back()) != nullptr);
     }
     RequireTree(found == evaluation.construction_selections.size() && arms == expected_arms,
                 TreeStructureError::kOwnership);
