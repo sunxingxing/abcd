@@ -17,6 +17,8 @@ std::pair<std::uint64_t, std::size_t> Run(std::size_t count, bool copies, bool s
   test::Check(std::holds_alternative<GuardedReads>(built));
   const auto& plan = std::get<GuardedReads>(built);
   test::Check(plan.reads.size() == count);
+  test::Check(plan.RetainedBytes() == plan.reads.capacity() * sizeof(GuardedRead));
+  test::Check(plan.RetainedBytes() > 0 && plan.RetainedBytes() < plan.peak_bytes);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, plan)));
   auto changed = plan; changed.reads.front().guard = changed.reads.front().read;
   test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, changed)) == GuardedReadError::kCorrespondence);
@@ -30,18 +32,19 @@ std::pair<std::uint64_t, std::size_t> Run(std::size_t count, bool copies, bool s
   test::Check(std::get<GuardedReadError>(ProveGuardedReads(graph, budget)) == GuardedReadError::kResourceLimit);
   // Exact minimum admission, using a slow test-only search. Production does
   // not probe budgets, rebuild the graph, or walk one CFG per capture.
-  std::size_t low = 0, high = plan.allocated_bytes;
+  std::size_t low = 0, high = plan.peak_bytes;
   while (low + 1 < high) {
     budget.bytes = low + (high - low) / 2;
     if (std::holds_alternative<GuardedReads>(ProveGuardedReads(graph, budget))) high = budget.bytes;
     else low = budget.bytes;
   }
+  test::Check(plan.RetainedBytes() < high && high <= plan.peak_bytes);
   budget.bytes = high; test::Check(std::holds_alternative<GuardedReads>(ProveGuardedReads(graph, budget)));
   budget.bytes = high - 1;
   test::Check(std::get<GuardedReadError>(ProveGuardedReads(graph, budget)) == GuardedReadError::kResourceLimit);
   graph.ops[plan.reads.front().guard.value].life = ValueLife::kRemoved;
   test::Check(std::get<GuardedReadError>(VerifyGuardedReads(graph, plan)) == GuardedReadError::kCorrespondence);
-  return {plan.work, plan.allocated_bytes};
+  return {plan.work, plan.peak_bytes};
 }
 void MixedCatchInput(bool copy_before_guard, bool sendable = false, bool intervening_effect = false) {
   using abc::Opcode;
@@ -119,7 +122,8 @@ void EmptyGuardCensus() {
   test::WithCapturedExceptionGraph(body, 0, [](const auto& graph, const auto&, const auto&) {
     test::Check(!graph.ops.empty());
     const auto proof = std::get<GuardedReads>(ProveGuardedReads(graph, {0, graph.ops.size()}));
-    test::Check(proof.reads.empty() && proof.allocated_bytes == 0 && proof.work == graph.ops.size());
+    test::Check(proof.reads.empty() && proof.peak_bytes == 0 && proof.RetainedBytes() == 0 &&
+        proof.work == graph.ops.size());
     test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, proof, {0, proof.work})));
     const auto limited = ProveGuardedReads(graph, {0, proof.work - 1});
     test::Check(std::get<GuardedReadError>(limited) == GuardedReadError::kWorkLimit);
