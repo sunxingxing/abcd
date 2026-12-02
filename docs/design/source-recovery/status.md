@@ -105,6 +105,9 @@
   主线重新跑了真实方法的 546 组行为对照和关闭转发的 125,892 组配对。
   相邻的关闭返回、关闭重入（字节码和源码两个套件）、catch 臂及用户 try
   固定夹具通过。固定 ISA 夹具使用受管 Release 路径并显式导出调试清单。
+  已将该测试接回标准 CTest 路径，由 CMake 指定本次构建的可执行文件
+  目录。自动测试用 8 worker 生成调试清单并通过。
+  [受管路径 CTest](../../../artifacts/decompile/f1056-ordered/isa-user-try-managed-test.log)
 
 [七包、80 个夹具、单记录与官方基线](../../../artifacts/decompile/f1056-ordered/final-59970077/comparison.json) ·
 [原始边与关闭目标](../../../artifacts/decompile/f1056-ordered/relations.log) ·
