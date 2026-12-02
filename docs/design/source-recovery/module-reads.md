@@ -143,6 +143,26 @@ The record still fails at a different class-member family's evaluation stage.
   origins unchanged. Resolution neither snapshots live bindings nor eliminates
   initialization/Hole guards. String payload validation for external names and
   dependency resolution are still downstream obligations.
+
+### Unproved external loads
+
+Normal and phased input verification use the same diagnostic trace for a
+rejected mixed value. It follows exact single-source register copies in the
+SSA already owned by the verifier. On the phased route it maps each Commit
+back to its semantic instruction and tracks the rejecting Before separately.
+The witness includes the import's space, slot, loading mode and domain. A phi
+or exception payload ends the trace. It adds no traversal to verified inputs
+and requires no additional graph or value solve.
+
+A missing encoded guard needs a proof about the binding at the read. A
+successful exporter return alone leaves two obligations open. Every later
+writer to the resolved slot must preserve a language value. The exporter must
+also initialize the slot before the reader can enter, including when a host
+call during dependency loading can start another module. The pinned native
+loader invokes a host callable and its N-API namespace loader can execute
+an instantiated program. A closed same-file request list therefore does not
+by itself close such a host execution path. Keep the read as a live binding
+and the existing refusal while either obligation is unproved.
 - The mutable result records working revisions and lives under `FileFunction`'s
   file/method/record identity. It cannot be reused after graph mutation or passed
   to the printer as a certificate. Standalone resolver callers must establish

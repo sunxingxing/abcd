@@ -120,7 +120,9 @@ template<class T> RouteFailure Project(const T& error, ValueRouteError stage) {
       result.failure_class = Classify(error.kind);
     }
     if constexpr (std::is_same_v<T, analysis::SemanticFailure>) result.non_executable = error.non_executable;
-    if constexpr (std::is_same_v<T, analysis::SemanticProofFailure>) result.internal_value = error.internal_value;
+    if constexpr (std::is_same_v<T, analysis::SemanticProofFailure> ||
+                  std::is_same_v<T, analysis::ExceptionInputFailure>)
+      result.internal_value = error.internal_value;
     if constexpr (std::is_same_v<T, CaptureFailure>) {
       result.capture = error.occurrence;
       if (error.occurrence && error.occurrence->source) {

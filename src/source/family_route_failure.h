@@ -69,7 +69,8 @@ template<class T> void CollectFailureCauses(const T& error, FailureCauseChain& o
         }
       }
     }
-    if constexpr (std::is_same_v<T, analysis::SemanticProofFailure>)
+    if constexpr (std::is_same_v<T, analysis::SemanticProofFailure> ||
+                  std::is_same_v<T, analysis::ExceptionInputFailure>)
       if (error.internal_value) AppendInternalValueCauses(out, *error.internal_value);
     if constexpr (std::is_same_v<T, EvaluationFailure>) {
       CollectFailureCauses(error.evaluation.obligation, out);

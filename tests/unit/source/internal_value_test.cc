@@ -4,6 +4,7 @@
 #include "../../../tools/record_failure_json.h"
 #include "../../../src/source/cell_initialization.h"
 #include "abcd/analysis/exception_inputs.h"
+#include "abcd/analysis/exception_modules.h"
 #include "abcd/analysis/value_import.h"
 #include "analysis/ssa_fixture.h"
 #include <bit>
@@ -177,7 +178,7 @@ void EntryAccumulatorCopies() {
     const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, profile, registers));
     return VerifySemanticSource(body, method, registers, 2);
   };
-  const auto phased = [&](const abc::MethodBody& body) {
+  const auto phased = [&](const abc::MethodBody& body, bool prove_modules = false) {
     const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, registers));
     IdfQuota quota{kDefaultSemanticWork};
     const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota));
@@ -189,8 +190,10 @@ void EntryAccumulatorCopies() {
       if (reg && reg->value == 2 && std::holds_alternative<MethodEntry>(value.origin))
         entries.push_back({{i}, ValueKinds::Language()});
     }
+    const auto modules = prove_modules ? std::get<ExceptionModules>(ProveExceptionModules(flow, ssa)) :
+        ExceptionModules{};
     const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
-        flow, ssa, entries, quota, {}, PendingExceptionValues::kLanguage));
+        flow, ssa, entries, quota, {}, PendingExceptionValues::kLanguage, modules.loads));
     return VerifyExceptionInputs(flow, ssa, environments, values, kDefaultSemanticWork,
         nullptr, ExceptionInputDomain::kHoleTransport);
   };
@@ -207,11 +210,28 @@ void EntryAccumulatorCopies() {
     const auto direct = std::get<SemanticProofFailure>(normal(observed));
     Check(direct.pc == pc && direct.internal_value && direct.internal_value->input &&
         std::holds_alternative<EntryAccumulatorInput>(*direct.internal_value->input));
-    Check(std::get<ExceptionInputFailure>(phased(observed)).pc == pc);
+    const auto refused = std::get<ExceptionInputFailure>(phased(observed));
+    Check(refused.pc == pc && refused.internal_value && refused.internal_value->input &&
+        std::holds_alternative<EntryAccumulatorInput>(*refused.internal_value->input));
   }
   const auto ordinary = test::Body({W(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 2, save, 0, unused});
   Check(std::get<SemanticProofFailure>(normal(ordinary)).pc == abc::CodeOffset{2});
-  Check(std::get<ExceptionInputFailure>(phased(ordinary)).pc == abc::CodeOffset{2});
+  const auto refused = std::get<ExceptionInputFailure>(phased(ordinary));
+  Check(refused.pc == abc::CodeOffset{2} && refused.internal_value && refused.internal_value->input);
+  const auto& witness = *refused.internal_value;
+  const auto& module = std::get<UnprovedModuleInput>(*witness.input);
+  Check(module.instruction == InstructionId{0} && module.space == ModuleSpace::kExternal &&
+        module.slot == ModuleSlot{2} && module.domain == ModuleDomain::kOrdinary);
+  Check(witness.observer == InstructionId{1} &&
+        std::get<InstructionValue>(*witness.producer).instruction == InstructionId{0});
+  const auto route = FamilyRouteFailure(FamilyPrepareFailure{FamilyFileFailure{
+      PhasedFileFailure{PhasedInputFailure{refused, 0, refused.work_units, refused.pc}}}});
+  Check(route.internal_value && route.causes.count == 3 &&
+        route.causes.View().back().domain == FailureDomain<InternalValueInput>());
+
+  const auto guarded = test::Body({W(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 2,
+      0xfe, 0x09, 0, 0, ret});
+  Check(std::holds_alternative<ExceptionInputProof>(phased(guarded, true)));
 
   constexpr auto branch = W(abc::Opcode::kJEQZ_IMM8), jump = W(abc::Opcode::kJMP_IMM8);
   const auto join = [&](std::uint8_t second_source) {
@@ -221,7 +241,8 @@ void EntryAccumulatorCopies() {
   Check(std::holds_alternative<SemanticProof>(normal(join(1))));
   Check(std::holds_alternative<ExceptionInputProof>(phased(join(1))));
   Check(std::get<SemanticProofFailure>(normal(join(2))).pc == abc::CodeOffset{16});
-  Check(std::get<ExceptionInputFailure>(phased(join(2))).pc == abc::CodeOffset{16});
+  const auto joined = std::get<ExceptionInputFailure>(phased(join(2)));
+  Check(joined.pc == abc::CodeOffset{16} && !joined.internal_value);
   const auto loop = test::Body({save, 0, load, 2, branch, 8, load, 0, save, 0,
                                jump, static_cast<std::uint8_t>(-8), load, 0, unused});
   Check(std::holds_alternative<SemanticProof>(normal(loop)));
