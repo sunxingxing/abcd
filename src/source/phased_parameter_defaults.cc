@@ -632,7 +632,6 @@ class Proof {
                              (array && !array->literal)) &&
                             o.use_count == 0;
     if (!(pure || push || load || store || allocation)) return false;
-    Replay(op);
     if (push) {
       if (initializer) return false;
       Set(op, {});
@@ -701,6 +700,9 @@ class Proof {
     } else if (!std::holds_alternative<ValueNop>(o.operation) &&
                !std::holds_alternative<ValueJump>(o.operation))
       return false;
+    // Pure body operations can end the preparatory interval. Check raw
+    // correspondence only for operations the proof is about to own.
+    Replay(op);
     Mark(op);
     if (initializer) {
       Need(d, Error::kInitializer);
