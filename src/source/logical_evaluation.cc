@@ -1005,6 +1005,7 @@ struct SelectedObject {
   std::span<const OpId> allocations, definitions;
   std::optional<UseId> consumer;
   std::variant<OpId,EdgeId> exit;
+  bool computed_fields = false;
 };
 OpId ObjectTail(const ValueProgram& graph,const SelectedObject& object) {
   if(const auto* op=std::get_if<OpId>(&object.exit))return *op;
@@ -1020,9 +1021,13 @@ WorkBlockId CorridorTail(const DomainIndex&,WorkBlockId);
 // Follow adjacent complete selections and intervening ordinary definitions in
 // original field order. Only the first-selection candidate visits the object's
 // fields/use chain; no per-field whole-object or whole-CFG search is needed.
-std::optional<SelectedObject> PrivateArrayRoute(const ValueProgram& graph, const EvaluationPlan& plan,
+std::optional<SelectedObject> OwnDefinitionRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     const SelectionIndex& index, SelectedObject object) {
-  if (!plan.literals->objects[*index.objects[object.allocation.value]].indexed_first ||
+  // These definitions require native syntax. If their private construction
+  // closes before a later observation, replay that smaller effect interval.
+  // Named fields that already have a statement representation keep it.
+  const auto& root = plan.literals->objects[*index.objects[object.allocation.value]];
+  if ((!object.computed_fields && !root.indexed_first) ||
       BeforeLogicalFusion(graph, plan, object.allocation.value).kind != EvaluationKind::kRoot) return {};
   object.consumer.reset();
   object.exit = object.definitions.back();
@@ -1058,6 +1063,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   auto block = route.front()->header;
   bool selected = false;
   bool native_only = false;
+  bool computed_fields = false;
   for (const auto definition : definitions) {
     budget.Step();
     const auto& field = graph.ops[definition.value];
@@ -1071,6 +1077,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     if (field.use_count != (computed ? 3U : 2U) ||
         (!std::holds_alternative<ValueOwnWrite>(field.operation) && !indexed && !spread && !computed)) return {};
     native_only |= spread;
+    computed_fields |= computed;
     // Domain includes the proven linear prefix before the first conditional.
     // Its original definitions participate in the same effect interval.
     if (!selected && field.block != block && CorridorAfter(domain_index, field.block, block)) continue;
@@ -1101,19 +1108,20 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     if (BeforeLogicalFusion(graph, plan, allocation.value).kind != EvaluationKind::kRoot) return {};
     return SelectedObject{allocation, allocations, definitions, {}, definitions.back()};
   }
-  const auto private_array = [&] {
-    return PrivateArrayRoute(graph, plan, index, {allocation, allocations, definitions, {}, definitions.back()});
+  const auto at_definitions = [&] {
+    return OwnDefinitionRoute(graph, plan, index,
+        {allocation, allocations, definitions, {}, definitions.back(), computed_fields});
   };
-  if (!external) return private_array();
+  if (!external) return at_definitions();
   const auto& occurrence=graph.uses[external->value];
   std::variant<OpId,EdgeId> exit;
   if(const auto* owner=std::get_if<OpId>(&occurrence.owner)) {
     if(!CorridorAfter(domain_index,route.back()->join,graph.ops[owner->value].block) ||
-        *owner<=definitions.back())return private_array();
+        *owner<=definitions.back())return at_definitions();
     exit=*owner;
   } else {
     const auto* edge=occurrence.incoming?std::get_if<EdgeId>(&*occurrence.incoming):nullptr;
-    if(!edge)return private_array();
+    if(!edge)return at_definitions();
     const auto& transfer=graph.edges[edge->value];
     const auto& tail=graph.blocks[transfer.source.value];
     // Moving a private construction to its phi input must preserve execution
@@ -1121,10 +1129,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     // proves the equal-count corridor and the entire ordered suffix.
     if(!CorridorAfter(domain_index,route.back()->join,transfer.source) ||
         !tail.op_count || tail.edge_count!=1 || tail.first_edge!=*edge ||
-        (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return private_array();
+        (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return at_definitions();
     exit=*edge;
   }
-  return SelectedObject{allocation, allocations, definitions, external, exit};
+  return SelectedObject{allocation, allocations, definitions, external, exit, computed_fields};
 }
 // A root literal allocation with an external consumer and its own field
 // group (the same storage ObjectRoute admits).
@@ -3030,7 +3038,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
       // A sole consumer may still execute its own effects between the last
       // definition and the actual observation. Replay the same assembly
       // interval at its private boundary without moving it into that use.
-      object = object->consumer ? PrivateArrayRoute(graph, plan, index, *object) : std::nullopt;
+      object = object->consumer ? OwnDefinitionRoute(graph, plan, index, *object) : std::nullopt;
       selected.clear();
       if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, budget, object).Build(selected))
         object.reset();
@@ -3834,7 +3842,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     auto object = array ? std::nullopt : ObjectRoute(graph, plan, regions, index, used, route, budget, domain_index);
     if (object && (plan.logical_objects.empty() || !plan.logical_objects[object->allocation.value])) object.reset();
     if (object && object->consumer && plan.operations[object->allocation.value].kind == EvaluationKind::kRoot)
-      object = PrivateArrayRoute(graph, plan, index, *object);
+      object = OwnDefinitionRoute(graph, plan, index, *object);
     if (!object && !array) {
       route.resize(1);
       while (const auto next = index.continuations[route.back()->branch.value]) {
