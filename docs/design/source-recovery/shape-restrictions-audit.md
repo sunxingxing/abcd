@@ -8560,3 +8560,23 @@ private protocol state and an observer of the exception payload can
 still erase the transparent handler. No new graph or completion solve
 is needed. The iterator close transport suite covers isolated and nested
 forwarders, multiple throwing entries, close ordering and live state.
+
+### Member arguments within a staged array element (2026-12-02)
+
+The existing `ReferenceArguments` forest distinguishes a staged array's
+element ancestry from an actual member argument occurrence. A standalone
+array's ancestry is a fallback. A nested invocation's argument owns its
+local Reference unless a real enclosing Reference already owns the combined
+interval. The forest fold and direct occurrence query use this precedence.
+The enclosing array still owns its allocation and indexed element write.
+Selection and Reference verification still independently check the exact
+argument occurrence, value availability, callee and receiver identity,
+effect order and exception boundaries. It reuses the existing topology,
+index and completion-order query.
+
+An independent compiled array element and its nested-object equivalent fail
+at the same Reference as the repository record. Controls use a single
+selection and a direct object field. The index regression
+checks the same element with a genuine enclosing Reference, with an unknown
+local Reference, and with a receiver occurrence. See the SharedIndicesFormView
+status entry for result and verification scope.

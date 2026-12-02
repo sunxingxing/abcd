@@ -541,6 +541,102 @@ async function checkSharedArmReferences() {
   }
 }
 
+async function checkIndexedArrayReferences() {
+  const dependency = 'export let fmt; export function bind(value) { fmt = value; }';
+  const dependencyName = 'array-formatter.mjs';
+  const writeDependency = directory => {
+    const file = join(directory, dependencyName);
+    writeFileSync(file, dependency);
+    return pathToFileURL(file);
+  };
+  const {bind: bindOriginal} = await import(writeDependency(root));
+  function observe(run, bind, enabled, left, right, fault) {
+    const events = [];
+    const marker = new Error('array element');
+    const step = event => { events.push(event); if (fault === event) throw marker; };
+    const target = {};
+    const formatter = {};
+    Object.defineProperty(formatter, 'format', {configurable: true, get() {
+      step('callee');
+      if (fault === 'noncallable') return 0;
+      return function (...args) {
+        assert.equal(this, formatter);
+        step('call');
+        return args;
+      };
+    }});
+    bind(formatter);
+    const destination = new Proxy(target, {set(object, key, value) {
+      step(`store ${key}`);
+      return Reflect.set(object, key, value);
+    }});
+    const config = {
+      get enabled() { step('enabled'); return enabled; },
+      get left() {
+        step('left');
+        Object.defineProperty(formatter, 'format', {value() { step('replacement'); }});
+        return left === null ? null : {get text() { step('text'); return left; }};
+      },
+      get right() {
+        step('right');
+        return right === undefined ? undefined : {get item() {
+          step('item');
+          return right === null ? null : {get code() { step('code'); return right; }};
+        }};
+      },
+    };
+    try { run(destination, config); return {events, target}; }
+    catch (error) {
+      if (error === marker || error instanceof TypeError)
+        return {events, target, error: error === marker ? 'original' : error.name};
+      throw error;
+    }
+  }
+  const argument = 'fmt.format(config.left?.text ?? "", config.right?.item?.code ?? previous)';
+  const cases = new Map([
+    ['array', `[${argument}]`],
+    ['nested-array', `{key: "index", rows: [${argument}]}`],
+    ['object', `{key: "index", row: ${argument}}`],
+    ['single-selection', '[fmt.format(config.left?.text ?? "", previous)]'],
+  ]);
+  let comparisons = 0;
+  for (const [name, expression] of cases) {
+    const input = join(root, `indexed-array-reference-${name}.mjs`);
+    writeFileSync(input, `import {fmt} from './${dependencyName}';
+export function run(dst, config) {
+  const previous = 0;
+  dst[previous] = 42;
+  if (config.enabled) dst[1] = ${expression};
+  return dst;
+}`);
+    const {run: original} = await import(pathToFileURL(input));
+    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+      const label = `${name}-${api}-O${level}`;
+      const output = join(root, `indexed-array-reference-${label}`);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = join(output, record.source);
+      const {bind} = await import(writeDependency(dirname(emitted)));
+      const {run} = await import(pathToFileURL(emitted));
+      for (const enabled of [false, true]) for (const left of [null, undefined, false, 'text'])
+        for (const right of [null, undefined, 0, 'code']) {
+          const reference = observe(original, bindOriginal, enabled, left, right);
+          for (const fault of [undefined, 'noncallable', ...new Set(reference.events)]) {
+            assert.deepEqual(observe(run, bind, enabled, left, right, fault),
+              observe(original, bindOriginal, enabled, left, right, fault), `${label} ${enabled} ${left} ${right} ${fault}`);
+            ++comparisons;
+          }
+        }
+    }
+  }
+  console.log(`Indexed array Reference: ${comparisons} behavior comparisons passed`);
+}
+
 function observePostfixArgument(run, setup, counter, threshold, fault) {
   const events = [];
   const marker = new Error('numeric reference');
@@ -858,6 +954,7 @@ async function checkNestedShortCircuitDecision() {
 }
 
 try {
+  await checkIndexedArrayReferences();
   await checkPhasedPostfixReferenceArguments();
   await checkNestedShortCircuitDecision();
   await checkSequentialSelections();
