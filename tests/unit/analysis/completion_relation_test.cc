@@ -212,6 +212,87 @@ void Cycles() {
   const auto exhausted=AnalyzeCompletionRelation(swap.body,kProfile,kFrame,swap.flow,swap.ssa,contexts,exits,{{},1});
   Check(std::get<CompletionRelationFailure>(exhausted).kind==CompletionRelationError::kResourceLimit);
 }
+void SharedCloseSuffix() {
+  // All protected calls enter one handler. Each has its own opaque exception,
+  // even though both normal and throwing close branches share the same code.
+  for (const unsigned count : {200u, 201u, 400u, 800u}) {
+    for (const bool keep_original : {false, true}) {
+      std::vector<std::uint8_t> bytes;
+      for (unsigned i = 0; i < count; ++i)
+        bytes.insert(bytes.end(), {0x29, 0});
+      const auto protected_end = static_cast<std::uint32_t>(bytes.size());
+      bytes.push_back(0x65);
+      const auto handler = static_cast<std::uint32_t>(bytes.size());
+      bytes.insert(bytes.end(), {0x61, 3, 0x60, 1});
+      const auto close = static_cast<std::uint32_t>(bytes.size());
+      bytes.insert(bytes.end(), {0x29, 0, 0x60, 3, 0xfe, 0});
+      const auto close_handler = static_cast<std::uint32_t>(bytes.size());
+      const std::uint8_t rethrow_register = keep_original ? 3 : 4;
+      bytes.insert(bytes.end(), {0x61, 4, 0x60, rethrow_register, 0xfe, 0});
+      auto body = test::Body(bytes);
+      abc::TryRegion protected_body;
+      protected_body.length = protected_end;
+      protected_body.handler_count = 1;
+      abc::TryRegion close_body;
+      close_body.offset = {close};
+      close_body.length = 2;
+      close_body.first_handler = 1;
+      close_body.handler_count = 1;
+      abc::CatchHandler pending;
+      pending.offset = {handler};
+      pending.length = close_handler - handler;
+      abc::CatchHandler failed_close;
+      failed_close.offset = {close_handler};
+      failed_close.length = 6;
+      body.tries = {protected_body, close_body};
+      body.handlers = {pending, failed_close};
+      const Fixture f(std::move(body));
+
+      std::vector<CompletionEntry> entries;
+      entries.reserve(count);
+      for (unsigned pc = 0; pc < protected_end; pc += 2) {
+        const auto source = f.Node(pc, ExceptionPhase::kBefore);
+        const auto& in = f.flow.nodes[source.value];
+        std::optional<CompletionEdge> caught;
+        for (std::uint8_t e = 0; e < in.successor_count; ++e) {
+          if (in.successors[e].kind == ExceptionArcKind::kException)
+            caught = CompletionEdge{source, e};
+        }
+        Check(caught.has_value());
+        entries.push_back({*caught, {PendingCompletionKind::kThrow,
+            CompletionExceptionValue{source}, CompletionCaller{}}});
+      }
+      const auto exits = Callers(f);
+      const auto result = Run(f, entries, exits);
+      Check(result.arrivals.size() == entries.size());
+      Check(result.leaving.size() == 2 * entries.size());
+      const CompletionPayload close_failure =
+          CompletionExceptionValue{f.Node(close, ExceptionPhase::kBefore)};
+      const auto failure_exit =
+          CompletionExit{CompletionCallerExit{f.Node(close_handler + 4, ExceptionPhase::kBefore)}};
+      for (const auto& row : result.leaving) {
+        Check(row.pending.kind == PendingCompletionKind::kThrow);
+        Check(row.pending.payload == (!keep_original && row.exit == failure_exit ?
+            close_failure : entries[row.entry].pending.payload));
+      }
+      auto swapped = result;
+      swapped.leaving.front().pending.payload = entries.back().pending.payload;
+      const auto bad = VerifyCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
+          entries, exits, swapped);
+      Check(std::get<CompletionRelationFailure>(bad).kind == CompletionRelationError::kCorrespondence);
+      const CompletionRelationBudget short_budget{{}, result.states - 1};
+      const auto limited = AnalyzeCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
+          entries, exits, short_budget);
+      Check(std::get<CompletionRelationFailure>(limited).kind == CompletionRelationError::kResourceLimit);
+      const auto limited_verify = VerifyCompletionRelation(f.body, kProfile, kFrame, f.flow, f.ssa,
+          entries, exits, result, short_budget);
+      Check(std::get<CompletionRelationFailure>(limited_verify).kind == CompletionRelationError::kResourceLimit);
+      std::cout << "shared-close entries=" << count << " keep-original=" << keep_original
+                << " states=" << result.states << " bytes=" << result.peak_bytes
+                << " work=" << result.work << '\n';
+    }
+  }
+}
 void Scale() {
   for(const unsigned n:{200u,201u,400u,800u}) {
     std::vector<std::uint8_t> bytes(n,0xd5);bytes.push_back(0x65);Fixture f(test::Body(bytes));
@@ -268,5 +349,5 @@ void Scale() {
   }
 }
 }
-int main(){Correlation();ClosePriority();MaterializedUndefined();Nested();Targets();Variants();Cycles();Scale();}
+int main(){Correlation();ClosePriority();MaterializedUndefined();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

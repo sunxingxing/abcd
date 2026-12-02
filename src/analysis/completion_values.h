@@ -50,6 +50,15 @@ class BasicCompletionValues {
         values_index_(CompletionLess<Value>{&arena},arena.Resource()) {
     nodes_.push_back({}); values_.push_back({});
   }
+  // Root IDs are private to one entry. Retain vector/bucket capacity for
+  // the next entry, but release every old dynamic environment.
+  void Clear() {
+    arena_.Step(nodes_.size() + values_.size());
+    nodes_index_.clear();
+    values_index_.clear();
+    nodes_.resize(1);
+    values_.resize(1);
+  }
   std::optional<Value> Get(std::uint32_t root, SsaValueId key) const {
     Key(key);
     for (unsigned bit = bits_; root && bit; --bit) {
