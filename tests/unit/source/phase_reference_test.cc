@@ -224,7 +224,8 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
       functions.push_back({OpId{static_cast<std::uint32_t>(i)}, FunctionOwnerId{1}, {}});
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, functions));
   const bool accepted = (lexical && !cell_postfix && corridor != Corridor::kLexicalWrite) ||
-      corridor == Corridor::kCellPostfix || corridor == Corridor::kPure || corridor == Corridor::kEffect || corridor == Corridor::kStableCatch ||
+      corridor == Corridor::kCellPostfix || corridor == Corridor::kPure || corridor == Corridor::kEffect ||
+      corridor == Corridor::kJump || corridor == Corridor::kStableCatch ||
       corridor == Corridor::kArgument || corridor == Corridor::kArguments || corridor == Corridor::kTypeofArgument ||
       corridor == Corridor::kClosure || pure_result || corridor == Corridor::kLiteral ||
       corridor == Corridor::kNestedLiteral || corridor == Corridor::kLiteralArguments;
@@ -299,9 +300,19 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   // A rejected compound candidate can reach a different existing fallback
   // under a smaller construction budget. Replay of one sealed plan has the
   // exact cutoff asserted above.
-  if (!cell_postfix || accepted)
-    test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(
-        graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject, functions)) == EvaluationError::kWorkLimit);
+  if (!cell_postfix || accepted) {
+    const auto shorter = BuildPhasedEvaluationPlan(
+        graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject, functions);
+    if (const auto* fallback = std::get_if<EvaluationPlan>(&shorter)) {
+      test::Check(!fused && fallback->work < evaluation.work);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, *fallback)));
+      const auto rejected = BuildPhasedCallPlan(graph, *fallback);
+      test::Check(std::holds_alternative<CallPlanFailure>(rejected) &&
+          std::get<CallPlanFailure>(rejected) == std::get<CallPlanFailure>(calls).kind);
+    } else {
+      test::Check(std::get<EvaluationFailure>(shorter) == EvaluationError::kWorkLimit);
+    }
+  }
   test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(graph, evaluation, {0})) == EvaluationError::kResourceLimit);
   if (cell_postfix) return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
   if (!fused) {
@@ -330,8 +341,11 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
     }
     malformed.ops[call.value].use_count = 0;
+    // The jump is to the next instruction. Its sealed composition checks
+    // ownership before the ordinary operand-shape verifier runs.
+    const auto expected = corridor == Corridor::kJump ? EvaluationError::kOwnership : EvaluationError::kInvalidGraph;
     test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(malformed, evaluation, {})) ==
-        EvaluationError::kInvalidGraph);
+        expected);
     auto forged = evaluation;
     forged.operations[kProperty.value].consumer = graph.ops[kProperty.value].first_use;
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));

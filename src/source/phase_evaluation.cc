@@ -19,6 +19,11 @@ namespace {
 using namespace analysis;
 using Error = EvaluationError;
 void Require(bool condition, Error error) { if (!condition) throw error; }
+Error PhaseStructureError(TreeStructureError error) {
+  if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
+  if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
+  return Error::kOwnership;
+}
 using EffectInterval = PhaseEffectInterval;
 std::optional<OpId> Producer(const ValueProgram& graph, const EvaluationPlan& plan, UseId use) {
   return EvaluationProducer(graph, plan, use);
@@ -299,7 +304,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     PublishArgumentPrefixes(graph, plan, budget);
     return budget.Cost();
   } catch (TreeStructureError error) {
-    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+    return PhaseStructureError(error);
   } catch (LiteralEventError) {
     return Error::kOwnership;
   } catch (const EvaluationFailure& error) { return error;
@@ -409,7 +414,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
         std::max(selected_budget.Bytes(), selected_budget.ActiveBytes() + cost.bytes),
         selected_budget.Work() + cost.work};
   } catch (TreeStructureError error) {
-    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+    return PhaseStructureError(error);
   } catch (LiteralEventError) {
     return Error::kOwnership;
   } catch (const EvaluationFailure& error) { return error;
