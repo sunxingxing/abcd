@@ -873,12 +873,19 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (placement.kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kCrossRegionValue ||
               !use) return {};
-          if (references.Contains(*use)) continue;
-          const auto* consumer = std::get_if<OpId>(&use->owner);
-          if (!consumer || use->role != OperandRole::kCallee ||
-              MemberProperty(graph, evaluation, *consumer) != OpId{id}) return {};
+          if (!references.Contains(*use)) {
+            const auto* consumer = std::get_if<OpId>(&use->owner);
+            if (!consumer || use->role != OperandRole::kCallee ||
+                MemberProperty(graph, evaluation, *consumer) != OpId{id}) return {};
+          }
+          // The original arm owns this saved operand before the child test
+          // and consumes it in the selected suffix. The suffix's local
+          // expression proof cannot also establish the enclosing interval.
+          if (construction_mode == ConstructionArmDiscovery::kPendingReferences && following &&
+              use->role != OperandRole::kCallee && !evaluation.argument_prefixes.Owns(OpId{id}))
+            effect_path = true;
         }
-        if (!following) return Path{node.block, region.join, {}, child, false, original_entry,prefixes};
+        if (!following) return Path{node.block, region.join, {}, child, false, original_entry,prefixes,{},effect_path};
         // Distinct joins remain distinct in the CFG/SSA. Only an exclusively
         // consumed child phi and either pure forwarding or one independently
         // closed suffix can enter the parent expression. Each child is examined once.
@@ -893,7 +900,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (op.life == ValueLife::kLive && (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) suffix = true;
         }
         if (suffix && !SelectionPrefixAvailable(evaluation, region.branch, construction_mode)) return {};
-        return Path{bridge.block, graph.edges[tail.first_edge.value].target, tail.first_edge, child, suffix, original_entry,prefixes};
+        return Path{bridge.block, graph.edges[tail.first_edge.value].target, tail.first_edge, child, suffix, original_entry,prefixes,{},effect_path};
       }
       if (block.edge_count != 1) return {};
       if (!node.next) return Path{node.block, graph.edges[block.first_edge.value].target,
@@ -1098,16 +1105,19 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         for (const auto& arm : replay->arms)
           if (const auto* input = ConstructionInput(arm); input && input->entry == entry) expected = input->input;
       std::optional<Path> ordinary;
+      bool needs_interval = false;
       if (!expected) {
         ordinary = path(at, entry, enclosing_value);
-        if ((ordinary && !ordinary->effect_path) || !DiscoversCandidates(construction_mode)) return ordinary;
+        needs_interval = ordinary && ordinary->child && ordinary->effect_path;
+        if ((ordinary && !ordinary->effect_path) || !DiscoversCandidates(construction_mode))
+          return needs_interval ? std::nullopt : ordinary;
       }
       // A verified literal construction retains first claim over its
       // original events. The linear sequence is an additional proposal.
       const auto candidate = construction(at, entry, shared);
       if (expected)
         RequireTree(candidate && candidate->input == *expected, TreeStructureError::kOwnership);
-      if (!candidate) return ordinary;
+      if (!candidate) return needs_interval ? std::nullopt : ordinary;
       const auto& edge = graph.edges[candidate->exit.value];
       return Path{edge.source, edge.target, candidate->exit, {}, false, entry, {}, candidate};
     };

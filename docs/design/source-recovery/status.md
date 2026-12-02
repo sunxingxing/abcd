@@ -5,6 +5,54 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · SortCityList（2026-12-02）
+
+- **第一处失败。** 在 `4978f1af` 原生产版本上，记录 1888683 的方法
+  1902449 `itemCreation2` 以 `TreeFlowError::kSequence` 拒绝。PC 474 的
+  短路条件本应控制 PC 525 的可抛加法及其后续参数使用。旧计划在折叠子选择后
+  仍将这项加法留为独立根，生成树因此把它放进条件前的语句序列。原 PC 738
+  的跳转边界相差一条语句，独立树校验拦截了错误的执行次序。
+- **共同证明。** 在已有待定成员 Reference 路径中，外层 arm 接纳有准确参数
+  使用的已保存值前，`Domain` 需覆盖原始完整求值区间。真实 arm 已识别全部
+  59 个原始事件，其中一个已识别完整的子选择只因尚未发布而不能进入试探。
+  `ConstructionArmTrial` 在核对原始使用、同一前缀、子成员引用与构造依赖后，
+  允许这一类提案使用同一 arm 证明。先核对精确事件顺序与移动，再把子选择和
+  原操作的暂定位置加入同一次提交或回滚。独立 `ArmReplay` 仍核对已发布的
+  使用、构造、Reference、原始边、语句和异常顺序。复用原 `ValueProgram`、
+  区间、依赖索引及消费表。
+- **等价与反例。** 脱离真实样本用 API 18 O0/O2 编译 64 个用例，涵盖直接和
+  捕获的实参、复合谓词、可选读取、内层条件、对象和数组初始化。16 个旧拒绝
+  与真实记录初因相同，均恢复。48 份已有源码字节相同。固定
+  `scoped_arm_operands` 的 O0/O2 形式在旧版均拒绝，候选均通过 Node 行为
+  对照。反例观察谓词为假、空值、读取器更换保存的方法、接收者身份、强制类型
+  转换和各可观察位置抛出的原始对象。真实两个方法的发布片段另经独立对照，
+  覆盖 638 + 710 条路径；将前缀错误提前分别在 574 和 646 条路径被识别。
+- **适用边界。** 该证据要求原始单一早期操作数使用、已完整识别的子 Phi、
+  同一外层 arm、原始事件完整覆盖，以及提案每个引用和构造依赖已就绪。还需
+  保留谓词用途或有独立保持义务的子选择继续使用原有证明。这里覆盖普通控制流。
+  Phased 边及需要跨不同成员所有者的组合仍走其独立义务。
+- **验证。** 真实目录为 `artifacts/decompile/repo-dynamic-06cb63-current/sort-city/`。
+  `tree-flow-leaked.log`、`tentative-probe.log`、`fixtures-general.log`、
+  `red-scoped-arm.log`、`green-scoped-arm.log`、`real-accessibility-candidate.log`
+  保存了定位、回归及行为证据。
+- **主线复验。** 在 `4978f1af` 上独立重建 Release。8 worker 配对覆盖
+  仓内整包及外部 f1054、f1056，共 2,052 条。只有 1888683 转完整，
+  2,015 份原有源码逐字节一致，两个外部包的清单和阶段计数也一致。
+  仓内整包耗时 31.405 → 31.219 秒，候选峰值 RSS 308,215,808 字节。
+  新源码 151,537 字节，与 1,348 条行为对照使用的候选逐字节相同。
+  目标加七条仅结构记录的配对复现 2,292 次投影和 270 次求值的全部增量，
+  迭代器关闭及完成端口的求解次数保持相同。定向求值线程 CPU
+  9.7 → 35.0 毫秒，新增投影线程 CPU 57.6 毫秒。
+  原样源码通过 SDK API 24 O0/O2 重编译。五个源码套件及两项覆盖单测
+  通过。现有 `logical_regions_test` 仍触发基线第 767 行的逻辑左值断言。
+  仓内这份 ABC 余下拒绝为 2071278 RealTimeCard，另有 15 条仅结构。
+
+[主线整包与单目标](../../../artifacts/decompile/repo-dynamic-06cb63-current/sort-city/main-comparison/summary.json) ·
+[定向源码套件](../../../artifacts/decompile/repo-dynamic-06cb63-current/sort-city/main-compiled-tests.log) ·
+[覆盖单测](../../../artifacts/decompile/repo-dynamic-06cb63-current/sort-city/main-selection-coverage.log) ·
+[真实调用对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/sort-city/real-accessibility-candidate.log) ·
+[SDK 重编译](../../../artifacts/decompile/repo-dynamic-06cb63-current/sort-city/main-sdk-recompile.log)
+
 ## 仓内动态 ABC · HealthIndexSheet（2026-12-02）
 
 - **第一处失败。** 在 `59970077` 复现记录 1850800，方法 1856347
