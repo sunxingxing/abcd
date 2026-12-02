@@ -5,6 +5,78 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · f1052 计算字段的完整实参区间（2026-12-02）
+
+- 在 `00c7f478` 按文件和 record 顺序检查，f1051 为 175 完整、10 仅结构。
+  f1052 有一条拒绝，71876 的 `AiDispatchReportManager.setHaEventAbParams`
+  （72215）在对象分配 PC 117、操作 31 报
+  `kProjection > LiteralError::kDefinition > kLiteralStagedStorage`。取到两个
+  await 的结果后，代码在 try 中依次读取两个计算键，并各自在空数组与
+  `JSON.parse` 之间选值。方法在装配字段前已证明键读取、选值和异常区间，
+  两个字段却都因为本轮没有新增内联边，未提交给整对象校验。
+- `Composition::Build` 将尚未发布的原生字段视作待完成的投影。既有
+  `StagedProjections` 按分配身份归并已证区间，`PublishStagedObjectOperands`
+  仍核对每个字段的顺序、所有使用、成功提交和异常状态，再发布整对象。
+  新增条件只读取已有分配索引，沿用现有图、数据流求解和投影通道。
+- 独立编译在有异常边的动态键加条件右值复现相同的首次失败。原有具名字段、
+  形参键、直线右值以及移除保护区的等价输入可直接还原。测试覆盖单/双字段、
+  多路调用，以及带 await 的版本。24 份编译输入中 15 份从拒绝转完整，
+  原 9 份源码逐字节一致。条件计算字段回归含原有六种形态和新的
+  catch 形态。API 12/18、O0/O2 共 28 份输入和 2,240 对 Node 调用通过，
+  含键读取或选中右值抛错时返回原异常身份。动态对象键另经真实 Ark Previewer
+  的 256 对调用验证，因此保留 ArkTS 输出。RHS 抛错时不调用键转换钩子，
+  正常时在 RHS 之后转换；重复键、`__proto__`、符号键均与原 ABC 对应。
+- Release 同配置 8 worker，f1052 由 280 → 281 完整，10 仅结构，新增源码
+  5,854 字节通过 API 12/18 O0/O2 原样重编。两个文件的 455 份既有源码逐
+  字节一致。f1051 所有阶段次数相同；f1052 投影构图 5,738 → 5,768，
+  全部阶段增量均与单条 71876 相同（投影首次到达，0 → 30）。关闭求解 107、
+  完成端口求解 14 均不变。f1052 的单次导出耗时 1.585 → 1.666 秒，进程峰值
+  RSS 78,757,888 → 78,626,816 字节。本次验证范围为上述两包和编译样例。
+
+- 主线 `96f1a77f` 的 8 worker 配对覆盖五包 1,087 条。只有 f1052/71876
+  和 f1055/70996 由拒绝转完整，1,023 份旧源码逐字节一致。两个新增源码
+  均可用 SDK O0/O2 重编译，六项定向 CTest 通过。f1052 墙钟从 1.545 到
+  1.538 秒，f1055 从 1.485 到 1.478 秒。五包候选峰值 RSS 最高为
+  83,181,568 字节。两个文件各新增 30 次投影构图，全部阶段增加量均由其
+  目标记录解释。各包的关闭和完成端口求解次数持平。
+- f1053 增加一次效果顺序校验。8 worker 选区定位到 122806
+  `AudioplayersPlugin.mjs`，补集的所有阶段计数相同。未发布字段进入同一
+  暂存对象证明后，需要按该候选的现有效果归属校验完整构造区间。此记录
+  的源码、清单与构图次数相同。f1053/110532 仍是顺序上的下一条拒绝。
+
+[主线五包验证](../../../artifacts/decompile/f1051-ordered/main-comparison/review.json) ·
+[原始阶段数据](../../../artifacts/decompile/f1051-ordered/main-comparison/summary.json) ·
+[额外效果校验归因](../../../artifacts/decompile/f1051-ordered/main-comparison/effect-attribution/summary.json) ·
+[主线测试](../../../artifacts/decompile/f1051-ordered/main-ctest.log) ·
+[匹配的整包与单记录对照](../../../artifacts/decompile/f1051-ordered/comparison.json) ·
+[独立形态](../../../artifacts/decompile/f1051-ordered/fixture-comparison.json) ·
+[Ark 执行轨迹](../../../artifacts/decompile/f1051-ordered/ark-traces.json) ·
+[运行时回归](../../../tests/integration/conditional_computed_literal.mjs)
+
+## 外部 f1055 · 复用 f1052 计算字段发布证明（2026-12-02）
+
+- 主线 `20930b97` 的 287 条记录中，首条且唯一拒绝为 70996。
+  `AiDispatchReportManager.setHaEventAbParams`（71264）在 PC 115、操作 31
+  报 `kProjection > LiteralError::kDefinition > kLiteralStagedStorage`。
+  该方法按序等待两次读取，再装配两个计算字段。与 f1052/71876 的相近实现
+  相比，f1055 会让 await、字段读取、解析和最终赋值抛出的异常传给调用者。
+- 在匹配的 Release 上只重放 `a8402661` 对 `phase_composition.cc` 的改动。
+  既有已验证字段及其输入的发布证明同样覆盖此方法。8 worker 整文件从
+  277 完整、1 拒绝变为 278 完整，另有 9 条仅结构。原有 277 份源码逐字节
+  相同，新增 5,747 字节。投影构图 5,561 → 5,591；所有阶段调用及验证计数的
+  变化均与单记录配对一致。close/port 求解保持 105/14。两次整文件导出分别
+  耗时 1.592/1.503 秒，RSS 79,200,256/79,708,160 字节。
+- 从真实输出提取该方法，使用独立按步骤建字段的 Node 对照，验证 291 组行为
+  （12 正常、279 抛出）。覆盖空值和 JSON 分支、重复字段和 `__proto__`
+  字符串键、两个 await 及逐个可观察步骤注入的异常身份。完整应用和设备执行
+  尚未验证。编译器变体与带 catch 的 Ark 行为见 f1052 既有证据。
+
+[整文件与单记录配对](../../../artifacts/decompile/f1055-ordered/f1052-replay.json) ·
+[真实方法行为](../../../artifacts/decompile/f1055-ordered/real-method.log) ·
+[主线真实方法行为](../../../artifacts/decompile/f1051-ordered/f1055-main-behavior.log) ·
+[对照程序](../../../artifacts/decompile/f1055-ordered/check-real-method.cjs) ·
+[f1052 编译变体](../../../artifacts/decompile/f1051-ordered/fixture-comparison.json)
+
 ## 外部动态语料 · f1050 成员实参中提前保存的函数（2026-12-02）
 
 - f1050 的 155 条记录中原有一条拒绝。记录 53205 的 `UGMemoAdapter.execute`

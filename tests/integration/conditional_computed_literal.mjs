@@ -8,6 +8,7 @@ const [structure, compiler, disassemble] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-computed-literal-'));
 const cases = [
   ['conditional-value', '[keys.reason]: input.reason ? input.left : input.right'],
+  ['caught-conditional-value', '[keys.reason]: input.reason ? input.left : input.right', true],
   ['conditional-key', '[input.reason ? keys.reason : keys.backup]: input.right'],
   ['conditional-key-and-value', '[input.reason ? keys.reason : keys.backup]: input.reason ? input.left : input.right'],
   ['logical-value', '[keys.reason]: input.reason || input.right'],
@@ -31,6 +32,7 @@ function observe(select, failure, reason, labels) {
   try {
     const result = select(read('keys', labels),
       read('input', {code: 1, reason, left: 2, right: 3}));
+    if (result === marker) return {events, caught: true};
     assert.equal(Object.getPrototypeOf(result), Object.prototype);
     return {events, entries: Reflect.ownKeys(result).map(key => [key, result[key]])};
   } catch (error) {
@@ -53,9 +55,10 @@ function computedDefinitions(abc) {
 
 try {
   let comparisons = 0;
-  for (const [name, field] of cases) {
+  for (const [name, field, caught] of cases) {
+    const body = `return {[keys.code]: input.code, ${field}};`;
     const source = `export function select(keys, input) {
-      return {[keys.code]: input.code, ${field}};
+      ${caught ? `try { ${body} } catch (error) { return error; }` : body}
     }`;
     const {select: original} = await asModule(source);
     const input = join(root, name + '.js');
@@ -64,7 +67,7 @@ try {
       const output = join(root, `${name}-API${api}-O${opt}`);
       const abc = output + '.abc';
       compile(input, abc, api, opt, 'js');
-      execFileSync(structure, [abc, output, '--value-source']);
+      execFileSync(structure, [abc, output, '--value-source', '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(record => record.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${opt}: ${JSON.stringify(record?.source_failure)}`);
