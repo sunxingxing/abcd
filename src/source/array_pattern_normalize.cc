@@ -50,7 +50,7 @@ std::size_t MemberWriteInputs(const analysis::SemanticOperation& operation,
   return 0;
 }
 struct ResultTransport {
-  ArrayStepResultCopy copy;
+  std::size_t instruction;
   std::optional<std::size_t> source_copy;
 };
 struct ResultBinding {
@@ -698,17 +698,17 @@ class PatternParser {
   }
   void RecordResultCopies(PatternMatch& match, std::span<const ArrayStepResultCopy> copies) {
     const auto first = match.result_copies.size();
-    for (const auto& copy : copies) {
+    for (std::size_t index = 0; index < copies.size(); ++index) {
       MethodTiming::Poll();
+      const auto& copy = copies[index];
       std::optional<std::size_t> source;
-      for (auto i = first; i < match.result_copies.size(); ++i) {
-        if (copy.source && match.result_copies[i].copy.target == *copy.source) {
-          source = i;
-          break;
-        }
+      if (copy.source) {
+        const auto prior = copies.first(index);
+        const auto origin = std::ranges::find(prior, *copy.source, &ArrayStepResultCopy::target);
+        if (origin != prior.end()) source = first + (origin - prior.begin());
       }
       match.live_result_candidates.push_back({copy.target, match.result_copies.size()});
-      match.result_copies.push_back({copy, source});
+      match.result_copies.push_back({copy.instruction, source});
     }
   }
   std::size_t StepBindingEntry(std::size_t entry, std::size_t limit) {
@@ -740,12 +740,19 @@ class PatternParser {
     Region step;
     abc::RegisterId array;
     std::vector<abc::RegisterId> writes, zeros, units;
+    std::pmr::vector<ResultTransport> transports;
+    std::pmr::vector<ResultBinding> live_candidates;
   };
   std::optional<RestPrelude> RestPreludeAt(std::size_t begin) {
     enum class Kind : std::uint8_t { kUnknown, kArray, kZero, kUnit };
-    struct Slot { Kind kind; std::size_t written; };
+    struct Slot { Kind kind; std::size_t written; std::optional<std::size_t> transport; };
     std::pmr::map<abc::RegisterId,Slot> slots(&replay_->memory);
+    // Preserve only scalar definitions rooted in a literal from this
+    // prelude. An entry fact used to prove the cursor may have been changed
+    // by a previous Step and is not a retained producer here.
+    std::pmr::vector<ResultTransport> transports(&replay_->memory);
     Kind acc=Kind::kUnknown;
+    std::optional<std::size_t> acc_transport;
     std::optional<std::size_t> allocated;
     const auto outer=Target(outer_);
     for(auto i=begin;i<Site(outer_.end);++i) {
@@ -755,10 +762,12 @@ class PatternParser {
         if (!allocated) return {};
         const auto iteration = ProtectedStepAt(raw.offset);
         if (!iteration) return {};
-        RestPrelude out{*allocated,0,i,*iteration,{},{},{},{}};
+        RestPrelude out{*allocated,0,i,*iteration,{},{},{},{},std::move(transports),
+            std::pmr::vector<ResultBinding>(&replay_->memory)};
         std::optional<abc::RegisterId> array;
         for(const auto& [reg,v]:slots) {
           out.writes.push_back(reg);
+          if (v.transport) out.live_candidates.push_back({reg, *v.transport});
           switch(v.kind) {
             case Kind::kArray: if(array) return {}; array=reg;out.store=v.written;break;
             case Kind::kZero: out.zeros.push_back(reg);break;
@@ -778,6 +787,8 @@ class PatternParser {
       const auto* from=assignment?std::get_if<analysis::ScalarValue>(&assignment->expression):nullptr;
       if(!from)return {};
       Kind value=Kind::kUnknown;
+      std::optional<std::size_t> source;
+      bool retain = false;
       if(std::holds_alternative<analysis::EmptyArray>(*from)) {
         if(allocated || !std::holds_alternative<analysis::Accumulator>(assignment->destination) ||
             (instruction->effects.normal!=analysis::LanguageEffect::kAllocation || instruction->effects.exceptional!=analysis::ExceptionalCompletion::kImpossible)) return {};
@@ -789,18 +800,30 @@ class PatternParser {
           if(integer->value==0)value=Kind::kZero;
           else if(integer->value==1)value=Kind::kUnit;
           else return {};
-        } else if(std::holds_alternative<analysis::Accumulator>(*from))value=acc;
-        else if(const auto* reg=std::get_if<abc::RegisterId>(from)){
-          if(const auto observed=slots.find(*reg);observed!=slots.end())value=observed->second.kind;
-          else if(allocated && replay_->Flow(body_,frame_,names_.header.profile).IntegerAt(begin,*reg,0))value=Kind::kZero;
+          retain = true;
+        } else if(std::holds_alternative<analysis::Accumulator>(*from)) {
+          value=acc; source=acc_transport;
+        } else if(const auto* reg=std::get_if<abc::RegisterId>(from)){
+          if(const auto observed=slots.find(*reg);observed!=slots.end()) {
+            value=observed->second.kind; source=observed->second.transport;
+          } else if(allocated && replay_->Flow(body_,frame_,names_.header.profile).IntegerAt(begin,*reg,0))value=Kind::kZero;
         } else return {};
       }
-      if(const auto* register_=std::get_if<abc::RegisterId>(&assignment->destination)) {
+      const auto* register_ = std::get_if<abc::RegisterId>(&assignment->destination);
+      std::optional<std::size_t> retained;
+      if (retain || source) {
+        retained = transports.size();
+        transports.push_back({i, source});
+      }
+      if(register_) {
         if(register_->value>=frame_.locals || *register_==iterator() || *register_==method_ ||
             *register_==done_ || *register_==closed_ ||
             (value==Kind::kUnknown && std::holds_alternative<analysis::Accumulator>(*from)))return {};
-        slots.insert_or_assign(*register_,Slot{value,i});
-      } else acc=value;
+        slots.insert_or_assign(*register_,Slot{value,i,retained});
+      } else {
+        acc=value;
+        acc_transport=retained;
+      }
     }
     return {};
   }
@@ -862,6 +885,16 @@ class PatternParser {
     const auto& rest=*rest_prelude_;
     for(const auto write:rest.writes)Use(write);
     NormalWrites(match,rest.writes);
+    const auto base = match.result_copies.size();
+    for (const auto& dependency : rest.transports) {
+      MethodTiming::Poll();
+      match.result_copies.push_back({dependency.instruction,
+          dependency.source_copy ? std::optional{base + *dependency.source_copy} : std::nullopt});
+    }
+    for (const auto& binding : rest.live_candidates) {
+      MethodTiming::Poll();
+      match.live_result_candidates.push_back({binding.slot, base + binding.copy});
+    }
     const auto end=Site(outer_.end);
     const ArrayStepInput input{rest.loop,end,Target(rest.step),Target(outer_),iterator(),method_,done_,closed_,true,ReplayAliases(match.normal_writes)};
     const auto unit = [&](abc::RegisterId slot) {
@@ -1174,8 +1207,8 @@ ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
   return {std::move(live), observes_abrupt_write};
 }
 
-// Each candidate receives the exact step result on every normal completion.
-// Keep the original stores and producer dependencies demanded by live exits.
+// Each candidate has the same proved value on every normal completion.
+// Keep its original definition and dependencies only when live at the exit.
 std::uint32_t RetainLiveResultCopies(PatternMatch& match, std::uint32_t remaining,
     std::pmr::memory_resource* memory) {
   if (!remaining || match.live_result_candidates.empty()) return remaining;
@@ -1192,7 +1225,7 @@ std::uint32_t RetainLiveResultCopies(PatternMatch& match, std::uint32_t remainin
     MethodTiming::Poll();
     if (!keep[i]) continue;
     const auto& transport = match.result_copies[i];
-    match.kept.push_back(transport.copy.instruction);
+    match.kept.push_back(transport.instruction);
     if (transport.source_copy) keep[*transport.source_copy] = true;
   }
   return remaining;

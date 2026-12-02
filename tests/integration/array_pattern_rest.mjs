@@ -13,6 +13,9 @@ const fixtures = {
   defaulted: ['const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest];', 3, [0, 1, 2]],
   caughtDefault: ['try { const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest]; } catch (error) { return error; }', 3, [0, 1, 2]],
   fixedDefault: ['const [first, second = void 0, third] = values; return [first, second, third];', 3, [0, 1, 2]],
+  discarded: ['const [...rest] = values; return input[0];', 0, []],
+  discardedAfterHead: ['const [first, ...rest] = values; return [first, input[0], input[1]];', 1, [0]],
+  retainedAfterHead: ['const [first, ...rest] = values; return [first, input[0], input[1], rest];', 1, [0]],
 };
 const captured = `
   const [first, ...rest] = {
@@ -42,7 +45,7 @@ function expected(values, prefix, selected) {
   return prefix ? [...selected.map(k => fixed[k]), rest] : rest;
 }
 
-function observe(invoke, hasPrefix, {length, failure, index, close, access, undefinedAt, fixed}) {
+function observe(invoke, hasPrefix, {length, failure, index, close, access, undefinedAt, fixed, discarded}) {
   let trace = '';
   const values = {
     [Symbol.iterator]() {
@@ -100,8 +103,12 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access, unde
       if (access === 'throw') throw failures.set;
     },
   });
+  const input = {
+    get 0() { trace += 'input:0;'; return 40; },
+    get 1() { trace += 'input:1;'; return 41; },
+  };
   try {
-    result = invoke(values);
+    result = invoke(values, undefined, input);
   } catch (error) {
     completion = 'throw';
     result = error;
@@ -112,7 +119,7 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access, unde
     const error = Object.keys(failures).find(key => result === failures[key]);
     return {trace, completion, error: error ?? result.name};
   }
-  if (fixed) return {trace, completion, values: result};
+  if (fixed || discarded) return {trace, completion, values: result};
   const rest = hasPrefix ? result.at(-1) : result;
   const slots = Array.from({length: rest.length}, (_, k) =>
     Object.hasOwn(rest, k) ? rest[k] : 'missing');
@@ -155,7 +162,7 @@ function checkWrongIndex(out) {
     bytes.writeUInt32LE(high * 65536 + low, checksumOffset);
     const mutated = `${out}-index-${value}`;
     writeFileSync(`${mutated}.abc`, bytes);
-    execFileSync(engine, [`${mutated}.abc`, mutated, '--debug-artifacts', '--workers', '1']);
+    execFileSync(engine, [`${mutated}.abc`, mutated, '--debug-artifacts', '--workers', '8']);
     assertProtocolRefusal(recordAt(mutated), mutated, 1);
   }
 }
@@ -166,13 +173,14 @@ try {
   for (const [name, body] of [...Object.entries(fixtures).map(([name, fixture]) => [name, fixture[0]]),
     ...Object.entries(unsupported)]) {
     const input = join(scratch, `${name}.js`);
-    writeFileSync(input, `export function run(values, capture) { ${body} }\n`);
+    const readsInput = name === 'discarded' || name === 'discardedAfterHead' || name === 'retainedAfterHead';
+    writeFileSync(input, `export function run(values, capture${readsInput ? ', input' : ''}) { ${body} }\n`);
     for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
       const label = `${name}-api${api}-O${opt}`;
       const out = join(scratch, label);
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,
         `--opt-level=${opt}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const record = recordAt(out);
       if (Object.hasOwn(unsupported, name)) {
         assertProtocolRefusal(record, label, 2);
@@ -194,7 +202,16 @@ try {
         }
         continue;
       }
-      const baseline = values => {
+      const discarded = name === 'discarded' || name === 'discardedAfterHead';
+      const baseline = (values, _, input) => {
+        if (name === 'discarded') {
+          expected(values, prefix, selected);
+          return input[0];
+        }
+        if (readsInput) {
+          const [first, rest] = expected(values, prefix, selected);
+          return discarded ? [first, input[0], input[1]] : [first, input[0], input[1], rest];
+        }
         if (name !== 'caught' && name !== 'caughtDefault') return expected(values, prefix, selected);
         try { return expected(values, prefix, selected); } catch (error) { return error; }
       };
@@ -204,7 +221,7 @@ try {
             for (const close of ['absent', 'null', 'noncallable', 'lookup', 'call', 'primitive', 'normal'])
               for (const access of ['ordinary', 'ignore', 'readonly', 'throw'])
                 for (const undefinedAt of name === 'defaulted' || name === 'caughtDefault' ? [undefined, 1] : [undefined]) {
-                  const options = {length, failure, index, close, access, undefinedAt};
+                  const options = {length, failure, index, close, access, undefinedAt, discarded};
                   assert.deepEqual(observe(recovered.run, !!prefix, options), observe(baseline, !!prefix, options),
                     `${label}: ${JSON.stringify(options)}`);
                   ++comparisons;

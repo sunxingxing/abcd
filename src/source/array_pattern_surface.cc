@@ -137,6 +137,13 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             if (current) { member = destination; ++j; }
           }
         }
+        if (!current && At(bindings.omitted, member.value)) {
+          // Binding omission may defer an effectful RHS. Only an inert
+          // committed occurrence can disappear between protocol operations.
+          const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[member.value].statement);
+          if (statement && At(bindings.evaluations, statement->expression.value) == ExpressionEvaluation::kInert)
+            continue;
+        }
         if (!current) break;
         if (current->target && j + 1 < block->child_count) {
           const auto* step = Pattern(tree, current->value, PatternAction::kStep);
@@ -166,7 +173,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         const auto* step = Pattern(tree, current->value);
         if (step && (step->action == PatternAction::kStep || step->action == PatternAction::kCollectRest)) {
           const bool rest = step->action == PatternAction::kCollectRest;
-          if (!ReadsRecord(tree, step->operand, record) || (rest && !current->target)) break;
+          if (!ReadsRecord(tree, step->operand, record)) break;
           if (current->target) {
             (current->declaration ? declared : assigned) = true;
             mutable_binding |= current->declaration == DeclarationKind::kLet;
@@ -179,7 +186,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             bound[storage.value] = 1;
           } else if (current->member_assignment) {
             member_targets = assigned = true;
-          } else ++discard_count;
+          } else if (!rest) ++discard_count;
           out.targets.push_back({member, current->target, current->declaration.has_value(),
               current->member_assignment, member_step});
           if (rest) {

@@ -8421,3 +8421,16 @@ default 执行同一边调度。匹配至续接仍由 kMatchBreak 退出，已�
 索引或求解。验证独立编译的先行和后置捕获、多槽、方法 receiver、rest、普通
 比较及会抛错的真实默认值。入口基本块之外的已擦除 marker 仍受原限制，生成器
 相位默认值由独立证据负责。
+
+### Strict array rest with live prelude constants (2026-12-02)
+
+`NormalizeArrayPatterns` reuses its checked rest prelude and exit liveness
+when a zero or unit initializer survives through local scalar copies. The
+original literal and copy dependencies join the fixed Step retention plan.
+No runtime layout, slot number, or source spelling establishes liveness.
+Abrupt writes and collector bounds have their own checks. The surface
+borrows `BindingInitializers::evaluations` to cross already omitted inert
+statements. The expanded rest still executes strict indexed Set when its
+result has no source binding. An omitted effect and an observable write to
+an enclosing handler remain independent obligations. Reproduction and
+variants are linked in the f1032/34117 status entry.
