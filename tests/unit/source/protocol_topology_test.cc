@@ -15,6 +15,64 @@ using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 struct Refused {};
+void SharedExitAtCapacity() {
+  // The protected/handler paths leave at the same continuation. Source order
+  // encounters both port slots before the second protected edge needs its
+  // existing port. Distinct original edge IDs must survive the shared port.
+  constexpr WorkBlockId entry{0}, first{1}, handler{2}, repeated{3}, join{4};
+  const CatchScope protected_scope{{0}, CatchPart::kProtected}, catch_scope{{0}, CatchPart::kHandler};
+  ValueProgram graph;
+  graph.blocks = {{{}, 0, {0}, 2}, {{}, 0, {2}, 2}, {{}, 0, {4}, 1},
+                  {{}, 0, {5}, 1}, {{}, 0, {6}, 0}};
+  graph.edges = {{entry, first, FlowEdgeKind::kTaken, 0},
+                 {entry, repeated, FlowEdgeKind::kFallthrough, 1},
+                 {first, join, FlowEdgeKind::kTaken, 0},
+                 {first, handler, FlowEdgeKind::kFallthrough, 1},
+                 {handler, join, FlowEdgeKind::kFallthrough, 0},
+                 {repeated, join, FlowEdgeKind::kTaken, 0}};
+  const EdgeId protected_edge{2}, raise{3}, handler_edge{4}, repeated_edge{5};
+  ExceptionPlan plan;
+  plan.regions = {{entry, handler, CatchBinding{handler, {}}}};
+  plan.layout.regions = {{{{0}, {4}}, {{2}, {3}}, {}, {}, {}, {}}};
+  plan.layout.source_order = {{0}};
+  plan.layout.scopes = {protected_scope, protected_scope, catch_scope, protected_scope, {}};
+  plan.transfers.resize(graph.edges.size());
+  plan.transfers[raise.value] = RaiseTransfer{{0}};
+  ExceptionTopology base;
+  base.blocks.resize(graph.blocks.size());
+  base.owners.resize(graph.blocks.size());
+  base.entries = {{entry.value}, {handler.value}};
+  base.mapping.regions.resize(1);
+  base.mapping.region_roles = {ExceptionRegionRole::kOrdinaryTry};
+  for (std::uint32_t b=0; b<graph.blocks.size(); ++b) {
+    graph.phases.emplace_back(ExceptionNodeId{b}, InputSiteId{b},
+        b == handler.value ? ExceptionPhase::kCatch : ExceptionPhase::kBefore);
+    base.mapping.units.emplace_back(PhaseControlUnit{{b}});
+    auto& block = base.blocks[b];
+    block.first_arc = {static_cast<std::uint32_t>(base.edges.size())};
+    const auto& raw = graph.blocks[b];
+    for (std::size_t e=raw.first_edge.value; e<raw.first_edge.value+raw.edge_count; ++e) {
+      if (e == raise.value) continue;
+      const auto& edge = graph.edges[e];
+      base.edges.push_back({{b}, {edge.target.value}, edge.kind, block.arc_count++});
+      base.mapping.arcs.push_back({EdgeId{static_cast<std::uint32_t>(e)}});
+    }
+  }
+  ControlQuota budget(SemanticBudget{});
+  const auto enclosed = ComposeOrdinaryEnclosures(std::move(base), plan, graph, budget, nullptr);
+  const auto target = [&](EdgeId original) {
+    const auto arc = std::ranges::find_if(enclosed.mapping.arcs,
+        [&](const auto& mapped) { return mapped.edge == original; });
+    test::Check(arc != enclosed.mapping.arcs.end());
+    return enclosed.edges[arc-enclosed.mapping.arcs.begin()].target;
+  };
+  const auto from_protected = target(protected_edge), from_handler = target(handler_edge);
+  test::Check(target(repeated_edge) == from_protected && from_protected != from_handler);
+  const auto& p = std::get<TryExitUnit>(enclosed.mapping.units[from_protected.value]);
+  const auto& h = std::get<TryExitUnit>(enclosed.mapping.units[from_handler.value]);
+  test::Check(p.part == CatchPart::kProtected && h.part == CatchPart::kHandler &&
+      p.target == join && h.target == join);
+}
 template<class T,class...U>T Take(std::variant<U...> value,const char* stage) {
   if(auto* p=std::get_if<T>(&value))return std::move(*p);
   std::cout<<"stage="<<stage<<" alternative="<<value.index();
@@ -137,6 +195,11 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     wrong=control;
     auto unit=std::find_if(wrong.units.begin(),wrong.units.end(),[](const auto& u){return std::holds_alternative<ProtocolCloseUnit>(u);});
     test::Check(unit!=wrong.units.end());std::get<ProtocolCloseUnit>(*unit).entry.successor^=1;refuse(std::move(wrong));
+    wrong=control;
+    auto arc=std::find_if(wrong.arcs.begin(),wrong.arcs.end(),[](const auto& a){return a.edge.has_value();});
+    test::Check(arc!=wrong.arcs.end() && graph.edges.size()>1);
+    arc->edge=EdgeId{arc->edge->value ? 0u : 1u};
+    refuse(std::move(wrong));
     const auto ordinary_region=std::find_if(control.regions.begin(),control.regions.end(),[](const auto& r){return r.has_value();});
     if(ordinary_region!=control.regions.end()) {
       wrong=control;wrong.regions[ordinary_region-control.regions.begin()]->handler=ordinary_region->value().body;refuse(std::move(wrong));
@@ -148,6 +211,24 @@ void Case(const char* path,unsigned padding,unsigned entity) {
     auto topology = ProjectProtocolControl(graph, plan, input, owner, q, {}, &peak);
     const auto retained = budget.bytes - q.Remaining().bytes;
     test::Check(retained < peak);
+    test::Check(topology.edges.size() == topology.mapping.arcs.size());
+    std::size_t consumed = 0;
+    for (std::uint32_t node = 0; node < topology.blocks.size(); ++node) {
+      const auto& block = topology.blocks[node];
+      test::Check(block.first_arc.value == consumed);
+      for (std::uint8_t successor = 0; successor < block.arc_count; ++successor, ++consumed) {
+        const auto& arc = topology.edges[consumed];
+        test::Check(arc.source == ControlNodeId{node} && arc.successor == successor &&
+            arc.target.value < topology.blocks.size());
+        const auto origin = topology.mapping.arcs[consumed].edge;
+        if (!origin) continue;
+        const auto* phase = std::get_if<PhaseControlUnit>(&topology.mapping.units[node]);
+        test::Check(phase && origin->value < graph.edges.size() &&
+            phase->block == graph.edges[origin->value].source &&
+            arc.kind == graph.edges[origin->value].kind);
+      }
+    }
+    test::Check(consumed == topology.edges.size());
     // Ordinary try composition keeps these original phase IDs, even when
     // it inserts lexical ports. Exhaustion must still cut the same loop arc.
     std::vector<std::optional<ControlNodeId>> phases(input.flow.nodes.size());
@@ -193,6 +274,7 @@ void Case(const char* path,unsigned padding,unsigned entity) {
 }
 int main(int argc,char**argv) {
   test::Check(argc==2 || argc==3);
+  SharedExitAtCapacity();
   const auto entity=argc==3?static_cast<unsigned>(std::stoul(argv[2])):451u;
   for(unsigned padding:{0,200,201,400,800})Case(argv[1],padding,entity);
 }

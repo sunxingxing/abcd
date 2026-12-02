@@ -41,8 +41,8 @@ ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,
     const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, ControlQuota&,
     std::shared_ptr<const IteratorContinuationProof> = {}, std::size_t* peak_bytes = nullptr);
-// Wrap a sealed base projection, charging its live storage during wrapping.
-// The input projection is moved in, with no charge in the caller's quota.
+// Extend a sealed base projection in place and charge its live storage during
+// wrapping. The input owner is moved in before any edge target is changed.
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology, const ExceptionPlan&,
     const analysis::ValueProgram&, ControlQuota&, std::size_t* peak_bytes);
 // Borrowed lexical wrapper layout, not an ExceptionPlan or dispatch proof.
