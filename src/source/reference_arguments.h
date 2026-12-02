@@ -278,13 +278,19 @@ struct ReferenceArguments {
     if (!owner || owner == kUnowned) return {};
     return analysis::OpId{owner - 1};
   }
-  bool NeedsMemberArgument(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+  std::optional<analysis::OpId> PendingMemberProperty(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       const analysis::OperandUse& use) const {
     const auto call = ArgumentCall(use);
     const auto property = call ? MemberProperty(graph, plan, *call) : std::nullopt;
-    if (!property) return false;
+    if (!property) return {};
     const auto placement = BeforeLogicalFusion(graph, plan, property->value);
-    return placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue;
+    if (placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue)
+      return property;
+    return {};
+  }
+  bool NeedsMemberArgument(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
+      const analysis::OperandUse& use) const {
+    return PendingMemberProperty(graph, plan, use).has_value();
   }
   // The outer reference interval verifies the inner member call and its
   // actual base occurrence. Only there does the duplicate receiver wire

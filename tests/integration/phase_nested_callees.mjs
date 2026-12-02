@@ -34,7 +34,7 @@ async function load(path) {
 }
 
 const fault = Symbol('fault');
-function trace({run, set}, value, fail, nonCallable) {
+function trace({run, set}, value, fail, nonCallable, choose) {
     const effects = [];
     function observe(event, result) {
         effects.push(event);
@@ -43,6 +43,15 @@ function trace({run, set}, value, fail, nonCallable) {
     }
     const base = {
         get method() {
+            Object.defineProperty(lookup, 'converter', {
+                get() {
+                    return observe('get late converter', function (input) {
+                        assert.equal(this, kind === 'late_member' ? lookup : undefined);
+                        assert.equal(input, value ?? '');
+                        return observe('call late converter', 24);
+                    });
+                },
+            });
             return observe('get method', function (number) {
                 assert.equal(this, base);
                 return observe('call method', number);
@@ -50,6 +59,7 @@ function trace({run, set}, value, fail, nonCallable) {
         },
     };
     const lookup = {
+        get converter() { return observe('get converter', convert); },
         get read() {
             return observe('get read', function (input, key) {
                 assert.equal(this, lookup);
@@ -62,6 +72,7 @@ function trace({run, set}, value, fail, nonCallable) {
         },
     };
     const unit = {
+        get choose() { return observe('choose', choose); },
         get scale() { return observe('get scale', 2); },
     };
     const convert = nonCallable ? null : function (input) {
@@ -77,10 +88,18 @@ function trace({run, set}, value, fail, nonCallable) {
 try {
     const original = await load(source);
     const generated = await load(emitted);
+    const selected = kind !== 'parameter' && kind !== 'module';
+    const failures = [undefined, 'get method', 'get read', 'call read', 'convert', 'get scale', 'coerce', 'call method'];
+    if (selected) failures.push('choose');
+    if (kind.startsWith('late_')) failures.push('get late converter', 'call late converter');
+    if (kind === 'saved_getter') failures.push('get converter');
     for (const value of [null, undefined, 0, false, '', 7]) {
-        for (const fail of [undefined, 'get method', 'get read', 'call read', 'convert', 'get scale', 'coerce', 'call method']) {
+        for (const fail of failures) {
             for (const nonCallable of [false, true]) {
-                assert.deepEqual(trace(generated, value, fail, nonCallable), trace(original, value, fail, nonCallable));
+                for (const choose of selected ? [false, true] : [true]) {
+                    assert.deepEqual(trace(generated, value, fail, nonCallable, choose),
+                        trace(original, value, fail, nonCallable, choose));
+                }
             }
         }
     }
