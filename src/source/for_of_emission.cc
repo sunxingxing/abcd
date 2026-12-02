@@ -741,6 +741,28 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
     if (before[group.entry.value]) return;
     before[group.entry.value] = ForOfCloseStageSite{*groups[i].owner, group.root};
   }
+  // A guarded module read has one native GetValue. Its two original
+  // Before ports can each lead into an implicit close, even when all raw
+  // catch copies only transport close-local state. Their projected public
+  // saves must agree at the read. Keep coverage of the guard's close entry.
+  for (const auto& module : evaluation.modules) {
+    quota.Step();
+    const auto read = module.pair.read;
+    if (!module.pair.guard || !before[read.value]) continue;
+    const auto guard = *module.pair.guard;
+    const auto first = before[read.value];
+    const auto second = before[guard.value];
+    if (!second || first->execution != read || second->execution != guard) continue;
+    const auto& owner = *view.closes[first->unit.value];
+    const auto& covered = *view.closes[second->unit.value];
+    if (owner.protocol != covered.protocol ||
+        graph.edges[owner.edge.value].target != graph.edges[covered.edge.value].target) continue;
+    const auto wanted = rows(second->unit);
+    quota.Step(wanted.size());
+    if (!std::ranges::equal(rows(first->unit), wanted)) continue;
+    shared_coverage.push_back({second->unit, first->unit, read});
+    before[guard.value].reset();
+  }
   // Acquisition has a source Before port. The other implicit iterator events
   // can reuse its save only with the same dispatch and qualified slot values.
   // Recovery replay independently verifies the reaching write at each throw,

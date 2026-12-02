@@ -8503,3 +8503,15 @@ normal completion, exception context and source name checks still apply.
 Getter values retain normal motion proof and cannot use the fixed receiver
 rule. Existing scope and expiring-cell checks are unchanged. See the
 f1033/125128 first-failure trace and ordinary/Sendable field behavior tests.
+
+### Guarded module reads entering implicit iterator close (2026-12-02)
+
+A verified module load and its guard share one native GetValue. The raw
+exception bundles can contain only private transport while the eventual
+handler still requires a snapshot. `PlaceCloseStages` keeps the load's
+already validated save when its read and guard have the same original
+dispatch, iterator protocol and exact derived public slot values. The
+existing coverage represents the guard's separate close entry. A different
+handler, protocol, snapshot, or existing execution owner keeps its original
+placement. Branches, multiple reads separated by state changes and closure
+errors are tested in `loop_member_selection.mjs`; no new graph or re-solve.

@@ -6,6 +6,46 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 外部动态语料 · 守卫读取的隐式关闭快照归属（2026-12-02）
+
+- `f1034/32479 AbstractDbHelper.mjs` 的方法 `34753 reconcileColumns`
+  把一个外围异常可见的快照同时挂在同一次原生导入读取及其显式守卫的
+  两个原始异常端口上。两个原始 catch bundle 只记录关闭区域内部搬运，
+  真正可打印的 handler 快照由关闭后继投影求出，原有分组漏过了这两个端口。
+  嵌套条件接管导入读取时，第二份保存要求同一个表达式再嵌一次而拒绝。
+- `PlaceCloseStages` 消费已有的 module pair 和关闭快照。在两端仍分别拥有
+  原始执行点，原始派发、迭代器协议和全部已证槽值相同时，由读取拥有保存，
+  守卫经现有覆盖表引用它。两条原边继续各自复验异常、到达的槽定义和关闭顺序。
+  不同的快照、处理器或执行归属继续独立处理。无需新增投影或求解。
+- API 12、18、24 的 O0/O2 集成回归通过 15,600 项新增行为对照和 192 项原用例，
+  涵盖条件赋值、嵌套选择、挂起、可选读取和两次读取之间保存的状态改变。旧版首例
+  报同一归属拒绝。独立编译矩阵的 84 个变体中，63 条拒绝恢复。9 份原可发布文本
+  仅去掉连续相同的私有快照保存，另 12 份完全一致。
+- `b0bec290` 起的 8 worker 对照覆盖 7 个文件、885 条记录。唯一状态变化是
+  32479 恢复 61,308 字节。817 份旧源码逐字节相同；`f1032/66604 Display.mjs`
+  仅删除四次与紧随其后的赋值相同的连续私有保存。目标文件墙钟
+  1.238 → 1.542 秒，峰值 RSS 85,360,640 → 84,688,896 字节。7 个文件的
+  候选峰值最高 97,288,192 字节。11 条定向对照重现全部求解和构图增量，
+  其中 +352 次投影、+491 次效果排序都来自 32479 通过原拒绝点之后；
+  其他记录计数未变。下一条为 `f1034/45241` 的调用引用。
+  这轮使用独立编译与 Node 行为对照，Ark VM 差分及外部全语料回归待验证。
+
+- 主线 `f6543351` 集成后 6 项 Release CTest 通过，7 个外部 ABC
+  重现相同状态和源码差分。目标包 1.204 → 1.488 秒，峰值 RSS
+  86,507,520 → 86,179,840 字节。另以同一引擎对照仓内 1,752 条记录，
+  状态及阶段次数不变，1,717 份旧源码逐字节一致。其余两份仅删除相邻的
+  私有同值保存，`Database.mjs` 一次、`BackupAbility.mjs` 三次。
+  三份变化源码和新恢复的源码均通过 Node 语法检查。
+
+[原始端口归属](../../../artifacts/decompile/f1034-ordered/r32479-stage-trace.log) ·
+[基线拒绝](../../../artifacts/decompile/f1034-ordered/guarded-main-red.log) ·
+[集成行为对照](../../../artifacts/decompile/f1034-ordered/guarded-main-green.log) ·
+[整文件和选区对照](../../../artifacts/decompile/f1034-ordered/guarded8-final/summary.json) ·
+[Display 源码差分](../../../artifacts/decompile/f1034-ordered/guarded8-final/f1032-66604-redundant-saves.txt) ·
+[主线联合对照](../../../artifacts/decompile/f1034-ordered/guarded8-integrated/summary.json) ·
+[三份旧源码差分](../../../artifacts/decompile/f1034-ordered/guarded8-integrated/redundant-saves-cross-check.txt) ·
+[主线定向测试](../../../artifacts/decompile/f1034-ordered/guarded-main-integrated-ctest.log)
+
 ## 仓内动态语料 · 成员调用实参中的对象展开（2026-12-02）
 
 - `1292941 PafRestClient.mjs` 的 `buildClientOption`（1293526）先在 PC 179
