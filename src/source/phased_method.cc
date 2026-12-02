@@ -566,8 +566,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     // normalization may change working coordinates but not their class owner.
     std::vector<PrivateFieldSite> projected_fields;
     if (!private_fields.empty()) {
-      const auto* klass = context.ClassContext();
-      const auto owner = klass ? klass->PrivateFieldOwner() : std::nullopt;
+      const auto owner = context.PrivateFieldOwner();
       if (!owner) return Error::kInput;
       if (!source_pcs.empty()) {
         for (std::size_t i = 1; i < source_pcs.size(); ++i) {

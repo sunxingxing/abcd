@@ -78,9 +78,9 @@ struct PrivateMethodBody {
   abc::MethodPosition position;
 };
 
-std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& file,
-    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    const abc::MethodInfo& creator, abc::PoolIndex method_operand, analysis::SemanticBudget budget) {
+std::optional<abc::MethodPosition> ResolvePrivateMethod(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const abc::MethodInfo& creator,
+    abc::PoolIndex method_operand) {
   const auto reference = abc::ResolvePoolReference(file, header, index, creator.offset, method_operand,
       abc::PoolEntityKind::kMethod);
   const auto* target = std::get_if<abc::PoolReference>(&reference);
@@ -88,6 +88,13 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
   if (!position || position->value >= index.methods.size()) return {};
   const auto& method = index.methods[position->value];
   if (!method.code || method.owner_offset != creator.owner_offset) return {};
+  return position;
+}
+
+std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index,
+    abc::MethodPosition position, analysis::SemanticBudget budget) {
+  const auto& method = index.methods[position.value];
   const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
   const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
   if (!flags || flags->sendable) return {};
@@ -106,7 +113,7 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
     checked.Admit(body->instructions.capacity(), sizeof(abc::BodyInstruction));
     checked.Admit(body->tries.capacity(), sizeof(abc::TryRegion));
     checked.Admit(body->handlers.capacity(), sizeof(abc::CatchHandler));
-    return PrivateMethodBody{std::move(*body), *frame, flags->kind, checked.Remaining(), *position};
+    return PrivateMethodBody{std::move(*body), *frame, flags->kind, checked.Remaining(), position};
   } catch (const TreeStructureError&) {
     // Failure to retain optional field evidence cannot invalidate the prefix.
     return {};
@@ -118,7 +125,9 @@ std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const c
     const abc::MethodInfo& creator, const RetainedPrivateClassMember& member,
     const analysis::PrivateNameWindow& window, analysis::SemanticBudget budget) {
   if (!window.fields) return {};
-  const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, member.method, budget);
+  const auto target = ResolvePrivateMethod(file, header, index, lookup, creator, member.method);
+  if (!target) return {};
+  const auto method = ReadPrivateMethodBody(file, header, index, *target, budget);
   if (!method) return {};
   auto proven = ProvePrivateFieldInitialization(method->body, header.profile, method->frame,
       window, member.class_depth, method->remaining);
@@ -135,9 +144,20 @@ struct PrivateInitializerCall {
 std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::MethodInfo& creator, const PrivateNamePreparation& site, RouteInputIdentity identity,
-    analysis::SemanticBudget budget, PrivateConstructorRead read = PrivateConstructorRead::kFragment) {
+    analysis::SemanticBudget budget, PrivateConstructorRead read = PrivateConstructorRead::kFragment,
+    std::span<const CapturedBaseInitializer> captured = {}) {
   if (!site.base_class || !site.retained_member) return {};
-  const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, site.base_class->constructor, budget);
+  const auto target = ResolvePrivateMethod(file, header, index, lookup, creator, site.base_class->constructor);
+  if (!target) return {};
+  if (!captured.empty() && read == PrivateConstructorRead::kCompleteClass) {
+    const auto proof = std::ranges::lower_bound(captured, *target, {}, &CapturedBaseInitializer::constructor);
+    if (proof != captured.end() && proof->constructor == *target) {
+      if (proof->call.slot != site.retained_member->slot) return {};
+      return PrivateInitializerCall{proof->call.pc, PrivateClassSignatureAccess::Seal(identity, creator.offset,
+          index.methods[target->value].offset, site, *target, proof->frame, proof->call)};
+    }
+  }
+  const auto method = ReadPrivateMethodBody(file, header, index, *target, budget);
   if (!method || (method->kind != abc::FunctionKind::kBaseConstructor && method->kind != abc::FunctionKind::kNone))
     return {};
   const bool complete = read == PrivateConstructorRead::kCompleteClass;
@@ -423,6 +443,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       }
     }
     std::unique_ptr<CleanupBody> cleanup;
+    std::vector<CapturedBaseInitializer> captured_initializers;
     bool module_cleanup = false;
     const bool private_class_entry = body_mode == FunctionBodyMode::kPrivateClassEntry;
     if (body_mode == FunctionBodyMode::kCleanupEntry || private_class_entry) {
@@ -434,12 +455,17 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           method.name != abc::kDefaultEntryMethod) throw Error::kIdentity;
       const MethodConstants constants(file, header, index, method.offset, {});
       std::optional<CleanupCaptureContext> captures;
-      if (module_cleanup && lookup) captures.emplace(constants, *lookup);
+      if (module_cleanup && lookup) {
+        const bool prove_initializer = private_entry && !modules_input && !inherited &&
+            kSourceResourceFailures == ResourceFailureScope::kExcluded;
+        captures.emplace(constants, *lookup, prove_initializer ? &captured_initializers : nullptr);
+      }
       auto projected = CleanupBody::Project(body,header.profile,frame,{bytes,budget.work},
           captures ? &*captures : nullptr);
       if (const auto* failure = std::get_if<CleanupFailure>(&projected)) return FunctionFileFailure{*failure};
       auto& checked = std::get<CleanupBody>(projected);
       admit(checked.AllocatedBytes(),1);
+      arena(captured_initializers);
       cleanup = std::make_unique<CleanupBody>(std::move(checked));
     }
     analysis::SemanticBudget input_budget{bytes,budget.work};
@@ -486,7 +512,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
           // route would reread this same entry for its prefix. Keep the
           // verified signature and field window for the eventual value graph.
           auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, candidate,
-              identity, checked.Remaining(), PrivateConstructorRead::kCompleteClass);
+              identity, checked.Remaining(), PrivateConstructorRead::kCompleteClass, captured_initializers);
           if (!call || !call->signature) return std::nullopt;
           entry_input.push_back({candidate.installation, std::move(*call->signature), *window});
         }

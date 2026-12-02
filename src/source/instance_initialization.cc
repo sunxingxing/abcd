@@ -12,6 +12,7 @@
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
+#include "abcd/analysis/environment_flow.h"
 #include "../analysis/register_value_rule.h"
 #include "flow_cycles.h"
 #include "tree_checks.h"
@@ -397,9 +398,11 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
   for (const auto call : calls) { Erase(code[call - 1]); Erase(code[call]); }
   return calls.size();
 }
-std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInstanceInitialization(
-    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy) {
+static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInitializer(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, std::optional<analysis::LexicalSlot> slot,
+    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy,
+    const analysis::EnvironmentFlow* environment, std::span<const analysis::SemanticInstruction> original,
+    std::uint64_t* work) {
   using namespace analysis;
   const bool allow_private_order = policy == BaseInitializationPrefix::kUnobservedReceiver;
   if (!frame.this_value || frame.this_value->value >= frame.registers) return Error::kReceiver;
@@ -420,14 +423,42 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
 
   try {
     FieldCheck check(budget);
+    struct Work {
+      const FieldCheck& check;
+      std::uint64_t* target;
+      ~Work() { if (target) *target = check.Work(); }
+    } measured{check, work};
+    if (code.size() > UINT32_MAX ||
+        (environment && (environment->before.size() != code.size() || original.size() != code.size())))
+      return Error::kPrefix;
+    const auto binding_at = [&](std::size_t instruction) -> const LexicalBinding* {
+      if (!environment) return nullptr;
+      const auto binding = std::lower_bound(environment->bindings.begin(), environment->bindings.end(), instruction,
+          [&](const BoundLexicalSite& site, auto wanted) { check.Step(); return site.instruction < wanted; });
+      return binding != environment->bindings.end() && binding->instruction == instruction ? &binding->binding : nullptr;
+    };
+    const auto retained = [&](std::size_t instruction) {
+      const auto* binding = binding_at(instruction);
+      return binding && binding->environment == EnvironmentRef{CapturedDepth{0}} &&
+          (!slot || binding->slot == *slot);
+    };
     std::size_t at = 0;
     std::uint64_t depth = 0, index = 0;
-    for (; at < code.size(); ++at) {
+    for (; at+1 < code.size(); ++at) {
       check.Step();
-      if (LexicalLoad(code[at].decoded, depth, index) &&
-          (!allow_private_order || (depth == 0 && index == slot.value))) break;
+      if (!LexicalLoad(code[at].decoded, depth, index)) continue;
+      if (environment) {
+        // Classify only constructor-captured slots. The direct depth-zero
+        // protocol keeps its existing proof, without an extra prefix pass.
+        if (depth && retained(at) &&
+            code[at+1].decoded.opcode == abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8) break;
+      } else if (!allow_private_order || (depth == 0 && index == slot->value)) {
+        break;
+      }
     }
-    if (at + 2 >= code.size() || depth != 0 || index != slot.value) return Error::kLoad;
+    if (at + 2 >= code.size() || (!environment && depth != 0) || (slot && index != slot->value))
+      return Error::kLoad;
+    if (!slot) slot = LexicalSlot{static_cast<std::uint16_t>(index)};
     const auto& call = code[at + 1].decoded;
     if (call.opcode != abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 || call.operand_count != 2)
       return Error::kCall;
@@ -439,6 +470,27 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
     if (at) {
       check.Size(registers, frame.registers);
       registers[frame.this_value->value].all_paths = {ValueKinds::Defined(), Receiver::kEntry};
+    }
+    using Cell = std::pair<EnvironmentId, LexicalSlot>;
+    std::vector<Cell> cells;
+    std::vector<RegisterFact> local_values;
+    if (environment) {
+      const auto prefix_end = std::lower_bound(environment->bindings.begin(), environment->bindings.end(), at,
+          [&](const BoundLexicalSite& site, auto wanted) { check.Step(); return site.instruction < wanted; });
+      check.Reserve(cells, static_cast<std::size_t>(prefix_end - environment->bindings.begin()));
+      for (auto site = environment->bindings.begin(); site != prefix_end; ++site) {
+        check.Step();
+        if (const auto* frame = std::get_if<EnvironmentId>(&site->binding.environment))
+          cells.emplace_back(*frame, site->binding.slot);
+      }
+      const auto less = [&](const Cell& a, const Cell& b) {
+        check.Step(); return std::pair(a.first.value, a.second.value) < std::pair(b.first.value, b.second.value);
+      };
+      std::sort(cells.begin(), cells.end(), less);
+      cells.erase(std::unique(cells.begin(), cells.end(), [&](const Cell& a, const Cell& b) {
+        check.Step(); return a.first == b.first && a.second == b.second;
+      }), cells.end());
+      check.Size(local_values, cells.size());
     }
     std::vector<Arrival> arrivals;
     std::optional<Value> accumulator = Value{};
@@ -467,15 +519,27 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
       return {};
     };
 
+    const auto write_fact = [&](RegisterFact& fact, Value value) {
+      fact.path = value;
+      fact.segment = segment;
+      fact.all_paths = bypassed ? fact.all_paths.Join(value) : value;
+    };
     const auto write = [&](const ScalarSlot& destination, Value value) {
-      if (const auto* reg = std::get_if<abc::RegisterId>(&destination)) {
-        auto& fact = registers[reg->value];
-        fact.path = value;
-        fact.segment = segment;
-        fact.all_paths = bypassed ? fact.all_paths.Join(value) : value;
-      } else {
+      if (const auto* reg = std::get_if<abc::RegisterId>(&destination))
+        write_fact(registers[reg->value], value);
+      else
         accumulator = value;
-      }
+    };
+    const auto local = [&](std::size_t instruction) -> RegisterFact* {
+      const auto* binding = binding_at(instruction);
+      const auto* id = binding ? std::get_if<EnvironmentId>(&binding->environment) : nullptr;
+      if (!id) return nullptr;
+      const auto found = std::ranges::lower_bound(cells, Cell{*id, binding->slot},
+          [&](const Cell& a, const Cell& b) {
+            check.Step(); return std::pair(a.first.value, a.second.value) < std::pair(b.first.value, b.second.value);
+          });
+      if (found == cells.end() || found->first != *id || found->second != binding->slot) return nullptr;
+      return &local_values[found - cells.begin()];
     };
     const auto observation_free = [&](const SemanticInstruction& instruction) {
       const auto& effects = instruction.effects;
@@ -525,9 +589,13 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
       check.Step();
       join(i);
       if (!accumulator) continue;
-      const auto lifted = LiftSemanticInstruction(code[i], profile, frame.registers, &frame);
-      const auto* semantic = std::get_if<SemanticInstruction>(&lifted);
-      if (!semantic) return Error::kPrefix;
+      std::optional<InstructionLift> lifted;
+      const auto* semantic = environment ? &original[i] : nullptr;
+      if (!semantic) {
+        lifted = LiftSemanticInstruction(code[i], profile, frame.registers, &frame);
+        semantic = std::get_if<SemanticInstruction>(&*lifted);
+      }
+      if (!semantic || semantic->pc != code[i].offset) return Error::kPrefix;
       const auto& op = semantic->operation;
       const auto pure = semantic->effects.normal == LanguageEffect::kNone &&
           semantic->effects.exceptional == ExceptionalCompletion::kImpossible;
@@ -554,6 +622,26 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
       if (std::holds_alternative<RestCopy>(op) || (pure && std::holds_alternative<StringLoad>(op))) {
         accumulator = Value{};
         continue;
+      }
+      if (environment) {
+        // The original capture proof already checks the frame's lifetime
+        // and excludes direct/indirect observations of the environment object.
+        if (std::holds_alternative<PushEnvironment>(op) || std::holds_alternative<PopEnvironment>(op)) {
+          if (semantic->effects.normal_registers.write) write(*semantic->effects.normal_registers.write, {});
+          continue;
+        }
+        if (const auto* store = std::get_if<LexicalStore>(&op)) {
+          auto* cell = local(i);
+          if (!cell) return Error::kPrefix;
+          write_fact(*cell, std::visit([&](auto source) { return read(source); }, store->value));
+          continue;
+        }
+        if (std::holds_alternative<analysis::LexicalLoad>(op)) {
+          auto* cell = local(i);
+          if (!cell) return Error::kPrefix;
+          accumulator = cell->segment == segment ? cell->path : cell->all_paths;
+          continue;
+        }
       }
       const auto* assignment = std::get_if<ScalarAssignment>(&op);
       if (allow_private_order && std::holds_alternative<FrameThisLoad>(op)) {
@@ -604,7 +692,8 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
       check.Step();
       if (code[i].branch_target && code[i].branch_target->value <= call_pc) return Error::kReentry;
       std::uint64_t d = 0, s = 0;
-      if (i != at && LexicalLoad(code[i].decoded, d, s) && s == slot.value) return Error::kDuplicate;
+      if (i != at && LexicalLoad(code[i].decoded, d, s) &&
+          (environment ? retained(i) : s == slot->value)) return Error::kDuplicate;
     }
     for (const auto& region : body.tries) {
       check.Step();
@@ -615,7 +704,9 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
       if (handler.offset.value <= call_pc) return Error::kReentry;
     }
     if (const auto error = CheckInitializerResultUses(body, std::array{at + 1}, check)) return *error;
-    return BaseInitializationCall{at + 1, code[at + 1].offset, slot, needs_private_field_order};
+    return BaseInitializationCall{static_cast<std::uint32_t>(at + 1),
+        LexicalDepth{static_cast<std::uint16_t>(depth)}, code[at + 1].offset,
+        *slot, needs_private_field_order};
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) {
@@ -625,12 +716,25 @@ std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInsta
   }
 }
 
+std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInstanceInitialization(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
+    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy) {
+  return ProveBaseInitializer(body, frame, slot, budget, profile, policy, nullptr, {}, nullptr);
+}
+std::variant<BaseInitializationCall, InstanceInitializationError> ProveCapturedBaseInitializer(
+    const abc::MethodBody& body, const abc::FrameLayout& frame,
+    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy,
+    const analysis::EnvironmentFlow& environment, std::span<const analysis::SemanticInstruction> original,
+    std::uint64_t& work) {
+  return ProveBaseInitializer(body, frame, {}, budget, profile, policy, &environment, original, &work);
+}
 std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
     analysis::SemanticBudget budget, abc::ProfileId profile) {
   const auto proof = ProveBaseInstanceInitialization(body, frame, slot, budget, profile,
       BaseInitializationPrefix::kInert);
-  if (const auto* call = std::get_if<BaseInitializationCall>(&proof)) return call->instruction;
+  if (const auto* call = std::get_if<BaseInitializationCall>(&proof))
+    return static_cast<std::size_t>(call->instruction);
   return std::get<InstanceInitializationError>(proof);
 }
 std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
@@ -649,7 +753,7 @@ bool ApplyBaseInstanceInitialization(abc::MethodBody& body, const BaseInitializa
   return original.offset == proof.pc &&
       original.decoded.opcode == abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 &&
       LexicalLoad(body.instructions[call - 1].decoded, depth, slot) &&
-      depth == 0 && slot == proof.slot.value && ApplyBaseInstanceInitialization(body, call);
+      depth == proof.load_depth.value && slot == proof.slot.value && ApplyBaseInstanceInitialization(body, call);
 }
 bool ApplyBaseInstanceInitialization(abc::MethodBody& body, std::size_t call) {
   if (!call || call >= body.instructions.size()) return false;

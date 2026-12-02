@@ -119,9 +119,9 @@ FunctionOccurrence FunctionContext::Occurrence() const {
       ? std::nullopt : std::optional<std::uint32_t>{site->property};
   if (site->object_literal)
     return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
-            analysis::BufferedObjectCreation{*site->object_literal}, ModuleDomain()};
+            analysis::BufferedObjectCreation{*site->object_literal}, ModuleDomain(), false, private_owner_};
   return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
-      site->creation, ModuleDomain(), IsSendableFunction()};
+      site->creation, ModuleDomain(), IsSendableFunction(), private_owner_};
 }
 bool FunctionInput::MatchesOwner(const FunctionContext& owner) const {
   return owner_ && identity_ == owner.Identity() && method_ == owner.Target() &&
@@ -182,12 +182,9 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     }
     InputBudget quota(budget); quota.Admit(1, sizeof(FunctionInput));
     if (!private_fields.empty()) {
-      const auto* context = owner ? owner->ClassContext() : nullptr;
       const auto initializer = owner ? owner->InitializerSite() : std::nullopt;
-      const auto* creation = owner ? owner->CreationSite() : nullptr;
-      const bool private_initializer = initializer && initializer->private_class && creation;
-      const auto klass = private_initializer ? std::optional{std::pair{creation->creator, *initializer->private_class}}
-          : context ? context->PrivateFieldOwner() : std::nullopt;
+      const bool private_initializer = initializer && initializer->private_class && owner->CreationSite();
+      const auto klass = owner ? owner->PrivateFieldOwner() : std::nullopt;
       if (!klass) throw Error::kOwner;
       for (const auto& access : private_fields) {
         quota.Step();

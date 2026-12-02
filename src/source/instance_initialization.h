@@ -5,10 +5,12 @@
 
 #include "abcd/abc/frame_layout.h"
 #include "abcd/abc/method_body.h"
+#include "abcd/abc/method_lookup.h"
 #include "abcd/analysis/environment_index.h"
 #include "abcd/analysis/private_property.h"
 #include "abcd/analysis/semantic_ir.h"
 
+namespace abcd::analysis { struct EnvironmentFlow; }
 namespace abcd::source {
 enum class PrivateFieldInitializationError : std::uint8_t {
   kInput, kBinding, kReceiver, kOrder, kResourceLimit, kWorkLimit
@@ -61,14 +63,25 @@ enum class InstanceInitializationError : std::uint8_t {
 // until that receiver becomes observable.
 enum class BaseInitializationPrefix : std::uint8_t { kInert, kUnobservedReceiver };
 struct BaseInitializationCall {
-  std::size_t instruction;
+  std::uint32_t instruction;
+  analysis::LexicalDepth load_depth;
   abc::CodeOffset pc;
   analysis::LexicalSlot slot;
   bool needs_private_field_order = false;
 };
+struct CapturedBaseInitializer {
+  abc::MethodPosition constructor;
+  abc::FrameLayout frame;
+  BaseInitializationCall call;
+};
 [[nodiscard]] std::variant<BaseInitializationCall, InstanceInitializationError>
 ProveBaseInstanceInitialization(const abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot,
     analysis::SemanticBudget, abc::ProfileId, BaseInitializationPrefix);
+// Reuse the original, unexposed lexical environment of a captured template.
+[[nodiscard]] std::variant<BaseInitializationCall, InstanceInitializationError>
+ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&,
+    analysis::SemanticBudget, abc::ProfileId, BaseInitializationPrefix,
+    const analysis::EnvironmentFlow&, std::span<const analysis::SemanticInstruction>, std::uint64_t& work);
 [[nodiscard]] bool ApplyBaseInstanceInitialization(abc::MethodBody&, const BaseInitializationCall&);
 // The caller must own a successful FindBaseInstanceInitialization result for
 // this unchanged body and provide the native fields that replace the call.

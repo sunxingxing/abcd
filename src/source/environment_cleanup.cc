@@ -1,5 +1,7 @@
 #include "environment_cleanup.h"
 
+#include "instance_initialization.h"
+
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -979,7 +981,11 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
         result.moves_.capacity()*sizeof(InstructionId) + result.dispatch_.spans.capacity()*sizeof(DispatchSpan);
     if (frames) {
       if (captures) {
-        quota.Step(result.PrepareCapturedAccesses(body, flow, *frames, *captures, quota.Remaining()));
+        const CleanupCaptureContext context{captures->constants, captures->methods,
+            private_creations ? captures->initializers : nullptr};
+        quota.Step(result.PrepareCapturedAccesses(body, flow, *frames, context, quota.Remaining()));
+        if (context.initializers)
+          quota.Admit(context.initializers->capacity(), sizeof(CapturedBaseInitializer));
         if (result.captured_writes_) {
           const auto bytes = result.captured_writes_->capacity() * sizeof(PrivateSlotUse) +
               result.captured_reads_.capacity() * sizeof(ResolvedCaptureRead) +
@@ -1014,12 +1020,18 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody&
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
     const CleanupCaptureContext& captures, SemanticBudget budget) {
   Quota quota(budget);
-  auto preserve = ProveCapturePreservation(body, captures.constants, &captures.methods, budget, CaptureDetail::kPrivateAccesses);
+  std::vector<CapturedBaseInitializer> initializers;
+  auto preserve = captures.initializers
+      ? ProveCapturePreservation(body, captures.constants, &captures.methods, budget,
+                                CaptureDetail::kPrivateAccesses, initializers)
+      : ProveCapturePreservation(body, captures.constants, &captures.methods, budget,
+                                CaptureDetail::kPrivateAccesses);
   auto* summary = std::get_if<CapturePreservations>(&preserve);
   if (!summary) return 0;
   try {
     quota.Step(summary->work_units);
     quota.Admit(summary->AllocatedBytes(),1);
+    quota.Admit(initializers.capacity(), sizeof(CapturedBaseInitializer));
     std::vector<PrivateSlotUse> writes;
     std::vector<ResolvedCaptureRead> reads;
     for (const auto& observation : frames.Observations()) {
@@ -1079,6 +1091,7 @@ std::uint64_t EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody&
     private_targets_ = std::move(summary->private_targets);
     private_accesses_ = std::move(summary->private_accesses);
     buffered_members_ = std::move(summary->buffered_members);
+    if (captures.initializers) *captures.initializers = std::move(initializers);
   } catch (Error) {
     // This evidence is optional for an incomplete prefix.
   }

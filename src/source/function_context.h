@@ -7,6 +7,7 @@
 namespace abcd::analysis { struct SemanticInstruction; }
 namespace abcd::source {
 enum class RecordEntryKind : std::uint8_t { kModule, kCommonJs };
+using PrivateClassOwner = std::pair<abc::EntityOffset, abc::CodeOffset>;
 // Snapshot the actual occurrence or loader ABI before proving body inputs.
 // A loader entry can match an owner, but cannot match a creation instruction.
 struct FunctionOccurrence {
@@ -21,6 +22,7 @@ struct FunctionOccurrence {
                analysis::BufferedObjectCreation> creation;
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   bool sendable_function = false;
+  std::optional<PrivateClassOwner> private_field_owner{};
   std::optional<SendableDirective> SendableFunction(abc::EntityOffset method) const;
   bool operator==(const FunctionOccurrence&) const = default;
   bool MatchesCreation(const analysis::SemanticInstruction& instruction) const;
@@ -58,10 +60,12 @@ class FunctionContext {
       analysis::ModuleDomain inherited_module = analysis::ModuleDomain::kOrdinary)
       : context_(std::move(value)), inherited_module_(inherited_module) {}
   // A verified ordinary child creation inherits the creator's VM module.
-  // Standalone inspection has no enclosing module evidence.
+  // The family may also prove that this ordinary creation retains the exact
+  // captured class frame. Its owner is part of the body occurrence's identity.
   explicit FunctionContext(CreationTreeContext value,
-      analysis::ModuleDomain inherited_module = analysis::ModuleDomain::kOrdinary)
-      : context_(std::move(value)), inherited_module_(inherited_module) {}
+      analysis::ModuleDomain inherited_module = analysis::ModuleDomain::kOrdinary,
+      std::optional<PrivateClassOwner> private_owner = {})
+      : context_(std::move(value)), inherited_module_(inherited_module), private_owner_(private_owner) {}
   explicit FunctionContext(EntryTreeContext value) : context_(std::move(value)) {}
   const ObjectDefinedMember* ObjectDefinition() const {
     const auto* context = std::get_if<CreationTreeContext>(&context_);
@@ -74,6 +78,14 @@ class FunctionContext {
   }
   const ClassTreeContext* ClassContext() const { return std::get_if<ClassTreeContext>(&context_); }
   const std::optional<ClassInitializerOccurrence>& InitializerSite() const { return initializer_; }
+  std::optional<PrivateClassOwner> PrivateFieldOwner() const {
+    if (const auto* klass = ClassContext()) return klass->PrivateFieldOwner();
+    if (initializer_ && initializer_->private_class) {
+      if (const auto* occurrence = CreationSite())
+        return PrivateClassOwner{occurrence->creator, *initializer_->private_class};
+    }
+    return private_owner_;
+  }
   bool HasClassCaptureRoot() const { return ClassContext() || InitializerSite(); }
   const analysis::ClassMethodSite* ClassSite() const {
     const auto* context = std::get_if<ClassTreeContext>(&context_);
@@ -136,6 +148,7 @@ class FunctionContext {
   std::variant<ClassTreeContext, CreationTreeContext, EntryTreeContext> context_;
   std::optional<ClassInitializerOccurrence> initializer_;
   analysis::ModuleDomain inherited_module_ = analysis::ModuleDomain::kOrdinary;
+  std::optional<PrivateClassOwner> private_owner_;
 };
 }  // namespace abcd::source
 #endif

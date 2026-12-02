@@ -12,15 +12,27 @@ struct ClassInitializerFunction {
   std::uint64_t verification_work = 0;
   std::uint64_t Work() const { return context.Work() + verification_work; }
 };
+struct ClassPrivateFieldScope {
+  const EnvironmentCleanup* proof;
+  const analysis::PrivateNameWindow* window;
+  abc::EntityOffset creator;
+  abc::CodeOffset creation;
+  analysis::CapturedDepth depth;
+};
 struct ClassPrivateFieldSites {
   std::vector<analysis::PrivateFieldSite> sites;
   std::uint64_t work = 0;
+  std::optional<ClassPrivateFieldScope> scope{};
 };
 // Bind the exact class occurrence to the already indexed template accesses.
 // Ordinary and phased body readers still check their own original instructions.
 [[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
     const FileFunction&, const FunctionContext&, const ClassPrivateInstallation&,
     analysis::SemanticBudget = {});
+// Scope is rebased along this actual family creation's ordinary capture
+// chain. Same template bodies at different creation sites stay distinct.
+[[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadCapturedPrivateFieldSites(
+    const ClassPrivateFieldScope&, abc::MethodPosition, analysis::SemanticBudget = {});
 using ClassInitializerReadFailure = std::variant<ClassInitializerError, CreationContextFailure,
     FunctionFileFailure, abc::MetadataError>;
 // Resolve the genuine occurrence without loading a body. Conditional family

@@ -7,6 +7,7 @@
 
 namespace abcd::source {
 struct ExceptionResultStages;
+struct EvaluationShape;
 class PhaseSnapshotReads;
 class PhaseBudget {
  public:
@@ -117,6 +118,9 @@ class PhaseCorridors {
   PhaseEffectInterval Interval(analysis::OpId op) const;
   static bool Aggregate(const analysis::ValueOperation& operation);
   static bool Expression(const analysis::ValueOperation& operation);
+  // Eligibility for the expanded eager-argument owner. A bound private read
+  // or brand check remains ordered and must pass the same corridor checks.
+  static bool ArgumentExpression(const analysis::ValueOperation&, const EvaluationShape* = nullptr);
   // A statement or suspension root can own an eager operand expression.
   // This does not authorize moving the root itself; reference/conversion and
   // suspension boundaries remain DescribeEvaluation obligations.

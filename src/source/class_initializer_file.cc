@@ -180,6 +180,37 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
   return loaded;
 }
 
+namespace {
+std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFieldSites(
+    const ClassPrivateFieldScope& scope, std::span<const CapturedPrivateAccess> accesses,
+    bool initializer, bool require_definition, TreeCheckBudget& checked) {
+  using Error = ClassInitializerError;
+  const auto& window = *scope.window;
+  ClassPrivateFieldSites fields{{}, 0, scope};
+  checked.Admit(accesses.size(), sizeof(analysis::PrivateFieldSite));
+  fields.sites.reserve(accesses.size());
+  checked.Admit(fields.sites.capacity() - accesses.size(), sizeof(analysis::PrivateFieldSite));
+  bool defines = false;
+  for (const auto& access : accesses) {
+    checked.Step();
+    if (access.cell.depth != scope.depth || access.cell.slot.value < window.first.value) continue;
+    const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
+    if (ordinal >= window.fields) continue;
+    // Only the actual initializer may define a new field on the entry receiver.
+    // The lifter independently checks the original wire operands.
+    const auto action = access.action.value_or(analysis::PrivateFieldAction::kDefine);
+    if (action == analysis::PrivateFieldAction::kDefine) {
+      if (!initializer || access.receiver != PrivateReceiver::kEntryThis) return Error::kInput;
+      defines = true;
+    }
+    fields.sites.push_back({access.pc, access.address, {scope.creator, scope.creation, ordinal}, action});
+  }
+  if (require_definition && !defines) return Error::kInput;
+  fields.work = checked.Work();
+  return fields;
+}
+}  // namespace
+
 std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
     const FileFunction& parent, const FunctionContext& context, const ClassPrivateInstallation& installation,
     analysis::SemanticBudget budget) {
@@ -200,9 +231,6 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     CapturedDepth depth{};
     const auto instance = initializer && initializer->kind == ClassInitializerKind::kInstance;
     const auto accesses = proof.PrivateAccessesFor(context.Position());
-    if (accesses.empty() && !instance) return ClassPrivateFieldSites{};
-    const EnvironmentIndex* environments = nullptr;
-    std::optional<EnvironmentRef> class_frame, capture_frame;
     if (initializer) {
       const auto* occurrence = context.CreationSite();
       if (!occurrence || occurrence->creator != creator || initializer->creation != installation.Creation())
@@ -213,67 +241,70 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
             occurrence->pc != site->retained_member->creation) return Error::kInput;
         depth = site->retained_member->class_depth;
       } else {
-        // This is the exact static method occurrence resolved from the class's
-        // call. Use the existing environment identities at its creation and
-        // at the private-name installation instead of inferring a depth.
+        // Resolve the static creation's private ancestor once. Height yields
+        // the only possible distance; the ancestry query verifies identity.
         const auto* topology = ClassCreator{parent}.Environments();
         if (!topology || topology->revision != graph.revision || topology->cfg_revision != graph.cfg_revision ||
             topology->flow.renewal || topology->flow.demand ||
             initializer->method.value >= topology->flow.before.size() ||
-            installation.Installation().value >= topology->flow.before.size()) return Error::kInput;
-        class_frame = topology->flow.before[installation.Installation().value];
-        capture_frame = topology->flow.before[initializer->method.value];
-        if (!class_frame || !capture_frame || !std::holds_alternative<EnvironmentId>(*class_frame))
+            installation.Installation().value >= topology->flow.before.size()) {
+          if (accesses.empty()) return ClassPrivateFieldSites{};
           return Error::kInput;
-        environments = &topology->flow.environments;
+        }
+        const auto& class_frame = topology->flow.before[installation.Installation().value];
+        const auto& capture_frame = topology->flow.before[initializer->method.value];
+        if (!class_frame || !capture_frame || !std::holds_alternative<EnvironmentId>(*class_frame)) {
+          if (accesses.empty()) return ClassPrivateFieldSites{};
+          return Error::kInput;
+        }
+        const auto& environments = topology->flow.environments;
+        const auto klass = environments.Chain(*class_frame);
+        const auto captured = environments.Chain(*capture_frame);
+        if (!klass || !captured || klass->locals > captured->locals) return ClassPrivateFieldSites{};
+        depth = CapturedDepth{captured->locals - klass->locals};
+        checked.Step(std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+        const auto found = environments.AncestorAt(*capture_frame, depth);
+        const auto* ancestor = std::get_if<EnvironmentRef>(&found);
+        if (!ancestor || *ancestor != *class_frame) return ClassPrivateFieldSites{};
       }
     } else {
       const auto* member = context.ClassContext();
-      if (!member) return Error::kInput;
+      if (!member) {
+        if (accesses.empty()) return ClassPrivateFieldSites{};
+        return Error::kInput;
+      }
       if (const auto* defined = member->DefinedMember()) {
         const auto* live = std::get_if<LiveClassMember>(&defined->definition);
         if (!live || !live->private_depth) return ClassPrivateFieldSites{};
         creation = defined->function.pc;
         depth = *live->private_depth;
       }
-      if (member->PrivateFieldOwner() != std::pair{creator, site->class_site}) return Error::kInput;
-    }
-    const auto targets = proof.PrivateTargetsAt(creation);
-    if (!std::ranges::binary_search(targets, context.Position(), [&](auto left, auto right) {
-          checked.Step();
-          return left < right;
-        }, &PrivateCaptureTarget::method)) return Error::kInput;
-    const auto& window = *installation.FieldWindow();
-    ClassPrivateFieldSites fields;
-    checked.Admit(accesses.size(), sizeof(analysis::PrivateFieldSite));
-    fields.sites.reserve(accesses.size());
-    checked.Admit(fields.sites.capacity() - accesses.size(), sizeof(analysis::PrivateFieldSite));
-    bool defines = false;
-    for (const auto& access : accesses) {
-      checked.Step();
-      if (access.cell.slot.value < window.first.value) continue;
-      const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
-      if (ordinal >= window.fields) continue;
-      if (environments) {
-        checked.Step(std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
-        const auto resolved = environments->ResolveCapture(*capture_frame, access.cell.depth, access.cell.slot);
-        const auto* binding = std::get_if<LexicalBinding>(&resolved);
-        if (!binding || binding->environment != *class_frame) continue;
-      } else if (access.cell.depth != depth) {
-        continue;
+      if (member->PrivateFieldOwner() != std::pair{creator, site->class_site}) {
+        if (accesses.empty()) return ClassPrivateFieldSites{};
+        return Error::kInput;
       }
-      // A definition belongs to an actual initializer on its entry receiver.
-      // The lifter independently checks the original wire operands.
-      const auto action = access.action.value_or(analysis::PrivateFieldAction::kDefine);
-      if (action == analysis::PrivateFieldAction::kDefine) {
-        if (!initializer || access.receiver != PrivateReceiver::kEntryThis) return Error::kInput;
-        defines = true;
-      }
-      fields.sites.push_back({access.pc, access.address, {creator, site->class_site, ordinal}, action});
     }
-    if (instance && !defines) return Error::kInput;
-    fields.work = checked.Work();
-    return fields;
+    if (!accesses.empty() || instance) {
+      const auto targets = proof.PrivateTargetsAt(creation);
+      if (!std::ranges::binary_search(targets, context.Position(), [&](auto left, auto right) {
+            checked.Step();
+            return left < right;
+          }, &PrivateCaptureTarget::method)) return Error::kInput;
+    }
+    const ClassPrivateFieldScope scope{&proof, &*installation.FieldWindow(), creator, site->class_site, depth};
+    return BindClassPrivateFieldSites(scope, accesses, initializer.has_value(), instance, checked);
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadCapturedPrivateFieldSites(
+    const ClassPrivateFieldScope& scope, abc::MethodPosition target, analysis::SemanticBudget budget) {
+  using Error = ClassInitializerError;
+  try {
+    TreeCheckBudget checked(budget);
+    return BindClassPrivateFieldSites(scope, scope.proof->PrivateAccessesFor(target), false, false, checked);
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit; }

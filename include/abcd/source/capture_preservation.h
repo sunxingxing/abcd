@@ -30,6 +30,7 @@ struct BufferedMemberOccurrence {
   abc::MethodPosition method;
   std::uint32_t property;
 };
+struct CapturedBaseInitializer;
 enum class CaptureDetail { kWrites, kPrivateAccesses };
 struct CapturePreservations {
   std::vector<analysis::CapturePreservation> sites;
@@ -59,5 +60,10 @@ struct CapturePreservations {
 std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
     const abc::MethodBody& body, const MethodConstants& constants,
     const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail = CaptureDetail::kWrites);
+// Optional original base-entry proof. The caller borrows the results only
+// until it has matched the constructor and retained slot to its class site.
+std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
+    const abc::MethodBody&, const MethodConstants&, const abc::MethodLookup*,
+    analysis::SemanticBudget, CaptureDetail, std::vector<CapturedBaseInitializer>&);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_CAPTURE_PRESERVATION_H_

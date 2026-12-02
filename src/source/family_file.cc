@@ -54,6 +54,7 @@ struct FamilyCursor {
   std::size_t next = 0;
   std::uint32_t literal = 0;
   bool carried_environment = false;
+  std::optional<analysis::CapturedDepth> private_depth{};
 };
 class FamilyReader {
  public:
@@ -121,6 +122,7 @@ class FamilyReader {
     }
     const auto inherited = root_site && root_creator.Phase()
         ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
+    std::optional<ClassPrivateFieldScope> private_scope;
     auto function = [&] {
       ClassPrivateFieldSites fields;
       if (private_class) {
@@ -128,6 +130,7 @@ class FamilyReader {
         auto bound = ReadClassPrivateFieldSites(*root_creator.Normal(), *owner, *private_class, Remaining());
         if (const auto* error = std::get_if<ClassInitializerError>(&bound)) Fail(*error);
         fields = std::get<ClassPrivateFieldSites>(std::move(bound));
+        private_scope = fields.scope;
       }
       const auto bytes = fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
       Admit(bytes, 1);
@@ -153,6 +156,7 @@ class FamilyReader {
     }
     if (root_modules) result_.root_modules.emplace(*root_modules);
     Add(std::move(function), {}, {}, root);
+    if (private_scope) stack_.back().private_depth = private_scope->depth;
     while (!stack_.empty()) {
       Step();
       const auto cursor = stack_.back();
@@ -349,7 +353,11 @@ class FamilyReader {
       // In particular, a regular closure inside a shared class method reads
       // the same cloned Sendable module as that method.
       const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
-      FunctionContext context{resolve(), creator.ModuleDomain()};
+      const auto private_depth = cursor.private_depth
+          ? RebasePrivateDepth(*cursor.private_depth, parent, binding->capture) : std::nullopt;
+      const auto private_owner = private_depth
+          ? std::optional{PrivateClassOwner{private_scope->creator, private_scope->creation}} : std::nullopt;
+      FunctionContext context{resolve(), creator.ModuleDomain(), private_owner};
       Require(index_.methods[target.value].code.has_value(), Error::kMethod);
       const auto module_input = !context.IsSendableFunction() && !parent.Phase()
           ? std::optional<ParentModuleInput>{{parent.Normal().input, site}} : std::nullopt;
@@ -357,9 +365,25 @@ class FamilyReader {
           ? parent.Phase()->ModuleInputBefore(site) : std::nullopt;
       const auto& renewal = parent.Graph().environment_renewal;
       const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology());
-      auto child = ReadMethod(target, &context, InputCaptureMode::kConditional,
-          module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
-          CaptureCreation{cursor.member, site});
+      const auto read_child = [&](std::span<const analysis::PrivateFieldSite> fields) {
+        return ReadMethod(target, &context, InputCaptureMode::kConditional,
+            module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
+            CaptureCreation{cursor.member, site}, fields);
+      };
+      auto child = [&] {
+        if (!private_depth) return read_child({});
+        auto scope = *private_scope;
+        scope.depth = *private_depth;
+        auto bound = ReadCapturedPrivateFieldSites(scope, target, Remaining());
+        if (const auto* error = std::get_if<ClassInitializerError>(&bound)) Fail(*error);
+        const auto& fields = std::get<ClassPrivateFieldSites>(bound);
+        const auto bytes = fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
+        Admit(bytes, 1);
+        Step(fields.work);
+        auto read = read_child(fields.sites);
+        bytes_ += bytes;
+        return read;
+      }();
       // The literal home object has no source binding yet: super lookups in an
       // object-literal method stay a typed refusal at its creation.
       if (literal_method || object_method)
@@ -387,6 +411,7 @@ class FamilyReader {
       if (phase_creation) incoming.phase_operation = phase_creation->operation;
       Add(std::move(child), std::move(context), std::move(incoming), target);
       stack_.back().carried_environment = carried_environment;
+      if (private_depth) stack_.back().private_depth = private_depth;
     }
     // A module may only read its slots inside class bodies, prepared after the
     // DFS. Complete the same census before releasing this entry's input.
@@ -406,6 +431,22 @@ class FamilyReader {
   }
 
  private:
+  std::optional<analysis::CapturedDepth> RebasePrivateDepth(analysis::CapturedDepth depth,
+      const FamilyFunction& parent, const analysis::CreationCapture& capture) {
+    using namespace analysis;
+    Step();
+    const auto* ordinary = std::get_if<OrdinaryCapture>(&capture);
+    if (!ordinary) return {};
+    // Use exactly the environment that bound this creation occurrence, before
+    // any exception dispatch or lexical projection on the child's body.
+    const auto& environments = parent.Phase()
+        ? parent.Phase()->Phases().TreeInput(parent.Body()).input.environments
+        : parent.Normal().input.Proof().environments;
+    const auto chain = environments.environments.Chain(ordinary->environment);
+    if (!chain || depth.value < chain->outer.value ||
+        chain->locals > UINT32_MAX - (depth.value - chain->outer.value)) return {};
+    return CapturedDepth{chain->locals + (depth.value - chain->outer.value)};
+  }
   void CompactMembers() {
     auto& members = result_.members;
     const auto old_capacity = members.capacity();
