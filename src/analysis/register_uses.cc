@@ -76,7 +76,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
   using Error = RegisterUseError;
   if (body && (!body->tries.empty() || !body->handlers.empty()))
     return RegisterUseFailure{Error::kExceptionRegions, {}, {}};
-  const auto count = body ? body->instructions.size() : sites.size();
+  const auto count = body ? body->instructions.size() : graph.EffectCount(sites);
   if (count > UINT32_MAX)
     return RegisterUseFailure{Error::kResourceLimit, {}, {}};
   if (graph.Size() > count || !graph.ValidRanges())
@@ -88,11 +88,11 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     const auto charge = [&](std::uint64_t units = 1) {
       if (!quota.Take(units)) throw detail::IdfWorkLimit{};
     };
-    const auto supplied = body ? semantics.size() : sites.size();
+    const auto supplied = body ? semantics.size() : graph.EffectCount(sites);
     for (std::size_t i = 0; i < supplied; ++i) {
       charge();
-      const auto pc = body ? semantics[i].pc : sites[i].pc;
-      const auto& effect = body ? semantics[i].effects.normal_registers : sites[i].effect;
+      const auto pc = body ? semantics[i].pc : graph.EffectPc(sites, i);
+      const auto& effect = body ? semantics[i].effects.normal_registers : graph.Effect(sites, i);
       const auto valid_slot = [&](ScalarSlot slot) {
         const auto* reg = std::get_if<abc::RegisterId>(&slot);
         return !reg || reg->value < frame_size;
@@ -158,9 +158,9 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
            ++pc) {
         charge();
         ++result.work.instructions;
-        const auto offset = body ? body->instructions[pc].offset : sites[pc].pc;
+        const auto offset = body ? body->instructions[pc].offset : graph.EffectPc(sites, pc);
         const auto lifted = !body
-            ? std::variant<RegisterEffect, ScalarError>{sites[pc].effect}
+            ? std::variant<RegisterEffect, ScalarError>{graph.Effect(sites, pc)}
             : semantics.empty()
             ? LiftRegisterEffect(body->instructions[pc].decoded, frame_size)
             : std::variant<RegisterEffect, ScalarError>{

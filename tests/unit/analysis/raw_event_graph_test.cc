@@ -1,6 +1,8 @@
 #include "abcd/analysis/raw_event_graph.h"
 #include "../../support/analysis/ssa_fixture.h"
+#include <algorithm>
 #include <iostream>
+#include <tuple>
 
 using namespace abcd;
 using namespace abcd::analysis;
@@ -13,6 +15,50 @@ abc::MethodBody HandlerBody() {
   abc::CatchHandler handler; handler.offset = {7}; handler.length = 3;
   body.tries = {region}; body.handlers = {handler};
   return body;
+}
+std::size_t CompareRegisterSsa(const RawEventGraph& graph, std::uint32_t frame) {
+  // Keep the old materialized effect/edge route as an independent test oracle.
+  const auto nodes = graph.Nodes();
+  std::vector<RegisterSite> effects(nodes.size());
+  NormalFlow topology;
+  topology.blocks.resize(nodes.size());
+  for (std::uint32_t i = 0; i < nodes.size(); ++i) {
+    const auto& node = nodes[i];
+    const auto pc = graph.Pc(i);
+    effects[i] = {pc, node.registers};
+    auto& block = topology.blocks[i];
+    test::Check(node.count <= block.successors.size());
+    block.begin = block.end = pc;
+    block.first_instruction = i;
+    block.instruction_count = 1;
+    block.successor_count = node.count;
+    for (std::size_t e = 0; e < node.count; ++e)
+      block.successors[e] = {{node.next[e]}, FlowEdgeKind::kTaken};
+  }
+  IdfQuota old_work{kDefaultSemanticWork}, new_work{kDefaultSemanticWork};
+  const auto old = std::get<RegisterSsa>(RegisterSsa::BuildSites(effects, topology, frame, old_work));
+  const auto borrowed = std::get<RegisterSsa>(RegisterSsa::BuildRawEvents(graph, frame, new_work));
+  const auto origin = [](const RegisterValue& v) {
+    std::uint32_t site = 0;
+    if (const auto* write = std::get_if<InstructionValue>(&v.origin)) site = write->instruction.value;
+    if (const auto* phi = std::get_if<PhiValue>(&v.origin)) site = phi->block.value;
+    const auto* slot = std::get_if<abc::RegisterId>(&v.slot);
+    return std::tuple{slot != nullptr, slot ? slot->value : 0, v.origin.index(), site};
+  };
+  const auto read = [](const SsaRead& row) { return std::tuple{row.instruction, row.ordinal, row.value}; };
+  const auto phi = [](const PhiInput& row) {
+    const auto* edge = std::get_if<SsaEdge>(&row.edge);
+    return std::tuple{row.phi, row.edge.index(), edge ? edge->source.value : 0,
+        edge ? edge->successor : 0, row.value};
+  };
+  test::Check(std::ranges::equal(old.Values(), borrowed.Values(), {}, origin, origin));
+  test::Check(std::ranges::equal(old.AllReads(), borrowed.AllReads(), {}, read, read));
+  test::Check(std::ranges::equal(old.AllInputs(), borrowed.AllInputs(), {}, phi, phi));
+  for (std::uint32_t i = 0; i < nodes.size(); ++i)
+    test::Check(old.Write({i}) == borrowed.Write({i}));
+  test::Check(old_work.Consumed() == new_work.Consumed() && old.work.phis == borrowed.work.phis);
+  test::Check(old.work.peak_bytes == borrowed.work.peak_bytes);
+  return old.work.phis;
 }
 void Events() {
   const auto body = HandlerBody();
@@ -36,6 +82,7 @@ void Events() {
   test::Check(!nodes[store].registers.write);
   test::Check(nodes[store + 1].registers.write &&
       std::get<abc::RegisterId>(*nodes[store + 1].registers.write) == abc::RegisterId{1});
+  test::Check(CompareRegisterSsa(graph, 16) > 0);
 }
 void Extensions() {
   const auto body = test::Body({0xbf, 0x65});  // resumegenerator; returnundefined
@@ -64,6 +111,7 @@ void Extensions() {
   test::Check(graph.Nodes()[0].phase == RawEventPhase::kResume);
   test::Check(!graph.Nodes()[0].unknown && !graph.Nodes()[0].registers.write);
   test::Check(graph.Nodes()[1].registers.write.has_value());
+  CompareRegisterSsa(graph, 16);
   RawEventArena ordinary({}); RawEventGraph unowned(body, ordinary);
   const auto other = unowned.Select(kProfile);
   unowned.Allocate(); unowned.Connect(other, kProfile, 16);
@@ -81,6 +129,7 @@ void Extensions() {
   test::Check(suspended.Nodes()[1].count == 2);
   test::Check(suspended.Nodes()[1].next[0] == RawEventGraph::kPhases);
   test::Check(suspended.Nodes()[1].next[1] == 3);
+  CompareRegisterSsa(suspended, 16);
   extension.allow_suspend = false;
   RawEventArena unknown_arena({}); RawEventGraph unknown(suspension, unknown_arena);
   const auto unknown_dispatch = unknown.Select(kProfile);
@@ -103,13 +152,14 @@ void Budgets() {
     std::vector<std::uint8_t> bytes(count, static_cast<std::uint8_t>(abc::Opcode::kNOP));
     bytes.push_back(0x65);
     const auto body = count ? test::Body(bytes) : HandlerBody();
-    const auto run = [&](SemanticBudget budget) {
+    const auto run = [&](SemanticBudget budget, bool compare = false) {
       RawEventArena arena(budget); RawEventGraph graph(body, arena);
       const auto dispatch = graph.Select(kProfile);
       graph.Allocate(); graph.Connect(dispatch, kProfile, 16);
+      if (compare) CompareRegisterSsa(graph, 16);
       return std::pair{arena.Peak(), arena.Work()};
     };
-    const auto [peak, work] = run({});
+    const auto [peak, work] = run({}, true);
     test::Check(run({peak, work}) == std::pair{peak, work});
     bool bytes_failed = false, work_failed = false;
     try { (void)run({peak - 1, work}); }

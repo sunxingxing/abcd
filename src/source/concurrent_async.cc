@@ -302,8 +302,9 @@ ConcurrentAsyncResult NormalizeConcurrentAsync(const abc::MethodBody& original,
   catch (const std::length_error&) { ConcurrentFailure e; e.kind = ConcurrentError::kResourceLimit; return e; }
 }
 std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
-    const ConcurrentAsyncEvidence& evidence, const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
-  auto built = NormalizeConcurrentAsync(evidence.original, evidence.frame, evidence.profile, budget);
+    const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
+    const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
+  auto built = NormalizeConcurrentAsync(body, frame, profile, budget);
   if (const auto* error = std::get_if<ConcurrentFailure>(&built)) return *error;
   ConcurrentFailure failure; failure.kind = ConcurrentError::kCorrespondence;
   if (const auto* error = std::get_if<AsyncCompletionFailure>(&built)) {
@@ -322,12 +323,16 @@ std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     const auto& origin = graph.origins[operation.origin.value];
     if (origin.site.value != i || origin.pc != normalized.body.instructions[i].offset ||
         origin.original != normalized.origins[i] || std::holds_alternative<analysis::ValueConcurrentNotification>(operation.operation)) return failure;
-    const auto lifted = analysis::LiftSemanticInstruction(normalized.body.instructions[i], evidence.profile, evidence.frame.registers, &evidence.frame);
+    const auto lifted = analysis::LiftSemanticInstruction(normalized.body.instructions[i], profile, frame.registers, &frame);
     const auto* raw = std::get_if<analysis::SemanticInstruction>(&lifted);
     const bool returned = raw && std::holds_alternative<analysis::ReturnOperation>(raw->operation);
     if (operation.life == analysis::ValueLife::kLive &&
         returned != std::holds_alternative<analysis::ValueReturn>(operation.operation)) return failure;
   }
   return normalized.work + graph.ops.size();
+}
+std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
+    const ConcurrentAsyncEvidence& evidence, const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
+  return VerifyConcurrentAsync(evidence.original, evidence.frame, evidence.profile, graph, budget);
 }
 }  // namespace abcd::source
