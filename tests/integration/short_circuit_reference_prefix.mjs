@@ -671,7 +671,7 @@ async function checkClosedArgumentOperands() {
       Object.defineProperty(log, 'emit', {value() { step('replacement'); }});
       return enabled;
     }};
-    for (const [name, datum] of Object.entries({limit, min, max, value, locale: 'original'}))
+    for (const [name, datum] of Object.entries({limit, min, max, value, locale: 'original', prefix: 'prefix:'}))
       Object.defineProperty(data, name, {get() { step(name); return datum; }});
     try {
       const result = run(log, data, 4);
@@ -702,12 +702,17 @@ export function run(log, data, index) {
     return {output, record: records.find(entry => entry.source_status !== 2)};
   };
   let comparisons = 0;
-  for (const deferred of [false, true]) {
-    const source = join(root, `closed-argument-${deferred}.mjs`);
-    writeFileSync(source, code(deferred ? '"start:"' : '""', deferred));
+  const variants = [
+    {name: 'direct', prefix: '""', deferred: false},
+    {name: 'deferred', prefix: '"start:"', deferred: true},
+    {name: 'getter', prefix: 'data.prefix', deferred: false, apis: [18], levels: [2]},
+  ];
+  for (const {name, prefix, deferred, apis = [12, 18, 24], levels = [2, 0]} of variants) {
+    const source = join(root, `closed-argument-${name}.mjs`);
+    writeFileSync(source, code(prefix, deferred));
     const {run: original} = await import(pathToFileURL(source));
-    for (const api of [12, 18, 24]) for (const level of [2, 0]) {
-      const label = `closed-argument-${deferred}-${api}-O${level}`;
+    for (const api of apis) for (const level of levels) {
+      const label = `closed-argument-${name}-${api}-O${level}`;
       const {output, record} = decompile(source, label, api, level);
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const emitted = join(output, record.source);
@@ -724,12 +729,6 @@ export function run(log, data, index) {
       }
     }
   }
-  const getter = join(root, 'effectful-argument-prefix.mjs');
-  writeFileSync(getter, code('data.prefix', false));
-  const {record} = decompile(getter, 'effectful-argument-prefix', 18, 2);
-  assert.equal(record?.source_complete, false);
-  assert.ok(record.source_failure?.causes.some(cause =>
-    cause.domain === 'abcd::source::CallReferenceError' && cause.value === 1));
   console.log(`Closed argument operands: ${comparisons} behavior comparisons passed`);
 }
 
