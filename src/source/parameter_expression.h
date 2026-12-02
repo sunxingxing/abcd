@@ -49,6 +49,13 @@ struct ParameterRegions {
   std::size_t allocated_bytes;
   std::uint64_t work;
 };
+// The raw ABI receiver is available as an initializer operand only when
+// its entry value is already a language value. Syntax checks the callable.
+inline bool ParameterReceiverInput(const analysis::ValueDefinition& value) {
+  const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
+  return entry && std::holds_alternative<analysis::ReceiverEntry>(*entry) &&
+      value.life == analysis::ValueLife::kLive && value.domain.IsLanguage();
+}
 // The method's own environment prologue at the start of block 0: pushes and
 // lexical stores of entry values other than a defaulted formal (receiver,
 // new.target, callee or a non-default parameter). It runs no user code, reads

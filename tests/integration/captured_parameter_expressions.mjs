@@ -10,6 +10,18 @@ const cases = {
   receiver: `export class Widget {
     button(key, options = this.theme.options) { return () => [this, key, options]; }
   }`,
+  receiverEntry: `export class Widget {
+    button(key, options = this.theme.options) { return () => [key, options]; }
+  }`,
+  receiverEntryCall: `export class Widget {
+    button(key, options = this.theme.options(key)) { return () => [key, options]; }
+  }`,
+  receiverEntryComputed: `export class Widget {
+    button(key, options = this.theme[key.lookup]) { return () => [key, options]; }
+  }`,
+  receiverEntryWrite: `export class Widget {
+    button(key, options = this.theme.options) { options += key.update; return () => [key, options]; }
+  }`,
   earlier: `export function button(key, options = key.theme.options) {
     return () => [key, options];
   }`,
@@ -78,12 +90,16 @@ function observe(mod, name, provided, value, fault) {
   const constructor = mod.Button;
   const receiver = constructor ?? (mod.Widget && new mod.Widget());
   const state = {};
-  const root = {get state() { return at('state', state); }};
+  const root = {
+    get state() { return at('state', state); },
+    get lookup() { return at('key', 'options'); },
+    get update() { return at('body', 11); },
+  };
   const theme = mod.theme ?? {};
   Object.defineProperty(theme, 'options', {
     configurable: true,
     get() {
-      if (name !== 'call') return at('options', 42);
+      if (name !== 'call' && name !== 'receiverEntryCall') return at('options', 42);
       return at('options', function (key) {
         assert.equal(this, theme);
         assert.equal(key, root);
@@ -119,19 +135,23 @@ try {
     const expected = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(scratch, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
-      const output = join(scratch, name + '-O' + level);
+    const receiverEntry = name.startsWith('receiverEntry');
+    for (const api of receiverEntry ? [12, 18, 24] : [18]) for (const level of [0, 2]) {
+      const output = join(scratch, `${name}-API${api}-O${level}`);
       const abc = output + '.abc';
-      execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
+      execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', `--target-api-version=${api}`,
+        ...(api === 12 ? ['--target-api-sub-version=beta3'] : []),
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
       const actual = await import(pathToFileURL(join(output, record.source)));
       for (const [provided, value] of [[false], [true, undefined], [true, null], [true, 0]]) {
         const classSelf = name === 'classSelf';
-        const faults = classSelf ? [null, 'first', 'second'] : [null, 'state', 'theme', 'options', 'call'];
+        const faults = classSelf ? [null, 'first', 'second']
+          : receiverEntry ? [null, 'theme', 'key', 'options', 'call', 'body']
+          : [null, 'state', 'theme', 'options', 'call'];
         for (const fault of faults) {
           const run = mod => classSelf ? observeClass(mod, provided, value, fault) :
             observe(mod, name, provided, value, fault);
@@ -141,6 +161,45 @@ try {
       }
     }
   }
+  const derivedSource = `class Base { constructor(value) { this.value = value; } }
+    export class Derived extends Base {
+      constructor(value = this.angle) { super(value); }
+    }`;
+  const derivedInput = join(scratch, 'derived-receiver-default.js');
+  writeFileSync(derivedInput, derivedSource);
+  const originalDerived = await import('data:text/javascript,' + encodeURIComponent(derivedSource));
+  const observeDerived = (mod, args) => {
+    const {Derived} = mod;
+    let reads = 0;
+    Object.defineProperty(Derived.prototype, 'angle', {configurable: true, get() {
+      ++reads;
+      return 42;
+    }});
+    try {
+      return {length: Derived.length, value: Reflect.construct(Derived, args).value, reads};
+    } catch (error) {
+      return {length: Derived.length, threw: error.name, reads};
+    }
+  };
+  let derivedChecks = 0;
+  for (const level of [0, 2]) {
+    const output = join(scratch, `derived-receiver-default-O${level}`);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, derivedInput]);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `derived default/O${level}: ${JSON.stringify(record?.source_failure)}`);
+    const actual = await import(pathToFileURL(join(output, record.source)));
+    assert.deepEqual(observeDerived(actual, []), {length: 0, threw: 'ReferenceError', reads: 0});
+    for (const args of [[], [undefined], [null], [0], [17]]) {
+      assert.deepEqual(observeDerived(actual, args), observeDerived(originalDerived, args),
+        `derived default/O${level}/${JSON.stringify(args)}`);
+      ++derivedChecks;
+    }
+  }
+  console.log(JSON.stringify({derivedChecks}));
   console.log(JSON.stringify({compared}));
 } finally {
   rmSync(scratch, {recursive: true, force: true});

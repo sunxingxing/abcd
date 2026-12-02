@@ -8580,3 +8580,20 @@ selection and a direct object field. The index regression
 checks the same element with a genuine enclosing Reference, with an unknown
 local Reference, and with a receiver occurrence. See the SharedIndicesFormView
 status entry for result and verification scope.
+
+### ABI receiver operands in captured formal defaults (2026-12-02)
+
+The joint parameter proof owns initializer operand scope, default ordering
+and private cell initialization. A live language value from the ABI receiver
+can feed a captured formal's initializer alongside an earlier formal and a
+previously supported entry value loaded through a cell. The same entry
+translation checks the callable contract and owner in tree construction
+and verification, including a pure copy or a cell read of that entry.
+Pre-super receiver access and a direct ABI receiver in an arrow still
+require a different source binding proof. Register-only defaults retain
+their existing arity marker route. This change uses the existing joint cell
+default certificate without additional graph construction or proof attempts.
+
+See the f1039 evidence and `captured_parameter_expressions.mjs` for
+independently compiled named and computed members, member calls, mutation
+of initialized formals, and the derived-constructor timing counterexample.
