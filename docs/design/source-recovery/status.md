@@ -5,6 +5,43 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1079 显式构造结果（2026-12-03）
+
+- 记录 112427、构造器 127042 的 PC227 可返回 PC93 另行构造的值，
+  或 PC218 验证过的接收者。此前分相路径要求两者都与接收者同一身份。
+  现有原始 SSA 搬运只穿过纯寄存器复制。派生返回可借原值域或严格
+  undefined 测试的支配边；原生 super 检查仍要求同一接收者。普通 range
+  构造器与分相构造器使用同一严格比较极性和区间查询。详见
+  [恢复条件审计](shape-restrictions-audit.md)。
+- 与 `1409018c` 正式 Release 的 8 worker 对照覆盖 f1079 同序前缀与
+  四个已验包，总计 6,665 条。6,587 份已发布源码和两类位置映射逐字节
+  一致。f1079 前缀为 86 完整、9 仅结构、1 条拒绝。唯一诊断变化为
+  112427 的首个拒绝进入方法 117015、原 PC191 的成员调用引用。
+  关闭与端口求解次数一致。新到达的既有阶段包括 13 次投影和 504 次
+  求值，两者及其他阶段增量均由 112427 加七条结构记录的选区复现。
+  f1079 前缀 1.153 → 1.201 秒，最高 RSS 89,718,784 字节；
+  对照的四包最高 RSS 313,933,824 字节。
+  [正式对照](../../../artifacts/decompile/f1079-ordered/root-derived-1409018c/summary.json) ·
+  [独立诊断与位置归因](../../../artifacts/decompile/f1079-ordered/root-derived-1409018c/diagnostic-attribution.json)
+- es2abc 12.0.6.0 O2 的带 catch 构造器已输出完整类，108 组实发 Node
+  差分核对对象身份、非 undefined 原始值的 TypeError、回退接收者和异常
+  次序。比较错值、颠倒分支或混用循环前后迭代的输入，均在原派生证明
+  拒绝。简单 rethrow 变体 O0/O2 已越过派生证明，仍有后续 Phi 复制
+  的 binding/表达式所有权缺口。Record 112427 仍拒绝完整源码。
+  [独立 SDK 输出](../../../artifacts/decompile/f1079-ordered/captured-O2-checked/manifest.json) ·
+  [跨迭代反例](../../../artifacts/decompile/f1079-ordered/loop-18-wrong-checked/manifest.json)
+
+- 固定 SDK 夹具可按清单逐字节重编。派生构造回归的 7,806 组中，
+  7,680 组复验已有分相构造器，108 组比较显式返回类的实发源码，
+  18 组核对原始循环前次值与本次值。循环的 O2 正向 ABC 已通过派生证明，
+  仍在独立表达式所有权处拒绝。这组夹具另检查 10 处字节码变体。
+  SDK for-of 近邻 O0/O2 原来同样在派生结果处拒绝，候选可生成完整源码。
+  普通和分相派生构造、循环接收者和词法 super 的六项定向回归通过。
+  SDK 夹具的旧侧使用 88c5cd7ce 的只读计数探针复现原拒绝。
+  [夹具前后对照](../../../artifacts/decompile/f1079-ordered/permanent-tests-88c5.json) ·
+  [主仓固定 CTest](../../../artifacts/decompile/f1079-ordered/root-derived-ctest.log) ·
+  [夹具清单](../../../tests/fixtures/isa/derived_phases/manifest.json)
+
 ## 仓内 3210827 · 跳过无法配对的守卫查询（2026-12-03）
 
 - 同一守卫配对同时需要命名守卫和活的词法或 Sendable 读取。模块读取由

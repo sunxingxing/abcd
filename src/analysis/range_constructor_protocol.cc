@@ -1,3 +1,4 @@
+#include "defined_return.h"
 #include <algorithm>
 #include <bit>
 #include <memory_resource>
@@ -610,10 +611,6 @@ class Protocol {
     }
     Require(queue.size() == graph_.blocks.size(), Error::kControlFlow);
   }
-  struct Refinement {
-    SsaValueId value;
-    std::uint32_t begin, end;
-  };
   bool Undefined(SsaValueId value) const {
     value = Root(value);
     if (value.value >= local_base_) return false;
@@ -691,49 +688,18 @@ class Protocol {
       else if (Undefined(operands[1].value))
         compared = Root(operands[0].value);
       if (!compared) continue;
-      const bool wanted = comparison->op == BinaryOperator::kStrictNotEqual;
-      bool taken_truth;
-      switch (branch->predicate.op) {
-        case UnaryOperator::kFalseOrZero:
-        case UnaryOperator::kLogicalNot:
-          taken_truth = false;
-          break;
-        case UnaryOperator::kTrueOrNonzeroNumber:
-        case UnaryOperator::kToBoolean:
-          taken_truth = true;
-          break;
-        default:
-          continue;
-      }
+      const auto taken = DefinedBranchTaken(comparison->op, branch->predicate.op);
+      if (!taken) continue;
       for (std::uint8_t e = 0; e < block.successor_count; ++e) {
         quota_.Step();
-        const bool truth = block.successors[e].kind == FlowEdgeKind::kTaken
-                               ? taken_truth
-                               : !taken_truth;
-        if (truth != wanted) continue;
+        if ((block.successors[e].kind == FlowEdgeKind::kTaken) != *taken) continue;
         const auto& interval =
             dominators_.nodes[edge_blocks_[b * kMaxNormalSuccessors + e].value];
         if (interval.begin)
           refinements_.push_back({*compared, interval.begin, interval.end});
       }
     }
-    quota_.Step(refinements_.size() *
-                (1 + std::bit_width(refinements_.size())));
-    std::sort(refinements_.begin(), refinements_.end(),
-              [](const auto& a, const auto& b) {
-                return a.value != b.value ? a.value < b.value
-                                          : a.begin < b.begin;
-              });
-    std::size_t used = 0;
-    for (const auto item : refinements_) {
-      if (used && refinements_[used - 1].value == item.value &&
-          item.begin <= refinements_[used - 1].end)
-        refinements_[used - 1].end =
-            std::max(refinements_[used - 1].end, item.end);
-      else
-        refinements_[used++] = item;
-    }
-    refinements_.resize(used);
+    IndexDefinedReturns(refinements_, quota_);
   }
   bool Defined(SsaValueId value, BlockId use) {
     // Batch AND-reachability over value equations and edge refinements. A
@@ -751,18 +717,7 @@ class Protocol {
       Require(defined_.size() < pair_limit_, Error::kResourceLimit);
       defined_.insert({at.value, where.value});
       const auto position = dominators_.nodes[where.value].begin;
-      const Refinement key{at, position, position};
-      quota_.Step(1 + std::bit_width(refinements_.size()));
-      const auto after = std::upper_bound(
-          refinements_.begin(), refinements_.end(), key,
-          [](const auto& a, const auto& b) {
-            return a.value != b.value ? a.value < b.value : a.begin < b.begin;
-          });
-      if (after != refinements_.begin()) {
-        const auto& item = *std::prev(after);
-        if (item.value == at && item.begin <= position && position < item.end)
-          continue;
-      }
+      if (DefinedReturnAt(refinements_, at, position, quota_)) continue;
       const auto& origin = Value(at).origin;
       if (const auto* site = std::get_if<InstructionValue>(&origin)) {
         if (at.value >= local_base_) return false;
@@ -819,7 +774,7 @@ class Protocol {
   std::vector<EdgeState> edges_;
   std::vector<std::optional<InstructionId>> checks_;
   DominatorTree dominators_;
-  std::vector<Refinement> refinements_;
+  std::vector<DefinedReturnRange> refinements_;
   std::vector<BlockId> edge_blocks_;
   std::pmr::set<std::pair<std::uint32_t, std::uint32_t>> pairs_;
   std::pmr::set<std::pair<std::uint32_t, std::uint32_t>> defined_, owners_;

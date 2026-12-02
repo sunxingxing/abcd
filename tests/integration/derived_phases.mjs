@@ -102,9 +102,46 @@ function rewriteInstruction(input, offset, instruction, replacement) {
   return mutated;
 }
 function exportRecord(input, output) {
-  execFileSync(cli, [input, output, '--value-source']);
+  execFileSync(cli, [input, output, '--value-source', '--workers', '8', '--debug-artifacts']);
   const { records } = JSON.parse(fs.readFileSync(path.join(output, 'manifest.json'), 'utf8'));
   return records.at(-1);
+}
+function observeExplicit(Derived, kind, baseMode, useMode) {
+  const candidate = {
+    object: {}, callable: () => {}, undefined: undefined, null: null,
+    number: 0, string: 's', boolean: true, symbol: Symbol(), bigint: 7n,
+  }[kind];
+  const events = [];
+  const baseResult = {};
+  const exception = {};
+  const oldBase = Object.getPrototypeOf(Derived);
+  Object.setPrototypeOf(Derived, function () {
+    events.push('base');
+    if (baseMode === 'throw') throw exception;
+    if (baseMode === 'replace') return baseResult;
+  });
+  try {
+    const result = new Derived({
+      get use() {
+        events.push('get');
+        if (useMode === 'getter-throws') throw exception;
+        return value => {
+          events.push(value === candidate ? 'candidate' : 'wrong argument');
+          if (useMode === 'call-throws' || useMode === 'report-throws') throw exception;
+        };
+      },
+      report(error) {
+        events.push(error === exception ? 'caught original' : 'caught other');
+        if (useMode === 'report-throws') throw exception;
+      },
+    }, candidate);
+    return [events, result === candidate ? 'candidate' : result === baseResult ? 'base result'
+      : result instanceof Derived ? 'receiver' : 'other'];
+  } catch (error) {
+    return [events, error === exception ? 'original throw' : error.name];
+  } finally {
+    Object.setPrototypeOf(Derived, oldBase);
+  }
 }
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'abcd-derived-phases-'));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -131,6 +168,99 @@ try {
           cases++;
         }
       }
+    }
+  }
+  {
+    const fixture = manifest.explicit_result;
+    const input = fileURLToPath(new URL(fixture.path, root));
+    const source = fs.readFileSync(new URL(fixture.source, root));
+    const bytes = fs.readFileSync(input);
+    assert.equal(digest(bytes), fixture.sha256);
+    assert.equal(digest(source), fixture.source_sha256);
+    const original = await import('data:text/javascript;base64,' + source.toString('base64'));
+    const output = path.join(temporary, path.basename(input));
+    const record = exportRecord(input, output);
+    assert.equal(record.source_complete, true, JSON.stringify(record.source_failure));
+    const emitted = await import(pathToFileURL(path.join(output, record.source)));
+    for (const kind of ['object', 'callable', 'undefined', 'null', 'number', 'string', 'boolean', 'symbol', 'bigint']) {
+      for (const base of ['ordinary', 'replace', 'throw']) {
+        for (const use of ['normal', 'getter-throws', 'call-throws', 'report-throws']) {
+          assert.deepEqual(observeExplicit(emitted.Derived, kind, base, use),
+            observeExplicit(original.Derived, kind, base, use), JSON.stringify({ kind, base, use }));
+          ++cases;
+        }
+      }
+    }
+  }
+  {
+    const fixture = manifest.loop_result;
+    const source = fs.readFileSync(new URL(fixture.source, root));
+    const original = await import('data:text/javascript;base64,' + source.toString('base64'));
+    const output = path.join(temporary, 'loop-result');
+    const record = exportRecord(fileURLToPath(new URL(fixture.path, root)), output);
+    const factories = [original.choose];
+    if (record.source_complete) {
+      factories.push((await import(pathToFileURL(path.join(output, record.source)))).choose);
+    } else {
+      // The original return protocol was proved. Its loop-carried expression
+      // can still reach the independent expression-ownership obligation.
+      assert.deepEqual(record.source_failure.causes, [
+        { domain: 'abcd::source::FunctionTreeError', value: 1 },
+        { domain: 'abcd::source::ExpressionError', value: 5 },
+      ]);
+    }
+    class Parent { constructor(log) { log.receiver = this; } }
+    const derivedClasses = factories.map(choose => choose(Parent));
+    const objects = [{}, {}];
+    for (const initial of [undefined, objects[0], 7]) {
+      for (const sequence of [[], [undefined], [objects[1]], [7], [objects[1], undefined], [7, undefined]]) {
+        for (const Derived of derivedClasses) {
+          let n = 0;
+          const previous = sequence.length > 1 ? sequence.at(-2) : initial;
+          // In particular previous may be an object while the latest value is
+          // undefined. Choosing that arm by the latest value returns the
+          // receiver instead and makes this observable at the call boundary.
+          const log = {
+            more() { return n < sequence.length; },
+            next() { return sequence[n++]; },
+            observe(prior, current) {
+              assert.equal(prior, previous);
+              assert.equal(current, sequence.length ? sequence.at(-1) : initial);
+            },
+          };
+          if (typeof previous === 'number') assert.throws(() => new Derived(log, initial), TypeError);
+          else {
+            const value = new Derived(log, initial);
+            assert.equal(value, previous === undefined ? log.receiver : previous);
+          }
+          assert.equal(n, sequence.length);
+        }
+        ++cases;
+      }
+    }
+  }
+  for (const fixture of [manifest.explicit_result, manifest.loop_result]) {
+    const input = fileURLToPath(new URL(fixture.path, root));
+    const bytes = fs.readFileSync(input);
+    assert.equal(digest(bytes), fixture.sha256);
+    assert.equal(digest(fs.readFileSync(new URL(fixture.source, root))), fixture.source_sha256);
+    // Assert the pinned compiler's complete comparison and successor encoding.
+    // The alternate register is the super receiver, or (in the loop) the
+    // current iteration's value in place of its separately carried predecessor.
+    const site = Buffer.from(fixture.undefined_test);
+    const at = bytes.indexOf(site);
+    assert.ok(at >= 0 && bytes.lastIndexOf(site) === at);
+    for (const [label, offset, replacement, refusal] of [
+      ['other-value', 3, fixture.alternate_register, 3],
+      ['opposite-arm', 4, 0x51, 3], // JNEZ_IMM8 in place of JEQZ_IMM8
+      ['unconditional', 4, 0x4d, 2], // JMP_IMM8 directly to the candidate
+    ]) {
+      const mutant = path.join(temporary, path.basename(input) + '-' + label + '.abc');
+      fs.writeFileSync(mutant, rewriteInstruction(bytes, at + offset, [site[offset]], [replacement]));
+      const refused = exportRecord(mutant, mutant + '-out');
+      assert.equal(refused.source_complete, false, label);
+      assert.deepEqual(refused.source_failure.causes,
+        [{ domain: 'abcd::source::DerivedProjectionError', value: refusal }], label);
     }
   }
   const fixture = manifest.fixtures.find(fixture => fixture.path.endsWith('-O0.abc'));
@@ -179,4 +309,4 @@ try {
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }
-console.log(JSON.stringify({ cases, bytecodeMutations: 4 }));
+console.log(JSON.stringify({ cases, bytecodeMutations: 10 }));
