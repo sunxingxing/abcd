@@ -149,6 +149,7 @@ class PreparedFamily {
       const CaptureStorage* creator_storage = nullptr, std::size_t prepaid_input_bytes = 0);
   [[nodiscard]] const ConstructedFamily& Family() const;
   [[nodiscard]] const RouteInputIdentity& Identity() const;
+  [[nodiscard]] const ClassTreeContext* ClassContext() const;
   [[nodiscard]] const analysis::ClassMethodSite* ClassCreation() const;
   [[nodiscard]] const ClassDefinedMember* DefinedMemberCreation() const;
   [[nodiscard]] const analysis::FunctionCreationSite* FunctionCreation() const;

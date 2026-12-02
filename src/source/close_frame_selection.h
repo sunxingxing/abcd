@@ -7,7 +7,20 @@ class FilePhasedFunction;
 struct ExternalFamilyCapture;
 class TreeCheckBudget;
 struct TreeFlow;
+struct RecoveryFlow;
+struct NullishSyntax;
 
+struct LiveFrameRead {
+  analysis::OpId load;
+  ExprId expression;
+  CellId ordinary, nested;
+  SymbolId alternate;
+};
+struct LiveFrameSelection {
+  // Exit indices belong to this tree's frozen OriginalFlow.
+  std::vector<std::uint32_t> exits;
+  std::vector<LiveFrameRead> reads;
+};
 struct CloseFrameRead {
   ExprId expression;
   CapturedSymbol storage;
@@ -18,12 +31,20 @@ struct CloseFrameRead {
 struct CloseFrameSelection {
   std::vector<CloseFrameRead> reads;
   std::vector<StmtId> returns;
+  std::optional<LiveFrameSelection> live;
   std::size_t control_block_bytes = 0;
   [[nodiscard]] std::size_t RetainedBytes() const {
     return sizeof(*this) + control_block_bytes + reads.capacity() * sizeof(CloseFrameRead) +
-        returns.capacity() * sizeof(StmtId);
+        returns.capacity() * sizeof(StmtId) + (live ? live->exits.capacity() * sizeof(std::uint32_t) +
+            live->reads.capacity() * sizeof(LiveFrameRead) : 0);
   }
 };
+// Establish the marker's lifetime on the frozen source evaluation graph.
+struct FrameMarkerPlacement {
+  std::vector<StmtId> statements;
+};
+[[nodiscard]] std::optional<FrameMarkerPlacement> PlaceFrameMarkers(
+    const FunctionTree&, const RecoveryFlow&, const LiveFrameSelection&, const NullishSyntax&, TreeCheckBudget&);
 [[nodiscard]] std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(
     const FilePhasedFunction&, const FunctionTree&, const TreeFlow&,
     const ExternalFamilyCapture&, std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget&);

@@ -4,6 +4,8 @@
 #include <bit>
 
 #include "close_frame_receivers.h"
+#include "recovery_flow.h"
+#include "nullish_syntax.h"
 #include "recovery_scratch.h"
 #include "abcd/analysis/environment_slot_writes.h"
 #include "abcd/analysis/exception_binding_view.h"
@@ -424,15 +426,243 @@ bool ProveCreatorCells(const ExternalFamilyCapture& parent, std::span<const Sour
   }), selection.reads.end());
   return true;
 }
+bool ResolveFrameReads(const FilePhasedFunction& method, const FunctionTree& tree, const OriginalFlow& original,
+    const FrameReadArrivals& selection, LiveFrameSelection& result, TreeCheckBudget& budget) {
+  const auto& graph = method.Phases().Graph();
+  const auto& raw = method.Phases().TreeInput(method.Body()).input.flow;
+  const auto* cells = method.Phases().Cells();
+  if (!cells || !original.cells || graph.revision != original.value_revision ||
+      graph.cfg_revision != original.cfg_revision || !original.environments ||
+      original.environments->revision != graph.revision || original.environments->cfg_revision != graph.cfg_revision ||
+      cells->cells.size() != original.cells->bindings.size()) return false;
+  const auto at = [&](ExceptionNodeId phase, ExceptionPhase kind) -> std::optional<OpId> {
+    budget.Step();
+    if (phase.value >= raw.nodes.size()) return {};
+    const auto& node = raw.nodes[phase.value];
+    if (node.phase != kind || node.instruction.value >= graph.input.sites.size()) return {};
+    const auto op = graph.input.sites[node.instruction.value];
+    if (!op || op->value >= graph.ops.size() || graph.ops[op->value].life != ValueLife::kLive) return {};
+    const auto block = graph.ops[op->value].block;
+    if (block.value >= graph.phases.size()) return {};
+    const auto& before = graph.phases[block.value];
+    if (before.phase != ExceptionPhase::kBefore || before.input.value >= raw.nodes.size() ||
+        raw.nodes[before.input.value].instruction != node.instruction) return {};
+    return op;
+  };
+  const auto cell = [&](const FrameReadBinding& storage) -> std::optional<CellId> {
+    budget.Step(1 + std::bit_width(cells->cells.size()));
+    if (const auto* depth = std::get_if<CapturedDepth>(&storage.storage.environment))
+      return storage.allocation ? std::nullopt : FindCell(*cells, IncomingCell{*depth, storage.storage.slot});
+    if (!storage.allocation) return {};
+    const auto op = at(*storage.allocation, ExceptionPhase::kCommit);
+    if (!op || !std::holds_alternative<ValueEnvironmentPush>(graph.ops[op->value].operation)) return {};
+    const auto id = FindCell(*cells, AllocatedCell{*op, storage.storage.slot});
+    if (!id) return {};
+    const auto& bound = original.cells->bindings[id->value];
+    if (!bound.activation || bound.activation->operation != *op || !bound.declaration) return {};
+    return id;
+  };
+  Reserve(result.reads, selection.reads.size(), budget);
+  for (const auto& choice : selection.reads) {
+    budget.Step();
+    const auto op = at(choice.observation, ExceptionPhase::kBefore);
+    if (!op || op->value >= original.cells->references.size()) return false;
+    const auto& use = original.cells->references[op->value];
+    const auto ordinary = cell(choice.ordinary);
+    const auto nested = cell(choice.nested);
+    if (!use || !ordinary || !nested || use->cell != *ordinary || use->kind != CellAccessKind::kLoad ||
+        use->expression.value >= tree.expressions.size()) return false;
+    const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[use->expression.value].expression);
+    if (!symbol || symbol->symbol != original.cells->bindings[ordinary->value].binding) return false;
+    result.reads.push_back({*op, use->expression, *ordinary, *nested, original.cells->bindings[nested->value].binding});
+  }
+  std::sort(result.reads.begin(), result.reads.end(), [&](const auto& a, const auto& b) {
+    budget.Step(); return a.expression < b.expression;
+  });
+  for (std::size_t i=1;i<result.reads.size();++i) {
+    budget.Step();
+    if (result.reads[i-1].expression == result.reads[i].expression) return false;
+  }
+  Reserve(result.exits, selection.nested.size(), budget);
+  for (const auto& edge : selection.nested) {
+    budget.Step();
+    const auto op = at(edge.source, ExceptionPhase::kBefore);
+    if (!op) return false;
+    const auto& exits = original.exceptional_exits;
+    budget.Step(1 + std::bit_width(exits.size()));
+    const auto exit = std::ranges::lower_bound(exits, *op, {}, &ValueExceptionalExit::op);
+    if (exit == exits.end() || exit->op != *op) return false;
+    const auto& source = raw.nodes[edge.source.value];
+    if (edge.ordinal >= source.successor_count || source.successors[edge.ordinal].kind != ExceptionArcKind::kException)
+      return false;
+    const auto index = static_cast<std::uint32_t>(exit - exits.begin());
+    const auto& handler = exit->handler;
+    if (!handler || handler->entry.value >= graph.phases.size() ||
+        graph.phases[handler->entry.value].input != source.successors[edge.ordinal].target) return false;
+    result.exits.push_back(index);
+  }
+  return !result.exits.empty() && !result.reads.empty();
+}
 }  // namespace
+
+std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, const RecoveryFlow& flow,
+    const LiveFrameSelection& selection, const NullishSyntax& nullish, TreeCheckBudget& budget) {
+  if (!flow.original || flow.original->method != tree.method || tree.identity != flow.identity ||
+      tree.value_revision != flow.value_revision || tree.cfg_revision != flow.cfg_revision ||
+      flow.original_exceptions.size() != flow.original->exceptional_exits.size() || !flow.linked_edges)
+    return {};
+  RecoveryScratch scratch(budget);
+  struct Event { bool enter=false, leave=false, read=false; std::uint8_t visited=0; };
+  std::pmr::vector<Event> events(flow.events.size(), {}, &scratch);
+  std::pmr::vector<std::optional<FlowPoint>> throws(flow.events.size(), {}, &scratch);
+  struct Region { bool original=false, printed=false; };
+  std::pmr::vector<Region> regions(tree.statements.size(), {}, &scratch);
+  for (const auto index : selection.exits) {
+    budget.Step();
+    if (index >= flow.original_exceptions.size() || !flow.original_exceptions[index]) return {};
+    const auto op = flow.original->exceptional_exits[index].op;
+    if (op.value >= flow.original_actions.size() || !flow.original_actions[op.value]) return {};
+    const auto& action = *flow.original_actions[op.value];
+    const auto& route = *flow.original_exceptions[index];
+    const auto destination = std::visit([&](const auto& raw) -> std::optional<FlowPoint> {
+      using R = std::decay_t<decltype(raw)>;
+      if constexpr (std::is_same_v<R, FlowIterationException>) {
+        if (raw.original_exit == index && raw.before == action.before) return raw.thrown;
+      } else if constexpr (std::is_same_v<R, FlowOriginalException> || std::is_same_v<R, FlowForwardedException>) {
+        if (raw.before == action.before) return raw.thrown;
+      } else if constexpr (std::is_same_v<R, FlowExcludedResourceFailure>) {
+        // Resource exclusions supply no language exception. A live throw on
+        // such an action must be claimed by another original action.
+        return {};
+      }
+      return {};
+    }, route);
+    if (!destination && !std::holds_alternative<FlowExcludedResourceFailure>(route)) return {};
+    if (action.before.value >= events.size() || (destination && action.exceptions.thrown != *destination)) return {};
+    const auto& source = flow.events[action.before.value];
+    if (!source.owner || source.owner->value >= regions.size()) return {};
+    regions[source.owner->value].original = true;
+    auto printed = *source.owner;
+    if (auto omission = nullish.Omission(printed)) {
+      const auto* root = std::get_if<StmtId>(&*omission);
+      if (!root || root->value >= regions.size()) return {};
+      printed = *root;
+    }
+    regions[printed.value].printed = true;
+    if (!destination) continue;
+    const auto claim = [&](FlowPoint point) {
+      if (point.value >= throws.size() || flow.events[point.value].owner != source.owner ||
+          (throws[point.value] && throws[point.value] != destination)) return false;
+      throws[point.value] = destination;
+      return true;
+    };
+    if (!claim(action.before)) return {};
+    if (source.property) {
+      if (source.property->reference.value >= flow.properties.size()) return {};
+      const auto& property = flow.properties[source.property->reference.value];
+      if (property.owner != source.owner || property.exceptions != action.exceptions || property.site != source.expression)
+        return {};
+      // A property access has separately placed receiver, key and Get/Set
+      // phases. Operand evaluation keeps its own operation and exception port.
+      for (auto point : {property.acquisition, property.receiver, property.key_conversion, property.access})
+        if (!claim(point)) return {};
+    }
+  }
+  FrameMarkerPlacement result;
+  const auto size = std::ranges::count(regions, true, &Region::printed);
+  budget.Step(regions.size());
+  Reserve(result.statements, size, budget);
+  for (std::uint32_t i=0; i<regions.size(); ++i) {
+    budget.Step();
+    if (!regions[i].printed) continue;
+    if (i >= flow.statements.size() || i >= flow.statement_semantics.size() || !flow.statement_semantics[i]) return {};
+    const auto& stmt = *flow.statement_semantics[i];
+    if (!stmt.normal_exit || stmt.completion != FlowStatementCompletion::kNormal ||
+        flow.statements[i].value >= events.size() || stmt.normal_exit->value >= events.size()) return {};
+    events[flow.statements[i].value].enter=true;
+    events[stmt.normal_exit->value].leave=true;
+    result.statements.push_back(StmtId{i});
+  }
+  for (const auto& read : selection.reads) {
+    budget.Step();
+    const auto* reference = FindFlowOriginalCellReference(flow, read.load);
+    if (!reference || reference->site != FlowReferenceSite{read.expression} ||
+        !HasOriginalCellAt(flow,read.nested,reference->point) ||
+        !flow.BindingInScope(read.alternate,reference->owner) || !flow.bindings[read.alternate.value].unique_spelling)
+      return {};
+    const auto& unit = flow.bindings[read.alternate.value].lifetime;
+    if (const auto* local = std::get_if<ScopeBindingLifetime>(&unit)) {
+      // A method activation remains the same through await, iterator.return
+      // and catch. A local from a repeatable inner scope needs an instance
+      // carrier or a separate equivalence proof at this new observation.
+      if (local->scope != tree.body_scope) return {};
+    } else if (!std::holds_alternative<EnclosingBindingLifetime>(unit)) return {};
+    // Do not reuse narrow value or truth premises from the representative
+    // lexical declaration. Both outcomes and its original abrupt continuation
+    // must remain possible at this exact GetValue.
+    if (read.expression.value >= flow.normal_kinds.size() || read.expression.value >= flow.normal_truths.size() ||
+        flow.normal_kinds[read.expression.value] != analysis::ValueKinds::Language() ||
+        flow.normal_truths[read.expression.value] != TruthDomains::All() ||
+        flow.events[reference->point.value].read_completion != FlowReadCompletion::kUnproved)
+      return {};
+    bool abrupt=false, normal=false;
+    for (auto e=flow.events[reference->point.value].outgoing;e;e=flow.edges[*e].outgoing) {
+      budget.Step();
+      const auto& edge=flow.edges[*e];
+      if (!edge.active) continue;
+      abrupt |= edge.completion == FlowCompletion::kThrow;
+      normal |= edge.completion == FlowCompletion::kNormal;
+    }
+    if (!abrupt || !normal) return {};
+    events[reference->point.value].read=true;
+  }
+  // Each state is visited once. Reuse the finalized edge activity and
+  // adjacency, comparing source marker writes with the original throw route.
+  enum State : std::uint8_t { kNested=1, kMarker=2 };
+  struct Visit { FlowPoint point; std::uint8_t state; };
+  std::pmr::vector<Visit> pending(&scratch);
+  const auto enqueue = [&](FlowPoint point, std::uint8_t state) {
+    auto& event = events[point.value];
+    if (event.leave) state &= ~kMarker;
+    if (event.enter) state |= kMarker;
+    const auto bit = std::uint8_t{1} << state;
+    if (event.visited & bit) return;
+    event.visited |= bit;
+    pending.push_back({point,state});
+  };
+  enqueue(flow.entry,0);
+  for (std::size_t i=0;i<pending.size();++i) {
+    budget.Step();
+    const auto [point,state] = pending[i];
+    const auto& event = flow.events[point.value];
+    if (events[point.value].read && bool(state & kNested) != bool(state & kMarker)) return {};
+    for (auto e=event.outgoing;e;e=flow.edges[*e].outgoing) {
+      budget.Step();
+      const auto& edge=flow.edges[*e];
+      if (!edge.active) continue;
+      auto next=state;
+      if (edge.completion == FlowCompletion::kThrow) {
+        const bool owned=event.owner && regions[event.owner->value].original;
+        const bool matched=throws[point.value] == edge.to;
+        if (owned != matched || (matched && !(state & kMarker))) return {};
+        if ((state & kMarker) && !(state & kNested) && !matched) return {};
+        if (matched) next |= kNested;
+      }
+      enqueue(edge.to,next);
+    }
+  }
+  return result;
+}
 
 std::shared_ptr<const CloseFrameSelection> ProveCloseFrameSelection(const FilePhasedFunction& method,
     const FunctionTree& tree, const TreeFlow& flow, const ExternalFamilyCapture& parent,
     std::optional<abc::CodeOffset>& entry_access, TreeCheckBudget& budget) {
-  if (!tree.conditional_binding_join || !flow.original || !flow.original->iterations) return {};
+  if (!tree.conditional_binding_join || !flow.original) return {};
   std::vector<SourceRead> reads;
   CloseFrameSelection selection;
-  if (!ReadSelection(method, tree, *flow.original, reads, selection.returns,
+  if (const auto& live = tree.conditional_binding_join->frame_reads) {
+    if (!ResolveFrameReads(method, tree, *flow.original, *live, selection.live.emplace(), budget)) return {};
+  } else if (!flow.original->iterations || !ReadSelection(method, tree, *flow.original, reads, selection.returns,
           parent, entry_access, budget) ||
       !ProveCreatorCells(parent, reads, selection, budget)) return {};
   const auto before = budget.ActiveBytes();

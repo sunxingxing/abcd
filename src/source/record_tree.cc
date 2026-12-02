@@ -1460,6 +1460,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       omission_step();
       return a.tree->owner < b.tree->owner;
     });
+    const auto original_destination = class_scope.family_destination;
     std::optional<RecordCloseFrames> close_frames;
     if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&
         IsModuleFamilyDestination(class_scope.family_destination)) {
@@ -1473,7 +1474,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (close_frames) {
         retain(close_frames->RetainedBytes());
         class_scope.close_frames = &*close_frames;
-        class_scope.family_destination = FamilySourceDestination::kArkTsModule;
+        if (close_frames->NeedsNativeSlots()) class_scope.family_destination = FamilySourceDestination::kArkTsModule;
       }
     }
     // The immutable root/family and class owners were retained above. This
@@ -1749,6 +1750,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (class_scope.close_frames && measure.incomplete) {
         // The printer may elide an otherwise certified lexical access.
         class_scope.close_frames = nullptr;
+        class_scope.family_destination = original_destination;
         census = {};
         measure = measure_pass();
       }

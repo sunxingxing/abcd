@@ -271,22 +271,37 @@ struct CaptureRouteQuota {
   detail::IdfScratch memory;
   std::uint64_t work;
 };
-struct CaptureRouteTable {
-  std::span<RouteDepth> before_transition;
-  std::span<RouteDepth> after_transition = {};
+void IndexRouteEdges(const ExceptionFlow& flow, std::span<const EnvironmentFrameEdge> list,
+    std::span<std::uint8_t> mask, std::span<const std::uint8_t> excluded, CaptureRouteQuota& quota) {
+  for (const auto& edge : list) {
+    quota.Step();
+    if (edge.source.value >= flow.nodes.size()) throw CaptureRouteError::kInput;
+    const auto& node = flow.nodes[edge.source.value];
+    if (edge.ordinal >= node.successors.size() || edge.ordinal >= node.successor_count ||
+        node.successors[edge.ordinal].kind != edge.kind) throw CaptureRouteError::kInput;
+    const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << edge.ordinal);
+    if ((mask[edge.source.value] & bit) ||
+        (!excluded.empty() && (excluded[edge.source.value] & bit))) throw CaptureRouteError::kInput;
+    mask[edge.source.value] |= bit;
+  }
+}
+template<class State> struct CaptureRouteTable {
+  std::span<State> before_transition;
+  std::span<State> after_transition = {};
   std::span<const std::uint8_t> transition_edges = {};
   std::span<const std::uint8_t> blocked_commits = {};
   std::span<const std::uint8_t> inactive_edges = {};
 };
 
-void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, CaptureRouteQuota& quota) {
-  using detail::FrameTransition;
+template<class State, class Transfer, class Join>
+void TraceRoutes(const ExceptionFlow& flow, CaptureRouteTable<State> table, CaptureRouteQuota& quota,
+                 State entry, Transfer transfer, Join join) {
   struct Arrival {
     ExceptionNodeId phase;
     bool transitioned;
   };
   std::pmr::vector<Arrival> pending(&quota.memory);
-  table.before_transition.front().state = DepthState::kFixed;
+  table.before_transition.front() = entry;
   pending.push_back({{0}, false});
   // A phase changes on its first arrival and at most once on disagreement,
   // within each state. The after state includes repeated transitions. Their
@@ -299,24 +314,9 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, Capt
     if (node.instruction.value >= flow.instructions.size() ||
         node.successor_count > node.successors.size()) throw CaptureRouteError::kInput;
     auto outgoing = (transitioned ? table.after_transition : table.before_transition)[phase.value];
-    if (outgoing.hops == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-    ++outgoing.hops;
     const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
     if (!transition) throw CaptureRouteError::kInput;
-    // Even a varying state retains a chain from its first incoming path.
-    // Keep applying frame effects to that witness as it reaches other phases.
-    auto& [local, outer] = outgoing.chain;
-    // Pushing after consuming an entry frame cannot restore that frame.
-    if (*transition == FrameTransition::kPush) {
-      if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-      ++local;
-    } else if (*transition == FrameTransition::kPop) {
-      if (local) --local;
-      else {
-        if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
-        ++outer.value;
-      }
-    }
+    transfer(phase, *transition, outgoing);
     for (std::size_t j = 0; j < node.successor_count; ++j) {
       quota.Step();
       const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << j);
@@ -325,21 +325,51 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable table, Capt
       if (target.value >= table.before_transition.size()) throw CaptureRouteError::kInput;
       const bool crosses = !table.transition_edges.empty() && (table.transition_edges[phase.value] & bit);
       const bool next_state = transitioned || crosses;
-      if (next_state && table.blocked_commits[target.value]) continue;
+      if (next_state && !table.blocked_commits.empty() && table.blocked_commits[target.value]) continue;
       auto& incoming = (next_state ? table.after_transition : table.before_transition)[target.value];
-      if (incoming.state == DepthState::kUnreached) {
-        incoming = outgoing;
-      } else if (incoming.state == DepthState::kFixed &&
-          (outgoing.state == DepthState::kVarying || incoming.chain.locals != outgoing.chain.locals ||
-           incoming.chain.outer != outgoing.chain.outer)) {
-        incoming.state = DepthState::kVarying;
-      } else {
-        continue;
-      }
+      if (!join(incoming, outgoing)) continue;
       pending.push_back({target, next_state});
     }
   }
 }
+
+void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable<RouteDepth> table, CaptureRouteQuota& quota) {
+  using detail::FrameTransition;
+  const auto transfer = [](ExceptionNodeId, FrameTransition transition, RouteDepth& outgoing) {
+    if (outgoing.hops == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+    ++outgoing.hops;
+    // Even a varying state retains a chain from its first incoming path.
+    // Keep applying frame effects to that witness as it reaches other phases.
+    auto& [local, outer] = outgoing.chain;
+    // Pushing after consuming an entry frame cannot restore that frame.
+    if (transition == FrameTransition::kPush) {
+      if (local == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+      ++local;
+    } else if (transition == FrameTransition::kPop) {
+      if (local) --local;
+      else {
+        if (outer.value == UINT32_MAX) throw CaptureRouteError::kResourceLimit;
+        ++outer.value;
+      }
+    }
+  };
+  const auto join = [](RouteDepth& incoming, const RouteDepth& outgoing) {
+    if (incoming.state == DepthState::kUnreached) {
+      incoming = outgoing;
+    } else if (incoming.state == DepthState::kFixed &&
+        (outgoing.state == DepthState::kVarying || incoming.chain.locals != outgoing.chain.locals ||
+         incoming.chain.outer != outgoing.chain.outer)) {
+      incoming.state = DepthState::kVarying;
+    } else {
+      return false;
+    }
+    return true;
+  };
+  RouteDepth entry;
+  entry.state = DepthState::kFixed;
+  TraceRoutes(flow, table, quota, entry, transfer, join);
+}
+
 }  // namespace
 
 std::variant<EnvironmentCaptureRoutes, EnvironmentFrameError> AnalyzeEnvironmentCaptureRoutes(
@@ -395,21 +425,8 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow, std::span<const 
     std::pmr::vector<std::uint8_t> edges(count, 0, &quota.memory), blocked(count, 0, &quota.memory);
     std::pmr::vector<std::uint8_t> excluded(&quota.memory);
     if (!inactive.empty()) { quota.Step(count); excluded.resize(count); }
-    const auto index_edges = [&](std::span<const EnvironmentFrameEdge> list, std::span<std::uint8_t> mask) {
-      for (const auto& edge : list) {
-        quota.Step();
-        if (edge.source.value >= count) throw Error::kInput;
-        const auto& node = flow.nodes[edge.source.value];
-        if (edge.ordinal >= node.successors.size() || edge.ordinal >= node.successor_count ||
-            node.successors[edge.ordinal].kind != edge.kind) throw Error::kInput;
-        const auto bit = static_cast<std::uint8_t>(std::uint8_t{1} << edge.ordinal);
-        if ((mask[edge.source.value] & bit) ||
-            (!excluded.empty() && (excluded[edge.source.value] & bit))) throw Error::kInput;
-        mask[edge.source.value] |= bit;
-      }
-    };
-    index_edges(inactive, excluded);
-    index_edges(transitions, edges);
+    IndexRouteEdges(flow, inactive, excluded, {}, quota);
+    IndexRouteEdges(flow, transitions, edges, excluded, quota);
     for (const auto phase : blocked_commits) {
       quota.Step();
       if (phase.value >= count || flow.nodes[phase.value].phase != ExceptionPhase::kCommit ||
@@ -467,5 +484,97 @@ std::variant<ExceptionBindingView, EnvironmentFlowFailure> ExceptionBindingView:
   const auto& capture = std::get<EnvironmentCaptureRoutes>(routes);
   bindings.instruction_visits += capture.work;
   return ExceptionBindingView(std::move(bindings), capture.ancestry);
+}
+
+std::variant<EnvironmentBindingTransitions, EnvironmentFrameError>
+AnalyzeEnvironmentBindingTransitions(const ExceptionFlow& flow, const ExceptionBindingView& view,
+    std::span<const EnvironmentFrameEdge> transitions, std::span<const ExceptionNodeId> observations,
+    SemanticBudget budget) {
+  using Error = EnvironmentFrameError;
+  using detail::FrameTransition;
+  struct Binding {
+    DepthState state = DepthState::kUnreached;
+    EnvironmentRef current = CapturedDepth{};
+    bool installed = false;
+  };
+  try {
+    const auto count = flow.nodes.size();
+    if (!count || count >= UINT32_MAX || transitions.empty() || view.Before().size() != count)
+      return Error::kInput;
+    CaptureRouteQuota quota(budget);
+    quota.Step(count);
+    std::pmr::vector<Binding> before(count, {}, &quota.memory), after(count, {}, &quota.memory);
+    std::pmr::vector<std::uint8_t> edges(count, 0, &quota.memory);
+    std::pmr::vector<std::optional<EnvironmentId>> allocations(count, {}, &quota.memory);
+    IndexRouteEdges(flow, transitions, edges, {}, quota);
+    for (const auto& edge : transitions) {
+      quota.Step();
+      if (edge.kind != ExceptionArcKind::kException) return Error::kInput;
+    }
+    for (const auto& allocation : view.Allocations()) {
+      quota.Step();
+      if (allocation.instruction >= count || allocations[allocation.instruction]) return Error::kInput;
+      allocations[allocation.instruction] = allocation.environment;
+    }
+    const auto& layout = view.Environments();
+    EnvironmentBindingTransitions result{};
+    if (layout.Size() > quota.memory.Available()) return Error::kResourceLimit;
+    result.initial_allocations.assign(layout.Size(), 1);
+    quota.memory.Retain(result.initial_allocations.capacity());
+    const auto transfer = [&](ExceptionNodeId phase, FrameTransition change, Binding& value) {
+      if (change == FrameTransition::kPush) {
+        const auto id = allocations[phase.value];
+        if (!id || id->value >= result.initial_allocations.size()) throw Error::kCorrespondence;
+        if (value.installed) result.initial_allocations[id->value] = 0;
+        value.installed = true;
+        if (value.state != DepthState::kFixed) return;
+        const auto* definition = id ? layout.Find(*id) : nullptr;
+        const auto& op = flow.instructions[flow.nodes[phase.value].instruction.value].operation;
+        const auto* push = std::get_if<PushEnvironment>(&op);
+        if (!definition || !push || push->slots != definition->allocation.slots ||
+            push->scope != definition->allocation.scope) throw Error::kCorrespondence;
+        if (value.current != definition->parent) value.state = DepthState::kVarying;
+        else value.current = *id;
+      } else if (change == FrameTransition::kPop && value.state == DepthState::kFixed) {
+        auto parent = layout.Ancestor(value.current, {1});
+        if (const auto* ref = std::get_if<EnvironmentRef>(&parent)) value.current = *ref;
+        else throw Error::kBinding;
+      }
+    };
+    const auto join = [](Binding& dest, const Binding& source) {
+      if (dest.state == DepthState::kUnreached) { dest = source; return true; }
+      bool changed = false;
+      if (source.installed && !dest.installed) { dest.installed = true; changed = true; }
+      if (dest.state == DepthState::kFixed &&
+          (source.state == DepthState::kVarying || source.current != dest.current)) {
+        dest.state = DepthState::kVarying; changed = true;
+      }
+      return changed;
+    };
+    TraceRoutes(flow, CaptureRouteTable<Binding>{before, after, edges}, quota,
+        Binding{DepthState::kFixed, CapturedDepth{}}, transfer, join);
+    if (observations.size() > quota.memory.Available() / sizeof(EnvironmentBindingTransitionSite))
+      return Error::kResourceLimit;
+    result.sites.reserve(observations.size());
+    if (result.sites.capacity() > quota.memory.Available() / sizeof(EnvironmentBindingTransitionSite))
+      return Error::kResourceLimit;
+    for (const auto phase : observations) {
+      quota.Step();
+      if (phase.value >= count) return Error::kInput;
+      EnvironmentBindingTransitionSite site{phase, {}, {}};
+      const auto binding = [](const Binding& value) -> std::optional<EnvironmentRef> {
+        if (value.state == DepthState::kVarying) throw Error::kBinding;
+        if (value.state == DepthState::kFixed) return value.current;
+        return {};
+      };
+      site.before = binding(before[phase.value]);
+      site.after = binding(after[phase.value]);
+      result.sites.push_back(site);
+    }
+    result.work = budget.work - quota.work;
+    return result;
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace abcd::analysis

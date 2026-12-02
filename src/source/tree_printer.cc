@@ -181,7 +181,12 @@ struct NullishEffects { NullishEffectId id; bool trailing_separator = true; };
 struct QuotedKey { NameId name; };
 struct PostfixSpine { ExprId expression; ExprId access; ExprId base; std::optional<NullishEffectId> effects; };
 enum class BlockForm : std::uint8_t { kBraced, kList, kElseIf };
-struct Statement { StmtId id; std::size_t depth; BlockForm block = BlockForm::kBraced; };
+struct Statement {
+  StmtId id;
+  std::size_t depth;
+  BlockForm block = BlockForm::kBraced;
+  bool list_item = false;
+};
 struct EndStatement { StmtId id; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
@@ -2008,8 +2013,12 @@ class TreePrinter {
       }));
     }
 
-    if (const auto* selection = CloseSelection())
-      Array(close_sites_, selection->reads.size() + selection->returns.size());
+    if (const auto* selection = CloseSelection()) {
+      if (close_emissions_.empty()) Array(close_emissions_, family_ ? family_->members.size() : 1);
+      Array(close_emissions_[current_].sites, selection->reads.size() + selection->returns.size() +
+          (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() : 0));
+      Result().incomplete |= selection->live && Initializers().frame_markers.empty();
+    }
     if(start.declaration && family_)native_names_[current_]=true;
     if (family_) {
       if (printed_[current_]) throw Error::kUnsupportedContext;
@@ -2221,8 +2230,8 @@ class TreePrinter {
       });
     }
     if (CloseSelection()) {
-      Step(close_sites_.size());
-      Result().incomplete |= !close_marker_declared_ || std::ranges::find(close_sites_, 0) != close_sites_.end();
+      Step(close_emissions_[current_].sites.size());
+      Result().incomplete |= !close_emissions_[current_].declared || std::ranges::find(close_emissions_[current_].sites, 0) != close_emissions_[current_].sites.end();
     }
     if (Tree().concurrent) {
       if (concurrent_proofs_.empty()) throw Error::kUnsupportedContext;
@@ -2559,6 +2568,20 @@ class TreePrinter {
     const auto id = operand.id;
     BeginExpression(id);
     if (const auto* selection = CloseSelection()) {
+      if (const auto& live = selection->live) {
+        Step(1 + std::bit_width(live->reads.size()));
+        const auto it=std::ranges::lower_bound(live->reads,id,{},&LiveFrameRead::expression);
+        if (it!=live->reads.end() && it->expression==id) {
+          const auto index=static_cast<std::size_t>(it-live->reads.begin());
+          Result().incomplete |= close_emissions_[current_].sites[index]++ != 0;
+          // Only the selected native GetValue executes, here in the original
+          // catch, after all earlier operands and cleanup callbacks.
+          Append("("); Append(scope_->close_frames->Marker()); Append(" ? ");
+          Name(it->alternate); Append(" : "); Push(std::string_view(")"));
+          PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
+          return;
+        }
+      }
       Step(1 + std::bit_width(selection->reads.size()));
       const auto read = std::ranges::lower_bound(selection->reads, id, {}, &CloseFrameRead::expression);
       if (read != selection->reads.end() && read->expression == id) {
@@ -2567,8 +2590,8 @@ class TreePrinter {
         Append(read->value == analysis::SpecialValue::kNull ? " ? null : " : " ? void 0 : ");
         Push(std::string_view(")"));
         PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
-        Result().incomplete |= close_sites_[site] != 0;
-        close_sites_[site] = 1;
+        Result().incomplete |= close_emissions_[current_].sites[site] != 0;
+        close_emissions_[current_].sites[site] = 1;
         return;
       }
     }
@@ -2837,10 +2860,11 @@ class TreePrinter {
     }
     if (at.id == Tree().body && CloseSelection()) {
       Run(Indent{at.depth + 1});
-      Append("let "); Append(scope_->close_frames->Marker()); Append(" = false, ");
-      Append(scope_->close_frames->Payload()); Append(";\n");
-      close_marker_declared_ = true;
-      Result().arkts = true;
+      Append("let "); Append(scope_->close_frames->Marker()); Append(" = false");
+      if (!CloseSelection()->returns.empty()) { Append(", "); Append(scope_->close_frames->Payload()); }
+      Append(";\n");
+      close_emissions_[current_].declared = true;
+      Result().arkts |= !CloseSelection()->returns.empty();
     }
     if (PreserveNativeSlots()) {
       const auto& slots = Tree().native_capture_slots[at.id.value];
@@ -3216,8 +3240,8 @@ class TreePrinter {
         if (node.value) Push(ExpressionOperand{*node.value, {ExpressionGrammar::kAssignmentValue}});
         else Push(std::string_view("void 0"));
         const auto site = selection->reads.size() + (exit - selection->returns.begin());
-        Result().incomplete |= close_sites_[site] != 0;
-        close_sites_[site] = 1;
+        Result().incomplete |= close_emissions_[current_].sites[site] != 0;
+        close_emissions_[current_].sites[site] = 1;
         return;
       }
     }
@@ -3524,6 +3548,24 @@ class TreePrinter {
   }
   void Run(Statement at) {
     depth_ = at.depth;
+    if (const auto* selection=CloseSelection(); selection && selection->live) {
+      const auto& markers=Initializers().frame_markers;
+      Step(1+std::bit_width(markers.size()));
+      const auto it=std::ranges::lower_bound(markers,at.id);
+      if (it!=markers.end() && *it==at.id) {
+        // A statement list accepts the writes without adding a new lexical
+        // block around the declaration. A projected boundary must be emitted
+        // exactly once; an elided or grammar-only occurrence cannot authorize it.
+        if (!at.list_item) { Result().incomplete=true; }
+        else {
+          const auto index=selection->live->reads.size()+static_cast<std::size_t>(it-markers.begin());
+          Result().incomplete |= close_emissions_[current_].sites[index]++ != 0;
+          Append(scope_->close_frames->Marker()); Append(" = true;\n"); Run(Indent{at.depth});
+          Push(std::string_view(" = false;")); Push(scope_->close_frames->Marker());
+          Push(Indent{at.depth}); Push(std::string_view("\n"));
+        }
+      }
+    }
     Result().statements[at.id.value].begin = written_;
     Push(EndStatement{at.id});
     if(const auto value=Initializers().statement_values[at.id.value]) {
@@ -3623,7 +3665,7 @@ class TreePrinter {
       Push(Statement{child,depth,BlockForm::kList});return;
     }
     Push(std::string_view("\n"));
-    Push(Statement{Tree().children[block.first_child + at.index], depth});
+    Push(Statement{Tree().children[block.first_child + at.index], depth, BlockForm::kBraced, true});
     Push(Indent{depth});
   }
   void StaticScope(std::optional<StmtId> scope,std::size_t depth) {
@@ -3911,9 +3953,13 @@ class TreePrinter {
   std::span<const std::uint16_t> private_fields_;
   const PrivateFieldPrintScope* private_scope_ = nullptr;
   ConcurrentReferenceProof* inherited_concurrent_ = nullptr;
-  // A selected class method is the root of its own member printer.
-  std::vector<std::uint8_t> close_sites_;
-  bool close_marker_declared_ = false;
+  struct CloseEmission {
+    std::vector<std::uint8_t> sites;
+    bool declared = false;
+  };
+  // Queued expression and statement tasks restore current_ at every nesting
+  // boundary. Outer and nested function receipts therefore remain independent.
+  std::vector<CloseEmission> close_emissions_;
   bool has_external_binding_ = false;
   PrintedFunction result_;
   PrintedFamilyDraft draft_;
@@ -4274,7 +4320,15 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           if (member && member->Family().root_capture) return Failure::kUnsupportedContext;
     }
     PrintedClassTree result;
+    const auto withheld = [&](const PreparedFamily& member) -> const ConditionalFrameBinding* {
+      const auto& family = member.Family();
+      const auto& root = family.members[family.root.value].tree;
+      if (!root.conditional_binding_join || !root.conditional_binding_join->frame_reads) return nullptr;
+      if (globals && globals->close_frames && globals->close_frames->Find(root)) return nullptr;
+      return root.conditional_binding_join.get();
+    };
     bool member_gaps = !tree.omissions.empty();
+    for (const auto& member : tree.members) member_gaps |= member && withheld(*member);
     auto count = tree.members.size() + 1;
     if (tree.initializer && tree.initializer->Family()) ++count;
     if (tree.instance_fields && tree.instance_fields->Family()) ++count;
@@ -4282,6 +4336,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (!budget.work) {PrintCharge(TreePrintBudgetKind::kWork,1,budget.work,initial.work);return trace.Capture(Failure::kWorkLimit);}
       --budget.work; count += accessor.bodies[0].has_value() + accessor.bodies[1].has_value();
       member_gaps |= accessor.omissions[0].has_value() || accessor.omissions[1].has_value();
+      for (const auto& body : accessor.bodies) member_gaps |= body && withheld(*body);
     }
     if (!script_host_operations) {
       if (count > budget.bytes / sizeof(PrintedClassTree::Member)) {PrintByteCharge(count,sizeof(PrintedClassTree::Member),budget.bytes,initial.bytes,initial.bytes-budget.bytes);return trace.Capture(Failure::kResourceLimit);}
@@ -4443,11 +4498,10 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       }
     }
     member(*tree.constructor);
-    const auto omitted_member = [&](const ClassMemberOmission& omitted) {
+    const auto omitted_header = [&](const ClassTreeContext& context, abc::EntityOffset failed) {
       // The creation occurrence owns placement, property key, callable kind and
       // function.length even when the body fails. Write keys in a line comment
       // with all line terminators escaped, including for quoted property names.
-      const auto& context = omitted.context;
       const auto* defined = context.DefinedMember();
       append(" | ");
       if (context.Placement() == abc::ClassPlacement::kStatic) append("static ");
@@ -4458,8 +4512,18 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       if (defined && defined->computed_key) append("[computed]");
       else quoted(context.Name());
       append("; length "); number(context.Length());
-      append("; method "); number(omitted.context.Target().value);
-      append("; failed method "); number(omitted.method.value);
+      append("; method "); number(context.Target().value);
+      append("; failed method "); number(failed.value);
+    };
+    const auto withheld_member = [&](const PreparedFamily& family, const ConditionalFrameBinding& proof) {
+      const auto* context = family.ClassContext();
+      if (!context || context->Target()!=proof.method) throw Failure::kUnsupportedContext;
+      omitted_header(*context, proof.method);
+      append("; input proof PC "); number(proof.join.value); append("\n");
+      result.incomplete = true;
+    };
+    const auto omitted_member = [&](const ClassMemberOmission& omitted) {
+      omitted_header(omitted.context, omitted.method);
       if (omitted.parent) {
         append("; parent "); number(omitted.parent->value);
         append("; creation PC "); number(omitted.creation_pc->value);
@@ -4489,7 +4553,11 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           site->pc != tree.creation.original_pc.value_or(tree.creation.pc) ||
           site->property != i)
         throw Failure::kUnsupportedContext;
-      member(family);
+      if (const auto* proof = withheld(family)) {
+        for (std::size_t level = 0; level <= indent; ++level) append("  ");
+        append("// UNRECOVERED class member "); number(i);
+        withheld_member(family, *proof);
+      } else member(family);
     }
     std::optional<DefinitionOrder> previous_definition;
     std::size_t installation = 0;
@@ -4528,8 +4596,14 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       };
       const auto methods = accessor.site.Methods();
       for (std::size_t i = 0; i < methods.size(); ++i) {
-        if (accessor.bodies[i]) emit_member(*accessor.bodies[i], methods[i].kind);
-        else if (accessor.omissions[i]) {
+        if (accessor.bodies[i]) {
+          if (const auto* proof = withheld(*accessor.bodies[i])) {
+            for (std::size_t level = 0; level <= indent; ++level) append("  ");
+            append("// UNRECOVERED class definition "); number(accessor.site.definition.value);
+            append("; slot "); number(i);
+            withheld_member(*accessor.bodies[i], *proof);
+          } else emit_member(*accessor.bodies[i], methods[i].kind);
+        } else if (accessor.omissions[i]) {
           for (std::size_t level = 0; level <= indent; ++level) append("  ");
           append("// UNRECOVERED class definition "); number(accessor.site.definition.value);
           append("; slot "); number(i);

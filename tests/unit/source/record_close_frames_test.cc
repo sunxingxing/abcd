@@ -1,6 +1,8 @@
 #include "../../../src/source/record_close_frames.h"
 #include "../../../src/source/close_frame_receivers.h"
 #include "../../../src/source/record_positions.h"
+#include "../../../src/source/nullish_syntax.h"
+#include "../../../src/source/recovery_flow.h"
 #include "../../../src/source/original_flow.h"
 #include "abcd/source/exception_region_failure.h"
 #include "analysis/ssa_fixture.h"
@@ -125,9 +127,80 @@ void ReceiverCopies() {
   phases[3].inactive_edges = 0;
   Check(!prove());
 }
+// A projected optional call either skips its member or enters the throwing
+// operation. Both normal paths can meet a later shallow-frame throw.
+void OptionalMarkerBoundary() {
+  FunctionTree tree{};
+  tree.statements.resize(3);
+  OriginalFlow original{};
+  original.method = tree.method;
+  original.cells.emplace();
+  RecoveryFlow flow{};
+  flow.original = &original;
+  flow.identity = tree.identity;
+  flow.cfg_revision = tree.cfg_revision;
+  flow.value_revision = tree.value_revision;
+  flow.entry = {0};
+  flow.linked_edges = true;
+  flow.events.resize(7);
+  flow.bindings.resize(2);
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    original.cells->bindings.push_back({{analysis::CapturedDepth{i}, {0}}, {i}, {}});
+    flow.bindings[i].lifetime = EnclosingBindingLifetime{};
+    flow.original_cell_units.push_back(FlowOriginalUnit{{}, EnclosingBindingLifetime{}});
+  }
+  original.cells->references = {std::nullopt, OriginalCellReference{{0}, CellAccessKind::kLoad, {0}}};
+  original.exceptional_exits.push_back({{0}});
+  flow.original_actions.push_back(FlowOriginalAction{{2}, FlowPoint{3}, {{5}}});
+  flow.original_exceptions.push_back(FlowOriginalException{{2}, {5}});
+  flow.statements = {{1}, {2}, {5}};
+  flow.statement_semantics.resize(3);
+  flow.statement_semantics[0].emplace().normal_exit = FlowPoint{3};
+  flow.events[1].owner = StmtId{0};
+  flow.events[2].owner = StmtId{1};
+  flow.events[5].owner = StmtId{2};
+  flow.references.push_back({{5}, {0}, FlowReferenceKind::kRead, ExprId{0}, {}, StmtId{2}});
+  flow.original_cell_references = {std::nullopt, FlowReferenceId{0}};
+  flow.normal_kinds = {analysis::ValueKinds::Language()};
+  flow.normal_truths = {TruthDomains::All()};
+  const auto edge = [&](unsigned from, unsigned to, FlowCompletion completion = FlowCompletion::kNormal) {
+    flow.edges.emplace_back(FlowPoint{from}, FlowPoint{to}, completion,
+                            flow.events[to].incoming, flow.events[from].outgoing);
+    flow.events[from].outgoing = flow.events[to].incoming = flow.edges.size() - 1;
+  };
+  edge(0, 1); edge(1, 2); edge(1, 3); edge(2, 3); edge(2, 5, FlowCompletion::kThrow);
+  edge(3, 1); edge(3, 4); edge(4, 5, FlowCompletion::kThrow);
+  edge(5, 6); edge(5, 6, FlowCompletion::kThrow);
+  NullishSyntax nullish;
+  nullish.statement_omitted_by = {std::nullopt, StmtId{0}, std::nullopt};
+  LiveFrameSelection sites{{0}, {{{1}, {0}, {0}, {1}, {1}}}};
+  const auto place = [&] {
+    TreeCheckBudget budget({});
+    return PlaceFrameMarkers(tree, flow, sites, nullish, budget);
+  };
+  const auto projected = place();
+  Check(projected && projected->statements == std::vector<StmtId>{{0}});
+  // Missing the short-circuit exit leaves a stale selector for the next throw.
+  flow.statement_semantics[0]->normal_exit = FlowPoint{6};
+  Check(!place());
+  flow.statement_semantics[0]->normal_exit = FlowPoint{3};
+  // An effectful optional base would throw before the original frame change.
+  edge(1, 5, FlowCompletion::kThrow);
+  Check(!place());
+  flow.edges.back().active = false;
+  Check(place().has_value());
+  // A missing unit or a proved nonthrowing read cannot lend its TDZ behavior
+  // to a different live declaration at the same catch address.
+  flow.events[5].read_completion = FlowReadCompletion::kInitialized;
+  Check(!place());
+  flow.events[5].read_completion = FlowReadCompletion::kUnproved;
+  original.cells->bindings[1].binding = {2};
+  Check(!place());
+}
 }  // namespace
 
 int main() {
+  OptionalMarkerBoundary();
   ReceiverCopies();
   for (const auto size : {0, 200, 201, 400, 800}) {
     Family family(size);

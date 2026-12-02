@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_EXCEPTION_REGION_FAILURE_H_
 #define ABCD_SOURCE_EXCEPTION_REGION_FAILURE_H_
+#include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_regions.h"
 #include "abcd/analysis/value_ir.h"
 #include <array>
@@ -20,12 +21,28 @@ struct FrameSlotRangeEvidence {
   analysis::LexicalSlot slot;
   std::uint16_t slots;
 };
+// Original declaration alternatives at one ordinary lexical GetValue. A local
+// is qualified by its successful physical allocation, independent of how a
+// later working-graph projection numbers the environment.
+struct FrameReadBinding {
+  analysis::LexicalBinding storage;
+  std::optional<analysis::ExceptionNodeId> allocation;
+};
+struct FrameReadChoice {
+  analysis::ExceptionNodeId observation;
+  FrameReadBinding ordinary, nested;
+};
+struct FrameReadArrivals {
+  std::vector<analysis::EnvironmentFrameEdge> nested;
+  std::vector<FrameReadChoice> reads;
+};
 struct ConditionalFrameBinding {
   abc::EntityOffset method;
   abc::CodeOffset join;
   std::size_t bindings;
   bool preserve_ancestry;
   std::vector<FrameCloseArrival> arrivals;
+  std::optional<FrameReadArrivals> frame_reads;
 };
 // A normal exit is either a real original edge or a nested region summary.
 // Continuation is the proven corridor endpoint; target is the raw edge target.
