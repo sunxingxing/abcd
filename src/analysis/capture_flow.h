@@ -23,6 +23,8 @@ namespace abcd::analysis {
     PrivateNameUse private_names = PrivateNameUse::kRejectUnproved);
 
 struct CaptureEnvironmentBindings {
+  // In the demand projection, definitions describe layouts. Their IDs do
+  // not encode physical allocation identity, and cannot name source cells.
   EnvironmentIndex environments;
   std::vector<std::optional<EnvironmentRef>> before;
   std::vector<BoundLexicalSite> bindings;

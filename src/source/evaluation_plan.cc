@@ -1153,8 +1153,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       step(std::get<PhaseEvaluationCost>(expressions).work);
       TreeCheckBudget selection_budget({bytes, work});
       try {
-        BuildPhaseSelectionOperands(graph, plan, selection_budget);
-        BuildPhasedObjectOperands(graph, plan, selection_budget);
+        {
+          const auto member_arguments = BuildPhaseSelectionOperands(graph, plan, selection_budget);
+          BuildStagedPhiArms(graph, plan, selection_budget, member_arguments);
+          selection_budget.Release(member_arguments.capacity() * sizeof(std::uint32_t));
+        }
         witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
         ComposePhaseExpressions(graph, plan, selection_budget);
         witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);

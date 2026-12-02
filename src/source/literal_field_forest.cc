@@ -123,6 +123,23 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
         parent[i] = literals.events[i]->allocation;
     }
   }
+  if (plan.literals && !plan.logical_objects.empty() &&
+      std::any_of(plan.literals->objects.begin(), plan.literals->objects.end(), [&](const auto& object) {
+        budget.Step(); const auto id = object.allocation.value;
+        return plan.logical_objects[id] && plan.operations[id].kind == EvaluationKind::kPhiInput;
+      })) for (const auto& object : plan.literals->objects) {
+    budget.Step(); const auto id = object.allocation;
+    const auto kind = plan.operations[id.value].kind;
+    // These definitions already belong to a verified construction in the
+    // selected operand forest. Leave original field-prefix candidates to
+    // their separate interval proof.
+    if (!plan.logical_objects[id.value] || candidates.executions[id.value] ||
+        (kind != EvaluationKind::kPhiInput && kind != EvaluationKind::kInline)) continue;
+    for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
+      budget.Step(); Require(!parent[field.value] || parent[field.value] == id);
+      parent[field.value] = id;
+    }
+  }
   for (const auto& module : plan.modules) {
     budget.Step();
     if (module.pair.guard) parent[module.pair.guard->value] = module.pair.read;

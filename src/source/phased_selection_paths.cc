@@ -41,7 +41,8 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   struct PhiInputs {
     std::uint32_t leaves = 0;
     ArgumentUse argument = ArgumentUse::kUnseen;
-    bool attached_prefix = false;
+    const SelectionRegion* attached_prefix = nullptr;
+    bool conflicting_prefix = false;
   };
   std::vector<std::optional<Path>> paths;
   std::vector<std::optional<UseId>> inputs;
@@ -58,10 +59,13 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
   budget.Array(prefix_owner, graph.ops.size());
   for (const auto& region : candidates) {
     budget.Step();
-    // This alternative closes the incoming edges of one Phi. A prefix that
-    // is already attached to another selection also has an execution owner
-    // across Phis. Leave that family to discovery and its shared verifier.
-    if (region.prefix_parent) phi_inputs[region.merged.value].attached_prefix = true;
+    // A prefix attached to another Phi has an existing execution owner.
+    // Only a completion of that same decision may replace it.
+    if (region.prefix_parent) {
+      auto& input = phi_inputs[region.merged.value];
+      input.conflicting_prefix |= input.attached_prefix != nullptr;
+      input.attached_prefix = &region;
+    }
   }
   const auto prefixes = IndexPhasePredicatePrefixes(graph, plan, roots, budget,
       plan.phase_prefix_domain == PhasePrefixDomain::kSelection ? candidates : std::span<const SelectionRegion>{});
@@ -220,11 +224,21 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
     const auto count = yes->leaves + no->leaves;
     const auto* phi = std::get_if<PhiDefinition>(&graph.values[yes->value.value].origin);
     const auto leaves = phi_inputs[yes->value.value].leaves;
-    if (phi_inputs[yes->value.value].attached_prefix || !phi || phi->block != yes->join || count > leaves ||
+    if (!phi || phi->block != yes->join || count > leaves ||
         !graph.values[yes->value.value].domain.IsLanguage()) continue;
     SelectionRegion region{TreeLogical::kOr, predicate->op, branch, yes->value, *condition,
         no->operand, block_id, yes->tail, no->tail, yes->join, yes->incoming, no->incoming};
     region.consequent = yes->operand; region.complete_phi = count == leaves;
+    if (region.complete_phi) {
+      const auto& input = phi_inputs[region.merged.value];
+      if (const auto* attached = input.attached_prefix) {
+        // The path proof cannot transfer an existing sub-prefix that belongs
+        // to an individual arm. Keep the original family in that case.
+        if (input.conflicting_prefix || attached->branch != branch || attached->header != region.header ||
+            attached->join != region.join || !attached->complete_phi || !attached->arm_prefixes.empty()) continue;
+        region.prefix_parent = attached->prefix_parent;
+      }
+    }
     budget.Array(region.conditions, 1); region.conditions[0] = {branch, true};
     const Path closed{yes->value, block_id, yes->join, {}, SelectionChild{branch}, count, regions.size()};
     // A phase-block index is dense. The much larger region rows are needed
