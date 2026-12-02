@@ -1,0 +1,23 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/phased_guarded_member_argument/api18-o2.abc",
+      "source": "tests/fixtures/isa/phased_guarded_member_argument/source.js",
+      "sha256": "1a53569ab12d213e0ed7a9125f41f4f5956c3c1ab80ac9d9f5785d801d2421d4",
+      "source_sha256": "e11b4aa89805e24629baf8855b75cfd603a5bed843e157a93204a0c003c0c23f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_guarded_member_argument",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/phased_guarded_member_argument/api18-o2.abc",
+        "tests/fixtures/isa/phased_guarded_member_argument/source.js"
+      ]
+    }
+  ]
+}

@@ -1654,7 +1654,9 @@ class OperandSelections {
            EvaluationMayThrow(graph_, plan_, id) &&
            !corridors_.SameCatch(id, dispatch.value_or(execution))))
         return {};
-      Require(count < prefix_.size()); prefix_[count++] = id;
+      if (!OwnsGuardedPredicate(region.branch, id)) {
+        Require(count < prefix_.size()); prefix_[count++] = id;
+      }
     }
     return count;
   }
@@ -1695,6 +1697,7 @@ class OperandSelections {
             corridors_.NeedsLocalStage(id) ||
             (EvaluationMayThrow(graph_, plan_, id) &&
              !corridors_.SameCatch(id, placement == Placement::kOriginal ? branch : dispatch.value_or(selected.execution)))) return false;
+        if (OwnsGuardedPredicate(branch, id)) continue;
         const ConditionPrefix prefix{id, branch};
         selected.condition_prefixes[count++] = prefix;
         if (covered_effects < region.condition_effect_candidates.size() &&
@@ -1732,6 +1735,13 @@ class OperandSelections {
         (selection_branches_[predicate.value] == SelectionBranch::kReferenceArgument &&
          !std::holds_alternative<ValueInvoke>(graph_.ops[root.value].operation))) return predicate;
     return root;
+  }
+  // The ordered prefix can check this event without adding another source root.
+  bool OwnsGuardedPredicate(OpId branch, OpId read) const {
+    const auto result = graph_.ops[read.value].result;
+    return result && callees_[result->value] && !predicate_owners_.empty() &&
+        predicate_owners_[read.value] == branch &&
+        plan_.operations[read.value].kind == EvaluationKind::kPredicateSnapshot;
   }
   bool OwnsTransport(OpId branch, OpId operation) const {
     const auto owner = transport_owners_[operation.value];
@@ -2504,6 +2514,16 @@ class OperandSelections {
           earlier_argument.reset();
           record(id, *input, checked, composed_prefix);
           composed_prefix = false;
+          continue;
+        }
+        if (OwnsGuardedPredicate(branch, id)) {
+          // The guarded Reference's exact first test owns this read. The
+          // preceding corridor checked dispatch and staging. Its implicit
+          // evaluation must follow every ordinary prefix event.
+          if (predicates_.order->after[id.value] != branch ||
+              predicates_.order->before[branch.value] != EffectPredecessor{id})
+            return Refuse(call, CallRouteGate::kPrefixEvent, id);
+          predicate_started = true;
           continue;
         }
         if (kind != EvaluationKind::kRoot || !op.result ||
