@@ -139,7 +139,7 @@ std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::A
   if (!method || (method->kind != abc::FunctionKind::kBaseConstructor && method->kind != abc::FunctionKind::kNone))
     return {};
   const auto matched = FindBaseInstanceInitialization(method->body, method->frame,
-      site.retained_member->slot, method->remaining);
+      site.retained_member->slot, method->remaining, header.profile);
   const auto* call = std::get_if<std::size_t>(&matched);
   if (!call) return {};
   PrivateInitializerCall result{method->body.instructions[*call].offset,{}};
@@ -406,7 +406,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (callable != CallableKind::kBaseConstructor && callable != CallableKind::kDerivedConstructor)
         return FunctionFileFailure{InstanceInitializationError::kCall};
       const auto projected = callable == CallableKind::kBaseConstructor
-          ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work})
+          ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work}, header.profile)
           : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer(), {bytes, budget.work});
       if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
     }

@@ -45,14 +45,16 @@ enum class InstanceInitializationError : std::uint8_t {
 // Base class constructor whose class creator stored its instance initializer
 // in depth-0 `slot` of the constructor's closure environment (es2panda
 // function.cpp: CALLINIT at base-constructor entry). Requires the entry
-// prefix to be register moves and rest-parameter copies only, then exactly `LDLEXVAR 0, slot;
+// prefix to be acyclic, pure, and unobservable before field initialization
+// (register moves, pure literal/constant default-parameter checks/copies,
+// and rest-parameter copies only), then `LDLEXVAR 0, slot;
 // CALLRUNTIME.CALLINIT imm, vThis` (interpreter-inl.cpp:1499, CALLTHIS0
 // semantics) with the frame's this, a dead accumulator result, no branch or
-// handler entering at or before the call, and no other load of the slot.
+// handler entering from or across the call, and no other load of the slot.
 // Returns the call's instruction index without modifying the source body.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget = {});
+    analysis::SemanticBudget = {}, abc::ProfileId = abc::ProfileId::kDynamic2400);
 // The caller must own a successful FindBaseInstanceInitialization result for
 // this unchanged body and provide the native fields that replace the call.
 [[nodiscard]] bool ApplyBaseInstanceInitialization(abc::MethodBody&, std::size_t call);
@@ -60,7 +62,7 @@ enum class InstanceInitializationError : std::uint8_t {
 // replaced by native field initialization, before any constructor statement.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
     abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget = {});
+    analysis::SemanticBudget = {}, abc::ProfileId = abc::ProfileId::kDynamic2400);
 // Derived class constructor (es2panda: CALLINIT right after each super call).
 // Every direct super call (SUPERCALLTHISRANGE, wide, SUPERCALLSPREAD,
 // SUPERCALLFORWARDALLARGS) must be followed only by register moves of its

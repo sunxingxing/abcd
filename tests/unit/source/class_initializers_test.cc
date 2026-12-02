@@ -52,6 +52,24 @@ void InstanceInitializerResultUses() {
   auto ignored_derived = constructor({byte(Op::kNOP), byte(Op::kLDUNDEFINED), byte(Op::kRETURN)}, true);
   test::Check(std::get<std::size_t>(ProjectDerivedInstanceInitialization(ignored_derived, {3})) == 1);
 }
+
+void BaseInitializerPrefixControl() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op value) { return static_cast<std::uint8_t>(value); };
+  constexpr auto call = static_cast<std::uint16_t>(Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 2, {.this_slot = true}));
+  const auto find = [&](Op fallthrough, std::uint8_t branch_delta) {
+    const std::array bytes{byte(Op::kLDA_V8), std::uint8_t{3}, byte(Op::kJEQZ_IMM8), branch_delta,
+        byte(fallthrough), std::uint8_t{2}, byte(Op::kLDLEXVAR_IMM8_IMM8), std::uint8_t{0}, std::uint8_t{3},
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), std::uint8_t{0}, std::uint8_t{2},
+        byte(Op::kRETURNUNDEFINED)};
+    return FindBaseInstanceInitialization(test::Body(bytes), frame, {3});
+  };
+  test::Check(std::get<std::size_t>(find(Op::kLDA_V8, 4)) == 4);
+  test::Check(std::get<InstanceInitializationError>(find(Op::kSTA_V8, 4)) == InstanceInitializationError::kReceiver);
+  test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 7)) == InstanceInitializationError::kReentry);
+  test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 254)) == InstanceInitializationError::kReentry);
+}
 template<class Project>
 std::size_t ProjectionAdmission(Project project, std::size_t retained, std::uint64_t work) {
   auto low = retained;
@@ -1036,6 +1054,7 @@ void Run(abc::ProfileId profile, unsigned count, Case kind, std::uint64_t* proje
 int main(int argc, char** argv) {
   if (argc == 1) {
     InstanceInitializerResultUses();
+    BaseInitializerPrefixControl();
     for (const auto change : {SendableOrderCase::kDirect, SendableOrderCase::kCopies,
         SendableOrderCase::kWrongValue, SendableOrderCase::kPublished,
         SendableOrderCase::kReplacedHead, SendableOrderCase::kInheritedSlot, SendableOrderCase::kSlotRead,
