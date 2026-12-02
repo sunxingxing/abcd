@@ -229,9 +229,46 @@ void ArrayArgument(bool spread, bool escape) {
   f.plan.operations[leaf.value] = {EvaluationKind::kNestedLiteral, input, {}};
   check(expected);
 }
+void IndexedArrayCall(bool member, bool enclosing) {
+  Fixture f(0, false);
+  const auto outer_property = f.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}});
+  f.plan.operations[outer_property.value].temporary = TemporaryReason::kCrossRegionValue;
+  const auto allocation = f.Add(ValueArrayAllocation{}, true, {});
+  const auto array = *f.graph.ops[allocation.value].result;
+  const auto property = f.Add(ValueNamedRead{{1}}, true, {{OperandRole::kBase, ValueId{0}}});
+  if (member) f.plan.operations[property.value].temporary = TemporaryReason::kCrossRegionValue;
+  const auto leaf = f.Add(ValueNamedRead{{2}}, true, {{OperandRole::kBase, ValueId{0}}});
+  f.plan.operations[leaf.value].temporary = TemporaryReason::kCrossRegionValue;
+  const auto inner = f.Add(ValueInvoke{InvokeReceiver::kExplicit, 1}, true,
+      {{OperandRole::kCallee, *f.graph.ops[property.value].result},
+       {OperandRole::kReceiver, ValueId{0}}, {OperandRole::kArgument, *f.graph.ops[leaf.value].result}});
+  const auto step = f.Add(ValueIndexedWrite{0, {}}, false,
+      {{OperandRole::kBase, array}, {OperandRole::kStoredValue, *f.graph.ops[inner.value].result}});
+  f.plan.operations[inner.value].temporary = TemporaryReason::kCrossRegionValue;
+  f.plan.literals->objects.push_back({allocation, 0, 1, LiteralForm::kStatements, 0});
+  f.plan.literals->definitions.push_back(step);
+  std::optional<OpId> outer;
+  if (enclosing) {
+    outer = f.Add(ValueInvoke{InvokeReceiver::kExplicit, 1}, true,
+        {{OperandRole::kCallee, *f.graph.ops[outer_property.value].result},
+         {OperandRole::kReceiver, ValueId{0}}, {OperandRole::kArgument, array}});
+  } else {
+    f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, array}});
+  }
+
+  const auto expected = outer ? outer : member ? std::optional{inner} : std::nullopt;
+  TreeCheckBudget budget(kBudget);
+  const ReferenceArguments index(f.graph, f.plan, budget);
+  const auto first = f.graph.ops[inner.value].first_use.value;
+  Check(index.ArgumentCall(f.graph.uses[first + 2]) == expected);
+  Check(index.arguments[leaf.value] == (expected ? expected->value + 1 : ReferenceArguments::kUnowned));
+  Check(index.ArgumentCall(f.graph.uses[first + 1]) == outer);
+  Check(index.arguments[inner.value] == (outer ? outer->value + 1 : ReferenceArguments::kUnowned));
+}
 }
 int main() {
   Scale(false); Scale(true); Escape(); EffectSnapshot(); ComposedLiteralArgument();
+  IndexedArrayCall(true, false); IndexedArrayCall(false, false); IndexedArrayCall(true, true);
   for (const bool spread : {false, true}) {
     ArrayArgument(spread, false);
     ArrayArgument(spread, true);

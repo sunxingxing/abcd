@@ -244,9 +244,11 @@ struct ReferenceArguments {
         while(count) {
           budget.Step();const auto at=path[--count];
           const auto* op = std::get_if<OpId>(&at);
-          if(!found && !cycle) {
-            found=seed(at);
-            if(!found && op && indexed[op->value])found=kUnowned;
+          if ((!found || found == kUnowned) && !cycle) {
+            // An enclosing private array certifies element ancestry. It does
+            // not own a nested member call's arguments as a Reference.
+            if (const auto call = seed(at)) found = call;
+            else if (!found && op && indexed[op->value]) found = kUnowned;
           }
           if (found && found != kUnowned && op && calls[op->value] &&
               order.BeforeReference(*op, OpId{found - 1})) found = 0;
@@ -295,8 +297,10 @@ struct ReferenceArguments {
   std::uint32_t Owning(const analysis::OperandUse& use) const {
     const auto* owner = std::get_if<analysis::OpId>(&use.owner);
     if (!owner) return value_roots[std::get<analysis::ValueId>(use.owner).value];
-    if (arguments[owner->value]) return arguments[owner->value];
-    return calls[owner->value] && use.role == analysis::OperandRole::kArgument ? owner->value + 1 : 0;
+    const auto enclosing = arguments[owner->value];
+    if (enclosing && enclosing != kUnowned) return enclosing;
+    if (calls[owner->value] && use.role == analysis::OperandRole::kArgument) return owner->value + 1;
+    return enclosing;
   }
 };
 }  // namespace abcd::source

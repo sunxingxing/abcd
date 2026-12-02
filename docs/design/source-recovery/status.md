@@ -6,6 +6,38 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 数组元素内的成员实参归属（2026-12-02）
+
+- `06cb63` 的 `1380471 SharedIndicesFormView.mjs`（方法 1385254，PC 587）在
+  `CallReferenceError::kNotInline` 拒绝。第一个空值回退产生的 Phi 只有一个
+  活跃用途，即成员实参。`ReferenceArguments` 把调用结果归于外层私有数组时，
+  数组的非调用占位遮住了此实参的真实归属。求值区间只看到后一个实参的选择，
+  无法将成员读取还原为所属调用的原始操作数。
+- 共享实参索引在已有使用树中继续保留数组的元素归属。跨过仅表示数组归属的
+  占位后，内部调用的实参采用该调用的引用。真正包围实参的外层引用仍拥有组合
+  区间。索引折叠和直接用途查询采用同一优先级；求值区间与发布验证仍重放
+  原操作数、接收者、效果顺序和异常。复用已有索引和支配查询，无新增构图。
+- API 12/18/24 的 O0/O2 独立用例覆盖普通数组、对象字段内的数组、对象直接
+  字段和只有一个选择的普通数组。首个夹具在基线同样拒绝，候选 24 个编译结果
+  全部完整，5,544 次 Node 行为对照通过。包括 getter 替换、保留显式接收者、
+  不可调用成员、两个空值回退、跳过整个表达式及各已到达异常点。索引单测还
+  检查实际外层引用、未证明的内层引用及 receiver 槽，并保持原几何规模测试。
+- 基于 `58832fa6` 的同配置 8 worker 整包对照覆盖 1,752 条记录。完整
+  1,725 → 1,726，拒绝 12 → 11，15 条仅结构。仅 1380471 恢复，完整输出
+  68,872 字节。原有 1,725 份源码逐字节一致。墙钟 29.720 → 30.022 秒，峰值
+  RSS 313,950,208 → 318,603,264 字节。13 条选区重现所有阶段计数差值，
+  含投影 +696、效果排序和求值各 +15。关闭入口、关闭求解和端口求解次数相同。
+  主线合并配置的两项定向 CTest 通过。8 worker 独立复验同一份 ABC，
+  只恢复 1380471，原有 1,725 份源码逐字节不变，峰值 RSS 321,699,840 字节。
+  仓外语料与 Ark VM 差分仍是独立验证范围。
+
+[首个拒绝及适用条件](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/evidence.md) ·
+[定向恢复](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/target-candidate.json) ·
+[基线行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/behavior-baseline.log) ·
+[候选行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/behavior-candidate.log) ·
+[整包与选区 8 worker 对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/indices8-comparison.json) ·
+[索引与规模](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/reference-arguments-test.log) ·
+[主工作树复验](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-indices/official-verification.log)
 
 ## 外部动态语料 · 经过隐式关闭的 catch 快照归属（2026-12-02）
 
