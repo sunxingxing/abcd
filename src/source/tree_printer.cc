@@ -2959,8 +2959,10 @@ class TreePrinter {
       Append("if ("); ArrayRestName(pattern, "Prefix"); Append(" <= "); Numeric(i); Append(") ");
       Name(*prefix[i].symbol); Append(" = void 0;");
     }
-    line(1);
-    Name(*targets.back().symbol); Append(" = "); ArrayRestName(pattern, "Array"); Append(";");
+    if (const auto binding = targets.back().symbol) {
+      line(1);
+      Name(*binding); Append(" = "); ArrayRestName(pattern, "Array"); Append(";");
+    }
     line(0);
     Append("}");
   }

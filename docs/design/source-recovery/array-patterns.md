@@ -259,7 +259,14 @@ register state, and enclosing exit liveness still decide which instructions
 can be removed. The grouped close proof checks every `return` outcome after
 an indexed write fails. Exhausted success takes the normal continuation
 without `return`. The existing `ArrayPatternExpr` plan represents the
-collection as a single terminal action and keeps its retained binding.
+collection as a single terminal action. When the collector's zero or unit
+initializer also feeds a live local after the pattern, the prelude replay
+records the exact literal and scalar copy dependencies in the same retention
+plan used by fixed Step results. Only the final local version can survive.
+Normal exit liveness selects its dependencies and keeps their original
+instructions. Enclosing exception liveness still rejects an observable
+removed write. An entry value used solely to prove a cursor cannot supply
+an unproved retained copy.
 
 The rest surface uses a native `for…of` and explicit indexed assignment in
 a strict context. Native rest would define own properties on other language
@@ -270,10 +277,16 @@ the loop. Their committed scope/exposure facts exclude callbacks that can
 observe the earlier initialization. The binding planner keeps the collection
 and its iterator-record producer at their statement owners. The existing
 family name reservation covers the collector, cursor, and element names.
+The binding plan can remove a private constant store between fixed steps and
+collection. The pattern surface can cross the omitted statement only when
+its effective evaluation is also proved inert. An omitted effectful value
+may still execute at a different owner and cannot supply that proof. When
+the collection result itself is discarded, the surface still runs the full
+loop and strict indexed writes. It only omits the final result assignment.
 
-Current replay requires a single collector storage and an explicit retained
-result store. Multiple live alias carriers, effectful targets and captured
-initialization require an additional occurrence proof. The rest loop creates
+Current replay requires a single collector storage and an explicit original
+result store in the bytecode. Multiple live alias carriers, effectful targets
+and captured initialization require an additional occurrence proof. The rest loop creates
 no independent graph and adds a bounded set of replay outcomes per admitted
 collector. Backward queries account for their visited instruction/slot states
 with the existing memory and timing guards. The integration regression compares
