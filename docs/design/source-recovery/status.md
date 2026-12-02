@@ -5,6 +5,63 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1068 · 交叉异常范围的词法清理（2026-12-03）
+
+- **首个失败。** 64168 的异步 `query`（64397）在原 PC 325、工作
+  PC 282 拒绝 `CatchRegionError::kCrossingScopes`。原表按文件顺序
+  为用户保护 [325,632) 及 handler 635、词法清理 [169,538) 及
+  handler 763、异步拒绝 [10,779) 及 handler 779。前两项实际交叉，
+  用户 catch 含日志、缩页或推进，仍由原范围处理。
+- **异常、闭包与恢复。** 实际派发的 91 个可抛点中仅 23 个经词法
+  handler。清理的 PC 768 保留同一异常对象并进入已证明的 async
+  reject PC 779，后者只消费私有 Promise 和异常对象。常规 async
+  规范化已证明并去掉该协议 handler，工作图才将这条路径称为 caller。
+  词法弹栈只恢复当前调用的环境指针。已创建闭包保有原捕获环境，
+  其它活跃入口、捕获读写及悬挂状态继续使用原分析的判断。
+- **统一机制。** 仅在普通异常布局报交叉时复用 `CallerExits` 的
+  同载荷出函数证明，按仍保留的编码保护范围检查每条受影响的原异常
+  边。任一可调用用户 handler 会变为可观察时继续拒绝。证明后在
+  工作方法标记需要退出的保护范围为空，保留原 `TryId`、指令和用户
+  handler。复用原 caller-cleanup 重放一次。异常边改变后原捕获可达、
+  帧入状态和 SSA 的边关联已经失效，重放重新验证这些事实。
+  原方法 64397 的异常图、寄存器 SSA、环境、值求解和异常布局分别
+  从 1 次变为 2 次。8 条选区各阶段共 2 → 9，另外六次来自恢复后
+  此记录家族内尚未处理的独立方法。
+- **等价与反例。** 48 个 API18/API24 O0/O2 和 O2 try 优化编译结果
+  原先完整。截断纯清理的原表范围后，42 份形成等价的交叉并复现同条
+  布局拒绝。固定回归覆盖同步 break、异步 break、continue、return，
+  通过 492 组 Node 对照。Ark Previewer 对三个未截断和截断的 ABC
+  通过 198 组，包含逃逸闭包值、await 拒绝和替换异常的对象身份。
+  额外的被遮蔽用户 handler 以及可观察的清理返回反例继续拒绝。Ark
+  分别有 6 组能检出这两个错误删除。
+- **实际方法。** 原文件不变的候选完整源码 6,695 字节。真实
+  `query` 的两次配置 await、刷新与捕获、错误缩页、日志和跳出路径
+  共通过 630 组独立 Node 轨迹，省略真正用户 catch 的变异检出 255 组。
+  Ark SDK24 O0/O2 也各通过 630 组，并能重编整个记录源码。生成器近邻
+  在生成器规范化阶段就拒绝，尚未进入交叉布局证明。
+- **8 worker 配对。** 基于 `003944e9` 的五个文件共 741 条，只恢复
+  64168。688 份旧源码及两类位置映射逐字节一致。目标 ABC 的 166 条
+  结果为 154 完整、10 仅结构、2 拒绝。墙钟 1.176 → 1.197 秒，峰值 RSS
+  83,165,184 → 82,116,608 字节。目标和七条仅结构记录解释全部阶段
+  增量，包含投影构图 +48，关闭求解调用 +2 及其校验计数 +1。
+  端口求解、四个对照包的阶段调用均不变。下一条为 66125。
+
+[原始指令及异常表](../../../artifacts/decompile/f1068-64168/bytecode.txt) ·
+[原始有序派发](../../../artifacts/decompile/f1068-64168/root-original-ordered-dispatch.json) ·
+[原输入行为](../../../artifacts/decompile/f1068-64168/root-query-original-abc-candidate-oracle.json) ·
+[实样 Ark 行为](../../../artifacts/decompile/f1068-64168/root-query-original-abc-ark-oracle.json) ·
+[Ark 对照](../../../artifacts/decompile/f1068-64168/ark-crossing.log) ·
+[两条负例的 Ark 对照](../../../artifacts/decompile/f1068-64168/ark-negative-crossing.json) ·
+[直接构建次数](../../../artifacts/decompile/f1068-64168/direct-counters-comparison.json) ·
+[生成器前置拒绝](../../../artifacts/decompile/f1068-64168/generator-base.log) ·
+[反例](../../../artifacts/decompile/f1068-64168/negative-crossing.log) ·
+[五文件对照](../../../artifacts/decompile/f1068-64168/compare-003944e9/summary.json) ·
+[位置映射](../../../artifacts/decompile/f1068-64168/root-all-position-parity.json) ·
+[固定回归与整份 SDK 重编](../../../artifacts/decompile/f1068-64168/root-frozen-fixture-and-sdk.json) ·
+[正式源码 Node 轨迹](../../../artifacts/decompile/f1068-64168/root-query-official-node.json) ·
+[正式源码 Ark 轨迹](../../../artifacts/decompile/f1068-64168/root-query-official-ark.json) ·
+[固定回归](../../../tests/integration/caller_cleanup_crossing.mjs)
+
 ## 仓内动态 ABC · 类初始化器的外层延后绑定（2026-12-03）
 
 - `1064613bf011fc51354f2106d873abeb.abc` 的 2544014
