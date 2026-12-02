@@ -201,6 +201,7 @@ enum class OriginalCompletionBoundary : std::uint8_t { kProjectedResult, kIntrin
 struct OriginalDerivedBindingRange {
   std::uint32_t first, count;
 };
+enum class ConcurrentAsyncOperation : std::uint8_t;
 struct OriginalOperation {
   analysis::WorkBlockId block;
   analysis::UseId first_use;
@@ -258,6 +259,7 @@ struct OriginalOperation {
   // The verified callable/receiver projection discharges this check on every
   // execution. The raw guard and its handler edge retain their identities.
   bool initialized_receiver_check = false;
+  ConcurrentAsyncOperation concurrent_async{};
 
 };
 // Operand evidence stays occurrence-specific. Never join it with operation
@@ -398,12 +400,13 @@ struct OriginalFlow {
   std::optional<OriginalParameterDefaults> parameter_defaults;
   std::shared_ptr<const ParameterExpressionSource> parameter_expressions;
   std::vector<OriginalConcurrentNotification> notifications;
-  // Retain exact immutable operations only for concurrent completion recovery.
-  // This prevents a cached tree port from inventing a raw notification/return.
+  // Synchronous completion recomputes value identity at raw notification and
+  // return ports. Async correspondence needs only the original op category.
   std::vector<analysis::ValueOperation> concurrent_operations;
 
   RouteInputIdentity identity;
   abc::EntityOffset method;
+  bool concurrent_async = false;
   analysis::IrRevision value_revision;
   analysis::CfgRevision cfg_revision;
   std::shared_ptr<const analysis::GuardedCatchEvidence> guarded_catches;

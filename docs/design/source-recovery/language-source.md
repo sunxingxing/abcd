@@ -509,7 +509,9 @@ JSAsyncFuncObject 取 Promise 并返回该 Promise。asyncFunctionBuilder.cpp:24
 被保留，directive 根据相同文件、方法、所属 record 和图身份借用该输入的
 独立提升指令，逐项核对工作/原始 PC、原生返回分类及通知是否已经消除。
 供 TreeFlow 和 recovery 使用的快照只保留已核对的原始/工作位置和返回分类。
-这些消费者按 directive 的工作图修订独立复验各自的对应关系。原归一化指令流被数组
+这些消费者按 directive 的工作图修订独立复验各自的对应关系。Recovery 借用 OriginalFlow
+中现有的原始位置、操作存活位和块边界，从操作记录读取 async 所需的三种分类。
+原归一化指令流被数组
 折叠、异常清理投影或参数投影替换时，仍由原始方法与 frame/profile 重新执行现有证明。
 独立运行的 raw 入口保留同一路径。通知端口归属 native async 的 settlement 完成边界，
 隐式拒绝由同一个 async owner 验证。同步通知的显式事件验证路径保持不变。

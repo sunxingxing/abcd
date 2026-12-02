@@ -1,4 +1,5 @@
 #include "original_flow.h"
+#include "concurrent_async.h"
 #include "tree_flow.h"
 #include "recovery_scratch.h"
 #include <algorithm>
@@ -64,7 +65,8 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   }
   // Keep immutable protocol evidence; these copies have their own admission.
   copy(result->notifications,flow.notifications);
-  if(tree.concurrent) {
+  result->concurrent_async = tree.concurrent && tree.concurrent->Async();
+  if (tree.concurrent && !result->concurrent_async) {
     budget.Array(result->concurrent_operations,graph.ops.size());
     for(std::size_t i=0;i<graph.ops.size();++i){budget.Step();result->concurrent_operations[i]=graph.ops[i].operation;}
   }
@@ -123,6 +125,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
     budget.Step();const auto& op=graph.ops[i];
     result->operations[i]={op.block,op.first_use,op.use_count,op.result,op.normal,
         op.before_throw,op.exceptional,op.life,op.origin,flow.expressions[i],flow.statements[i]};
+    if (result->concurrent_async) result->operations[i].concurrent_async = ConcurrentAsyncKind(op.operation);
     if (const auto* enumeration=std::get_if<analysis::ValueEnumeration>(&op.operation)) result->operations[i].enumeration=enumeration->action;
     result->operations[i].forwarding_throw=(std::get_if<analysis::ValueThrow>(&op.operation) && std::get<analysis::ValueThrow>(op.operation).kind==analysis::ThrowKind::kValue);
     result->operations[i].scope_pop=std::holds_alternative<analysis::ValueEnvironmentPop>(op.operation);

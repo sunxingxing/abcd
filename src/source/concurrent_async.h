@@ -5,6 +5,14 @@
 #include "abcd/source/concurrent_failure.h"
 
 namespace abcd::source {
+struct OriginalFlow;
+enum class ConcurrentAsyncOperation : std::uint8_t { kOther, kReturn, kNotification };
+inline ConcurrentAsyncOperation ConcurrentAsyncKind(const analysis::ValueOperation& operation) {
+  if (std::holds_alternative<analysis::ValueReturn>(operation)) return ConcurrentAsyncOperation::kReturn;
+  if (std::holds_alternative<analysis::ValueConcurrentNotification>(operation))
+    return ConcurrentAsyncOperation::kNotification;
+  return ConcurrentAsyncOperation::kOther;
+}
 struct AsyncNotificationPort {
   analysis::InstructionId settlement, notification, returned;
   analysis::AsyncSettlement kind;
@@ -59,5 +67,7 @@ struct ConcurrentAsyncEvidence {
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     const ConcurrentAsyncEvidence&, const analysis::ValueProgram&,
     analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
+    const ConcurrentAsyncEvidence&, const OriginalFlow&, analysis::SemanticBudget = {});
 }  // namespace abcd::source
 #endif

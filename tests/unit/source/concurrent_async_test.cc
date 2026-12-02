@@ -1,6 +1,8 @@
 #include "../../../src/source/concurrent_async.h"
+#include "../../../src/source/concurrent_tree.h"
 #include "../../../src/source/family_file.h"
 #include "../../../src/source/module_aliases.h"
+#include "../../../src/source/original_flow.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/source/concurrent_directive.h"
@@ -117,6 +119,42 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
       Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
       Check(std::get<ConcurrentFailure>(VerifyConcurrentAsync(*evidence, wrong)).kind ==
             ConcurrentError::kCorrespondence);
+
+      FunctionTree tree;
+      tree.method = context.Target();
+      tree.identity = context.Identity();
+      tree.callable = CallableKind::kAsyncFunction;
+      tree.strictness = Strictness::kStrict;
+      tree.concurrent = compact;
+      TreeFlow flow;
+      flow.expressions.resize(graph.ops.size());
+      flow.statements.resize(graph.ops.size());
+      TreeCheckBudget retain(SemanticBudget{});
+      const auto original_flow = RetainOriginalFlow(graph, tree, flow, retain);
+      Check(original_flow->concurrent_async && original_flow->concurrent_operations.empty());
+      const auto verify_original = [](const FunctionTree& target, const OriginalFlow& flow, SemanticBudget grant) {
+        TreeCheckBudget budget(grant);
+        try {
+          VerifyOriginalConcurrent(target, flow, budget);
+        } catch (TreeStructureError error) { return std::optional{error}; }
+        return std::optional<TreeStructureError>{};
+      };
+      const SemanticBudget correspondence{0, graph.ops.size()};
+      Check(!verify_original(tree, *original_flow, correspondence));
+      auto raw_tree = tree;
+      raw_tree.concurrent = directive;
+      Check(!verify_original(raw_tree, *original_flow, {low, work}));
+      auto corrupted_flow = *original_flow;
+      corrupted_flow.operations.front().block = {static_cast<std::uint32_t>(graph.blocks.size())};
+      Check(verify_original(tree, corrupted_flow, correspondence) == TreeStructureError::kOwnership);
+      corrupted_flow = *original_flow;
+      corrupted_flow.operations[live - graph.ops.begin()].concurrent_async =
+          site.returned ? ConcurrentAsyncOperation::kReturn : ConcurrentAsyncOperation::kOther;
+      Check(verify_original(tree, corrupted_flow, correspondence) == TreeStructureError::kOwnership);
+      Check(verify_original(raw_tree, corrupted_flow, {low, work}) == TreeStructureError::kOwnership);
+      corrupted_flow = *original_flow;
+      corrupted_flow.cfg_revision.value++;
+      Check(verify_original(tree, corrupted_flow, correspondence) == TreeStructureError::kOwnership);
       ++reused;
     }
     other_owner.emplace(std::move(context));

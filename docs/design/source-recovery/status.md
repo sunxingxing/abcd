@@ -32,6 +32,28 @@
   前缀墙钟时间 1.213 → 1.901 秒，候选峰值 RSS 99,139,584 字节。
   [主线前缀与目标对照](../../../artifacts/decompile/f1079-ordered/root-postfix-original-flow-33bac3c5/summary.json)
 
+## 仓内 3210827 · 并发异步校验借原始流列（2026-12-03）
+
+- `insertAppCenter` 3212345 的独立异常流校验通过。保留原始流时有
+  252,456 字节，复制各列后只剩 20,852 字节，随后 607 个原始操作需
+  114,116 字节。此前由并发异步校验保留的完整操作变体占 70,412 字节，
+  同一 record 中前序方法也持有此列。
+- 并发异步借用原始流的块范围、来源和存活列，并在已有操作结构的对齐
+  空间保存返回分类。`OriginalOperation` 与 `OriginalFlow` 的结构大小
+  仍为 188 字节和 1,520 字节。校验继续比对来源、版本、返回和通知，
+  同步并发沿用完整端口求解。编译夹具在零额外分配下复验异步原始流，
+  拒绝返回、块和版本篡改，原体回退和同步源码通过对照。
+  [实际分配失败](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/insert-app-center-tree-allocation.log) ·
+  [同步与回退对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/original-async-rows-controls.json)
+- 主线 8 worker 对照推进到方法 3213649 `insertDrawerModeAppInfo` 的
+  `ForOfIterationError::kResourceLimit`，整条记录尚未完整。同一个目标
+  选区复现整包新增的一次方法、求值与投影构图。`page.abc` 墙钟时间
+  60.517 → 60.494 秒，候选峰值 RSS 319,488,000 字节。
+- 联合回归共核对 6,665 条记录，6,587 份已发布源码和两类位置映射逐字节
+  一致。除两个目标的新诊断外，其余清单逐条一致。
+  11 项 Release 定向回归通过。
+  [主线对照](../../../artifacts/decompile/f1079-ordered/root-postfix-original-flow-33bac3c5/summary.json)
+
 ## 当前分类路径与内容复核（2026-12-03）
 
 - 只读枚举当前仓内和外部分类目录，按清单的相对路径核对文件大小，并
