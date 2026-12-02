@@ -5,6 +5,59 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · MultiDayWeather（2026-12-02）
+
+- **第一处失败。** 在 `271b6d4e` 复现记录 1718001，方法 1718371
+  的普通成员调用在 PC 1948 报 `CallReferenceError::kNotInline`。外层实参
+  条件已找到，两条原始构造臂满足入口与事件覆盖（71/71、238/238）。局部域
+  只从尾表达式和分支反向访问操作，导致仍有保存点的中间表达式没有登记实际
+  消费。其中 PC 1661 选择的 Phi38 应在 PC 1743 消费，旧域只核对同一
+  路由的 4 项中的 3 项。回退封印了前置判断，尚缺的选择无法再独立认领
+  该入口，随后完整选臂检查拒绝。
+- **共同证明。** 普通局部域借用 `SelectionIndex` 已有的同作用域续段和
+  精确 `InlineUse`，把落在当前区间内的中间消费加入原有反向工作列表。
+  `Domain` 按原逆序/正序独立核对同一批用点、唯一归属及事件接续。保存的
+  根、其他操作和最终调用保持其各自的归属。两条构造臂和调用引用仍由
+  `ConstructionArmTrial` 与外层 `Domain` 独立验证。规则适用于同一作用域
+  的多个原始选择及不同消费类型。每个已有续段增加一次常数时间登记，沿用
+  同一拓扑、同一工作列表和预算。
+- **等价与反例。** SDK API 12、18 的 O2 夹具在旧引擎都报同一引用拒绝，
+  各通过 1,046 条 Node 轨迹。覆盖直接和捕获形式、选臂旁路、次数、值转换、
+  调用和构造的接收者、前后 getter、替换已读方法及从任一观测点提前抛出。
+  72 个独立变体中 30 个旧 O2 拒绝恢复，12 个旧完整源码逐字节不变，
+  原先独立的 30 个 O0 拒绝仍拒绝。固定 O0 夹具保留其求值归属拒绝。
+  另 5 项临近编译夹具通过。异常阶段、O0 的更早归属失败与真实 Ark
+  应用运行仍是单独的验证边界。见
+  [形状审计](shape-restrictions-audit.md#middle-observations-in-a-scoped-selection-domain-2026-12-02)。
+- **8 worker 配对。** 仓内样本 `06cb63a369f15f26dec8fbc7c8df5470.abc`
+  的 1,752 个记录仅该条由拒绝转完整。1,733 份旧源码逐字节相同，
+  新源码 85,282 字节，SHA-256
+  `3e46a061f068caf2779932e07174190356686145150f628029ecc7b1fbfd4900`。
+  导出 30.758 → 31.126 秒，峰值 RSS 318,259,200 → 321,159,168 字节。
+  构图 124,346 → 125,372、求值 47,742 → 47,809，关闭求解 464
+  （含验证 221）、端口求解 48（含验证 24）均不变。目标加七条仅结构的
+  定向配对解释了所有阶段计数差，目标新增源码下游投影调用 1,026 次。
+  定向求值的线程 CPU 10.8 → 18.8 毫秒，墙钟 10.8 → 18.8 毫秒；
+  新投影的线程 CPU 17.5 毫秒，墙钟 17.5 毫秒。
+- 主线 `ec342d7d` 独立重建后，用同一输入和 8 worker 导出候选，并复用
+  已核对 SHA-256 的基线。仓内整包与四个外部对照包共 2,508 条，只有
+  1718001 转完整，2,437 份既有源码逐字节一致。四个外部包的清单、源码及
+  阶段计数一致。仓内整包从 30.758 到 31.177 秒，候选峰值 RSS 为
+  315,359,232 字节。主线新增源码与隔离候选字节相同，全部阶段增量与
+  定向配对相同。六项编译夹具和两项覆盖 CTest 通过。三份固定 ABC 再编译
+  字节相同，实际 MultiDayWeather 源码在 SDK O0/O2 重编译通过。
+
+[主线整包与外部守卫](../../../artifacts/decompile/repo-dynamic-06cb63-current/multi-day/main-comparison/summary.json) ·
+[主线编译行为](../../../artifacts/decompile/repo-dynamic-06cb63-current/multi-day/main-isa-tests.log) ·
+[SDK 重编译](../../../artifacts/decompile/repo-dynamic-06cb63-current/multi-day/main-sdk-check.log) ·
+[覆盖单测](../../../artifacts/decompile/repo-dynamic-06cb63-current/multi-day/main-coverage-tests.log)
+
+- **证据。** `artifacts/decompile/repo-dynamic-06cb63-current/multi-day/`
+  下的 `package-271b6d4e-1796217892708486000/summary.json`、
+  `phase-attribution.log`、`fixture-proof.log`、`fixture-ancestry-ab.log`
+  和 `isa-tests.log`。同文件按序仍有 1850800、1888683 和 2071278
+  三条拒绝，15 条仅结构。
+
 ## 选臂覆盖单测 · 合流块的真实入边（2026-12-02）
 
 - 旧断言把条件分支的第一条边当作返回块的入边。Release 探针复现了分支边先
