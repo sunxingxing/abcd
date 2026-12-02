@@ -647,11 +647,12 @@ inline std::optional<analysis::OpId> PostfixUpdateOf(const analysis::ValueProgra
   return {};
 }
 // `o.m(x++)` on a captured binding: LexicalLoad(c) -> ToNumeric -> inc/dec ->
-// LexicalStore(c), adjacent in one block. This is native `x++` exactly: the
-// read, ToNumeric (user valueOf), and the store of old +/- 1 in that order.
+// LexicalStore(c). Phased movement separately proves the successful event
+// corridor, each exception snapshot, and the use of the converted old value.
 struct CellPostfix { analysis::OpId load, conversion, update, store; };
 inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& graph,
-    const EvaluationPlan& plan, analysis::OpId conversion) {
+    const EvaluationPlan& plan, analysis::OpId conversion,
+    std::optional<analysis::UseId> write = {}) {
   using namespace analysis;
   const auto& op = graph.ops[conversion.value];
   const auto* unary = std::get_if<ValueUnary>(&op.operation);
@@ -685,24 +686,41 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
   };
   const auto load = producer(graph.uses[op.first_use.value].operand);
   if (!load || !std::holds_alternative<ValueLexicalLoad>(graph.ops[load->value].operation) ||
-      !graph.ops[load->value].result || only(*load) != conversion) return {};
+      !graph.ops[load->value].result || (plan.flow == EvaluationFlow::kNormal && only(*load) != conversion)) return {};
   std::optional<OpId> update;
-  for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
-    const auto& use = graph.uses[at->value];
+  std::optional<OpId> store;
+  if (plan.flow == EvaluationFlow::kPhased) {
+    if (conversion.value >= plan.numeric_successors.size()) return {};
+    update = plan.numeric_successors[conversion.value];
+    if (!update || update->value >= graph.ops.size() || PostfixSource(graph, plan, *update) != conversion)
+      return {};
+    // Carry the existing canonical write occurrence through the native
+    // update placement. The raw def-use list can end at register aliases.
+    if (!write) write = plan.operations[update->value].consumer;
+    if (!write || write->value >= graph.uses.size()) return {};
+    const auto& use = graph.uses[write->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
-    if (use.life != ValueLife::kLive || !owner) continue;
-    const auto* step = std::get_if<ValueUnary>(&graph.ops[owner->value].operation);
-    if (step && (step->op == UnaryOperator::kIncrement || step->op == UnaryOperator::kDecrement) &&
-        graph.ops[owner->value].use_count == 1 && graph.ops[owner->value].result) update = *owner;
+    if (!owner || owner->value >= graph.ops.size() || use.life != ValueLife::kLive ||
+        use.role != OperandRole::kStoredValue || graph.ops[owner->value].first_use != *write) return {};
+    store = *owner;
+  } else {
+    for (auto at = graph.values[op.result->value].first_use; at; at = graph.uses[at->value].next) {
+      const auto& use = graph.uses[at->value];
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (use.life != ValueLife::kLive || !owner) continue;
+      const auto* step = std::get_if<ValueUnary>(&graph.ops[owner->value].operation);
+      if (step && (step->op == UnaryOperator::kIncrement || step->op == UnaryOperator::kDecrement) &&
+          graph.ops[owner->value].use_count == 1 && graph.ops[owner->value].result) update = *owner;
+    }
+    if (update) store = only(*update);
   }
-  if (!update) return {};
-  const auto store = only(*update);
   if (!store || !std::holds_alternative<ValueLexicalStore>(graph.ops[store->value].operation) ||
       producer(graph.uses[graph.ops[store->value].first_use.value].operand) != update) return {};
   const auto& cells = *plan.cells;
   const auto cell = cells.cells.operations[load->value];
   if (!cell || cells.cells.operations[store->value] != cell ||
       (cell->value < cells.deferred.size() && cells.deferred[cell->value] == *store)) return {};
+  if (plan.flow == EvaluationFlow::kPhased) return CellPostfix{*load, conversion, *update, *store};
   const auto& block = graph.ops[load->value].block;
   if (graph.ops[store->value].block != block || graph.ops[conversion.value].block != block ||
       graph.ops[update->value].block != block) return {};
@@ -718,8 +736,17 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
 // A conversion whose load, update and store were absorbed into native `x++`.
 inline std::optional<CellPostfix> AbsorbedCellPostfix(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::OpId conversion) {
+  if (plan.flow == EvaluationFlow::kPhased) {
+    if (conversion.value >= plan.numeric_successors.size()) return {};
+    const auto update = plan.numeric_successors[conversion.value];
+    if (!update || update->value >= plan.operations.size() ||
+        plan.operations[update->value].kind != EvaluationKind::kCellUpdate) return {};
+  }
   const auto found = CellPostfixAt(graph, plan, conversion);
   if (!found || plan.operations[found->update.value].kind != EvaluationKind::kCellUpdate) return {};
+  if (plan.flow == EvaluationFlow::kPhased &&
+      (plan.operations[found->load.value].kind != EvaluationKind::kCellUpdate ||
+       plan.operations[found->store.value].kind != EvaluationKind::kCellUpdate)) return {};
   return found;
 }
 // The native update that absorbed this load, update or store, re-derived.
