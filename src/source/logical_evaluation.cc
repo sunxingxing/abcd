@@ -1866,10 +1866,19 @@ struct ConstructionArmRoute {
   std::vector<OpId> owners;
 };
 
+bool MemberReferencesReady(const ValueProgram& graph, const EvaluationPlan& plan,
+    const SelectionRegion& region, TreeCheckBudget& budget) {
+  for (const auto call : region.pending_references) {
+    budget.Step(); const auto property = MemberProperty(graph, plan, call);
+    if (!property || !MemberReferenceInline(graph, plan, call, *property)) return false;
+  }
+  return true;
+}
+
 std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram& graph,
     const EvaluationPlan& plan, const SelectionIndex& index, const DomainIndex& domain,
     std::span<const SelectionRegion> regions, const SelectionRegion& scope,
-    const SelectionConstructionArm& arm, TreeCheckBudget& budget) {
+    const SelectionConstructionArm& arm, TreeCheckBudget& budget, bool allow_unpublished = false) {
   ConstructionArmRoute route{graph.edges[arm.entry.value].target, {}, {}};
   auto at = route.entry;
   const auto finish = graph.ops[arm.producer.value].block;
@@ -1901,9 +1910,13 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
     const auto choice = index.headers[tail.value];
     if (!choice || !domain.Follows(at, tail)) return {};
     const auto& selection = regions[*choice];
+    const auto& consumer = index.consumers[selection.branch.value];
     if (selection.prefix_parent != scope.branch || !selection.complete_phi ||
-        !index.consumers[selection.branch.value].InlineUse() || plan.logical_values.empty() ||
-        plan.logical_values[selection.merged.value] != selection.branch) return {};
+        !consumer.InlineUse() || plan.logical_values.empty()) return {};
+    const auto published = plan.logical_values[selection.merged.value];
+    // A proposal has one original eager observation. Predicate/keep uses
+    // still require their own separately checked placement before this arm.
+    if (published ? published != selection.branch : !allow_unpublished || consumer.keep) return {};
     append(tail);
     AppendArmScratch(route.selections, &selection, budget);
     at = selection.join;
@@ -2430,12 +2443,12 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
 
 class ConstructionArmTrial {
  public:
-  ConstructionArmTrial(EvaluationPlan& plan, ConstructionDependencies* dependencies, TreeCheckBudget& budget)
-      : plan_(plan), dependencies_(dependencies), budget_(budget) {}
+  ConstructionArmTrial(EvaluationPlan& plan, ConstructionDependencies* dependencies, TreeCheckBudget& budget,
+      std::span<const SelectionRegion> regions, std::span<std::uint8_t> independent)
+      : plan_(plan), dependencies_(dependencies), budget_(budget), regions_(regions), independent_(independent) {}
 
   bool Ready(const ValueProgram& graph, const SelectionIndex& index, DomainIndex& domain,
-      std::span<const SelectionRegion> regions, const SelectionRegion& selection, std::vector<Interval>& intervals,
-      const std::vector<SelectionBlock>& used) {
+      const SelectionRegion& selection, std::vector<Interval>& intervals, const std::vector<SelectionBlock>& used) {
     if (!dependencies_ || dependencies_->Ready(selection)) return true;
     const auto required = dependencies_->CoveredArms(selection);
     if (required.empty()) return false;
@@ -2444,11 +2457,15 @@ class ConstructionArmTrial {
       bool admitted = false;
       {
         TreeCheckBudget scratch(budget_.Remaining());
-        auto route = FindConstructionArmRoute(graph, plan_, index, domain, regions, *arm.selection, *arm.construction, scratch);
+        auto route = FindConstructionArmRoute(graph, plan_, index, domain, regions_, *arm.selection, *arm.construction, scratch, true);
         ConstructionMembers members;
         std::vector<std::pair<OpId, UseId>> selected;
         std::optional<SelectedObject> object;
-        if (route) {
+        if (route && std::all_of(route->selections.begin(), route->selections.end(), [&](const auto* member) {
+              scratch.Step();
+              return plan_.logical_values[member->merged.value].has_value() ||
+                  (MemberReferencesReady(graph, plan_, *member, scratch) && dependencies_->Ready(*member));
+            })) {
           object = ReferenceObject(graph, plan_, index, route->owners, members, scratch);
           scratch.Array(selected, route->owners.size());
           selected.clear();
@@ -2474,6 +2491,18 @@ class ConstructionArmTrial {
             for (const auto field : object->definitions) Place(field, {EvaluationKind::kInitializer, {}, {}});
           }
           for (const auto& [op, use] : selected) Place(op, {EvaluationKind::kInline, use, {}});
+          // The complete arm Domain has consumed these original occurrences.
+          // Keep the draft member placements in the same Reference trial.
+          for (const auto* member : route->selections) {
+            budget_.Step();
+            if (plan_.logical_values[member->merged.value]) continue;
+            const auto ordinal = static_cast<std::size_t>(member - regions_.data());
+            Place(member->branch, {EvaluationKind::kLogicalValue, index.consumers[member->branch.value].InlineUse(), {}});
+            original_.back().selection = ordinal;
+            independent_[ordinal] = 1;
+            plan_.logical_values[member->merged.value] = member->branch;
+            dependencies_->Refresh(member->merged);
+          }
           admitted = dependencies_->Ready(arm);
           if (admitted) AppendArmScratch(arms_, arm, budget_);
         }
@@ -2492,6 +2521,12 @@ class ConstructionArmTrial {
       plan_.operations[row->operation.value] = row->placement;
       if (row->literal) plan_.logical_objects[row->operation.value] = row->literal_end;
       dependencies_->Refresh(row->operation);
+      if (row->selection) {
+        const auto& member = regions_[*row->selection];
+        independent_[*row->selection] = 0;
+        plan_.logical_values[member.merged.value].reset();
+        dependencies_->Refresh(member.merged);
+      }
     }
     if (new_objects_) {
       const auto bytes = plan_.logical_objects.capacity() * sizeof(plan_.logical_objects.front());
@@ -2510,7 +2545,13 @@ class ConstructionArmTrial {
   }
 
  private:
-  struct Change { OpId operation; OpEvaluation placement; bool literal; std::optional<OpId> literal_end; };
+  struct Change {
+    OpId operation;
+    OpEvaluation placement;
+    bool literal;
+    std::optional<OpId> literal_end;
+    std::optional<std::size_t> selection;
+  };
 
   void Place(OpId op, OpEvaluation placement, std::optional<OpId> literal_end = {}) {
     auto& previous = plan_.operations[op.value];
@@ -2524,6 +2565,8 @@ class ConstructionArmTrial {
   EvaluationPlan& plan_;
   ConstructionDependencies* dependencies_;
   TreeCheckBudget& budget_;
+  std::span<const SelectionRegion> regions_;
+  std::span<std::uint8_t> independent_;
   std::vector<Change> original_;
   std::vector<ConstructionDependencies::Arm> arms_;
   bool new_objects_ = false;
@@ -2574,13 +2617,6 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
         plan.logical_values[region.merged.value] == region.branch &&
         plan.operations[region.branch.value].kind == EvaluationKind::kLogicalValue;
   }
-  const auto references_ready = [&](const SelectionRegion& region) {
-    for (const auto call : region.pending_references) {
-      budget.Step(); const auto property = MemberProperty(graph, plan, call);
-      if (!property || !MemberReferenceInline(graph, plan, call, *property)) return false;
-    }
-    return true;
-  };
   const auto publish = [&](const SelectionRegion& region) {
     if (!region.constructions.empty() && !constructions[region.branch.value]) {
       constructions[region.branch.value] = 1;
@@ -2606,13 +2642,13 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     if(!property || MemberReferenceInline(graph,plan,call,*property))continue;
     ConstructionMembers construction;
     std::optional<SelectedObject> object; bool literal=false; bool found=false;
-    ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, budget);
+    ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, budget, regions, independent);
     for(const bool through:{false,true}) {
       const auto& references=through?literal_references:plain_references;
       if(references.roots[i]!=call || !ReferenceRoute(graph,regions,references,domain_index,call,route,budget))continue;
       const auto try_route = [&] {
         const auto ready = [&](const SelectionRegion& region) {
-          return references_ready(region) && arm_trial.Ready(graph, index, domain_index, regions, region, intervals, used);
+          return MemberReferencesReady(graph, plan, region, budget) && arm_trial.Ready(graph, index, domain_index, region, intervals, used);
         };
         if (!std::all_of(route.begin(), route.end(), [&](const auto* region) {
               budget.Step(); return !reference_owned[region->branch.value] && ready(*region);

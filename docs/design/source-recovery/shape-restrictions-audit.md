@@ -8911,3 +8911,33 @@ arguments identity, receiver capture, mutations and real default exceptions.
 The scan reuses the existing original entry region and performs no extra
 topology construction. A split before the retained comparison and the
 phased argument/default interaction remain separate coverage.
+
+### Saved eager operands spanning a nested arm (2026-12-02)
+
+When a saved non-callee operand precedes a child selection in a lazy arm,
+its original eager observation can be in the selected suffix after the child.
+The local proof for that suffix leaves the preceding operation in the outer
+statement region. In the pending member Reference route, an unowned
+cross-region operand with an exact indexed use therefore requires the
+existing enclosing construction interval. The original conditional path
+remains available when its argument prefix already owns the operand.
+
+The arm trial can consume a complete, as-yet unpublished child selection
+with one exact eager use in the same interval. The child can propose an
+occurrence but supplies no permission to skip a branch, move an unrelated
+operation, or borrow a receiver. The existing Domain checks original events
+and order before any placements change. The branch and its Phi publication
+then participate in the same rollback as the saved operands. The shared
+completion index is refreshed only for affected operations and values.
+The independent verifier still consumes published selections and their exact
+original interval, using the same edge and Reference requirements. A
+retained predicate use cannot be proposed through this route. No graph or
+solver is added. The existing domain attempt may now check a previously
+refused interval.
+
+API 18 O0/O2 variations cover source allocation, captures, direct and nested
+arguments, optional reads and compound predicates. Their Node counterexamples
+check lazy execution, receiver identity, a change to the method after its
+initial read, getter and coercion order, and the location and identity of
+thrown values. See the SortCityList status for precise baseline failures and
+the independent real-method observation oracle.
