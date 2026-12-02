@@ -478,6 +478,89 @@ async function checkPhasedGuardedArguments() {
   return cases;
 }
 
+async function checkSpreadOperands() {
+  const inputs = [
+    'result.extra?.options',
+    'result.extra?.options || {}',
+    'result.extra?.options ?? {}',
+  ];
+  let cases = 0;
+  const symbol = Symbol('spread');
+  const faults = [null, 'lookup', 'data', 'mode', 'extra', 'options',
+    'ownKeys', 'descriptor', 'spread value', 'call'];
+  for (const [index, expression] of inputs.entries()) {
+    const source = `export function run(client, result) {
+      return client.build({mode: result.data.mode, ...(${expression})});
+    }`;
+    const expected = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(root, `spread-operand-${index}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+      const name = `spread-operand-${index}-api${api}-O${opt}`;
+      const output = join(root, name);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${output}.abc`, input]);
+      execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
+        .find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      const failure = {};
+      function observe(run, spreadSource, fault) {
+        const events = [];
+        const event = name => {
+          events.push(name);
+          if (name === fault) throw failure;
+        };
+        const client = {
+          get build() {
+            event('lookup');
+            return function (config) {
+              assert.equal(this, client);
+              event('call');
+              assert.equal(Object.getPrototypeOf(config), Object.prototype);
+              return Object.getOwnPropertyDescriptors(config);
+            };
+          },
+        };
+        const from = Object.create(null, {
+          mode: {get() { event('spread value'); return 'overridden'; }, enumerable: true},
+          ['__proto__']: {value: 'own key', enumerable: true},
+          hidden: {value: 'unread'},
+          [symbol]: {value: 'symbol key', enumerable: true},
+        });
+        const proxy = new Proxy(from, {
+          ownKeys(target) { event('ownKeys'); return Reflect.ownKeys(target); },
+          getOwnPropertyDescriptor(target, key) {
+            event('descriptor');
+            return Reflect.getOwnPropertyDescriptor(target, key);
+          },
+        });
+        const result = {
+          get data() {
+            event('data');
+            Object.defineProperty(client, 'build', {value() { assert.fail('member looked up again'); }});
+            return {get mode() { event('mode'); return 'initial'; }};
+          },
+          get extra() {
+            event('extra');
+            return spreadSource === 'absent' ? null : {
+              get options() { event('options'); return spreadSource === 'proxy' ? proxy : spreadSource; },
+            };
+          },
+        };
+        try { return [run(client, result), events]; }
+        catch (error) { assert.equal(error, failure); return [error, events]; }
+      }
+      for (const value of ['absent', null, false, 0, 'text', 'proxy']) for (const fault of faults) {
+        assert.deepEqual(observe(actual, value, fault), observe(expected, value, fault), `${name}/${value}/${fault}`);
+        cases++;
+      }
+    }
+  }
+  return cases;
+}
+
 async function checkNestedFallbackOperands() {
   const observe = async ({run, reporter, masking}, field, hasInput, fault, replace) => {
     const events = [];
@@ -868,7 +951,7 @@ try {
   console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),
-    completedSelectionSnapshots: await checkCompletedSelectionSnapshots()}));
+    completedSelectionSnapshots: await checkCompletedSelectionSnapshots(), spreadOperands: await checkSpreadOperands()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

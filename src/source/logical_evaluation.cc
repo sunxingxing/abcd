@@ -1153,8 +1153,12 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
       const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
           std::holds_alternative<ValueIndexedWrite>(op.operation);
       const bool computed = IsComputedDataDefinition(op.operation);
+      // The literal plan already proved the private receiver. Keep the spread
+      // as a distinct field event when replaying the full reference interval.
+      const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation);
+      const bool spread = mutation && mutation->kind == ObjectMutationKind::kCopyProperties;
       if (op.use_count != (computed ? 3U : 2U) ||
-          (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed && !computed) ||
+          (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed && !computed && !spread) ||
           !std::binary_search(owners.begin(), owners.end(), field, [&](OpId left, OpId right) {
             budget.Step(); return left < right;
           })) return {};

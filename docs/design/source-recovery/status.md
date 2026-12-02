@@ -6,6 +6,33 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 成员调用实参中的对象展开（2026-12-02）
+
+- `1292941 PafRestClient.mjs` 的 `buildClientOption`（1293526）先在 PC 179
+  查找成员，再构造包含条件展开的对象，PC 255 调用。普通流已验证私有构造，
+  但调用引用的字段计划没把 `CopyDataProperties` 纳入同一个执行区间。
+- 现有字段计划从私有对象的已验定义读取复制属性事件。原展开仍有独立字段事件，
+  并按原次序核对已验基对象、精确实参使用、复制属性及其他操作的执行区间。
+  仍区分设置原型的指令。复用现有字段、值与来源索引。
+- 独立 API18 O0/O2 探针 30 个组合中，8 个普通流变体同链拒绝后恢复。
+  已完整的 async 和带局部 catch 变体仍可恢复，两个 O0 独立声明的
+  phased 字面量拒绝仍存在。API12/18/24 O0/O2 的 1,080 个行为对照
+  覆盖原接收者、修改成员、真假和缺省、Proxy 枚举顺序、symbol、own
+  `__proto__`、属性描述符和失败时的同一异常。5 项相关 Release CTest 通过。
+
+- 基于 `b0bec290` 的 8 worker 整文件对照覆盖 1,752 条记录，唯一变化为
+  1292941 由拒绝转完整，输出 7,802 字节。原有 1,718 份源码逐字节相同。
+  现为 1,719 完整、18 拒绝、15 仅结构。墙钟 29.34 → 30.09 秒，峰值
+  RSS 320,700,416 → 313,655,296 字节。13 条定向记录重现所有计数增量。
+  通过原拒绝点后继续 4 次求值/树构建、46 次既有投影和 1 次效果排序，
+  关闭及端口求解次数相同。下一条为 `1305544 TransitionSource.mjs`，
+  方法 `1305904` PC 202 的成员调用引用。
+
+[真实指令与独立探针](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/paf-spread-evidence.md) ·
+[基线拒绝](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/paf-spread-red.log) ·
+[Release CTest](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/paf-spread-ctest.log) ·
+[8 worker 整文件与定向对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/paf-spread8-comparison.json)
+
 ## 仓内动态语料 · 作为实参的嵌套 Phi 输入（2026-12-02）
 
 - `658965 WeatherDataController.ets` 的方法 `664151` 存在两个执行归属缺口。
