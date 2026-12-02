@@ -133,9 +133,10 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::Build(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
-    const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields) {
+    const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
+    analysis::ModuleReadPolicy module_reads) {
   return BuildInput(identity, method, record, body, frame, mode, budget, owner, module_input,
-      globals, inherited, private_fields, {});
+      globals, inherited, private_fields, {}, module_reads);
 }
 
 std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
@@ -144,7 +145,8 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     InputCaptureMode mode, analysis::SemanticBudget budget, const FunctionContext* owner,
     const ParentModuleInput* module_input, analysis::GlobalReadValues globals,
     const InheritedModuleInput* inherited, std::span<const analysis::PrivateFieldSite> private_fields,
-    std::span<const analysis::PrivateInstallationSite> private_installations) {
+    std::span<const analysis::PrivateInstallationSite> private_installations,
+    analysis::ModuleReadPolicy module_policy) {
   try {
     if (!IsSourceContract(identity.contract)) return FunctionInputFailure{Error::kOwner};
     if (owner && (owner->Identity() != identity || owner->Target() != method ||
@@ -300,7 +302,7 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
     }
     auto verified = analysis::VerifySemanticSource(body, *input, frame.registers, frame.locals,
         quota.Remaining(), captures, loads, writes, {}, kSourceCallResults, receiver,
-        arguments ? &*arguments : nullptr, kSourceArithmetic, globals);
+        arguments ? &*arguments : nullptr, kSourceArithmetic, globals, module_policy);
     auto* proof = std::get_if<analysis::SemanticProof>(&verified);
     if (!proof) {
       auto failure = std::get<analysis::SemanticProofFailure>(verified);

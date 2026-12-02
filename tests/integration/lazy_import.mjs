@@ -46,6 +46,24 @@ try {
     const causes=rejected.source_failure?.causes??rejected.source_causes;
     assert.ok(causes?.some(c=>c.domain.endsWith(domain)&&c.value===value),JSON.stringify(rejected));
   }
+  // An eager-source approximation cannot replace Ark's lazy read.
+  const rawLazy = Buffer.from(abc);
+  const lazyGuards = [];
+  for (let pc = 3; pc + 4 <= rawLazy.length; ++pc) {
+    if (rawLazy[pc - 3] === 0xfb && rawLazy[pc - 2] === 0x15 &&
+        rawLazy[pc] === 0xfe && rawLazy[pc + 1] === 9) lazyGuards.push(pc);
+  }
+  assert.equal(lazyGuards.length, 4);
+  for (const pc of lazyGuards) rawLazy.fill(0xd5, pc, pc + 4);
+  checksum(rawLazy);
+  const rawLazyFile = join(root, 'raw-lazy.abc');
+  writeFileSync(rawLazyFile, rawLazy);
+  const rawLazyOut = join(root, 'raw-lazy-out');
+  run(structure, [rawLazyFile, rawLazyOut, '--debug-artifacts', '--workers', '8']);
+  const rawLazyRecord = JSON.parse(readFileSync(join(rawLazyOut, 'manifest.json'), 'utf8'))
+    .records.find(record => record.source_status !== 2);
+  assert.equal(rawLazyRecord.source_status, 3, JSON.stringify(rawLazyRecord));
+  assert.equal(rawLazyRecord.source_approximate, undefined);
   let loads=0;
   for(const method of meta.methods){
     const rows=run(semantic,[join(fixtures,'main.abc'),String(method.entity),'--instructions']).trim().split('\n').map(JSON.parse);

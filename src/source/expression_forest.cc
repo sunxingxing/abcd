@@ -844,7 +844,8 @@ class ForestBuilder {
     Require(found_module != evaluation_.modules.end() && found_module->pair.read.value == i, Error::kBinding);
     ++next_module_;
     const auto& module = *found_module;
-    const auto read = Add(SymbolExpr{ModuleReference(module.target), module.read.loading, module.read.domain}, origin);
+    const auto read = Add(SymbolExpr{ModuleReference(module.target), module.read.loading,
+        module.read.domain, module.pair.approximate}, origin);
     const auto expression = module.pair.guard
         ? Combine(read, {graph_.ops[module.pair.guard->value].origin.value}) : read;
     forest_.operations[i] = expression;

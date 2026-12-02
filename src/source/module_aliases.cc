@@ -75,6 +75,11 @@ class AliasBinder {
       const auto& read = reads.bindings[i];
       const auto pair = input_.guards.pairs[i];
       Require(read.operation == pair.read, Error::kCoverage);
+      if (pair.approximate)
+        Require(!pair.guard && analysis::IsEagerExternalValue(read.read) &&
+            std::holds_alternative<ImportedModuleBinding>(read.target) &&
+            context_.ExternalReadPolicy(file_, input_.record) == analysis::ModuleReadPolicy::kApproximateExternal,
+            Error::kCoverage);
       const auto local = std::visit([](const auto& binding) { return binding.local; }, read.target);
       local_names_.push_back(local);
       if (pair.guard)

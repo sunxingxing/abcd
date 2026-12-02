@@ -424,6 +424,10 @@ class StructureCheck {
         }
       } else if constexpr (std::is_same_v<T, SymbolExpr>) {
         scopes_.Reference(expression.symbol);
+        if (expression.approximate_import)
+          RequireTree(expression.domain == analysis::ModuleDomain::kOrdinary &&
+              expression.loading == analysis::ModuleLoading::kOrdinary &&
+              tree_.symbols[expression.symbol.value].kind == BindingKind::kModule, Error::kBinding);
         if (expression.domain == analysis::ModuleDomain::kSendable)
           RequireTree(tree_.module_domain == expression.domain &&
               SendableOutput(tree_.identity.contract) == SendableOutputPolicy::kArkDirectiveV1 &&

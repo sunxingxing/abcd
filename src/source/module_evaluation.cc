@@ -132,9 +132,11 @@ std::variant<ModuleEvaluationIndex, EvaluationFailure> IndexModuleEvaluations(
             definition->commit->value < graph.phases.size() &&
             graph.phases[definition->commit->value].phase == analysis::ExceptionPhase::kCommit &&
             graph.phases[definition->commit->value].operation == entry.pair.read;
-        // Unguarded reads are proven-initialized locals or namespace reads,
-        // whose runtime result is never Hole (GetModuleNamespaceInternal).
-        require((normal || phased) && (read->space == analysis::ModuleSpace::kLocal || read->request_namespace) &&
+        // An approximate import models JS GetValue at the same source
+        // operation. Keep its effect, exception edge and publication marker.
+        const bool supported = entry.pair.approximate ? analysis::IsEagerExternalValue(*read)
+            : read->space == analysis::ModuleSpace::kLocal || read->request_namespace;
+        require((normal || phased) && supported &&
             definition && definition->op == entry.pair.read &&
             graph.values[op.result->value].life == analysis::ValueLife::kLive &&
             graph.values[op.result->value].domain.IsLanguage() &&
@@ -142,7 +144,8 @@ std::variant<ModuleEvaluationIndex, EvaluationFailure> IndexModuleEvaluations(
             op.exceptional == analysis::ExceptionalCompletion::kMayThrow, Error::kOwnership);
         continue;
       }
-      require(entry.pair.guard->value > i && entry.pair.guard->value < graph.ops.size(), Error::kOwnership);
+      require(!entry.pair.approximate && entry.pair.guard->value > i &&
+          entry.pair.guard->value < graph.ops.size(), Error::kOwnership);
       require(entry.pair.guard->value - i <= work, Error::kWorkLimit);
       work -= entry.pair.guard->value - i;
       // Only pure register copies may separate the read and its guard. Phased

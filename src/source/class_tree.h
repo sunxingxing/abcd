@@ -313,6 +313,7 @@ struct PrintedClassTree {
   std::size_t enclosing_key_bytes = 0;
   std::uint64_t work = 0;
   bool incomplete = false;
+  bool approximate = false;
   bool arkts = false;
   bool javascript_only = false;
 };

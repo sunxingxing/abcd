@@ -184,7 +184,8 @@ int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
     std::optional<abc::EntityOffset> requested = {}) {
   nlohmann::json report{{"route", "value_tree"}, {"source", source.text.View()},
       {"source_contract", SourceContractName(source.contract)},
-      {"record", record.value}, {"source_complete", !source.incomplete}, {"executable", false}};
+      {"record", record.value}, {"source_complete", !source.incomplete && !source.approximate}, {"executable", false}};
+  if (source.approximate) report["source_approximate"] = true;
   tools::DescribeRecordFailure(built, report);
   if (requested) {
     report["source_form"] = "record";

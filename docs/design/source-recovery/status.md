@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态语料 · 无守卫导入的近似恢复（2026-12-02）
+
+- 普通与分阶段读取复用既有模块加载账本。输入记录拥有同文件 ESM
+  元数据、读取为 eager 普通域、未匹配编码守卫时，可以按 JavaScript
+  的具名实时导入读取来恢复。绑定阶段核对实际导入槽与 eager 请求，
+  求值保留读取时点、潜在异常和原有异常路由，发布阶段在该读取处附
+  「近似恢复」注释。提前读取会在这里抛出 `ReferenceError`。
+  该事实仅用于 JavaScript 投影，无需判断依赖的初始化顺序。
+- 分阶段从已有 Before/Commit 和读值证明传递近似事实，普通路径沿
+  已有指令对应传递。沿用原有图、索引、预算和验证次数，无新建图或
+  独立求解。近似导入有独立的导出状态。原有守卫、命名空间读取、
+  lazy、Sendable 和局部初始化继续由各自的规则解释。
+- O0/O2 独立编译夹具覆盖普通、try/catch 和 async。仅去掉目标守卫
+  的变体在读取处各增加三个注释，未改动同一导入的有守卫对照。Node
+  对照覆盖循环依赖中提前读取的 `ReferenceError`、catch、async
+  rejection 和导出更新后读到新值。去掉 guard 的 lazy 反例仍拒绝。
+  五项 Release 定向 CTest 及能力统计 CLI 对照通过。
+- 微信整包按 8 worker 验证 10,767 条。681 完整、10,072 拒绝、14
+  仅结构，681 份原有源码逐字节一致。原先被无守卫导入挡住的 10,067
+  条全部越过该证明。10,028 条随后遇到绑定义务，`q51` 复现入口函数
+  对象作为追踪调用实参。其余包括分阶段模块别名、控制和创建义务。
+  本轮没有新增可发布的微信源码。
+- 微信整包峰值 RSS 273,350,656 → 762,298,368 字节，低于项目的十亿
+  字节边界。投影构图计数保持 26,216。新增工作主要出现在方法、准备、
+  读取与求值等先前被挡住的阶段。观察到的导出时间为 34.23 → 49.42 秒，
+  此次整包验证用于覆盖和内存，未控制全部后台负载。
+- `q51` 的主入口只有追踪分支与返回，记录另有 `Log` 再导出。
+  `DeviceInfo` 的入口在两个追踪判断之间执行实际类创建与导出。
+  去追踪可作为独立的近似视图，选择两类入口的非追踪路径并保持其他
+  副作用、异常和序列。按真实记录手工导出的 `q51` 示例保留了
+  `Log` 再导出。Node 确认依赖更新后仍读到原绑定的新值。通用追踪范围
+  证明和批量发布尚未实现。
+
+[微信逐条对照](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/comparison.json)
+· [定向回归](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/tests-final.log)
+· [导出日志](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/wechat.log)
+· [q51 去追踪示例](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/q51.no-profile.example.mjs)
+
 ## 外部动态语料 · f1042 私有名称读取与分相成员实参（2026-12-02）
 
 - f1042/28617 `PushData.ets` 的构造器 28767 在 PC 187 调用内层

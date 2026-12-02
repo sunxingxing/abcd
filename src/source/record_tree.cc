@@ -1513,7 +1513,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       memory.Observe(proof.allocated_bytes);
       remaining_work -= proof.work;
     }
-    struct PrintPass {std::size_t bytes,peak;bool incomplete;bool arkts;HostOperationSet host_operations;};
+    struct PrintPass {std::size_t bytes,peak;bool incomplete,approximate,arkts;HostOperationSet host_operations;};
     RecordPositions provenance;
     const auto write=[&](std::ostream& output, const RecordPrintSink* sink = nullptr)->PrintPass {
     // Reserve the nested phase allowance before it can allocate. Its own
@@ -1551,6 +1551,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
       bool incomplete = false;
+      bool approximate = false;
       bool arkts = needs_arkts;
       bool javascript_only = false;
       HostOperationSet host_operations;
@@ -1579,6 +1580,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
           const auto& positions = std::get<PrintedFunction>(emitted);
           incomplete = record_gap || positions.incomplete;
+          approximate = positions.approximate;
           arkts |= positions.arkts;
           javascript_only |= positions.javascript_only;
           host_operations = positions.host_operations;
@@ -1593,6 +1595,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         host_operations = positions.host_operations;
         incomplete = record_gap || positions.members[module_family->root.value].incomplete;
         for (const auto& member : positions.members) {
+          approximate |= member.approximate;
           arkts |= member.arkts;
           javascript_only |= member.javascript_only;
         }
@@ -1689,7 +1692,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if(work>remaining_work||framing>remaining_work-work)
         throw RouteRefusal{FamilyRouteFailure(FamilyEmitFailure{TreePrintFailure{TreePrintError::kWorkLimit}})};
       remaining_work-=work+framing;
-      return PrintPass{bytes,peak,incomplete,arkts,host_operations};
+      return PrintPass{bytes,peak,incomplete,approximate,arkts,host_operations};
     };
     TreePrintCensus census;
     if(diagnostics) {
@@ -1765,7 +1768,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       sink.emplace(memory, measure.bytes);
       std::ostream output(&*sink);
       auto pass = write(output, &*sink);
-      if (pass.bytes!=measure.bytes||pass.incomplete!=measure.incomplete||pass.arkts!=measure.arkts||
+      if (pass.bytes!=measure.bytes||pass.incomplete!=measure.incomplete||
+          pass.approximate!=measure.approximate||pass.arkts!=measure.arkts||
           pass.host_operations!=measure.host_operations)throw fail(Error::kValue);
       return pass;
     }();
@@ -1787,6 +1791,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     source.spans = std::move(provenance.entry);
     source.method_spans = std::move(provenance.methods);
     source.incomplete = printed.incomplete || mode == RecordSourceMode::kBindingDraft;
+    source.approximate = printed.approximate;
     source.arkts=printed.arkts;
     source.omitted_members = std::move(omitted_members);
     source.omission_causes=std::move(omission_causes);

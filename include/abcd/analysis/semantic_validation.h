@@ -22,7 +22,7 @@ enum class ClosureWrites : std::uint8_t { kUnknown, kLanguage };
 // the requested module's namespace (or native/CJS exports), never Hole, so no
 // initialization guard exists or is needed.
 enum class ModuleReadProof : std::uint8_t {
-  kGuarded, kInitialized, kCallerGuarded, kCatchGuarded, kStored, kNamespace
+  kGuarded, kInitialized, kCallerGuarded, kCatchGuarded, kStored, kNamespace, kApproximate
 };
 constexpr bool IsGuardedModuleRead(ModuleReadProof proof) {
   switch (proof) {
@@ -31,12 +31,15 @@ constexpr bool IsGuardedModuleRead(ModuleReadProof proof) {
     case ModuleReadProof::kCatchGuarded: return true;
     case ModuleReadProof::kInitialized:
     case ModuleReadProof::kStored:
-    case ModuleReadProof::kNamespace: return false;
+    case ModuleReadProof::kNamespace:
+    case ModuleReadProof::kApproximate: return false;
   }
   return false;
 }
 struct ModuleReadFact {
   InstructionId instruction;
+  // kApproximate describes the emitted JS GetValue. The ABC load may still
+  // produce Hole. Every published occurrence must carry this distinction.
   ModuleReadProof proof;
   // kStored uses common all-path initialization. A direct-entry backlink is
   // optional provenance only; joins need not have one dominating store. Full
@@ -197,7 +200,9 @@ using SemanticProofResult = std::variant<SemanticProof,
 // Independently, common all-path same-body initialization authorizes later
 // normal loads (kStored); every store operand must pass full Language checking.
 // One branch alone, external loads and uninitialized cycles cannot establish
-// that premise. Neither route snapshots a live module binding.
+// that premise. Both routes preserve live module reads. The source policy can
+// separately model eager external reads as JS GetValue with a published
+// approximation marker. That domain describes the projection, not the VM.
 // kLanguage enables parametric captured reads only; every resulting capture
 // must be bound and its premise discharged by the parent before publication.
 // Local cells use the separate initialization proof, not this option. The printer must separately
@@ -229,6 +234,7 @@ using SemanticProofResult = std::variant<SemanticProof,
     FrameReceiver receiver = FrameReceiver::kUnknown,
     const ArgumentFrameFact* arguments = nullptr,
     ArithmeticSemantics arithmetic = ArithmeticSemantics::kPinnedRuntime,
-      GlobalReadValues globals = GlobalReadValues::kUnknown);
+    GlobalReadValues globals = GlobalReadValues::kUnknown,
+    ModuleReadPolicy module_reads = ModuleReadPolicy::kExact);
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_SEMANTIC_VALIDATION_H_

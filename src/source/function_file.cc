@@ -19,9 +19,10 @@ struct FunctionInputAccess {
   static std::variant<FunctionInput, FunctionInputFailure> BuildEntry(
       RouteInputIdentity identity, const abc::MethodInfo& method,
       const abc::MethodBody& body, const abc::FrameLayout& frame, InputCaptureMode mode,
-      analysis::SemanticBudget budget, std::span<const analysis::PrivateInstallationSite> installations) {
+      analysis::SemanticBudget budget, std::span<const analysis::PrivateInstallationSite> installations,
+      analysis::ModuleReadPolicy module_reads) {
     return FunctionInput::BuildInput(identity, method.offset, method.owner_offset, body, frame, mode,
-        budget, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations);
+        budget, nullptr, nullptr, analysis::GlobalReadValues::kUnknown, nullptr, {}, installations, module_reads);
   }
 };
 struct ClassPrivateInstallationAccess {
@@ -445,9 +446,11 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     const auto globals = modules && modules->Attributes(file, method.owner_offset) &&
         !modules->ForOwner(file, method.owner_offset) && GlobalScripts(identity.contract)
         ? analysis::GlobalReadValues::kLanguage : analysis::GlobalReadValues::kUnknown;
+    const auto module_policy = modules ? modules->ExternalReadPolicy(file, method.owner_offset)
+                                      : analysis::ModuleReadPolicy::kExact;
     const auto verify_input = [&] {
       return FunctionInput::Build(identity,method.offset,method.owner_offset,body,frame,mode,
-          input_budget,owner,modules_input,globals,inherited,private_fields);
+          input_budget,owner,modules_input,globals,inherited,private_fields,module_policy);
     };
     const auto try_private_entry = [&]() -> std::optional<decltype(verify_input())> {
       const bool consider_full_entry = private_entry && module_cleanup && !owner && !modules_input && !inherited &&
@@ -478,7 +481,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (consider_full_entry) private_entry->selected = true;
       // Explicit probes still diagnose missing premises at their original
       // instructions. Automatic admission requires every private site above.
-      return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, checked.Remaining(), installations);
+      return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, checked.Remaining(), installations, module_policy);
     };
     auto proven = [&] {
       if (auto candidate = try_private_entry()) return std::move(*candidate);

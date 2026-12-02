@@ -141,7 +141,12 @@ struct PatternFailureExpr {};
 // Self-bound class heritage evaluates this exact name while its private
 // class binding is uninitialized. The source guard owns its effect/PC.
 struct NamedTdzExpr { TextId name; };
-struct SymbolExpr { SymbolId symbol; analysis::ModuleLoading loading = analysis::ModuleLoading::kOrdinary; analysis::ModuleDomain domain = analysis::ModuleDomain::kOrdinary; };
+struct SymbolExpr {
+  SymbolId symbol;
+  analysis::ModuleLoading loading = analysis::ModuleLoading::kOrdinary;
+  analysis::ModuleDomain domain = analysis::ModuleDomain::kOrdinary;
+  bool approximate_import = false;
+};
 // Free global-name lookup, not a lexical Symbol or globalThis property read.
 // Publication additionally requires an unshadowed enclosing source context.
 enum class GlobalDeclaration : std::uint8_t { kNone, kVar, kLet, kConst, kFunction };

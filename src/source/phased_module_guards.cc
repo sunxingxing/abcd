@@ -22,7 +22,7 @@ class PhasePairs {
       throw Error::kOrigin;
     }
     Step(std::get<analysis::PhasedImportProof>(checked).work);
-    auto proved = analysis::ProveExceptionModules(input.flow, input.ssa, remaining_, input.proof.initialized_modules);
+    auto proved = analysis::ProveExceptionModules(input.flow, input.ssa, remaining_, input.proof.initialized_modules, input.proof.module_reads);
     if (const auto* failure = std::get_if<analysis::ExceptionModuleError>(&proved)) {
       if (*failure == analysis::ExceptionModuleError::kResourceLimit) throw Error::kResourceLimit;
       throw Error::kUnsupportedProof;
@@ -56,16 +56,20 @@ class PhasePairs {
             graph_.values[op.result->value].domain.IsLanguage() && !op.use_count, Error::kRead);
         return {read, {}};
       }
-      case analysis::ModuleReadProof::kNamespace: {
+      case analysis::ModuleReadProof::kNamespace:
+      case analysis::ModuleReadProof::kApproximate: {
         const auto site = fact.instruction.value;
         Require(site < graph_.input.sites.size() && graph_.input.sites[site], Error::kOrigin);
         const auto read = *graph_.input.sites[site];
         Require(read.value < graph_.ops.size(), Error::kRead);
         const auto& op = graph_.ops[read.value];
         const auto* current = std::get_if<analysis::ValueModuleRead>(&op.operation);
-        Require(current && current->request_namespace && current->space == analysis::ModuleSpace::kExternal &&
-            op.result && graph_.values[op.result->value].domain.IsLanguage() && !op.use_count, Error::kRead);
-        return {read, {}};
+        const bool approximate = fact.proof == analysis::ModuleReadProof::kApproximate;
+        Require(current && current->space == analysis::ModuleSpace::kExternal &&
+            (approximate ? analysis::IsEagerExternalValue(*current) : current->request_namespace) &&
+            op.result && op.result->value < graph_.values.size() &&
+            graph_.values[op.result->value].domain.IsLanguage() && !op.use_count, Error::kRead);
+        return {read, {}, approximate};
       }
       case analysis::ModuleReadProof::kGuarded:
       case analysis::ModuleReadProof::kStored: throw Error::kUnsupportedProof;

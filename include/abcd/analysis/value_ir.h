@@ -215,6 +215,9 @@ struct ValueModuleRead {
   bool request_namespace = false;  // see ModuleLoad::request_namespace
   bool operator==(const ValueModuleRead&) const = default;
 };
+constexpr bool IsEagerExternalValue(const ValueModuleRead& load) {
+  return IsEagerExternalValue(load.space, load.loading, load.domain, load.request_namespace);
+}
 // Original global storage kind and key; declaration authority belongs to a
 // source script-scope proof. Every store preserves the accumulator.
 struct ValueGlobalWrite {

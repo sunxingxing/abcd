@@ -43,19 +43,19 @@ file(WRITE "${root}/synthetic/manifest.json" [=[
 {"schema":2,"view":"declarations_with_value_source","abc_version":[24,0,0,0],"records":[
 {"entity":1,"structure_failure":{"domain":"abcd::structure::StructureFault","value":2,"entity":1}},
 {"entity":2,"structure_failure":{"domain":"abcd::structure::PathError","value":2}},
-{"entity":3}]}
+{"entity":3},{"entity":4,"source_status":5,"approximate_source":"reader.mjs"}]}
 ]=])
 execute_process(COMMAND "${ABCD_CAPABILITY}" "${root}/synthetic"
   RESULT_VARIABLE status OUTPUT_VARIABLE report ERROR_VARIABLE error)
 if(NOT status EQUAL 0)
   message(FATAL_ERROR "synthetic capability report failed: ${error}")
 endif()
-foreach(key IN ITEMS records non_module module_unknown structure_failed unknown_status failed)
+foreach(key IN ITEMS records non_module module_unknown structure_failed unknown_status approximate failed)
   string(JSON ${key} GET "${report}" total ${key})
 endforeach()
 string(JSON leaf GET "${report}" pareto 0 leaf)
-if(NOT records EQUAL 3 OR NOT non_module EQUAL 0 OR NOT module_unknown EQUAL 3
-    OR NOT structure_failed EQUAL 2 OR NOT unknown_status EQUAL 1 OR NOT failed EQUAL 0
+if(NOT records EQUAL 4 OR NOT non_module EQUAL 0 OR NOT module_unknown EQUAL 3
+    OR NOT structure_failed EQUAL 2 OR NOT unknown_status EQUAL 1 OR NOT approximate EQUAL 1 OR NOT failed EQUAL 0
     OR NOT leaf MATCHES "^structure:abcd::structure::")
   message(FATAL_ERROR "structure failures misclassified: ${report}")
 endif()

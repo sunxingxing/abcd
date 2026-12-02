@@ -8,7 +8,7 @@
 namespace abcd::analysis {
 std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     const ExceptionFlow& flow, const ExceptionSsa& ssa, SemanticBudget budget,
-    std::span<const LanguageLoadFact> initialized_modules) {
+    std::span<const LanguageLoadFact> initialized_modules, ModuleReadPolicy module_reads) {
   using Error = ExceptionModuleError;
   struct Sites {
     std::optional<ExceptionNodeId> before, commit;
@@ -130,10 +130,11 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
     std::size_t initialized = 0;
     for (std::size_t i = 0; i < sites.size(); ++i) {
       charge();
-      if (!std::holds_alternative<ModuleLoad>(flow.instructions[i].operation)) continue;
+      const auto* load = std::get_if<ModuleLoad>(&flow.instructions[i].operation);
+      if (!load) continue;
       // A namespace object is never Hole: like the normal proof, it needs no
       // guard and its committed value is a language value.
-      if (std::get<ModuleLoad>(flow.instructions[i].operation).request_namespace) {
+      if (load->request_namespace) {
         if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
         if (!sites[i].written) continue;
         result.reads.push_back({InstructionId{static_cast<std::uint32_t>(i)}, ModuleReadProof::kNamespace});
@@ -156,8 +157,14 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
         return AccumulatorCopy(std::get_if<ScalarAssignment>(&flow.instructions[k].operation));
       };
       while (at < sites.size() && copy(at)) { charge(); ++at; }
-      if (at == sites.size()) continue;
-      const auto* guard = std::get_if<HoleGuard>(&flow.instructions[at].operation);
+      const auto* guard = at < sites.size() ? std::get_if<HoleGuard>(&flow.instructions[at].operation) : nullptr;
+      if (!guard && module_reads == ModuleReadPolicy::kApproximateExternal && IsEagerExternalValue(*load)) {
+        if (!sites[i].before || !sites[i].commit) return Error::kInvalidFlow;
+        if (!sites[i].written) continue;
+        result.reads.push_back({InstructionId{static_cast<std::uint32_t>(i)}, ModuleReadProof::kApproximate});
+        result.loads.push_back({*sites[i].commit, ExceptionLoadProof::kLanguage});
+        continue;
+      }
       if (!guard || !std::holds_alternative<Accumulator>(guard->value) ||
           !std::holds_alternative<HoleNameSlot>(guard->name)) continue;
       const auto& load_effect = flow.instructions[i].effects;
@@ -165,7 +172,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       if (!load_effect.normal_registers.write ||
           !std::holds_alternative<Accumulator>(*load_effect.normal_registers.write) ||
           guard_effect.normal_registers.write ||
-          load_effect.normal != ModuleReadEffects(std::get<ModuleLoad>(flow.instructions[i].operation).loading) ||
+          load_effect.normal != ModuleReadEffects(load->loading) ||
           load_effect.before_throw != load_effect.normal ||
           guard_effect.normal != LanguageEffect::kGuard ||
           guard_effect.before_throw != LanguageEffect::kGuard) continue;
