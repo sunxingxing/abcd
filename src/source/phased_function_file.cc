@@ -243,9 +243,9 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           failure->async.location.method = method.offset; throw PhasedFileFailure{*failure};
         }
         auto normalized = std::get<ConcurrentAsyncBody>(std::move(projected));
-        // Includes normalization scratch as well as returned arenas. Charge
-        // once here; ordinary async keeps its historical accounting below.
-        admit(normalized.allocated_bytes); step(normalized.work);
+        // The concurrent route's notification proof and its intermediate
+        // body die in the normalizer. Only its result lives across this scope.
+        step(normalized.work);
         source_pcs = std::move(normalized.origins); awaits = std::move(normalized.awaits);
         completion = std::move(normalized.body);
       } else completion = ProveAsyncCompletion(body, frame, left.bytes, &source_pcs, &awaits,
@@ -255,10 +255,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         throw PhasedFileFailure{*failure};
       }
       auto normalized = std::get<abc::MethodBody>(std::move(completion));
-      if (!context.Concurrent()) {
-        arena(normalized.instructions); arena(normalized.tries); arena(normalized.handlers);
-        arena(source_pcs); arena(awaits);
-      }
+      arena(normalized.instructions); arena(normalized.tries); arena(normalized.handlers);
+      arena(source_pcs); arena(awaits);
       original.emplace(std::move(body)); body = std::move(normalized);
     }
     // Folding compacts WORKING byte offsets; source_pcs keeps immutable original

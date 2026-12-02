@@ -2723,6 +2723,10 @@ if(BUILD_TESTING)
   add_executable(concurrent_async_test tests/unit/source/concurrent_async_test.cc)
   target_link_libraries(concurrent_async_test PRIVATE abcd_source)
   add_test(NAME concurrent_async_test COMMAND concurrent_async_test)
+  add_test(NAME concurrent_async_file_budget_test COMMAND concurrent_async_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/functions.abc 124000)
+  add_test(NAME concurrent_async_finally_budget_test COMMAND concurrent_async_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/finally.abc 182000)
   add_executable(phased_defaults_test tests/unit/source/phased_defaults_test.cc)
   target_include_directories(phased_defaults_test PRIVATE tests/support)
   target_link_libraries(phased_defaults_test PRIVATE abcd_source)
