@@ -10,6 +10,7 @@
 #include "abcd/source/capture_preservation.h"
 #include "constructor_forwarding.h"
 #include "derived_value_states.h"
+#include "derived_result_domains.h"
 #include "evaluation_plan.h"
 #include "phased_function_file.h"
 #include "tree_checks.h"
@@ -362,7 +363,7 @@ class ReceiverProof {
     }
     SolveDerivedValueStates(states_, equations, budget_);
     if (!locals) return;
-    const auto receiver_cell = IndexLexicalReceiver(*locals, equations);
+    const auto receiver_cell = IndexLexicalReceiver(*locals);
     if (locals->captures.empty()) return;
     Reserve(captures_, locals->captures.size(), budget_);
     for (const auto& read : locals->captures) {
@@ -532,7 +533,7 @@ class ReceiverProof {
           property_receivers.push_back(graph_.ops[id->value].first_use);
       }
     }
-    ProvePaths(result, receiver_captures, returns, frame_changes);
+    ProvePaths(result, receiver_captures, returns, frame_changes, canonical.canonical);
     std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
     std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { budget_.Step(); return a < b; });
@@ -548,8 +549,47 @@ class ReceiverProof {
     std::uint32_t order = 0;
   };
 
-  std::optional<LocalCellId> IndexLexicalReceiver(const LocalValueIndex& locals,
-      std::span<const DerivedValueEdge> equations) {
+  // Stop at the original Phi/Catch. An SSA copy observes its reaching
+  // definition, while a loop-carried Phi can observe a prior activation.
+  SsaValueId RegisterRoot(SsaValueId value) const {
+    const auto values = input_.ssa.Values();
+    if (copy_roots_.empty()) budget_.Array(copy_roots_, values.size());
+    const auto source = [&](SsaValueId id) -> std::optional<SsaValueId> {
+      const auto* origin = std::get_if<InstructionValue>(&values[id.value].origin);
+      if (!origin) return {};
+      const ExceptionNodeId node{origin->instruction.value};
+      const auto& phase = input_.flow.nodes[node.value];
+      if (phase.phase != ExceptionPhase::kCommit) return {};
+      const auto& instruction = Instruction(input_.flow, node);
+      const auto* assignment = std::get_if<ScalarAssignment>(&instruction.operation);
+      const auto* scalar = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+      if (!scalar || !RegisterOperand(*scalar) || instruction.effects.normal != LanguageEffect::kNone ||
+          instruction.effects.exceptional != ExceptionalCompletion::kImpossible) return {};
+      const auto operands = Reads(phase.instruction.value);
+      Require(operands.size() == 1, Error::kOrigin);
+      return operands.front().value;
+    };
+    auto id = value;
+    std::size_t depth = 0;
+    while (!copy_roots_[id.value]) {
+      budget_.Step();
+      const auto parent = source(id);
+      if (!parent) { copy_roots_[id.value] = id; break; }
+      Require(++depth <= values.size(), Error::kOrigin);
+      id = *parent;
+    }
+    const auto root = *copy_roots_[id.value];
+    while (value != id && !copy_roots_[value.value]) {
+      budget_.Step();
+      const auto parent = source(value);
+      Require(parent.has_value(), Error::kOrigin);
+      copy_roots_[value.value] = root;
+      value = *parent;
+    }
+    return root;
+  }
+
+  std::optional<LocalCellId> IndexLexicalReceiver(const LocalValueIndex& locals) {
     const auto& flow = input_.flow;
     bool needed = false;
     std::size_t calls = 0;
@@ -566,34 +606,6 @@ class ReceiverProof {
     if (!needed || !calls) return {};
 
     const auto values = input_.ssa.Values();
-    std::vector<std::optional<SsaValueId>> copies, roots;
-    budget_.Array(copies, values.size());
-    budget_.Array(roots, values.size());
-    for (const auto& edge : equations) {
-      budget_.Step();
-      if (edge.source < values.size() && edge.target < values.size() &&
-          !std::holds_alternative<PhiValue>(values[edge.target].origin))
-        copies[edge.target] = SsaValueId{static_cast<std::uint32_t>(edge.source)};
-    }
-    // Register transports are acyclic except at Phi nodes. This view stops
-    // at the Phi and borrows the original local SSA for the captured slot.
-    std::vector<SsaValueId> path;
-    Reserve(path, values.size(), budget_);
-    for (std::uint32_t i = 0; i < values.size(); ++i) {
-      budget_.Step();
-      if (roots[i]) continue;
-      SsaValueId at{i};
-      while (!roots[at.value] && copies[at.value]) {
-        budget_.Step();
-        Require(path.size() < values.size(), Error::kOperand);
-        path.push_back(at);
-        at = *copies[at.value];
-      }
-      const auto root = roots[at.value].value_or(at);
-      roots[at.value] = root;
-      for (const auto id : path) { budget_.Step(); roots[id.value] = root; }
-      path.clear();
-    }
     const auto loaded_cell = [&](ExceptionNodeId commit) -> std::optional<abc::RegisterId> {
       const auto& node = flow.nodes[commit.value];
       if (node.phase != ExceptionPhase::kCommit ||
@@ -608,7 +620,7 @@ class ReceiverProof {
       return {};
     };
     const auto value_node = [&](SsaValueId id) -> std::optional<ExceptionNodeId> {
-      if (const auto* def = std::get_if<InstructionValue>(&values[roots[id.value]->value].origin))
+      if (const auto* def = std::get_if<InstructionValue>(&values[RegisterRoot(id).value].origin))
         return ExceptionNodeId{def->instruction.value};
       return {};
     };
@@ -778,7 +790,8 @@ class ReceiverProof {
   }
 
   void ProvePaths(DerivedProjection& result, std::vector<ReceiverCapture>& receiver_captures,
-                  std::size_t returns, const std::vector<bool>& frame_changes) const {
+                  std::size_t returns, const std::vector<bool>& frame_changes,
+                  std::span<const ValueId> canonical) const {
     constexpr auto before = static_cast<std::uint8_t>(ReceiverState::kUninitialized);
     constexpr auto after = static_cast<std::uint8_t>(ReceiverState::kInitialized);
     enum NewTargetState : std::uint8_t { kOriginal = 1, kReplaced = 2 };
@@ -871,25 +884,46 @@ class ReceiverProof {
     // the native receiver. Discharge that assumption on original SSA, using
     // the exact predecessor of each Phi input rather than its merged type.
     const auto values = input_.ssa.Values();
-    struct Demand { SsaValueId value; std::uint8_t receiver; };
-    std::vector<std::uint8_t> demanded;
+    enum class DemandKind { kReceiver, kExplicitResult };
+    struct Demand { SsaValueId value; std::uint8_t receiver; DemandKind kind; };
+    struct Demanded { std::uint8_t receiver = 0, result = 0; };
+    std::optional<DerivedResultDomains> domains;
+    const auto register_root = [&](SsaValueId id) { return RegisterRoot(id); };
+    std::vector<Demanded> demanded;
     std::vector<Demand> demands;
-    const auto require_value = [&](SsaValueId id, std::uint8_t receiver, bool newer_commit) {
+    const auto require_value = [&](SsaValueId id, std::uint8_t receiver, bool newer_commit, DemandKind kind,
+                                   ExceptionNodeId point, std::optional<std::uint8_t> edge = {}) {
       if (!receiver) return;
       if ((receiver == after && states_[id.value] == State::kSuper) ||
           (receiver == before && states_[id.value] == State::kUndefined)) return;
+      if (kind == DemandKind::kExplicitResult && receiver == after) {
+        const auto kinds = input_.values.Facts()[id.value];
+        if (kinds.IsDefined()) return;
+        if (kinds.IsLanguage()) {
+          if (!domains) domains.emplace(graph_, input_, canonical, before_, commits_, states_, register_root, budget_);
+          if (domains->Defined(RegisterRoot(id), point, edge)) return;
+        }
+      }
       Require(states_[id.value] == State::kOther, Error::kOperand);
       // A mixed Phi can serve the successful arm of a check. If a later
       // Commit can reach this use, the Phi's pre-Commit value may be stale.
       Require(!(receiver & after) || !newer_commit, Error::kOperand);
       if (demanded.empty()) {
         budget_.Array(demanded, values.size());
-        Require(values.size() <= SIZE_MAX / 2, Error::kResourceLimit);
-        Reserve(demands, values.size() * 2, budget_);
+        // A value may need the before/after receiver separately from its
+        // explicit result obligation. Grow the queue only for observed work.
+        Reserve(demands, values.size(), budget_);
       }
-      if ((demanded[id.value] & receiver) == receiver) return;
-      demanded[id.value] |= receiver;
-      demands.push_back({id, receiver});
+      auto& seen = kind == DemandKind::kReceiver ? demanded[id.value].receiver : demanded[id.value].result;
+      if ((seen & receiver) == receiver) return;
+      seen |= receiver;
+      if (demands.size() == demands.capacity()) {
+        Require(demands.size() <= demands.max_size() / 2, Error::kResourceLimit);
+        const auto previous = demands.capacity();
+        Reserve(demands, previous * 2, budget_);
+        budget_.Release(previous * sizeof(Demand));
+      }
+      demands.push_back({id, receiver, kind});
     };
     if (!lexical_bindings_.empty()) {
       result.native.emplace();
@@ -910,7 +944,7 @@ class ReceiverProof {
           check && check->kind == SuperCheckKind::kRequireInitialized) {
         const auto value = Reads(site).front().value;
         if (!CurrentLexicalReceiver(value, *before_[site]))
-          require_value(value, receiver, reached.commit_after_join);
+          require_value(value, receiver, reached.commit_after_join, DemandKind::kReceiver, *before_[site]);
         if (receiver & before) {
           if (!result.native) {
             result.native.emplace();
@@ -923,12 +957,12 @@ class ReceiverProof {
         const auto reads = Reads(site);
         Require(RegisterOperand(returned->value) && reads.size() == 1, Error::kForwardingReturn);
         if (!CurrentLexicalReceiver(reads.front().value, *before_[site]))
-          require_value(reads.front().value, after, reached.commit_after_join);
+          require_value(reads.front().value, after, reached.commit_after_join, DemandKind::kExplicitResult, *before_[site]);
       }
     }
     for (std::size_t i = 0; i < demands.size(); ++i) {
       budget_.Step();
-      const auto [id, receiver] = demands[i];
+      const auto [id, receiver, kind] = demands[i];
       const auto& origin = values[id.value].origin;
       if (const auto* phi = std::get_if<PhiValue>(&origin)) {
         const auto entry = incoming[phi->block.value].receiver;
@@ -936,7 +970,7 @@ class ReceiverProof {
         for (const auto& input : input_.ssa.Inputs(id)) {
           budget_.Step();
           const auto* edge = std::get_if<SsaEdge>(&input.edge);
-          if (!edge) { require_value(input.value, before, false); continue; }
+          if (!edge) { require_value(input.value, before, false, kind, {}); continue; }
           const auto source = edge->source.value;
           const auto& node = flow.nodes[source];
           const auto& reached = incoming[source];
@@ -945,7 +979,7 @@ class ReceiverProof {
           const bool newer_commit = reached.commit_after_join ||
               (reached.past_join && node.phase == ExceptionPhase::kCommit && ConstructsReceiver(operation));
           require_value(input.value, on_edge(ExceptionNodeId{source}, node, operation, reached.receiver,
-              node.successors[edge->successor].kind), newer_commit);
+              node.successors[edge->successor].kind), newer_commit, kind, {source}, edge->successor);
         }
       } else {
         const auto* def = std::get_if<InstructionValue>(&origin);
@@ -961,7 +995,7 @@ class ReceiverProof {
         Require(reads.size() == 1, Error::kOperand);
         // The demand already checked freshness at the actual reader.
         // A pure transport cannot change either the value or that result.
-        require_value(reads.front().value, receiver, false);
+        require_value(reads.front().value, receiver, false, kind, *before_[flow.nodes[node.value].instruction.value]);
       }
     }
     if (result.native) {
@@ -1007,6 +1041,7 @@ class ReceiverProof {
     });
   }
 
+  mutable std::vector<std::optional<SsaValueId>> copy_roots_;
   const ValueProgram& graph_;
   const PhasedValueInput& input_;
   TreeCheckBudget& budget_;

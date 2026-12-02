@@ -604,6 +604,16 @@ class FamilyTrees {
         Step(additional.size());
         additional_aliases.assign(additional.begin(), additional.end());
       }
+      MemberCharge availability_charge{left_.bytes};
+      std::optional<analysis::PhasedAvailabilityScope> phase_availability;
+      const auto ensure_availability = [&] {
+        if (!phase || phase_availability) return;
+        phase_availability.emplace(graph, left_);
+        const auto bytes = phase_availability->Bytes();
+        Admit(bytes, 1);
+        availability_charge.bytes = bytes;
+        Step(phase_availability->Work());
+      };
       std::optional<DerivedProjection> derived;
       std::optional<PhasedDerivedProjection> phased_derived;
       std::optional<DerivedCaptureInput> derived_captures;
@@ -613,6 +623,7 @@ class FamilyTrees {
         if (lookup_) derived_captures.emplace(DerivedCaptureInput{file_, header_, index_, *lookup_});
         const auto* captures = derived_captures ? &*derived_captures : nullptr;
         if (phase) {
+          ensure_availability();
           auto proof = PhasedDerivedProjection::Prove(*phase, context, left_, captures,
               function.Cells(), member.children);
           if (const auto* error = std::get_if<DerivedProjectionError>(&proof))
@@ -855,15 +866,7 @@ class FamilyTrees {
       const auto host_operations = AvailableHostOperations(globals);
       const auto receiver_uses = SelectReceiverUses(host_operations, phase ?
           phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference);
-      MemberCharge availability_charge{left_.bytes};
-      std::optional<analysis::PhasedAvailabilityScope> phase_availability;
-      if (phase) {
-        phase_availability.emplace(graph, left_);
-        const auto bytes = phase_availability->Bytes();
-        Admit(bytes, 1);
-        availability_charge.bytes = bytes;
-        Step(phase_availability->Work());
-      }
+      ensure_availability();
       using EvaluationResult = std::variant<CheckedPhasedEvaluation, CheckedNormalEvaluation, EvaluationFailure>;
       const auto evaluation_result = [](auto built) {
         return std::visit([](auto& value) -> EvaluationResult { return std::move(value); }, built);

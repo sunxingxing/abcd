@@ -53,5 +53,59 @@
     ],
     "source_sha256": "8f6eb50df1e6efeca6cfc26a596b941f1911ef7737b1cb443be6e77cb3ba05c9",
     "sha256": "78a56ac6d910aa1883cb38141943ebb2c095dc26a1e345cd62385f7a8bb175a8"
+  },
+  "explicit_result": {
+    "path": "tests/fixtures/isa/derived_phases/explicit-O2.abc",
+    "source": "tests/fixtures/isa/derived_phases/explicit.js",
+    "sha256": "f55eac3fb0b1f6bde0f83b78e0984c95392c852002d70a997aea776c7e10a7bb",
+    "source_sha256": "d1ec655c6a7c722a882846b51c194a5b4ad552078829d38dc4a2832c9eabe3f9",
+    "command": [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--target-api-version=14",
+      "--extension=js",
+      "--record-name=explicit",
+      "--source-file=explicit.js",
+      "--output=tests/fixtures/isa/derived_phases/explicit-O2.abc",
+      "--opt-level=2",
+      "tests/fixtures/isa/derived_phases/explicit.js"
+    ],
+    "undefined_test": [
+      0,
+      40,
+      10,
+      0,
+      79,
+      9
+    ],
+    "alternate_register": 8
+  },
+  "loop_result": {
+    "path": "tests/fixtures/isa/derived_phases/loop-result-O2.abc",
+    "source": "tests/fixtures/isa/derived_phases/loop_result.js",
+    "sha256": "04e5ac09509d7e1db60a7194df03eea06dc31268b5acc52a01c5c60bd53afe97",
+    "source_sha256": "8ea7704bb965b2c633511d0a230cd8755908c37b6c351a2f8a36112b7ba2d385",
+    "command": [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--target-api-version=18",
+      "--extension=js",
+      "--record-name=loop",
+      "--source-file=loop.js",
+      "--output=tests/fixtures/isa/derived_phases/loop-result-O2.abc",
+      "--opt-level=2",
+      "tests/fixtures/isa/derived_phases/loop_result.js"
+    ],
+    "undefined_test": [
+      0,
+      40,
+      15,
+      1,
+      79,
+      11
+    ],
+    "alternate_register": 9
   }
 }

@@ -17,7 +17,8 @@ struct ReceiverCapture {
 // The immutable file owner supplies the original phase CFG and register SSA.
 // A successful Commit initializes the native receiver. Reads, returns and
 // nonthrowing guard anchors also require the original and working operands to
-// agree. An exceptional edge never borrows the call's successful receiver.
+// agree. A guarded explicit result borrows the member's live phased availability
+// proof. An exceptional edge never borrows the call's successful receiver.
 class PhasedDerivedProjection {
  public:
   [[nodiscard]] static std::variant<PhasedDerivedProjection, DerivedProjectionError> Prove(
