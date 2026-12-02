@@ -871,11 +871,24 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
           BuildControlPlan(body.function.values.graph, budget));
       admit(control.allocated_bytes, 1);
       step(control.work);
+      auto writes = analysis::ClosureWrites::kUnknown;
+      const auto& input = body.function.input;
+      if (body.function.values.cells && body.function.values.classes.classes.empty() &&
+          input.Proof().closure_writes == analysis::ClosureWrites::kLanguage) {
+        // A direct field body has no family write verifier. Use its input
+        // premise only once the file indexes close its census of children,
+        // including any methods instantiated by an object buffer. The normal
+        // cell proof still checks every store and the original capture binder
+        // still owns the incoming cells.
+        step(std::bit_width(functions.Size()) + std::bit_width(functions.OpenLiteralCreatorCount()) + 2);
+        if (!functions.HasCreations(input.Method()) && !functions.HasOpenLiteralTargets(input.Method()))
+          writes = input.Proof().closure_writes;
+      }
       auto evaluated = BuildEvaluationPlan(
           body.function.values.graph, budget, incoming ? IncomingCells::kConditional : IncomingCells::kReject, {},
           aliases ? std::span<const ModuleEvaluation>(aliases->evaluations)
                   : std::span<const ModuleEvaluation>{},
-          {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {},
+          {}, {}, writes, {}, {}, {}, nullptr, {},
           {body.context.Identity().contract, constants, syntax.syntax.names});
       auto evaluation = Take<EvaluationPlan>(std::move(evaluated));
       admit(evaluation.allocated_bytes, 1);
