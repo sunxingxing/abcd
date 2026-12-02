@@ -6,6 +6,38 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 外部动态语料 · f1026 数组实参中的稳定 Phi 读取（2026-12-02）
+
+- **首因与共性。** `BaseStudyViewModel/56295` 的方法 `57072` 报
+  `ArrayInitializationError::kOrder`。PC 625 将已有 Phi 移入调用帧，无副作用，
+  源码按实参顺序先读取该 Phi，再求值 PC 617 的后一实参 getter。原数组重放把
+  两者都视为必须按物理顺序执行的锚点。API 12 O2 的条件 Phi、async、try/catch、
+  finally 和带模块读取的独立编译变体复现相同先决拒绝。
+- **共用证明。** 数组证明继续拥有确切操作数、一次执行、游标和异常重放。已在
+  分配处可用的调用期 Phi 读取借用现有 `PhaseCorridors`，从分配经读取到原使用
+  都处于无 Phi 写入且无其他入口的区间时，纯复制保留语法用点和快照来源，参与
+  原有使用普查，效果重放只保留 getter、写入、守卫和其他实际锚点。独立验证用
+  同一 `Construction::Run` 重算。没有新增图、邻接、索引或求解；区间索引仍建一次。
+- **等价与反例。** 20 个 API 12/18、O0/O2 编译变体，440 次 Node 行为对照
+  覆盖两支快照、callee replacement、receiver、getter、迭代、异常身份及
+  finally 的正常和受保护体抛出路线。数组原生单测和原 phased-array 集成套件
+  通过，覆盖错序兄弟调用、逃逸、错误游标、篡改与 200/201/400/800 阶段规模。
+  普通路径的同形 O0/O2 例原已完整，字节一致。跨区间或 Phi 写入、handler-local
+  绑定和不可用输入仍维持原锚点。SDK 12 的正常 finally 调用本身抛出时，原 ABC
+  的 catch-all 覆盖该调用并进入另一份 finally，故用原反汇编核对这一条路径。
+- **8 worker 对照。** 主线基线 `fbc76f00`，f1012、f1025、f1026 共 528 条记录，
+  只有 `56295` 由拒绝转完整，497 份旧源码逐字节一致。f1026 墙钟
+  0.542 → 0.532 秒，峰值 RSS 60,997,632 → 57,884,672 字节。11 条配对选区
+  复现全部阶段调用差异，含投影 +165、效果排序 +154，来自目标继续恢复。
+- **输出与接续。** 29,701 字节原文通过 Node 语法检查。DevEco API 24 O0/O2
+  拒绝两个同名带引号导出，验证副本改为等价直接导出后重编通过。未执行 Ark VM。
+  下一条外部失败是 `f1026/76508/EpLucaPage`，方法 `79516`，PC 286。
+
+[首因追踪](../../../artifacts/decompile/f1026-record-56295/first-trace.log) ·
+[主线 8 worker 整包及归因](../../../artifacts/decompile/f1026-array-main/summary.json) ·
+[主线原生数组回归](../../../artifacts/decompile/f1026-array-main/unit.log) ·
+[原 ABC 的 finally 保护区间](../../../artifacts/decompile/f1026-record-56295/finally-o2-original.assembly)
+
 ## 仓内动态语料 · 构造器求值前缀与实例字段（2026-12-02）
 
 - **首因与共性。** `Prismjs/892211` 的构造器 `892858` 在默认形参的无效果

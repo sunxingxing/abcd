@@ -62,6 +62,62 @@ async function observe(run, value, failure) {
   };
 }
 
+// Compare the saved value's identity and every original effect surrounding its
+// read. A getter can replace both callees, or throw before the actual call.
+async function observePhiCall(run, select, fault) {
+  const events = [];
+  const marker = {};
+  const left = {}, right = {};
+  const event = name => {
+    events.push(name);
+    if (fault === name) throw marker;
+  };
+  const out = {get consume() {
+    event('out');
+    return function (...items) {
+      assert.equal(this, out);
+      event('call');
+      assert.equal(items[0], select ? left : right);
+      return items[1];
+    };
+  }};
+  const source = {get make() {
+    event('source');
+    return function (self, saved, last, tail) {
+      assert.equal(this, source);
+      assert.equal(self, source);
+      assert.equal(tail, 7);
+      event('make');
+      return {[Symbol.iterator]() {
+        event('iterator');
+        let index = 0;
+        const values = [saved, last];
+        return {next() { event('next'); return { value: values[index], done: index++ === values.length }; }};
+      }};
+    };
+  }};
+  const box = {
+    left() { event('left'); return left; },
+    right() { event('right'); return right; },
+    get last() {
+      event('last');
+      if (fault === 'replace') {
+        Object.defineProperty(out, 'consume', { value() { events.push('wrong consume'); } });
+        Object.defineProperty(source, 'make', { value() { events.push('wrong make'); } });
+      }
+      return 9;
+    },
+    end(saved) { assert.equal(saved, select ? left : right); event('finally'); },
+  };
+  try {
+    const value = await run(out, source, box, select, 7);
+    return {events, value: value === marker ? 'caught' : value};
+  } catch (error) {
+    if (error !== marker) throw error;
+    return {events, value: 'thrown'};
+  }
+}
+
 async function decompile(source, name, level, api = 12) {
   const label = `${name}-${api}-O${level}`;
   const abc = join(directory, `${label}.abc`);
@@ -458,6 +514,28 @@ try {
               `${name}-O${level}: ${absent} / ${replace} / ${fault}`);
           }
         }
+      }
+    }
+  }
+  const retained = 'let value; if (select) value = box.left(); else value = box.right();';
+  const spread = 'return out.consume(...source.make(source, value, box.last, tail));';
+  const phiReads = {
+    asyncPhiBeforeAwait: [true, `${retained} await tail; ${spread}`],
+    asyncPhiAfterAwait: [true, `await tail; ${retained} ${spread}`],
+    conditionalPhi: [true, `const value = select ? box.left() : box.right(); await tail; ${spread}`],
+    caughtPhi: [false, `${retained} try { ${spread} } catch (error) { return error; }`],
+    finalizedPhi: [true, `${retained} try { ${spread} } finally { box.end(value); }`],
+  };
+  for (const [name, [async, body]] of Object.entries(phiReads)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export ${async ? 'async ' : ''}function run(out, source, box, select, tail) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [12, 18]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const select of [false, true]) for (const fault of [null, 'out', 'source', 'last', 'make',
+        'iterator', 'next', 'call', 'left', 'right', 'replace']) {
+        assert.deepEqual(await observePhiCall(emitted, select, fault), await observePhiCall(original, select, fault),
+          `${name}-${api}-O${level}: ${select} / ${fault}`);
       }
     }
   }
