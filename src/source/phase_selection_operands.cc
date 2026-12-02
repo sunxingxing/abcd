@@ -675,7 +675,22 @@ class OperandSelections {
       auto last_selected = base;
       std::optional<WorkBlockId> previous;
       bool complete = execution.has_value();
-      const auto prefix_dispatch = group.parent ? groups[*group.parent].prefix_dispatch : std::nullopt;
+      auto prefix_dispatch = group.parent ? groups[*group.parent].prefix_dispatch : std::nullopt;
+      if (!group.parent && execution && arguments && !calls.empty() &&
+          !EvaluationMayThrow(graph_, plan_, *execution)) {
+        // A nonthrowing eager argument (such as a comparison) supplies the
+        // selection's exact operand owner but has no exception dispatch. Its
+        // sole enclosing Reference may supply that dispatch after the group
+        // proves the original operand interval.
+        const auto input = SavedArgument(*execution, true);
+        if (input && arguments->NeedsMemberArgument(graph_, plan_, graph_.uses[input->value])) {
+          const auto outer = std::get<OpId>(graph_.uses[input->value].owner);
+          if (const auto reference = calls[outer.value]; reference && *reference != group_index) {
+            dependencies.Add(*reference, group_index);
+            prefix_dispatch = outer;
+          }
+        }
+      }
       group.prefix_dispatch = prefix_dispatch;
       if (!complete) Refuse(operands[first].consumer, CallRouteGate::kParentSelection);
       for (auto i = first; i < end && complete; ++i) {

@@ -130,6 +130,40 @@ async function observeNested(collect, wrapper, failure, absent, value) {
   return { trace, elements, stage: outcome[0] === snapshot ? 'snapshot' : outcome[0] };
 }
 
+async function observeStatementArm(collect, flag, status, failure) {
+  const trace = [], token = {};
+  const event = (label, value) => {
+    trace.push(label);
+    if (label === failure) throw token;
+    return value;
+  };
+  const input = {
+    get flag() { return event('flag', flag); },
+    get a() { return event('a', 1); },
+    get b() { return event('b', 2); },
+    get work() {
+      return event('work.get', function (array) {
+        assert.equal(this, input);
+        trace.push([...array]);
+        return event('work.call', status);
+      });
+    },
+    get output() {
+      return event('output.get', function (value) {
+        assert.equal(this, input);
+        trace.push(value);
+        return event('output.call');
+      });
+    },
+  };
+  try {
+    return { trace, value: await collect(input) };
+  } catch (error) {
+    assert.equal(error, token);
+    return { trace, failure };
+  }
+}
+
 function observe(collect, flag, left, failure, hostile) {
   let trace = '', exposed, setterHits = 0;
   const token = {};
@@ -169,7 +203,7 @@ async function recover(name, source, api, level) {
   writeFileSync(input, source);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--record-name=${name}`,
     `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, input]);
-  execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
+  execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   if (api === 9 || api === 10) assert.deepEqual(manifest.abc_version, [9, 0, 0, 0]);
   if (api === 11) assert.deepEqual(manifest.abc_version, [11, 0, 2, 0]);
@@ -239,6 +273,30 @@ try {
     }
   }
   console.log(`${nested} nested argument comparisons preserve reference and invocation catch snapshots`);
+  let statementArms = 0;
+  for (const awaited of ['', 'await ']) for (const elements of ['input.a', 'input.a, input.b', '1, 2']) {
+    const source = `export async function collect(input) {
+      let result = 0;
+      if (input.flag) {
+        const status = ${awaited}input.work([${elements}]);
+        if (status !== 0) result = 1;
+      }
+      input.output(result);
+    }`;
+    const original = await load(source);
+    for (const level of [0, 2]) {
+      const name = `statement-arm-${Boolean(awaited)}-${elements.replaceAll(/\W/g, '')}`;
+      const recovered = await recover(name, source, 18, level);
+      for (const flag of [true, false]) for (const status of [0, 1, null, '0']) {
+        for (const failure of [undefined, 'flag', 'work.get', 'a', 'b', 'work.call', 'output.get', 'output.call']) {
+          assert.deepEqual(await observeStatementArm(recovered, flag, status, failure),
+            await observeStatementArm(original, flag, status, failure), `${name}/O${level}/${flag}/${status}/${failure}`);
+          statementArms++;
+        }
+      }
+    }
+  }
+  console.log(`${statementArms} async statement-arm comparisons preserve lazy effects and the final member call`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

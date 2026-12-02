@@ -5,6 +5,66 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 分相选择臂中的独立语句（2026-12-02）
+
+- `06cb63` 的 `1601097 Home.ets` 在方法 1625985、PC 114
+  报树流 `kPlacement`。控制绑定接受了一个只覆盖合并值的选择区，
+  还把一条无表达式归属的数组分配挪到了父块。最小 es2abc 夹具在
+  同一验证位置拒绝，其独立语句来自有接收者的调用。带或不带 await、
+  单个或多个动态数组元素均可复现。
+- 借用分相选择的原有控制路径和最终求值放置。要用一个表达式代替语句臂，
+  臂内每个实际语句根须有自己的前缀或操作数归属；否则保留现有分支和臂。
+  内层前缀证书保留至外层路径绑定及闭合验证完成，外层只借用该臂真实
+  终点子选择的前缀，并逐项消费所持前缀与臂效果。无终点的空臂不能持
+  有语句效果。
+  独立验证继续检查实际语句身份、控制边、操作数和异常对应。无新建图、
+  仿建路径索引或独立求解。
+- `phased_array_phi_ownership` 通过 768 条新 Node 轨迹和 8,304 条
+  已有轨迹，含 getter、接收者、短路、await 和异常时序。冻结主线在相同
+  新夹具的树流义务上失败。两项相邻回归按相同命令对照，保留数组的
+  712 个场景及分相选择的 2,344 个场景均通过。
+- 同记录方法 1612036 在 PC 1973 的成员调用中，较早实参的选值由严格
+  比较消费。执行根可以记录比较，但比较没有异常出口，不能提供其选值和
+  getter 前缀的原始派发。沿用现有确切实参和引用分组，以已证明的外层
+  调用承担派发，保留比较作为消费操作。引用分组不闭合时，借用该派发的
+  前缀一起退出。原分派、异常快照、支配、接收者及实参顺序继续校验。
+- 72 份独立编译形态曾有 44 份拒绝，候选恢复 40 份。28 份既有完整
+  文本保持字节一致。晚置比较后另有结果成员调用的 4 份仍在后续操作数
+  顺序义务。新增 864 条 Node 对照涵盖后续成员调用、保存于调用前的
+  比较、调用前的 catch、替换成员、空值及异常。
+- 同 `7e93ef7f` 的确切 Release 做 8 worker 整包对照，共 1,752 条，
+  仅 `Home.ets` 由拒绝转为完整，生成 366,298 字节，剩余 4 条拒绝和
+  15 条仅结构。1,730 份旧源码逐字节一致，另两份已有文本改变。
+  `610374` 将一个局部移至同作用域第一次赋值，`658965` 将两个
+  只在同一分支使用的局部移入该分支，把条件赋值恢复为三元表达式。对实际文本差异段做 400 次 Node 对照，
+  getter、接收者、短路、调用及异常顺序一致。完整真实应用未做 Ark VM
+  验证。
+- 整包墙时 29.763 → 31.843 秒，峰值 RSS 320,110,592 →
+  317,079,552 字节。同步 `fdc8743f` 后，两组匹配 8 worker 选区
+  原样复现源码结果。所有阶段计数增量由 Home 首次进入既有发布路径解释，
+  包括投影图 +4,467、控制 +834、验证 +936、效果 +1,210 和求值 +540。
+  两份旧源码的各阶段和独立验证次数均持平，迭代器关闭及完成端口求解
+  次数也持平。
+
+
+- 主线在 `eee68971` 的匹配 Release 上独立验证同一 1,752 条记录。
+  除 `1601097` 转完整外，原清单均相同。两个已有文本变化逐字节复现
+  上述配对，另外 1,730 份不变。整包从 31.104 到 32.028 秒，候选峰值
+  RSS 313,098,240 字节。主线选区再次把 +4,467 次投影构图等阶段增量
+  全部归到新发布的 Home。前述两份旧文本、f1042 和 f1049 的阶段调用及复验
+  次数均持平。f1042 和 f1049 的另 263 份已发布源码逐字节相同。
+  七项定向 CTest 通过，实际 `Home.ets` 在 SDK O0/O2 重编译通过。
+  本包下一个拒绝条目是 `1718001 MultiDayWeather.ets`。
+
+[首因、独立夹具和反例](../../../artifacts/decompile/repo-dynamic-06cb63-current/home/evidence.md) ·
+[实参形态对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/home/reference-candidate-comparison.json) ·
+[实参运行轨迹](../../../artifacts/decompile/repo-dynamic-06cb63-current/home/after-reference-retained_phase_selection.mjs.log) ·
+[整包对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/home/package-prefix-handoff-summary.json) ·
+[投影次数归因](../../../artifacts/decompile/repo-dynamic-06cb63-current/home/phase-attribution-fdc.json) ·
+[旧文本轨迹](../../../artifacts/decompile/repo-dynamic-06cb63-current/home/prefix-handoff-old-source-oracle.log) ·
+[主线整包及选区](../../../artifacts/decompile/repo-dynamic-06cb63-current/home-main/matched-eee68971/summary.json) ·
+[主线定向测试](../../../artifacts/decompile/repo-dynamic-06cb63-current/home-main/ctest.log)
+
 ## 外部动态语料 · 短路谓词链中的延迟声明（2026-12-02）
 
 - **首个失败与共享原因。** 在 `957f873e` 上按文件和实体顺序检查 f1043–f1049，前六个文件的独立模块全部完整。f1049 的 `61726 LinkageSelectBarView` 是首个拒绝。方法 `63825 getHighLightBlock` 的 PC 252 是第二个捕获槽的首写。外围声明和条件内声明分别在语句 45、54 所属块，CellLifetimes 却把两者都归入作用域 10。TreeFlow 的 DeferredDeclaration 于是因同一计划作用域对应不同声明块，报告 `TreeFlowError::kPlacement`。复验 `16c78cda` 同样拒绝，两个基线均为 122 完整、1 拒绝、10 无独立模块，已有 122 份源码逐字节相同。

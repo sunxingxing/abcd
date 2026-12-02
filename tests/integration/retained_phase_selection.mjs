@@ -115,7 +115,7 @@ async function checkConditionPrefixes(root) {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${opt}`, `--output=${abc}`, fixture]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
@@ -211,6 +211,94 @@ async function checkRetainedOperands(root) {
   return compared;
 }
 
+async function observeEagerArgument(run, item, value, fault) {
+  const trace = [], token = {};
+  const at = (site, result) => {
+    trace.push(site);
+    if (site === fault) throw token;
+    return result;
+  };
+  const receiver = {
+    get draw() {
+      return at('draw.get', function (...args) {
+        assert.equal(this, receiver);
+        return at('draw.call', { finish() { return at('finish', args); } });
+      });
+    },
+  };
+  const data = {
+    get value() {
+      Object.defineProperty(receiver, 'draw', {
+        value(...args) {
+          assert.equal(this, receiver);
+          return at('draw.replaced', { finish() { return at('finish', args); } });
+        },
+      });
+      return at('value', value);
+    },
+    get mode() { return at('mode', 2); },
+  };
+  const input = {
+    ready: true,
+    get items() { return at('items', [item === 'none' ? null : { data: item === 'empty' ? null : data }]); },
+    get index() { return at('index', 0); },
+  };
+  const host = {
+    component() { return at('component', receiver); },
+    caught(error) { assert.equal(error, token); return at('catch', 'caught'); },
+  };
+  try {
+    return { trace, result: await run(host, input) };
+  } catch (error) {
+    assert.equal(error, token);
+    return { trace, fault };
+  }
+}
+
+async function checkEagerArguments(root) {
+  const data = 'input.items[input.index]?.data';
+  const comparison = `${data}?.value === 4`;
+  const mode = `${data}?.mode`;
+  const call = 'host.component().draw';
+  const variants = {
+    comparison: `const result = ${call}(${comparison}, ${mode}); return result.finish();`,
+    nested: `const result = ${call}(Number(${mode}), ${comparison}, ${mode}); return result.finish();`,
+    saved: `const value = ${comparison}; const result = ${call}(value, ${mode}); return result.finish();`,
+    protected: `let value;
+      try { value = ${comparison}; } catch (error) { return host.caught(error); }
+      const result = ${call}(value, ${mode}); return result.finish();`,
+  };
+  let compared = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export async function run(host, input) {
+      if (!input.ready) return null;
+      ${body}
+    }`;
+    const fixture = join(root, `eager-argument-${name}.mjs`);
+    writeFileSync(fixture, source);
+    const original = (await import(pathToFileURL(fixture))).run;
+    for (const opt of [0, 2]) {
+      const output = join(root, `eager-argument-${name}-O${opt}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, fixture]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const item of ['none', 'empty', 'present']) for (const value of [4, 0, '4', null]) {
+        for (const fault of [null, 'component', 'draw.get', 'items', 'index', 'value', 'mode', 'draw.call', 'finish']) {
+          assert.deepEqual(await observeEagerArgument(actual, item, value, fault),
+            await observeEagerArgument(original, item, value, fault), `${name}/O${opt}/${item}/${fault}`);
+          ++compared;
+        }
+      }
+    }
+  }
+  return compared;
+}
+
 const root = mkdtempSync(join(tmpdir(), 'abcd-retained-phase-selection-'));
 try {
   const retainedOperands = await checkRetainedOperands(root);
@@ -230,7 +318,7 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         `--opt-level=${opt}`, `--output=${abc}`, fixture]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
@@ -248,7 +336,8 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({compared, retainedOperands, conditionPrefixes: await checkConditionPrefixes(root)}));
+  console.log(JSON.stringify({compared, retainedOperands, conditionPrefixes: await checkConditionPrefixes(root),
+    eagerArguments: await checkEagerArguments(root)}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
