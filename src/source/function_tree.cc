@@ -1,5 +1,6 @@
 #include "../analysis/value_edits.h"
 #include "expression_children.h"
+#include "expression_grammar.h"
 #include "function_tree.h"
 #include "native_arguments.h"
 #include "class_inner_scope.h"
@@ -2087,9 +2088,9 @@ class TreeBuilder {
               Step();
               const auto operation = block.first_op.value + i;
               const auto expression = forest_.operations[operation];
-              if (evaluation_.operations[operation].kind == EvaluationKind::kRoot &&
-                  expression && std::holds_alternative<ArrayPatternExpr>(
-                      tree_.expressions[expression->value].expression)) return true;
+              if (evaluation_.operations[operation].kind == EvaluationKind::kRoot && expression &&
+                  GrammarCategory(tree_.expressions[expression->value].expression) ==
+                      ExpressionGrammarCategory::kArrayPatternProtocol) return true;
             }
           }
           RequireDecisionContinuation(node);
