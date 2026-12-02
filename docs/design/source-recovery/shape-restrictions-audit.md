@@ -8359,3 +8359,20 @@ in this path require expression construction ownership. The compiled repeated
 allocation case observes two references to one object. An active TDZ route
 still reaches the catch observer. The guarded and skipped cases check both
 branches through different receiver and fault combinations.
+
+## 2026-12-02 switch 的直接未匹配续接
+
+switch 的普通路径已经证明未匹配边、匹配至续接和 case 正文至续接。树构建在
+最后一个测试未匹配后直接进入 switch 续接、且实际存在并行复制时，使用最后的
+default 执行同一边调度。匹配至续接仍由 kMatchBreak 退出，已有正文至续接
+由 kBreak 退出，贯穿必须另有既有 case 正文消耗。普通函数树及独立树流核对
+新增 default 的唯一位置、作用域、准确边标识、写入顺序和每个槽。公共续接
+本身保持共享，已有 default 继续拥有自己的正文。
+
+复用现有控制、求值、边和复制范围索引，决策分派扫描中检查每条原始边常数次，
+每次新增语法节点都由原树配额计入。没有图重建、图复制、额外索引或重试。
+已验证原生 switch、可选与空值组合、多个 switch、实际贯穿、已有 default、
+独立前驱共享的续接、抛错中断和不匹配的类型。反例分别删除或外提复制，
+以及删除最后一个匹配分支的 break。测试未匹配到下一测试、途中存在未归属复制
+的走廊或匹配到有多个入口的 case 需要独立放置证明，保持既有拒绝条件。
+异常路由的 switch 归属仍待单独证明。

@@ -1,0 +1,28 @@
+{
+  "compiler": "DevEco Studio es2abc",
+  "bytecode_version": "24.0.0.0",
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "options": [
+    "--module",
+    "--merge-abc",
+    "--target-api-version=12",
+    "--target-api-sub-version=beta1",
+    "--source-file=implicit_default.js"
+  ],
+  "source": {
+    "path": "implicit_default.js",
+    "sha256": "e458322201485989898d5599ac6bf4e1a1bed661d888d4733bd30058e75a28de"
+  },
+  "outputs": [
+    {
+      "opt_level": 0,
+      "path": "implicit_default-o0.abc",
+      "sha256": "524c96bddb139d9b885fdaf718de74828b59213b93960befc065a69c74678b96"
+    },
+    {
+      "opt_level": 2,
+      "path": "implicit_default-o2.abc",
+      "sha256": "00b36dfaa9f00b79a3b9187986f785c33970e32ea91350c021dd407f11a30ba0"
+    }
+  ]
+}

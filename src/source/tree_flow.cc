@@ -704,7 +704,8 @@ class FlowCheck {
         std::get_if<SwitchStmt>(&tree_.statements[statement.value].statement);
     Require(syntax, Error::kPlacement);
     const auto& clauses = sequences_.Block(syntax->body);
-    Require(clauses.child_count == region.clause_count, Error::kSequence);
+    Require(clauses.child_count >= region.clause_count, Error::kSequence);
+    std::optional<analysis::EdgeId> default_exit;
     switch_statements_[index] = statement;
     for (std::uint32_t c = 0; c < region.clause_count; ++c) {
       budget_.Step();
@@ -732,7 +733,9 @@ class FlowCheck {
         // Direct exits execute the matched edge program in their case body.
         std::uint32_t empty = 0;
         if (!expected.entry_break) edges_->Consume(t.match, BlockStmt{}, empty);
-        edges_->Consume(t.miss, BlockStmt{}, empty);
+        if (region.follow == graph_.edges[t.miss.value].target && edges_->HasCopies(t.miss))
+          default_exit = t.miss;
+        else edges_->Consume(t.miss, BlockStmt{}, empty);
         const auto& cmp = SwitchComparison(tree_, *clause);
         (void)cmp;
       }
@@ -765,6 +768,23 @@ class FlowCheck {
           proof.blocks[next.value]->clause)
         break;
       at = next;
+    }
+    // Matched arms still terminate or fall through only to their proved
+    // successor case. The optional last clause owns the sole direct miss.
+    Require(clauses.child_count == region.clause_count + default_exit.has_value(),
+        Error::kSequence);
+    if (default_exit) {
+      const auto id = sequences_.Child(clauses.first_child + region.clause_count);
+      const auto& statement = tree_.statements[id.value];
+      const auto* clause = std::get_if<SwitchCaseStmt>(&statement.statement);
+      Require(clause && !clause->condition &&
+              statement.origin == tree_.statements[syntax->body.value].origin, Error::kPlacement);
+      const auto& body = sequences_.Block(clause->body);
+      Require(tree_.scopes[body.scope.value].parent == clauses.scope &&
+              tree_.statements[clause->body.value].origin == statement.origin, Error::kPlacement);
+      std::uint32_t offset = 0;
+      edges_->Consume(*default_exit, body, offset);
+      Require(offset == body.child_count, Error::kSequence);
     }
   }
   analysis::WorkBlockId SourceBlock(const ControlNode& node) const {
