@@ -5,6 +5,7 @@
 #include "completion_values.h"
 #include <algorithm>
 #include <bit>
+#include <deque>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -342,7 +343,7 @@ template<bool Outcomes> class Relation {
       CompletionRelationBudget budget,CloseOutcomeQuery query={},
       const CompletionRelationInputs* shared = nullptr)
       : flow_(flow),ssa_(ssa),entries_(entries),arena_(budget.resources),raw_(body,arena_),
-        values_(arena_,ssa.Values().size()),
+        values_(std::in_place,arena_,ssa.Values().size()),
         exits_(detail::CompletionLess<CompletionExit>{&arena_},arena_.Resource()),
         seen_(detail::CompletionLess<State>{&arena_},arena_.Resource()),
         queue_(arena_.Resource()),leaving_(detail::CompletionLess<Leaving>{&arena_},arena_.Resource()),
@@ -433,7 +434,7 @@ template<bool Outcomes> class Relation {
     for(std::size_t i=0;i<expected.leaving.size();++i) {
       arena_.Step();if(expected.leaving[i]!=supplied.leaving[i]) Fail(CompletionRelationError::kCorrespondence);
     }
-    return {arena_.Peak(),seen_.size(),arena_.Work()};
+    return {arena_.Peak(),state_count_,arena_.Work()};
   }
   Result Run(bool reverse) {
     try { return RunImpl(reverse); }
@@ -443,30 +444,61 @@ template<bool Outcomes> class Relation {
     }
   }
   Result RunImpl(bool reverse) {
-    for(std::uint32_t e=0;e<entries_.size();++e) {
+    // No transition changes its original entry. Keep output correlations
+    // and the single cumulative state/work limits, but release explored
+    // states and dynamic SSA environments before solving the next entry.
+    for (std::uint32_t ordinal = 0; ordinal < entries_.size(); ++ordinal) {
+      const auto e = reverse ? static_cast<std::uint32_t>(entries_.size() - 1) - ordinal : ordinal;
       arena_.Step();current_=e;
       auto root=std::uint32_t{0};const auto& entry=entries_[e];
       if(const auto* id=std::get_if<SsaValueId>(&entry.pending.payload)) {
         auto v=index_->fallback_[id->value];const auto canonical=std::get_if<SsaValueId>(&v.payload);
         const auto base=canonical?*canonical:*id;v.payload=entry.pending.payload;
-        root=values_.Set(root,base,v);root=values_.Set(root,*id,v);
+        root=values_->Set(root,base,v);root=values_->Set(root,*id,v);
       }
       if(entry.binding) {
         auto value=index_->fallback_[entry.binding->value];
         const auto* canonical=std::get_if<SsaValueId>(&value.payload);
         const auto base=canonical?*canonical:*entry.binding;
         value.payload=entry.pending.payload;
-        root=values_.Set(root,base,value);root=values_.Set(root,*entry.binding,value);
+        root=values_->Set(root,base,value);root=values_->Set(root,*entry.binding,value);
       }
       const auto arc=Edge(CompletionExit{entry.edge});
       State initial{arc.first,e,root};
       if constexpr(Outcomes) ObserveGuardBypass(initial,CompletionExit{entry.edge});
       Arrive(initial,arc.second);
+      VisitQueue(reverse);
+      if (ordinal + 1 == entries_.size()) continue;
+      arena_.Step(seen_.size());
+      seen_.clear();
+      values_->Clear();
     }
-    std::size_t cursor=0;
-    while(reverse ? !queue_.empty() : cursor<queue_.size()) {
-      arena_.Step();auto state=reverse?queue_.back():queue_[cursor++];
-      if(reverse) queue_.pop_back();current_=state.entry;
+    // Results retain original SSA IDs and payloads, never trie or State IDs.
+    // Release the last entry's solver scratch before materializing its rows.
+    seen_.clear();
+    values_.reset();
+    Result result;
+    Reserve(result.arrivals,entries_.size());Reserve(result.leaving,leaving_.size());
+    for(std::uint32_t e=0;e<entries_.size();++e) result.arrivals.push_back({e,entries_[e].pending});
+    result.leaving.assign(leaving_.begin(),leaving_.end());
+    if constexpr(Outcomes) {
+      Reserve(result.comparisons,comparisons_.size());
+      result.comparisons.assign(comparisons_.begin(),comparisons_.end());
+      Reserve(result.catch_payloads,catch_payloads_.size());
+      result.catch_payloads.assign(catch_payloads_.begin(),catch_payloads_.end());
+      Reserve(result.events,events_.size());
+      for(const auto& [node,fact]:events_){arena_.Step();result.events.push_back(fact);}
+    }
+    result.peak_bytes=arena_.Peak();result.states=state_count_;result.work=arena_.Work();
+    return result;
+  }
+ private:
+  void VisitQueue(bool reverse) {
+    while (!queue_.empty()) {
+      arena_.Step();
+      auto state = *(reverse ? queue_.back() : queue_.front());
+      if (reverse) queue_.pop_back(); else queue_.pop_front();
+      current_ = state.entry;
       const auto node=*index_->raw_to_flow_[state.node];
       const auto& original=flow_.nodes[node.value];
       const auto& op=flow_.instructions[original.instruction.value].operation;
@@ -483,7 +515,7 @@ template<bool Outcomes> class Relation {
             if(query_.call==*index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kReturnResult;
             if(query_.await==index_->raw_to_flow_[original.instruction.value*kPhases])value.observed=ObservedValue::kAwaitedResult;
           }
-          state.environment=values_.Set(state.environment,*write,value);
+          state.environment=values_->Set(state.environment,*write,value);
         }
       }
       std::optional<bool> branch;
@@ -561,22 +593,7 @@ template<bool Outcomes> class Relation {
         }
       }
     }
-    Result result;
-    Reserve(result.arrivals,entries_.size());Reserve(result.leaving,leaving_.size());
-    for(std::uint32_t e=0;e<entries_.size();++e) result.arrivals.push_back({e,entries_[e].pending});
-    result.leaving.assign(leaving_.begin(),leaving_.end());
-    if constexpr(Outcomes) {
-      Reserve(result.comparisons,comparisons_.size());
-      result.comparisons.assign(comparisons_.begin(),comparisons_.end());
-      Reserve(result.catch_payloads,catch_payloads_.size());
-      result.catch_payloads.assign(catch_payloads_.begin(),catch_payloads_.end());
-      Reserve(result.events,events_.size());
-      for(const auto& [node,fact]:events_){arena_.Step();result.events.push_back(fact);}
-    }
-    result.peak_bytes=arena_.Peak();result.states=seen_.size();result.work=arena_.Work();
-    return result;
   }
- private:
   template<class T> void Reserve(std::vector<T>& out,std::size_t size) {
     if(size>arena_.Available()/sizeof(T)) Fail(CompletionRelationError::kResourceLimit);
     arena_.Retain(size*sizeof(T));out.reserve(size);
@@ -640,10 +657,10 @@ template<bool Outcomes> class Relation {
   }
   Value Get(SsaValueId v,std::uint32_t root) {
     arena_.Step();if(v.value>=index_->fallback_.size()) Fail(CompletionRelationError::kPayload,{},v);
-    if(auto value=values_.Get(root,v)) return *value;
+    if(auto value=values_->Get(root,v)) return *value;
     const auto fallback=index_->fallback_[v.value];
     if(const auto* base=std::get_if<SsaValueId>(&fallback.payload))
-      if(auto value=values_.Get(root,*base)) return *value;
+      if(auto value=values_->Get(root,*base)) return *value;
     return fallback;
   }
   Value Scalar(const ScalarValue& value,InstructionId instruction,std::uint32_t root) {
@@ -999,7 +1016,7 @@ template<bool Outcomes> class Relation {
            at->key.source == first.source && at->key.successor == first.successor; ++at) {
         arena_.Step();
         ++covered;
-        root = values_.Set(root, at->key.phi, Get(at->value, state.environment));
+        root = values_->Set(root, at->key.phi, Get(at->value, state.environment));
       }
       if (covered != expected) Fail(CompletionRelationError::kPhi, target);
     }
@@ -1016,31 +1033,33 @@ template<bool Outcomes> class Relation {
         payload.non_hole=fact!=catch_payloads_.end() && fact->entry==target &&
             fact->domain==CatchPayloadDomain::kNonHole;
       }
-      root=values_.Set(root,*write,payload);
+      root=values_->Set(root,*write,payload);
     }
     State next{index_->flow_to_raw_[target.value],state.entry,root,state.trace};
     const auto position = seen_.lower_bound(next);
     if (position != seen_.end() && *position == next) return;
-    if(seen_.size()>=limit_) Fail(CompletionRelationError::kResourceLimit,target);
-    seen_.emplace_hint(position, next);
-    queue_.push_back(next);
+    if (state_count_ >= limit_) Fail(CompletionRelationError::kResourceLimit,target);
+    ++state_count_;
+    const auto added = seen_.emplace_hint(position, next);
+    queue_.push_back(&*added);
   }
   const ExceptionFlow& flow_;const ExceptionSsa& ssa_;
   std::span<const CompletionEntry> entries_;
-  RawEventArena arena_;RawEventGraph raw_;detail::BasicCompletionValues<Value> values_;
+  RawEventArena arena_;RawEventGraph raw_;std::optional<detail::BasicCompletionValues<Value>> values_;
   std::span<const RawEventNode> nodes_;
   std::optional<CompletionRelationInputs::Index> owned_index_;
   const CompletionRelationInputs::Index* index_ = nullptr;
   std::pmr::set<CompletionExit,detail::CompletionLess<CompletionExit>> exits_;
   std::pmr::set<State,detail::CompletionLess<State>> seen_;
-  std::pmr::vector<State> queue_;
+  // The frontier borrows stable states from the current entry's visited set.
+  std::pmr::deque<const State*> queue_;
   std::pmr::set<Leaving,detail::CompletionLess<Leaving>> leaving_;
   std::pmr::set<NonThrowingComparison,detail::CompletionLess<NonThrowingComparison>> comparisons_;
   std::pmr::vector<CatchPayloadFact> owned_payloads_;
   std::span<const CatchPayloadFact> catch_payloads_;
   std::pmr::map<ExceptionNodeId,CloseEventFact,detail::CompletionLess<ExceptionNodeId>> events_;
   CloseOutcomeQuery query_;
-  std::size_t limit_=0;
+  std::size_t limit_=0, state_count_=0;
   std::uint64_t work_limit_=0;
   std::optional<std::uint32_t> current_;
 };

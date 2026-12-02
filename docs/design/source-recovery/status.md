@@ -5,6 +5,40 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 关闭关系逐入口释放临时状态（2026-12-03）
+
+- `RdbTaskPool.updateGridLayoutPositionBatch`（3214807）在原关闭关系中有
+  307 个入边和 2 个物理退出。留给该求解器 8,416,686 字节，旧版到第 171
+  个入口附近实际分配失败。此时只建出 23,675 个状态，低于原 222,200
+  状态上限。旧前沿保留已消费项，又为每个已记录状态保存一次完整副本。
+- 关系已持有的状态键包含原始入口，转移从不改变该键。工作队列借用已访问
+  集合中的稳定状态。正序求解和反序独立验证各自逐入口处理，复用原有邻接、
+  原始事件和 SSA 索引，释放已完成入口的动态环境和访问状态，最后在组装
+  结果之前释放剩余临时存储。结果仍保留每个原始入边、退出及原始或替代的
+  异常载荷。整次查询仍共用累计状态和工作量上限，方法资源和时间上限保持原值。
+- 固定手工字节码夹具覆盖 200/201/400/800 个实际抛出边共享关闭后缀，
+  检查两种异常优先级、每个入口的载荷、反向重证、篡改拒绝和累计限制。
+  800 个入口的状态保持 12,800 个，求解峰值最高从 4,956,792 降到
+  679,544 字节，工作单位最高从 1,012,709 降到 521,144。真实共享关闭
+  关系的探针完成 43,287 个状态、614 条退出记录，临时峰值 107,840 字节。
+  10 项正式 CTest 通过，含编译产物的关闭关系与源码对照。
+- 与 `09829095` 精确 Release 对照，8 worker 检查四个 ABC
+  共 6,569 条，状态、诊断、6,501 份已发布源码和两类位置映射逐字节一致。
+  仓内完整包用时 60.791 → 59.923 秒，RSS 316,047,360 → 306,315,264
+  字节。目标加七条结构记录解释全部阶段次数变化，因通过首个拒绝而进入
+  后续关闭和控制验证。四包峰值 306,315,264 字节。
+- 3210827 仍为树阶段内存拒绝，仓内包仍为 5,690 完整、29 拒绝、1 部分、
+  11 仅结构。独立探针另证实默认参数残差重建能释放已销毁的原工作副本，
+  并让第二阶段的独立关闭验证通过，下一道拒绝来自异常控制准备。这部分
+  生命周期改动还在验证，继续按同一条记录处理。
+
+[原内存拒绝](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/trace-relation.log) ·
+[实样求解](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/trace-final-credit.log) ·
+[固定旧基线](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/completion-relation-tests-baseline.log) ·
+[四包及选区](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-entrywise-09829095/summary.json) ·
+[仓内位置](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-entrywise-09829095/page-positions.json) ·
+[定向 CTest](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-entrywise-09829095/root-ctest.log)
+
 ## 外部 f1075/66909 · 计算字段内保留分支选择（2026-12-03）
 
 - `CppBridgeUtils.resolveBorderEdgeProps`（67434）在 PC 161 分配对象。

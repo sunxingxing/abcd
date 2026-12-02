@@ -9219,6 +9219,30 @@ Set and calls the inherited setter. Try-protected spread with a selected
 field currently needs the separate phased native interval proof; the normal
 ownership result does not discharge handler visibility or dispatch.
 
+### Solver state lifetime across completion entries (2026-12-03)
+
+A closing handler can have hundreds of incoming exceptions with distinct
+payloads but share the same suffix. The completion solver keys each state
+by its original entry. Its transitions preserve that key. A common
+worklist used to retain the explored states and persistent SSA
+environments of all those disjoint queries at once.
+
+The solver now shares the existing raw-event and SSA indexes across
+entries and keeps only one entry's visited states and dynamic environment
+interning. The worklist borrows the visited set's stable states. Publication
+retains each original entry, exact exit and original or replacing exception
+payload. It drops the final scratch before reserving the result rows.
+State and work limits remain cumulative across the query. The verifier
+runs the opposite entry order and the opposite frontier order against the
+original facts.
+
+A raw-bytecode fixture exercises shared close suffixes, both exception
+priorities, mutated entry-to-payload correlation and whole-query limits at
+200, 201, 400 and 800 incoming edges. The RdbTaskPool example has 307
+incoming edges and distinct original exceptions. It reaches a later
+control-stage memory refusal after this repair and the independent file
+storage lifetime experiments.
+
 ### Branch-local keep in a native computed field (2026-12-03)
 
 An inner choice can feed a nullish test and one unchanged incoming edge
