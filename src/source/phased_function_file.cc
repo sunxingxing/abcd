@@ -444,9 +444,16 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // These discovery flags grant no rest syntax or permission to suppress
     // the signature, operand, or ABI verification.
     if (context.Length() < frame.parameters && !legacy_rest && !forwarding_frame) {
+      // Decode and normalization prepaid all three current body arenas.
+      const auto supplied_body = body.instructions.capacity() * sizeof(abc::BodyInstruction) +
+          body.tries.capacity() * sizeof(abc::TryRegion) +
+          body.handlers.capacity() * sizeof(abc::CatchHandler);
       parameter_defaults = Take<std::shared_ptr<const PhasedParameterDefaults>>(
           PhasedParameterDefaults::Build(std::move(phases), std::move(body), frame,
                                         context.Length(), left));
+      // The native protocol owns its immutable body snapshot. When the
+      // certificate uses that input, Build has destroyed the supplied copy.
+      if (!parameter_defaults->body_) left.bytes += supplied_body;
       admit(parameter_defaults->AllocatedBytes()); step(parameter_defaults->Work());
       auto residual = Take<PhasedParameterResidual>(parameter_defaults->Residual(left));
       admit(residual.allocated_bytes); step(residual.work); body = std::move(residual.body);

@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 默认参数工作体与证书的持有量（2026-12-03）
+
+- 原默认参数证书继续计入已经退出的证明临时索引。对已持有迭代器原体的
+  证书，构建还销毁了供参的工作体，文件阶段却保留其数组扣账。本次明确在
+  进入证书分配前计入全部实际持有的数组和工作，在销毁已预付的工作体后
+  归还相应容量。正常和并发归一化的当前工作体都沿用原三数组容量账本。
+  原体、签名、参数残差、异常对应与独立重证路径继续使用原有所有者。
+- `RdbTaskPool` 方法 3214807 的实样探针中，证书实际持有 464 字节，
+  旧扣账 573,390 字节。释放工作体 538,656 字节，两处合计退回
+  1,111,582 字节，残差阶段可用量 9,665,645 → 10,777,227 字节。
+  两轮关闭验证完整通过，仍停在第二次异常控制准备。当前控制探针另确认
+  残差投影退出实际持有 1,148,191 字节，旧累计扣账 4,676,741 字节。
+  投影和骨架的后续生命周期将在同一条记录验证。
+- 10 项直接 CTest 通过，覆盖 200/201/400/800 个默认值、迭代器签名、
+  省略默认值及边界。两个旧 ISA 脚本用本次 Release 路径、8 worker 和
+  调试清单重跑，全部通过，原行为断言保持。
+- 与 `dcbdc130` 精确 Release 对照，8 worker 四包 6,569 条状态一致，
+  6,501 份源码及两类位置映射逐字节相同。仓内包 59.923 → 60.414 秒，
+  RSS 306,315,264 → 309,526,528 字节。唯一诊断变化是 `SCBFloatManager`
+  5081953 从 5087746 的模块别名内存拒绝推进到 5090999 的字面量内存拒绝。
+  两个相关记录加六条结构记录的匹配选区复现唯一诊断变化和全部阶段计数变化。
+  两条仍拒绝，仓内包仍为 5,690 完整、29 拒绝、1 部分、11 仅结构。
+
+[实样容量探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/retained-defaults-revised.log) ·
+[四包源码对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-default-retention-dcbdc130/summary.json) ·
+[诊断及计数归因](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-default-retention-dcbdc130/diagnostic-attribution.json) ·
+[仓内位置对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-default-retention-dcbdc130/page-positions.json) ·
+[固定 CTest](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-default-retention-dcbdc130/root-ctest.log) ·
+[旧 ISA 脚本对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-default-retention-dcbdc130/legacy-isa-adapted.log)
+
 ## 仓内 3210827 · 关闭关系逐入口释放临时状态（2026-12-03）
 
 - `RdbTaskPool.updateGridLayoutPositionBatch`（3214807）在原关闭关系中有
@@ -29,8 +59,8 @@
   后续关闭和控制验证。四包峰值 306,315,264 字节。
 - 3210827 仍为树阶段内存拒绝，仓内包仍为 5,690 完整、29 拒绝、1 部分、
   11 仅结构。独立探针另证实默认参数残差重建能释放已销毁的原工作副本，
-  并让第二阶段的独立关闭验证通过，下一道拒绝来自异常控制准备。这部分
-  生命周期改动还在验证，继续按同一条记录处理。
+  并让第二阶段的独立关闭验证通过，下一道拒绝来自异常控制准备。
+  默认参数修复的后续验证见本节之前的条目。
 
 [原内存拒绝](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/trace-relation.log) ·
 [实样求解](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/trace-final-credit.log) ·
