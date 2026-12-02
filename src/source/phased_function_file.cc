@@ -198,10 +198,14 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::optional<abc::CodeOffset> generator_method_entry;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
-      const auto* proven = private_class->ConstructorInitializer(method.offset);
-      Require(proven && context.Callable() == CallableKind::kBaseConstructor &&
-          class_method->InstanceInitializer() == proven->slot &&
-          ApplyBaseInstanceInitialization(body, *proven), Error::kInitializer);
+      const auto* initializer = private_class->ConstructorInitializer(method.offset);
+      const auto slot = class_method->InstanceInitializer();
+      Require(initializer && slot, Error::kInitializer);
+      const auto projected = ProjectPrivateInstanceInitialization(body, *initializer, context.Callable(), *slot, left);
+      if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) {
+        throw *error == InstanceInitializationError::kResourceLimit ? Error::kResourceLimit :
+            *error == InstanceInitializationError::kWorkLimit ? Error::kWorkLimit : Error::kInitializer;
+      }
     }
     const bool native_generator = IsGeneratorCallable(context.Callable());
     // A class buffer's ordinary function remains an ordinary public callable.

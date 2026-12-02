@@ -137,7 +137,7 @@ class ClassPrivateInstallation {
   analysis::OpId Creation() const { return creation_; }
   analysis::OpId Store() const { return store_; }
   analysis::OpId Installation() const { return installation_; }
-  const BaseInitializationCall* ConstructorInitializer(abc::EntityOffset method) const {
+  const PrivateConstructorInitialization* ConstructorInitializer(abc::EntityOffset method) const {
     return method == constructor_ ? &constructor_initializer_ : nullptr;
   }
   const std::optional<analysis::PrivateNameWindow>& FieldWindow() const { return window_; }
@@ -152,7 +152,7 @@ class ClassPrivateInstallation {
   analysis::OpId creation_, store_, installation_;
   std::optional<analysis::PrivateNameWindow> window_;
   abc::EntityOffset constructor_;
-  BaseInitializationCall constructor_initializer_{};
+  PrivateConstructorInitialization constructor_initializer_{};
   std::uint64_t work_ = 0;
 };
 struct ClassPrivateInstallations {

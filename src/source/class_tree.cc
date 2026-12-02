@@ -944,7 +944,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     // checked independently. VM resource failures are excluded by the
     // source contract, but coercion, heap observations and user code are not.
     const auto check_private_field_order = [&](const analysis::ValueProgram& graph) {
-      const auto* call = private_class ? private_class->ConstructorInitializer(tree.creation.target) : nullptr;
+      const auto* initializer = private_class ? private_class->ConstructorInitializer(tree.creation.target) : nullptr;
+      const auto* call = initializer ? std::get_if<BaseInitializationCall>(initializer) : nullptr;
       if (!call || !call->needs_private_field_order) return;
       using namespace analysis;
       for (const auto& effect : graph.ops) {

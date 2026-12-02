@@ -13,6 +13,7 @@
 #include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/environment_flow.h"
+#include "abcd/source/source_tree.h"
 #include "../analysis/register_value_rule.h"
 #include "flow_cycles.h"
 #include "tree_checks.h"
@@ -397,6 +398,18 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
   if (const auto error = CheckInitializerResultUses(body, calls, check)) return *error;
   for (const auto call : calls) { Erase(code[call - 1]); Erase(code[call]); }
   return calls.size();
+}
+std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceInitialization(
+    abc::MethodBody& body, const PrivateConstructorInitialization& initializer, CallableKind callable,
+    analysis::LexicalSlot slot, analysis::SemanticBudget budget) {
+  if (const auto* base = std::get_if<BaseInitializationCall>(&initializer)) {
+    if (callable != CallableKind::kBaseConstructor || slot != base->slot ||
+        !ApplyBaseInstanceInitialization(body, *base)) return Error::kCall;
+    return std::size_t{1};
+  }
+  if (callable != CallableKind::kDerivedConstructor || slot != std::get<DerivedInitializerSlot>(initializer).slot)
+    return Error::kCall;
+  return ProjectDerivedInstanceInitialization(body, slot, budget);
 }
 static std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInitializer(
     const abc::MethodBody& body, const abc::FrameLayout& frame, std::optional<analysis::LexicalSlot> slot,

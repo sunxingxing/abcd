@@ -33,17 +33,17 @@ struct ClassPrivateInstallationAccess {
 
 struct PrivateClassSignatureAccess {
   static PrivateClassSignature Seal(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
-      const PrivateNamePreparation& site, abc::MethodPosition position, const abc::FrameLayout& frame,
-      BaseInitializationCall call) {
+      abc::CodeOffset class_site, analysis::ClassCreation creation, abc::MethodPosition position,
+      const abc::FrameLayout& frame, PrivateConstructorInitialization initializer) {
     PrivateClassSignature result;
     result.identity_ = identity;
     result.creator_ = creator;
     result.target_ = target;
-    result.class_site_ = site.class_site;
+    result.class_site_ = class_site;
     result.constructor_ = position;
-    result.creation_ = *site.base_class;
+    result.creation_ = creation;
     result.frame_ = frame;
-    result.call_ = call;
+    result.initializer_ = initializer;
     return result;
   }
 };
@@ -77,6 +77,10 @@ struct PrivateMethodBody {
   analysis::SemanticBudget remaining;
   abc::MethodPosition position;
 };
+struct PrivateMethodFrame {
+  abc::FrameLayout frame;
+  abc::FunctionKind kind;
+};
 
 std::optional<abc::MethodPosition> ResolvePrivateMethod(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const abc::MethodInfo& creator,
@@ -91,10 +95,9 @@ std::optional<abc::MethodPosition> ResolvePrivateMethod(const corpus::AbcFile& f
   return position;
 }
 
-std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& file,
+std::optional<PrivateMethodFrame> ReadPrivateMethodFrame(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index,
-    abc::MethodPosition position, analysis::SemanticBudget budget) {
-  const auto& method = index.methods[position.value];
+    const abc::MethodInfo& method, analysis::SemanticBudget budget) {
   const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
   const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
   if (!flags || flags->sendable) return {};
@@ -105,6 +108,15 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
       abc::DecodeCallFlags(type->value));
   const auto* frame = std::get_if<abc::FrameLayout>(&framed);
   if (!frame || !frame->this_value) return {};
+  return PrivateMethodFrame{*frame, flags->kind};
+}
+
+std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index,
+    abc::MethodPosition position, analysis::SemanticBudget budget) {
+  const auto& method = index.methods[position.value];
+  const auto frame = ReadPrivateMethodFrame(file, header, index, method, budget);
+  if (!frame) return {};
   auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, {budget.bytes});
   auto* body = std::get_if<abc::MethodBody>(&decoded);
   if (!body) return {};
@@ -113,7 +125,7 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
     checked.Admit(body->instructions.capacity(), sizeof(abc::BodyInstruction));
     checked.Admit(body->tries.capacity(), sizeof(abc::TryRegion));
     checked.Admit(body->handlers.capacity(), sizeof(abc::CatchHandler));
-    return PrivateMethodBody{std::move(*body), *frame, flags->kind, checked.Remaining(), position};
+    return PrivateMethodBody{std::move(*body), frame->frame, frame->kind, checked.Remaining(), position};
   } catch (const TreeStructureError&) {
     // Failure to retain optional field evidence cannot invalidate the prefix.
     return {};
@@ -154,7 +166,7 @@ std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::A
     if (proof != captured.end() && proof->constructor == *target) {
       if (proof->call.slot != site.retained_member->slot) return {};
       return PrivateInitializerCall{proof->call.pc, PrivateClassSignatureAccess::Seal(identity, creator.offset,
-          index.methods[target->value].offset, site, *target, proof->frame, proof->call)};
+          index.methods[target->value].offset, site.class_site, *site.base_class, *target, proof->frame, proof->call)};
     }
   }
   const auto method = ReadPrivateMethodBody(file, header, index, *target, budget);
@@ -170,8 +182,42 @@ std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::A
   PrivateInitializerCall result{call->pc, {}};
   if (complete || method->frame.parameters == site.base_class->length)
     result.signature = PrivateClassSignatureAccess::Seal(identity, creator.offset,
-        index.methods[method->position.value].offset, site, method->position, method->frame, *call);
+        index.methods[method->position.value].offset, site.class_site, *site.base_class,
+        method->position, method->frame, *call);
   return result;
+}
+
+std::optional<PrivateClassSignature> ReadPrivateClassSignature(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const abc::MethodInfo& creator, const abc::FrameLayout& creator_frame, const CleanupBody& cleanup,
+    const PrivateNamePreparation& site, RouteInputIdentity identity, TreeCheckBudget& checked,
+    std::span<const CapturedBaseInitializer> captured = {}) {
+  if (site.base_class) {
+    auto proved = ReadPrivateInitializerCall(file, header, index, lookup, creator, site, identity,
+        checked.Remaining(), PrivateConstructorRead::kCompleteClass, captured);
+    return proved ? std::move(proved->signature) : std::nullopt;
+  }
+  if (!site.retained_member) return {};
+  const auto& code = cleanup.Original().instructions;
+  const auto work = std::bit_width(code.size()) + 1;
+  if (work > checked.Remaining().work) return {};
+  checked.Step(work);
+  const auto at = std::ranges::lower_bound(code, site.class_site, {}, &abc::BodyInstruction::offset);
+  if (at == code.end() || at->offset != site.class_site) return {};
+  const auto lifted = analysis::LiftSemanticInstruction(*at, header.profile, creator_frame.registers, &creator_frame);
+  const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
+  const auto* creation = operation ? std::get_if<analysis::ClassCreation>(&operation->operation) : nullptr;
+  if (!creation || creation->kind != abc::ClassKind::kOrdinary) return {};
+  const auto target = ResolvePrivateMethod(file, header, index, lookup, creator, creation->constructor);
+  if (!target) return {};
+  const auto& method = index.methods[target->value];
+  const auto frame = ReadPrivateMethodFrame(file, header, index, method, checked.Remaining());
+  if (!frame || (frame->kind != abc::FunctionKind::kBaseConstructor && frame->kind != abc::FunctionKind::kNone) ||
+      frame->frame.parameters < creation->length) return {};
+  // A missing original Hole fact is only a proposal. The working class must
+  // verify a language-valued heritage before the constructor owns this slot.
+  return PrivateClassSignatureAccess::Seal(identity, creator.offset, method.offset, site.class_site, *creation,
+      *target, frame->frame, DerivedInitializerSlot{site.retained_member->slot});
 }
 
 // The cleanup proof already owns the original handler topology. Keep a
@@ -431,10 +477,11 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       if (callable != CallableKind::kBaseConstructor && callable != CallableKind::kDerivedConstructor)
         return FunctionFileFailure{InstanceInitializationError::kCall};
       if (private_class) {
-        const auto* proven = private_class->ConstructorInitializer(method.offset);
-        if (!proven || callable != CallableKind::kBaseConstructor ||
-            proven->slot != *context->InstanceInitializer() || !ApplyBaseInstanceInitialization(body, *proven))
-          return FunctionFileFailure{InstanceInitializationError::kCall};
+        const auto* initializer = private_class->ConstructorInitializer(method.offset);
+        if (!initializer) return FunctionFileFailure{InstanceInitializationError::kCall};
+        const auto result = ProjectPrivateInstanceInitialization(body, *initializer, callable,
+            *context->InstanceInitializer(), {bytes, budget.work});
+        if (const auto* error = std::get_if<InstanceInitializationError>(&result)) return FunctionFileFailure{*error};
       } else {
         const auto projected = callable == CallableKind::kBaseConstructor
             ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work}, header.profile)
@@ -508,13 +555,12 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
         if (consider_full_entry) {
           if (!bound || !candidate.retained_member || !window->fields || window->methods || window->instance_brand)
             return std::nullopt;
-          // Once the shared raw proof cannot bind the constructor, the full
-          // route would reread this same entry for its prefix. Keep the
-          // verified signature and field window for the eventual value graph.
-          auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, candidate,
-              identity, checked.Remaining(), PrivateConstructorRead::kCompleteClass, captured_initializers);
-          if (!call || !call->signature) return std::nullopt;
-          entry_input.push_back({candidate.installation, std::move(*call->signature), *window});
+          // Carry the creator's constructor binding and private field window
+          // to the working class, which owns the final callable-kind check.
+          auto signature = ReadPrivateClassSignature(file, header, index, *lookup, method, frame,
+              *cleanup, candidate, identity, checked, captured_initializers);
+          if (!signature) return std::nullopt;
+          entry_input.push_back({candidate.installation, std::move(*signature), *window});
         }
         if (bound) installations.push_back({candidate.installation, candidate.creation});
       }
@@ -704,13 +750,13 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       if (!installation || !creation || !store) return Error::kInput;
       std::optional<PrivateEntryInput> standalone;
       if (entry_input.empty()) {
-        const auto call = ReadPrivateInitializerCall(file, header, index, lookup, method, site,
-            input.Identity(), checked.Remaining(), PrivateConstructorRead::kCompleteClass);
-        if (!call || !call->signature) return Error::kInput;
+        auto signature = ReadPrivateClassSignature(file, header, index, lookup, method, function.frame,
+            *function.cleanup, site, input.Identity(), checked);
+        if (!signature) return Error::kInput;
         checked.Step(1 + site.direct_domains.size());
         const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site, checked.Remaining());
         if (!window) return Error::kInput;
-        standalone.emplace(site.installation, *call->signature, *window);
+        standalone.emplace(site.installation, std::move(*signature), *window);
       }
       const auto& raw = standalone ? *standalone : entry_input[i];
       if (raw.installation != site.installation || raw.signature.ClassSite() != site.class_site ||

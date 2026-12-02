@@ -755,6 +755,80 @@ console.log(JSON.stringify(await Promise.all(files.map(evaluate))));
             assert traces == [expected[name], expected[name]], (name, level, traces)
 
 
+def check_derived_private_constructor(work):
+    template = """class Query extends globalThis.QueryBase {
+  static DefaultLimit = 500;
+  #limit = globalThis.initializeLimit();
+  #order;
+  constructor(options) {
+    super(options);
+    ASSIGN
+  }
+  value() { return [this.host, this.#limit, this.#order]; }
+}
+export { Query as default };
+"""
+    assignments = """this.#limit = options.limit ?? Query.DefaultLimit;
+    this.#order = options.order ?? 0;"""
+    runner = """import {pathToFileURL} from 'node:url';
+const trace = [];
+const marker = {};
+let failed, alternate, limit, order;
+const record = (name, value) => {
+  trace.push(name);
+  if (failed === name) throw marker;
+  return value;
+};
+globalThis.QueryBase = class {
+  constructor(options) {
+    this.host = record('super', options.host);
+    if (alternate) return {host: 'substitute'};
+  }
+};
+globalThis.initializeLimit = () => record('initializer', 17);
+const {default: Query} = await import(pathToFileURL(process.argv[1]));
+const results = [];
+for (failed of ['', 'super', 'initializer', 'limit', 'order'])
+  for (alternate of [false, true])
+    for (limit of [undefined, null, 0, 3])
+      for (order of [undefined, 0, 1]) {
+        trace.length = 0;
+        const options = {
+          host: 'original',
+          get limit() { return record('limit', limit); },
+          get order() { return record('order', order); },
+        };
+        try {
+          const value = new Query(options);
+          trace.push(Query.prototype.value.call(value));
+        } catch (error) {
+          if (error !== marker) throw error;
+          trace.push('expected');
+        }
+        results.push([...trace]);
+      }
+console.log(JSON.stringify(results));
+"""
+    for name, body in (("plain", assignments), ("catch", f"try {{ {assignments} }} catch (error) {{ throw error; }}")):
+        original = work / f"derived-{name}.mjs"
+        original.write_text(template.replace("ASSIGN", body), encoding="utf-8")
+        expected = subprocess.check_output(["node", "--input-type=module", "-e", runner, original], timeout=20)
+        for level in (0, 2):
+            output = work / f"derived-{name}-O{level}"
+            abc = output.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic", f"--opt-level={level}",
+                            f"--output={abc}", original], check=True, capture_output=True, timeout=30)
+            subprocess.run([exporter, abc, output, "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            records = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"]
+            record, = (row for row in records if row["source_status"] != 2)
+            assert record["source_complete"] and record["source_language"] == "arkts", record
+            restored = output.with_suffix(".mjs")
+            restored.write_bytes((output / record["source"]).read_bytes())
+            actual = subprocess.check_output(["node", "--input-type=module", "-e", runner, restored], timeout=20)
+            assert actual == expected, (name, level)
+
+
 def check_reused_private_templates(work):
     disassembler = "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
     access = "receiver === undefined ? this.#data : receiver.#data"
@@ -852,6 +926,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_private_constructor_defaults(work)
     check_private_reference_arguments(work)
     check_captured_private_constructor(work)
+    check_derived_private_constructor(work)
     check_reused_private_templates(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"

@@ -345,8 +345,10 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
               ? Error::kFileChanged : Error::kBody;
       return FunctionPrepareFailure{kind, {}, failure.offset};
     }
-    if (private_constructor && !ApplyBaseInstanceInitialization(*body, private_constructor->Initializer()))
-      throw Error::kBody;
+    if (private_constructor) {
+      const auto* initializer = std::get_if<BaseInitializationCall>(&private_constructor->Initializer());
+      if (!initializer || !ApplyBaseInstanceInitialization(*body, *initializer)) throw Error::kBody;
+    }
     // No caller-supplied graph/certificate can bypass this fresh input proof.
     // BuildValueStage currently bounds its constituent work passes separately;
     // whole-method work accounting remains distinct from this shared byte cap.

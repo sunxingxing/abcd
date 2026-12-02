@@ -22,8 +22,9 @@ struct BoundPrivateFieldUse {
   analysis::LexicalAddress address;
   std::optional<analysis::PrivateFieldAction> action;
 };
-// The original initializer-call proof is tied to the unchanged constructor.
-// Keep the result across the prefix cut without retaining a second method body.
+// Keep the original constructor and initializer binding across entry recovery
+// without retaining a second method body. Only the base route carries a call
+// proof into the partial prefix.
 class PrivateClassSignature {
  public:
   abc::CodeOffset ClassSite() const { return class_site_; }
@@ -31,7 +32,7 @@ class PrivateClassSignature {
   const abc::FrameLayout& Frame() const { return frame_; }
   const analysis::ClassCreation& Creation() const { return creation_; }
   abc::EntityOffset ConstructorMethod() const { return target_; }
-  const BaseInitializationCall& Initializer() const { return call_; }
+  const PrivateConstructorInitialization& Initializer() const { return initializer_; }
   bool Matches(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset constructor) const {
     return identity_ == identity && creator_ == creator && target_ == constructor;
   }
@@ -44,7 +45,7 @@ class PrivateClassSignature {
   abc::MethodPosition constructor_;
   analysis::ClassCreation creation_;
   abc::FrameLayout frame_;
-  BaseInitializationCall call_;
+  PrivateConstructorInitialization initializer_;
 };
 struct RecordPrefixGap {
   abc::CodeOffset begin;

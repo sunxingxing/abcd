@@ -5,6 +5,54 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1060 · 派生构造器的私有字段安装（2026-12-03）
+
+- **首个失败和共因。** `TimelineRecordQuery`（57543）的模块入口
+  57793 在 PC 37 有已保持私有的字段名窗口，隐藏初始化器存入该类创建处的
+  捕获槽。旧入口只在原创建的 heritage 被证明为 VM Hole 时绑定构造器，
+  因此在私有名创建处仅发布前缀。派生构造器 57931 已符合现有的
+  `ProjectDerivedInstanceInitialization`，可在 `super` 的成功接收者上
+  执行初始化。SDK O0/O2 的普通和带重抛构造器在旧版触发相同缺口。
+- **证明归属。** 私有安装使用同一原始创建位置、方法身份和字段槽。
+  入口从原指令取得类型化创建点和调用帧，签名只暂存待检查的槽。
+  `ClassTreeContext::ResolveConstructor` 从工作类的 heritage 验证派生
+  callable。普通和分相读取消费同一绑定，基类沿用已有原始调用证书，
+  派生类在读取实际方法时使用原有 `super` 完成、接收者、控制和
+  死累加器证明。部分前缀仍沿用基类证书。失败的全入口仍按已有策略回退。
+- **等价与反例。** 全真实模块的 256 组 Node 轨迹通过，`??` 改成 `||`
+  会改变 48 组。独立类与 namespace 组合的 TS 夹具在 O0/O2 均由部分转完整。
+  普通和带重抛的四个 JS O0/O2 变体通过 480 组对照，进入原私有字段回归。
+  轨迹覆盖替代接收者、`super` 和私有初始化器抛错、后续 getter 顺序及 0 的语义。
+  四项直接 CTest 通过，检查另一接收者、另一槽和不匹配 callable
+  不得消费派生证明。
+  原派生证明仍需检查全部原调用窗口和跨窗边，未覆盖任意分流的隐藏初始化。
+- **隔离 8 worker 选区。** 基于 `db3ed66e` 的相同八条中仅 57543 有
+  改变，新增源码 2,390 字节，其他七份源码逐字节相同。投影构图
+  220 → 243，求值 149 → 159，关闭和完成端口调用次数不变。
+  原准备只发布已证 Hole 的类。对其余私有类借用原指令数组，每个创建点
+  只需一次 O(log N) 查询及调用帧读取。入口无需读取第二份构造器体。
+  构造器读入时沿用原
+  投影证明所需的原指令及分支目标，无新增图或邻接表。
+
+- **主线 8 worker 验收。** 基于 `db3ed66e` 配对 f1042、f1057、f1060、f1061，
+  共 664 条记录。只有 57543 从部分转完整，623 份其余源码逐字节相同。
+  f1060 为 217 条完整、10 条仅结构，216 份既有入口和方法位置映射逐字节一致。
+  8 条目标选区解释整包所有阶段增量，其中投影构图 +23、求值 +10，关闭入口、
+  关闭求解、完成端口均不变。f1060 墙钟 0.725 → 0.760 秒，峰值 RSS
+  49,119,232 → 50,020,352 字节。三个对照文件的阶段调用计数不变。
+  正式源码重新通过 256 组实际模块行为对照，核对到 `f1061` 无未完成代码记录。
+  `private_record_prefix_source_test` 在主线 Release 完整通过。
+
+[主线 8 worker 对照](../../../artifacts/decompile/f1060-ordered/main-db3ed66e-comparison/summary.json) ·
+[位置映射](../../../artifacts/decompile/f1060-ordered/main-db3ed66e-comparison/position-parity.json) ·
+[正式源码的行为对照](../../../artifacts/decompile/f1060-ordered/main-db3ed66e-comparison/real-node-trace.json) ·
+[完整私有类源码回归](../../../artifacts/decompile/f1060-ordered/main-private-record-prefix.log) ·
+[原始安装定位](../../../artifacts/decompile/f1060-ordered/private-entry-probe.log) ·
+[选区及真实行为](../../../artifacts/decompile/f1060-ordered/derived-slot-v1.log) ·
+[独立编译变体](../../../artifacts/decompile/f1060-ordered/derived-probes.log) ·
+[行为回归](../../../artifacts/decompile/f1060-ordered/derived-regression-green.log) ·
+[类单测](../../../artifacts/decompile/f1060-ordered/isolated-class-tests.log)
+
 ## 外部 f1057 · 用户 try 中的迭代器关闭准备（2026-12-03）
 
 - **首个失败和共因。** `EntryStepCardFormAbility`（98071）的

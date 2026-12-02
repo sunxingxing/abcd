@@ -12,6 +12,7 @@
 
 namespace abcd::analysis { struct EnvironmentFlow; }
 namespace abcd::source {
+enum class CallableKind : std::uint8_t;
 enum class PrivateFieldInitializationError : std::uint8_t {
   kInput, kBinding, kReceiver, kOrder, kResourceLimit, kWorkLimit
 };
@@ -69,6 +70,10 @@ struct BaseInitializationCall {
   analysis::LexicalSlot slot;
   bool needs_private_field_order = false;
 };
+// The creator proves the slot's ownership. A derived constructor still has
+// to prove the initialization at each successful super in its own body.
+struct DerivedInitializerSlot { analysis::LexicalSlot slot; };
+using PrivateConstructorInitialization = std::variant<BaseInitializationCall, DerivedInitializerSlot>;
 struct CapturedBaseInitializer {
   abc::MethodPosition constructor;
   abc::FrameLayout frame;
@@ -105,5 +110,8 @@ ProveCapturedBaseInitializer(const abc::MethodBody&, const abc::FrameLayout&,
 // the number of projected calls.
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceInitialization(
     abc::MethodBody& body, analysis::LexicalSlot slot, analysis::SemanticBudget = {});
+[[nodiscard]] std::variant<std::size_t, InstanceInitializationError> ProjectPrivateInstanceInitialization(
+    abc::MethodBody&, const PrivateConstructorInitialization&, CallableKind, analysis::LexicalSlot,
+    analysis::SemanticBudget = {});
 }  // namespace abcd::source
 #endif
