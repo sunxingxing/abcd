@@ -183,6 +183,11 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
   test::Check(!coverage.Covers(EdgeId{0},OpId{static_cast<std::uint32_t>(graph.ops.size())}));
   return budget.Work();
 }
+ConstructionArmInput& FirstArmInput(EvaluationPlan& plan) {
+  auto& arm = plan.construction_selections.front().arms.front();
+  if (auto* input = std::get_if<ConstructionArmInput>(&arm)) return *input;
+  return std::get<ConstructionArmInterval>(arm).input;
+}
 void Variations() {
   for(bool copies:{false,true})for(bool split:{false,true})for(unsigned shift:{0,7})for(bool retained:{false,true}) {
     const auto graph=Graph(1,copies,split,shift,Barrier::kNone,retained);const auto plan=Plan(graph,1);
@@ -199,11 +204,11 @@ void Variations() {
       auto invalid=plan;invalid.construction_selections.front().branch=OpId{static_cast<std::uint32_t>(graph.ops.size())};
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,invalid,kBudget)));
       invalid = plan;
-      invalid.construction_selections.front().arms.front()->entry =
+      FirstArmInput(invalid).entry =
           EdgeId{static_cast<std::uint32_t>(graph.edges.size())};
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid, kBudget)));
       invalid = plan;
-      invalid.construction_selections.front().arms.front()->input =
+      FirstArmInput(invalid).input =
           UseId{static_cast<std::uint32_t>(graph.uses.size())};
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, invalid, kBudget)));
     }
