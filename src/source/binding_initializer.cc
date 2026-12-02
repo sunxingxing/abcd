@@ -980,7 +980,17 @@ class Initializers {
           flow.value_uses[definition.write->value]!=FlowValueUse::kDiscarded)continue;
       const auto& paired=pairing();
       if(paired.next[stores[i]->point.value]!=reads[i]->point ||
-          paired.previous[reads[i]->point.value]!=stores[i]->point)continue;
+          paired.previous[reads[i]->point.value]!=stores[i]->point) {
+        const auto owner = reads[i]->owner;
+        const auto* field = owner ? std::get_if<ExpressionStmt>(&tree_.statements[owner->value].statement) : nullptr;
+        const auto* receiver = std::get_if<ThisExpr>(&tree_.expressions[definition.value->value].expression);
+        // A native field has no storage in the surrounding initializer
+        // block. Its fixed method receiver may be read at the field even
+        // when its private copy was interleaved with another operand's save.
+        if (!field || !std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[field->expression.value].expression) ||
+            !receiver || receiver->owner != tree_.owner || tree_.callable != CallableKind::kMethod ||
+            AnalyzeExpressions().evaluations[definition.value->value] != ExpressionEvaluation::kInert) continue;
+      }
       // Bidirectional observation pairing proves execution count. The shared
       // handler/cleanup identity separately preserves throws and abrupt resume.
       if(!stores[i]->exceptions || stores[i]->exceptions!=reads[i]->exceptions)continue;

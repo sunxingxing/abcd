@@ -94,6 +94,88 @@ try {
     run(compiler, [...options, `--output=${recompiled}`, module]);
     assert.deepEqual(JSON.parse(run(probe, [recompiled])), JSON.parse(run(probe, [binary])));
   }
+  const staticReceiverCases = {
+    flags: ['Flags.left | Flags.right', false, true],
+    shared: ['Flags.left | Flags.right', false, true],
+    getters: ['Flags.left - Flags.right', true, true],
+    otherClass: ['Other.left | Flags.right', true, true],
+    nested: ['(Flags.left + globalThis.observe("middle", this)) | Flags.right', true, true],
+    ordinary: ['Flags.left - Flags.right', true, false],
+  };
+  let staticReceiverComparisons = 0;
+  let receiverModuleInstance = 0;
+  async function observeStaticReceivers(text, fault) {
+    const events = [];
+    const error = new Error(fault);
+    const observe = (event, owner) => {
+      events.push([event, owner.name]);
+      if (event === fault) throw error;
+    };
+    globalThis.observe = (side, owner) => {
+      observe(side, owner);
+      return { [Symbol.toPrimitive]() {
+        observe(`${side}:coerce`, owner);
+        return {left: 4, middle: 2, right: 9}[side];
+      } };
+    };
+    try {
+      const plain = text.replace(/:\s*number\b/g, '');
+      // Give each module evaluation its own identity so failed fields cannot
+      // seed a later import or reuse an earlier initialized class.
+      const url = `data:text/javascript,${encodeURIComponent(plain)}#${receiverModuleInstance++}`;
+      const {Flags} = await import(url);
+      const field = Object.getOwnPropertyDescriptor(Flags, 'mask');
+      return {events, name: Flags.name, field};
+    } catch (exception) {
+      assert.equal(exception, error);
+      return {events, thrown: true};
+    } finally {
+      delete globalThis.observe;
+    }
+  }
+  const classShape = path => JSON.parse(run(probe, [path])).map(({sendable_environments, ...shape}) => shape);
+  for (const [name, [expression, getters, sendable]] of Object.entries(staticReceiverCases)) {
+    const left = 'static get left(): number { return globalThis.observe("left", this); }';
+    const source = `
+${name === 'shared' ? '"use shared";' : ''}
+${name === 'otherClass' ? `class Other { ${left} }` : ''}
+export class Flags {
+  ${sendable ? 'constructor() { "use sendable"; }' : ''}
+  ${getters ? `${left} static get right(): number { return globalThis.observe("right", this); }` :
+      'static left: number = 1; static right: number = 1 << 1;'}
+  static mask: number = ${expression};
+}`;
+    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+      const label = `static-receiver-${name}-${api}-O${opt}`;
+      const input = join(dir, `${label}.ts`);
+      const binary = join(dir, `${label}.abc`);
+      const output = join(dir, `${label}-out`);
+      const options = ['--module', '--merge-abc', '--extension=ts',
+        `--target-api-version=${api}`, ...(api === 12 ? ['--target-api-sub-version=beta3'] : []),
+        `--opt-level=${opt}`, `--record-name=${label}`];
+      writeFileSync(input, source);
+      run(compiler, [...options, `--output=${binary}`, input]);
+      run(structure, [binary, output, '--value-source', '--debug-artifacts', '--workers', '8']);
+      const row = JSON.parse(readFileSync(join(output, 'manifest.json')))
+        .records.find(record => record.source_status !== 2);
+      assert.equal(row.source_complete, true, `${label} ${JSON.stringify(row.source_failure ?? row.source_printing)}`);
+      const recovered = readFileSync(join(output, row.source), 'utf8');
+      const faults = getters ? [undefined, 'left', 'middle', 'right', 'left:coerce', 'right:coerce'] : [undefined];
+      for (const fault of faults) {
+        const expected = await observeStaticReceivers(source, fault);
+        assert.deepEqual(await observeStaticReceivers(recovered, fault), expected, `${label}/${fault}`);
+        ++staticReceiverComparisons;
+      }
+      if (sendable) {
+        const emitted = join(dir, `${label}-again.ets`);
+        const recompiled = join(dir, `${label}-again.abc`);
+        writeFileSync(emitted, recovered);
+        run(compiler, [...options, `--output=${recompiled}`, emitted]);
+        assert.deepEqual(classShape(recompiled), classShape(binary), label);
+      }
+    }
+  }
+  console.log(`${staticReceiverComparisons} static receiver behavior comparisons`);
   // Call the same captured read on both sides of the class declaration. The
   // cloned Sendable module and the ordinary closure both see live storage.
   const declarations = {
