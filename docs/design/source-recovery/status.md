@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · AMSExecutors（2026-12-03）
+
+- `1064613bf011fc51354f2106d873abeb.abc` 的 2084878 在方法 2085071
+  拒绝 `kOrder > kPlan`。首个失败是常规组合的语句根复验。原 PC 753
+  写入 catch 返回对象的 `data`，建立组合时拥有右值和成员调用。后续
+  对象投影把同一位置标为 `kInitializer`，仍保留原组合根。外层对象由
+  return 消费，现有参数原子索引没有该字段。
+- `3898846d` 让共同根校验沿准确的 base 用点找到字面量分配，然后借用
+  现有 staged 定义和已发布对象投影确认字段执行处。字段范围由
+  `VerifyPhasedLiteralPlan` 和 `VerifyPhasedObjectOperands` 独立重验。
+  组合仍按原字段终点核对每个子表达式的用点、事件顺序和异常状态。
+  查询只读原值关联和索引，新增常数次查询、零新图或求解。
+- API18/API24 O0/O2 共 152 个独立编译布局，24 个旧拒绝的共同首个
+  义务都相同并转完整，128 份旧源码与阶段调用次数一致。包括具名字段、
+  计算键、普通返回、同步与异步路径、捕获、全局和成员读取。提前观察
+  的可变结果仍保留原观察、setter 和分步写入。新增固定回归通过
+  12 个编译布局、600 个 Node 路径，并在旧引擎复现相同拒绝。
+- 主线以 `4d77c228` 为基线使用 8 worker，整包 5,731 条中仅 2084878
+  由拒绝转完整，新增 7,249 字节，原 5,680 份源码与位置映射逐字节一致。
+  墙钟 58.696 → 57.928 秒，峰值 RSS 310,312,960 → 310,853,632 字节。
+  8 条定向推导整包全部增量，含投影 +21、求值 +3、顺序 +74 次，关闭和
+  端口求解数量相同。三个外部保护样本的状态、源码和阶段计数一致。
+  主线四项源码和单元回归通过。旧 `phase_composition_test` 调用遗漏了
+  `NestedPhaseSelections` 已有根参数，空操作夹具传入空根索引后恢复编译。
+  此 ABC 余 39 条拒绝、1 条部分及 11 条仅结构，下一条是 2361032
+  `FolderAddDialogConstant`。
+- 真实 catch 片段通过 480 个独立 Node 轨迹，Ark API24 O0/O2 各 480
+  个。推迟读取 `stringify` 或合并两次 message getter 的变异分别检出
+  72 和 36 个。完整输出仅将两处同名字符串导出调整为等价的标识符拼写
+  后用 SDK24 O0/O2 重编成功。
+
+[原拒绝及发布交接](../../../artifacts/decompile/repo-dynamic-106461-current/ams-executors/pass.log) ·
+[独立夹具首拒](../../../artifacts/decompile/repo-dynamic-106461-current/ams-executors/several-root4.log) ·
+[夹具对照](../../../artifacts/decompile/repo-dynamic-106461-current/ams-executors/fixture-matrix-parity.json) ·
+[增强源码检查](../../../tests/integration/phased_literal_field_root.mjs) ·
+[主线 8-worker 对照](../../../artifacts/decompile/repo-dynamic-106461-current/ams-executors/main-4d77c228-comparison/summary.json) ·
+[主线回归](../../../artifacts/decompile/repo-dynamic-106461-current/ams-executors/main-phase-tests-fixed.log) ·
+[真实 Ark 行为及重编](../../../artifacts/decompile/repo-dynamic-106461-current/ams-executors/root-candidate-ark-catch.json)
+
 ## 外部 f1066 · 数组完成前的选择值（2026-12-03）
 
 - **首个失败。** `MidSceneManager`（36742）的 50351 / PC 873 和

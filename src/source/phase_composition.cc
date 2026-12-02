@@ -875,6 +875,16 @@ class Composition {
     return input.role == OperandRole::kPhiInput && std::holds_alternative<ValueId>(input.owner) &&
         input.incoming && std::holds_alternative<EdgeId>(*input.incoming);
   }
+  bool PublishedStagedField(OpId id) const {
+    if (plan_.logical_objects.empty() || !IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id)) return false;
+    // The literal plan proves the definition's base. A published projection
+    // can take over a statement root while the composition still owns its RHS.
+    // Argument-atom membership is independent of the field's execution site.
+    budget_.Step();
+    const auto allocation = EvaluationProducer(graph_, plan_, graph_.ops[id.value].first_use);
+    return allocation && plan_.logical_objects[allocation->value] &&
+        std::holds_alternative<ValueObjectAllocation>(graph_.ops[allocation->value].operation);
+  }
   bool StatementRoot(OpId id) const {
     const auto& op = graph_.ops[id.value];
     const auto& placement = BeforeResultComposition(plan_, id.value);
@@ -883,7 +893,8 @@ class Composition {
          (placement.kind == EvaluationKind::kInitializer && (NativeField(id) || CheckedField(id) || RetainedArrayCommitOwner(plan_, id) ||
           (LiteralOwner(id) && IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, id)) ||
           (id.value < plan_.literal_fields.members.size() && plan_.literal_fields.members[id.value] &&
-           IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id))))) &&
+           IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr,id)) ||
+          PublishedStagedField(id)))) &&
         (PhaseCorridors::Expression(op.operation) || PhaseCorridors::ConsumesOperands(op.operation));
   }
   bool RecoveredReference(OpId call) const {
