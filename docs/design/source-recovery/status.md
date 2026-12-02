@@ -6,6 +6,38 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 作为实参的嵌套 Phi 输入（2026-12-02）
+
+- `658965 WeatherDataController.ets` 的方法 `664151` 存在两个执行归属缺口。
+  一个纯比较消费完整的可选读取 Phi，其结果既供外层测试又经保留边转发，
+  前缀没有跟随这段读取。另一个纯比较的结果沿原始 Phi 输入送进外层实参，
+  内部可选读取却被单独与该纯运算比较异常域。方法 `665894` 也需要后一个关系。
+- 谓词前缀索引用已有的唯一归属求解和成员引用的实参需求确定纯消费者，
+  并从已有 Phi 归属读取确切的原始输入边、合流值和使用角色。分相实参计划
+  在相同的外层选择中证明这些比较及其读取。整个候选继续独立复验原异常、
+  作用域、执行次数、引用和效果顺序。只有无自身效果或异常边界的尾运算
+  可复用外层归属。带转换或嵌套调用的尾运算保留自己的执行边界。初版曾使
+  `fallback-sync` 回退，收窄后通过原逻辑引用套件。无需另建图或重复查询。
+- API 12、18、24 的 O0/O2 行为夹具包含严格比较、逻辑与或、多级可选访问、
+  条件表达式和会转换的比较，共 9,720 项新增对照。行为断言覆盖查找、短路、
+  成员替换后的原接收者、求值顺序、同一异常与拒绝值。旧版在第一组编译变体
+  即拒绝。O0 中直接返回属性值的部分合流分支仍在尾边证明处拒绝。
+
+- 基于 `5136ecdd` 的 8 worker 整文件 A/B 覆盖 1,752 条记录。完整
+  1,717 → 1,718，拒绝 20 → 19，另有 15 条仅结构。唯一变化是 658965 恢复
+  184,278 字节，原有 1,717 份源码逐字节相同。墙钟 25.02 → 29.34 秒，
+  峰值 RSS 306,937,856 → 320,700,416 字节。
+- 12 条定向记录重现整文件的全部阶段计数增量。走过原拒绝点后继续 176 次
+  求值和树构建，已有投影 108,720 → 111,359 次，效果排序 52,667 → 54,338 次。
+  关闭入口、关闭求解和完成端口求解次数相同。下一条拒绝是
+  `1292941 PafRestClient.mjs`，方法 `1293526` PC 255 的调用引用。
+
+[实际归属的原始 Phi 输入](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/trace-phi-owner.log) ·
+[基线夹具](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/weather-arm-red.log) ·
+[行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/weather-arm-green.log) ·
+[6 项 Release CTest](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/weather-arm-pure-ctest.log) ·
+[整文件和定向对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-arm-pure8-comparison.json)
+
 ## 仓内动态语料 · 谓词共享结果的合流输入（2026-12-02）
 
 - `658965 WeatherDataController.ets` 的方法 `665270` 在 PC 124 保存成员，

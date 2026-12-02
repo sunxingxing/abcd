@@ -747,7 +747,87 @@ async function compareForwardedPredicateInputs() {
   return comparisons;
 }
 
+async function compareNestedPhiProducerArms() {
+  const expressions = {
+    and: 'data?.code === 4 && data?.name === "ready"',
+    or: 'data?.code === 4 || data?.name === "ready"',
+    nested: 'data?.info?.code === 4 && data?.info?.name === "ready"',
+    ternary: 'data?.code === 4 ? data?.name === "ready" : false',
+    coercing: 'data?.code == 4 && data?.name != ""',
+  };
+  let comparisons = 0;
+  for (const [name, expression] of Object.entries(expressions)) {
+    const source = `export async function run(provider, data, token, payload) {
+      return await provider.update(token, data?.short, ${expression}, payload);
+    }`;
+    const input = join(directory, 'nested-phi-' + name + '.js');
+    writeFileSync(input, source);
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+      const label = `nested-phi-${name}-API${api}-O${level}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = manifest.records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      const token = {}, payload = {}, failure = {};
+      async function observe(run, base, code, status, fault) {
+        const events = [];
+        const event = key => {
+          events.push(key);
+          if (key === fault) throw failure;
+        };
+        const provider = {
+          get update() {
+            event('lookup');
+            return function (actualToken, short, value, actualPayload) {
+              assert.equal(this, provider);
+              assert.equal(actualToken, token);
+              assert.equal(actualPayload, payload);
+              event('call');
+              return fault === 'reject' ? Promise.reject(failure) : Promise.resolve([short, value]);
+            };
+          },
+        };
+        const leaf = {
+          get code() {
+            event('code');
+            return code === 'object' ? {[Symbol.toPrimitive]() { event('coerce'); return 4; }} : code;
+          },
+          get name() { event('name'); return status; },
+        };
+        const data = base === 'absent' ? null : {
+          get short() {
+            event('short');
+            Object.defineProperty(provider, 'update', {value() { assert.fail('member was looked up again'); }});
+            return 'short';
+          },
+          get code() { return leaf.code; },
+          get name() { return leaf.name; },
+          get info() { event('info'); return base === 'absent-info' ? null : leaf; },
+        };
+        try { return [await run(provider, data, token, payload), events]; }
+        catch (error) { assert.equal(error, failure); return [error, events]; }
+      }
+      for (const base of ['absent', 'absent-info', 'present']) for (const code of [undefined, 3, 4, 'object']) {
+        for (const status of [undefined, '', 'ready']) {
+          for (const fault of ['', 'lookup', 'short', 'info', 'code', 'name', 'coerce', 'call', 'reject']) {
+            assert.deepEqual(await observe(recovered, base, code, status, fault),
+              await observe(original, base, code, status, fault), `${label}/${base}/${fault}`);
+            comparisons++;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const nestedPhiArms = await compareNestedPhiProducerArms();
   const forwardedPredicates = await compareForwardedPredicateInputs();
   const literalArms = await compareLiteralArms();
   const inlineReferences = await compareInlineReferencePrefixes();
@@ -792,6 +872,7 @@ try {
       }
     }
   }
+  console.log(`Nested Phi producer arms: ${nestedPhiArms} behavior comparisons passed`);
   console.log(`Forwarded predicate inputs: ${forwardedPredicates} behavior comparisons passed`);
   console.log(`Native literal arm ownership: ${literalArms} behavior comparisons passed`);
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);

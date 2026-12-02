@@ -91,7 +91,7 @@ class OperandSelections {
  public:
   enum class Mode { kDiscover, kReplay };
   OperandSelections(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
-      std::span<const SelectionRegion> regions)
+      std::span<const SelectionRegion> regions, const ReferenceArguments* arguments = nullptr)
       : graph_(graph), plan_(plan), budget_(budget), phase_budget_(budget.Remaining()),
         corridors_(graph, plan, phase_budget_) {
     budget.Admit(phase_budget_.Cost().bytes, 1);
@@ -154,7 +154,7 @@ class OperandSelections {
     budget_.Release(budget_.ActiveBytes() - receiver_bytes);
     IndexReferences();
     predicates_ = IndexPhasePredicatePrefixes(graph, plan, roots_, budget,
-        PrefixRegions(plan, regions));
+        PrefixRegions(plan, regions), arguments);
     if (!predicates_.operations.empty()) {
       budget.Array(predicate_owners_, graph.ops.size());
       for (std::size_t i = 0; i < predicates_.ranges.size(); ++i) {
@@ -1696,6 +1696,11 @@ class OperandSelections {
   }
   OpId OperandOwner(const OperandSelection& operand) const {
     const auto root = roots_[operand.consumer.value];
+    if (!predicates_.argument_arms.empty()) {
+      if (const auto arm = predicates_.argument_arms[root.value];
+          arm && *arm != regions_[operand.region].branch &&
+          selection_branches_[arm->value] == SelectionBranch::kReferenceArgument) return *arm;
+    }
     if (predicate_owners_.empty() || !predicate_owners_[root.value]) return root;
     const auto predicate = *predicate_owners_[root.value];
     // The full enclosure census also owns retained results read by a test
@@ -3028,7 +3033,7 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       }
     }
     if (!regions.empty()) {
-      OperandSelections proof(graph, plan, budget, regions);
+      OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
       const auto prior = budget.ActiveBytes();
       budget.Array(plan.call_route_refusals, graph.ops.size());
       retained += budget.ActiveBytes() - prior;
@@ -3063,7 +3068,7 @@ bool AdoptComposedSelectionOperands(const ValueProgram& graph, EvaluationPlan& p
   IncludeSealedJoins(plan, joins, budget);
   std::optional<ReferenceArguments> arguments;
   const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
-  OperandSelections proof(graph, plan, budget, regions);
+  OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
   auto operands = proof.CheckAll(regions, arguments, joins);
   proof.Account();
   if (operands.size() <= plan.phase_selections.size()) return false;
@@ -3137,7 +3142,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     break;
   }
   const auto replay = [&](OperandSelections::Mode mode) {
-    OperandSelections proof(graph, plan, budget, regions);
+    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
     auto candidates = proof.CheckAll(regions, arguments, joins, mode);
     proof.Account();
     return candidates;
@@ -3231,7 +3236,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
       IncludeSealedJoins(plan, joins, budget);
       break;
     }
-    OperandSelections proof(graph, plan, budget, regions);
+    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
     operands = proof.CheckAll(regions, arguments, joins);
     proof.Account();
   }
@@ -3309,7 +3314,7 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
       IncludeSealedJoins(plan, joins, budget);
       break;
     }
-    OperandSelections proof(graph, plan, budget, regions);
+    OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
     operands = proof.CheckAll(regions, arguments, joins);
     proof.Account();
   }
@@ -3398,7 +3403,7 @@ void VerifyPhaseSelectionOperands(const ValueProgram& graph, const EvaluationPla
     Require(!joins[selected.input->value]);
     joins[selected.input->value] = selected.composed_join;
   }
-  OperandSelections proof(graph, plan, budget, regions);
+  OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
   auto expected_operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kReplay);
   Require(RetainSealedSelections(plan, expected_operands, budget));
   enum class BranchPlacement : std::uint8_t { kNone, kValue, kArm };
