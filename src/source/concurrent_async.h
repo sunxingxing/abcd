@@ -38,15 +38,21 @@ using ConcurrentAsyncResult = std::variant<ConcurrentAsyncBody, ConcurrentFailur
 [[nodiscard]] ConcurrentAsyncResult NormalizeConcurrentAsync(
     const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
     analysis::SemanticBudget = {});
+struct ConcurrentAsyncSite {
+  abc::CodeOffset pc;
+  std::optional<abc::CodeOffset> original;
+  bool returned;
+};
 struct ConcurrentAsyncEvidence {
-  abc::MethodBody original;
+  // A file with its sealed normalization retains only the expected sites
+  // needed after dropping the original flow. Other callers own the raw input.
+  std::variant<abc::MethodBody, std::vector<ConcurrentAsyncSite>> input;
   abc::FrameLayout frame;
   abc::ProfileId profile;
   std::size_t allocated_bytes = 0;
 };
-// Replay from immutable raw input and match every working/original origin and
-// native success return. The implicit rejection port is re-proved by the async
-// owner, not fabricated as a ReturnStmt or a resolution-value expression.
+// Validate every working/original origin and native success return against
+// the async normalization owner. A raw caller proves the protocol first.
 [[nodiscard]] std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     const abc::MethodBody&, const abc::FrameLayout&, abc::ProfileId,
     const analysis::ValueProgram&, analysis::SemanticBudget = {});

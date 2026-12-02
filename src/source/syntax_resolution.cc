@@ -25,6 +25,17 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     std::span<const SignatureConstant> signature, const CellPlan* cells,
     const analysis::ValueEnvironments* environments,
     const ObjectDescriptorPlan* object_descriptors) {
+  return ResolveFunctionSyntax(file, header, index, context, body, graph, owner,
+      budget, signature, cells, environments, object_descriptors, nullptr);
+}
+std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
+    const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const FunctionContext& context,
+    const abc::MethodBody& body, const analysis::ValueProgram& graph,
+    FunctionOwnerId owner, analysis::SemanticBudget budget,
+    std::span<const SignatureConstant> signature, const CellPlan* cells,
+    const analysis::ValueEnvironments* environments,
+    const ObjectDescriptorPlan* object_descriptors, const FilePhasedFunction* phases) {
   try {
     auto bytes = budget.bytes;
     auto work = budget.work;
@@ -97,7 +108,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
         }
         const auto& completion=std::get<ConcurrentCompletion>(proof);admit(completion.allocated_bytes,1);step(completion.work);
       }
-      auto directive=ProveConcurrentDirective(context,graph,{bytes,work},&body);
+      auto directive=ProveConcurrentDirective(context,graph,{bytes,work},&body,phases);
       if(const auto* e=std::get_if<ConcurrentFailure>(&directive))return SyntaxResolutionFailure{*e};
       syntax.concurrent=std::get<ConcurrentDirective>(std::move(directive));
       step(syntax.concurrent->Work());admit(syntax.concurrent->AllocatedBytes(),1);

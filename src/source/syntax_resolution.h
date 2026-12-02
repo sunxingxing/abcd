@@ -7,6 +7,7 @@
 #include "tree_constants.h"
 
 namespace abcd::source {
+class FilePhasedFunction;
 struct ResolvedSyntax {
   FunctionSyntax syntax;
   analysis::IrRevision value_revision;
@@ -58,5 +59,11 @@ ResolveFunctionSyntax(
     const CellPlan* cells = nullptr,
     const analysis::ValueEnvironments* environments = nullptr,
     const ObjectDescriptorPlan* object_descriptors = nullptr);
+[[nodiscard]] std::variant<ResolvedSyntax, SyntaxResolutionFailure>
+ResolveFunctionSyntax(const corpus::AbcFile&, const abc::Header&,
+    const abc::MetadataIndex&, const FunctionContext&,
+    const abc::MethodBody&, const analysis::ValueProgram&, FunctionOwnerId,
+    analysis::SemanticBudget, std::span<const SignatureConstant>, const CellPlan*,
+    const analysis::ValueEnvironments*, const ObjectDescriptorPlan*, const FilePhasedFunction*);
 }  // namespace abcd::source
 #endif

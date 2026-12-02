@@ -232,7 +232,7 @@ class FamilyTrees {
                     : (function.Normal().values.environments
                            ? &*function.Normal().values.environments
                            : nullptr),
-              member.object_descriptors ? &*member.object_descriptors : nullptr));
+              member.object_descriptors ? &*member.object_descriptors : nullptr, phase));
       const auto record = index_.methods[context.Position().value].owner_offset;
       const auto* attributes = modules_ ? modules_->Attributes(file_, record) : nullptr;
       if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&

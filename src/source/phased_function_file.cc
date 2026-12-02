@@ -37,6 +37,7 @@ struct FilePhasedFunction::Storage {
   // Module slots initialized before each creation (entry set plus this
   // function's own completed stores), keyed by flow instruction.
   std::vector<analysis::ModuleStateSnapshot> module_creations;
+  bool concurrent_projection = false;
 };
 FilePhasedFunction::FilePhasedFunction(std::unique_ptr<Storage> storage) : storage_(std::move(storage)) {}
 FilePhasedFunction::FilePhasedFunction(FilePhasedFunction&&) noexcept = default;
@@ -57,6 +58,10 @@ const abc::MethodBody& FilePhasedFunction::Body() const {
 }
 const abc::MethodBody& FilePhasedFunction::OriginalBody() const {
   return storage_->original ? *storage_->original : Body();
+}
+std::span<const analysis::SemanticInstruction> FilePhasedFunction::ConcurrentProjection() const {
+  if (!storage_->concurrent_projection) return {};
+  return storage_->phases.TreeInput(Body()).input.flow.instructions;
 }
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
 std::shared_ptr<const PhasedParameterDefaults> FilePhasedFunction::ParameterDefaults() const { return storage_->parameter_defaults; }
@@ -200,6 +205,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::vector<abc::CodeOffset> source_pcs;
     std::vector<analysis::AwaitSite> awaits;
     std::vector<analysis::YieldSite> yields;
+    bool concurrent_projection = false;
     std::optional<abc::CodeOffset> generator_method_entry;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
@@ -248,6 +254,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           failure->async.location.method = method.offset; throw PhasedFileFailure{*failure};
         }
         auto normalized = std::get<ConcurrentAsyncBody>(std::move(projected));
+        concurrent_projection = true;
         // The concurrent route's notification proof and its intermediate
         // body die in the normalizer. Only its result lives across this scope.
         step(normalized.work);
@@ -307,6 +314,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       step(std::get<std::uint64_t>(checked));
       awaits = std::move(protocols.awaits); yields = std::move(protocols.yields);
       if (normalized) {
+        concurrent_projection = false;
         source_pcs = std::move(normalized->source_pcs);
         if (!original) original.emplace(std::move(body));
         body = std::move(normalized->body); patterns = std::move(normalized->sites);
@@ -376,6 +384,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     auto analyzed = build_phases(true);
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
         failure && failure->caller_cleanup_work) {
+      concurrent_projection = false;
       step(*failure->caller_cleanup_work);
       const auto& projected = failure->caller_cleanup_regions;
       admit(projected.capacity(), sizeof(analysis::TryId));
@@ -447,6 +456,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // These discovery flags grant no rest syntax or permission to suppress
     // the signature, operand, or ABI verification.
     if (context.Length() < frame.parameters && !legacy_rest && !forwarding_frame) {
+      concurrent_projection = false;
       // Decode and normalization prepaid all three current body arenas.
       const auto supplied_body = body.instructions.capacity() * sizeof(abc::BodyInstruction) +
           body.tries.capacity() * sizeof(abc::TryRegion) +
@@ -611,6 +621,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         std::move(locals), std::move(guarded), std::move(children), mode, std::move(uses), std::move(accesses), context.Occurrence(), std::move(entry_modules), std::move(module_reads), method.owner_offset,
         budget.bytes - left.bytes, budget.work - left.work});
     storage->module_creations = std::move(states.states);
+    storage->concurrent_projection = concurrent_projection;
     return FilePhasedFunction(std::move(storage));
   } catch (GuardedStoreError error) { return PhasedFileFailure{error};
   } catch (TreeStructureError error) {

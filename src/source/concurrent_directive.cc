@@ -2,6 +2,8 @@
 #include "concurrent_completion.h"
 #include "concurrent_async.h"
 #include "function_context.h"
+#include "method_timing.h"
+#include "phased_function_file.h"
 #include <new>
 #include <stdexcept>
 namespace abcd::source {
@@ -27,7 +29,13 @@ std::size_t ConcurrentDirective::AllocatedBytes() const {
       (async_ ? async_->allocated_bytes : 0);
 }
 std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
-    const FunctionContext& owner,const analysis::ValueProgram& graph,analysis::SemanticBudget budget,const abc::MethodBody* original) {
+    const FunctionContext& owner, const analysis::ValueProgram& graph,
+    analysis::SemanticBudget budget, const abc::MethodBody* original) {
+  return ProveConcurrentDirective(owner, graph, budget, original, nullptr);
+}
+std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
+    const FunctionContext& owner,const analysis::ValueProgram& graph,analysis::SemanticBudget budget,
+    const abc::MethodBody* original,const FilePhasedFunction* phases) {
   try {
   if(!owner.Concurrent()||(owner.Callable()!=CallableKind::kFunction&&owner.Callable()!=CallableKind::kAsyncFunction)||
       ConcurrentOutput(owner.Identity().contract)!=ConcurrentOutputPolicy::kArkDirectiveV1) {
@@ -38,16 +46,27 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
   std::uint64_t completion_work = 0;
   if (owner.Callable() == CallableKind::kAsyncFunction) {
     if (!original || !metadata.asynchronous) { auto e=metadata.location; e.kind=ConcurrentError::kAsync; return e; }
-    // This replay uses the caller's immutable raw body. Its temporary arenas
-    // end before the durable copy required for independent tree validation.
-    auto checked = VerifyConcurrentAsync(*original, owner.Frame(), owner.Identity().profile, graph, budget);
-    if (const auto* error = std::get_if<ConcurrentFailure>(&checked)) {
-      auto failure = *error;
-      failure.method = owner.Target();
-      failure.record = metadata.location.record;
+    if (phases && (!phases->MatchesOwner(owner) || phases->Record() != metadata.location.record ||
+                   &phases->OriginalBody() != original ||
+                   &phases->Phases().Graph() != &graph)) {
+      auto failure = metadata.location;
+      failure.kind = ConcurrentError::kCorrespondence;
       return failure;
     }
-    completion_work = std::get<std::uint64_t>(checked);
+    const auto sites = phases ? phases->ConcurrentProjection() : std::span<const analysis::SemanticInstruction>{};
+    const auto verify = [&](const auto& checked) {
+      if (const auto* error = std::get_if<ConcurrentFailure>(&checked)) {
+        auto failure = *error;
+        failure.method = owner.Target();
+        failure.record = metadata.location.record;
+        throw failure;
+      }
+      completion_work += std::get<std::uint64_t>(checked);
+    };
+    // Without the canonical file projection, use the caller's original while
+    // the otherwise durable replay snapshot is still unallocated.
+    if (sites.empty())
+      verify(VerifyConcurrentAsync(*original, owner.Frame(), owner.Identity().profile, graph, budget));
     const auto before = budget.bytes;
     auto evidence = std::allocate_shared<ConcurrentAsyncEvidence>(DirectiveAllocator<ConcurrentAsyncEvidence>{budget.bytes});
     evidence->frame=owner.Frame(); evidence->profile=owner.Identity().profile;
@@ -58,7 +77,33 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
       if(into.capacity()-from.size()>budget.bytes/sizeof(T))throw ConcurrentFailure{ConcurrentError::kResourceLimit};
       budget.bytes-=(into.capacity()-from.size())*sizeof(T); evidence->allocated_bytes+=into.capacity()*sizeof(T);
     };
-    copy(evidence->original.instructions,original->instructions); copy(evidence->original.tries,original->tries); copy(evidence->original.handlers,original->handlers);
+    if (sites.empty()) {
+      auto& body = std::get<abc::MethodBody>(evidence->input);
+      copy(body.instructions, original->instructions);
+      copy(body.tries, original->tries);
+      copy(body.handlers, original->handlers);
+    } else {
+      // The file-owned lifted flow and the working value graph are distinct
+      // facts. Retain just the original/working site and return classification
+      // needed again after the file input dies.
+      if (sites.size() > budget.bytes / sizeof(ConcurrentAsyncSite))
+        throw ConcurrentFailure{ConcurrentError::kResourceLimit};
+      if (sites.size() > budget.work)
+        throw ConcurrentFailure{ConcurrentError::kWorkLimit};
+      auto& projected = evidence->input.emplace<std::vector<ConcurrentAsyncSite>>();
+      budget.bytes -= sites.size() * sizeof(ConcurrentAsyncSite);
+      projected.reserve(sites.size());
+      const auto extra = projected.capacity() - sites.size();
+      if (extra > budget.bytes / sizeof(ConcurrentAsyncSite)) throw ConcurrentFailure{ConcurrentError::kResourceLimit};
+      budget.bytes -= extra * sizeof(ConcurrentAsyncSite);
+      evidence->allocated_bytes += projected.capacity() * sizeof(ConcurrentAsyncSite);
+      for (const auto& site : sites) {
+        MethodTiming::Poll();
+        projected.push_back({site.pc, site.origin, std::holds_alternative<analysis::ReturnOperation>(site.operation)});
+      }
+      completion_work = sites.size();
+      verify(VerifyConcurrentAsync(*evidence, graph, {budget.bytes, budget.work - sites.size()}));
+    }
     result.async_=std::move(evidence);
   } else {
     const auto checked=BuildConcurrentCompletion(graph,budget);
