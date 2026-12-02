@@ -40,6 +40,27 @@ struct EvaluationUses {
   std::optional<analysis::UseId> first;
   bool multiple = false;
 };
+// Borrow the source observation census used to place closed pure operands.
+// Construction readiness can query the same occurrence before publication.
+struct ClosedPureOperands {
+  std::span<const EvaluationUses> visible;
+  std::span<const std::uint8_t> pinned;
+  [[nodiscard]] std::optional<analysis::UseId> Use(
+      const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::OpId id) const {
+    const auto& uses = visible[id.value];
+    if (pinned[id.value] || plan.operations[id.value].kind != EvaluationKind::kRoot ||
+        !IsClosedPureValue(graph, id) || uses.multiple || !uses.first) return {};
+    const auto& occurrence = graph.uses[uses.first->value];
+    const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
+    if (!owner || graph.ops[owner->value].block == graph.ops[id.value].block ||
+        NestedLiteralUse(plan, *owner)) return {};
+    const auto& consumer = graph.ops[owner->value];
+    const auto shape = DescribeEvaluation(consumer.operation);
+    if (!shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
+        PredicateSnapshot(graph, consumer, occurrence.operand)) return {};
+    return uses.first;
+  }
+};
 // The original source-use census also applies when an operand tree is
 // restored to a root and its result is retained in a binding.
 [[nodiscard]] std::optional<TemporaryReason> RootTemporaryReason(

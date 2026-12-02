@@ -6,6 +6,7 @@
 #include "../../../src/source/construction_dependencies.h"
 #include "../../../src/source/selection_dependencies.h"
 #include "../../../src/source/logical_evaluation.h"
+#include "../../../src/source/module_evaluation.h"
 #include "../../../src/source/tree_checks.h"
 #include "analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
@@ -104,6 +105,15 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
   return plan;
 }
+std::vector<EvaluationUses> ConstructionUseCensus(const ValueProgram& graph,
+    const EvaluationPlan& plan, TreeCheckBudget& budget) {
+  std::vector<std::uint8_t> allocations(graph.ops.size());
+  if (plan.literals) for (const auto& object : plan.literals->objects)
+    allocations[object.allocation.value] = object.form == LiteralForm::kExpression;
+  const auto modules = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, plan.modules));
+  return IndexEvaluationUses(graph, plan, modules, allocations, EvaluationMemberOwners(plan),
+      plan.cells ? &*plan.cells : nullptr, plan.receiver_guards, budget);
+}
 std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsigned expected,std::uint64_t* dependency_work=nullptr) {
   const auto control=std::get<ControlPlan>(BuildControlPlan(graph,kBudget));
   TreeCheckBudget regions_budget(kBudget);
@@ -127,9 +137,12 @@ std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsi
   auto pending=plan;
   for(std::size_t i=0;i<graph.ops.size();++i)pending.operations[i]=BeforeLogicalFusion(graph,plan,i);
   pending.logical_objects.clear();pending.logical_values.clear();
+  const std::vector<std::uint8_t> pinned(graph.ops.size());
+  const auto use_census = ConstructionUseCensus(graph, pending, regions_budget);
+  const ClosedPureOperands closed{use_census, pinned};
   {
     const auto retained=dependency_budget.ActiveBytes();
-    ConstructionDependencies dependencies(graph,pending,candidates,dependency_budget);
+    ConstructionDependencies dependencies(graph,pending,candidates,closed,dependency_budget);
     for(const auto& region:candidates)if(!region.constructions.empty())test::Check(!dependencies.Ready(region));
     pending=plan;
     for(std::size_t i=0;i<graph.ops.size();++i)dependencies.Refresh(OpId{static_cast<std::uint32_t>(i)});
@@ -317,17 +330,20 @@ void CoverageBudgets() {
     test::Check(caught);
   }
   const auto candidates=FindSelectionExpressions(graph,control,plan,region_budget,nullptr,{},true,ConstructionArmDiscovery::kCandidates);
+  const std::vector<std::uint8_t> pinned(graph.ops.size());
+  const auto use_census = ConstructionUseCensus(graph, plan, region_budget);
+  const ClosedPureOperands closed{use_census, pinned};
   TreeCheckBudget dependency_measured(kBudget);
-  {const ConstructionDependencies dependencies(graph,plan,candidates,dependency_measured);}
+  {const ConstructionDependencies dependencies(graph,plan,candidates,closed,dependency_measured);}
   test::Check(dependency_measured.ActiveBytes()==0);
   const SemanticBudget dependency_exact{dependency_measured.Bytes(),dependency_measured.Work()};
   TreeCheckBudget dependency_accepted(dependency_exact);
-  {const ConstructionDependencies dependencies(graph,plan,candidates,dependency_accepted);}
+  {const ConstructionDependencies dependencies(graph,plan,candidates,closed,dependency_accepted);}
   test::Check(dependency_accepted.ActiveBytes()==0 && dependency_accepted.Work()==dependency_exact.work);
   for(const bool bytes:{false,true}) {
     auto limit=dependency_exact;if(bytes)--limit.bytes;else --limit.work;
     TreeCheckBudget bounded(limit);bool caught=false;
-    try {const ConstructionDependencies dependencies(graph,plan,candidates,bounded);}
+    try {const ConstructionDependencies dependencies(graph,plan,candidates,closed,bounded);}
     catch(TreeStructureError error) {caught=error==(bytes?TreeStructureError::kResourceLimit:TreeStructureError::kWorkLimit);}
     test::Check(caught);
   }

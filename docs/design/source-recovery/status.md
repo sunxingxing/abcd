@@ -32,6 +32,38 @@
 [模块读取与初始化义务](module-reads.md)
 
 
+## 仓内动态语料 · 成员实参先发布闭合纯值（2026-12-02）
+
+- `06cb63` 的 `1421171 WeatherConditionDaysCard.mjs`（方法 1428927，PC 597）
+  在 `CallReferenceError::kNotInline` 拒绝。构造臂原始入口全覆盖且覆盖全部
+  31 个事件。唯一未就绪的依赖是 PC 319 已解码为纯 `PoolText` 的字符串，
+  其单一用途跨过一个选择才执行。独立 O2 夹具同样只缺这个节点。
+- 原生构造就绪查询借用求值流程已有的用途统计和固定位置事实，执行与
+  `closed_expressions` 发布相同的单用途检查。该查询核对原构造树里的
+  消费者，普通求值仍按原时序发布原始操作数。无新增扫描、图、索引或求解。
+- API 12/18/24 的 O0/O2 共 12 个新增编译结果、684 次 Node 对照通过，覆盖空与
+  非空字符串、直接与闭包调用、接收者、替换成员、求值和强制转换顺序、所有已
+  到达的异常点。把纯值换成 getter 的反例继续在原引用拒绝。独立 48 个编译变体
+  中有 12 个同链恢复，已有 36 份源码逐字节一致。短路引用套件与显式传入
+  用途视图的 `phi_literal_evaluation_test` 通过。
+- 基于 `957f873e` 的 8 worker 同配置对照覆盖 1,752 条记录。完整 1,727 → 1,729，
+  拒绝 10 → 8，15 条仅结构。1421171 与 1858406 恢复。1421171 输出 178,033 字节，
+  通过 Node 语法检查。提前发布的探索候选曾改变两份旧源码，收窄后的全部
+  1,727 份旧源码逐字节一致。墙钟 31.033 → 30.719 秒，峰值 RSS
+  321,110,016 → 314,146,816 字节。14 条选区重现全部阶段计数增量，其中
+  投影 +3,639、效果排序 +73、求值 +112。关闭入口、关闭求解和端口求解次数相同。
+  主工作树的三项定向 CTest 通过。当前主线独立 8 worker 复验同一 ABC，
+  仅上述两条恢复，原有 1,727 份源码逐字节一致，峰值 RSS 319,422,464 字节。
+  已验证普通路由，未执行 Ark VM 或仓外全量差分。
+
+[首个拒绝与依赖证据](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/evidence.md) ·
+[基线行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/behavior-baseline.log) ·
+[候选行为对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/behavior-narrow.log) ·
+[构造依赖与预算单测](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/phi-literal-test.log) ·
+[独立编译矩阵](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/matrix-comparison.json) ·
+[整包与选区 8 worker 对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/days-narrow8-comparison.json) ·
+[主工作树复验](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-condition-days-card/official-verification.log)
+
 ## 仓内动态语料 · 数组选择元素的条件输入（2026-12-02）
 
 - `06cb63` 的 `1406176 HourDataCanvas.mjs`（方法 1406495，PC 639）在

@@ -2352,7 +2352,8 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
 }
 std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
-    std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered) {
+    std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered,
+    const ClosedPureOperands& closed_operands) {
   std::size_t unmet=0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
@@ -2381,7 +2382,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
   if (construction_count) {
-    dependencies.emplace(graph, plan, regions, budget, proposals, module_peers);
+    dependencies.emplace(graph, plan, regions, closed_operands, budget, proposals, module_peers);
     const auto capacity = plan.construction_selections.size() + construction_count;
     budget.Admit(capacity, sizeof(ConstructionSelection)); plan.construction_selections.reserve(capacity);
     budget.Admit(plan.construction_selections.capacity() - capacity, sizeof(ConstructionSelection));
@@ -2658,7 +2659,8 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
   return placement;
 }
 void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::optional<OpId>> module_peers, const ClassKeyOperands& class_keys) {
+    std::span<const std::optional<OpId>> module_peers, const ClassKeyOperands& class_keys,
+    const ClosedPureOperands& closed_operands) {
   // Control ownership does not depend on tentative expression placement.
   // Borrow one verified plan across discovery and reference completion.
   const auto control = NormalSelectionControl(graph, plan, budget);
@@ -2690,7 +2692,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   std::size_t construction_count = 0;
   for (const auto& region : regions) { budget.Step(); construction_count += !region.constructions.empty(); }
   if (construction_count) {
-    construction_dependencies.emplace(graph, plan, regions, budget, joint_proposals, module_peers);
+    construction_dependencies.emplace(graph, plan, regions, closed_operands, budget, joint_proposals, module_peers);
     budget.Array(construction_published, graph.ops.size());
     budget.Admit(construction_count, sizeof(ConstructionSelection)); plan.construction_selections.reserve(construction_count);
     budget.Admit(plan.construction_selections.capacity() - construction_count, sizeof(ConstructionSelection));
@@ -2980,7 +2982,7 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   publish_nested_constructions();
   construction_dependencies.reset();
-  const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions);
+  const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions, closed_operands);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.call < b.call;
   });

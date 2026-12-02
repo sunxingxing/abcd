@@ -8616,3 +8616,21 @@ composed optional invocation, and iterator faults. In the control with
 a predicate completed before the allocation, the emitted getter still
 executes before the iterator. A further control has no spread. See the
 HourDataCanvas status entry for source parity and scope.
+
+### Closed pure values consumed inside selection arms (2026-12-02)
+
+The existing closed-expression pass owns dependency-free, non-throwing
+pure values with one verified eager occurrence. A construction arm may
+need such a value before its nested selections and Reference are ready.
+Readiness borrows the existing source-use census and the common placement
+predicate. The proposed use must belong to the original arm's operand
+forest. The ordinary placement pass publishes the result at its existing
+stage. The arm census and expression checks still verify the original
+operation, origin, occurrence and event boundaries. A property getter
+stays a real effect even when it occupies the same operand position.
+
+Compiled nested conditionals exercise the same proof with and without a
+closure, through parameter and global receivers. Their tests check member
+lookup, guarded imported calls, coercion, and abrupt execution. A getter
+prefix continues to fail the unrelated movement obligation. See the
+WeatherConditionDaysCard status entry for evidence.
