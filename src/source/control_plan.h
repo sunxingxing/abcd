@@ -63,6 +63,9 @@ struct ControlDecision {
   // top-level continuation explicitly pointing to this predicate boundary.
   std::optional<ControlId> predicate;
   DecisionPrefix prefix = DecisionPrefix::kLinear;
+  // A verified lexical initializer on the prefix's follow path needs a
+  // declaration statement even when all other operations can be expressions.
+  bool declaration = false;
   bool operator==(const ControlDecision&) const = default;
 };
 struct ControlNode {

@@ -30,6 +30,37 @@
 [严格收集行为回归](../../../artifacts/decompile/f1032-ordered/rest-final-green.log) ·
 [整包和选区](../../../artifacts/decompile/f1032-ordered/socket8-final/summary.json)
 
+## 仓内动态语料 · 短路决策中的循环绑定声明（2026-12-02）
+
+- **首个失效义务。** `06cb63a…/630061 CardService.ets` 的方法 `633444`
+  在 PC 424 初始化本轮词法绑定。控制计划把写入放在线性短路前缀，
+  表达式树无法承载声明。直接切换成语句后，PC 450 的读取和后续闭包捕获
+  仍在声明块外。共用原因是语句前缀创建了新的源码作用域，早退出的私有
+  续接仍按表达式前缀放在外层。
+- **共用机制。** 异常投影借用环境更新证书的初始化索引，匹配实际词法写入。
+  现有续接树遍历把声明要求传给线性及区域前缀。两侧突然完成且末谓词的
+  私有续接无外部入口时，控制计划让该续接保留在声明所在的 gate 内。
+  原始前缀、边复制、初始化时点、词法寿命和异常行为继续独立复验。
+- **等价及反例。** API 12、18、24 的 O0/O2 共 24 个独立编译形式及 432 次
+  Node 行为对照通过。九个 O2 形式在基线以同一表达式归属拒绝。测试覆盖
+  三个跳过点、提前返回、下一轮继续、跨轮延迟读取闭包、外层 catch 和公共
+  正常汇合。正常汇合及初始化前捕获的 O2 对照源码逐字节一致。声明若位于
+  另一子作用域、且其续接需要越过该边界，仍需单独证明可见性。
+- **8 worker 整文件。** 基线 `4c23be3e` 的 1,752 条记录从 1,716 完整、
+  21 拒绝、15 仅结构变为 1,717 完整、20 拒绝、15 仅结构。两版原有
+  1,716 份源码逐字节相同。墙钟 23.340 → 25.619 秒，RSS
+  311,984,128 → 312,492,032 字节。关闭求解保持 464 次，其中 221 次复验。
+  11 条选区复现整文件的计数增量，含目标记录继续完成后续阶段的 3,489 次
+  源码投影及 34 次控制分析。新布局复用原拓扑和该轮续接查询。
+- 下一条为 `658965 WeatherDataController.ets`，方法 `665270`，PC 237，
+  成员引用的原接收者需要跨区域保留。
+
+[整文件和选区](../../../artifacts/decompile/repo-dynamic-06cb63-current/scope8-comparison.json) ·
+[作用域观察](../../../artifacts/decompile/repo-dynamic-06cb63-current/scope-use.log) ·
+[基线夹具](../../../artifacts/decompile/repo-dynamic-06cb63-current/scope-final-red.log) ·
+[Release 定向](../../../artifacts/decompile/repo-dynamic-06cb63-current/scope-final-isa.log) ·
+[关联 CTest](../../../artifacts/decompile/repo-dynamic-06cb63-current/scope-final-ctest.log)
+
 ## 2026-12-02 外部动态语料 f1032 的字面量前缀 catch 保存
 
 - `Recorder.recordAudio`（f1032/23603，方法 23905）在源码变量投影的

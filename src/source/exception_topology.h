@@ -27,6 +27,9 @@ struct ExceptionTopology {
 std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
     const analysis::ValueProgram&, const ExceptionPlan&,
     std::span<const std::uint8_t> retained, ControlQuota&);
+// Borrow the renewal owner's initializer index. Only the phase that owns the
+// real store requires a lexical declaration in a decision prefix.
+ControlPrefixPlacement PhasePrefix(const analysis::ValueProgram&, analysis::WorkBlockId);
 ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
     const ExceptionPlan& regions, ControlQuota& quota, TryExitMode);
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,

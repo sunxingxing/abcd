@@ -105,6 +105,17 @@ can omit their source self-assignments. No arbitrary effect is made pure.
 Cross-layout slot transfers whose native storage correspondence does not close
 remain typed `kSlotMap` refusals; coherent scope-wide renumbering is tested.
 
+A short-circuit decision can skip the declaration on its way to a shared
+abrupt arm. When the other arm is a private terminal region, the source
+layout keeps that arm inside the gate that declares the cell. The exception
+projection reads the renewal initializer index at the actual lexical store.
+The control planner carries the declaration requirement in its existing
+follow-tree queries for linear and regional prefixes. It reuses the terminal
+region proof to keep the private continuation inside the decision. Each
+predicate keeps its original edge copies, and the tree checks the declaration,
+capture scope, and exceptional route independently. The source still creates
+a distinct binding each time the loop activation reaches the initializer.
+
 The initializer's operand/effect order and successful Commit remain owned by
 the ordinary evaluation/operand/flow checks. Capture cells and complete-family
 write checking retain their original obligations. Before-initialization

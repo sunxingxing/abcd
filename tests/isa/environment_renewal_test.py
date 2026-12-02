@@ -155,4 +155,93 @@ class EnvironmentRenewal(unittest.TestCase):
        self.assertEqual(record['source_status'], 0, record)
        subprocess.run(['node', '--input-type=module', '-e', behavior, source, out / record['source']], check=True)
 
+
+ @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+ def test_conditional_declaration(self):
+  # Optimized bytecode shares the continue arm across predicates on both
+  # sides of the declaration. The successful arm reads and captures the cell.
+  prefix = '''
+    for (let i = 0; i < n; i++) {
+      if (o.first(i)) continue;
+      if (!o.ready(i)) continue;
+  '''
+  captured = prefix + '''
+      let value = o.make(i);
+      if (!o.accept(value)) continue;
+      o.keep(() => value);
+  '''
+  after_loop = '''
+    }
+    return await o.finish();
+  '''
+  initialized = captured + 'o.done(value); return value;' + after_loop
+  renewed = captured + 'if (o.done(value)) return value;' + after_loop
+  normal_join = prefix + '''
+      if (o.accept(i)) {
+        let value = o.make(i);
+        o.keep(() => value);
+        o.done(value);
+      }
+      o.after(i);
+    }
+    return await o.finish();
+  '''
+  behavior = '''
+    import assert from 'node:assert/strict';
+    import {pathToFileURL} from 'node:url';
+    const [original, emitted] = await Promise.all(process.argv.slice(1).map(p => import(pathToFileURL(p))));
+    const failure = {};
+    async function trace(run, skips, fault) {
+      const log = [], callbacks = [];
+      const step = (action, arg, result) => {
+        log.push([action, arg]);
+        if (fault === action) throw failure;
+        return result;
+      };
+      const o = {
+        first: i => step('first', i, skips && i === 0),
+        ready: i => step('ready', i, !skips || i !== 1),
+        make: i => step('make', i, 10 + i),
+        accept: v => step('accept', v, !skips || (v !== 12 && v !== 2)),
+        keep(f) { callbacks.push(f); step('keep', f()); },
+        done: v => step('done', v, skips && v === 14),
+        finish: async () => step('finish', null, -1),
+        caught(e) { assert.equal(e, failure); return step('caught', null, -2); },
+        after: i => step('after', i),
+      };
+      let result;
+      try { result = await run(5, o); }
+      catch (e) { assert.equal(e, failure); result = 'throw'; }
+      return [result, log, callbacks.map(f => f())];
+    }
+    for (const skips of [false, true])
+      for (const fault of [null, 'first', 'ready', 'make', 'accept', 'keep', 'done', 'after', 'finish'])
+        assert.deepEqual(await trace(emitted.run, skips, fault), await trace(original.run, skips, fault));
+  '''
+  variants = [
+   ('returning', initialized),
+   ('next-generation', renewed),
+   ('caught', 'try {' + initialized + '} catch (error) { return o.caught(error); }'),
+   ('normal-join', normal_join),
+  ]
+  with tempfile.TemporaryDirectory() as temporary:
+   directory = Path(temporary)
+   for name, body in variants:
+    source = directory / (name + '.mjs')
+    source.write_text('export async function run(n, o) {' + body + '}')
+    for api in [12, 18, 24]:
+     for level in [0, 2]:
+      with self.subTest(variant=name, api=api, level=level):
+       abc = directory / f'{name}-{api}-{level}.abc'
+       subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', f'--target-api-version={api}',
+                       f'--opt-level={level}', f'--output={abc}', source], check=True, capture_output=True)
+       out = abc.with_suffix('')
+       subprocess.run([STRUCTURE, abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
+       manifest = json.loads((out / 'manifest.json').read_text())
+       record = next(r for r in manifest['records'] if r['source_status'] not in (2, 4))
+       self.assertEqual(record['source_status'], 0, record)
+       emitted = out / record['source']
+       subprocess.run(['node', '--input-type=module', '-e', behavior, source, emitted], check=True)
+       record_node(abc, out, source, __file__, 18, STRUCTURE)
+
 if __name__ == '__main__': unittest.main()
