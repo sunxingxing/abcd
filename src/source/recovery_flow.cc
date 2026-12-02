@@ -496,9 +496,12 @@ class FlowBuilder {
     result.source_names=std::move(names.index);
     ResolveObjectInstallationActions(tree_, result, budget_);
     ProjectOriginal();
-    VerifyForInRecovery(tree_, result, budget_);
+    // An enumeration can enter a surrounding iterator's close directly or
+    // through a transparent handler. Verify those destinations before their
+    // enumeration consumer. The original actions already include its ports.
     VerifyForOfRecovery(tree_,result,budget_);
     VerifyProtocolForwardingRecovery(tree_,result,budget_);
+    VerifyForInRecovery(tree_, result, budget_);
     IndexOriginalEvaluationDemand(result,budget_);
     result.stage_boundaries = VerifyExceptionStageRecovery(result, budget_, &tree_, &projection_);
     // The expression port builder already runs the same check and publishes
