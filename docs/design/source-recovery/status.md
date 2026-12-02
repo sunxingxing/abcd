@@ -5,6 +5,45 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1071 · 挂起前的调用查找与选择边界（2026-12-03）
+
+- `f1071/92594` 的方法 94583 `unbindDevices` 在 PC 163 首次拒绝
+  `CallRouteGate::kPrefixEvent`。遍历调用前缀时，自身的 PC 137 选择
+  同时在后续表达式的依赖中登记；查表从该分支跳到已登记的完成位置，
+  跨过当前调用和挂起，遇到 PC 203 的另一条调用。仅阻止错误跳转还会使
+  自身谓词的设备读取脱离原调用，早于 PC 107 的方法查找。改变方法的
+  索引 getter 和抛错位置在该候选中可观察，实样 798 组中有 612 组不同。
+- 依据现有分支、谓词所有者和搬运所有者判断何时可以越过已完成子选择。
+  当前分支走向原有前缀结束边；自身谓词的事件重新通过原有顺序、异常
+  和接收者校验。真实子选择仍可用已证明的完成位置。查询使用原索引，
+  每个访问常数时间，不新建图、路径、索引或重试。
+- SDK18/24 的 O0/O2 小程序覆盖单调用、无关后续选择、循环中多段挂起、
+  类接收者、嵌套选择和同一值之后被测试。扩大对照的 40 份中有 34 份完整，
+  其中 26 份从拒绝转完整。固定回归用其中 30 份执行 25,408 组行为对照。
+  六份 O0 近邻仍在各自的就绪或调用证明处拒绝。真实方法在 Node
+  及 Ark O0/O2 各通过
+  798 组，覆盖 getter 替换方法、空设备、拒绝和每个读取点的抛错。
+  原样源码通过 Node 语法检查。es2abc 完整模块重编的测试副本将同名
+  引号导出别名写成同名标识符，方法体保持原样。
+- 以 `00b8af20` 为基线，8 worker 五包共 581 条中只恢复
+  `92594` 的 30,761 字节；530 份旧源码及两类位置映射逐字节一致。
+  `f1071` 现为 94 完整、10 仅结构，墙钟 1.106 → 1.076 秒，
+  峰值 RSS 80,330,752 → 82,460,672 字节，五包峰值 158,826,496
+  字节。八条选区解释全部计数变化，含源码投影 +144、活跃性 +148、
+  效果序 −2，关闭与端口求解次数一致，其他四包所有阶段次数一致。
+  方法 94583 的定向采样中效果序调用 46 → 43。主线 Release 程序
+  复核八条选区，源码、位置、状态与计数均一致。
+
+[原指令](../../../artifacts/decompile/f1071-ordered/bytecode-94583.txt) ·
+[被拒候选的行为差异](../../../artifacts/decompile/f1071-ordered/root-rejected-candidate-order.json) ·
+[五包及选区对照](../../../artifacts/decompile/f1071-ordered/compare-00b8af20/summary.json) ·
+[f1071 位置对照](../../../artifacts/decompile/f1071-ordered/compare-00b8af20/root-f1071-positions.json) ·
+[方法的阶段归因](../../../artifacts/decompile/f1071-ordered/method-stage-attribution.json) ·
+[定向回归](../../../artifacts/decompile/f1071-ordered/root-final-ctest.log) ·
+[主线 Release 复核](../../../artifacts/decompile/f1071-ordered/root-main-equivalence/summary.json) ·
+[正式源码 Node](../../../artifacts/decompile/f1071-ordered/root-main-equivalence/root-node.json) ·
+[正式源码 Ark](../../../artifacts/decompile/f1071-ordered/root-main-equivalence/root-ark.json)
+
 ## 仓内 2920983 · 闭包捕获与字面量选臂（2026-12-03）
 
 - 构造方法 2933214 在 PC 1321 的接收者守卫首先被拒。构造器已有合法

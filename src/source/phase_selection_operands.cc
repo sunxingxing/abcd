@@ -1749,6 +1749,11 @@ class OperandSelections {
     const auto root = roots_[owner->value];
     return root == branch || (!predicate_owners_.empty() && predicate_owners_[root.value] == branch);
   }
+  bool ChildPrefix(OpId branch, OpId operation) const {
+    return chain_prefix_[operation.value] &&
+        (predicate_owners_.empty() || predicate_owners_[operation.value] != branch) &&
+        !OwnsTransport(branch, operation);
+  }
   struct ReferencePosition {
     std::optional<WorkBlockId> head;
     std::size_t order = 0, effects = 0, run_start = 0;
@@ -2350,8 +2355,13 @@ class OperandSelections {
         if (op.life != ValueLife::kLive) continue;
         const auto site = InlineEvaluationSite(id);
         const auto root = roots_[site.value];
+        // This selection's own branch leads to the phase where its prefix
+        // ends. A completed child can advance to its join; a later use of
+        // this same selection cannot advance this prefix past its boundary.
+        const auto child_join = id == branch ? std::nullopt : chained_join_[id.value];
+        const bool child_prefix = ChildPrefix(branch, id);
         if (inline_root == id) inline_root.reset();
-        else if (inline_root && (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]) &&
+        else if (inline_root && (!Pure(op) || child_join || child_prefix) &&
                  InlinePrefixOwner(site) != *inline_root) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         const auto kind = BeforeLogicalFusion(graph_, plan_, id.value).kind;
         if (!literal && limit && !earlier_result && !prefix_guard) {
@@ -2387,7 +2397,7 @@ class OperandSelections {
               else earlier_result = literal->argument;
               literal.reset();
             }
-          } else if (event || chained_join_[id.value] || chain_prefix_[id.value]) {
+          } else if (event || child_join || child_prefix) {
             return Refuse(call, CallRouteGate::kPrefixEvent, id);
           }
           continue;
@@ -2407,16 +2417,16 @@ class OperandSelections {
           }
         }
         if (earlier_result && id != *earlier_result && root != *earlier_result &&
-            (!Pure(op) || chained_join_[id.value] || chain_prefix_[id.value]))
+            (!Pure(op) || child_join || child_prefix))
           return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (id == chained_consumer) chained_consumer.reset();
-        if (chained_join_[id.value]) {
+        if (child_join) {
           predicate_started |= sibling_predicates.has_value();
-          chained = chained_join_[id.value];
+          chained = child_join;
           if (!chained_consumers_.empty() && chained_consumers_[id.value]) chained_consumer = chained_consumers_[id.value];
           continue;
         }
-        if (chain_prefix_[id.value]) {
+        if (child_prefix) {
           predicate_started |= sibling_predicates.has_value();
           continue;
         }
@@ -2485,7 +2495,7 @@ class OperandSelections {
           // exact earlier operand and the same order check as other roots.
           if (const auto input = earlier(inner->call, true)) {
             record(inner->call, *input, true);
-          } else if (!chain_prefix_[inner->call.value]) {
+          } else if (!ChildPrefix(branch, inner->call)) {
             // Jumping over a proved call still uses the prefix ownership
             // that would apply if this walk reached the call itself.
             if (!add_prefix(inner->call)) return Refuse(call, CallRouteGate::kPrefixEvent, inner->call);
