@@ -5,6 +5,48 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · 类初始化器的外层延后绑定（2026-12-03）
+
+- `1064613bf011fc51354f2106d873abeb.abc` 的 2544014
+  `FormEditRouterService` 在入口
+  2544407 PC 80 报 `kRecoveryGate > kCaptureEnclosure`。探针定位
+  `VerifyDeferredCaptureTree > kCell`。原静态初始化器 2544581 在
+  `Map` 构造前创建四个箭头，外层类槽在调用初始器后的 PC
+  117/139/161/183 才初始化。原来的类自身准备没有把初始化器捕获的
+  延后 store 请求交给父树。相邻的 2545237 `LiveFormRouterService`
+  在 2545456 PC 101 调用静态初始化器 2545577，PC 138 才写外层类槽，
+  旧版定点复现同一个单元拒绝。
+- 修复沿用 creator capture 阶段绑定
+  初始化器，把结果放回既有 `FileFamily.root_capture`。父树复用普通
+  类成员收集延后声明的机制。最终类封闭继续独立核对绑定、真实声明、
+  原调用与 public store 的时序。共享初始化器的空需求跳过。
+- 独立 SDK API18/24 O0/O2 的 240 个编译变体，120 个拒绝转完整、120 份
+  旧源码逐字节一致。用 Map、工厂和数组承载闭包、每种 1–3 个晚绑定、
+  类或普通值及同步、异步、生成器的近邻。固定用例新增 24 个实际 Node
+  轨迹，加上已有 28 个一起通过。旧 fce 引擎首先拒绝新的 O0 正例。
+- 主线 8 worker 对照覆盖仓内 ABC 的 5,731 条及三个外部对照包。
+  仅 2544014 和 2545237 由拒绝转完整，原有 5,685 份源码及两类位置映射
+  逐字节一致。六条结构记录加上两个目标解释整包全部阶段增量，包括
+  投影图 +44、求值 +19、顺序校验 +57，关闭及端口求解次数一致。
+  仓内 ABC 对照墙钟 64.714 → 58.692 秒，峰值 RSS
+  312,541,184 → 308,559,872 字节。现有 5,686 完整、33 拒绝、1 部分、
+  11 仅结构，下一个拒绝记录是 2920983。
+- 2544014 的 3,633 字节实际源码在 Node 及 Ark SDK24 O0/O2 各通过
+  272 组行为对照。Ark 编译期间仅调整一处同名字符串导出别名。
+  2545237 的 3,545 字节实际源码通过 12 组 Node 对照。额外迁移两组
+  原拒绝夹具，以源码运行确认早读仍抛出原有的 `ReferenceError`。
+  `nested_static` 的成员嵌套边界检查保留原拒绝。
+
+[原首拒](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/trace.log) ·
+[原方法指令](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/2544581-annotated.txt) ·
+[主线整包及定向归因](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/verified-two-records.json) ·
+[编译变体](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/fixture-parity.json) ·
+[真实 Node 对照](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/root-fce8bc80-comparison/root-map-tdz-official.json) ·
+[真实 Ark 对照](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/root-fce8bc80-comparison/root-map-tdz-ark-official.json) ·
+[相邻记录旧版首拒](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/live-form-probe.log) ·
+[相邻记录行为对照](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/live-form-node.json) ·
+[主线回归](../../../artifacts/decompile/repo-dynamic-106461-current/form-edit-router/root-final-ctest.log)
+
 ## 外部 f1068 · 枚举获取与推进的外层关闭对应（2026-12-03）
 
 - **首个失败与共享原因。** 29307 的异步上报方法 29478 先在原 PC 511

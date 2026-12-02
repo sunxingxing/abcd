@@ -27,6 +27,9 @@ CollectRecordEntryDeferredCells(const FileFamily* family, const CreatorClasses& 
     for (const auto& task : classes.tasks) {
       step();
       if (!task.preparation) throw E::kContext;
+      if (const auto* shared = task.preparation->shared_members)
+        if (const auto& capture = shared->initializer_family.root_capture)
+          use(capture->deferred);
       for (const auto& body : task.preparation->MemberBodies()) {
         step();
         if (const auto* prepared = std::get_if<FamilyPreparation>(&body))

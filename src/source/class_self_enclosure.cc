@@ -13,7 +13,6 @@
 #include "descendant_classes.h"
 #include "family_tree.h"
 #include "module_aliases.h"
-#include "phased_capture_cells.h"
 #include "tree_constants.h"
 #include "tree_structure.h"
 
@@ -143,6 +142,7 @@ ClassSelfInitializationInput Input(
   return {f,        h,       i, l, roles, classes, creator, raw.occurrence,
           raw.call, families, p.nested.creators};
 }
+enum class CaptureCheck { kBuild, kVerify };
 struct OuterTarget {
   ClassSelfOuterBinding binding;
   SymbolId child;
@@ -151,7 +151,7 @@ std::vector<OuterTarget> ResolveTargets(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     ClassCreator creator, const ClassSelfDeferred& p, CaptureTree parent,
-    const CaptureStorage* storage, Quota& q) {
+    const CaptureStorage* storage, Quota& q, CaptureCheck check) {
   const auto& raw = p.initialization.Evidence();
   const auto& scope = p.scope.Evidence();
   const auto& child = p.initializer_family.members[0].function;
@@ -169,46 +169,22 @@ std::vector<OuterTarget> ResolveTargets(
             return !requirement.owner.family && !requirement.owner.member &&
                 requirement.kind == ClassSelfRequirementKind::kOuter;
           })) return {};
-  const analysis::InstructionId site{
-      graph.origins[graph.ops[raw.call.method.value].origin.value].site.value};
-  q.Require(p.context.CreationSite() != nullptr, Error::kOccurrence);
   const auto* source = storage ? &storage->cells : creator.Cells();
-  const auto cells = [&] {
-    if (const auto* phase = creator.Phase()) {
-      // The working Before node supplies the actual lexical environment.
-      // The shared phased binder verifies that site against the file occurrence.
-      const auto block = graph.ops[raw.call.method.value].block;
-      q.Require(block.value < graph.phases.size(), Error::kOccurrence);
-      const auto input = phase->Phases().TreeInput(phase->Body());
-      const auto binding = q.Take<analysis::CreationBinding>(
-          analysis::BindExceptionCreation(file, header, index, lookup, creator.Method(), phase->Body(),
-              input.input.flow, input.input.environments, graph.phases[block.value].input), Error::kOccurrence);
-      const PhasedCreationSite creation{raw.call.method, site, binding};
-      auto bound = q.Take<CaptureCells>(BindPhasedCaptureCells(index, lookup, phase->Phases(), phase->Body(),
-          phase->Locals(), creation, child.Capture(), p.context, q.left, source), Error::kStorage);
-      q.Admit(bound.allocated_bytes);
-      q.Step(bound.work);
-      q.Step(q.Take<std::uint64_t>(VerifyPhasedCaptureCells(index, lookup, phase->Phases(), phase->Body(),
-          phase->Locals(), creation, child.Capture(), p.context, bound, q.left, source), Error::kStorage));
-      return bound;
-    }
-    const auto& normal = *creator.Normal();
-    auto creation = q.Take<analysis::CreationBinding>(
-        analysis::BindCreation(file, header, index, lookup, normal.input.Method(), normal.body,
-                               normal.input.Proof().environments, site.value), Error::kOccurrence);
-    q.Require(creation.target.position == p.context.Position() &&
-                  creation.creation == p.context.CreationSite()->creation, Error::kOccurrence);
-    const CaptureFunction original{normal.input, normal.values, storage,
-        normal.module_capture_prefix ? &*normal.module_capture_prefix : nullptr, nullptr,
-        normal.self_order ? &*normal.self_order : nullptr};
-    auto bound = q.Take<CaptureCells>(
-        BindCaptureCells(index, original, child.Capture(), site, creation, q.left), Error::kStorage);
-    q.Admit(bound.allocated_bytes);
-    q.Step(bound.work);
-    q.Step(q.Take<std::uint64_t>(VerifyCaptureCells(index, original, child.Capture(),
-        site, creation, bound, q.left), Error::kStorage));
-    return bound;
-  }();
+  // Shared initializers already bound these uses when their creator planned
+  // declarations. Recheck that proof here against the actual tree and again
+  // against the file occurrence during independent enclosure verification.
+  const auto& cached = p.initializer_family.root_capture;
+  std::optional<CaptureCells> local;
+  if (!cached) {
+    local.emplace(q.Take<CaptureCells>(BindClassRootCaptureCells(file, header, index,
+        lookup, creator, child.Capture(), p.context, q.left, storage), Error::kStorage));
+    q.Admit(local->allocated_bytes);
+    q.Step(local->work);
+  }
+  const auto& cells = cached ? *cached : *local;
+  if (check == CaptureCheck::kVerify || !cached)
+    q.Step(q.Take<std::uint64_t>(VerifyClassRootCaptureCells(file, header, index, lookup,
+        creator, child.Capture(), p.context, cells, q.left, storage), Error::kStorage));
   q.Step(q.Take<std::uint64_t>(VerifyDeferredCaptureTree(cells, parent, q.left),
                                Error::kScope));
   const auto& bindings = parent.flow.original && parent.flow.original->cells
@@ -391,7 +367,7 @@ VerifyClassSelfEnclosure(
                              p.scope.Evidence(), q.left),
         Error::kCorrespondence));
     const auto expected =
-        ResolveTargets(f, h, i, l, creator, p, parent, storage, q);
+        ResolveTargets(f, h, i, l, creator, p, parent, storage, q, CaptureCheck::kVerify);
     const auto& tree = p.initializer.tree;
     q.Require(tree.class_inner &&
                   tree.class_inner->name.value < tree.names.size() &&
@@ -475,7 +451,7 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
         VerifyClassSelfScope(input, p.initialization.Evidence(),
                              p.scope.Evidence(), q.left),
         Error::kCorrespondence));
-    auto targets = ResolveTargets(f, h, i, l, creator, p, parent, storage, q);
+    auto targets = ResolveTargets(f, h, i, l, creator, p, parent, storage, q, CaptureCheck::kBuild);
     auto& tree = p.initializer.tree;
     q.Require(syntax_owner != parent.tree.owner, Error::kScope);
     const auto previous_owner = tree.owner;

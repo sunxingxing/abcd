@@ -266,6 +266,31 @@ static const ClassPrivateInstallation* PrivateClassAt(const ClassPrivateInstalla
   return found != sites.end() && found->Creation() == operation ? &*found : nullptr;
 }
 
+static void BindClassSelfInitializer(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::MethodLookup& lookup, ClassCreator creator,
+    const CaptureStorage* storage, ClassSelfDeferred& self, Quota& q) {
+  auto& root = self.initializer_family.root_capture;
+  if (root) return;
+  const auto child = self.initializer_family.members.front().function.Capture();
+  if (child.Input().Captures().empty()) return;
+  // Capture storage is fixed before building the parent tree. Its original
+  // store requests must reach that tree before its TDZ declarations freeze.
+  if (creator.Phase() && std::none_of(self.scope.Evidence().requirements.begin(),
+      self.scope.Evidence().requirements.end(), [&](const auto& requirement) {
+        q.Step();
+        return !requirement.owner.family && !requirement.owner.member &&
+            requirement.kind == ClassSelfRequirementKind::kOuter;
+      })) return;
+  auto bound = BindClassRootCaptureCells(file, header, index, lookup,
+      creator, child, self.context, q.Left(), storage);
+  if (const auto* error = std::get_if<CaptureCellFailure>(&bound))
+    throw CreatorClassFailure{ClassTreeFailure{*error}, q.operation};
+  auto cells = std::get<CaptureCells>(std::move(bound));
+  q.Admit(cells.allocated_bytes);
+  q.Step(cells.work);
+  root = std::move(cells);
+}
+
 std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner, RecoveryMode recovery, analysis::SemanticBudget budget,
@@ -282,6 +307,9 @@ std::variant<CreatorClassCost, CreatorClassFailure> PrepareCreatorClasses(
           PrivateClassAt(input.private_installations, task.operation, q)));
       q.Admit(prepared.allocated_bytes);q.Step(prepared.work);
       if (auto* shared = prepared.shared_members) {
+        if (root_binding == ClassRootBinding::kBind)
+          BindClassSelfInitializer(input.file, input.header, input.index, input.lookup,
+              input.creator, input.storage, *shared, q);
         auto names = PrepareClassSelfMemberNames(input.file, input.header, input.index, input.lookup,
             *shared, globals, q.Left());
         if (const auto* error = std::get_if<FamilyTreeFailure>(&names))
@@ -307,16 +335,28 @@ std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
                   plan.value_revision == input.creator.Graph().revision &&
                   plan.cfg_revision == input.creator.Graph().cfg_revision,
               Error::kCreation);
-    std::size_t count=0;
-    for(const auto& task:plan.tasks) {
-      q.Step();q.operation=task.operation;q.Require(task.preparation.has_value(),Error::kCreation);
-      for(const auto& body:task.preparation->MemberBodies()) {
-        q.Step();if(const auto* family=std::get_if<FamilyPreparation>(&body)) {
-          q.Require(family->RootUses().size()<=SIZE_MAX-count,Error::kResourceLimit);
-          count+=family->RootUses().size();
+    const auto visit_captures = [&](const auto& consume) {
+      for (const auto& task : plan.tasks) {
+        q.Step();
+        q.operation = task.operation;
+        q.Require(task.preparation.has_value(), Error::kCreation);
+        if (const auto* shared = task.preparation->shared_members) {
+          const auto child = shared->initializer_family.members.front().function.Capture();
+          const auto uses = child.Input().Captures();
+          if (!uses.empty()) consume(shared->context, uses);
+        }
+        for (const auto& body : task.preparation->MemberBodies()) {
+          q.Step();
+          if (const auto* family = std::get_if<FamilyPreparation>(&body))
+            consume(family->Context(), family->RootUses());
         }
       }
-    }
+    };
+    std::size_t count = 0;
+    visit_captures([&](const auto&, auto uses) {
+      q.Require(uses.size() <= SIZE_MAX - count, Error::kResourceLimit);
+      count += uses.size();
+    });
     q.Require(count <= demands.max_size() - demands.size(), Error::kResourceLimit);
     const auto needed = demands.size() + count;
     if (needed > demands.capacity()) {
@@ -326,28 +366,27 @@ std::variant<CreatorClassCost, CreatorClassFailure> CollectCreatorClassDemands(
     }
     const auto& instructions = input.creator.Instructions();
     const auto& graph = input.creator.Graph();
-    for(const auto& task:plan.tasks) for(const auto& body:task.preparation->MemberBodies()) {
-      q.Step();q.operation=task.operation;
-      const auto* family=std::get_if<FamilyPreparation>(&body);if(!family) continue;
-      const auto& context=family->Context();
-      q.Require(context.HasClassCaptureRoot() && context.Identity()==input.identity,Error::kCreation);
-      const auto* constructor=context.ConstructorSite();const auto* member=context.ClassSite();
-      const auto* function=context.CreationSite();
-      q.Require(constructor || member || function,Error::kCreation);
+    visit_captures([&](const FunctionContext& context, auto uses) {
+      q.Require(context.HasClassCaptureRoot() && context.Identity() == input.identity, Error::kCreation);
+      const auto* constructor = context.ConstructorSite();
+      const auto* member = context.ClassSite();
+      const auto* function = context.CreationSite();
+      q.Require(constructor || member || function, Error::kCreation);
       q.Require((constructor ? constructor->creator
                  : member    ? member->creator
                              : function->creator) == input.creator.Method(),
                 Error::kCreation);
-      q.Step(std::bit_width(instructions.size())+1);
+      q.Step(std::bit_width(instructions.size()) + 1);
       const auto site = input.creator.Site(context);
       q.Require(site.has_value(), Error::kCreation);
       const auto id = site->value;
-      q.Require(id<graph.input.sites.size() && graph.input.sites[id],Error::kCreation);
-      for(const auto& use:family->RootUses()) {
-        q.Step();demands.push_back({creator,{*graph.input.sites[id],use.cell,use.domain,
-            use.source?use.source:std::optional<CaptureOrigin>{{context.Target(),{}, {}}}}});
+      q.Require(id < graph.input.sites.size() && graph.input.sites[id], Error::kCreation);
+      for (const auto& use : uses) {
+        q.Step();
+        demands.push_back({creator, {*graph.input.sites[id], use.cell, use.domain,
+            use.source ? use.source : std::optional<CaptureOrigin>{{context.Target(), {}, {}}}}});
       }
-    }
+    });
     return q.Cost();
   });
 }
@@ -365,6 +404,8 @@ std::variant<CreatorClassCost, CreatorClassFailure> BindCreatorClasses(
       q.Step();
       q.operation = task.operation;
       q.Require(task.preparation.has_value(), Error::kCreation);
+      if (auto* shared = task.preparation->shared_members)
+        BindClassSelfInitializer(file, header, index, lookup, creator, storage, *shared, q);
       for(auto& body:task.preparation->MemberBodies())
         if (auto* family = std::get_if<FamilyPreparation>(&body)) {
           q.Step();

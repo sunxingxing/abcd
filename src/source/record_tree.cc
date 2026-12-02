@@ -32,6 +32,7 @@
 #include "function_context.h"
 #include "abcd/analysis/transparent_rethrow.h"
 #include "class_tree.h"
+#include "class_self_deferred.h"
 #include "class_prototype.h"
 #include "creation_tree_context.h"
 #include "creator_classes.h"
@@ -964,9 +965,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (family) for (const auto& member : family->members)
           if (member.incoming && member.incoming->parent == FileFamily::kRoot)
             locate(member.incoming->cells, member.function.Capture().Input().Captures());
-        for (const auto& pending : pending_classes) for (const auto& body : pending.preparation->MemberBodies())
-          if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
-            if (const auto* captures = prepared->RootCapture()) locate(*captures, prepared->RootUses());
+        for (const auto& pending : pending_classes) {
+          if (const auto* shared = pending.preparation->shared_members)
+            if (const auto& capture = shared->initializer_family.root_capture) {
+              const auto& root = shared->initializer_family.members.front().function;
+              locate(*capture, root.Capture().Input().Captures());
+            }
+          for (const auto& body : pending.preparation->MemberBodies())
+            if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
+              if (const auto* captures = prepared->RootCapture()) locate(*captures, prepared->RootUses());
+        }
         AppendFailureCause(failure.causes, reason);
         failure.method = failure.deferred->creator;
         return failure;

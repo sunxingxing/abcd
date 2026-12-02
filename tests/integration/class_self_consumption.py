@@ -11,8 +11,7 @@ fixtures, output = Path(fixtures).resolve(), Path(output).resolve()
 output.mkdir(parents=True, exist_ok=True)
 published = ("self", "outer", "branches", "constructor_throw", "reentry", "accessors",
              "copies", "throwing", "initializer_nested", "member_nested", "member_throwing",
-             "initializer_defaults")
-refused = {"outer_tdz": 0}
+             "initializer_defaults", "outer_tdz")
 runner = r'''
 import {pathToFileURL} from 'node:url';
 globalThis.select = process.argv[2] === 'true';
@@ -61,59 +60,49 @@ try {
 console.log(JSON.stringify({value,log:globalThis.log}));
 '''
 with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
-    for name in (*published, *refused):
+    for name in published:
         destination = Path(scratch) / name
         subprocess.run([engine, str(fixtures / f"{name}.abc"), str(destination),
-                        "--value-source", "--language-source"], check=True,
+                        "--workers", "8", "--debug-artifacts"], check=True,
                        capture_output=True, text=True)
         manifest = json.loads((destination / "manifest.json").read_text())
         records = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
         assert len(records) == 1, (name, records)
         record = records[0]
-        if name in published:
-            assert record["source_complete"] and record["source_status"] == 0, (name, record)
-            printed = destination / record["source"]
-            subprocess.run(["node", "--check", str(printed)], check=True)
-            original = Path(scratch) / f"{name}.mjs"
-            original.write_text((fixtures / f"{name}.js").read_text())
-            for select, prototype in (("false","plain"),("true","plain"),("false","setter"),("true","setter")):
-                outcomes = [subprocess.run(["node", "--input-type=module", "-e", runner,
-                                           str(source), select, prototype], check=True,
-                                          capture_output=True, text=True).stdout
-                            for source in (original, printed)]
-                assert outcomes[0] == outcomes[1], (name, outcomes)
-                result = json.loads(outcomes[0])
-                if name in ("constructor_throw", "member_throwing", "throwing"):
-                    logs = {"constructor_throw": ["constructor"], "member_throwing": ["member-throw"], "throwing": []}
-                    assert result == {"value":{"error":"RangeError"},"log":logs[name]}
-                elif name == "initializer_defaults":
-                    assert result["value"]["defaults"] == [
-                        ["withBody", 1], ["C", 12, 12], ["C", 12, 12], ["C", None, 12], ["C", 0, 12], True,
-                        ["signatureOnly", 1], ["D", 24], ["D", 24], ["D", None], ["D", 0], True,
-                    ], result
-                elif prototype == "plain":
-                    assert result["value"]["name"] == "C"
-                    assert result["value"]["value"] == (7 if name == "outer" else name not in ("reentry", "member_nested", "copies", "initializer_nested"))
-                    if name in ("reentry", "member_nested", "copies"):
-                        assert result["value"]["self"] is True
-                    if name == "initializer_nested":
-                        assert result["value"]["callback"] == ["", 0, True, True]
-                elif name == "outer":
-                    assert result["log"] == ["prototype-set:C"] and not result["value"]["own"]
-                else:
-                    assert not result["log"] and result["value"]["own"]
-            print(name, "published, node --check, 4 engine-output differentials", flush=True)
-            continue
-        failure = record["source_failure"]
-        evidence = failure["class_self_initialization"]
-        assert failure["causes"] == [
-            {"domain": "abcd::source::ClassSelfError", "value": 5},
-            {"domain": "abcd::source::ClassSelfInitializationError", "value": 13},
-        ]
-        assert evidence["recovery"]["kind"] == 13
-        assert evidence["recovery"]["projection"] == refused[name]
-        assert not record["source_complete"] and not record["executable"]
-        print(name, "kRecoveryGate", refused[name], flush=True)
+        assert record["source_complete"] and record["source_status"] == 0, (name, record)
+        printed = destination / record["source"]
+        subprocess.run(["node", "--check", str(printed)], check=True)
+        original = Path(scratch) / f"{name}.mjs"
+        original.write_text((fixtures / f"{name}.js").read_text())
+        for select, prototype in (("false","plain"),("true","plain"),("false","setter"),("true","setter")):
+            outcomes = [subprocess.run(["node", "--input-type=module", "-e", runner,
+                                       str(source), select, prototype], check=True,
+                                      capture_output=True, text=True).stdout
+                        for source in (original, printed)]
+            assert outcomes[0] == outcomes[1], (name, outcomes)
+            result = json.loads(outcomes[0])
+            if name == "outer_tdz":
+                assert result == {"value": {"error": "ReferenceError"}, "log": []}, result
+            elif name in ("constructor_throw", "member_throwing", "throwing"):
+                logs = {"constructor_throw": ["constructor"], "member_throwing": ["member-throw"], "throwing": []}
+                assert result == {"value":{"error":"RangeError"},"log":logs[name]}
+            elif name == "initializer_defaults":
+                assert result["value"]["defaults"] == [
+                    ["withBody", 1], ["C", 12, 12], ["C", 12, 12], ["C", None, 12], ["C", 0, 12], True,
+                    ["signatureOnly", 1], ["D", 24], ["D", 24], ["D", None], ["D", 0], True,
+                ], result
+            elif prototype == "plain":
+                assert result["value"]["name"] == "C"
+                assert result["value"]["value"] == (7 if name == "outer" else name not in ("reentry", "member_nested", "copies", "initializer_nested"))
+                if name in ("reentry", "member_nested", "copies"):
+                    assert result["value"]["self"] is True
+                if name == "initializer_nested":
+                    assert result["value"]["callback"] == ["", 0, True, True]
+            elif name == "outer":
+                assert result["log"] == ["prototype-set:C"] and not result["value"]["own"]
+            else:
+                assert not result["log"] and result["value"]["own"]
+        print(name, "published, node --check, 4 engine-output differentials", flush=True)
 
     # Both source forms create an accessor object inside a class-self family.
     # The seed carries no function, while the installed getter has a real edge.
@@ -146,7 +135,7 @@ assert.equal(C.holder.value, 3);
             subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                             "--extension=js", f"--record-name={name}", f"--output={abc}", str(js)], check=True)
             destination = abc.with_suffix("")
-            subprocess.run([engine, str(abc), str(destination), "--debug-artifacts"],
+            subprocess.run([engine, str(abc), str(destination), "--workers", "8", "--debug-artifacts"],
                            check=True, capture_output=True)
             manifest = json.loads((destination / "manifest.json").read_text())
             record, = [entry for entry in manifest["records"] if entry["source_status"] in (0, 3)]
@@ -192,7 +181,7 @@ assert.throws(() => timer.coerce(Symbol()), TypeError);
                         "--extension=js", "--record-name=parameter_numeric", f"--output={abc}",
                         str(numeric_default)], check=True)
         destination = abc.with_suffix("")
-        subprocess.run([engine, str(abc), str(destination), "--debug-artifacts"],
+        subprocess.run([engine, str(abc), str(destination), "--workers", "8", "--debug-artifacts"],
                        check=True, capture_output=True, text=True)
         manifest = json.loads((destination / "manifest.json").read_text())
         record, = [entry for entry in manifest["records"] if entry["source_status"] in (0, 3)]
@@ -233,7 +222,7 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
                         "--extension=js", "--record-name=member_iterator", f"--output={abc}",
                         str(fixtures / "member_iterator.js")], check=True)
         destination = abc.with_suffix("")
-        subprocess.run([engine, str(abc), str(destination), "--value-source", "--language-source"],
+        subprocess.run([engine, str(abc), str(destination), "--workers", "8", "--debug-artifacts"],
                        check=True, capture_output=True, text=True)
         manifest = json.loads((destination / "manifest.json").read_text())
         record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
@@ -245,60 +234,60 @@ assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
     # The nested body crosses an actual class creation edge. Execute the
     # emitted owner tree alongside the source with the same parent module.
     nested_inputs = {
-        "base": ("""export default class Outer {
+        "base": """export default class Outer {
           static Builder = class { build() { return new Outer(); } };
-        }""", 4, 2, 0, 1),
-        "derived": ("""import Parent from './parent.js';
+        }""",
+        "derived": """import Parent from './parent.js';
         export default class Outer extends Parent {
           static Builder = class extends Parent.Builder { build() { return new Outer(); } };
-        }""", 4, 2, 0, 1),
-        "deep": ("""export default class Outer {
+        }""",
+        "deep": """export default class Outer {
           static Builder = class {
             nested() { return class Leaf { build() { return new Outer(); } }; }
           };
-        }""", 6, 3, 0, 1),
-        "distinct": ("""const other = Symbol('outside');
+        }""",
+        "distinct": """const other = Symbol('outside');
         export default class Outer {
           static Builder = class {
             build() { return [Outer, other]; }
             read() { const Outer = 3; return Outer; }
           };
-        }""", 5, 2, 2, 1),
-        "computed": ("""export default class Outer {
+        }""",
+        "computed": """export default class Outer {
           static Builder = class {
             [Symbol.iterator]() { return Outer; }
             get maker() { return () => new Outer(); }
           };
-        }""", 6, 4, 0, 2),
-        "siblings": ("""export default class Outer {
+        }""",
+        "siblings": """export default class Outer {
           static First = class { build() { return new Outer(); } };
           static Second = class { build() { return Outer; } };
-        }""", 6, 3, 0, 2),
-        "independent": ("""export default class Outer {
+        }""",
+        "independent": """export default class Outer {
           static Builder = class {
             nested() { return class Leaf { value() { return 11; } }; }
           };
           static Second = class { build() { return Outer; } };
-        }""", 0, 0, 0, 0),
-        "closure": ("""export default class Outer {
+        }""",
+        "closure": """export default class Outer {
           static make = () => class { build() { return new Outer(); } };
-        }""", 0, 0, 0, 0),
-        "outer_input": ("""const outside = Symbol('outside');
+        }""",
+        "outer_input": """const outside = Symbol('outside');
         export default class Outer {
           static first = outside;
           static Builder = class { build() { return [Outer, outside]; } };
-        }""", 4, 2, 2, 1),
-        "outer_before_init": ("""export default class Outer {
+        }""",
+        "outer_before_init": """export default class Outer {
           static first = outside;
           static Builder = class { build() { return [Outer, outside]; } };
         }
-        const outside = Symbol('outside');""", 4, 2, 2, 1),
-        "nested_static": ("""export default class Outer {
+        const outside = Symbol('outside');""",
+        "nested_static": """export default class Outer {
           static Builder = class {
             static capture = Outer;
             build() { return new Outer(); }
           };
-        }""", 0, 0, 0, 0),
+        }""",
     }
     class_runner = r'''
 import {pathToFileURL} from 'node:url';
@@ -340,27 +329,22 @@ try {
     }"""
     (Path(scratch) / "package.json").write_text('{"type":"module"}')
     (Path(scratch) / "parent.js").write_text(dependency)
-    for name, (source, owners, inner, outer, reads) in nested_inputs.items():
+    for name, source in nested_inputs.items():
         specimen = Path(scratch) / f"nested_{name}.js"
         specimen.write_text(source)
         original = specimen.with_suffix(".mjs")
         original.write_text(source)
-        if name == "outer_before_init":
-            result = subprocess.run(["node", "--input-type=module", "-e", runner,
-                                     str(original), "false", "plain"], check=True,
-                                    capture_output=True, text=True)
-            assert json.loads(result.stdout) == {"value": {"error": "ReferenceError"}, "log": []}
         for level in (0, 2):
             abc = Path(scratch) / f"nested_{name}_O{level}.abc"
             subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                             "--extension=js", f"--record-name=nested_{name}", f"--output={abc}",
                             str(specimen)], check=True)
             destination = abc.with_suffix("")
-            subprocess.run([engine, str(abc), str(destination), "--value-source", "--language-source"],
+            subprocess.run([engine, str(abc), str(destination), "--workers", "8", "--debug-artifacts"],
                            check=True, capture_output=True, text=True)
             manifest = json.loads((destination / "manifest.json").read_text())
             record, = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
-            if name not in ("outer_before_init", "nested_static"):
+            if name != "nested_static":
                 assert record["source_complete"], (name, level, record)
                 printed = destination / record["source"]
                 if name == "derived":
@@ -374,24 +358,16 @@ try {
                     assert outcomes[0] == outcomes[1], (name, level, mode, outcomes)
                     if mode == "throw":
                         assert outcomes[0] == {"error": "RangeError", "events": ["heritage"]}, outcomes
+                    elif name == "outer_before_init":
+                        assert outcomes[0] == {"error": "ReferenceError", "events": []}, outcomes
                     else:
                         assert "value" in outcomes[0], outcomes
                 print(f"nested class {name} O{level}, published and checked against source", flush=True)
                 continue
             evidence = record["source_failure"]["class_self_initialization"]
             assert not record["source_complete"] and not record["executable"], record
-            if name == "nested_static":
-                assert evidence["status"] == 0 and evidence["failure"]["kind"] == 5, evidence
-                assert evidence["failure"]["location"]["method"] == evidence["initializer"], evidence
-                continue
-            assert evidence["status"] == 1 and evidence["reads"] == reads, (name, level, evidence)
-            assert evidence["scope_view"] == {"status": 1, "owners": owners, "references": reads,
-                                              "inner": inner, "outer": outer, "public_commits": 1}, evidence
-            assert evidence["syntax_owners"] == 1, evidence  # Verified initializer draft
-            assert evidence["recovery"]["projection"] == 0, evidence  # CaptureEnclosure
-            assert evidence["recovery"]["location"]["method"] == evidence["initializer"], evidence
-            assert not evidence.get("bound_outer"), evidence
-            print(f"nested class {name} O{level}, verified initializer draft and capture scope", flush=True)
+            assert evidence["status"] == 0 and evidence["failure"]["kind"] == 5, evidence
+            assert evidence["failure"]["location"]["method"] == evidence["initializer"], evidence
 
     # Compile real class occurrences around the scale boundary. An exhausted
     # thread stack must report a resource refusal and let later records finish.
@@ -412,7 +388,7 @@ try {
     subprocess.run([compiler, "--module", "--merge-abc", "--opt-level=2", "--extension=js",
                     f"--output={abc}", f"@{file_list}"], check=True)
     destination = abc.with_suffix("")
-    subprocess.run([engine, str(abc), str(destination), "--value-source", "--language-source"],
+    subprocess.run([engine, str(abc), str(destination), "--workers", "8", "--debug-artifacts"],
                    check=True, capture_output=True, text=True)
     manifest = json.loads((destination / "manifest.json").read_text())
     specimens = {Path(r["planned_source"]).stem: r for r in manifest["records"] if r.get("planned_source")}

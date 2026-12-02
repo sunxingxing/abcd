@@ -389,10 +389,14 @@ class FamilyTrees {
     // creator declares those cells, exactly as the record root does.
     const auto class_captures = [&](std::size_t i, const auto& visit) {
       if (class_plans.creators.empty() || !class_plans.creators[i]) return;
-      for (const auto& task : class_plans.creators[i]->tasks)
-        if (task.preparation) for (const auto& body : task.preparation->MemberBodies())
+      for (const auto& task : class_plans.creators[i]->tasks) {
+        if (!task.preparation) continue;
+        if (const auto* shared = task.preparation->shared_members)
+          if (const auto& capture = shared->initializer_family.root_capture) visit(*capture);
+        for (const auto& body : task.preparation->MemberBodies())
           if (const auto* prepared = std::get_if<FamilyPreparation>(&body))
             if (const auto* captures = prepared->RootCapture()) visit(*captures);
+      }
     };
     for (std::size_t i = 0; i < family.members.size(); ++i)
       class_captures(i, [&](const CaptureCells& captures) { Step(1); counts[i] += captures.deferred.size(); });
@@ -2501,16 +2505,21 @@ std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTr
     const abc::MethodLookup& lookup, const GlobalScope* globals, DescendantClasses* classes) {
   // The creator may have moved since discovery. Rebind its borrowed module
   // input for this build and preserve the original analysis owner range.
+  // The prebuilt root already uses the checked class enclosure. Keep its
+  // original capture proof outside the ordinary external-root tree path.
   struct RestoreInput {
     FileFamily& family;
     FunctionOwnerId first;
     std::uint64_t next;
+    std::optional<CaptureCells> capture;
     ~RestoreInput() {
       family.first_owner = first;
       family.next_class_owner = next;
       family.root_modules.reset();
+      family.root_capture = std::move(capture);
     }
-  } restore{family, family.first_owner, family.next_class_owner};
+  } restore{family, family.first_owner, family.next_class_owner,
+            std::exchange(family.root_capture, std::nullopt)};
   if (const auto* creator = initializer.creator.Normal()) {
     const auto site = initializer.creator.Site(initializer.context);
     if (!site) return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kContext};
