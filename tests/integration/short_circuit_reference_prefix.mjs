@@ -451,6 +451,96 @@ async function checkSharedArmLiterals() {
   }
 }
 
+async function checkSharedArmReferences() {
+  function trace(run, shape, flags, fault) {
+    const events = [];
+    const marker = new Error('original');
+    const step = event => {
+      events.push(event);
+      if (event === fault) throw marker;
+    };
+    const out = {};
+    const changed = () => { throw new Error('member looked up again'); };
+    Object.defineProperty(out, 'emit', {configurable: true, get() {
+      step('outer lookup');
+      if (fault === 'noncallable') return 5;
+      return function (value) {
+        assert.equal(this, out);
+        step('outer call');
+        events.push(value);
+      };
+    }});
+    const builder = {};
+    Object.defineProperty(builder, 'join', {configurable: true, get() {
+      step('inner lookup');
+      return function (a, b) {
+        assert.equal(this, builder);
+        step('inner call');
+        return [a, b];
+      };
+    }});
+    let leftReads = 0;
+    const object = (side, flag, label) => ({get item() {
+      step(side + ' item');
+      return {get ready() { step('ready'); return flag; }, get label() { step(side + ' label'); return label; }};
+    }});
+    const input = {
+      get left() {
+        step('left');
+        Object.defineProperty(out, 'emit', {value: changed});
+        if (++leftReads > 1) Object.defineProperty(builder, 'join', {value: changed});
+        return shape === 'absent' ? null : object('left', flags[0], shape === 'falsy' ? 0 : 'L');
+      },
+      get right() {
+        step('right');
+        return shape === 'absent' ? undefined : object('right', false, shape === 'falsy' ? false : 'R');
+      },
+    };
+    for (let i = 1; i < flags.length; ++i) Object.defineProperty(input, `flag${i}`, {get() {
+      step(`flag ${i}`);
+      return flags[i];
+    }});
+    try { return {events, result: run(out, input, builder)()}; }
+    catch (error) {
+      if (error === marker || error instanceof TypeError)
+        return {events, error: error === marker ? 'original' : error.name};
+      throw error;
+    }
+  }
+  for (const [operator, count, fallback] of [['&&', 3, '||'], ['||', 4, '??']]) {
+    const label = operator === '&&' ? 'and' : 'or';
+    const tests = ['input.left?.item?.ready', ...Array.from({length: count - 1}, (_, i) => `input.flag${i + 1}`)];
+    const selected = `builder.join(input.left?.item?.label ${fallback} "", input.right?.item?.label ${fallback} "")`;
+    const literal = '{items:[]}';
+    const arms = operator === '&&' ? `${literal} : ${selected}` : `${selected} : ${literal}`;
+    const code = `export function run(out, input, builder) {
+      return () => { out.emit(${tests.join(` ${operator} `)} ? ${arms}); };
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+      const output = join(root, `shared-arm-reference-${label}-${api}-O${level}`);
+      const source = `${output}.js`, abc = `${output}.abc`;
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--value-source', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (let mask = 0; mask < 1 << count; ++mask) {
+        const flags = Array.from({length: count}, (_, i) => !!(mask & (1 << i)));
+        for (const shape of ['present', 'absent', 'falsy']) {
+          const events = trace(original, shape, flags).events;
+          for (const fault of [undefined, 'noncallable', ...new Set(events.filter(event => typeof event === 'string'))])
+            assert.deepEqual(trace(run, shape, flags, fault), trace(original, shape, flags, fault),
+              `${output} ${mask} ${shape} ${fault}`);
+        }
+      }
+    }
+  }
+}
+
 function observePostfixArgument(run, setup, counter, threshold, fault) {
   const events = [];
   const marker = new Error('numeric reference');
@@ -773,6 +863,7 @@ try {
   await checkSequentialSelections();
   await checkPostfixReferenceArguments();
   await checkSharedArmLiterals();
+  await checkSharedArmReferences();
   for (const form of ['retained-nested', 'retained', 'concat', 'direct'])
     await checkSelectionCallObservations(form);
   await checkSavedPredicateOperands();

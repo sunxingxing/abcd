@@ -423,16 +423,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // separately proves the original result occurrence and exit.
     if (selected && entry && evaluation.operations[selected->value].kind == EvaluationKind::kPhiInput) {
       if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (expression_arms->Covers(*entry, *selected)) return true;
-      // The decision owns each of its shared edges. Check that together they
-      // exhaust the original incoming edges before borrowing region coverage.
-      const auto target = graph.edges[entry->value].target;
-      if (!shared.empty() && incoming[target.value] == shared.size() &&
-          std::ranges::all_of(shared, [&](const auto& condition) {
-            budget.Step();
-            const auto& test = graph.blocks[graph.ops[condition.branch.value].block.value];
-            return graph.edges[test.first_edge.value + (condition.shared_on_taken ? 0U : 1U)].target == target;
-          }) && expression_arms->CoversContinuation(target, *selected)) return true;
+      if (expression_arms->Covers(*entry, *selected, shared)) return true;
     }
     if (!block || !selected || graph.ops[selected->value].block != *block ||
         evaluation.operations[selected->value].kind != EvaluationKind::kPhiInput) return false;
@@ -557,7 +548,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   budget.Array(predicate_prefixes,control.nodes.size());
   std::vector<ControlId> construction_tails;
   std::vector<std::uint8_t> construction_control, construction_literals;
-  const auto construction = [&](std::optional<ControlId> at, EdgeId entry)
+  const auto construction = [&](std::optional<ControlId> at, EdgeId entry,
+                                std::span<const SelectionCondition> shared)
       -> std::optional<SelectionConstructionArm> {
     if (!at) return {};
     if (construction_tails.empty()) {
@@ -594,7 +586,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!origin || !graph.values[value->value].domain.IsLanguage()) return {};
     if (!construction_literals[origin->op.value]) {
       if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (!expression_arms->Covers(entry, origin->op)) {
+      if (!expression_arms->Covers(entry, origin->op, shared)) {
         // The exact arm result can be a pending part of a member argument.
         // Its operand and control events must all become native before the
         // same construction readiness and publication check admits the arm.
@@ -1031,7 +1023,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // An unrecorded construction remains a proposal until full coverage and
     // movement have been proved by evaluation planning.
     const auto* replay = published.empty() ? nullptr : published[branch_id.value];
-    const auto select_arm = [&](std::optional<ControlId> at, EdgeId entry) -> std::optional<Path> {
+    const auto shared_conditions = std::span<const SelectionCondition>(conditions).first(condition_count);
+    const auto select_arm = [&](std::optional<ControlId> at, EdgeId entry,
+                                std::span<const SelectionCondition> shared = {}) -> std::optional<Path> {
       std::optional<UseId> expected;
       if (replay)
         for (const auto& input : replay->arms)
@@ -1043,7 +1037,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       }
       // A verified literal construction retains first claim over its
       // original events. The linear sequence is an additional proposal.
-      const auto candidate = construction(at, entry);
+      const auto candidate = construction(at, entry, shared);
       if (expected)
         RequireTree(candidate && candidate->input == *expected, TreeStructureError::kOwnership);
       if (!candidate) return ordinary;
@@ -1052,11 +1046,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     };
     const auto taken = select_arm(
         node.decision && !node.arms->taken ? node.arms->fallthrough : node.arms->taken,
-        {block.first_edge.value + (node.decision && !node.arms->taken ? 1U : 0U)});
+        {block.first_edge.value + (node.decision && !node.arms->taken ? 1U : 0U)}, shared_conditions);
     const auto other = select_arm(
         node.decision && !shared_taken ? tail->arms->taken : tail->arms->fallthrough,
         {last.first_edge.value + (node.decision ? (shared_taken ? 1U : 0U) : 1U)});
     if (!taken || !other) continue;
+    const auto shared_entries = [&](EdgeId edge) {
+      return edge == taken->entry ? shared_conditions : std::span<const SelectionCondition>{};
+    };
     const auto join = taken->join;
     if (other->join != join || !phis[join.value] || multiple[join.value]) continue;
     if (node.next && (control.nodes[node.next->value].block != join ||
@@ -1147,10 +1144,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto assignment = AssignmentProducer(evaluation, input);
       const bool forwards = !assignment &&
           (keeps_logical_left || retained(arm.block, value));
-      const auto shared = arm.entry == taken->entry
-          ? std::span<const SelectionCondition>(conditions).first(condition_count)
-          : std::span<const SelectionCondition>{};
-      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared, keeps_logical_left)) {
+      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared_entries(arm.entry), keeps_logical_left)) {
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
         if (!proposed || !argument || (!joint_replay &&
@@ -1216,7 +1210,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // phi occurrence read by this suffix. Its own operand forest
             // must cover the continuation, not the earlier selection.
             return arm.suffix && arm.block ? expression_arms->CoversContinuation(*arm.block, root)
-                                          : expression_arms->Covers(arm.entry, root);
+                : expression_arms->Covers(arm.entry, root, shared_entries(arm.entry));
           };
           if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;
         }
@@ -1435,7 +1429,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
       arms += region.constructions.size();
       RequireTree(owned[region.branch.value] == region.merged, TreeStructureError::kOwnership);
       for (const auto& arm : region.constructions) {
-        budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.producer), TreeStructureError::kOwnership);
+        budget.Step(); RequireTree(coverage.Covers(arm.entry, arm.producer, region.conditions), TreeStructureError::kOwnership);
       }
     }
     std::size_t expected_arms = 0;

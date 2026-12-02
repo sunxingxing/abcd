@@ -2,6 +2,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
+#include "selection_arm_coverage.h"
 #include "tree_checks.h"
 #include "../analysis/value_flow.h"
 namespace abcd::source {
@@ -267,12 +268,13 @@ struct ConstructionDependencies::Impl {
     for (const auto& edge : graph.edges) { budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value]; }
     IndexConstructionGroups(regions);
   }
-  bool CoversArm(const SelectionConstructionArm& arm) const {
+  bool CoversArm(const SelectionRegion& region, const SelectionConstructionArm& arm) const {
     budget.Step();
     if (arm.entry.value >= graph.edges.size() || arm.producer.value >= graph.ops.size()) return false;
     const auto start = graph.edges[arm.entry.value].target;
     const auto range = dominators.nodes[start.value]; const auto& owned = events[arm.producer.value];
-    return incoming[start.value] == 1 && range.begin && owned.first && owned.last &&
+    return OwnsSelectionArmEntries(graph, arm.entry, incoming[start.value], region.conditions, budget) &&
+        range.begin && owned.first && owned.last &&
         *owned.first >= range.begin && *owned.last < range.end &&
         owned.count == prefix[range.end] - prefix[range.begin];
   }
@@ -300,7 +302,7 @@ struct ConstructionDependencies::Impl {
         group_for_branch[region.branch.value] = index;
         auto& group = groups[index];
         group.count += region.constructions.size();
-        for (const auto& arm : region.constructions) group.covered &= CoversArm(arm);
+        for (const auto& arm : region.constructions) group.covered &= CoversArm(region, arm);
       }
       std::size_t total = 0;
       for (auto& group : groups) {

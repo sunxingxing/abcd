@@ -6,6 +6,33 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 同一决策的共享构造入口（2026-12-02）
+
+- `06cb63` 的 `1372233 SharedDaysFormView.mjs`（方法 1372691）在
+  `ConstructionDependencies` 拒绝构造臂。原调用已覆盖该臂支配范围中的
+  32 个事件，两条正常入口边都由同一决策的原始条件选择。放开调度的旧
+  单边限制后，已发布构造验证也因同一个单边条件拒绝。独立夹具有相同的
+  拒绝和精确覆盖，事件数为 31。
+- 复用同一决策的条件端口证明。逐条核对原始入口身份及正常前驱全覆盖，
+  发现、依赖调度和发布验证使用同一规则。私有构造事件、支配范围、引用
+  轨迹、异常和树验证依旧独立核对。复用现有前驱计数，无新构图或求解。
+- API 12/18/24 的 O0/O2 行为矩阵验证共享构造臂、内层实参中的可选读、
+  真假及空值回退、两个调用的接收者身份、不可调用成员、替换 getter
+  以及所有已到达的异常点。基线在首个新夹具拒绝，候选 12 份编译结果均
+  通过全部 Node 行为对照。
+- 8 worker 对照 1,752 条记录。完整 1,720 → 1,725，拒绝 17 → 12，
+  其余 15 条仅结构。恢复实体为 1372233、1376977、1387194、1884670、
+  1903899。已有 1,720 份源码逐字节不变。墙钟 29.850 → 29.720 秒，
+  RSS 316,620,800 → 313,950,208 字节。5 条新接受记录加 12 条常规
+  对照精确重现全部计数增量，投影 +1,232、效果排序 +278、求值 +378，
+  关闭与端口求解次数相同。当前证据为单个 ABC，尚未进行 Ark VM 差分。
+
+[拒绝及依赖证据](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-form/evidence.md) ·
+[8 worker 对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-form/construction8-comparison.json) ·
+[基线行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-form/behavior-baseline.log) ·
+[候选行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/shared-form/behavior-candidate.log) ·
+[主工作树 4 项定向 CTest](../../../artifacts/decompile/corpus-count-input/shared-arm-ctest.log)
+
 ## 外部动态语料 · 独立复用已保存的 catch 槽（2026-12-02）
 
 - `f1034/45241 BasePreferences.ets` 方法 `45422 get` 的空值选择同时
