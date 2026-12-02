@@ -59,11 +59,13 @@ bool GuardedReceiver(const ValueProgram& graph,const OperandUse& use) {
 }
 }
 namespace {
+enum class JointLiteralKind : std::uint8_t { kOrdinary, kIndexed, kNativeObject };
+
 // The allocation of a literal aggregate whose own field definitions store into
 // it; those base uses are the aggregate's construction, not observations.
 // A staged indexed array (`[x, y]`) stores its elements the same way.
 std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
-    analysis::OpId owner, const std::vector<std::uint8_t>& indexed) {
+    analysis::OpId owner, std::span<const JointLiteralKind> literal_kinds) {
   using namespace analysis;
   const auto& op = graph.ops[owner.value];
   const bool element = std::holds_alternative<ValueIndexedWrite>(op.operation);
@@ -75,7 +77,8 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   const auto* base = std::get_if<ValueId>(&operand);
   const auto* result = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
   if (!result) return {};
-  if (element) return indexed[result->op.value] ? std::optional{*base} : std::nullopt;
+  if (element) return literal_kinds[result->op.value] == JointLiteralKind::kIndexed ?
+      std::optional{*base} : std::nullopt;
   const auto* allocation = std::get_if<ValueObjectAllocation>(&graph.ops[result->op.value].operation);
   // A checked staged definition retains its original private allocation
   // through the exact base occurrence. The regional buffer is optional;
@@ -95,9 +98,14 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     bool other = false, invalid = false, receiver = false, repeated_receiver = false, early_read = false;
   };
   std::vector<Uses> uses;
-  std::vector<std::uint8_t> indexed;budget.Array(indexed,graph.ops.size());
-  if(plan.literals) for(const auto& object:plan.literals->objects) {
-    budget.Step();if(object.indexed_first)indexed[object.allocation.value]=1;
+  std::vector<JointLiteralKind> literal_kinds;
+  budget.Array(literal_kinds, graph.ops.size());
+  if (plan.literals) for (const auto& object : plan.literals->objects) {
+    budget.Step();
+    auto& kind = literal_kinds[object.allocation.value];
+    if (object.indexed_first) kind = JointLiteralKind::kIndexed;
+    else if (!published && object.requires_native)
+      kind = JointLiteralKind::kNativeObject;
   }
   budget.Array(uses,graph.values.size());
   std::optional<ValueFlowProof> checked_flow;
@@ -129,7 +137,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     const auto input=ResolveEvaluationOperand(plan,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;
     // A literal's own field definitions store into it: not a separate use.
     if(const auto* owner=std::get_if<OpId>(&use.owner); owner && i==graph.ops[owner->value].first_use.value &&
-        LiteralBase(graph,plan,*owner,indexed)==*value)continue;
+        LiteralBase(graph,plan,*owner,literal_kinds)==*value)continue;
     auto& set=uses[value->value];if(set.only)set.other=true;else set.only=UseId{static_cast<std::uint32_t>(i)};
     if (use.role == OperandRole::kArgument && use.purpose == ReadPurpose::kOperand &&
         std::holds_alternative<PhiDefinition>(graph.values[value->value].origin)) {
@@ -271,14 +279,15 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
         const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
         if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput || Kept(placement) || Saved(placement)))
           parents[i]=graph.ops[owner.value].result;
-        // A staged computed key or value belongs to its exact private
-        // definition. The native object's interval still proves every field.
-        else if (const auto base = LiteralBase(graph, plan, owner, indexed); base) {
+        // A field's exact stored operand can reach a native object through
+        // nested allocations. Its private interval still proves every field.
+        else if (const auto base = LiteralBase(graph, plan, owner, literal_kinds); base) {
           const bool computed = IsComputedDataDefinition(graph.ops[owner.value].operation);
           if (occurrence.role == OperandRole::kStoredValue || (computed && occurrence.role == OperandRole::kKey)) {
             parents[i] = *base;
             const auto allocation = std::get<OpResult>(graph.values[base->value].origin).op;
-            if (indexed[allocation.value] || computed) roots[i] = JointLiteralOwner{allocation};
+            if (literal_kinds[allocation.value] != JointLiteralKind::kOrdinary || computed)
+              roots[i] = JointLiteralOwner{allocation};
           }
         }
         // A tested value belongs to the selection its branch decides

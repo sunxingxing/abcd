@@ -48,13 +48,59 @@
 [实样 Node](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-comparison/root-card-node.json) ·
 [实样 Ark](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-comparison/root-card-ark.json)
 
+## 外部 f1075/47452 · 对象展开后的命名字段（2026-12-03）
+
+- `ParagraphMeasurer.applyPadding`（47661）在 PC 0 报
+  `kProjection > LiteralError::kDefinition > kLiteralStagedStorage`，实际
+  PC 5 为对象展开，PC 88 和 161 分别定义内层坐标，PC 168 安装内层对象。
+  已证明的可选访问和空值回退原来只能从计算字段或索引定义取得字面量归属。
+  命名字段和私有嵌套对象断开了这条关系。独立编译的直接命名字段在
+  `dd085cd5` 出现相同拒绝。O2 还把默认值提前，第二个空值测试的保留边
+  直接进入共同 Phi，原恢复遗漏这条没有独立分支块的边。
+- 字面量计划在已有暂存字段遍历记录 `requires_native`，原有独立验证
+  检查全部字段及该标志。求值、最终验证、分相组合和联合使用分析共享它。
+  联合使用从精确 base 和存入值沿现有父关系到达私有原生字面量，按同一
+  keep UseId 识别裸臂的选择结果，发布后的归属变更也沿用该证明。原有
+  唯一观察、原边和完整效果区间分别校验。沿用原一字节索引和结构体原对齐
+  空间，删除各消费者的原生定义重扫，无新增图或求解入口。
+- 固定回归新增 16 份 SDK18/24 O0/O2 夹具和 3,072 组 Node 对照，覆盖
+  直接字段、私有嵌套、闭包捕获以及逃逸对象仍调用继承 setter。连同已有
+  字段覆盖共 11,164 组。现有 1/200/201/400/800 字段和索引验证还检查
+  篡改原生标志会失败。带 try 的已选字段展开当前仍缺分相 native interval
+  的异常可见性证明。
+- `dd085cd5` 的四包 8 worker 对照共 859 条，只恢复 47452 的
+  4,387 字节。817 份旧源码及两类位置映射逐字节相同。f1075 为 220 完整、
+  2 拒绝、9 仅结构，墙钟 0.717 → 0.755 秒，峰值 RSS
+  51,085,312 → 51,118,080 字节。三个护栏的阶段次数一致，四包最高
+  RSS 98,287,616 字节。8 条目标选区解释全部阶段调用差异，含原投影构建
+  +35、效果序 +8、求值 +8，关闭与端口求解不变。正式源码通过独立 Node
+  510 组对照，按 Ark 原实现的 enumerable descriptor 复制语义在 SDK24
+  O0/O2 各通过 380 组。真实发布文件通过 Node 语法检查，SDK 重编测试
+  副本只将同名引号导出别名改为同名标识符，两级均通过。
+- 正式定向 CTest 8/9。用冻结 `dd085cd5` 源码及库重链的
+  `literal_plan_test` 在同一个旧 `PredicateCopies` 挂起断言上失败。
+  新增的标志篡改、两类 staged 检查、展开与原型专项均通过。下一条外部为 f1075/51231
+  `UnhyphenatedWordWrapStrategy`，方法 51450，PC 16 的读取在作为 PC 30
+  动态键时出现操作数归属拒绝。
+
+[真实指令](../../../artifacts/decompile/f1075-ordered/bytecode-47661.txt) ·
+[旧固定回归](../../../artifacts/decompile/f1075-ordered/dd085cd5-fixed-test.log) ·
+[固定回归](../../../tests/integration/conditional_computed_literal.mjs) ·
+[四包及选区](../../../artifacts/decompile/f1075-ordered/compare-dd085cd5/summary.json) ·
+[实样位置对照](../../../artifacts/decompile/f1075-ordered/compare-dd085cd5/root-f1075-positions.json) ·
+[实样 Node](../../../artifacts/decompile/f1075-ordered/compare-dd085cd5/root-real-node.json) ·
+[实样 Ark](../../../artifacts/decompile/f1075-ordered/compare-dd085cd5/root-real-ark.json) ·
+[定向 CTest](../../../artifacts/decompile/f1075-ordered/root-ctest.log) ·
+[旧单测确认](../../../artifacts/decompile/f1075-ordered/root-literal-baseline.log) ·
+[单测专项](../../../artifacts/decompile/f1075-ordered/root-literal-targeted.log) ·
+[证明边界](shape-restrictions-audit.md#joint-selection-ancestry-through-copied-and-named-literal-fields-2026-12-03)
+
 ## 外部 f1072–f1074 · 主线顺序复核（2026-12-03）
 
 `c18df744` 的 8 worker 整包复核显示，f1072 为 302 完整、10 仅结构，
 f1073 为 127 完整、9 仅结构，f1074 为 169 完整、11 仅结构。三包共
 628 条，拒绝和部分恢复均为 0。在仓内 3142481 的修复对照中，三包源码、
-位置和阶段次数继续一致。下一条外部为 f1075/47452，含展开的外层对象中
-有未能输出的条件字段。该条仍在原有字面量暂存证明处拒绝。
+位置和阶段次数继续一致。
 
 [主线三包回执](../../../artifacts/decompile/f1072-ordered/official-c18df744/summary.json)
 

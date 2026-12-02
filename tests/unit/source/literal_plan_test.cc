@@ -163,6 +163,10 @@ void StagedActivations() {
     const auto& plan = std::get<LiteralPlan>(built);
     const auto verified = VerifyLiteralPlan(graph, plan);
     Check(std::holds_alternative<std::uint64_t>(verified));
+    Check(plan.objects.size() == 1 && !plan.objects.front().requires_native);
+    auto false_requirement = plan;
+    false_requirement.objects.front().requires_native = true;
+    Check(std::get<LiteralError>(VerifyLiteralPlan(graph, false_requirement)) == LiteralError::kCoverage);
     SemanticBudget verification_budget;
     verification_budget.work = std::get<std::uint64_t>(verified);
     Check(std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan, verification_budget)));
@@ -224,6 +228,10 @@ void IndexedActivations() {
     Check(plan.indexed_commits.size() == count);
     Check(
         std::holds_alternative<std::uint64_t>(VerifyLiteralPlan(graph, plan)));
+    Check(plan.objects.size() == 1 && plan.objects.front().requires_native);
+    auto missing_requirement = plan;
+    missing_requirement.objects.front().requires_native = false;
+    Check(std::get<LiteralError>(VerifyLiteralPlan(graph, missing_requirement)) == LiteralError::kCoverage);
     for (auto changed : {array(CyclicStaged(count, true)),
                          array(CyclicStaged(count, false, true))}) {
       auto candidate = plan;

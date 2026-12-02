@@ -288,6 +288,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   struct UniqueUse {
     std::optional<UseId> use;
     bool multiple = false;
+    bool joint_result = false;
     ArgumentScope argument = ArgumentScope::kUnknown;
   };
   std::vector<UniqueUse> value_uses;
@@ -323,7 +324,18 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   std::vector<std::optional<std::size_t>> joint_values; if(!joints.empty())budget.Array(joint_values, graph.values.size());
   for (std::size_t i=0;i<joints.size();++i) {
     const auto& joint=joints[i];
-    budget.Step(); value_uses[joint.value.value]={joint.keep,false}; joint_values[joint.value.value]=i;
+    budget.Step();
+    auto& observation = value_uses[joint.value.value];
+    observation.use = joint.keep;
+    observation.multiple = false;
+    joint_values[joint.value.value] = i;
+    // The proved keep edge also identifies the containing selection. Its
+    // exact downstream operand can consume a bare arm. Use the occurrence
+    // in discovery and replay even when final placement changes the owner.
+    if (!joint.snapshot) {
+      if (const auto* result = std::get_if<ValueId>(&graph.uses[joint.keep.value].owner))
+        value_uses[result->value].joint_result = true;
+    }
   }
   const auto predicate_roots = IndexSelectionRoots(graph, evaluation, budget);
   const auto candidate_roots = IndexSelectionRoots(graph, evaluation, budget,
@@ -364,6 +376,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   const auto expression_owned = [&](ValueId value) {
     const auto& used = value_uses[value.value];
     if (used.multiple || !used.use) return false;
+    if (used.joint_result) return true;
     const auto& sole = graph.uses[used.use->value];
     if (SelectedArrayInput(evaluation, *used.use) == value || references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);

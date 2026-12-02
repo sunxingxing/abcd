@@ -66,6 +66,9 @@ struct ObjectInit {
   std::uint32_t first;
   std::uint32_t count;
   LiteralForm form = LiteralForm::kExpression;
+  // Staged indexed, computed and copied definitions need a native aggregate.
+  // VerifyLiterals checks this fact against the original member interval.
+  bool requires_native = false;
   // Original indexed own commits, not permission for source indexed Set.
   // A complete native selection/aggregate projection is required to publish.
   std::optional<std::uint32_t> indexed_first;

@@ -1007,6 +1007,10 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   }
 }
 struct FieldOwner { analysis::OpId allocation; analysis::OpId definition; };
+bool RequiresNativeDefinition(const analysis::ValueOperation& operation) {
+  return std::holds_alternative<analysis::ValueCopyProperties>(operation) ||
+      IsComputedDataDefinition(operation);
+}
 std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     const analysis::ValueProgram& graph, const LiteralPlan& plan, const EvaluationPlan* evaluation,
     analysis::SemanticBudget allowance, Guards guards, Guards projected,
@@ -1092,6 +1096,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         }
       }
       auto prior = object.allocation;
+      bool requires_native = indexed_staged;
       std::optional<std::uint32_t> previous_index;
       for (std::uint32_t i = 0; i < object.count; ++i) {
         budget.Step();
@@ -1109,6 +1114,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           previous_index = indexed->index;
         }
         if (object.form == LiteralForm::kStatements) {
+          requires_native = requires_native || RequiresNativeDefinition(op.operation);
           if (std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation)) {
             // Provisional storage identity only. The completed evaluation
             // must absorb this definition into a native aggregate. Its
@@ -1170,6 +1176,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         else EarlyValue(graph, plan, allocation, operand, path, id, rhs, failure);
         owners[id.value] = object.allocation;
       }
+      Require(object.requires_native == requires_native, Error::kCoverage);
     }
     Require(next == plan.definitions.size() &&
                 indexed_next == plan.indexed_commits.size(),
@@ -1289,7 +1296,12 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         object.form = LiteralForm::kStatements;
       if (object.form == LiteralForm::kStatements) {
         if (plan.staged.empty()) budget.Size(plan.staged, graph.ops.size());
-        for (std::uint32_t p = 0; p < object.count; ++p) { budget.Step(); plan.staged[plan.definitions[object.first + p].value] = 1; }
+        for (std::uint32_t p = 0; p < object.count; ++p) {
+          budget.Step();
+          const auto id = plan.definitions[object.first + p];
+          plan.staged[id.value] = 1;
+          object.requires_native = object.requires_native || RequiresNativeDefinition(graph.ops[id.value].operation);
+        }
       }
     }
     std::size_t indexed_count = 0;
@@ -1303,6 +1315,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
                   object.count <= UINT32_MAX - indexed_count,
               Error::kResourceLimit);
       object.indexed_first = static_cast<std::uint32_t>(indexed_count);
+      object.requires_native = true;
       indexed_count += object.count;
     }
     budget.Size(plan.indexed_commits, indexed_count);
