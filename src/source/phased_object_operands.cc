@@ -1,3 +1,6 @@
+#include <bit>
+
+#include "../analysis/value_edits.h"
 #include "assignment_values.h"
 #include "call_plan.h"
 #include "effect_order.h"
@@ -10,6 +13,7 @@
 #include "phase_composition.h"
 #include "phase_corridor.h"
 #include "reference_arguments.h"
+#include "recovery_scratch.h"
 
 namespace abcd::source {
 namespace {
@@ -123,7 +127,9 @@ enum class ObjectMode { kDiscover, kIndexArguments, kVerifyPublished };
 
 ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
                        ObjectMode mode = ObjectMode::kDiscover,
-                       std::span<const std::uint32_t> member_arguments = {}) {
+                       std::span<const std::uint32_t> member_arguments = {},
+                       std::span<const std::pair<OpId, OpId>> native_projections = {},
+                       std::pmr::vector<OpId>* immediate_leaves = nullptr) {
   const bool index_members = mode == ObjectMode::kIndexArguments;
   ObjectOperands result;
   auto& selected = result.ends;
@@ -267,9 +273,13 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
       return roots[plan.logical_values[value.value]->value];
     return {};
   };
-  // One use census proves every external source leaf is available before the
-  // allocation. A pure late snapshot is still a late binding, not a movable
-  // operand. Selected values and checked nested expressions own their leaves.
+  // A late snapshot retains its original binding. Only a primitive already
+  // spelled as an immediate, or proposed for an exact native construction,
+  // can avoid moving that binding across the allocation.
+  RecoveryScratch immediate_scratch(budget);
+  std::pmr::vector<std::pair<OpId, OpId>> candidate_leaves(&immediate_scratch);
+  // Prove availability in the existing use census. Selected values and
+  // checked nested expressions own their original leaves.
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
     budget.Step(); const auto& use = graph.uses[u]; if (use.life != ValueLife::kLive) continue;
     std::optional<OpId> owner;
@@ -301,8 +311,21 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
     const bool checked = producer && GuardedInput(plan, producer->op);
     if ((!graph.values[value->value].domain.IsLanguage() && !checked) ||
         (root != owner && !child_input &&
-            !ValueAvailableAt(graph, effects->dominators, *value, site.block, site.order)))
+            !ValueAvailableAt(graph, effects->dominators, *value, site.block, site.order))) {
+      if (RepeatedLiteralOperand(graph, &*plan.literals, operand)) continue;
+      if (immediate_leaves && producer &&
+          plan.operations[producer->op.value] ==
+              OpEvaluation{EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses} &&
+          ImmediateCopyOperand(graph, producer->op)) {
+        budget.Step(std::bit_width(native_projections.size()));
+        const auto slot = std::ranges::lower_bound(native_projections, *allocation, {}, &std::pair<OpId, OpId>::first);
+        if (slot != native_projections.end() && slot->first == *allocation) {
+          candidate_leaves.emplace_back(*allocation, producer->op);
+          continue;
+        }
+      }
       states[allocation->value].rejected = 1;
+    }
   }
   const auto adjacent = [&](OpId first, OpId next) {
     return effects->after[first.value] == next && effects->before[next.value] == EffectPredecessor{first};
@@ -390,6 +413,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Tr
   }
   for (std::size_t i = 0; i < selected.size(); ++i) {
     budget.Step(); if (states[i].rejected || pending[i]) selected[i].reset();
+  }
+  for (const auto& [allocation, producer] : candidate_leaves) {
+    budget.Step();
+    if (selected[allocation.value]) immediate_leaves->push_back(producer);
   }
   if (index_members) {
     // Walk the resolved dependency order in reverse to assign every original
@@ -856,8 +883,9 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
 }
 
 static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {}) {
-  auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments);
+    std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
+    std::pmr::vector<OpId>* immediate_leaves = nullptr) {
+  auto objects = Objects(graph, plan, budget, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
   auto& selected = objects.ends;
   for (const auto& [allocation, last] : required) {
     budget.Step();
@@ -892,8 +920,8 @@ static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, Tree
   return true;
 }
 bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    std::span<const std::pair<OpId, OpId>> required) {
-  return PublishObjects(graph, plan, budget, required);
+    std::span<const std::pair<OpId, OpId>> required, std::pmr::vector<OpId>* immediate_leaves) {
+  return PublishObjects(graph, plan, budget, required, {}, immediate_leaves);
 }
 void BuildPhasedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
   PublishObjects(graph, plan, budget, {});

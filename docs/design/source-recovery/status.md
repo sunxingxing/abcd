@@ -5,6 +5,44 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3203415 · 相位对象字段的共享立即数（2026-12-03）
+
+- 在 `4abcf05c9`，`RdbStoreManager.updateRegionFolderInfo`（3207898）
+  在 PC 55 分配对象。PC 217 保存数字 1，之后用作 HEIGHT 的可选下标，
+  也用于挂起协议和恢复后的比较。末次原生字段投影要求这项值在对象分配前
+  可见，因此在既有 staged literal 检查里拒绝。
+- 原对象字段的 use census 复用 `ImmediateCopyOperand`，以原 SSA 值、
+  纯操作与现有求值放置筛出可逐次拼写的叶子。只对本次请求发布的原生
+  字段区间登记候选。通过对象定义的执行顺序、异常兼容性和相位选择复验后，
+  使用既有 `LiteralPlan::repeated_immediates`，树构建和独立操作数回放消费
+  同一常量证明。保持对象定义效果和异常路径。临时存储向原预算计费，
+  查询复用已排序的分配边界，没有新增 CFG、邻接表或求解。
+- SDK18/24 的编译样本覆盖 O0/O2、带或不带后续复用、计算字段自有属性、
+  较晚的 getter 和对象身份反例。固定源码回归在旧 SDK18/O2 的编译结果上
+  复现同链失败。主线七项 CTest 通过。实际方法与原指令参照在 Node 通过
+  2,912 组，在 Ark O0/O2 各通过 3,656 组，覆盖调用接收者、两次 area 读取、
+  键转换、更新失败回退和各个可见动作抛错。完整产物通过 Node 语法检查，
+  且原样交给 es2abc 在两个优化级别重编译通过。新增回归对照 3,504
+  组。SDK24 O2 的 64/200/201 字段各测稀疏和共用同一立即数，两类六例都
+  从同因拒绝转完整。每例投影构建均为 5，效果序均为 35，关闭求解为 0。
+- 与 `4abcf05c9` 精确 Release 对照，8 worker 检查仓内 5,731 条和
+  外部 f1075 的 231 条，只变化 3203415。5,911 份既有源码及两类位置映射
+  逐字节一致。仓内包为 5,690 完整、29 拒绝、1 部分、11 仅结构，
+  60.420 → 60.417 秒，RSS 313,163,776 → 318,373,888 字节。
+  8 条目标选区复现全部计数增量，投影构建 +2,954、求值 +156、
+  效果序 +990，关闭和端口求解计数不变。f1075 的阶段次数完全相同。
+  下一条仓内为 3210827 `RdbTaskPool`，方法 3214807，树阶段内存拒绝。
+
+[原指令](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/3207898-instructions.jsonl) ·
+[共同证明](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/proof-notes.md) ·
+[整包及选区](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/summary.json) ·
+[仓内位置](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-page-positions.json) ·
+[Node](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-real-node.jsonl) ·
+[Ark](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-real-ark.json) ·
+[原样重编译](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-entire-recompile.log) ·
+[定向测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-ctest.log) ·
+[规模试验](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/scale-after-23198d01d.json)
+
 ## 外部 f1075/51231 · 撤回谓词快照后的操作数顺序（2026-12-03）
 
 - 在 `86bc7902`，`UnhyphenatedWordWrapStrategy.breakLine`（51450）的
