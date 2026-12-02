@@ -3,6 +3,7 @@
 #include "logical_regions.h"
 #include <memory>
 namespace abcd::source {
+struct ClosedPureOperands;
 // Requires verified normal SSA/literals and sized base evaluation placements.
 // Candidate use ancestry is immutable; native readiness changes only after a
 // separately proved evaluation placement is published. Refresh every changed
@@ -11,7 +12,7 @@ namespace abcd::source {
 class ConstructionDependencies {
  public:
   ConstructionDependencies(const analysis::ValueProgram&, const EvaluationPlan&,
-      std::span<const SelectionRegion>, TreeCheckBudget&, std::span<const JointSelectionUse> = {},
+      std::span<const SelectionRegion>, const ClosedPureOperands&, TreeCheckBudget&, std::span<const JointSelectionUse> = {},
       std::span<const std::optional<analysis::OpId>> module_peers = {});
   ~ConstructionDependencies();
   ConstructionDependencies(const ConstructionDependencies&) = delete;

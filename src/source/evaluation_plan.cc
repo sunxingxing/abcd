@@ -1113,10 +1113,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       BuildPredicateSnapshots(graph, plan, snapshot_budget);
       admit(snapshot_budget.Bytes(), 1); step(snapshot_budget.Work());
     }
+    const ClosedPureOperands closed_operands{visible, pinned};
     if (flow == EvaluationFlow::kNormal && plan.phis) {
       TreeCheckBudget logical_budget({bytes, work});
       witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
-      BuildLogicalValues(graph, plan, logical_budget, module_index.peers, class_keys);
+      BuildLogicalValues(graph, plan, logical_budget, module_index.peers, class_keys, closed_operands);
       admit(logical_budget.Bytes(), 1); step(logical_budget.Work());
     }
     if (flow == EvaluationFlow::kNormal) {
@@ -1125,19 +1126,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // the same source origin; this never moves a context read or effect.
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         step();
-        if (pinned[i] || plan.operations[i].kind != EvaluationKind::kRoot ||
-            !IsClosedPureValue(graph, {static_cast<std::uint32_t>(i)}) ||
-            visible[i].multiple || !visible[i].first) continue;
-        const auto use = *visible[i].first;
-        const auto& occurrence = graph.uses[use.value];
-        const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
-        if (!owner || graph.ops[owner->value].block == graph.ops[i].block) continue;
-        // A native initializer owns the nested operand tree. Its already
-        // available leaves remain bindings, outside the ordinary inline walk.
-        if (NestedLiteralUse(plan, *owner)) continue;
-        const auto shape = DescribeEvaluation(graph.ops[owner->value].operation);
-        if (!shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||
-            PredicateSnapshot(graph, graph.ops[owner->value], occurrence.operand)) continue;
+        const auto use = closed_operands.Use(graph, plan, {static_cast<std::uint32_t>(i)});
+        if (!use) continue;
         if (plan.closed_expressions.empty()) {
           admit(graph.ops.size(), sizeof(std::optional<analysis::UseId>)); step(graph.ops.size());
           plan.closed_expressions.resize(graph.ops.size());

@@ -7,6 +7,7 @@
 namespace abcd::source {
 struct SelectionRegion;
 struct EvaluationUses;
+struct ClosedPureOperands;
 class ClassKeyOperands;
 // The literal plan owns these events through the aggregate expression.
 // Staged definitions retain their own events until an outer interval checks them.
@@ -52,7 +53,7 @@ void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPla
 // choices are checked by independent forward interval equations; the original
 // local forest, conditional arms and all incoming copies remain checked too.
 void BuildLogicalValues(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&);
+    std::span<const std::optional<analysis::OpId>> module_peers, const ClassKeyOperands&, const ClosedPureOperands&);
 void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<const EvaluationUses>, const analysis::DominatorTree* = nullptr,
     const ClassKeyOperands* = nullptr);

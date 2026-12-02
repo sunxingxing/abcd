@@ -637,6 +637,102 @@ export function run(dst, config) {
   console.log(`Indexed array Reference: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkClosedArgumentOperands() {
+  const dependencyName = 'closed-operand-format.mjs';
+  const writeDependency = directory => {
+    const path = join(directory, dependencyName);
+    writeFileSync(path, 'export let format; export function bind(value) { format = value; }');
+    return pathToFileURL(path);
+  };
+  const {bind: bindOriginal} = await import(writeDependency(root));
+  function observe(run, bind, deferred, [enabled, limit, min, max, value], fault) {
+    const events = [], output = [];
+    const marker = new Error('closed operand');
+    const step = event => { events.push(event); if (fault === event) throw marker; };
+    const log = {};
+    Object.defineProperty(log, 'emit', {configurable: true, get() {
+      step('lookup');
+      if (fault === 'noncallable') return 0;
+      return function (payload) {
+        assert.equal(this, log);
+        step('emit');
+        output.push(payload);
+      };
+    }});
+    bind(function (locale, config, number) {
+      assert.equal(this, undefined);
+      assert.equal(locale, 'original');
+      assert.deepEqual(config.params, []);
+      step(`format ${config.id}`);
+      return {[Symbol.toPrimitive]() { step(`convert ${config.id}`); return number; }};
+    });
+    const data = {get enabled() {
+      step('enabled');
+      Object.defineProperty(log, 'emit', {value() { step('replacement'); }});
+      return enabled;
+    }};
+    for (const [name, datum] of Object.entries({limit, min, max, value, locale: 'original'}))
+      Object.defineProperty(data, name, {get() { step(name); return datum; }});
+    try {
+      const result = run(log, data, 4);
+      if (deferred) result();
+      return {events, output};
+    } catch (error) {
+      if (error === marker || error instanceof TypeError)
+        return {events, output, error: error === marker ? 'original' : error.name};
+      throw error;
+    }
+  }
+  const code = (prefix, deferred) => {
+    const item = (name, value) => `format(data.locale, {id: "${name}", params: []}, ${value})`;
+    const min = item('min', 'data.min || index'), max = item('max', 'data.max && index');
+    return `import {format} from './${dependencyName}';
+export function run(log, data, index) {
+  ${deferred ? 'return () => {' : ''} log.emit(data.enabled && index > data.limit
+    ? data.min !== data.max ? ${prefix} + ${min} + "-" + ${max} + "" : "" + ${item('value', 'data.value || index')} + ""
+    : "" + ${max} + ""); ${deferred ? '};' : ''}
+}`;
+  };
+  const decompile = (source, label, api, level) => {
+    const output = join(root, label), abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+      `--opt-level=${level}`, `--output=${abc}`, source]);
+    execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+    return {output, record: records.find(entry => entry.source_status !== 2)};
+  };
+  let comparisons = 0;
+  for (const deferred of [false, true]) {
+    const source = join(root, `closed-argument-${deferred}.mjs`);
+    writeFileSync(source, code(deferred ? '"start:"' : '""', deferred));
+    const {run: original} = await import(pathToFileURL(source));
+    for (const api of [12, 18, 24]) for (const level of [2, 0]) {
+      const label = `closed-argument-${deferred}-${api}-O${level}`;
+      const {output, record} = decompile(source, label, api, level);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const emitted = join(output, record.source);
+      const {bind} = await import(writeDependency(dirname(emitted)));
+      const {run} = await import(pathToFileURL(emitted));
+      for (const facts of [[false, 0, 1, 3, 5], [true, 7, 1, 3, 5],
+        [true, 0, 0, 3, 5], [true, 0, 3, 0, 5], [true, 0, 1, 1, 0]]) {
+        const expected = observe(original, bindOriginal, deferred, facts);
+        for (const fault of [undefined, 'noncallable', ...new Set(expected.events)]) {
+          assert.deepEqual(observe(run, bind, deferred, facts, fault),
+            observe(original, bindOriginal, deferred, facts, fault), `${label}/${facts}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  const getter = join(root, 'effectful-argument-prefix.mjs');
+  writeFileSync(getter, code('data.prefix', false));
+  const {record} = decompile(getter, 'effectful-argument-prefix', 18, 2);
+  assert.equal(record?.source_complete, false);
+  assert.ok(record.source_failure?.causes.some(cause =>
+    cause.domain === 'abcd::source::CallReferenceError' && cause.value === 1));
+  console.log(`Closed argument operands: ${comparisons} behavior comparisons passed`);
+}
+
 function observePostfixArgument(run, setup, counter, threshold, fault) {
   const events = [];
   const marker = new Error('numeric reference');
@@ -954,6 +1050,7 @@ async function checkNestedShortCircuitDecision() {
 }
 
 try {
+  await checkClosedArgumentOperands();
   await checkIndexedArrayReferences();
   await checkPhasedPostfixReferenceArguments();
   await checkNestedShortCircuitDecision();

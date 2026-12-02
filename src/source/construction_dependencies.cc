@@ -2,6 +2,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "evaluation_plan.h"
+#include "module_evaluation.h"
 #include "selection_arm_coverage.h"
 #include "tree_checks.h"
 #include "../analysis/value_flow.h"
@@ -21,6 +22,7 @@ bool ControlOnly(const ValueOp& op) {
 struct ConstructionDependencies::Impl {
   const ValueProgram& graph;
   const EvaluationPlan& plan;
+  const ClosedPureOperands closed;
   TreeCheckBudget& budget;
   DominatorTree dominators;
   struct Events { std::size_t count = 0; std::optional<std::size_t> first, last; };
@@ -65,6 +67,12 @@ struct ConstructionDependencies::Impl {
       case Role::kOperation: break;
     }
     const auto& placement = plan.operations[at];
+    // The ordinary publisher will place this dependency-free operand at its
+    // sole original use. Readiness only borrows that checked occurrence.
+    if (roles[at] == Role::kOperation && placement.kind == EvaluationKind::kRoot && parents[at]) {
+      const auto use = closed.Use(graph, plan, OpId{static_cast<std::uint32_t>(at)});
+      return use && graph.uses[use->value].owner == *parents[at];
+    }
     switch (placement.kind) {
       case EvaluationKind::kInline: case EvaluationKind::kPhiInput:
       case EvaluationKind::kNestedLiteral: case EvaluationKind::kLogicalLeft:
@@ -91,11 +99,13 @@ struct ConstructionDependencies::Impl {
     for (auto p = at; p; p -= p & (~p + 1)) { budget.Step(); sum += fenwick[p]; }
     return sum;
   }
-  Impl(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions,
+  Impl(const ValueProgram& graph, const EvaluationPlan& plan, std::span<const SelectionRegion> regions, const ClosedPureOperands& closed,
       TreeCheckBudget& budget, std::span<const JointSelectionUse> joints,
-      std::span<const std::optional<OpId>> module_peers) : graph(graph), plan(plan), budget(budget) {
+      std::span<const std::optional<OpId>> module_peers) : graph(graph), plan(plan), closed(closed), budget(budget) {
     RequireTree(graph.phases.empty(), TreeStructureError::kOwnership);
     RequireTree(module_peers.empty() || module_peers.size() == graph.ops.size(), TreeStructureError::kOwnership);
+    RequireTree(closed.visible.size() == graph.ops.size() && closed.pinned.size() == graph.ops.size(),
+        TreeStructureError::kOwnership);
     auto flow = VerifyValueFlow(graph, budget.Remaining());
     if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
       if (*error == ValueAvailabilityError::kResourceLimit) throw TreeStructureError::kResourceLimit;
@@ -332,10 +342,11 @@ struct ConstructionDependencies::Impl {
   }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const SelectionRegion> regions, TreeCheckBudget& budget, std::span<const JointSelectionUse> joints,
+    std::span<const SelectionRegion> regions, const ClosedPureOperands& closed, TreeCheckBudget& budget,
+    std::span<const JointSelectionUse> joints,
     std::span<const std::optional<OpId>> module_peers) : budget_(budget) {
   const auto retained = budget.ActiveBytes(); budget.Admit(1, sizeof(Impl));
-  impl_ = std::make_unique<Impl>(graph, plan, regions, budget, joints, module_peers);
+  impl_ = std::make_unique<Impl>(graph, plan, regions, closed, budget, joints, module_peers);
   bytes_ = budget.ActiveBytes() - retained;
 }
 ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
