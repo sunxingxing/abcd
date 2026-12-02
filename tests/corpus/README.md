@@ -7,8 +7,8 @@
 阶段探查和后续工作顺序见 [实验设计](../../docs/design/pasteboard-trunk.md)。
 Pasteboard 只是启动/回归子集，不是通用引擎覆盖范围。新的主干设计与全语料分组、
 跨应用/profile/留出验收及覆盖分母见
-[全样本能力合同](../../docs/design/source-recovery/corpus.md)。其计划不代表已重新运行验证；
-当前用户暂停的测试、生成 JS 执行和 RSS 测量仍保持暂停。
+[全样本能力合同](../../docs/design/source-recovery/corpus.md)。迭代阶段使用重点样本回归，
+全量反编译留到最终验收。
 
 ## 语料来源
 
@@ -23,9 +23,11 @@ Pasteboard 只是启动/回归子集，不是通用引擎覆盖范围。新的�
 1,682 个唯一内容。外部分类目录与原 `~/abc/samples/P70` 同 inode，以便沿用现有
 批次的输入路径。两套路径按同一份文件统计。仓库内的有效样本移动到分类目录，
 根目录的 `f6f7f468b2e102f01b247bd118ba7993.abc` 校验和不符，分类为 `invalid`。
+2026-12-03 对三个当前集合复核路径、大小和 SHA-256，全部与分类清单一致。
 
 ```sh
-build/fast/abc_scan tests/corpus/abc-index.json \
+python3 tools/artifacts.py build release --target abc_scan --jobs 8
+artifacts/build/release/abc_scan tests/corpus/abc-index.json \
   batch-current samples/abc \
   external-dynamic "$HOME/abc/dynamic" external-static "$HOME/abc/static"
 ```

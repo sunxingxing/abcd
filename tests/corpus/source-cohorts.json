@@ -4,10 +4,13 @@
   "roots": {
     "paired": "/Users/sun/abcd/samples/abc_with_code",
     "batch": "/Users/sun/abcd/samples/abc",
+    "batch-current": "/Users/sun/abcd/samples/abc",
+    "external-dynamic": "/Users/sun/abc/dynamic",
+    "external-static": "/Users/sun/abc/static",
     "harmony": "/Users/sun/abcd/samples/applications_app_samples/harmonysample"
   },
   "classification_manifest": "tests/corpus/abc-index.json",
-  "manifest_summary": "900 files, 894 unique contents, 402 dynamic, 498 static, 0 unknown/malformed (recorded evidence; not a re-scan).",
+  "manifest_summary": "Historical batch and paired snapshot: 900 files, 894 unique contents, 402 dynamic, 498 static, 0 unknown/malformed. For current classified roots and totals, see tests/corpus/README.md.",
   "deduplication": "Same sha256 counts as one sample regardless of path; pasteboard appears in both roots under one identity.",
   "membership": {
     "key": "sha256",
@@ -1021,7 +1024,7 @@
     {
       "id": "batch-anonymous",
       "kind": "development_pool",
-      "inputs": "batch-manifest contents after hash-based holdout and named-development exclusions",
+      "inputs": "Dynamic entries in batch-current after hash-based holdout and named-development exclusions. batch remains a historical snapshot.",
       "excluded_sha256": [
         "45ffdc7d5075b4de3f1c6860dcbc929bae048097af4478d09136afbec1b6c5a8"
       ],
@@ -1046,6 +1049,6 @@
     "hash_verification_date": "2026-09-26",
     "hash_verification_method": "sha256sum read-only over the five paired inputs; all five match abc-index.json entries under corpus_id paired",
     "notes": "No batch validation, JS execution or RSS measurement has run; those remain suspended by the user.",
-    "historical_snapshot": "Fields above describe the 2026-09-26 registration state. Later exploration and test runs are recorded in docs/design/source-recovery/status.md."
+    "historical_snapshot": "The scan and verification fields in this status object describe the 2026-09-26 registration. See docs/design/source-recovery/status.md for current classification, exploration and decompilation evidence."
   }
 }
