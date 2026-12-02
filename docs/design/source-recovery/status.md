@@ -113,6 +113,12 @@
   函数中复现同一拒绝，六份只去掉 `"use sendable"` 的对照均完整。固定
   `RuntimeDefinefunc` 给 Sendable 分支分配共享函数、空词法环境及 Sendable
   模块，独立于普通创建的三个前提。源码修复需保留指令并核对这些边界。
+- 捕获层现在按原始 `DEFINEFUNC` 发生点核对 `SendableCapture` 与目标类型，
+  普通控制和异常 Before 端点复用同一空外层捕获规则。带普通外层捕获的输入、
+  标签不匹配、错误 PC 与异常 Commit 均拒绝。构建和验证使用已有环境事实，
+  无新构图或求解。两项新回归在旧实现失败，主工作树 Release 的四项定向
+  CTest 通过。Ark O0/O2 中，普通声明、嵌套和 async 的 Sendable 函数都可由
+  `JSValueRef::IsSendable` 区分。`Support` 的源码声明仍待接入。
 - 基线 `957f873e` 的同配置全文件 8 worker 前后复验中，680 份旧源码
   逐字节一致，所有记录状态和阶段调用计数一致，仅上述 11 条增加来源。
   峰值 RSS 259,162,112 → 262,422,528 字节。7 项定向 CTest 通过。
@@ -123,6 +129,8 @@
 [导出者方法写点](../../../artifacts/decompile/f1568-tdz/exporter-methods-13618901.json) ·
 [创建归属与写点普查](../../../artifacts/decompile/f1568-tdz/support-slot-writes.tsv) ·
 [Sendable 函数夹具对照](../../../artifacts/decompile/f1568-tdz/sendable-function-fixtures.json) ·
+[Ark Sendable 身份对照](../../../artifacts/decompile/f1568-tdz/ark-sendable-functions.json) ·
+[Sendable 捕获回归](../../../artifacts/decompile/f1568-tdz/sendable-capture-green.log) ·
 [导出者独立失败](../../../artifacts/decompile/f1568-tdz/support-13619399-record-source.json) ·
 [安装包与原生初始化证据](../../../artifacts/decompile/f1568-tdz/device-native-assessment.md) ·
 [Ark 执行对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json) ·

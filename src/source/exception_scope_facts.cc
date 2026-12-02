@@ -24,9 +24,10 @@ std::uint64_t ExceptionScopeFacts::QueryWork() const {
 bool ExceptionScopeFacts::Matches(analysis::InstructionId site,
     const analysis::CreationBinding& creation) const {
   const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&creation.capture);
-  if (!ordinary || !Before(*this, site)) return false;
+  if (!Before(*this, site)) return false;
   const auto& instruction = flow.instructions[site.value];
-  return CreatesBinding(instruction.operation, creation) && instruction.pc == creation.offset && *environments.before[before.value] == ordinary->environment;
+  return CreatesBinding(instruction.operation, creation) && instruction.pc == creation.offset &&
+      (!ordinary || *environments.before[before.value] == ordinary->environment);
 }
 bool ExceptionScopeFacts::Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const {
   const auto* expected = CaptureClassCreation(creation);

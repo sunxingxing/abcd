@@ -92,6 +92,15 @@ void Run(abc::ProfileId profile, bool early_store, bool hole_store = false, bool
     const ScopeFacts scopes(ExceptionScopeFacts{flow, env, locals, before});
     const CreationBinding binding{instruction.pc, *creation, {{0}, {}}, OrdinaryCapture{*env.before[n]}};
     const CaptureUse use{{{0}, {0}}, CaptureDomain::kLanguage};
+    auto sendable = binding;
+    sendable.target.attributes.sendable = true;
+    sendable.capture = SendableCapture{};
+    const auto closed = std::get<CapturePlan>(BuildCapturePlan(scopes, node.instruction, sendable, {}));
+    test::Check(closed.bindings.empty());
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyCapturePlan(scopes, node.instruction, sendable, {}, closed)));
+    test::Check(std::get<CaptureFailure>(BuildCapturePlan(scopes, node.instruction, sendable, {&use, 1})) == CaptureError::kScope);
+    const ScopeFacts commit_scope(ExceptionScopeFacts{flow, env, locals, ExceptionNodeId{before.value + 1}});
+    test::Check(std::get<CaptureFailure>(BuildCapturePlan(commit_scope, node.instruction, sendable, {})) == CaptureError::kCreation);
     const auto built = BuildCapturePlan(scopes, node.instruction, binding, {&use, 1});
     if (!early_store && instruction.pc.value == catch_pc) {
       test::Check(std::get<CaptureFailure>(built) == CaptureError::kScope);

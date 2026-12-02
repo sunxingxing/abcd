@@ -14,6 +14,17 @@ bool SameCell(const CaptureCell& left, const CaptureCell& right) {
   const auto* other = std::get_if<analysis::CapturedSlot>(&right);
   return other && outer.depth == other->depth && outer.slot.value == other->slot.value;
 }
+std::optional<CaptureFailure> CheckCaptureEnvironment(const CaptureSite& creation,
+    std::span<const CaptureUse> uses) {
+  if (uses.empty()) return {};
+  const auto* binding = std::get_if<analysis::CreationBinding>(&creation);
+  if (!binding || !std::holds_alternative<analysis::SendableCapture>(binding->capture)) return {};
+  // RuntimeDefinefunc installs an empty SFunctionEnv for a Sendable target.
+  // An ordinary outer-cell demand cannot be rebased into the creator's frame.
+  const auto& use = uses.front();
+  return CaptureFailure{CaptureError::kScope, ScopeError::kEnvironment,
+      {0, use.cell, use.domain, use.source}};
+}
 }  // namespace
 std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
     const ScopeFacts& scopes, analysis::InstructionId site,
@@ -23,6 +34,7 @@ std::variant<std::uint64_t, CaptureFailure> VerifyCapturePlan(
   auto work = budget.work - 1;
   if (!scopes.Matches(site, creation) || plan.site != site || plan.pc != CapturePc(creation) ||
       plan.target != CapturePosition(creation)) return CaptureError::kCreation;
+  if (const auto failure = CheckCaptureEnvironment(creation, uses)) return *failure;
   if (uses.size() != plan.bindings.size()) return CaptureError::kCoverage;
   if (scopes.Writes() != analysis::ClosureWrites::kUnknown &&
       scopes.Writes() != analysis::ClosureWrites::kLanguage) return CaptureError::kScope;
@@ -50,6 +62,7 @@ std::variant<CapturePlan, CaptureFailure> BuildCapturePlan(
     if (budget.work == 0) return CaptureError::kWorkLimit;
     auto work = budget.work - 1;
     if (!scopes.Matches(site, creation)) return CaptureError::kCreation;
+    if (const auto failure = CheckCaptureEnvironment(creation, uses)) return *failure;
     if (scopes.Writes() != analysis::ClosureWrites::kUnknown &&
         scopes.Writes() != analysis::ClosureWrites::kLanguage) return CaptureError::kScope;
     if (sizeof(CapturePlan) > budget.bytes) return CaptureError::kResourceLimit;
