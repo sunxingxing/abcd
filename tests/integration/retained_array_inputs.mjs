@@ -168,11 +168,85 @@ async function decompile(source, name, opt) {
   writeFileSync(input, source);
   execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`,
     "--extension=js", `--record-name=${name}`, `--output=${abc}`, input]);
-  execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
+  execFileSync(decompiler, [abc, output, "--workers", "8", "--debug-artifacts"]);
   const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
   const record = records.find(row => row.source_complete);
   assert.ok(record, JSON.stringify(records));
   return import(pathToFileURL(join(output, record.source)));
+}
+
+async function checkEarlySelectionInputs() {
+  const entries = "table[item.side]?.left, table[item.side]?.left + table[item.side]?.width";
+  const variants = {
+    earlyLimit: `const bounds = [${entries}]; return points[bounds];`,
+    indexedBounds: `const bounds = [${entries}]; return floor >= bounds[item.index] && floor <= bounds[item.otherIndex];`,
+    repeatedKey: `const bounds = [${entries}]; return points[bounds] >= floor && points[bounds] <= ceiling;`,
+    conditionalBounds: `if (item.enabled) { const bounds = [${entries}, table[item.side]?.right]; return points[bounds]; } return false;`,
+    finalSelection: "const bounds = [item.fallback, table[item.side]?.width]; return points[bounds];",
+    catchSelection: `try { const bounds = [${entries}]; return points[bounds]; } catch (error) { return error; }`,
+  };
+  function observe(run, enabled, rows, fault, point) {
+    const trace = [];
+    const marker = new Error("original early array error");
+    const event = (name, value) => {
+      trace.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    let reads = 0, keys = 0, previous;
+    const row = {
+      get left() { return event("left", reads); },
+      get width() { return event("width", 4); },
+      get right() { return event("right", 11); },
+    };
+    const table = {
+      get current() { return event(`row ${++reads}`, rows[reads - 1] ? row : null); },
+    };
+    const item = {
+      get enabled() { return event("enabled", enabled); },
+      get side() { return event("side", "current"); },
+      get fallback() { return event("fallback", 3); },
+      get index() { return event("index", 0); },
+      get otherIndex() { return event("other index", 1); },
+    };
+    const points = new Proxy({}, {get(_, key) { return event(String(key), point); }});
+    const old = Object.getOwnPropertyDescriptor(Array.prototype, "toString");
+    Object.defineProperty(Array.prototype, "toString", {...old, value() {
+      assert.equal(Object.getPrototypeOf(this), Array.prototype);
+      const properties = Object.keys(this).map(key => Object.getOwnPropertyDescriptor(this, key));
+      trace.push([this.length, !previous || previous === this, properties]);
+      previous = this;
+      return event("key conversion", `point ${++keys}`);
+    }});
+    try {
+      const result = run(table, item, points, 0, 4);
+      return {trace, result: result === marker ? "caught" : result};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {trace, threw: true};
+    } finally {
+      Object.defineProperty(Array.prototype, "toString", old);
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const source = `export function run(table, item, points, floor, ceiling) { ${body} }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const opt of [0, 2]) {
+      const {run} = await decompile(source, name, opt);
+      for (const enabled of [false, true]) for (const rows of [
+        [true, true, true, true], [false, true, false, true], [true, false, true, false],
+      ]) for (const fault of [null, "enabled", "side", "row 1", "row 2", "row 3", "left", "width",
+                              "right", "fallback", "index", "other index", "key conversion", "point 1", "point 2"]) {
+        for (const point of [-1, 2, 5]) {
+          assert.deepEqual(observe(run, enabled, rows, fault, point), observe(original, enabled, rows, fault, point),
+            `${name} O${opt} ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
 }
 
 async function checkAssignmentInputs() {
@@ -322,6 +396,7 @@ async function checkMixedArrayBindings() {
 }
 
 try {
+  console.log(`${await checkEarlySelectionInputs()} early array selection comparisons`);
   console.log(`${await checkAssignmentInputs()} assignment input comparisons`);
   console.log(`${await checkMixedArrayBindings()} mixed array binding comparisons`);
   const statement = (await import(`data:text/javascript,${encodeURIComponent(fixture("statement"))}`)).make;

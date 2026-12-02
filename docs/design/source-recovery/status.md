@@ -5,6 +5,56 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1066 · 数组完成前的选择值（2026-12-03）
+
+- **首个失败。** `MidSceneManager`（36742）的 50351 / PC 873 和
+  `MidSceneManagerForPad`（74573）的 77934 / PC 845 都报
+  `kLogicalCoverage > kConsumedEvent`。第一个可选链已登记为原首项
+  indexed write 的表达式。后续元素另外包含两个可选链和一次加法。
+  暂存数组在最后定义处发布时取消首项语句，早期选择因此缺少执行者。
+- **共享证明。** `IndexSelections` 在已有字段和消费索引中将早期索引
+  写入的准确右值标为需要完整构造。若已有 `Domain` 区间能消费整个数组，
+  仍按原表达式方案。否则让原 Phi 在原处保存选择，再由延后发布的数组
+  读取该值。末项仍可由实际发布处拥有。普通和分相的保留数组共用提前
+  保存的校验。早期写入原本私有、正常提交和可观察读入的验证独立保留。
+  复用现有构造消费索引，首次需要时按操作数分配，后续选择只做常数次
+  已有表查询，无新增构图或求解。
+- **等价与反例。** SDK API18/24 O0/O2 的 16 个旧拒绝变体通过，覆盖
+  唯一观察、多次观察、外层分支和第三个字段。原末项与异常路径对照保持
+  完整。扩展的源码套件通过 3,240 组早期选择轨迹，检查 getter 顺序、
+  数组实际指向、重复转换、得到的自有属性及抛出的原对象。真实两个
+  恢复片段各通过 3,240 组独立字节码对照，Pad 在同一索引与下一索引
+  完成两个数组，再短路决定状态写入。现有索引数组单测核对提前观察、
+  错误写入边和错误字段索引仍拒绝，1/200/201/400/800 规模通过。
+- **8 worker 隔离配对。** 以 `d2c4ad36` 为基线，48 条中仅上述两条
+  转完整（368,011 与 83,121 字节），36 份旧源码逐字节一致。整包墙钟
+  1.246 → 3.877 秒，RSS 141,656,064 → 150,618,112 字节。真实选区
+  含目标和六条结构记录，解释全部阶段增量，包括投影构图 +5,910、求值
+  +239，关闭和端口求解不变。重放到 `5cbbae87` 后再次配对该选区，
+  阶段增量相同，两份源码与原候选逐字节一致。
+
+- **主线 8 worker 验收。** 基于 `5cbbae87` 核查 431 条，变化仅为 36742、
+  74573 恢复。392 份旧源码逐字节一致，f1066 的 36 份旧入口和方法位置映射
+  逐字节一致。f1066 最终 38 条完整、10 条仅结构，整包墙钟 1.229 → 3.890
+  秒，峰值 RSS 146,194,432 → 156,434,432 字节。八条目标选区解释全部阶段
+  增量，三个对照组的阶段次数一致。两个正式方法片段各通过 2,496 组行为
+  对照，重新读取数组元素的负例每条检出 2,160 组。两个完整输出逐字节复制为
+  `.ts` 后通过 API24 O0/O2 重编，四项主线源码及单元回归通过。
+  紧随的 f1067 无拒绝或部分，下一条未完整记录是 f1068/28949。
+
+[主线 8 worker 对照](../../../artifacts/decompile/f1066-ordered/main-5cbbae87-comparison/summary.json) ·
+[位置映射](../../../artifacts/decompile/f1066-ordered/main-5cbbae87-comparison/position-parity.json) ·
+[正式方法片段行为](../../../artifacts/decompile/f1066-ordered/main-5cbbae87-comparison/root-real-bounds.json) ·
+[整文件重编](../../../artifacts/decompile/f1066-ordered/main-5cbbae87-comparison/full-sdk-recompile.json) ·
+[主线回归](../../../artifacts/decompile/f1066-ordered/main-array-tests.log) ·
+[后续顺序核查](../../../artifacts/decompile/f1066-ordered/next-after-f1066/summary.json) ·
+[原位置与消费失败](../../../artifacts/decompile/f1066-ordered/trace-real.log) ·
+[隔离整包对照](../../../artifacts/decompile/f1066-ordered/compare.log) ·
+[Slider 后精确选区](../../../artifacts/decompile/f1066-ordered/compare-slider-selected.log) ·
+[早期元素与已有套件](../../../artifacts/decompile/f1066-ordered/array-suite-exact.log) ·
+[真实轨迹](../../../artifacts/decompile/f1066-ordered/real-array-oracle.log) ·
+[大小及反例](../../../artifacts/decompile/f1066-ordered/staged-indexed-test.log)
+
 ## 仓内动态 ABC · SliderButtonComponent（2026-12-03）
 
 - 首条失败 1873752 的方法 1874865 在 PC 507 拒绝 `Stack.transition`
