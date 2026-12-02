@@ -5,6 +5,56 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1062 · 计算字段的构造完成边界（2026-12-03）
+
+- **首个失败和共因。** 135922 的 `onH5ClickRelationBusinessTouch`
+  （136433）在 PC 66 分配对象，两个短路值分别提交私有计算字段。旧计划
+  将对象的唯一外部使用当作组合边界。实际最后字段是 op46，调用前的模块
+  读取和属性 getter 独立执行。将组合扩大到 op58 的报告调用时，原效果
+  顺序证明正确拒绝。计算字段缺少最后定义处的局部完成方案，最终诊断
+  是 `kProjection > kDefinition > kLiteralStagedStorage`。
+- **证明归属。** 普通流 `ObjectRoute` 在原字段遍历中记录计算数据定义。
+  保持唯一消费点的既有首选投影，必要时将根对象保留为分配处绑定，使用
+  最后一次真实定义作为投影边界。既有 `Domain` 在同一 CFG 索引中验证
+  执行次数、原定义顺序及全部选值，发布复验使用同一边界。正常流暂存
+  数组已有的收束策略、对象展开的原策略和普通命名字段的语句方案均保留。
+  原使用清点继续禁止提前发布，动态键仍按已核对的 Ark 转换时点打印。
+- **等价和反例。** SDK API 12/18 和 O0/O2 的 20 个变体从同一拒绝
+  恢复，涉及后续 getter、多个观察、嵌套构造和动态键。原先先读 getter
+  的四份输出逐字节一致。扩展的计算字段套件通过 6,760 组 Node 行为，
+  覆盖 getter 抛错、多次观察同一对象、属性描述符与键序。动态键重编译
+  后的 1,280 组 Ark Previewer 轨迹一致，包括右值读取先于键转换、
+  转换抛错、重复键和 `__proto__` 自有字段。真实方法通过 704 组对照，
+  含 logger 转换、报告 getter、可空应用信息与逐段异常短路。
+- **隔离 8 worker 对照。** 以 `9886d5a1` 为基线，整包 148 条只有
+  135922 转完整，新增源码 5,287 字节，137 份旧源码逐字节相同。
+  墙钟 782.389 → 755.722 毫秒，峰值 RSS 60,162,048 → 57,638,912 字节。
+  投影构图 5,409 → 5,441，求值 3,541 → 3,542，关闭与完成端口不变。
+  目标加七条结构的 8 worker 选区解释全部阶段增量。首次移动失败时至多
+  多一次现有私有区间重放，候选复用同一字段列表和 CFG 索引，无新增邻接、
+  投影或求解入口。
+
+- **主线 8 worker 验收。** 对照三个整包和仓内一个选区，共 573 条记录。
+  只有 135922 恢复，534 份既有源码逐字节一致。目标 ABC 的 137 份旧入口和
+  方法位置映射逐字节一致，最终 138 条完整、10 条仅结构。整包墙钟
+  782.389 → 779.368 毫秒，峰值 RSS 60,162,048 → 58,359,808 字节；
+  全部阶段增量由八条选区复现。正式方法体在 Ark Previewer 的 O0 和 O2
+  各通过 1,188 组对照，两边各检出 279 组 `||` 改 `??` 的反例。
+  三项主线源码回归通过。顺序核查 f1063、f1064、f1065 无拒绝或部分，
+  下一条是 f1066/36742，方法 50351 的 PC 873 尚未覆盖逻辑值的消费路径。
+
+[主线 8 worker 对照](../../../artifacts/decompile/f1062-ordered/main-9886d5a1-comparison/summary.json) ·
+[位置映射](../../../artifacts/decompile/f1062-ordered/main-9886d5a1-comparison/position-parity.json) ·
+[正式方法的 Ark 轨迹](../../../artifacts/decompile/f1062-ordered/main-9886d5a1-comparison/real-ark-runtime.json) ·
+[主线源码回归](../../../artifacts/decompile/f1062-ordered/main-compiled-tests.log) ·
+[顺序核查](../../../artifacts/decompile/f1062-ordered/next-after-f1062/summary.json) ·
+[原始候选边界](../../../artifacts/decompile/f1062-ordered/trace-real.log) ·
+[精确 8 worker 配对](../../../artifacts/decompile/f1062-ordered/compare-exact.log) ·
+[独立编译前后](../../../artifacts/decompile/f1062-ordered/probe-deferred.log) ·
+[Node](../../../artifacts/decompile/f1062-ordered/computed-suite-green.log) ·
+[动态键 Ark 轨迹](../../../artifacts/decompile/f1062-ordered/ark-dynamic-oracle.log) ·
+[真实方法](../../../artifacts/decompile/f1062-ordered/real-method-oracle.log)
+
 ## 仓内动态 ABC · AodStartTask（2026-12-03）
 
 - `1064613bf011fc51354f2106d873abeb.abc` 的记录 1593607 在方法

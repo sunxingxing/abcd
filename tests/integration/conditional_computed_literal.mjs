@@ -59,6 +59,85 @@ function computedDefinitions(abc) {
   return (source.match(/^\s+callruntime\.definefieldbyvalue /gm) ?? []).length;
 }
 
+async function checkDeferredObservations() {
+  const fields = '["first"]: a || "", ["last"]: b || ""';
+  const variants = [
+    ['later-getter', `const value = {${fields}}; return sink.report(value);`, 2],
+    ['two-observations', `const value = {${fields}}; sink.report(value); return sink.report(value);`, 2],
+    ['nested-later-getter', `const value = {["nested"]: {${fields}}, marker: 7}; return sink.report(value);`, 3],
+    ['dynamic-later-getter', 'const value = {[keys.first]: input.a || input.fallback, [keys.last]: input.b || input.fallback}; return sink.report(value);', 2],
+    ['early-getter', `return sink.report({${fields}});`, 2],
+  ];
+  function run(select, failure, a, b, names) {
+    const events = [];
+    const event = name => {
+      events.push(name);
+      if (name === failure) throw marker;
+    };
+    const watch = (owner, values) => new Proxy(values, {get(target, key) {
+      event(`${owner}.${key}`);
+      return target[key];
+    }});
+    let seen;
+    const sink = {get report() {
+      event('sink.read');
+      return function (value) {
+        assert.equal(this, sink);
+        if (seen) assert.equal(value, seen);
+        seen = value;
+        event('sink.call');
+        return value;
+      };
+    }};
+    const show = value => {
+      if (value === null || typeof value !== 'object') return value;
+      assert.equal(Object.getPrototypeOf(value), Object.prototype);
+      return Reflect.ownKeys(value).map(key => {
+        const field = Object.getOwnPropertyDescriptor(value, key);
+        return [key, field.enumerable, field.configurable, field.writable, show(field.value)];
+      });
+    };
+    try {
+      return {events, result: show(select(watch('key', names),
+        watch('input', {a, b, fallback: 9}), sink))};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body, definitions] of variants) {
+    const source = `export function select(keys, input, sink) {
+      const a = input.a, b = input.b;
+      ${body}
+    }`;
+    const {select: original} = await asModule(source);
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const output = join(root, `${name}-API${api}-O${opt}`);
+      const abc = output + '.abc';
+      compile(input, abc, api, opt, 'js');
+      assert.equal(computedDefinitions(abc), definitions);
+      execFileSync(structure, [abc, output, '--value-source', '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(item => item.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/API${api}/O${opt}: ${JSON.stringify(record?.source_failure)}`);
+      const {select: restored} = await asModule(readFileSync(join(output, record.source), 'utf8'));
+      for (const a of [null, false, 0, 'a']) for (const b of [undefined, '', 'b']) {
+        for (const names of [{first: '__proto__', last: symbol}, {first: 'same', last: 'same'}]) {
+          for (const failure of [null, 'input.a', 'input.b', 'input.fallback', 'key.first', 'key.last', 'sink.read', 'sink.call']) {
+            assert.deepEqual(run(restored, failure, a, b, names), run(original, failure, a, b, names),
+              `${name}/API${api}/O${opt}/${failure}`);
+            comparisons++;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = 0;
   for (const [name, field, caught, joint] of cases) {
@@ -111,6 +190,7 @@ try {
       }
     }
   }
+  comparisons += await checkDeferredObservations();
   console.log(JSON.stringify({comparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
