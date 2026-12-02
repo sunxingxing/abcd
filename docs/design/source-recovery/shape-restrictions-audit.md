@@ -8757,3 +8757,43 @@ and private static definitions and a separately installed getter.
 The shared escape proof still refuses early visibility of the class
 receiver. Additional unproved captures or receiver observations inside
 static initializers and the phased/private definition path remain open.
+
+### Standalone roots in phased statement selections (2026-12-02)
+
+The source-control bind is the owner of statement selection replacement.
+A graph candidate can cover every phi input while a separately retained
+allocation or invocation still has ordinary statement placement on a
+conditional arm. The original body verifier observes the intervening
+statement before the candidate branch. Statement-backed selection binds
+therefore account for final evaluation roots on their existing arm path.
+Each known expression prefix or arm effect borrows its assigned occurrence.
+An independent root, including an independently published literal commit,
+keeps the arm in ordinary control. A non-executing jump keeps its anchor.
+The arm binder consumes its ordered effect and child-prefix ranges in full.
+Discovery admits a nested child before the containing arm accumulates any
+effects, so the nested child's own list cannot consume the enclosing one.
+The original tree verification still checks statement and edge identity,
+operand values, snapshots and exception order.
+
+The API 18 O0 and O2 regression covers observable element reads, one or
+two dynamic fields, constant elements, the postponed member call and
+both synchronous and awaited calls in an async body. False predicates and
+throws before the array, in its elements, in the call and after the join
+verify that the existing placement owns the correct execution interval.
+No secondary graph or solver is needed. See the Home.ets status entry
+for the real record and the preceding baseline evidence.
+
+### Dispatch for a nonthrowing eager argument (2026-12-02)
+
+A pure comparison can own a selected value while its conditional getter
+must retain an exception dispatch. The comparison has no throw exit. The
+existing exact single-use argument and member Reference indexes identify the
+actual outer invocation. The selector retains the comparison as its syntax
+consumer and uses that invocation's dispatch when checking its own prefix
+and arms. Publication records a dependency in the existing group closure.
+Without a surviving outer Reference proof, the argument cannot borrow its
+dispatch. The original effect order, catch snapshots, stored values and
+receiver proof still apply. The previously materialized argument before a
+callee and the separate catch before an invocation retain their source
+placements. The Home.ets status entry links early and late comparisons,
+ordered nested calls, observable getter effects and absence counterexamples.

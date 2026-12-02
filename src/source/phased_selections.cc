@@ -1232,11 +1232,14 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     predicate_prefixes[region.header.value] = PredicatePrefix{*region.prefix_parent, region.join};
   }
   const auto path = [&](std::optional<ControlId> first, EdgeId edge, WorkBlockId terminal,
-                        bool child, const SelectionRegion& owner) {
-    // A retained binding may use nested selections as operands on the arm.
-    // Their graph discovery admits proposed prefix roots, so recheck that
-    // those roots actually belong to an emitted expression after composition.
-    const bool check_prefixes = binding_indices[owner.branch.value] && !owner.arm_prefixes.empty();
+                        bool child, const SelectionRegion& owner, bool consequent) {
+    // A statement-backed selection replaces its ordinary statement arms.
+    // Bind their final execution owners, including effects left standalone
+    // after operand composition. A graph candidate cannot move such a root
+    // into the parent block or make it part of the selected value.
+    const bool check_prefixes = evaluation.operations[owner.branch.value].kind == EvaluationKind::kRoot ||
+        (binding_indices[owner.branch.value] && !owner.arm_prefixes.empty());
+    auto effects = check_prefixes ? owner.ArmEffects(consequent) : std::span<const OpId>{};
     std::span<const OpId> child_prefix;
     if (check_prefixes && child) {
       const auto branch = graph.phases[terminal.value].operation;
@@ -1256,20 +1259,27 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
         budget.Step();
         const OpId id{block.first_op.value + i};
         const auto& op = graph.ops[id.value];
+        if (op.life != ValueLife::kLive) continue;
+        if (RetainedArrayCommitOwner(evaluation, id)) return false;
         if (!child_prefix.empty() && child_prefix.front() == id) {
           child_prefix = child_prefix.subspan(1);
           continue;
         }
-        if (op.life != ValueLife::kLive ||
-            evaluation.operations[id.value].kind != EvaluationKind::kRoot ||
+        if (!effects.empty() && effects.front() == id) {
+          effects = effects.subspan(1);
+          continue;
+        }
+        if (evaluation.operations[id.value].kind != EvaluationKind::kRoot ||
             std::holds_alternative<ValueBranch>(op.operation) ||
+            std::holds_alternative<ValueJump>(op.operation) ||
             RetainedArrayAllocation(evaluation, id) || LiteralFieldPrefix(evaluation, id) ||
             evaluation.argument_prefixes.Owns(id) ||
             (id.value < evaluation.phase_prefixes.size() && evaluation.phase_prefixes[id.value])) continue;
         return false;
       }
       if (original == terminal)
-        return child_prefix.empty() && (child ? node.arms.has_value() : !node.arms && !node.next);
+        return child_prefix.empty() && effects.empty() &&
+            (child ? node.arms.has_value() : !node.arms && !node.next);
       if (const auto prefix = predicate_prefixes.empty() ? std::nullopt : predicate_prefixes[original->value];
           node.arms && prefix && prefix->parent == owner.branch) {
         expected = prefix->join; first = node.next; continue;
@@ -1378,19 +1388,16 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
     const auto fallback = last_taken ? last->arms->fallthrough : last->arms->taken;
     // A bare arm has no control node: its branch edge must enter the join.
     const auto bound_arm = [&](std::optional<ControlId> start, EdgeId edge,
-                               std::optional<WorkBlockId> terminal, bool child) {
-      if (!terminal) return !start && graph.edges[edge.value].target == region.join;
-      return path(start, edge, *terminal, child, region);
+                               std::optional<WorkBlockId> terminal, bool child, bool consequent) {
+      if (!terminal) return !start && region.ArmEffects(consequent).empty() &&
+          graph.edges[edge.value].target == region.join;
+      return path(start, edge, *terminal, child, region, consequent);
     };
     if (!bound_arm(shared, EdgeId{first.value + (first_taken ? 0U : 1U)}, region.keep,
-            std::holds_alternative<SelectionChild>(*region.consequent)) ||
+            std::holds_alternative<SelectionChild>(*region.consequent), true) ||
         !bound_arm(fallback, EdgeId{end.value + (last_taken ? 1U : 0U)}, region.evaluate,
-            std::holds_alternative<SelectionChild>(region.right))) continue;
+            std::holds_alternative<SelectionChild>(region.right), false)) continue;
     region.keep_path = shared; region.evaluate_path = fallback;
-    if (const auto index = binding_indices[region.branch.value]) {
-      region.original_prefix = std::move(bindings[*index].prefix);
-      region.original_condition_prefixes = std::move(bindings[*index].condition_prefixes);
-    }
     if (&regions[kept] != &region) regions[kept] = std::move(region);
     ++kept;
   }
@@ -1432,6 +1439,13 @@ std::vector<SelectionRegion> FindPhasedSelections(const analysis::ValueProgram& 
   kept = 0;
   for (std::size_t i = 0; i < regions.size(); ++i) {
     budget.Step(); if (!closed[i]) continue;
+    auto& region = regions[i];
+    // Enclosing arm checks borrow the exact terminal child's original
+    // prefix. Keep its certificate intact until all its consumers bind.
+    if (const auto index = binding_indices[region.branch.value]) {
+      region.original_prefix = std::move(bindings[*index].prefix);
+      region.original_condition_prefixes = std::move(bindings[*index].condition_prefixes);
+    }
     if (kept != i) regions[kept] = std::move(regions[i]);
     ++kept;
   }
