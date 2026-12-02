@@ -6,6 +6,37 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 数组选择元素的条件输入（2026-12-02）
+
+- `06cb63` 的 `1406176 HourDataCanvas.mjs`（方法 1406495，PC 639）在
+  `ArrayInitializationError::kOperand` 拒绝。数组元素的选择需要先读取
+  另一条选择的可选链结果。该结果的唯一用途是下一条选择的谓词。现有
+  continuation 已连接这两个决策，数组前置索引只接收带 keep edge 的输入，
+  导致原始 spread 与元素之间的可选链无法进入同一事件区间。
+- 数组前置索引按已有唯一谓词用途或原 keep edge 收录 continuation。
+  若单读选择在数组分配时已完成，则由原走廊边界保持独立求值。候选与发布
+  验证共用此边界。原数组事件、游标、接续、原始用途和异常仍由现有区间验证，
+  复用原有索引，无新增构图。
+- API 12/18/24 的 O0/O2 共 24 份编译结果运行 1,056 次 Node 对照。覆盖选择
+  元素、选择 spread 参数、分配前已完成的谓词及无 spread 情况。对照检查
+  iterator、next、值读取、getter、方法及未选分支。未加修复时首个用例在同一
+  义务拒绝。扩大 48 个独立编译变体，8 个同链恢复，原有 40 份源码逐字节一致。
+- 基于 `7eb13b73` 的 8 worker 同配置对照覆盖 1,752 条记录。完整 1,726 → 1,727，
+  拒绝 11 → 10，15 条仅结构。仅 1406176 恢复，输出 133,244 字节并通过 Node
+  语法检查。原有 1,726 份源码逐字节一致。墙钟 29.515 → 30.525 秒，峰值 RSS
+  321,699,840 → 318,455,808 字节。13 条选区重现全部计数差值，含投影 +1,329、
+  效果排序 +57、求值 +33。关闭入口、关闭求解和端口求解不变。现有 phased array
+  行为套件通过，新增恢复覆盖普通路由，Ark VM 与仓外全量差分未执行。
+  主工作树的 3 项定向 CTest 通过。同一 ABC 独立 8 worker 复验仅恢复
+  1406176，1,726 份已有源码逐字节一致，峰值 RSS 321,110,016 字节。
+
+[首个拒绝与数组事件](../../../artifacts/decompile/repo-dynamic-06cb63-current/hour-canvas/evidence.md) ·
+[同链失败](../../../artifacts/decompile/repo-dynamic-06cb63-current/hour-canvas/behavior-baseline.log) ·
+[行为对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/hour-canvas/behavior-candidate.log) ·
+[整包与选区 8 worker 对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/hour-canvas/canvas8-comparison.json) ·
+[真实输出](../../../artifacts/decompile/repo-dynamic-06cb63-current/hour-canvas/target-candidate.json) ·
+[主工作树复验](../../../artifacts/decompile/repo-dynamic-06cb63-current/hour-canvas/official-verification.log)
+
 ## 外部动态语料 · f1039 捕获默认参数的 ABI 接收者（2026-12-02）
 
 - 按文件和 record 顺序复现。f1039/38826 `CropBoxController.mjs` 的

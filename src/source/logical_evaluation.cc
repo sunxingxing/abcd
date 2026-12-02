@@ -228,8 +228,15 @@ struct SelectionIndex {
   // using selection ordinals rather than allocating again per operation.
   std::vector<ArrayPrefix> array_prefixes;
   const ArrayPrefix* ArrayPredecessor(const SelectionRegion& region,
-      std::span<const SelectionRegion> regions) const {
-    return array_prefixes.empty() ? nullptr : &array_prefixes[&region - regions.data()];
+      std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
+      WorkBlockId allocation) const {
+    if (array_prefixes.empty()) return nullptr;
+    const auto& prefix = array_prefixes[&region - regions.data()];
+    // A completed selection available before the allocation can retain its
+    // own expression. Moving it into the literal could cross its first spread.
+    if (prefix.predecessor && !consumers[prefix.predecessor->branch.value].keep &&
+        corridors.Follows(prefix.predecessor->join, allocation)) return nullptr;
+    return &prefix;
   }
   std::optional<LiteralEventView> literal_events;
   bool ArrayInput(OpId owner, UseId use) const {
@@ -688,8 +695,11 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (expression_roots[owner.value] != following.branch || following.branch <= region.branch) continue;
     index.continuations[region.branch.value] = next;
     const auto& exit = index.consumers[region.branch.value];
-    if (index.array_regions.empty() || !exit.keep || exit.saves_value || SelectedArrayInput(plan, *use) ||
-        graph.uses[exit.keep->value].owner != decltype(graph.uses[exit.keep->value].owner){following.merged}) continue;
+    // A selected operand can depend on a single predicate observation or a
+    // predicate with a proved keep edge. Both already use the same continuation;
+    // the array domain independently checks their complete event intervals.
+    if (index.array_regions.empty() || exit.saves_value || SelectedArrayInput(plan, *use) ||
+        (exit.keep && graph.uses[exit.keep->value].owner != decltype(graph.uses[exit.keep->value].owner){following.merged})) continue;
     if (index.array_prefixes.empty()) budget.Array(index.array_prefixes, regions.size());
     auto& prefix = index.array_prefixes[*next];
     if (prefix.predecessor) prefix.ambiguous = true;
@@ -702,7 +712,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (!array.selected_inputs) continue;
       const auto* first = index.array_selections[arrays.Selections(array).front().value];
       if (!first) continue;
-      while (const auto* prefix = index.ArrayPredecessor(*first, regions)) {
+      const auto allocation = graph.ops[array.allocation.value].block;
+      while (const auto* prefix = index.ArrayPredecessor(*first, regions, corridors, allocation)) {
         if (!prefix->predecessor || prefix->ambiguous) break;
         budget.Step();
         first = prefix->predecessor;
@@ -1246,9 +1257,9 @@ OpId ArrayTail(const EvaluationPlan& plan, const ArrayInitialization& array) {
   return ArrayInitializations(plan)->steps[array.first + array.count - 1].operation;
 }
 
-// Use the construction's original operand order. An operand can include
-// a logical left input that contributes its original keep edge to the next
-// selection. Between selections the normal corridor still has to be exact.
+// Use the construction's original operand order. Include prerequisite
+// selections in its predicate and retain any proved incoming keep edge.
+// Between selections the normal corridor still has to be exact.
 const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     const SelectionIndex& index, const DomainIndex& domain, std::span<const SelectionRegion> regions,
     const SelectionRegion& first, std::vector<const SelectionRegion*>& route, TreeCheckBudget& budget) {
@@ -1259,6 +1270,7 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
   if (arrays->nested[array->allocation.value] ||
       plan.operations[array->allocation.value].kind != EvaluationKind::kRoot) return nullptr;
   const auto& last = graph.ops[ArrayTail(plan, *array).value];
+  const auto allocation = graph.ops[array->allocation.value].block;
   const SelectionRegion* previous = nullptr;
   for (const auto input : arrays->Selections(*array)) {
     budget.Step();
@@ -1267,7 +1279,7 @@ const ArrayInitialization* SelectedArrayRoute(const ValueProgram& graph, const E
     const auto begin = route.size();
     route.push_back(region);
     auto* at = region;
-    while (const auto* prefix = index.ArrayPredecessor(*at, regions)) {
+    while (const auto* prefix = index.ArrayPredecessor(*at, regions, domain, allocation)) {
       if (!prefix->predecessor) break;
       budget.Step();
       if (prefix->ambiguous || !domain.Follows(prefix->predecessor->join, at->header)) return nullptr;
