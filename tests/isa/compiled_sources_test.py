@@ -292,6 +292,9 @@ class CompiledSources(unittest.TestCase):
  def test_scoped_arm_operands(self):
   self.check_optional_call_fixture('scoped_arm_operands')
 
+ def test_scoped_callee_operands(self):
+  self.check_optional_call_fixture('scoped_callee_operands')
+
  def test_forward_value_regions(self):
   self.check_optional_call_fixture('forward_value_regions')
 

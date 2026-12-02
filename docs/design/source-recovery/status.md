@@ -5,6 +5,53 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · RealTimeCard（2026-12-02）
+
+- **第一处失败。** `2993debd` 对记录 2071278 的方法 2073675 在 PC 44
+  报 `TreeFlowError::kSequence`。初始本地选择已认领 PC 81 和 123，各自
+  能证明子表达式，却没有覆盖更早的 PC 47。该原始全局读取必须在懒分支进入后、
+  内层参数前执行，值只在 PC 138 被直接调用一次。旧计划仍把读取保留为外层根，
+  导致 PC 151 的原跳转锚相差一条语句，独立校验拦截。SortCityList 遇到的
+  是同一归属缺口，求值发生点是非 callee 参数。现有初始直调用不会自己留下
+  待解的成员 Reference，因此这里还需阻止普通候选提前发布。
+- **共同证明。** 当原始单次用点是无显式接收者调用的 callee，且更早读取尚
+  无参数前缀所有者时，发现阶段要求已有的完整臂区间证明。包含条件实参的成员
+  Reference 继续使用 `ConstructionArmTrial` 与 `Domain`。原始路线封闭两项
+  子选择和 `(op19, use57)`，保持懒分支、原 callee 发生点与异常顺序。发布前
+  仍重放 `ArmReplay`，核对原操作与控制边。复用既有图、候选和交易；没有新增
+  分析轨道。应保留的根、捕获和接收者语义仍各自验证。
+- **等价与反例。** API 18 O0/O2 的 32 个 checked 全局读取与 16 个捕获
+  callee 变体，原先均以同一顺序义务拒绝，候选全部恢复。16 个入口形参
+  callee 的既有源码字节相同。变体包括普通布尔和可选读取谓词、内层缺省值、
+  额外尾部转换、全局和参数形式的外层接收者。固定 `scoped_callee_operands`
+  的两种编译级别各以 324 个 Node 路径核对接收者、原始值身份、全局读取 getter、
+  缺失名称的 ReferenceError、改绑调用参数、空值分支和原始抛出对象。真样本
+  `Text.create` 的独立对照覆盖 1,392 条路径，错误前移和后移分别被 1,056 和
+  504 条识别。Scope 外的任意移动、多个原始 callee 用点与 Phased 恢复保持原
+  有义务。未执行 Ark VM 差分。
+- **验证。** 证据根 `artifacts/decompile/repo-dynamic-06cb63-current/real-time-card/`。
+  `tree-flow-anchors.log`、`selection-owners.log`、`local-trial.log`、
+  `fixtures-callee.log`、`fixture-sort-baseline.log`、`fixture-callee.log`、
+  `real-temperature-candidate.log` 保存了从首错到行为对照的证据。8 worker 的
+  8 条定向对照仅恢复 2071278，输出 110,650 字节，SHA256
+  `73d037a02226789df48c8bdfa4ba55e12950b5d6532b4f0f85ed005cca11d65f`，新增
+  1,221 次源码投影与 114 次求值来自这次恢复；关闭及完成端口不变。
+- **主线复验。** 在 `2993debd` 上独立重建 Release，8 worker 对照仓内
+  整包及外部 f1054、f1056，共 2,052 条。只有 2071278 转完整，2,016
+  份既有源码逐字节一致，两个外部包的清单与阶段计数不变。仓内该 ABC
+  为 1,737 条完整、0 条拒绝、15 条仅结构。耗时 31.219 → 31.342 秒，
+  候选峰值 RSS 324,091,904 字节。本轮新增投影和求值计数全由定向目标
+  复现；定向求值线程 CPU 17.1 → 26.0 毫秒，新增投影 15.3 毫秒。
+  新源码与 1,392 条行为对照使用的产物逐字节相同，并通过 Node 语法
+  检查。五项源码测试及两项覆盖单测通过。`logical_regions_test`
+  继续触发基线第 767 行的逻辑左值断言。
+  冻结普查中的下一份待复现 ABC 为 `1064613bf011fc51354f2106d873abeb.abc`。
+
+[主线整包及归因](../../../artifacts/decompile/repo-dynamic-06cb63-current/real-time-card/main-comparison/summary.json) ·
+[源码回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/real-time-card/main-compiled-tests.log) ·
+[覆盖单测](../../../artifacts/decompile/repo-dynamic-06cb63-current/real-time-card/main-selection-coverage.log) ·
+[真实行为对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/real-time-card/real-temperature-candidate.log)
+
 ## 仓内动态 ABC · SortCityList（2026-12-02）
 
 - **第一处失败。** 在 `4978f1af` 原生产版本上，记录 1888683 的方法

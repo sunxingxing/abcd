@@ -1,0 +1,41 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/scoped_callee_operands/api18-o0.abc",
+      "source": "tests/fixtures/isa/scoped_callee_operands/source.js",
+      "sha256": "5da0002734f4bc2597878c3c26a41867c14b8ea03f58713e5802e35ebd5851ea",
+      "source_sha256": "d4cbf92905733384158a2018e0cfedd3cd7d39380b56f9b125276c42df8b49f2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_callee_operands",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/scoped_callee_operands/api18-o0.abc",
+        "tests/fixtures/isa/scoped_callee_operands/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/scoped_callee_operands/api18-o2.abc",
+      "source": "tests/fixtures/isa/scoped_callee_operands/source.js",
+      "sha256": "93494262406310444658c9d7d4c77c1a46756ceaee897400e8f9717f72870a8e",
+      "source_sha256": "d4cbf92905733384158a2018e0cfedd3cd7d39380b56f9b125276c42df8b49f2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_callee_operands",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/scoped_callee_operands/api18-o2.abc",
+        "tests/fixtures/isa/scoped_callee_operands/source.js"
+      ]
+    }
+  ]
+}

@@ -8941,3 +8941,31 @@ check lazy execution, receiver identity, a change to the method after its
 initial read, getter and coercion order, and the location and identity of
 thrown values. See the SortCityList status for precise baseline failures and
 the independent real-method observation oracle.
+
+### Saved direct callees spanning a nested arm (2026-12-02)
+
+The original callee occurrence of a no-receiver invocation can be later
+than a checked or captured read within the same conditional arm. A separate
+local proof for each nested argument cannot own the callee read at the start
+of the arm. Direct invocations also lack the pending member Reference that
+would otherwise defer the ordinary selection. At discovery, an exact callee
+occurrence without independent argument-prefix ownership now requires the
+same full construction interval used for saved non-callee operands. This
+preserves the normal provisional and published Reference contracts.
+
+The existing construction trial and verifier still consume the original
+callee occurrence along with the nested choices, branch edges, event order
+and invocation. Here the outer invocation already has a native member
+Reference route; this does not create a new proof route, graph, or solver.
+A direct or captured callable uses that same path if it meets the same
+conditions. An entry argument needing no observable read retains its prior
+processing. The existing reference, snapshot and receiver restrictions
+continue to apply to multi-use, phased, or separately placed values.
+
+Pinned O0/O2 cases exercise checked globals and captured bindings under
+boolean and optional predicates, with independently replaceable callees,
+nullable arguments and observable result coercion. A missing checked name
+must fail before any inner argument effect and only on the taken arm.
+Separate receiver checks distinguish outer and nested member invocations
+from the unbound direct invocation. The RealTimeCard status links baseline
+attribution, adversarial event traces and byte-level comparisons.

@@ -873,16 +873,19 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           if (placement.kind != EvaluationKind::kRoot ||
               placement.temporary != TemporaryReason::kCrossRegionValue ||
               !use) return {};
-          if (!references.Contains(*use)) {
-            const auto* consumer = std::get_if<OpId>(&use->owner);
-            if (!consumer || use->role != OperandRole::kCallee ||
-                MemberProperty(graph, evaluation, *consumer) != OpId{id}) return {};
-          }
-          // The original arm owns this saved operand before the child test
-          // and consumes it in the selected suffix. The suffix's local
-          // expression proof cannot also establish the enclosing interval.
-          if (construction_mode == ConstructionArmDiscovery::kPendingReferences && following &&
-              use->role != OperandRole::kCallee && !evaluation.argument_prefixes.Owns(OpId{id}))
+          const auto* consumer = std::get_if<OpId>(&use->owner);
+          const bool callee = use->role == OperandRole::kCallee && consumer;
+          if (!references.Contains(*use) &&
+              (!callee || MemberProperty(graph, evaluation, *consumer) != OpId{id})) return {};
+          // The original arm owns a saved eager operand before the child
+          // test. A suffix proof cannot place it at that earlier occurrence.
+          // Direct invocations have no independently open member Reference
+          // to postpone publication of the enclosing ordinary candidate.
+          const auto* call = callee ? std::get_if<ValueInvoke>(&graph.ops[consumer->value].operation) : nullptr;
+          const bool direct = call && call->receiver == InvokeReceiver::kUndefined;
+          if (following && !evaluation.argument_prefixes.Owns(OpId{id}) &&
+              ((direct && DiscoversCandidates(construction_mode)) ||
+               (!callee && construction_mode == ConstructionArmDiscovery::kPendingReferences)))
             effect_path = true;
         }
         if (!following) return Path{node.block, region.join, {}, child, false, original_entry,prefixes,{},effect_path};
