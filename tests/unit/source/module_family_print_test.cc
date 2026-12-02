@@ -1,6 +1,7 @@
 #include <iostream>
 #include "../../../src/source/family_print.h"
 #include <cstdlib>
+#include <initializer_list>
 #include <sstream>
 #include <source_location>
 #include <string_view>
@@ -54,6 +55,9 @@ std::string_view CallableLabel(CallableKind kind) {
     case CallableKind::kAsyncArrow: return "async-arrow";
     case CallableKind::kGenerator: return "generator";
     case CallableKind::kAsyncGenerator: return "async-generator";
+    case CallableKind::kMethod: return "method";
+    case CallableKind::kAsyncMethod: return "async-method";
+    case CallableKind::kGeneratorMethod: return "generator-method";
     default: std::abort();
   }
 }
@@ -126,6 +130,40 @@ void PropertyNames() {
     auto shared = family;
     shared.members[1].tree.expressions[0].expression = TreeLiteral{IntegerLiteral{1}};
     Check(std::holds_alternative<TreePrintFailure>(PrintFamilyDraft(shared, denied)));
+  }
+}
+void MethodNames() {
+  for (const auto kind : {CallableKind::kMethod, CallableKind::kAsyncMethod, CallableKind::kGeneratorMethod}) {
+    for (const std::string_view key : {"method", "__proto__", "module/path.v1"}) {
+      for (const auto wanted : std::initializer_list<std::string_view>{"", "__proto__", "other/name.v2", key}) {
+        auto family = Naming(kind, NamingPlace::kProperty, wanted, key);
+        auto& root = family.members[1].tree;
+        auto& method = family.members[0].tree;
+        // Return the object so the behavioral test can inspect its property
+        // and call the same method with a receiver independent of the home.
+        root.expressions.pop_back();
+        root.statements[1].statement = ReturnStmt{ExprId{1}};
+        root.properties[0].kind = ObjectPropertyKind::kMethod;
+        method.expressions[0].expression = ThisExpr{method.owner};
+        std::ostringstream output;
+        Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
+        std::cout << nlohmann::json{{"callable",CallableLabel(kind)},{"name",wanted},
+            {"key",key},{"source",output.str()}}.dump() << '\n';
+        if (key == wanted) continue;
+        auto invalid = family;
+        invalid.members[0].tree.home_object = HomeObjectBinding::kClass;
+        std::ostringstream denied;
+        Check(std::holds_alternative<TreePrintFailure>(PrintFamilyDraft(invalid, denied)));
+        invalid = family;
+        invalid.members[0].tree.inferred_name.reset();
+        Check(std::holds_alternative<TreePrintFailure>(PrintFamilyDraft(invalid, denied)));
+        if (kind == CallableKind::kMethod) {
+          invalid = family;
+          invalid.members[1].tree.properties[0].kind = ObjectPropertyKind::kSetter;
+          Check(std::holds_alternative<TreePrintFailure>(PrintFamilyDraft(invalid, denied)));
+        }
+      }
+    }
   }
 }
 void Snapshot(ConstructedFamily& family) {
@@ -366,6 +404,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--tail-completions") { TailCompletions(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-names") { SnapshotNames(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--property-names") { PropertyNames(); return 0; }
+  if (argc == 2 && std::string_view(argv[1]) == "--method-names") { MethodNames(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--names") { Names(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--default-names") { DefaultNames(); return 0; }
   if (argc == 2 && std::string_view(argv[1]) == "--name-shadow") { NameShadow(); return 0; }

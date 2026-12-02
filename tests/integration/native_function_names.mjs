@@ -17,6 +17,33 @@ const kinds = new Map([
 let mutations=0;
 const snapshots = emit('--snapshot-names').trim().split('\n').map(JSON.parse);
 assert.equal(snapshots.length, 150);
+const methods = emit('--method-names').trim().split('\n').map(JSON.parse);
+assert.equal(methods.length, 36);
+for (const {source, key, name, callable} of methods) {
+  const context = vm.createContext({});
+  const factory = vm.runInContext(source, context);
+  const object = factory();
+  assert.deepEqual(Reflect.ownKeys(object), [key]);
+  assert.equal(Object.getPrototypeOf(object), vm.runInContext('Object.prototype', context));
+  const method = object[key];
+  assert.deepEqual(Object.getOwnPropertyDescriptor(object, key), {
+    value: method, writable: true, enumerable: true, configurable: true,
+  });
+  assert.deepEqual(Object.getOwnPropertyDescriptor(method, 'name'), {
+    value: name, writable: false, enumerable: false, configurable: true,
+  });
+  assert.equal(method.length, 1);
+  assert.notEqual(method, factory()[key]);
+  assert.equal(Object.hasOwn(method, 'prototype'), callable === 'generator-method');
+  assert.throws(() => Reflect.construct(method, []), TypeError);
+  for (const receiver of [object, {}, Object.create(null)]) {
+    const result = Reflect.apply(method, receiver, [17]);
+    if (callable === 'generator-method') {
+      assert.equal(result.next().value, receiver);
+      assert.equal(result.next().done, true);
+    } else assert.equal(await result, receiver);
+  }
+}
 for(const test of snapshots.filter(test=>test.place===0&&test.wanted==='saved')) {
   const changed=test.source.replaceAll('"saved"','"wrong"');
   assert.notEqual(changed,test.source);parseJavaScript(changed);
@@ -100,4 +127,4 @@ for (const test of scaled) {
   }
   console.log(`native-name family count=${test.count} work=${test.work} allocated=${test.allocated}`);
 }
-console.log(`${cases.length} native-name contexts, ${snapshots.length} forwarded snapshots, ${mutations} valid mutations and mutable capture verified`);
+console.log(`${cases.length} native-name contexts, ${snapshots.length} forwarded snapshots, ${methods.length} method names, ${mutations} valid mutations and mutable capture verified`);
