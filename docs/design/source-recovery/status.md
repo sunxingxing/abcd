@@ -5,6 +5,47 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1057 · 用户 try 中的迭代器关闭准备（2026-12-03）
+
+- **首个失败和共因。** `EntryStepCardFormAbility`（98071）的
+  `calculateConsecutiveDays`（98495）在第一份关闭读取 PC 196 拒绝区域归属。
+  用户 try 的区间 `[110, 183)` 只覆盖关闭成员中的寄存器读取、真值转换和两个
+  跳转。作用域退出仍由原控制边拥有，getter、调用、对象检查和抛出均在
+  try 外。旧关闭边界拒绝这种局部重叠，随后完成端口重试报 `kCoverage`。
+- **证明归属。** `CloseBoundary` 沿原指令覆盖前缀同时记可观察关闭事件。
+  与任何关闭协议均无关联的用户 try 可保留，只要其保护范围内没有活跃的
+  可观察关闭事件，且 handler 与关闭成员不重叠。控制分流、正常和异常
+  出口、关闭优先级及私有槽继续分别核对。已识别的关闭保护区和循环包装
+  沿用原约束。扩展原线性前缀范围查询，每指令增加一个计数、每个区域的
+  协议关联增加一个字节量级，无新增图、邻接或求解。
+- **等价和反例。** SDK O0/O2 的两个独立编译输入仅缩短原用户 try，
+  将内部 guard 留在保护体、关闭效果留在外部。旧版均报相同完成端口拒绝，
+  候选完整且各通过 168 组 Node 和 168 组 Ark Previewer 轨迹。SDK 重编时
+  将同名引号导出改为等价标识符。可观察的 catch 变体仍拒绝，Ark 中改变
+  拒绝的实际关闭抛出所属范围会改变 9/168 组轨迹。普通输入的 12 个 O0/O2
+  对照字节一致，2,016 组 Node 轨迹相同。仍有捕获夹具先拒于词法环境更新。
+  具有可观察 handler 的独立纯区间变体仍有后续覆盖缺口。
+- **8 worker 配对。** 基于 `59970077` 的隔离 Release，两文件共 552 条，
+  仅 98071 完整（9,032 字节），532 份旧源码逐字节一致。f1057 完整 179、
+  仅结构 10，墙钟 1.098 → 1.095 秒，RSS 67,272,704 → 69,484,544 字节。
+  八条目标选区解释全部计数变化，关闭入口 −1、关闭求解 −1、关闭复用 +2、
+  完成端口 −1，恢复后的投影构图 +41。f1058 所有阶段计数保持一致。
+  `close_boundary_test` 对纯重叠、保护体内可抛调用、既有 wrapper 尾部效果及
+  200/201/400/800 个填充的用例通过。相同新单测在旧引擎于纯重叠拒绝。
+- **主线验收。** 基于 `b2a62b13` 的 Release 用 8 worker 配对 f1056、f1057、
+  f1058，共 742 条。只有 98071 转完整，712 份旧源码逐字节一致。f1056 与 f1058
+  阶段次数一致。f1057 的 8 条选区解释所有阶段增量，关闭入口、关闭求解和完成端口
+  各减少一次，首次完成增加 41 次投影构图。整包耗时 1.106 → 1.157 秒，峰值 RSS
+  70,959,104 → 70,303,744 字节。正式输出对真实方法的 256 组 Node 行为一致，
+  `close_boundary_test` 通过。
+
+[首个失败](../../../artifacts/decompile/f1057-ordered/close-boundary.log) ·
+[主线 8 worker 配对](../../../artifacts/decompile/f1057-ordered/main-b2a62b13-comparison/summary.json) ·
+[正反例](../../../artifacts/decompile/f1057-ordered/range-relocation/summary.json) ·
+[Ark 轨迹](../../../artifacts/decompile/f1057-ordered/ark-range-oracle.json) ·
+[正式输出的方法对照](../../../artifacts/decompile/f1057-ordered/main-b2a62b13-real-method.log) ·
+[边界单测](../../../artifacts/decompile/f1057-ordered/main-b2a62b13-unit.log)
+
 ## 仓内动态 ABC · AodPrepareTask / AodRestartTask（2026-12-02）
 
 - **第一处失败。** `87885fba` 的记录 1593053 在方法 1593201、PC 913 拒绝，
@@ -156,6 +197,14 @@
   [O2 入口](../../../artifacts/decompile/f1056-frame-48978/early-O2-split-partition.log) ·
   [原产物 break](../../../artifacts/decompile/f1056-frame-48978/break-O2-partition.log) ·
   [编译变体](../../../artifacts/decompile/f1056-frame-48978/qualified-compiler-variants.json)
+
+- 另一个独立 es2abc 小类在 O0/O2 用同一机制恢复。测试只收窄内层异常保护区，
+  原指令不变。旧引擎对两个变体都省略成员，主线均恢复完整。两份原产物的源码字节
+  保持一致。四份发布模块共通过 576 组行为，覆盖 await、两次迭代、可选短路、
+  cleanup 抛出以及 catch 后再次调用逃逸回调。受保护区变体的 32 组后续写入核对了
+  catch 选择同一可变数组的身份。
+  [独立编译见证](../../../artifacts/decompile/f1056-frame-48978/native-loop-choice-summary.json) ·
+  [发布模块行为](../../../artifacts/decompile/f1056-frame-48978/native-loop-choice-oracle.log)
 
 ## 仓内动态 ABC · RealTimeCard（2026-12-02）
 

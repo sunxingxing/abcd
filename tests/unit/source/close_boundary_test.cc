@@ -12,7 +12,7 @@ using test::Check;
 namespace {
 constexpr auto kProfile=abc::ProfileId::kDynamic1206;
 constexpr std::uint64_t kFrame=32;
-enum class Change { kNone,kDeadCopy,kDeadCopyChain,kLiveCopyChain,kLiveOut,kAccLiveOut,kForeignCopy,kKilled,kExternalEntry,kUserTry,kForgedUserTry,kDropExit,kWrapperTail,kWrapperEffect };
+enum class Change { kNone,kDeadCopy,kDeadCopyChain,kLiveCopyChain,kLiveOut,kAccLiveOut,kForeignCopy,kKilled,kExternalEntry,kUserTry,kUserTryObservation,kForgedUserTry,kDropExit,kWrapperTail,kWrapperEffect };
 void Case(unsigned padding,Change change,bool relocated_tail=false) {
   // Entry nop; private guard write; private code; port; continuation. These
   // are raw boundary unit tests, not claimed iterator acquisition evidence.
@@ -43,6 +43,9 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
     target(entry_pc,static_cast<unsigned>(bytes.size()));
   }
   auto first_pc=static_cast<unsigned>(bytes.size());
+  if(change==Change::kUserTryObservation)
+    bytes.insert(bytes.end(),{static_cast<std::uint8_t>(abc::Opcode::kCALLARG0_IMM8),0});
+  const auto observation_end=static_cast<unsigned>(bytes.size());
   bytes.insert(bytes.end(),{0x02,0x61,0});
   const auto boundary_pc=static_cast<unsigned>(bytes.size());
   // A spill of an entry value through the accumulator kills the private
@@ -66,11 +69,13 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
   bytes.push_back((change==Change::kAccLiveOut || change==Change::kLiveOut || change==Change::kLiveCopyChain ||
       change==Change::kForeignCopy)?0x64:0x65);
   const auto handler_pc=static_cast<unsigned>(bytes.size());
-  const bool protected_body=wrapped || change==Change::kUserTry || change==Change::kForgedUserTry;
+  const bool protected_body=wrapped || change==Change::kUserTry || change==Change::kUserTryObservation || change==Change::kForgedUserTry;
   if(protected_body)bytes.insert(bytes.end(),{0x61,1,0x65});
   auto body=test::Body(bytes);
   if(protected_body) {
-    abc::TryRegion user;user.offset={first_pc};user.length=wrapped?boundary_pc-first_pc:1;user.handler_count=1;
+    abc::TryRegion user;user.offset={first_pc};
+    user.length=wrapped?boundary_pc-first_pc:change==Change::kUserTryObservation?observation_end-first_pc:1;
+    user.handler_count=1;
     abc::CatchHandler handler;handler.offset={handler_pc};handler.length=3;
     body.tries.push_back(user);body.handlers.push_back(handler);
   }
@@ -97,11 +102,18 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
   close.entries.push_back({{entry,{PendingCompletionKind::kBreak,{},flow.nodes[last.value].successors[0].target}},entry.source});
   close.exits.push_back(CompletionEdge{last,0});
   if(change==Change::kWrapperEffect)close.exits.push_back(CompletionCallerExit{node(effect_pc,ExceptionPhase::kBefore)});
+  if(change==Change::kUserTryObservation) {
+    const auto& observed=flow.nodes[first.value];
+    for(std::uint8_t e=0;e<observed.successor_count;++e)
+      if(observed.successors[e].kind==ExceptionArcKind::kException)close.exits.push_back(CompletionEdge{first,e});
+    Check(close.exits.size()==2);
+  }
   CloseCompletionRegion region{};
   // Derive the actual reachability from the entry to the exit cut, rather
   // than a PC-ordered window (the production builder supplies the same cut).
   std::vector<bool> seen(flow.nodes.size());std::vector<ExceptionNodeId> todo{first};seen[first.value]=true;
   for(std::size_t i=0;i<todo.size();++i)if(todo[i]!=last)for(std::uint8_t e=0;e<flow.nodes[todo[i].value].successor_count;++e) {
+    if(change==Change::kUserTryObservation && CompletionExit{CompletionEdge{todo[i],e}}==close.exits.back())continue;
     const auto next=flow.nodes[todo[i].value].successors[e].target;
     if(!seen[next.value]){seen[next.value]=true;todo.push_back(next);}
   }
@@ -144,15 +156,19 @@ void Case(unsigned padding,Change change,bool relocated_tail=false) {
     Check(proof.missing==std::get<CloseBoundaryProof>(run({},true)).missing);
     return;
   }
-  if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut || change==Change::kUserTry || change==Change::kForgedUserTry || change==Change::kExternalEntry) {
+  if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut || change==Change::kUserTryObservation || change==Change::kForgedUserTry || change==Change::kExternalEntry) {
     Check(proof.missing.has_value());
     if(change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut)Check(proof.missing->ownership_gap==CloseOwnershipGap::kLiveOut);
-    if((change==Change::kUserTry || change==Change::kForgedUserTry))Check(proof.missing->ownership_gap==CloseOwnershipGap::kUserTry);
+    if(change==Change::kUserTryObservation || change==Change::kForgedUserTry)Check(proof.missing->ownership_gap==CloseOwnershipGap::kUserTry);
     if(change==Change::kExternalEntry)Check(proof.missing->kind==CloseCompletionError::kExternalEntry);
   } else Check(!proof.missing);
   Check(proof.entry_coverage==(change==Change::kExternalEntry?CloseProofState::kMissing:CloseProofState::kVerified));
   Check(proof.port_coverage==CloseProofState::kVerified);
   Check(proof.private_state==((change==Change::kLiveCopyChain || change==Change::kLiveOut || change==Change::kAccLiveOut)?CloseProofState::kMissing:CloseProofState::kVerified));
+  if(change==Change::kUserTry) {
+    Check(proof.regions.empty() && proof.enclosures==std::vector<TryId>{{0}});
+    Check(proof.region_coverage==CloseProofState::kVerified);
+  }
   const auto reversed=std::get<CloseBoundaryProof>(run({},true));
   Check(proof.ports==reversed.ports && proof.unreachable_entries==reversed.unreachable_entries && proof.private_slots==reversed.private_slots && proof.missing==reversed.missing);
   Check(proof.private_slots==std::vector<ClosePrivateSlot>{{},{abc::RegisterId{0}}});
@@ -293,6 +309,6 @@ int main() {
   ForwardingProtection(ForwardingHandler::kSplit, 1, true);
   Case(0,Change::kWrapperTail);Case(0,Change::kWrapperEffect);
   Case(0,Change::kWrapperTail,true);Case(0,Change::kWrapperEffect,true);
-  for(const auto change:{Change::kNone,Change::kDeadCopy,Change::kDeadCopyChain,Change::kLiveCopyChain,Change::kLiveOut,Change::kAccLiveOut,Change::kForeignCopy,Change::kKilled,Change::kExternalEntry,Change::kUserTry,Change::kForgedUserTry,Change::kDropExit})Case(0,change);
+  for(const auto change:{Change::kNone,Change::kDeadCopy,Change::kDeadCopyChain,Change::kLiveCopyChain,Change::kLiveOut,Change::kAccLiveOut,Change::kForeignCopy,Change::kKilled,Change::kExternalEntry,Change::kUserTry,Change::kUserTryObservation,Change::kForgedUserTry,Change::kDropExit})Case(0,change);
   for(unsigned n:{200,201,400,800}){Case(n,Change::kNone);Case(n,Change::kDeadCopyChain);Case(n,Change::kLiveCopyChain);Case(n,Change::kWrapperTail);Case(n,Change::kWrapperTail,true);}
 }

@@ -281,13 +281,17 @@ class Body {
   DominatorTree owned_dom_;const DominatorTree* dom_=nullptr;bool reverse_;CloseProtectedRange* out_=nullptr;
 };
 }
-bool IsCloseTransport(const ExceptionFlow& flow,ExceptionNodeId id) {
+bool IsInertCloseEvent(const ExceptionFlow& flow, ExceptionNodeId id) {
   const auto& node=flow.nodes[id.value];
   const auto& op=flow.instructions[node.instruction.value];
-  return node.successor_count==1 && node.successors[0].kind!=ExceptionArcKind::kException &&
-      node.phase!=ExceptionPhase::kCatch && op.effects.exceptional==ExceptionalCompletion::kImpossible &&
+  return node.phase!=ExceptionPhase::kCatch && op.effects.exceptional==ExceptionalCompletion::kImpossible &&
       op.effects.normal==LanguageEffect::kNone && op.effects.before_throw==LanguageEffect::kNone &&
       !std::holds_alternative<ReturnOperation>(op.operation) && !std::holds_alternative<ThrowOperation>(op.operation);
+}
+bool IsCloseTransport(const ExceptionFlow& flow,ExceptionNodeId id) {
+  const auto& node=flow.nodes[id.value];
+  return node.successor_count==1 && node.successors[0].kind!=ExceptionArcKind::kException &&
+      IsInertCloseEvent(flow,id);
 }
 std::variant<CloseProtectedRange,CloseCompletionFailure> ProveCloseLoopBody(const ExceptionFlow& flow,
     const ExceptionPlan& plan,const DerivedClose& close,TryId region,SemanticBudget budget,bool reverse,const CloseBodyIndex* shared) {

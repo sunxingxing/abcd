@@ -186,17 +186,24 @@ class Boundary {
   void Regions() {
     // The validated original ranges are nested/disjoint. Membership prefix
     // counts give O(1) overlap queries, without a region x instruction scan.
-    std::pmr::vector<std::uint32_t> prefix(flow_.instructions.size()+1,0,arena_.Resource());
-    for(const auto& m:r_.members){arena_.Step();prefix[flow_.nodes[m.node.value].instruction.value+1]=1;}
-    for(std::size_t i=1;i<prefix.size();++i){arena_.Step();prefix[i]+=prefix[i-1];}
-    std::pmr::vector<bool> associated(plan_.regions.size(),false,arena_.Resource());
+    struct Coverage { std::uint32_t members = 0, observed = 0; };
+    std::pmr::vector<Coverage> prefix(flow_.instructions.size()+1,arena_.Resource());
+    enum class Association : std::uint8_t { kNone, kOtherClose, kCurrentClose };
+    std::pmr::vector<Association> associated(plan_.regions.size(),Association::kNone,arena_.Resource());
     std::pmr::vector<bool> body_wrapper(plan_.regions.size(),false,arena_.Resource());
     std::optional<InstructionId> live_begin,live_end,body_begin,body_end;
     for(const auto& member:r_.members) {
-      arena_.Step();if(!reachable_[flow_raw_[member.node.value]])continue;
+      arena_.Step();
       const auto site=flow_.nodes[member.node.value].instruction;
+      auto& coverage=prefix[site.value+1];
+      coverage.members=1;
+      if(!reachable_[flow_raw_[member.node.value]])continue;
+      coverage.observed|=!IsInertCloseEvent(flow_,member.node);
       if(!live_begin || site<*live_begin)live_begin=site;
       if(!live_end || *live_end<site)live_end=site;
+    }
+    for(std::size_t i=1;i<prefix.size();++i){
+      arena_.Step();prefix[i].members+=prefix[i-1].members;prefix[i].observed+=prefix[i-1].observed;
     }
     for(const auto& region:scan_.regions) {
       arena_.Step();Require(region.region.value<associated.size());
@@ -209,22 +216,22 @@ class Boundary {
         if(!body_begin || range.begin<*body_begin)body_begin=range.begin;
         if(!body_end || *body_end<range.end)body_end=range.end;
       }
-      if(region.protocol==c_.protocol && region.read.operation==c_.read) {
-        Require(region.region.value<associated.size());associated[region.region.value]=true;
-      }
+      auto& owner=associated[region.region.value];
+      if(region.protocol==c_.protocol && region.read.operation==c_.read)owner=Association::kCurrentClose;
+      else if(owner==Association::kNone)owner=Association::kOtherClose;
     }
     Reserve(out_.regions,plan_.regions.size());
     Reserve(out_.enclosures,plan_.regions.size());
     Reserve(out_.protected_ranges,plan_.regions.size());
     const auto overlaps=[&](InstructionRange range) {
       Require(range.begin.value<=range.end.value && range.end.value<prefix.size());
-      return prefix[range.end.value]!=prefix[range.begin.value];
+      return prefix[range.end.value].members!=prefix[range.begin.value].members;
     };
     bool region_ok=true;
     std::optional<InstructionRange> required_protection;
     std::optional<InstructionRange> inline_protection;
     const auto protects_close = [&](InstructionRange body) {
-      if (prefix[body.end.value] - prefix[body.begin.value] == prefix.back()) return true;
+      if (prefix[body.end.value].members - prefix[body.begin.value].members == prefix.back().members) return true;
       // Only independently proved, nonthrowing transport can finish outside
       // the enclosing try. Preserve the scope of every observable close event.
       if (!required_protection) required_protection = RequiredProtection();
@@ -235,7 +242,8 @@ class Boundary {
       arena_.Step();const auto& region=plan_.layout.regions[t];
       if(!overlaps(region.body) && !overlaps(region.handler))continue;
       bool role=false;std::optional<IteratorRegionRole> selected;
-      if(associated[t])for(const auto& candidate:scan_.regions) {
+      const bool associated_here=associated[t]==Association::kCurrentClose;
+      if(associated_here)for(const auto& candidate:scan_.regions) {
         arena_.Step();if(candidate.protocol!=c_.protocol || candidate.read.operation!=c_.read || candidate.region.value!=t)continue;
         switch(candidate.role) {
           case IteratorRegionRole::kReturnProtection:
@@ -254,7 +262,7 @@ class Boundary {
             break;
         }
       }
-      if(!associated[t] || !role) {
+      if(!associated_here || !role) {
         // Another close copy may own THIS acquisition's body wrapper. A
         // break/return copy inside its protected body is not a user try and
         // must not claim the wrapper/handler. Complete coverage is checked by
@@ -318,6 +326,14 @@ class Boundary {
         // Only the handler holds close code. A try does not protect its own
         // handler, so that close's completion is unaffected by this region.
         if(!overlaps(region.body))continue;
+        // The close's private state and guards can start inside a body try.
+        // Only its original non-observing members may cross this protection
+        // boundary. The user handler and the close's effects stay separate.
+        if(associated[t]==Association::kNone && !overlaps(region.handler) &&
+            prefix[region.body.end.value].observed==prefix[region.body.begin.value].observed) {
+          out_.enclosures.push_back({t});
+          continue;
+        }
         if(entry_dominators_ && entry_dominators_->forwarding && !overlaps(region.handler) &&
             plan_.regions[t].binding && entry_dominators_->forwarding->ForCatch(
                 *plan_.regions[t].binding,entry_dominators_->canonical)) {
