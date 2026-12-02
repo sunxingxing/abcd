@@ -2334,7 +2334,7 @@ ConstructionSelection SealConstruction(const SelectionRegion& region, TreeCheckB
   }
   return result;
 }
-void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     const ControlPlan& control, std::span<const std::uint8_t> local_domains,
     std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered) {
   std::size_t unmet=0;
@@ -2342,13 +2342,13 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
     budget.Step();const OpId call{static_cast<std::uint32_t>(i)};
     if(const auto property=MemberProperty(graph,plan,call);property && !MemberReferenceInline(graph,plan,call,*property))++unmet;
   }
-  if(!unmet)return;
+  if(!unmet)return {};
   const auto proposals = FindJointSelectionUses(graph, plan, control, budget, discovered);
   // A sealed local selection can close the predicate or arm of a containing
   // Reference argument even when no phi has a joint predicate/keep use.
   // Discover on the updated placements once, with either source of evidence.
-  if (proposals.empty() && local_domains.empty()) return;
-  const auto regions = FindSelectionExpressions(graph, control, plan, budget, nullptr,
+  if (proposals.empty() && local_domains.empty()) return {};
+  auto regions = FindSelectionExpressions(graph, control, plan, budget, nullptr,
       proposals, true, ConstructionArmDiscovery::kPendingReferences);
   DomainIndex domain_index(graph,budget);
   const auto index=IndexSelections(graph,plan,regions,budget,domain_index,proposals);
@@ -2395,7 +2395,8 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   std::vector<const SelectionRegion*> route;std::vector<std::pair<OpId,UseId>> selected;
   budget.Array(intervals,graph.ops.size());budget.Array(used,graph.blocks.size());
   budget.Array(route,regions.size());route.clear();budget.Array(selected,graph.ops.size());selected.clear();
-  const auto route_capacity=plan.logical_reference_routes.size()+unmet;
+  const auto previous_routes = plan.logical_reference_routes.size();
+  const auto route_capacity=previous_routes+unmet;
   budget.Admit(route_capacity,sizeof(LogicalReferenceRoute));plan.logical_reference_routes.reserve(route_capacity);
   budget.Admit(plan.logical_reference_routes.capacity()-route_capacity,sizeof(LogicalReferenceRoute));
   std::vector<std::uint8_t> committed,owned_branches;budget.Array(committed,graph.values.size());budget.Array(owned_branches,graph.ops.size());
@@ -2517,6 +2518,8 @@ void CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, Tr
   std::sort(plan.joint_selection_uses.begin(), plan.joint_selection_uses.end(), [](const auto& a, const auto& b) { return a.value < b.value; });
   budget.Step(plan.saved_selections.size() * std::bit_width(plan.saved_selections.size()));
   std::sort(plan.saved_selections.begin(), plan.saved_selections.end());
+  if (plan.logical_reference_routes.size() == previous_routes) return {};
+  return regions;
 }
 
 void PublishJointOwners(EvaluationPlan& plan, std::span<const ValueId> local_values, TreeCheckBudget& budget) {
@@ -2961,12 +2964,15 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
   }
   publish_nested_constructions();
   construction_dependencies.reset();
-  CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions);
+  const auto completed = CompleteReferenceRoutes(graph, plan, budget, *control, local_domains, module_peers, regions);
   std::sort(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(), [&](const auto& a, const auto& b) {
     budget.Step(); return a.call < b.call;
   });
   PublishJointOwners(plan, local_joint_values, budget);
-  RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions);
+  // The last discovery can publish decisions absent from the earlier view.
+  // Reuse its rows so the projected first-read check visits those decisions
+  // with their actual owning reference and conditional children.
+  RetainProjectedSnapshotInputs(graph, plan, budget, class_keys, regions, completed);
 }
 namespace {
 std::optional<OpId> IndexedElementProducer(const ValueProgram& graph, const EvaluationPlan& plan,
