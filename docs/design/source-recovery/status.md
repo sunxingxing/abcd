@@ -5,6 +5,62 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部动态 f1056 · 迭代器关闭后可见的 catch 状态（2026-12-02）
+
+- **首个源码义务。** 在 `59970077`，ThemeServiceCore 的记录 48641、
+  方法 48866（`CapabilityInfoServiceImpl.w40`）在 PC 3029 报
+  `TreeCensusError::kOrphanExpression`。原始关闭后的显式重抛让外层
+  catch 读取先前保存的布尔值。flat 关闭证明已知 pending throw 的优先级
+  和目的地，但转发分析隐藏了进入私有关闭处理器的清理重抛。关闭阶段把
+  它当作隐式迭代器操作，获取点无法提供该保存值，六个槽不能一起发布，
+  最后留下无主表达式。保留该处理器后又暴露独立的绑定义务：循环既有
+  工作列表在一个普通 try 的投影出口提前停止，未到达出口指向的循环体。
+- **共同证明。** `AnalyzeProtocolForwarding` 的两个消费者都借用原始
+  `ExceptionFlow` 邻接及封印的关闭摘要。值图和 CFG 修订都匹配时，
+  `IndexCloseCatchStorage` 通过原始源节点和后继序号直接区分异常入边，
+  找到最终接收该 throw 且有变化输入的可见 catch。flat 的中间私有
+  catch 可以只有一个输入；qualified 仍沿自己的端口路径验证。循环绑定
+  检查从既有 `TryExitUnit` 借用原始目标及已索引的体内成员关系。两处
+  都不增加图、求解或全边遍历。[形状与反例](shape-restrictions-audit.md)
+- **冻结 Release、8 worker。** 七个外部 ABC 共 1,358 条。1,278 份
+  既有源码逐字节相同，唯一新增是 48641 的 4,163 字节。f1056 现有
+  179 条完整、10 条仅结构、1 条部分。部分记录 48978 的 1,137 字节、
+  缺项及 SHA-256 均保持一致；成员 49234 的环境续代异常边仍待恢复。
+  f1056 整包 2.241 → 2.260 秒，用户 CPU 4.58 → 4.62 秒，系统 CPU
+  均为 0.32 秒，峰值 RSS 93,667,328 → 95,928,320 字节。投影图实际
+  构建 4,754 → 4,773，增加的 19 次均在单独恢复 48641 时重现。
+  close solve 269、port solve 32 均不变，其余六包的各阶段计数不变。
+- **验证范围。** 80 个 SDK 生成的同步/异步、O0/O2 变体中，四个分支
+  写入后重抛变体恢复，其余 32 份既有源码相同，44 个独立拒绝状态不变。
+  真实 `w40` 输出的 546 组 Node 对照覆盖待处理异常与关闭错误并存、
+  捕获值身份和最终日志抛出。把状态写移到该日志之后的负例在 3 组失败。
+  系统服务用可注入异常的替身；未运行整套应用。
+- **回归。** `iterator_close_transport_source_test` 中新增 336 组配对，
+  原有两组 61,236 和 64,320 组均通过。普通迭代及 live-out 两项 Release
+  单测通过，包含 flat 摘要的值图修订与 CFG 修订分别过期的拒绝断言。
+  forwarding、scale、variants 三个诊断用例在父版第 210 行与候选第
+  223 行均因既有 effectful 断言退出：测试预期整项拒绝，而现行协议
+  分析也允许保留普通 catch。这三个用例的后续断言未执行。
+- **主线复验。** 8 worker 配对 8 个外部 ABC 和 1 个仓内 ABC，共 3,299 条。
+  仅 48641 转完整，原有 3,190 份源码逐字节一致。两个产物的 f1056 整包
+  分别耗时 2.296 和 2.274 秒，峰值 RSS 为 98,795,520 和 97,484,800
+  字节。所有既有记录的阶段计数保持相同。目标选择重现全量的 19 次额外
+  投影构图与 2 次额外求值，关闭求解和完成端口求解仍为 269 和 32 次。
+  主线重新跑了真实方法的 546 组行为对照和关闭转发的 125,892 组配对。
+  相邻的关闭返回、关闭重入（字节码和源码两个套件）、catch 臂及用户 try
+  固定夹具通过。固定 ISA 夹具使用受管 Release 路径并显式导出调试清单。
+
+[七包、80 个夹具、单记录与官方基线](../../../artifacts/decompile/f1056-ordered/final-59970077/comparison.json) ·
+[原始边与关闭目标](../../../artifacts/decompile/f1056-ordered/relations.log) ·
+[真实方法对照](../../../artifacts/decompile/f1056-ordered/check-real-method.cjs) ·
+[真实行为结果](../../../artifacts/decompile/f1056-ordered/final-59970077/real-method.log) ·
+[关闭转发行为](../../../artifacts/decompile/f1056-ordered/final-59970077/iterator-close-transport.log) ·
+[候选单测](../../../artifacts/decompile/f1056-ordered/final-59970077/unit.log) ·
+[对应父版断言](../../../artifacts/decompile/f1056-ordered/final-59970077/forwarding-parent.log) ·
+[主线外部整包与目标选择](../../../artifacts/decompile/f1056-ordered/main-comparison/summary.json) ·
+[主线仓内整包](../../../artifacts/decompile/f1056-ordered/repo-guard/summary.json) ·
+[主线用户 try 夹具](../../../artifacts/decompile/f1056-ordered/main-isa-user-try.log)
+
 ## 仓内动态 ABC · MultiDayWeather（2026-12-02）
 
 - **第一处失败。** 在 `271b6d4e` 复现记录 1718001，方法 1718371

@@ -64,7 +64,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     std::vector<TryId> bodies;
     {std::size_t count=0;for(const auto& r:summary.regions){q.Work();for(const auto& range:r.boundary->protected_ranges)count+=range.role==ProtectedRangeRole::kLoopBody;}
      q.Size(bodies,count);count=0;for(const auto& r:summary.regions)for(const auto& range:r.boundary->protected_ranges)if(range.role==ProtectedRangeRole::kLoopBody)bodies[count++]=range.region;}
-    const auto verified=AnalyzeProtocolForwarding(g,plan,owned,close,q.Remaining(),retained,entered,bodies,&summary);
+    const auto verified=AnalyzeProtocolForwarding(g,plan,input.flow.nodes,owned,close,q.Remaining(),retained,entered,bodies,&summary);
     if(const auto* f=std::get_if<ForInFailure>(&verified))throw f->kind==ForInError::kResourceLimit?ExceptionControlError::kResourceLimit:f->kind==ForInError::kWorkLimit?ExceptionControlError::kWorkLimit:ExceptionControlError::kStructure;
     const auto& actual=std::get<ProtocolForwarding>(verified);q.Admit(actual.allocated_bytes,1);q.Work(actual.work);
     q.Work(actual.regions.size()+actual.blocks.size()+actual.operations.size()+actual.exits.size()+actual.close_enclosures.size());
