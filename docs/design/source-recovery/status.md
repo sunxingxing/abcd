@@ -98,6 +98,12 @@
   从读取方开始时，导出方先写入数组，两种字节码均返回 `7`。两种优化级别
   得到同样结果。此对照验证了缺少初始化证明会改变异常类型。微信中尚待
   证明的是写槽前的原生与脚本路径能否执行读取方。
+- 另用 O0 和 O2 编译的无环模块复验后续写入。读方先得到 `7`，随后调用
+  导出者的 setter。写入语言值 `undefined` 时，有无守卫的后续读取行为
+  一致。只将 setter 的写入操作数替换为 `Hole` 后，守卫抛 `ReferenceError`，
+  无守卫的属性访问抛 `TypeError`。八次运行中仅改变夹具的一个写入操作数、
+  读取守卫与校验和。此对照约束导入证明需核对该槽的后续写入。它复现的是
+  独立夹具中的行为，微信的后续写入仍按实际字节码证据继续核对。
 - 基线 `957f873e` 的同配置全文件 8 worker 前后复验中，680 份旧源码
   逐字节一致，所有记录状态和阶段调用计数一致，仅上述 11 条增加来源。
   峰值 RSS 259,162,112 → 262,422,528 字节。7 项定向 CTest 通过。
@@ -108,6 +114,7 @@
 [导出者方法写点](../../../artifacts/decompile/f1568-tdz/exporter-methods-13618901.json) ·
 [安装包与原生初始化证据](../../../artifacts/decompile/f1568-tdz/device-native-assessment.md) ·
 [Ark 执行对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json) ·
+[Ark 后续写入对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-late-store-matrix.json) ·
 [模块读取与初始化义务](module-reads.md)
 
 
