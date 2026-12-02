@@ -5,6 +5,59 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 同一选择臂的有序操作数（2026-12-02）
+
+- `06cb63` 的 `1508488 TidePage.mjs` 先在方法 1508786 的 PC 778 报成员
+  调用 `kNotInline`，随后暴露同记录方法 1512010 的 PC 1059。控制已经拥有
+  每条原始构造臂。第一处右臂的已证范围含 80 个原始事件，独立前缀遗漏了
+  跨多个选择的普通调用参数和两层私有字面量。第二处由同一 Phi 的子构造臂
+  保留一个跨前缀的算术值，外层路径自身没有构造臂。
+- 按已有构造组、原始进入边和出口值，借同一个 `SelectionCorridors` 收集已
+  证明选值的实际顺序。使用共用 `Domain` 一次检查这些操作数的原始求值区间，
+  并纳入已有独占的字面量字段归属。外层引用接收后才发布新的臂区间证书；失败
+  后恢复本次尝试的放置。独立验证从原始边和使用记录重放该臂，不另作局部前缀
+  校验。现有接收者、语义值、守卫、异常、选值执行与私有定义条件保留。
+- 独立 API 18 O0/O2 的 36 个编译形态中 12 份从拒绝到完整，原完整 22 份
+  逐字节一致。恢复文本与源码通过 870 次 Node 配对，含 getter、空值、实参
+  顺序、异常、接收者与运行中替换成员。新增定向回归另检查 API 24。两条带
+  嵌套成员调用的等价方向仍待验证完整的嵌套引用。
+- 第三处 1508989 在 PC 294 的动态自有索引写缺少整个选值。PC 229 的早期
+  计算是外层值的组成部分，旧前缀却要求中间每个操作都属于下一谓词。这个
+  读取以及两段局部选值通过原始唯一使用到同一个 Phi 输入。数组已证明必须
+  直接求值的操作数据此组成完整臂，仍由原数组区间和消费证书校验。临时根
+  的查询复用已有结果并记忆尚未融合的唯一使用链。
+- 30 个独立数组与非数组形态中 8 个拒绝转完整、20 份旧完整源码逐字节一致，
+  2 个带无关外部效果的形态保留原拒绝。6 个新数组回归通过 278 次 Node 配对，
+  涵盖 getter、强制转换、成员调用、迭代器推进和异常。
+- 臂区间独立复验在既有的选值依赖顺序中排程。完整臂的子前缀仍需先复验，
+  避免计划已发现的依赖在重放时尚未验证。真实 `1508488 TidePage` 发布
+  104,730 字节，同一机理也恢复 `1829639 WeekItem` 的 16,534 字节。两份
+  均通过 Node 语法检查。未执行真实应用的 Ark VM 差分。
+- 同 `2bf19496` Release 的两次 8 worker 整包对照覆盖 1,752 条，仅上述
+  两条拒绝转完整。1,730 份旧源码逐字节一致，其余 manifest 行一致，剩余
+  5 条拒绝及 15 条结构。墙时 30.486 → 31.141 秒，峰值 RSS 320,667,648 →
+  320,815,104 字节。16 条定向选区复现所有阶段增量，包括投影构图 +1,233、
+  控制 +360、控制验证 +362、效果 +149、求值 +217；关闭及完成端口求解
+  不变。分组对照将全部增量归到两条首次发布的记录。其余 14 条的每个
+  阶段计数持平。顺序上的下一条为 `1601097 Home.ets`。
+- 以主线 `5bc7bf84` 独立重建并做 8 worker 整包验证。1,752 条中只
+  有相同两条变为完整，1,730 份既有源码及其他清单行原样保留。两份新增
+  源码与候选逐字节一致。投影构图增量仍为 1,233，关闭和完成端口求解
+  持平，峰值 RSS 320,110,592 字节。定向 10 项中 9 项通过。
+  `logical_regions_test` 在 767 行失败，冻结 `a27cd5af` 的匹配库与
+  源码独立重建也触发同一断言。
+
+[主线整包对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-main-comparison/summary.json) ·
+[主线测试](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-main-tests.log) ·
+[旧断言复现](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/logical-regions-a27-baseline.log) ·
+[首因与通用性证据](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/evidence.md) ·
+[独立夹具矩阵](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/fixture-candidate.log) ·
+[配对行为](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/fixture-oracle.log) ·
+[数组形态对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/array-refined-fixtures.log) ·
+[定向回归汇总](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/replay-order-2bf-integration.log) ·
+[完整 8 worker 对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/tide2bf8-comparison.json) ·
+[阶段增量归因](../../../artifacts/decompile/repo-dynamic-06cb63-current/tide-page/tide2bf8-attribution.json)
+
 ## 外部动态语料 · 无守卫导入的近似恢复（2026-12-02）
 
 - 普通与分阶段读取复用既有模块加载账本。输入记录拥有同文件 ESM

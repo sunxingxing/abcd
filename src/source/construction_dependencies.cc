@@ -35,7 +35,7 @@ struct ConstructionDependencies::Impl {
   struct ConstructionGroup { std::size_t first = 0, count = 0; bool covered = true; };
   std::vector<ConstructionGroup> groups;
   std::vector<std::size_t> group_for_branch;
-  std::vector<OpId> required_arms;
+  std::vector<ConstructionDependencies::Arm> required_arms;
   std::size_t Slot(const Node& node) const {
     if (const auto* op = std::get_if<OpId>(&node)) return op->value;
     return graph.ops.size() + std::get<ValueId>(node).value;
@@ -322,7 +322,7 @@ struct ConstructionDependencies::Impl {
       for (const auto& region : regions) {
         budget.Step(); auto& group = groups[group_for_branch[region.branch.value]];
         for (const auto& arm : region.constructions) {
-          budget.Step(); required_arms[group.first + group.count++] = arm.producer;
+          budget.Step(); required_arms[group.first + group.count++] = {&region, &arm};
         }
       }
     }
@@ -334,11 +334,18 @@ struct ConstructionDependencies::Impl {
     if (!group.covered) return false;
     // Topology and arm coverage stay fixed. Recheck native dependencies
     // against the placements changed since this group was indexed.
-    for (const auto root : std::span(required_arms).subspan(group.first, group.count)) {
-      budget.Step();
-      if (Sum(end[root.value]) != Sum(begin[root.value])) return false;
-    }
+    for (const auto& arm : std::span(required_arms).subspan(group.first, group.count))
+      if (!Ready(arm)) return false;
     return true;
+  }
+  bool Ready(const ConstructionDependencies::Arm& arm) const {
+    budget.Step(); const auto root = arm.construction->producer;
+    return Sum(end[root.value]) == Sum(begin[root.value]);
+  }
+  std::span<const ConstructionDependencies::Arm> CoveredArms(const SelectionRegion& region) const {
+    budget.Step(); const auto& group = groups[group_for_branch[region.branch.value]];
+    if (!group.covered) return {};
+    return std::span(required_arms).subspan(group.first, group.count);
   }
 };
 ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, const EvaluationPlan& plan,
@@ -351,6 +358,10 @@ ConstructionDependencies::ConstructionDependencies(const ValueProgram& graph, co
 }
 ConstructionDependencies::~ConstructionDependencies() { impl_.reset(); budget_.Release(bytes_); }
 bool ConstructionDependencies::Ready(const SelectionRegion& region) const { return impl_->Ready(region); }
+bool ConstructionDependencies::Ready(const Arm& arm) const { return impl_->Ready(arm); }
+std::span<const ConstructionDependencies::Arm> ConstructionDependencies::CoveredArms(const SelectionRegion& region) const {
+  return impl_->CoveredArms(region);
+}
 void ConstructionDependencies::Refresh(OpId op) { impl_->Refresh(op.value); }
 void ConstructionDependencies::Refresh(ValueId value) { impl_->Refresh(impl_->graph.ops.size() + value.value); }
 }
