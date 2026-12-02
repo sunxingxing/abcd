@@ -15,6 +15,7 @@
 #include "phase_snapshot_reads.h"
 #include "exception_result_stages.h"
 #include "phase_predicate_prefix.h"
+#include "recovery_scratch.h"
 
 namespace abcd::source {
 namespace {
@@ -1404,6 +1405,8 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
   auto previous = std::move(plan.phase_compositions);
   plan.phase_compositions = std::move(roots);
   std::vector<std::optional<OpId>> previous_objects;
+  RecoveryScratch immediate_scratch(budget);
+  std::pmr::vector<OpId> immediates(&immediate_scratch);
   bool constructions_proved = true;
   if (!staged.empty()) {
     previous_objects = std::move(plan.logical_objects);
@@ -1412,11 +1415,31 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
     for (const auto& [allocation, last] : staged) {
       budget.Step(); plan.logical_objects[allocation.value] = last;
     }
-    constructions_proved = PublishStagedObjectOperands(graph, plan, budget, staged);
+    const bool need_immediates = native_fields && plan.phase_prefix_domain == PhasePrefixDomain::kSelection;
+    constructions_proved = PublishStagedObjectOperands(graph, plan, budget, staged, need_immediates ? &immediates : nullptr);
   }
   // Preserve the sealed selection rows except for their execution roots.
   // Newly exposed operands still need the original scope and interval proofs.
   if (constructions_proved && RefreshPhaseSelectionExecutions(graph, plan, budget, discover_selections)) {
+    if (!immediates.empty()) {
+      // Keep the established literal spelling and independent operand replay.
+      // A failed construction/selection must leave the original saves intact.
+      auto& literal = *plan.literals;
+      if (literal.repeated_immediates.empty()) {
+        budget.Array(literal.repeated_immediates, graph.ops.size());
+        literal.allocated_bytes += literal.repeated_immediates.capacity();
+      }
+      if (literal.nested.empty()) {
+        budget.Array(literal.nested, graph.ops.size());
+        literal.allocated_bytes += Storage(literal.nested);
+      }
+      for (const auto id : immediates) {
+        budget.Step();
+        literal.nested[id.value].reset();
+        literal.repeated_immediates[id.value] = 1;
+        plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}};
+      }
+    }
     if (replay_references) plan.phase_reference_replays = std::move(replays);
     return true;
   }

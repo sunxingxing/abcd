@@ -1,5 +1,7 @@
 #ifndef ABCD_SOURCE_LITERAL_REFERENCE_VIEW_H_
 #define ABCD_SOURCE_LITERAL_REFERENCE_VIEW_H_
+#include <memory_resource>
+
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 namespace abcd::source {
@@ -25,7 +27,10 @@ IndexLiteralReferences(
     LiteralReferenceDomain = LiteralReferenceDomain::kMemberCalls);
 // Re-derive the private construction boundaries after a composition changes
 // their RHS ownership. Publish only if every requested final write is proved.
+// The expanded native-field route may propose late immediate leaves for the
+// requested aggregates. The caller publishes those only with the composition.
 bool PublishStagedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&,
-    TreeCheckBudget&, std::span<const std::pair<analysis::OpId, analysis::OpId>>);
+    TreeCheckBudget&, std::span<const std::pair<analysis::OpId, analysis::OpId>>,
+    std::pmr::vector<analysis::OpId>* immediate_leaves = nullptr);
 }  // namespace abcd::source
 #endif

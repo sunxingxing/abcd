@@ -9219,6 +9219,29 @@ Set and calls the inherited setter. Try-protected spread with a selected
 field currently needs the separate phased native interval proof; the normal
 ownership result does not discharge handler visibility or dispatch.
 
+### Late immediate leaves in a native object field (2026-12-03)
+
+A primitive used by a native field and again outside the construction
+can be saved after allocation. For example, an optimized build may save
+the second optional index near the first field and reuse its number
+after an await. The original leaf-placement check requires the
+definition before allocation even when the established literal proof
+can spell the primitive directly at each use.
+
+Extend the existing field use census with the explicit immediate proof
+for the original SSA producer. Publish the result through the common
+literal plan after the requested construction and the selection plan
+pass their independent effect, execution count, scope and exception
+checks. This keeps every original field definition in its native
+construction interval. A getter or allocation has observable work or
+identity and retains the original availability requirement. The
+verification and printing paths use the same repeated-immediate proof.
+
+The compiled cases exercise an async comparison, independent object
+keys, optional reads of two changing inputs, and a late getter that
+must keep its read point. The original compare admits the O0 lowering;
+the O2 failure uses the same optional read and an exposed late save.
+
 ### Retraction inside an eager operand interval (2026-12-03)
 
 One eager expression can own several original snapshot definitions. A
