@@ -221,9 +221,19 @@ class Construction {
       }
       finals_[i] = previous;
     }
-    for (std::size_t i = 0; i < g_.ops.size(); ++i) {
+    std::optional<PhaseBudget> phase_budget;
+    std::optional<PhaseCorridors> corridors;
+    if (!g_.phases.empty()) {
+      Require(evaluation_ != nullptr, Error::kCatch); phase_budget.emplace(b_.Remaining());
+      corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
+      const auto cost = phase_budget->Cost();
+      b_.Admit(cost.bytes);
+      b_.Step(cost.work);
+    }
+    for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
       b_.Step();
-      if (operand_arrays_[i]) anchors[i] = ExecutionAnchor::kRequired;
+      if (operand_arrays_[i] && (!corridors || !StablePhiRead({i}, result, *corridors)))
+        anchors[i] = ExecutionAnchor::kRequired;
     }
     // Receiver proofs discharge the VM checks as language effects. A check
     // explicitly paired with an owned read still has its original anchor.
@@ -236,22 +246,19 @@ class Construction {
     b_.Admit(std::get<EffectOrder>(ordered).allocated_bytes);
     b_.Step(std::get<EffectOrder>(ordered).work);
     effects_ = std::get<EffectOrder>(std::move(ordered));
-    std::optional<PhaseBudget> phase_budget;
-    std::optional<PhaseCorridors> corridors;
-    if (!g_.phases.empty()) {
-      Require(evaluation_ != nullptr, Error::kCatch); phase_budget.emplace(b_.Remaining());
-      corridors.emplace(g_, *evaluation_, *phase_budget, PhaseLiteralIntervals::kExclude);
-    }
+    // The corridors retain the same budget object for replay. Their index is
+    // already charged; resume with the allowance left after effect ordering.
+    if (phase_budget) *phase_budget = PhaseBudget(b_.Remaining());
     std::vector<std::size_t> component;
     if (!result.selection_inputs.empty()) b_.Array(component, result.arrays.size());
     std::size_t selections = 0;
     for (auto& array : result.arrays) {
       b_.Step();
       if (!result.nested[array.allocation.value]) Replay(array, result, component,
-          corridors ? &*corridors : nullptr, selections);
+          corridors ? &*corridors : nullptr, anchors, selections);
     }
     Require(selections == result.selection_order.size(), Error::kCorrespondence);
-    if (phase_budget) { b_.Admit(phase_budget->Cost().bytes); b_.Step(phase_budget->Cost().work); }
+    if (phase_budget) b_.Step(phase_budget->Cost().work);
     Census(result);
     if (supplied) {
       b_.Step(result.arrays.size() + result.steps.size() + result.owners.size() +
@@ -686,6 +693,25 @@ class Construction {
     for (std::size_t i = 0; i < plan.guards.size(); ++i) { b_.Step(); if (!plan.nested[i]) plan.guards[i].reset(); }
     return selections;
   }
+  bool StablePhiRead(OpId id, const ArrayInitializationPlan& plan, const PhaseCorridors& corridors) {
+    // The first Phi copy reads mutable source storage. Its precise SSA use
+    // stays in the forest, but its register move need not order sibling
+    // effects if the stored Phi version cannot change through the interval.
+    // The corridor excludes alternate entries and intervening Phi writes.
+    const auto& copy = g_.ops[id.value];
+    const auto use = plan.nested[id.value];
+    if (!use || plan.guards[id.value] || !std::holds_alternative<ValueCopy>(copy.operation) ||
+        !CanErasePureOp(copy) || copy.use_count != 1) return false;
+    const auto* input = std::get_if<ValueId>(&Input(copy, 0));
+    const auto* consumer = std::get_if<OpId>(&g_.uses[use->value].owner);
+    if (!input || !consumer) return false;
+    const auto value = Canonical(*input);
+    const auto allocation = *operand_arrays_[id.value];
+    return std::holds_alternative<PhiDefinition>(g_.values[value.value].origin) &&
+        RetainedEvaluationLifetime(g_, *evaluation_, value) == EvaluationStorageLifetime::kInvocation &&
+        Early(ValueOperand{value}, allocation) && corridors.BeforeInSequence(allocation, id) &&
+        corridors.BeforeInSequence(id, *consumer);
+  }
   struct InitializationOrder {
     OpId previous;
     std::optional<OpId> throwing;
@@ -706,7 +732,8 @@ class Construction {
     sequence.previous = id;
   }
   void Replay(ArrayInitialization& root, ArrayInitializationPlan& plan,
-      std::span<std::size_t> component, PhaseCorridors* corridors, std::size_t& selections) {
+      std::span<std::size_t> component, PhaseCorridors* corridors,
+      std::span<const ExecutionAnchor> anchors, std::size_t& selections) {
     InitializationOrder sequence{root.allocation, {},
         g_.ops[root.allocation.value].exceptional == ExceptionalCompletion::kImpossible};
     std::size_t size = 0;
@@ -739,6 +766,7 @@ class Construction {
       // A selected operand owns the original interval ending at its join.
       // Its first following event may evaluate a sibling before the consumer.
       // Composition checks the exact gap and the original incoming edges.
+      if (anchors[id.value] == ExecutionAnchor::kNone && plan.nested[id.value]) return;
       Event(id, sequence, corridors, selected);
       selected = false;
     };
