@@ -574,12 +574,12 @@ class ControlBuilder {
               tail->evaluate_on_taken == (c != 0) ? tail->join :
               ControlId{static_cast<std::uint32_t>(common != exit_ ? common : open ? exit_ : other)};
           if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
+          decision_tails_[id] = tail ? decision_tails_[predicate.value] : DecisionTail{predicate, {other}, false};
+          decision_tails_[id].declaration |= candidate.declaration;
           decisions_[id] = ControlDecision{{evaluate}, e == 0, c == 0, join,
               predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
               predicates[evaluate] == predicate ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
-              candidate.declaration};
-          decision_tails_[id] = tail ? decision_tails_[predicate.value] : DecisionTail{predicate, {other}, false};
-          decision_tails_[id].declaration |= candidate.declaration;
+              decision_tails_[id].declaration};
         }
       }
     }

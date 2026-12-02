@@ -18,3 +18,22 @@ export function initializeUndefined(choose, publish, initial, update) {
   if (choose) configuration = update();
   return load;
 }
+
+export function collectUntil(rows, visit) {
+  const output = [];
+  try {
+    for (let i = 0; i < rows.length; ++i) {
+      const rect = rows[i];
+      if (rect.width() <= 0 || rect.height() <= 0) continue;
+      let score = 0;
+      visit(value => { score += rect.score(value); return score; });
+      if (score > 0) {
+        output.push(i);
+        break;
+      }
+    }
+  } catch (error) {
+    output.push(error.message);
+  }
+  return output;
+}
