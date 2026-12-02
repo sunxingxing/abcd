@@ -826,7 +826,106 @@ async function compareNestedPhiProducerArms() {
   return comparisons;
 }
 
+async function compareProjectedLiteralPhiArms() {
+  const calls = {
+    optional: 'service.notify(this.agent()?.transform(this.target, {key: this.tag}));',
+    conditional: 'service.notify(flag ? this.agent().transform(this.target, {key: this.tag}) : undefined);',
+    later: 'service.notify(this.agent()?.transform(this.target, {key: this.tag}), this.tail);',
+    optionalOuter: 'service?.notify(this.agent()?.transform(this.target, {key: this.tag}));',
+  };
+  let comparisons = 0;
+  for (const [name, call] of Object.entries(calls)) {
+    const source = `export function configure(base) {
+      return class Worker extends base {
+        constructor(...args) {
+          super(...args);
+          this.run = (service, flag) => {
+            try { if (service !== null && service !== undefined) { ${call} } }
+            catch (error) { return this.fail(error); }
+          };
+        }
+      };
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).configure;
+    const input = join(directory, `projected-literal-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+      const label = `projected-literal-${name}-api${api}-O${opt}`;
+      const output = join(directory, label);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${output}.abc`, input]);
+      execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, record.source)))).configure;
+      const failure = {};
+      function observe(configure, receiver, present, flag, fault) {
+        const events = [];
+        const event = key => {
+          events.push(key);
+          if (fault === key) throw failure;
+        };
+        const target = {};
+        let instance;
+        const service = {
+          get notify() {
+            event('lookup');
+            return function (...args) {
+              assert.equal(this, service);
+              event('notify');
+              events.push(args);
+            };
+          },
+        };
+        const inner = {
+          get transform() {
+            event('transform lookup');
+            return function (actualTarget, config) {
+              assert.equal(this, inner);
+              assert.equal(actualTarget, target);
+              event('transform');
+              return config;
+            };
+          },
+        };
+        class Base {
+          agent() {
+            assert.equal(this, instance);
+            event('agent');
+            Object.defineProperty(service, 'notify', {value() { assert.fail('member looked up again'); }});
+            return present ? inner : null;
+          }
+          get target() { assert.equal(this, instance); event('target'); return target; }
+          get tag() { assert.equal(this, instance); event('tag'); return 'tag'; }
+          get tail() { assert.equal(this, instance); event('tail'); return 'tail'; }
+          fail(error) {
+            assert.equal(this, instance);
+            // A conditional non-optional call can throw its own TypeError.
+            if (error !== failure) assert.ok(!present && flag && name === 'conditional' && error instanceof TypeError);
+            events.push(error === failure ? 'caught original' : 'caught TypeError');
+            return 'caught';
+          }
+        }
+        instance = new (configure(Base))();
+        const input = receiver === 'object' ? service : receiver === 'null' ? null : undefined;
+        return [instance.run(input, flag), events];
+      }
+      for (const receiver of ['object', 'null', 'undefined']) for (const present of [false, true]) {
+        for (const flag of [false, true]) for (const fault of ['', 'lookup', 'agent', 'transform lookup',
+          'target', 'tag', 'transform', 'tail', 'notify']) {
+          assert.deepEqual(observe(recovered, receiver, present, flag, fault),
+            observe(original, receiver, present, flag, fault), `${label}/${receiver}/${present}/${flag}/${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const projectedLiteralArms = await compareProjectedLiteralPhiArms();
   const nestedPhiArms = await compareNestedPhiProducerArms();
   const forwardedPredicates = await compareForwardedPredicateInputs();
   const literalArms = await compareLiteralArms();
@@ -872,6 +971,7 @@ try {
       }
     }
   }
+  console.log(`Projected literal Phi arms: ${projectedLiteralArms} behavior comparisons passed`);
   console.log(`Nested Phi producer arms: ${nestedPhiArms} behavior comparisons passed`);
   console.log(`Forwarded predicate inputs: ${forwardedPredicates} behavior comparisons passed`);
   console.log(`Native literal arm ownership: ${literalArms} behavior comparisons passed`);
