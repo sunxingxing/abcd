@@ -165,6 +165,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     q.Work();auto& node=t.blocks[n];node.first_arc={static_cast<std::uint32_t>(edge_count)};
     if(const auto* block=std::get_if<PhaseControlUnit>(&t.mapping.units[n])) {
       node.termination=BlockTermination(g,g.blocks[block->block.value]);
+      if (g.environment_renewal) node.prefix = PhasePrefix(g, block->block);
       const auto& b=g.blocks[block->block.value];
       if (!iterator_boundaries.empty() && iterator_boundaries[g.phases[block->block.value].input.value])
         node.prefix = ControlPrefixPlacement::kExcluded;

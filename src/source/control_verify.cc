@@ -127,8 +127,7 @@ class ControlCheck {
                   Require(next.value < graph_.NodeCount() && !visited_[next.value] &&
                       indegree_[next.value] == 1, Error::kCrossEntry);
                   const auto& linear = plan_.nodes[next.value];
-                  Require(graph_.Node({next.value}).prefix == ControlPrefixPlacement::kLinear &&
-                      Degree(next) == 1 && !linear.arms && !linear.decision && linear.next &&
+                  Require(IsLinearPrefix(graph_.Node({next.value}).prefix) && Degree(next) == 1 && !linear.arms && !linear.decision && linear.next &&
                       std::holds_alternative<std::monostate>(linear.synthetic), Error::kInvalidGraph);
                   Arc(next, 0, *linear.next, task.scope, EdgePlacement::kNext);
                   visited_[next.value] = 1; scopes_[next.value] = task.scope; ++covered;

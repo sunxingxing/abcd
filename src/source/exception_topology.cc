@@ -1,4 +1,5 @@
 #include "exception_topology.h"
+#include "abcd/analysis/environment_renewal.h"
 
 #include <algorithm>
 #include <bit>
@@ -79,6 +80,7 @@ class Projection {
       // A normal try-exit port is not a source return. Preserve terminal kind
       // across projection so early-exit structuring cannot skip wrapper.next.
       projected.termination = BlockTermination(graph_, original);
+      projected.prefix = PhasePrefix(graph_, {b});
       const auto operation = graph_.phases[b].operation;
       // Return/throw may already be emitted in Before; its empty Commit is
       // still the end of that abrupt corridor, unlike an ordinary exit port.
@@ -484,6 +486,17 @@ class Projection {
   std::uint32_t edge_count_ = 0;
 };
 }  // namespace
+ControlPrefixPlacement PhasePrefix(const ValueProgram& graph, WorkBlockId block) {
+  if (!graph.environment_renewal) return ControlPrefixPlacement::kLinear;
+  const auto& initializers = graph.environment_renewal->proof.initializers;
+  const auto& phase = graph.phases[block.value];
+  if (phase.instruction.value >= initializers.size() || !initializers[phase.instruction.value] ||
+      !phase.operation) return ControlPrefixPlacement::kLinear;
+  const auto& operation = graph.ops[phase.operation->value];
+  return operation.block == block && operation.life == ValueLife::kLive &&
+      std::holds_alternative<ValueLexicalStore>(operation.operation)
+      ? ControlPrefixPlacement::kLinearDeclaration : ControlPrefixPlacement::kLinear;
+}
 std::vector<std::optional<CatchScope>> ProjectExceptionScopes(const ValueProgram& graph,
     const ExceptionPlan& regions,std::span<const std::uint8_t> retained,ControlQuota& quota) {
   quota.Admit(1,sizeof(Projection));return Projection(graph,regions,quota,retained).Scopes();

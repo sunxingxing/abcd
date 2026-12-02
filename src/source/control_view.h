@@ -16,7 +16,11 @@ enum class ControlCompletion : std::uint8_t { kOrdinary, kPreserving };
 // Eligibility of this unit inside a decision's condition prefix. A loop
 // summary can be emitted as part of a statement region. Try and protocol
 // boundaries retain independent control ownership.
-enum class ControlPrefixPlacement : std::uint8_t { kLinear, kRegion, kExcluded };
+enum class ControlPrefixPlacement : std::uint8_t { kLinear, kLinearDeclaration, kRegion, kExcluded };
+inline bool IsLinearPrefix(ControlPrefixPlacement placement) {
+  return placement == ControlPrefixPlacement::kLinear ||
+      placement == ControlPrefixPlacement::kLinearDeclaration;
+}
 // Zero arcs do not prove source termination: a projected normal try-exit
 // port emits no transfer and continues at its wrapper. Only the owning
 // projection may mark an actual return/throw/loop transfer as abrupt.

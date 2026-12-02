@@ -20,7 +20,8 @@ void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
 struct RegionTask { std::uint32_t first; std::uint32_t stop; bool retain_stop = false; std::optional<ControlArcId> incoming; };
-struct DecisionTail { ControlId predicate, fallback; };
+struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false; };
+struct DecisionTail { ControlId predicate, fallback; bool declaration; };
 class ControlBuilder {
  public:
   ControlBuilder(ControlGraphView graph, std::span<const ControlId> entries, ControlQuota& quota,
@@ -374,8 +375,9 @@ class ControlBuilder {
       }
     }
   }
-  std::vector<std::optional<ControlId>> RegionalPredicates(std::span<const std::uint8_t> roots) {
-    std::vector<std::optional<ControlId>> first_child, next_child, nearest, result;
+  std::vector<RegionalPredicate> RegionalPredicates(std::span<const std::uint8_t> roots) {
+    std::vector<std::optional<ControlId>> first_child, next_child, nearest;
+    std::vector<RegionalPredicate> result;
     std::vector<std::optional<ControlArcId>> first_query, next_query;
     quota_.Size(first_child, exit_ + 1); quota_.Size(next_child, exit_);
     quota_.Size(nearest, exit_); quota_.Size(result, graph_.ArcCount());
@@ -400,25 +402,28 @@ class ControlBuilder {
       std::optional<ControlId> child;
       bool entered = false;
       std::array<std::optional<ControlId>, analysis::kMaxNormalSuccessors> previous{};
-      std::array<std::size_t, analysis::kMaxNormalSuccessors> previous_level{};
-      std::optional<std::size_t> previous_statement;
+      std::array<std::uint32_t, analysis::kMaxNormalSuccessors> previous_level{};
+      std::optional<std::uint32_t> previous_statement;
+      std::optional<std::uint32_t> previous_declaration;
     };
     // A statement-only unit (try wrapper/exit, protocol close) between the
     // evaluated node and its predicate cannot be a condition prefix: the
     // query keeps no regional predicate and planning stays ordinary.
-    std::vector<std::size_t> nearest_level; quota_.Size(nearest_level, exit_);
-    std::optional<std::size_t> statement_level;
+    std::vector<std::uint32_t> nearest_level; quota_.Size(nearest_level, exit_);
+    std::optional<std::uint32_t> statement_level, declaration_level;
     std::vector<Frame> stack; quota_.Size(stack, exit_ + 1);
-    std::size_t depth = 1;
+    std::uint32_t depth = 1;
     stack[0] = {ControlId{static_cast<std::uint32_t>(exit_)}, first_child[exit_]};
     while (depth) {
       quota_.Work(); auto& frame = stack[depth - 1]; const auto id = frame.node.value;
       if (!frame.entered) {
         frame.entered = true;
         frame.previous_statement = statement_level;
+        frame.previous_declaration = declaration_level;
         if (id < exit_) {
           const auto node = graph_.Node({id});
           if (node.prefix == ControlPrefixPlacement::kExcluded) statement_level = depth - 1;
+          if (node.prefix == ControlPrefixPlacement::kLinearDeclaration) declaration_level = depth - 1;
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
               quota_.Work(); const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
@@ -439,10 +444,12 @@ class ControlBuilder {
           for (auto query = first_query[id]; query; query = next_query[query->value]) {
             quota_.Work(); const auto edge = graph_.Arc(*query); const auto source = graph_.Node(edge.source);
             const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
-            result[query->value] = nearest[shared];
-            if (nearest[shared] && ((statement_level && *statement_level > nearest_level[shared]) ||
-                                    (abrupt && nearest[shared]->value != id)))
-              result[query->value].reset();
+            if (!nearest[shared] || (statement_level && *statement_level > nearest_level[shared]) ||
+                (abrupt && nearest[shared]->value != id)) continue;
+            // The predicate is an ancestor in the same follow-tree traversal.
+            // A declaration between it and the entry cannot be a comma operand.
+            result[query->value] = {nearest[shared],
+                declaration_level && *declaration_level > nearest_level[shared]};
           }
           if (abrupt) statement_level = depth - 1;
         }
@@ -462,6 +469,7 @@ class ControlBuilder {
           }
         }
         statement_level = frame.previous_statement;
+        declaration_level = frame.previous_declaration;
         --depth;
       }
     }
@@ -523,7 +531,7 @@ class ControlBuilder {
     for (std::size_t i = exit_; i != 0; --i) {
       quota_.Work(); const auto id = order_[i - 1];
       const auto& node = graph_.Node({id});
-      if (node.arc_count == 1 && node.prefix == ControlPrefixPlacement::kLinear) {
+      if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
         const auto target = graph_.Arc(node.first_arc).target.value;
         if (indegree_[target] == 1 && !roots[target]) predicates[id] = predicates[target];
       }
@@ -533,9 +541,9 @@ class ControlBuilder {
         quota_.Work();
         const auto evaluate = graph_.Arc({node.first_arc.value + e}).target.value;
         const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
-        const auto candidate = regional[node.first_arc.value + e];
-        if (indegree_[evaluate] != 1 || roots[evaluate] || !candidate) continue;
-        const auto predicate = *candidate;
+        const auto& candidate = regional[node.first_arc.value + e];
+        if (indegree_[evaluate] != 1 || roots[evaluate] || !candidate.id) continue;
+        const auto predicate = *candidate.id;
         // A refined lexical follow may skip an abrupt arm. It does not prove
         // that a regional decision prefix reaches its final predicate.
         if (refined_ && TreeCommon(predicate.value, evaluate, post_depth_, post_up_) != predicate.value)
@@ -568,8 +576,10 @@ class ControlBuilder {
           if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
           decisions_[id] = ControlDecision{{evaluate}, e == 0, c == 0, join,
               predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
-              predicates[evaluate] == predicate ? DecisionPrefix::kLinear : DecisionPrefix::kRegion};
-          decision_tails_[id] = tail ? decision_tails_[predicate.value] : DecisionTail{predicate, {other}};
+              predicates[evaluate] == predicate ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
+              candidate.declaration};
+          decision_tails_[id] = tail ? decision_tails_[predicate.value] : DecisionTail{predicate, {other}, false};
+          decision_tails_[id].declaration |= candidate.declaration;
         }
       }
     }
@@ -619,6 +629,12 @@ class ControlBuilder {
     const auto tail = decision_tails_[id];
     const auto node = graph_.Node({id});
     const auto shared = graph_.Arc({node.first_arc.value + (candidate.evaluate_on_taken ? 1U : 0U)}).target.value;
+    // The early-exit preference exposes the last fallback as a sibling of
+    // all predicates. Keep a private fallback under its declaration when the
+    // other arm is abrupt and the decision is already bounded by region exit.
+    // Region ownership and tree flow still check all actual predecessors.
+    if (task.stop == exit_ && tail.declaration && old == tail.fallback.value &&
+        all_abrupt_[shared] && private_terminal_[old]) return task.stop;
     // Only a proven incompatible preference is replaced, before any ownership
     // is committed. All other decisions retain their exact old choice. Prefix
     // entry/edge evidence comes from discovery; the independent region checker

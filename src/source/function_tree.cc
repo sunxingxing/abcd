@@ -2066,6 +2066,7 @@ class TreeBuilder {
     while (part->decision) {
       Step(); auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
+      if (part->decision->declaration) return true;
       if (exceptions_ && part->decision->prefix == DecisionPrefix::kLinear) {
         part = &control_.nodes[predicate.value];
         continue;
