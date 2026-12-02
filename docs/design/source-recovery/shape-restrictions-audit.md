@@ -8597,3 +8597,22 @@ default certificate without additional graph construction or proof attempts.
 See the f1039 evidence and `captured_parameter_expressions.mjs` for
 independently compiled named and computed members, member calls, mutation
 of initialized formals, and the derived-constructor timing counterexample.
+
+### Predicate selections in private array operands (2026-12-02)
+
+An eager array element or spread can consume a conditional whose predicate
+has its own selection. The original occurrence, its eager continuation and
+the effect interval decide placement. A keep edge is required only when the
+earlier value has that original keep observation. The candidate uses the
+same reverse continuation index for a single predicate occurrence. When
+that selection has completed by the array allocation along the original
+corridor, its separate evaluation stays outside the array's interval.
+Discovery and publication use the same boundary and independently check
+the original spread, cursor, argument and exceptional events. This reuses
+the checked construction, existing corridor and event indexes.
+
+Compiled element and spread variants exercise branching predicate reads,
+composed optional invocation, and iterator faults. In the control with
+a predicate completed before the allocation, the emitted getter still
+executes before the iterator. A further control has no spread. See the
+HourDataCanvas status entry for source parity and scope.

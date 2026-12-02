@@ -346,7 +346,38 @@ function observeNestedObject(run, absent, fault, replaceCallee = false) {
   }
 }
 
+async function checkArrayPredicateContinuations() {
+  const predicate = 'items === input.state?.first?.second';
+  const selected = 'input.state?.first?.second?.map(finish)';
+  const fallback = 'input.state?.first?.label';
+  const predicateCases = {
+    selectedPredicateElement: `return [...items, ${predicate} ? ${selected} : ${fallback}];`,
+    selectedPredicateSpread: `return [...items, ...(${predicate} ? ${selected} : other)];`,
+    savedPredicateBeforeSpread: `const matches = ${predicate}; return [...items, matches ? ${selected} : ${fallback}];`,
+    selectedPredicateWithoutSpread: `return [${predicate} ? ${selected} : ${fallback}];`,
+  };
+  let predicateComparisons = 0;
+  for (const [name, body] of Object.entries(predicateCases)) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(receiver, input, value, items, other, finish) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const absent of [null, 'state', 'first', 'second']) {
+        for (const fault of [null, 'iterator', 'next', 'value', 'state', 'first', 'second',
+          'label', 'get map', 'map', 'finish']) {
+          assert.deepEqual(await observeOrdinary(emitted, absent, fault),
+            await observeOrdinary(original, absent, fault), `${name}-${api}-O${level}: ${absent} / ${fault}`);
+          ++predicateComparisons;
+        }
+      }
+    }
+  }
+  console.log(`Array predicate selections: ${predicateComparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkArrayPredicateContinuations();
   const lateSpreads = {
     twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',
     multipleLateSpreads: '[...items, ...input.state?.first?.second, ...(input.list ?? other), ...input.state?.first]',
