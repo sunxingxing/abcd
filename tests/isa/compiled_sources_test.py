@@ -127,7 +127,7 @@ SUITES = {'cell_assignment_values': 'cell_assignment_values.mjs',
           'catch_exit_jump': 'catch_exit_jump.mjs', 'finally_deferred': 'finally_deferred.mjs',
           'array_selections': 'array_selections.mjs', 'buffered_array_selections': 'buffered_array_selections.mjs',
           'phased_rest_constructor': 'phased_rest_constructor.mjs', 'super_captured_this': 'super_captured_this.mjs',
-          'undefined_defaults': 'undefined_defaults.mjs', 'try_default_captures': 'try_default_captures.mjs',
+          'try_default_captures': 'try_default_captures.mjs',
           'empty_literal_defaults': 'empty_literal_defaults.mjs', 'phased_empty_defaults': 'phased_empty_defaults.mjs',
           'nested_nullish_arguments': 'nested_nullish_arguments.mjs',
           'phased_nullish_fallbacks': 'phased_nullish_fallbacks.mjs',
@@ -499,6 +499,9 @@ class CompiledSources(unittest.TestCase):
  def test_explicit_super_branches(self):
   self.check_sources({'explicit_super_branches': 'explicit_super_branches.mjs'})
 
+ def test_undefined_defaults(self):
+  self.check_sources({'undefined_defaults': 'undefined_defaults.mjs'})
+
  def test_sources(self):
   self.check_sources(SUITES)
 
@@ -513,7 +516,7 @@ class CompiledSources(unittest.TestCase):
       self.assertEqual(sha(abc), fixture['sha256'])
       self.assertEqual(sha(source), fixture['source_sha256'])
       out = Path(temporary) / f'{suite}-{i}'
-      subprocess.run([BUILD / 'abc_structure', abc, out, '--debug-artifacts'], check=True, capture_output=True)
+      subprocess.run([BUILD / 'abc_structure', abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
       records = [r for r in json.loads((out / 'manifest.json').read_text())['records'] if r.get('source_status') != 2]
       self.assertEqual(len(records), 1)
       self.assertEqual(records[0]['source_status'], 0, records[0].get('source_failure'))

@@ -8888,3 +8888,26 @@ coercion and result traces exercise the order constraints. The corresponding API
 form still has its earlier evaluation ownership refusal. See the
 [MultiDayWeather status](status.md#仓内动态-abc--multidayweather2026-12-02)
 for byte parity, count attribution, and extended compiler controls.
+
+### Retained argument snapshots around an inert default (2026-12-02)
+
+The removed strict comparison still identifies the original entry formal at
+the recorded function length. An own-frame argument snapshot and a private
+store of that exact previously visited snapshot can precede the comparison.
+The existing inert-default entry scan reads the checked frame fact and the
+same-revision cell storage plan. The source signature adds only an intrinsic
+undefined initializer. Raw argument values, snapshot execution, source
+capture, cell storage and exception locations stay attached to the original
+body. Native arguments still require their independent callable and argument
+slot proof. A different value, incoming cell or store with additional effects
+does not acquire this premise. Effectful defaults keep their own pre-default
+environment and observation checks.
+
+Code compiled for API 12 and 18 varies direct and captured arguments,
+receiver and additional formals, escaping snapshots, and a later actual
+default. An unoptimized explicit initialization and an ordinary no-default
+comparison provide separate controls. The fixed fixture observes length,
+arguments identity, receiver capture, mutations and real default exceptions.
+The scan reuses the existing original entry region and performs no extra
+topology construction. A split before the retained comparison and the
+phased argument/default interaction remain separate coverage.

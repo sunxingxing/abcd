@@ -21,6 +21,9 @@ export class Captured {
   method(first, ignored = undefined, last) {
     return () => [this.label, first, last];
   }
+  argumentMethod(first, ignored = undefined, last) {
+    return () => [this.label, first, last, arguments[1]];
+  }
 }
 
 export function comparison(first, ordinary, last) {
@@ -34,4 +37,12 @@ export function effectful(call, value = call(), last) {
 
 export function capturedRest(first, ignored = undefined, ...rest) {
   return () => [first, rest];
+}
+
+export function directArguments(ignored = undefined) {
+  return arguments;
+}
+
+export function capturedArguments(ignored = undefined) {
+  return () => arguments;
 }

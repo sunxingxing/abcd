@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "../analysis/value_flow.h"
+#include "evaluation_plan.h"
 #include "recovery_scratch.h"
 #include "tree_checks.h"
 
@@ -14,6 +15,31 @@ namespace {
 using namespace analysis;
 using Error = DefaultBodyError;
 void Require(bool condition, Error error = Error::kShape) { if (!condition) throw error; }
+
+// An inert default does not change the incoming argument values. Keep the
+// original snapshot and its private-cell transports in the body. Effectful
+// defaults still use their own entry boundary and scope checks.
+bool ArgumentSnapshotSetup(const ValueProgram& graph, const CellPlan* cells, OpId first, OpId id) {
+  const auto& op = graph.ops[id.value];
+  if (std::holds_alternative<ValueArgumentSnapshot>(op.operation))
+    return !CheckArgumentSnapshot(graph, op);
+  if (!cells || !std::holds_alternative<ValueLexicalStore>(op.operation) || op.use_count != 1 ||
+      op.first_use.value >= graph.uses.size() || id.value >= cells->operations.size()) return false;
+  const auto cell = cells->operations[id.value];
+  if (!cell || cell->value >= cells->cells.size() ||
+      !std::holds_alternative<AllocatedCell>(cells->cells[cell->value].storage)) return false;
+  constexpr auto effects = LanguageEffect::kEnvironmentRead | LanguageEffect::kLexicalWrite;
+  if (op.normal != effects || op.before_throw != LanguageEffect::kNone ||
+      op.exceptional != ExceptionalCompletion::kImpossible) return false;
+  const auto* value = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+  const auto* result = value && value->value < graph.values.size()
+      ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+  // This is the exact producer already checked in the retained entry prefix.
+  if (!result || result->op < first || result->op >= id) return false;
+  const auto& snapshot = graph.ops[result->op.value];
+  return snapshot.life == ValueLife::kLive && snapshot.result == *value &&
+      std::holds_alternative<ValueArgumentSnapshot>(snapshot.operation);
+}
 template<class Proof> class Projection {
  public:
   Projection(const ValueProgram& original, const Proof& proof, SemanticBudget budget)
@@ -342,13 +368,15 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::Build(
 
 std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
     const analysis::ValueProgram& original, const ParameterPlan& parameters, std::uint32_t length,
-    analysis::SemanticBudget budget) {
+    analysis::SemanticBudget budget, const CellPlan* cells) {
   using namespace analysis;
   try {
     Require(parameters.revision == original.revision && parameters.cfg_revision == original.cfg_revision &&
         length < parameters.formals.size() && !original.blocks.empty() && original.phases.empty(), Error::kShape);
     Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
         original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
+    Require(!cells || (cells->revision == original.revision && cells->cfg_revision == original.cfg_revision),
+        Error::kRevision);
     const auto entry = parameters.formals[length].entry;
     const auto formals = static_cast<std::uint32_t>(parameters.formals.size());
     const auto& block = original.blocks[0];
@@ -361,7 +389,8 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
         // An inert undefined default preserves its entry value. Retain
         // raw-formal stores before the test even for later captured parameters.
         // Effectful defaults still use the pre-default parameter frontier.
-        if (!ParameterEnvironmentOperation(original, id, formals)) break;
+        if (!ParameterEnvironmentOperation(original, id, formals) &&
+            !ArgumentSnapshotSetup(original, cells, block.first_op, id)) break;
         continue;
       }
       const auto* binary = std::get_if<ValueBinary>(&op.operation);
