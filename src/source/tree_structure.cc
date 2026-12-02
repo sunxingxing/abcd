@@ -62,12 +62,44 @@ bool ValidBinary(analysis::BinaryOperator operation) {
   }
   return false;
 }
-void CheckCallable(const FunctionTree& tree) {
-  if(tree.sendable) RequireTree(tree.sendable->method==tree.method && !tree.concurrent &&
-      (tree.callable==CallableKind::kBaseConstructor || tree.callable==CallableKind::kDerivedConstructor) &&
-      tree.strictness==Strictness::kStrict &&
-      !tree.ImplicitConstructor() && SendableOutput(tree.identity.contract)==SendableOutputPolicy::kArkDirectiveV1,
-      Error::kUnsupportedSyntax);
+void CheckCallable(const FunctionTree& tree, TreeCheckBudget& budget) {
+  if (tree.sendable) {
+    const bool form = tree.sendable->literal
+        ? (tree.callable == CallableKind::kBaseConstructor || tree.callable == CallableKind::kDerivedConstructor)
+        : ((tree.callable == CallableKind::kFunction || tree.callable == CallableKind::kAsyncFunction) &&
+            tree.captures.empty() && tree.modules.empty() &&
+            (!tree.self || tree.self_form != SelfForm::kCreationBinding) &&
+            tree.module_domain == analysis::ModuleDomain::kSendable);
+    RequireTree(form && tree.sendable->method == tree.method && !tree.concurrent &&
+        tree.strictness == Strictness::kStrict && !tree.ImplicitConstructor() &&
+        SendableOutput(tree.identity.contract) == SendableOutputPolicy::kArkDirectiveV1, Error::kUnsupportedSyntax);
+    if (!tree.sendable->literal && !tree.self) {
+      RequireTree(tree.inferred_name && tree.inferred_name->value < tree.names.size(), Error::kUnsupportedSyntax);
+      const auto& name = tree.names[tree.inferred_name->value];
+      budget.Step(name.size());
+      if (!name.empty()) {
+        // A native name avoids a SetFunctionName operation on the shared
+        // object. The new lexical self binding cannot change any lookup.
+        RequireTree(IsSourceIdentifier(std::u16string_view{name}) && name != u"eval" && name != u"arguments",
+            Error::kUnsupportedSyntax);
+        for (const auto& node : tree.expressions) {
+          budget.Step();
+          const auto& expression = node.expression;
+          RequireTree(!std::holds_alternative<FunctionExpr>(expression) &&
+              !std::holds_alternative<ClassExpr>(expression) &&
+              !std::holds_alternative<RealmObjectExpr>(expression) &&
+              !std::holds_alternative<SymbolConstructorExpr>(expression) &&
+              !HostOperationOf(expression), Error::kUnsupportedSyntax);
+          if (const auto* global = std::get_if<GlobalNameExpr>(&expression)) {
+            RequireTree(global->name.value < tree.names.size(), Error::kUnsupportedSyntax);
+            const auto& spelling = tree.names[global->name.value];
+            budget.Step(std::min(name.size(), spelling.size()) + 1);
+            RequireTree(spelling != name, Error::kUnsupportedSyntax);
+          }
+        }
+      }
+    }
+  }
   if(tree.concurrent)RequireTree(tree.concurrent->Identity()==tree.identity&&tree.concurrent->Method()==tree.method&&
       tree.concurrent->Revision()==tree.value_revision&&tree.concurrent->CfgRevision()==tree.cfg_revision&&
       (tree.callable==CallableKind::kFunction||tree.callable==CallableKind::kAsyncFunction)&&
@@ -140,7 +172,7 @@ class StructureCheck {
             ? tree_.class_inner.has_value()
             : (!tree_.class_inner && tree_.capture_requirements.empty()),
         Error::kUnsupportedSyntax);
-    CheckCallable(tree_);
+    CheckCallable(tree_, budget_);
     bool native_snapshot=false;
     for(const auto& node:tree_.expressions){budget_.Step();if(const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression))native_snapshot|=snapshot->form==ArgumentSnapshotForm::kNativeEntry;}
     if(native_snapshot)VerifyNativeArgumentsNames(tree_,budget_);

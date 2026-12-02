@@ -760,6 +760,7 @@ class TreePrinter {
     Result().arkts = true;
   }
   bool NativeName() const { return family_ && native_names_[current_]; }
+  bool SendableFunction() const { return Tree().sendable && !Tree().sendable->literal; }
   void PrepareNativeNames() {
     const auto set = [&](ExprId id, NameContext context, ObjectPropertyKind kind) {
       const auto* function = std::get_if<FunctionExpr>(&Tree().expressions[id.value].expression);
@@ -1965,12 +1966,16 @@ class TreePrinter {
       }
       current_ = child;
     }
-    if(Tree().sendable) {
-      const auto* site=ClassRoot()?class_root_->Constructor():nullptr;
-      if(!site || site->creation.kind!=abc::ClassKind::kSendable ||
-          Tree().sendable!=SendableConstructorDirective{site->target,site->creator,site->pc,site->creation.constructor,site->creation.literal})
+    if (Tree().sendable) {
+      if (Tree().sendable->literal) {
+        const auto* site = ClassRoot() ? class_root_->Constructor() : nullptr;
+        if (!site || site->creation.kind != abc::ClassKind::kSendable ||
+            Tree().sendable != SendableDirective{site->target, site->creator, site->pc,
+                site->creation.constructor, site->creation.literal}) throw Error::kUnsupportedContext;
+      } else if (ClassRoot() || ProgramBody()) {
         throw Error::kUnsupportedContext;
-      Result().arkts=true;
+      }
+      Result().arkts = true;
     }
     if (Tree().concurrent) {
       const auto& directive = *Tree().concurrent;
@@ -2100,6 +2105,16 @@ class TreePrinter {
           Tree().callable == CallableKind::kGenerator ? "function* " :
           Tree().callable == CallableKind::kAsyncFunction ? "async function " : "function ");
       Name(*Tree().self); Append("(");
+    } else if (SendableFunction()) {
+      if (!Tree().inferred_name) throw Error::kUnsupportedContext;
+      const auto& name = Tree().names[Tree().inferred_name->value];
+      // Shared functions must receive their name at creation. An unnamed
+      // function also needs a context that suppresses later NamedEvaluation.
+      if (name.empty()) Append("(0, ");
+      else if (start.grouped) Append("(");
+      Append(Tree().callable == CallableKind::kAsyncFunction ? "async function" : "function");
+      if (!name.empty()) { Append(" "); Identifier(name); }
+      Append("(");
     } else if (Tree().inferred_name && !NativeName()) {
       if (Tree().self) {
         // The private const is initialized before the target can be invoked.
@@ -2217,7 +2232,9 @@ class TreePrinter {
     }
     // Class-body syntax closes with the block itself, not an expression wrap.
     if (!ClassRoot() && !ProgramBody() && !end.method) {
-      if (Tree().inferred_name && !NativeName() && (!Tree().self || Tree().self_form == SelfForm::kCreationBinding)) {
+      if (SendableFunction()) {
+        if (end.grouped || (!Tree().self && Tree().names[Tree().inferred_name->value].empty())) Append(")");
+      } else if (Tree().inferred_name && !NativeName() && (!Tree().self || Tree().self_form == SelfForm::kCreationBinding)) {
         Append(end.grouped || Tree().self ? "})[" : "}["); Quoted(Tree().names[Tree().inferred_name->value]); Append("]");
         if (Tree().self) { Append("; return "); Name(*Tree().self); Append("; })()"); }
       } else if (end.grouped) Append(")");

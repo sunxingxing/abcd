@@ -88,7 +88,7 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
   const auto& constructor=tree.constructor->Family();
   if(constructor.root.value>=constructor.members.size())return fail(SendableError::kCorrespondence);
   const auto& root=constructor.members[constructor.root.value].tree;
-  const SendableConstructorDirective expected{tree.creation.target,tree.creation.creator,tree.creation.pc,
+  const SendableDirective expected{tree.creation.target,tree.creation.creator,tree.creation.pc,
       tree.creation.creation.constructor,tree.creation.creation.literal};
   if(root.sendable!=expected || root.callable!=tree.callable || root.ImplicitConstructor())
     return fail(SendableError::kCorrespondence);

@@ -53,7 +53,7 @@ struct FunctionSyntax {
   ParameterForm parameter_form = ParameterForm::kFrameFormals;
   HomeObjectBinding home_object = HomeObjectBinding::kNone;
   std::optional<ConcurrentDirective> concurrent;
-  std::optional<SendableConstructorDirective> sendable;
+  std::optional<SendableDirective> sendable;
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   std::optional<abc::EntityOffset> script_record;
 };

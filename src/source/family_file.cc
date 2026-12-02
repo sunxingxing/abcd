@@ -351,9 +351,10 @@ class FamilyReader {
       const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
       FunctionContext context{resolve(), creator.ModuleDomain()};
       Require(index_.methods[target.value].code.has_value(), Error::kMethod);
-      const auto module_input = !parent.Phase()
+      const auto module_input = !context.IsSendableFunction() && !parent.Phase()
           ? std::optional<ParentModuleInput>{{parent.Normal().input, site}} : std::nullopt;
-      const auto inherited = parent.Phase() ? parent.Phase()->ModuleInputBefore(site) : std::nullopt;
+      const auto inherited = !context.IsSendableFunction() && parent.Phase()
+          ? parent.Phase()->ModuleInputBefore(site) : std::nullopt;
       const auto& renewal = parent.Graph().environment_renewal;
       const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology());
       auto child = ReadMethod(target, &context, InputCaptureMode::kConditional,

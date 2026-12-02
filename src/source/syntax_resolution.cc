@@ -65,7 +65,28 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     syntax.module_domain = context.ModuleDomain();
     if(const auto* site=context.ConstructorSite();site && site->creation.kind==abc::ClassKind::kSendable) {
       Require(SendableOutput(identity.contract)==SendableOutputPolicy::kArkDirectiveV1,Error::kContext);
-      syntax.sendable=SendableConstructorDirective{method.offset,site->creator,site->pc,site->creation.constructor,site->creation.literal};
+      syntax.sendable=SendableDirective{method.offset,site->creator,site->pc,site->creation.constructor,site->creation.literal};
+    }
+    if (context.IsSendableFunction()) {
+      syntax.sendable = context.Occurrence().SendableFunction(method.offset);
+      Require(syntax.sendable.has_value(), Error::kContext);
+      // The shared runtime module and Sendable environment have separate
+      // binding semantics from the creator's ordinary lexical and module cells.
+      // This route can publish only bodies independent of those bindings.
+      if (cells) for (const auto& cell : cells->cells) {
+        step(1);
+        Require(!std::holds_alternative<IncomingCell>(cell.storage), Error::kContext);
+      }
+      for (const auto& op : graph.ops) {
+        step(1);
+        if (op.life != analysis::ValueLife::kLive) continue;
+        Require(!std::holds_alternative<analysis::ValueModuleRead>(op.operation) &&
+            !std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
+            !std::holds_alternative<analysis::ValueDynamicImport>(op.operation) &&
+            !std::holds_alternative<analysis::SendableLoad>(op.operation) &&
+            !std::holds_alternative<analysis::SendableStore>(op.operation) &&
+            !std::holds_alternative<analysis::SendableClassLoad>(op.operation), Error::kContext);
+      }
     }
     if(context.Concurrent()) {
       if (!IsAsyncCallable(context.Callable())) {

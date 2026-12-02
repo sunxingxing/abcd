@@ -98,6 +98,13 @@ bool FunctionOccurrence::MatchesCreation(const analysis::SemanticInstruction& in
   }, creation);
 }
 
+std::optional<SendableDirective> FunctionOccurrence::SendableFunction(abc::EntityOffset method) const {
+  if (!sendable_function) return {};
+  const auto* function = std::get_if<analysis::FunctionCreation>(&creation);
+  if (!function || function->kind != analysis::CreationKind::kFunction || property) return {};
+  return SendableDirective{method, creator, pc, function->method, {}};
+}
+
 FunctionOccurrence FunctionContext::Occurrence() const {
   if (const auto* site = ClassSite())
     return {site->creator, site->pc, site->property, Callable(), Mode(), Frame(), Length(),
@@ -114,7 +121,7 @@ FunctionOccurrence FunctionContext::Occurrence() const {
     return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
             analysis::BufferedObjectCreation{*site->object_literal}, ModuleDomain()};
   return {site->creator, site->pc, property, Callable(), Mode(), Frame(), Length(),
-      site->creation, ModuleDomain()};
+      site->creation, ModuleDomain(), IsSendableFunction()};
 }
 bool FunctionInput::MatchesOwner(const FunctionContext& owner) const {
   return owner_ && identity_ == owner.Identity() && method_ == owner.Target() &&
