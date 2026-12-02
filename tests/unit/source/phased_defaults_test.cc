@@ -71,6 +71,12 @@ int main(int argc, char** argv) {
       const auto protocol = owner->Original().ForOfInput();
       Check(protocol && &protocol->body == &owner->Body());
       Check(good.defaults.size() == 3);
+      const auto replay = Take<PhasedParameterCertificate>(
+          ProvePhasedParameterDefaults(owner->Original(), owner->Body(),
+                                      owner->Frame(), good.length));
+      // The durable signature has only certificate storage. The analysis
+      // arena is needed during reproof and dies before residual preparation.
+      Check(owner->AllocatedBytes() < replay.allocated_bytes);
       auto copied = owner->Body();
       Take<std::uint64_t>(VerifyPhasedParameterDefaults(
           owner->Original(), copied, owner->Frame(), good));

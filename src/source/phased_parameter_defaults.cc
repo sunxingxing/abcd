@@ -843,12 +843,22 @@ PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
                                             f, l, q);
   if (const auto* e = std::get_if<Error>(&proof)) return *e;
   auto c = std::get<PhasedParameterCertificate>(std::move(proof));
-  if (sizeof(PhasedParameterDefaults) > q.bytes - c.allocated_bytes)
-    return Error::kResourceLimit;
-  if (c.defaults.size() > q.work - c.work) return Error::kWorkLimit;
+  const auto count = c.defaults.size();
+  if (count > (q.work - c.work) / 2) return Error::kWorkLimit;
   try {
+    // The default proof's analysis indexes died on return. Only the
+    // certificate and its source signature storage survive this handoff.
     TreeCheckBudget allocation(q);
-    allocation.Admit(c.allocated_bytes, 1);
+    const auto retain = [&]<class T>(const std::vector<T>& items) {
+      allocation.Admit(items.capacity(), sizeof(T));
+    };
+    retain(c.defaults);
+    retain(c.prefix);
+    for (const auto& d : c.defaults) {
+      retain(d.initialized);
+      retain(d.initializer_ops);
+      retain(d.captures);
+    }
     allocation.Admit(1, sizeof(PhasedParameterDefaults));
     std::optional<abc::MethodBody> body;
     if (!protocol) body.emplace(std::move(b));
@@ -857,7 +867,6 @@ PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
                                     std::move(c)),
         std::default_delete<PhasedParameterDefaults>{},
         RecoveryAllocator<PhasedParameterDefaults>{allocation});
-    const auto count = owner->evidence_.defaults.size();
     allocation.Admit(count, sizeof(SignatureConstant));
     owner->strings_.reserve(count);
     allocation.Admit(owner->strings_.capacity() - count,
@@ -865,8 +874,8 @@ PhasedParameterDefaults::Build(PhasedBody p, abc::MethodBody b,
     for (const auto& d : owner->evidence_.defaults)
       if (const auto* pool = std::get_if<abc::PoolIndex>(&d.literal))
         owner->strings_.push_back({d.initializer, *pool});
-    owner->evidence_.work += count;
-    owner->evidence_.allocated_bytes = allocation.Bytes();
+    owner->evidence_.work += 2 * std::uint64_t{count};
+    owner->evidence_.allocated_bytes = allocation.ActiveBytes();
     return std::shared_ptr<const PhasedParameterDefaults>(std::move(owner));
   } catch (Error error) {
     return error;
