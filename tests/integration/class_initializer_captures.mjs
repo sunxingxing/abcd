@@ -7,14 +7,14 @@ import {pathToFileURL} from 'node:url';
 
 const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-class-initializer-captures-'));
-const exportModule = (name, source, optimization) => {
+const exportModule = (name, source, optimization, api = 12) => {
   const path = join(root, name + '.js');
   const abc = join(root, name + '.abc');
   const output = join(root, name);
   writeFileSync(path, source);
-  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',
+  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=' + api,
     '--opt-level=' + optimization, '--output=' + abc, path]);
-  execFileSync(structure, [abc, output, '--value-source']);
+  execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
   const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
   const record = manifest.records.find(record => record.source_status !== 2);
   return {record, output};
@@ -40,7 +40,71 @@ const siblingClasses = middle => `
   }
 `;
 
+function bufferedFields(kind) {
+  const placement = kind === 'instance' ? '' : 'static';
+  const method = kind === 'buffer-method' ? ', read() { return this.id + offset; }' : '';
+  return `
+    let offset = 10;
+    function resolve(resource, fallback) {
+      const value = globalThis.classFieldResource(resource);
+      return value > 0 ? value : fallback;
+    }
+    export class Fields {
+      ${placement} first = resolve({id: 7, type: 10002, params: []${method}}, 4);
+      ${placement} second = resolve({id: 8, type: 10002, params: []${method}}, 5);
+    }
+    export function setOffset(value) { offset = value; }
+  `;
+}
+
+async function observeBufferedFields(url, kind, value, stop) {
+  const events = [];
+  const failure = new Error('resource');
+  const resources = new Set(), parameters = new Set();
+  globalThis.classFieldResource = function (resource) {
+    assert.equal(this, globalThis);
+    assert.ok(!resources.has(resource) && !parameters.has(resource.params));
+    resources.add(resource);
+    parameters.add(resource.params);
+    events.push([resource.id, resource.type, Object.keys(resource), [...resource.params], resource.read?.()]);
+    resource.params.push(resource.id);
+    if (resource.id === stop) throw failure;
+    return value * resource.id;
+  };
+  try {
+    const {Fields, setOffset} = await import(url);
+    const returned = [];
+    for (const offset of [10, 20]) {
+      setOffset(offset);
+      const receiver = kind === 'instance' ? new Fields() : Fields;
+      returned.push([receiver.first, receiver.second, Object.keys(receiver)]);
+    }
+    return {events, returned};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, threw: true};
+  } finally {
+    delete globalThis.classFieldResource;
+  }
+}
+
 try {
+  for (const kind of ['static', 'instance', 'buffer-method']) for (const api of [18, 24])
+    for (const optimization of [0, 2]) {
+      const name = `buffered-${kind}-API${api}-O${optimization}`;
+      const source = bufferedFields(kind);
+      const {record, output} = exportModule(name, source, optimization, api);
+      assert.ok(record?.source_complete, `${name} ${JSON.stringify(record)}`);
+      for (const value of [-1, 0, 1]) for (const stop of [0, 7, 8]) {
+        const actual = pathToFileURL(join(output, record.source));
+        const run = `${name}-${value}-${stop}`;
+        actual.searchParams.set('run', run);
+        const expected = `data:text/javascript,${encodeURIComponent(source)}#${run}`;
+        assert.deepEqual(await observeBufferedFields(actual.href, kind, value, stop),
+          await observeBufferedFields(expected, kind, value, stop), run);
+      }
+    }
+
   for (const optimization of [0, 2]) {
     const suffix = '-O' + optimization;
     const {Fields, values, set} = await read(exportModule('capture' + suffix, `

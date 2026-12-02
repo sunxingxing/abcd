@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · 直接字段初始化器的闭包写入前提（2026-12-03）
+
+- **首个失败。** `1064613bf011fc51354f2106d873abeb.abc` 的 2361032
+  `FolderAddDialogConstant` 在静态字段初始化器 2361265 的 PC 264 首次
+  拒绝 `CellInitializationError::kClosure`。直接路径将输入阶段已经证明
+  的 `ClosureWrites::kLanguage` 丢弃，导致普通资源对象缓冲的读取无法
+  通过闭包单元初始化检查。另三条恢复记录为 2836085、5655919、6199309，
+  旧版在各自字段初始化器 2836338/272、5656149/409、6200114/0 的第一条
+  拒绝同属这个义务。
+- `BuildClassTree` 使用文件已有的创建点与开放字面量索引关闭子创建集合，
+  再将已证明的输入事实传给原单元验证器。捕获和写入仍由各自原有验证器
+  检查。直接字段的静态和实例路径共用这个证明。有子创建或尚未闭合的
+  字面量，仍走原前提与恢复路径。新增工作为两次有界索引查询。
+- 固定回归以 DevEco 编译器独立生成 API18/API24、O0/O2 的 12 组静态字段、
+  实例字段和创建方法的对象缓冲版本，执行 108 组 Node 轨迹，覆盖资源
+  对象与数组的新鲜性、捕获变化、调用接收者及提前抛错。旧版在首个普通
+  静态字段夹具复现拒绝。主线五项字段相关源码回归全部通过。
+- 8 worker 整包从 `aa158601` 对照 5,731 条，只改变上述四条状态和源码。
+  完整 5,680 → 5,684，拒绝 39 → 35，另有 1 条部分、11 条仅结构。
+  既有 5,681 份源码和两类位置映射逐字节一致，外部三个对照包的状态、
+  源码和阶段计数一致。墙钟 58.946 → 58.387 秒，峰值 RSS
+  301,137,920 → 306,380,800 字节。四条记录与四条仅结构对照足以重现
+  整包全部增量，包括投影图 +81、求值 +6、顺序验证 +28，关闭和端口
+  求解数相同。四份新增的原样模块通过 Node 语法检查。
+- 实际 2361032 模块通过 384 组 Node 行为轨迹，Ark SDK24 O0/O2 各通过
+  384 组。在 Ark 重编时用等价标识符拼写替代两处同名字符串导出。共用
+  资源参数数组或推迟读取 logger 的变异分别检出 360 和 258 组。下一条
+  未完成记录是 2544014，阻塞在类自身绑定的初始化验证。
+
+[主线 8-worker 对照与完整归因](../../../artifacts/decompile/repo-dynamic-106461-current/folder-add-dialog/verified-four-records.json) ·
+[另外三条的旧版拒绝](../../../artifacts/decompile/repo-dynamic-106461-current/folder-add-dialog/extra-probe-1796233906086143000/summary.json) ·
+[固定回归](../../../tests/integration/class_initializer_captures.mjs) ·
+[主线回归日志](../../../artifacts/decompile/repo-dynamic-106461-current/folder-add-dialog/main-aa158601-field-tests.log) ·
+[实际模块的 Node 轨迹](../../../artifacts/decompile/repo-dynamic-106461-current/folder-add-dialog/main-aa158601-comparison/real-node-resources.json) ·
+[实际模块的 Ark 轨迹](../../../artifacts/decompile/repo-dynamic-106461-current/folder-add-dialog/main-aa158601-comparison/real-ark-resources.json)
+
 ## 外部 f1068 · 数组解构的正常差分与异常活跃性（2026-12-03）
 
 - **首个失败。** 28949 的 `getBusinessCredential`（29195）在 await
