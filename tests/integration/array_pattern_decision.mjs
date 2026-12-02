@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const [engine, compiler] = process.argv.slice(2);
+const fixtures = {
+  guarded: `export async function run(o, load, test, other) {
+    if (o.enable && !o.skip && o.force) {
+      [o.a, o.b] = await load(o.tag);
+      if (test(o.a) && test(o.b)) return o;
+    }
+    return other;
+  }`,
+  'shared-result': `export async function run(o, load, test, other) {
+    if (!o.enable || (o.skip && !o.force)) return other;
+    let published;
+    if (o.poll && (published = ([o.a, o.b] = await load(o.tag)), test(o.a))) return published;
+    return other;
+  }`,
+  'nested-result': `export async function run(o, load, test, other) {
+    if (o.poll) {
+      const input = await load(o.tag);
+      [o.a, o.b] = input;
+      if (test(o.a) && test(o.b)) return input;
+    }
+    return other;
+  }`,
+};
+
+async function observe(run, flags, length, fault, close) {
+  const trace = [];
+  const failure = {}, closeFailure = {}, other = {};
+  const value = input => input === undefined ? 'undefined' : input;
+  const note = (name, ...args) => {
+    trace.push([name, ...args]);
+    if (name === fault) throw failure;
+  };
+  let a, b;
+  const target = {
+    get enable() { note('enable'); return flags[0]; },
+    get skip() { note('skip'); return flags[1]; },
+    get force() { note('force'); return flags[2]; },
+    get poll() { note('poll'); return flags[3]; },
+    get tag() { note('tag'); return 'target'; },
+    get a() { note('get:a'); return a; },
+    get b() { note('get:b'); return b; },
+    set a(items) { note('set:a', value(items)); a = items; },
+    set b(items) { note('set:b', value(items)); b = items; },
+  };
+  let position = 0;
+  const iterator = {
+    get next() {
+      note('get:next');
+      return function () {
+        assert.equal(this, iterator);
+        const index = position++;
+        note('next:' + index);
+        return {
+          get done() { note('done:' + index); return index >= length; },
+          get value() { note('value:' + index); return index + 1; },
+        };
+      };
+    },
+    get return() {
+      note('get:return');
+      if (close === 'getter') throw closeFailure;
+      if (close === 'null') return null;
+      return function () {
+        assert.equal(this, iterator);
+        note('return');
+        if (close === 'call') throw closeFailure;
+        return close === 'primitive' ? 1 : {};
+      };
+    },
+  };
+  const input = {[Symbol.iterator]() { note('iterable'); return iterator; }};
+  const load = tag => {
+    note('load', tag);
+    return {get then() {
+      note('then');
+      return (resolve, reject) => fault === 'rejection' ? reject(failure) : resolve(input);
+    }};
+  };
+  const test = current => { note('test', value(current)); return current === 2 || flags[4]; };
+  try {
+    const returned = await run(target, load, test, other);
+    trace.push(['returned', returned === target ? 'target' : returned === input ? 'input' :
+      returned === other ? 'other' : returned]);
+  } catch (error) {
+    if (error?.name === 'AssertionError') throw error;
+    trace.push(['thrown', error === failure ? 'original' : error === closeFailure ? 'close' : error?.name]);
+  }
+  return trace;
+}
+
+const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-decision-'));
+try {
+  let comparisons = 0;
+  for (const [name, source] of Object.entries(fixtures)) {
+    const file = join(directory, name + '.js');
+    writeFileSync(file, source);
+    const expected = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const out = join(directory, `${name}-API${api}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${out}.abc`, file]);
+      execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const [record] = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, out + ' ' + JSON.stringify(record?.source_failure ?? record?.source_causes));
+      const actual = (await import(pathToFileURL(join(out, record.source)))).run;
+      const faults = ['none', 'enable', 'poll', 'tag', 'load', 'then', 'rejection',
+        'iterable', 'get:next', 'next:0', 'done:0', 'value:0', 'set:a',
+        'next:1', 'done:1', 'value:1', 'set:b', 'get:return', 'return', 'get:a', 'test'];
+      for (const flags of [[0, 0, 1, 1, 1], [1, 1, 0, 0, 1], [1, 0, 1, 0, 1],
+        [1, 0, 1, 1, 0], [1, 0, 1, 1, 1]]) {
+        for (const length of [0, 1, 3]) for (const fault of faults)
+          for (const close of ['plain', 'null', 'getter', 'call', 'primitive']) {
+            const args = [flags, length, fault, close];
+            assert.deepEqual(await observe(actual, ...args), await observe(expected, ...args),
+              `${out}/${flags}/${length}/${fault}/${close}`);
+            ++comparisons;
+          }
+      }
+    }
+  }
+  console.log(JSON.stringify({comparisons}));
+} finally {
+  rmSync(directory, {recursive: true, force: true});
+}
