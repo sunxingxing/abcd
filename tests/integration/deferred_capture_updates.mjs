@@ -49,17 +49,40 @@ function observe(create, choose, empty, failAt) {
   return events;
 }
 
+function observeDecision(collect, stopAt, failAt) {
+  const events = [], saved = [];
+  const rows = [0, 1, 2, 3].map(i => ({
+    width() { events.push(['width', i]); return i === 0 ? 0 : 1; },
+    height() { events.push(['height', i]); return i === 1 ? 0 : 1; },
+    score(value) { events.push(['score', i, value]); return i * value; },
+  }));
+  const output = collect(rows, update => {
+    const call = saved.length;
+    saved.push(update);
+    if (call === failAt) throw new Error('visit');
+    events.push(['visit', update(call === stopAt ? 1 : -1)]);
+  });
+  // The callbacks retain distinct iteration cells even after an abrupt exit.
+  const late = saved.map(update => update(3));
+  return {output, events, late};
+}
+
 try {
   let compared = 0;
   for (const level of [0, 2]) {
     const output = join(directory, `O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, fixture]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts', '--value-source']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
     const actual = await import(pathToFileURL(join(output, record.source)));
+    for (const stop of [-1, 0, 1]) for (const fail of [-1, 0, 1]) {
+      assert.deepEqual(observeDecision(actual.collectUntil, stop, fail),
+        observeDecision(expected.collectUntil, stop, fail), `O${level}/decision/${stop}/${fail}`);
+      ++compared;
+    }
     for (const name of ['make', 'initializeUndefined']) {
       for (const choose of [false, true]) for (const empty of [false, true]) {
         for (const failAt of [undefined, 'publish', 'initial', 'update']) {

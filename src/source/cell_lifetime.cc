@@ -103,10 +103,15 @@ class Planner {
     }
     result.scopes.push_back({{}, CellBodyScope{}});
     tasks.push_back({control_.entry, {0}});
-    const auto child = [&](CellScopeId parent, auto origin, ControlId control) {
-      Require(result.scopes.size() < result.scopes.capacity() && tasks.size() < tasks.capacity(), Error::kResourceLimit);
+    const auto add_scope = [&](CellScopeId parent, auto origin) {
+      Require(result.scopes.size() < result.scopes.capacity(), Error::kResourceLimit);
       const CellScopeId id{static_cast<std::uint32_t>(result.scopes.size())};
-      result.scopes.push_back({parent, origin}); tasks.push_back({control, id});
+      result.scopes.push_back({parent, origin});
+      return id;
+    };
+    const auto child = [&](CellScopeId parent, auto origin, ControlId control) {
+      Require(tasks.size() < tasks.capacity(), Error::kResourceLimit);
+      tasks.push_back({control, add_scope(parent, origin)});
     };
     while (!tasks.empty()) {
       Step(); const auto task = tasks.back(); tasks.pop_back();
@@ -167,9 +172,15 @@ class Planner {
         } else {
           result.blocks[node.block.value] = task.scope;
         }
-        // A conditional expression adds no lexical container. Walk every
-        // original evaluation node in its checked path, for either graph view;
-        // no declarations or environment changes are authorized by this map.
+        // A declaration on the miss path gives the whole predicate chain a
+        // statement scope. Its private fallback can see that binding; the
+        // shared arm can also be reached without entering the declaration.
+        auto evaluation_scope = task.scope;
+        if (node.decision && node.decision->declaration) {
+          const auto miss = node.decision->evaluate_on_taken ? analysis::FlowEdgeKind::kTaken :
+              analysis::FlowEdgeKind::kFallthrough;
+          evaluation_scope = add_scope(task.scope, CellArmScope{task.control, miss});
+        }
         auto decision = node.decision;
         ControlId predicate = task.control;
         bool selected_taken = node.arms && node.arms->taken.has_value();
@@ -178,7 +189,7 @@ class Planner {
           const auto last = decision->predicate.value_or(at);
           if (decision->prefix == DecisionPrefix::kRegion) {
             Require(at != last && tasks.size() < tasks.capacity(), Error::kControl);
-            tasks.push_back({at, task.scope, last}); at = last;
+            tasks.push_back({at, evaluation_scope, last}); at = last;
           }
           while (true) {
             Step(); Require(at.value < seen.size() && !seen[at.value], Error::kControl);
@@ -191,7 +202,7 @@ class Planner {
               const auto* phase = std::get_if<PhaseControlUnit>(&exceptions_->control.units[at.value]);
               Require(phase, Error::kControl); block = phase->block;
             }
-            result.blocks[block.value] = task.scope;
+            result.blocks[block.value] = evaluation_scope;
             if (at == last) break;
             Require(condition.next && !condition.arms && !condition.decision, Error::kControl);
             at = *condition.next;
@@ -202,7 +213,7 @@ class Planner {
         if (node.decision) {
           const auto& last = control_.nodes[predicate.value];
           const auto fallback = selected_taken ? last.arms->fallthrough : last.arms->taken;
-          if (fallback) child(task.scope, CellArmScope{predicate, selected_taken ?
+          if (fallback) child(evaluation_scope, CellArmScope{predicate, selected_taken ?
               analysis::FlowEdgeKind::kFallthrough : analysis::FlowEdgeKind::kTaken}, *fallback);
         }
         if (!decisions.empty() && decisions[task.control.value]) {
