@@ -5,6 +5,50 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1068 · 短路条件中的数组解构语句（2026-12-03）
+
+- **首个失败。** 66125 的异步 `syncSingleTable`（67273）在输出第 1,376
+  字节时拒绝 `ArrayPatternExpr`。原 PC 1039 获取 await 的迭代器，
+  原 PC 1068、1148 推进，PC 1132、1212 分别写入对象的两个成员。
+  阶段已证明获取、写入、完成和关闭。条件的线性前缀把这些原生语句
+  事件装入逗号表达式，后续语句表面的 acquire 没有可认领的语句入口。
+- **统一机制。** 已认证数组协议的方法在决策前缀查询现有控制链和
+  求值根。有实际输出的 `ArrayPatternExpr` 时使用原语句决策路径。
+  TreeFlow 仍独立核对每个条件的原边和执行次序。相同的
+  `PlanArrayPatternSurfaces` 核对关联的 Acquire、Step、Close，
+  包括成员引用稳定性、写入和关闭。普通方法维持旧查询路径；探测不
+  构新图、不引入新的候选存储或求解。
+  同一决策只扫描现有单入口前缀，遇到首个语句根即停止。200/201、
+  400/800 项条件的附加步数分别为 15/15、25/25，2/8/16 个 pattern
+  的附加步数均为 19。所有探针无重复 phase 且完整输出。
+- **等价与反例。** API18/API24 O0/O2、O2 try 优化的相邻编译
+  涵盖逐个成员、条件的短路跳过、后续分支实际使用赋值返回对象、
+  异步循环中的同一协议。固定回归 12 份独立编译轨迹通过 18,900 组，
+  包括 awaited thenable、耗尽、getter/setter 和提前关闭的异常优先级。
+  带副作用的计算键及捕获目标继续走原完成证明。phased object-rest
+  近邻先在求值归属拒绝，尚未到达相同表面。
+- **实样。** 原 ABC 产出的完整记录 35,588 字节。真实
+  `syncSingleTable` 的独立 Node 对照通过 5,824 组，提前穷尽再写
+  成员的错误变体检出 432 组。Ark SDK24 O0/O2 各通过 5,824 组，
+  错误变体各检出 468 组。
+- **8 worker 配对。** 基于 `bd626e41`，五个文件 741 条仅 66125
+  恢复，689 份旧源码及两类位置映射逐字节一致。f1068 为 155 完整、
+  10 仅结构、1 拒绝。整包 1.197 → 1.112 秒，峰值 RSS 82,116,608 →
+  80,510,976 字节。目标选区解释全部差异，包括投影图 −203、活跃性
+  −274、变量投影 −61。旧版直接写入遇到同一打印拒绝后，又以计数
+  写入重放同一个家族。当前完整文本在直接写入容量内，避免旧计数重试。
+  输入、关闭及端口求解调用持平。下一条是 67992。
+
+[原始指令](../../../artifacts/decompile/f1068-66125/bytecode.txt) ·
+[打印首个拒绝](../../../artifacts/decompile/f1068-66125/paired-diagnose.log) ·
+[条件中的表面归属](../../../artifacts/decompile/f1068-66125/sequence-ancestry.log) ·
+[固定回归](../../../tests/integration/array_pattern_decision.mjs) ·
+[附加遍历计数](../../../artifacts/decompile/f1068-66125/scale-counters.json) ·
+[五文件 8 worker 配对](../../../artifacts/decompile/f1068-66125/compare-bd626e41/summary.json) ·
+[位置对照](../../../artifacts/decompile/f1068-66125/root-all-position-parity.json) ·
+[实样 Node 行为](../../../artifacts/decompile/f1068-66125/root-real-sync-official-node.json) ·
+[实样 Ark 行为](../../../artifacts/decompile/f1068-66125/root-real-sync-official-ark.json)
+
 ## 外部 f1068 · 交叉异常范围的词法清理（2026-12-03）
 
 - **首个失败。** 64168 的异步 `query`（64397）在原 PC 325、工作
