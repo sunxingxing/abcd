@@ -445,7 +445,12 @@ class Composition {
       const bool owns_repair = NativeField(id) || (checked_mode_
           ? OwnsCheckedTree(id)
           : transitive_ ? repaired_[i] || (seed_[i] && selection_[i]) : selection_[i]);
-      if (valid_[i] && (fresh_[i] || suffix) && owns_repair && StatementRoot(id)) {
+      // An earlier pass can already own every key/RHS operand. The missing
+      // publication is then the native construction itself. StagedProjections
+      // still submits its entire field interval to PublishStagedObjectOperands.
+      const bool pending_field = NativeField(id) && (plan_.logical_objects.empty() ||
+          !plan_.logical_objects[native_fields_[i]->allocation.value]);
+      if (valid_[i] && (fresh_[i] || suffix || pending_field) && owns_repair && StatementRoot(id)) {
         roots.push_back(id);
         if (!staged_objects_.empty()) Reach(id);
         continue;
