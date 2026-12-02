@@ -5,6 +5,68 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1054 · 短路选臂内的成员调用续段（2026-12-02）
+
+- **第一处失败。** `7e93ef7f` 的 f1054 共 110 条记录，唯一拒绝的是
+  `encryptionProtection`（83177），方法 85975 在 PC 358 报
+  `CallReferenceError::kNotInline`。保存 `Button.enabled` 后，实参执行长度
+  比较和两次带空值回退的 `includes`。原证明把已验证前缀中的接收者和方法
+  读取也算进续段：调用根有三个原生事件，续段实际只执行最后的调用。两个
+  内层选臂均在同一覆盖检查被排除，最外层调用最终没有完整的实参区间。
+- **等价和边界。** 对匹配原文件格式 13.0.1.0 的 API 18 编译器做了 30 项
+  O0/O2 对照，22 个原有完整结果的源码不变，8 个原拒绝项均完整。单独的空值回退、嵌套调用、数组字面量和无外层引用的同一实参
+  已可恢复。把两者组合到嵌套短路调用中，O2 可复现原文件的引用拒绝，
+  减至一个调用时先报逻辑值覆盖；二者共用同一续段证明。编译夹具对照共
+  12,288 组 Node 行为，覆盖被跳过的选臂、getter 抛出、接收者身份及替换
+  已读取的函数。另对**实际发布的** `Button.enabled` 表达式独立核对
+  1,536 组，故意延迟读取调用目标的变异全部可检出。
+- **适用条件与所有者。** `SelectionArmCoverage` 使用原始选臂边、支配区间、
+  操作归属树及既有原生事件计数。已验证的前缀可提前执行同一根的操作；
+  这些操作必须在同一原始选臂内，续段的每个事件必须归该根。原入口、
+  唯一实参、调用引用、求序和异常义务继续由各自阶段核对。
+  针对根跨前缀的查询，首次按既有支配树汇总各子树中事件的归属区间；
+  一次 O(操作数 + 块数) 工作及 O(块数) 存储，随后的归属区间查找为 O(1)。
+  共享入口仍按相关入边复验。沿用既有图和求解器。
+  含兄弟写入的续段有独立反例；200/201/400/800 项及逆序布局保持拒绝。
+  在这些尺寸上，重复查询均花费 2 个工作计数、零追加字节。
+- **8 worker 配对。** 原 99 份源码逐字节相同，新增 83177 的 60,146 字节
+  源码；另 10 条仅结构。12 个旧或单项对照夹具的源码与各阶段调用/验证计数
+  全部相同。整文件投影构图 4,423 → 4,718，295 次新增全部来自新恢复记录；
+  关闭和端口求解分别保持 41 与 6。最终候选在 `fdc8743f` 的匹配 Release
+  头文件及归档重建，导出 0.864 → 0.890 秒，RSS 86,294,528 → 93,257,728
+  字节。全量结果与此前 `7e93ef7f` 配对逐项核对，新恢复源码相同。
+  索引全部填充后才发布，预算中断时释放临时存储。
+- **单测边界。** 新增的续段规模和兄弟写入反例通过。旧基线的
+  `logical_regions_test` 第 767 行及 `selection_sequence_coverage_test` 默认入口
+  第 74 行均已有断言失败；前者的最终候选也停在同一断言。
+
+- 主线 `bf915180` 的 8 worker 对照覆盖四个外部文件和八条仓内记录，
+  共 764 条。仅 f1054/83177 转完整，706 份既有源码逐字节一致，所有
+  相邻范围的清单与阶段计数相同。f1054 从 0.842 到 0.839 秒，候选峰值
+  RSS 为 92,225,536 字节。+295 次投影构图及其余阶段增加量均由该记录
+  解释，关闭及完成端口求解持平。主线新稿为 60,146 字节，通过 Node 语法
+  检查和 1,536 条实际表达式轨迹，延迟读取变异 1,536 次均检出。六项源码回归、
+  续段规模单测和 Phi 字面量单测通过。两个旧断言仍可复现。
+- 下一个外部样本 f1056 的拒绝 48641 与部分记录 48978 保留原状态；
+  仓内 MultiDayWeather 保留原拒绝。两个范围继续独立推进。
+
+[主线整包和选区](../../../artifacts/decompile/f1054-ordered/main-comparison/summary.json) ·
+[主线实际表达式](../../../artifacts/decompile/f1054-ordered/main-real-observation.log) ·
+[主线源码测试](../../../artifacts/decompile/f1054-ordered/main-ctest.log) ·
+[主线单测](../../../artifacts/decompile/f1054-ordered/main-units.log) ·
+[既有断言复现](../../../artifacts/decompile/f1054-ordered/main-existing-assertions.log) ·
+[第一处遗漏](../../../artifacts/decompile/f1054-ordered/strict-record.log)
+· [编译变体](../../../artifacts/decompile/f1054-ordered/variants-before.json)
+· [真实表达式行为](../../../artifacts/decompile/f1054-ordered/real-expression.log)
+· [最终编译变体对照](../../../artifacts/decompile/f1054-ordered/fdc8743f/variant-parity.json)
+· [编译行为](../../../artifacts/decompile/f1054-ordered/fdc8743f/behavior.log)
+· [反例与规模](../../../artifacts/decompile/f1054-ordered/fdc8743f/selection_suffix_coverage_test.log)
+· [匹配基线的单测来源](../../../artifacts/decompile/f1054-ordered/fdc8743f/unit-provenance.log)
+· [既有逻辑断言](../../../artifacts/decompile/f1054-ordered/fdc8743f/baseline-logical_regions_test.log)
+· [既有选臂断言](../../../artifacts/decompile/f1054-ordered/fdc8743f/baseline-selection_sequence_coverage_test.log)
+· [最终整文件、原记录与既有夹具配对](../../../artifacts/decompile/f1054-ordered/fdc8743f/comparison.json)
+· [前一基线整文件配对](../../../artifacts/decompile/f1054-ordered/comparison.json)
+
 ## 外部 f1053 · 成员更新与条件实参（2026-12-02）
 
 - **首个失败和共因。** `a27cd5af` 的 f1053 共 169 条记录，唯一拒绝项为

@@ -435,9 +435,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     return evaluation.operations[operation.value] ==
         OpEvaluation{EvaluationKind::kLogicalLeft, graph.ops[test.value].first_use, {}};
   };
+  enum class ArmPart { kWhole, kContinuation };
   const auto closed = [&](std::optional<WorkBlockId> block, const ValueOperand& input,
-                          std::optional<UseId> occurrence = {}, std::optional<EdgeId> entry = {},
-                          std::span<const SelectionCondition> shared = {}, bool keeps_logical_left = false) {
+                          std::optional<UseId> occurrence, EdgeId entry,
+                          std::span<const SelectionCondition> shared, ArmPart part, bool keeps_logical_left = false) {
     const auto assignment = occurrence ? AssignmentProducer(evaluation, *occurrence) : std::nullopt;
     if (!assignment && (keeps_logical_left || retained(block, input))) {
       // The original input is already available on this edge. Forwarding
@@ -457,9 +458,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // A phi producer may own literal definitions through its operand forest.
     // Prove the whole original arm, independently of block layout. PhiTails
     // separately proves the original result occurrence and exit.
-    if (selected && entry && evaluation.operations[selected->value].kind == EvaluationKind::kPhiInput) {
+    if (selected && part == ArmPart::kWhole && evaluation.operations[selected->value].kind == EvaluationKind::kPhiInput) {
       if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (expression_arms->Covers(*entry, *selected, shared)) return true;
+      if (expression_arms->Covers(entry, *selected, shared)) return true;
     }
     if (!block || !selected || graph.ops[selected->value].block != *block ||
         evaluation.operations[selected->value].kind != EvaluationKind::kPhiInput) return false;
@@ -477,9 +478,9 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // The selected prefix already accounts for the incoming control edges.
     // Check its continuation with the same event ownership as a linear arm,
     // including the definitions and operands of any private literals.
-    if (!entry) {
+    if (part == ArmPart::kContinuation) {
       if (!expression_arms) expression_arms.emplace(graph, evaluation, std::span<const SelectionRegion>{}, budget);
-      if (expression_arms->CoversContinuation(*block, *selected)) return true;
+      if (expression_arms->CoversSuffix(entry, *block, *selected, shared)) return true;
     }
     if (!std::holds_alternative<ValueConstruct>(graph.ops[selected->value].operation)) return false;
     // Pay for the view only after old coverage fails. Fresh tree/evaluation
@@ -1187,7 +1188,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             const auto& use = graph.uses[value_uses[nested.merged.value].use->value];
             const auto* owner = std::get_if<OpId>(&use.owner);
             const auto& value = graph.uses[edge_inputs[arm.incoming->value]->value].operand;
-            if (!owner || graph.ops[owner->value].block != arm.block || !closed(arm.block, value)) return {};
+            if (!owner || graph.ops[owner->value].block != arm.block ||
+                !closed(arm.block, value, {}, arm.entry, shared_entries(arm.entry), ArmPart::kContinuation)) return {};
             return SelectionLeaf(value);
           }
           if (!arm.incoming || !edge_inputs[arm.incoming->value] ||
@@ -1210,7 +1212,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto assignment = AssignmentProducer(evaluation, input);
       const bool forwards = !assignment &&
           (keeps_logical_left || retained(arm.block, value));
-      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared_entries(arm.entry), keeps_logical_left)) {
+      if (arm.effect_path || !closed(arm.block, value, input, arm.entry, shared_entries(arm.entry), ArmPart::kWhole, keeps_logical_left)) {
         // Preserve existing statement ownership unless the eager reference
         // route can consume this value, directly or through another region.
         if (!proposed || !argument || (!joint_replay &&
@@ -1275,7 +1277,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // path() has already bound the selected prefix and the exact
             // phi occurrence read by this suffix. Its own operand forest
             // must cover the continuation, not the earlier selection.
-            return arm.suffix && arm.block ? expression_arms->CoversContinuation(*arm.block, root)
+            return arm.suffix && arm.block ? expression_arms->CoversSuffix(arm.entry, *arm.block, root, shared_entries(arm.entry))
                 : expression_arms->Covers(arm.entry, root, shared_entries(arm.entry));
           };
           if (!proven(yes, *consequent) || !proven(no, *alternate)) continue;

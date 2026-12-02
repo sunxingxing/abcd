@@ -1,5 +1,6 @@
 #ifndef ABCD_SOURCE_SELECTION_ARM_COVERAGE_H_
 #define ABCD_SOURCE_SELECTION_ARM_COVERAGE_H_
+#include <limits>
 #include "logical_regions.h"
 #include "evaluation_plan.h"
 #include "../analysis/value_flow.h"
@@ -25,9 +26,11 @@ class SelectionArmCoverage {
   SelectionArmCoverage& operator=(SelectionArmCoverage&&) = delete;
   [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId root,
       std::span<const SelectionCondition> shared = {}) const;
-  // Verify coverage from an entry block whose incoming control the caller
-  // has already proved, such as a prefix continuation or a shared arm.
-  [[nodiscard]] bool CoversContinuation(analysis::WorkBlockId, analysis::OpId root) const;
+  // A verified selection prefix can have already evaluated operands of the
+  // suffix root. Prove all of its events stay in the original arm and every
+  // event in the continuation belongs to that root.
+  [[nodiscard]] bool CoversSuffix(analysis::EdgeId entry, analysis::WorkBlockId continuation,
+      analysis::OpId root, std::span<const SelectionCondition> shared);
   // Set coverage only: disjoint evaluation subtrees must
   // cover every arm event exactly once. Does NOT prove order, expression
   // representability, output identity, single entry/exit or effect relocation.
@@ -42,8 +45,14 @@ class SelectionArmCoverage {
     std::size_t count = 0;
     std::optional<std::size_t> first, last;
     bool native = false;
+    bool original_event = false;
     std::size_t ownership_begin = 0, ownership_end = 0;
   };
+  struct OwnershipRange {
+    std::size_t first = std::numeric_limits<std::size_t>::max(), end = 0;
+  };
+  void IndexDominatedOwners();
+  std::vector<OwnershipRange> dominated_owners_;
   const analysis::ValueProgram& graph_;
   TreeCheckBudget& budget_;
   analysis::DominatorTree dominators_;

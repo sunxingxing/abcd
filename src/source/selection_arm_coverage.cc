@@ -74,7 +74,7 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
       if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, OpId{static_cast<std::uint32_t>(i)})) continue;
       if (!ControlOnly(op)) {
         const auto point = dominators_.nodes[op.block.value].begin;
-        totals[i] = {1, point, point, false}; ++prefix_[point + 1];
+        totals[i] = {1, point, point, false, true}; ++prefix_[point + 1];
       }
       // A module guard remains an event owned by its verified read. Counting
       // it as an unrelated root loses an otherwise closed operand forest;
@@ -251,10 +251,64 @@ bool SelectionArmCoverage::Covers(EdgeId entry, OpId root,
     return false;
   return CoversSequence(entry, std::span{&root, 1});
 }
-bool SelectionArmCoverage::CoversContinuation(WorkBlockId start, OpId root) const {
+void SelectionArmCoverage::IndexDominatedOwners() {
+  // The dominator and ownership forests already have subtree intervals.
+  // Summarize the ownership ranks inside each dominated region once.
+  std::vector<OwnershipRange> indexed;
+  budget_.Array(indexed, graph_.blocks.size());
+  for (std::size_t i = 0; i < events_.size(); ++i) {
+    budget_.Step();
+    if (!events_[i].original_event) continue;
+    auto& range = indexed[graph_.ops[i].block.value];
+    const auto point = events_[i].ownership_begin;
+    range.first = std::min(range.first, point);
+    range.end = std::max(range.end, point + 1);
+  }
+  const auto retained = budget_.ActiveBytes();
+  {
+    std::vector<WorkBlockId> order;
+    budget_.Array(order, dominators_.nodes.size());
+    std::size_t reachable = 0;
+    for (std::uint32_t i = 0; i < dominators_.nodes.size(); ++i) {
+      budget_.Step();
+      const auto point = dominators_.nodes[i].begin;
+      if (!point) continue;
+      order[point - 1] = WorkBlockId{i};
+      ++reachable;
+    }
+    while (reachable) {
+      budget_.Step();
+      const auto id = order[--reachable];
+      const auto parent = dominators_.nodes[id.value].parent;
+      if (!parent) continue;
+      auto& outer = indexed[parent->value];
+      const auto& inner = indexed[id.value];
+      outer.first = std::min(outer.first, inner.first);
+      outer.end = std::max(outer.end, inner.end);
+    }
+  }
+  budget_.Release(budget_.ActiveBytes() - retained);
+  dominated_owners_ = std::move(indexed);
+}
+bool SelectionArmCoverage::CoversSuffix(EdgeId entry, WorkBlockId continuation, OpId root,
+    std::span<const SelectionCondition> shared) {
   budget_.Step();
-  return root.value < events_.size() && events_[root.value].native &&
-      CoversRegion(start, std::span{&root, 1});
+  if (root.value >= events_.size() || continuation.value >= dominators_.nodes.size() ||
+      entry.value >= graph_.edges.size()) return false;
+  const auto& event = events_[root.value];
+  if (!event.native) return false;
+  if (CoversRegion(continuation, std::span{&root, 1})) return true;
+  const auto arm = graph_.edges[entry.value].target;
+  const auto& scope = dominators_.nodes[arm.value];
+  const auto& suffix = dominators_.nodes[continuation.value];
+  if (!event.first || !event.last || !scope.begin ||
+      *event.first < scope.begin || *event.last >= scope.end ||
+      suffix.begin < scope.begin || suffix.begin >= scope.end ||
+      !OwnsSelectionArmEntries(graph_, entry, incoming_[arm.value], shared, budget_)) return false;
+  if (dominated_owners_.empty()) IndexDominatedOwners();
+  const auto& owned = dominated_owners_[continuation.value];
+  return owned.first < owned.end && event.ownership_begin <= owned.first &&
+      owned.end <= event.ownership_end;
 }
 bool SelectionArmCoverage::CoversSequence(EdgeId entry, std::span<const OpId> roots) const {
   budget_.Step();
