@@ -595,7 +595,7 @@ class StructureCheck {
             expression.reference == CallReference::kMember ||
             expression.reference == CallReference::kGuardedMember, Error::kUnsupportedSyntax);
         if (expression.reference == CallReference::kGuardedMember)
-          RequireTree(!expression.array_arguments && expression.callee.value < tree_.expressions.size() &&
+          RequireTree(expression.callee.value < tree_.expressions.size() &&
               std::holds_alternative<SymbolExpr>(tree_.expressions[expression.callee.value].expression), Error::kUnsupportedSyntax);
         if (expression.reference == CallReference::kMember)
           RequireTree(expression.callee.value < tree_.expressions.size() &&

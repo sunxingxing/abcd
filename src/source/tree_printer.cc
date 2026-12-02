@@ -1700,6 +1700,13 @@ class TreePrinter {
       return Tree().names[global->name.value] != u"eval";
     return false;
   }
+  void CallArguments(const CallExpr& call, std::optional<NullishEffectId> effects = {}) {
+    if (call.array_arguments) {
+      if (effects) throw Error::kUnsupportedContext;
+      Push(ArrayArgumentCursor{*call.array_arguments});
+    } else if (effects) Push(GuardedArguments{call.arguments, *effects});
+    else Push(ArgumentCursor{call.arguments, 0});
+  }
   void Expression(const CallExpr& node, bool statement_start = false) {
     // A guarded member call has only the native optional-call spelling.
     if (node.reference == CallReference::kGuardedMember) throw Error::kUnsupportedContext;
@@ -1721,16 +1728,14 @@ class TreePrinter {
     if (node.reference == CallReference::kValue && !PlainValueCallee(node.callee)) {
       Append("(0, ");
       Push(std::string_view(")"));
-      if (node.array_arguments) Push(ArrayArgumentCursor{*node.array_arguments});
-      else Push(ArgumentCursor{node.arguments, 0});
+      CallArguments(node);
       Push(std::string_view(")("));
       // Value projection also preserves indirect eval for an identifier named
       // eval. Never omit it merely because a lexical callee looks callable.
       Push(node.callee);
     } else {
       Push(std::string_view(")"));
-      if (node.array_arguments) Push(ArrayArgumentCursor{*node.array_arguments});
-      else Push(ArgumentCursor{node.arguments, 0});
+      CallArguments(node);
       Push(std::string_view("("));
       Push(ExpressionOperand{node.callee, {PostfixContext::kCallCallee}, {}, ExpressionObservation::kValue, false, statement_start});
     }
@@ -2509,8 +2514,7 @@ class TreePrinter {
       // order. Only the first guarded invocation is optional/indirect; later
       // value calls consume a call's value, while member calls keep Reference.
       Push(std::string_view(")"));
-      if(spine.expression==spine.access && spine.effects)Push(GuardedArguments{call.arguments,*spine.effects});
-      else Push(ArgumentCursor{call.arguments,0});
+      CallArguments(call, spine.expression == spine.access ? spine.effects : std::nullopt);
       Push(std::string_view(spine.expression == spine.access ? "?.(" : "("));
       if (spine.expression == spine.access) OptionalValueCallee(spine.base);
       else Push(PostfixSpine{call.callee,spine.access,spine.base,spine.effects});
@@ -2603,8 +2607,7 @@ class TreePrinter {
           const auto& call = std::get<CallExpr>(Tree().expressions[syntax.call.value].expression);
           BeginExpression(syntax.call);
           Push(std::string_view(")"));
-          if(!syntax.prefix && syntax.effects)Push(GuardedArguments{call.arguments,*syntax.effects});
-          else Push(ArgumentCursor{call.arguments, 0});
+          CallArguments(call, syntax.prefix ? std::nullopt : syntax.effects);
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
             Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base,syntax.effects});
