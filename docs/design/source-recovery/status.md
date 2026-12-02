@@ -5,6 +5,51 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3177772 · 构造器内连续选择参数（2026-12-03）
+
+- `LauncherLayoutCacheUtil.filterDuplicateElement`（3181960）在 PC 765
+  读取 `markGridForRect`，PC 938 构造 `RectItem`，PC 954 读取状态，
+  PC 962 调用原先读取的方法。四个构造参数包含先前已分别保存或内联
+  的空值选择。构造器的后续参数检查在 PC 833 的独立列读取首次拒绝。
+  整组执行根归于外层调用，原索引缺少当前构造器的精确输入归属；
+  后续检查无法消费已证明的第三、第四个参数。
+- 现有相位选择的后续参数表保留其原消费者，沿原来唯一保存用点或内联
+  用点还原当前参数的 `UseId`。谓词效果借用原有归属表；实际走过其分支
+  时才允许到达已证明的汇合点并提交组依赖。每次后续检查仅在实际查询时
+  记住同一消费者的链结果和拒绝，共享祖先边最多定位一次，后续检查继续
+  验证参数顺序、接收者、异常派发以及原分支和后续迭代器关闭。
+- SDK24 O0/O2 的 32 份独立编译样本中 10 份由同一拒绝转完整，其他
+  22 份已有源码逐字节相同。对照包括构造或调用、普通和 try、循环内
+  守卫、已提前构造的实参及只有部分选择的参数组。正式实样的实际调用
+  语句通过 Node 及 Ark O0/O2 各 504 组。改变方法查找、重用原应重读的
+  getter、提前读状态和错用接收者分别被 416、352、240、192 组检出。
+  完整 .ets 在两档均原样重编。新增固定回归在冻结基线上复现拒绝，
+  正式 Release 通过 20 份编译产物的 5,280 组行为对照，另有 10 项
+  相关回归通过。2 至 256 个参数的规模变体恢复。200/201 参数下重复
+  定位同一参数的诊断缓存各有 7 个区间、每个区间只访问 3 条链边。
+  在共享祖先负例中，每区间查询 999 → 1,004、缓存命中 998 → 1,003，
+  原链访问 799 → 803，等于各自的唯一记录数。负例仍保留原拒绝。
+- 以 `dd085cd5` 对照同时含外部 f1075 已发布修复的 Release，8 worker
+  五包共 6,590 条，只变化 3177772 与已独立验收的 47452。6,506 份
+  既有源码及两类位置映射逐字节一致。仓内目标包为 5,689 完整、30 拒绝、
+  1 部分、11 仅结构，墙钟 61.284 → 60.552 秒，峰值 RSS
+  307,576,832 → 314,818,560 字节。八条仓内选区解释包内全部计数增量，
+  投影 +2,032、求值 +142、效果序 +296，关闭与端口求解不变。
+  外部 f1075 和外部单独正式构建相比，220 份源码、状态和所有阶段次数相同。
+- 下一条仓内记录为 3203415 `RdbStoreManager`，方法 3207898 的
+  PC 55 仍有字面量暂存归属拒绝。
+
+[原始指令](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/3181960-names.txt) ·
+[首个后续参数拒绝](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/real-trace.log) ·
+[五包及定向配对](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/root-dd085cd5-combined/summary.json) ·
+[仓内位置对照](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/root-dd085cd5-combined/root-page-positions.json) ·
+[新固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/root-ctest-new.log) ·
+[旧固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/root-ctest-dd085cd5.log) ·
+[200 共享链](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/shared-200-inline-memo.log) ·
+[201 共享链](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/shared-201-inline-memo.log) ·
+[实样 Node](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/root-dd085cd5-combined/root-grid-node.json) ·
+[实样 Ark](../../../artifacts/decompile/repo-dynamic-106461-current/launcher-layout-cache/root-dd085cd5-combined/root-grid-ark.json)
+
 ## 仓内 3142481 · 无常量区对象中的可选读与空值回退（2026-12-03）
 
 - `CardItemInfo.toValuesBucket` 方法 3142781 在 PC 343 的空对象分配
