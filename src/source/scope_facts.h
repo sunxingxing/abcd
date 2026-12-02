@@ -22,7 +22,10 @@ using CaptureSite = std::variant<analysis::CreationBinding, ClassCaptureSite>;
 // DEFINEMETHOD, or the CREATEOBJECTWITHBUFFER of an object-literal method.
 [[nodiscard]] inline bool CreatesBinding(const analysis::SemanticOperation& instruction,
                                          const analysis::CreationBinding& creation) {
-  if (creation.target.attributes.sendable) return false;
+  const bool sendable = std::holds_alternative<analysis::SendableCapture>(creation.capture);
+  if (sendable != creation.target.attributes.sendable ||
+      (sendable && (creation.creation.kind != analysis::CreationKind::kFunction ||
+                    creation.property != analysis::kNoLiteralProperty))) return false;
   if (creation.property != analysis::kNoLiteralProperty)
     return creation.creation.home_object == analysis::HomeObjectInput::kLiteralObject &&
         std::holds_alternative<analysis::BufferedObjectCreation>(instruction);

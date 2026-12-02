@@ -19,11 +19,11 @@ std::uint64_t NormalScopeFacts::QueryWork() const {
 bool NormalScopeFacts::Matches(analysis::InstructionId site,
     const analysis::CreationBinding& creation) const {
   const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&creation.capture);
-  if (!ordinary || site.value >= method_.instructions.size()) return false;
+  if (site.value >= method_.instructions.size()) return false;
   return CreatesBinding(method_.instructions[site.value].operation, creation) &&
       site.value < environments_.before.size() && environments_.before[site.value] &&
       method_.instructions[site.value].pc == creation.offset &&
-      *environments_.before[site.value] == ordinary->environment;
+      (!ordinary || *environments_.before[site.value] == ordinary->environment);
 }
 bool NormalScopeFacts::Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const {
   const auto* expected = CaptureClassCreation(creation);
