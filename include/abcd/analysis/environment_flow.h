@@ -31,6 +31,10 @@ struct EnvironmentDemand {
   // identifies the original successor ordinal, never a removed runtime edge.
   std::vector<std::uint8_t> alternative_arrivals;
   EntryFrameCount entry_frames;
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return sizeof(EnvironmentDemand) + local_pops.capacity() * sizeof(local_pops[0]) +
+        alternative_arrivals.capacity();
+  }
 };
 struct BoundLexicalSite {
   std::uint32_t instruction = 0;

@@ -2,6 +2,7 @@
 #include "abcd/analysis/detail/prepaid_shared.h"
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/environment_frames.h"
+#include "phase_environment.h"
 
 #include <algorithm>
 #include <bit>
@@ -114,10 +115,12 @@ struct Builder {
   std::vector<std::optional<std::uint32_t>> transfer;
   std::vector<std::optional<LexicalBinding>> bindings;
   std::optional<DominatorTree> dom;
+  std::shared_ptr<const EnvironmentDemand> demand;
 
   Builder(const ExceptionFlow& flow, const ExceptionSsa& s,
-          EnvironmentRenewalResources resources, SemanticBudget b)
-      : f(flow), values(s), q(b) {
+          EnvironmentRenewalResources resources, SemanticBudget b,
+          std::shared_ptr<const EnvironmentDemand> pop_demand)
+      : f(flow), values(s), q(b), demand(std::move(pop_demand)) {
     out.resources = resources;
   }
   abc::CodeOffset Pc(std::uint32_t n) const {
@@ -143,11 +146,53 @@ struct Builder {
     }
     return d;
   }
+  void ForgetSuffix(std::uint32_t join, std::uint32_t arrival,
+                    std::vector<std::uint32_t>& pending) {
+    const auto conflict = [&] { throw FrameDepthConflict{{join}, q.Work()}; };
+    if (!demand || !demand->local_pops[join] || arrival < *demand->local_pops[join]) conflict();
+    if (out.unobserved.empty()) {
+      q.Size(out.unobserved, f.nodes.size());
+      q.Reserve(pending, f.nodes.size());
+      out.pop_demand = demand;
+    }
+    const auto forget = [&](std::uint32_t n) {
+      if (out.unobserved[n]) return;
+      const auto bound = demand->local_pops[n];
+      if (!bound || (depth[n] && *depth[n] < *bound)) conflict();
+      out.unobserved[n] = true;
+      depth[n].reset();
+      pending.push_back(n);
+    };
+    auto cursor = pending.size();
+    forget(join);
+    while (cursor < pending.size()) {
+      q.Step();
+      const auto n = pending[cursor++];
+      const auto& node = f.nodes[n];
+      const auto& instruction = f.instructions[node.instruction.value];
+      const auto transition = detail::EnvironmentTransition(instruction, node.phase);
+      const bool lexical = node.phase == ExceptionPhase::kBefore &&
+          (std::holds_alternative<LexicalLoad>(Op(n)) || std::holds_alternative<LexicalStore>(Op(n)));
+      const bool pop = transition == detail::FrameTransition::kPop;
+      const auto bound = *demand->local_pops[n];
+      if (!transition || transition == detail::FrameTransition::kPush ||
+          lexical || (node.phase != ExceptionPhase::kCatch && detail::ObservesEnvironment(instruction)) ||
+          bound < pop) conflict();
+      for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
+        q.Step();
+        const auto successor = demand->local_pops[edge.target.value];
+        if (!successor || *successor > bound - pop) conflict();
+        forget(edge.target.value);
+      }
+    }
+  }
   void Graph() {
     Need(out.resources == EnvironmentRenewalResources::kObservable ||
              out.resources == EnvironmentRenewalResources::kExcluded,
          Error::kInput);
     Need(!f.nodes.empty() && f.nodes.size() < UINT32_MAX, Error::kInput);
+    Need(!demand || (demand->local_pops.size() == f.nodes.size() &&
+         demand->alternative_arrivals.empty()), Error::kInput);
     q.Size(graph.blocks, f.nodes.size());
     q.Size(depth, f.nodes.size());
     q.Size(original_edges, f.nodes.size());
@@ -188,18 +233,25 @@ struct Builder {
       }
     }
     std::vector<std::uint32_t> pending;
+    std::vector<std::uint32_t> forgotten;
     q.Reserve(pending, f.nodes.size());
     depth[0] = 0;
     pending.push_back(0);
     for (std::size_t at = 0; at < pending.size(); ++at) {
       const auto n = pending[at];
       q.Step();
+      if (!depth[n]) continue;
       const auto after = AfterDepth(n);
       for (std::uint8_t e = 0; e < graph.blocks[n].successor_count; ++e) {
         q.Step();
         const auto target = graph.blocks[n].successors[e].target.value;
-        if (depth[target] && *depth[target] != after)
-          throw FrameDepthConflict{{target}, q.Work()};
+        if ((!out.unobserved.empty() && out.unobserved[target]) ||
+            (depth[target] && *depth[target] != after)) {
+          // Keep the scalar/exception topology intact. Only environment
+          // tokens in a closed, observer-free suffix can be forgotten.
+          ForgetSuffix(target, after, forgotten);
+          continue;
+        }
         if (!depth[target]) {
           depth[target] = after;
           pending.push_back(target);
@@ -1079,17 +1131,18 @@ struct Builder {
         bytes(out.events) + bytes(out.transfers) + bytes(out.resets) +
         bytes(out.carries) + bytes(out.restore_frontiers) +
         bytes(out.initializers) + bytes(out.excluded) +
-        bytes(out.coverage) + bytes(out.reset_values);
+        bytes(out.coverage) + bytes(out.reset_values) + bytes(out.unobserved);
     return std::move(out);
   }
 };
 }  // namespace
 std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(const ExceptionFlow& f, const ExceptionSsa& s,
-                        EnvironmentRenewalResources r, SemanticBudget budget) {
+                        EnvironmentRenewalResources r, SemanticBudget budget,
+                        std::shared_ptr<const EnvironmentDemand> demand) {
   try {
     try {
-      return Builder(f, s, r, budget).Run();
+      return Builder(f, s, r, budget, std::move(demand)).Run();
     } catch (const FrameDepthConflict& conflict) {
       const auto pc = f.instructions[f.nodes[conflict.join.value].instruction.value].pc;
       if (budget.bytes < sizeof(EnvironmentFrames))
@@ -1130,7 +1183,7 @@ namespace abcd::analysis {
 namespace {
 bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
   if (a.resources != b.resources || a.tokens != b.tokens ||
-      a.current != b.current || a.excluded != b.excluded ||
+      a.current != b.current || a.unobserved != b.unobserved || a.excluded != b.excluded ||
       a.coverage != b.coverage || a.reset_values != b.reset_values || a.families != b.families ||
       a.carries != b.carries || a.restore_frontiers != b.restore_frontiers ||
       a.initializers != b.initializers || a.inputs.size() != b.inputs.size() ||
@@ -1191,7 +1244,7 @@ bool Same(const EnvironmentRenewal& a, const EnvironmentRenewal& b) {
 std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
     const ExceptionFlow& f, const ExceptionSsa& s,
     const EnvironmentRenewal& proof, SemanticBudget budget) {
-  auto expected = ProveEnvironmentRenewal(f, s, proof.resources, budget);
+  auto expected = ProveEnvironmentRenewal(f, s, proof.resources, budget, proof.pop_demand);
   if (const auto* error = std::get_if<EnvironmentRenewalFailure>(&expected))
     return *error;
   const auto& result = std::get<EnvironmentRenewal>(expected);
@@ -1246,7 +1299,7 @@ std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
                            proof.transfers.size() + proof.resets.size() +
                            proof.carries.size() + proof.restore_frontiers.size() +
                            proof.excluded.size() +
-                           proof.coverage.size() + proof.reset_values.size();
+                           proof.coverage.size() + proof.reset_values.size() + proof.unobserved.size();
   if (comparisons > budget.work - result.work)
     return EnvironmentRenewalFailure{Error::kWorkLimit};
   return result.work + comparisons;
@@ -1334,11 +1387,15 @@ ProjectEnvironmentFamilies(const ExceptionFlow& f, const ExceptionSsa& s,
         Need(binding != nullptr, Error::kSlotMap);
         result.bindings.push_back({n, *binding});
       }
+    if (!proof.unobserved.empty()) {
+      q.Size(result.unobserved, proof.unobserved.size());
+      std::ranges::copy(proof.unobserved, result.unobserved.begin());
+    }
     result.allocated_bytes =
         result.environments.AllocatedBytes() +
         result.before.capacity() * sizeof(decltype(result.before)::value_type) +
         result.allocations.capacity() * sizeof(EnvironmentAllocation) +
-        result.bindings.capacity() * sizeof(BoundLexicalSite);
+        result.bindings.capacity() * sizeof(BoundLexicalSite) + result.unobserved.capacity();
     result.instruction_visits = q.Work();
     return result;
   } catch (const EnvironmentRenewalFailure& e) {
@@ -1390,6 +1447,7 @@ EnvironmentRenewalEvidence::CopyCarriedTopology(SemanticBudget budget) const try
   copy(result.before, topology_->before);
   copy(result.bindings, topology_->bindings);
   copy(result.allocations, topology_->allocations);
+  copy(result.unobserved, topology_->unobserved);
   result.allocated_bytes = budget.bytes - q.Left().bytes;
   result.instruction_visits = q.Work();
   return result;
@@ -1419,15 +1477,17 @@ VerifyRenewedEnvironmentFlow(const EnvironmentRenewalEvidence& evidence,
   }
   const auto& expected = *topology;
   if (supplied.before.size() != expected.before.size() ||
+      supplied.unobserved.size() != expected.unobserved.size() ||
       supplied.bindings.size() != expected.bindings.size() ||
       supplied.allocations.size() != expected.allocations.size() ||
       supplied.environments.Size() != expected.environments->Size())
     return EnvironmentRenewalFailure{Error::kCoverage};
   const auto work = (replay ? expected.work : 0) + supplied.before.size() +
                     supplied.bindings.size() + supplied.allocations.size() +
-                    supplied.environments.Size();
+                    supplied.environments.Size() + supplied.unobserved.size();
   if (work > budget.work) return EnvironmentRenewalFailure{Error::kWorkLimit};
-  if (!std::equal(supplied.before.begin(), supplied.before.end(), expected.before.begin()))
+  if (!std::ranges::equal(supplied.before, expected.before) ||
+      !std::ranges::equal(supplied.unobserved, expected.unobserved))
     return EnvironmentRenewalFailure{Error::kCoverage};
   for (std::size_t i = 0; i < supplied.bindings.size(); ++i) {
     const auto& a = supplied.bindings[i];

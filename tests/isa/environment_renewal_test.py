@@ -148,9 +148,10 @@ class EnvironmentRenewal(unittest.TestCase):
       record = next(r for r in json.loads((out / 'manifest.json').read_text())['records'] if r['source_status'] != 2)
       if mode == 'user':
        self.assertEqual(record['source_status'], 3, record)
-       # The effectful outer catch already fails the earlier frame proof.
+       # Frame transfer is unobservable here. The independent catch-region
+       # proof still rejects a normal entry into this effectful handler.
        self.assertEqual(record['source_failure']['causes'][-1],
-                        {'domain': 'abcd::analysis::EnvironmentRenewalError', 'value': 9})
+                        {'domain': 'abcd::analysis::CatchRegionError', 'value': 3})
       else:
        self.assertEqual(record['source_status'], 0, record)
        subprocess.run(['node', '--input-type=module', '-e', behavior, source, out / record['source']], check=True)

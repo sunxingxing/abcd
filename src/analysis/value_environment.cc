@@ -116,14 +116,16 @@ EnvironmentOperation PhaseOperation(const ValueProgram& graph, const ValuePhaseS
   return operation;
 }
 
-bool PhaseObservesEnvironment(const ValueProgram& graph, const ValuePhaseSite& phase) {
-  if (!phase.operation) return false;
-  const auto& op = graph.ops[phase.operation->value];
+bool ObservesEnvironment(const ValueOp& op) {
   if (std::holds_alternative<ValueEnvironmentPop>(op.operation)) return false;
   const auto* object = std::get_if<ValueObjectAllocation>(&op.operation);
   const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
   return ObservesCurrentEnvironment(op.normal | op.before_throw) ||
       (object && object->literal) || (array && array->literal);
+}
+
+bool PhaseObservesEnvironment(const ValueProgram& graph, const ValuePhaseSite& phase) {
+  return phase.operation && ObservesEnvironment(graph.ops[phase.operation->value]);
 }
 
 ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
@@ -158,6 +160,7 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
   result.flow.renewal = graph.environment_renewal;
   quota.Size(result.phase_entries, graph.phases.size());
   quota.Size(result.flow.before, graph.ops.size());
+  if (!raw.unobserved.empty()) quota.Size(result.flow.unobserved, graph.ops.size());
   quota.Size(result.normal_after, graph.ops.size());
   quota.Size(result.flow.allocations, raw.allocations.size());
   quota.Admit(raw.bindings.size(), sizeof(BoundLexicalSite));
@@ -191,6 +194,20 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
     const auto original = graph.origins[op.origin.value].site.value;
     Require(original < before.size() && before[original], Error::kOrigin);
     result.flow.before[i] = result.phase_entries[before[original]->value];
+    if (!raw.unobserved.empty()) {
+      const auto input = graph.phases[before[original]->value].input;
+      result.flow.unobserved[i] = raw.unobserved[input.value];
+      if (result.flow.unobserved[i] && op.life == ValueLife::kLive) {
+        // The borrowed original demand says nothing about new frame effects
+        // introduced by a working-value rewrite.
+        const auto operation = Operation(op);
+        Require(!ObservesEnvironment(op) &&
+                    (std::holds_alternative<std::monostate>(operation) ||
+                     (std::holds_alternative<PopEnvironment>(operation) &&
+                      std::holds_alternative<PopEnvironment>(owner.flow->instructions[original].operation))),
+                Error::kState);
+      }
+    }
     if (op.life == ValueLife::kLive &&
         op.exceptional != ExceptionalCompletion::kAlwaysThrow) {
       Require(commit[original].has_value(), Error::kOrigin);
@@ -273,7 +290,8 @@ ValueEnvironments Renewed(const ValueProgram& graph, Quota& quota) {
       sizeof(result) + environment_bytes +
       result.phase_entries.capacity() * sizeof(result.phase_entries[0]) +
       result.flow.before.capacity() * sizeof(result.flow.before[0]) +
-      result.normal_after.capacity() * sizeof(result.normal_after[0]);
+      result.normal_after.capacity() * sizeof(result.normal_after[0]) +
+      result.flow.unobserved.capacity();
   result.work = quota.Work();
   return result;
 }
@@ -295,6 +313,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
       const auto& a = environments.flow;
       const auto& b = expected.flow;
       Require(a.before == b.before &&
+                  a.unobserved == b.unobserved &&
                   environments.phase_entries == expected.phase_entries &&
                   environments.normal_after == expected.normal_after &&
                   a.bindings.size() == b.bindings.size() &&
