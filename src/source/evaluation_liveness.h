@@ -15,7 +15,8 @@ std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgra
     const EvaluationPlan&, analysis::ValueId);
 // Lifetime of retained storage, not the exact lexical owner: private slots,
 // native formals/receiver/self and phi storage survive the invocation. A native
-// catch parameter survives only its handler; Value IR cannot widen that scope.
+// catch parameter survives only its handler, and each native loop key or value
+// belongs to one iteration. The caller still proves the use's exact scope.
 enum class EvaluationStorageLifetime : std::uint8_t { kInvocation, kHandler, kIteration };
 [[nodiscard]] std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(
     const analysis::ValueProgram&, const EvaluationPlan&, analysis::ValueId);

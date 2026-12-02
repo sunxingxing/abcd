@@ -6,6 +6,7 @@
 #include "abcd/analysis/exception_locals.h"
 #include "../../../src/source/tree_constants.h"
 #include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/evaluation_liveness.h"
 #include "../../../src/source/for_in_evaluation.h"
 #include "../../../src/source/evaluation_failure_json.h"
 #include "../../../src/source/phase_corridor.h"
@@ -600,6 +601,15 @@ void Evaluation() {
     const auto graph = Import(Body(1, caught, split), 0, 5);
     const auto plan = Evaluated(graph); Check(plan.for_in->loops.size() == 1);
     const auto& loop = plan.for_in->loops.front();
+    // The successful enumeration edge supplies the source string. Keep that
+    // prerequisite explicit when querying only the storage representation.
+    auto typed = graph;
+    typed.values[loop.key.value].domain = ValueKinds::String();
+    Check(RetainedEvaluationLifetime(typed, plan, loop.key) == EvaluationStorageLifetime::kIteration);
+    typed.values[loop.enumerator.value].domain = ValueKinds::String();
+    Check(!RetainedEvaluationLifetime(typed, plan, loop.enumerator));
+    typed.values[loop.key.value].domain = ValueKinds::Unknown();
+    Check(!RetainedEvaluationLifetime(typed, plan, loop.key));
     for (unsigned mutation = 0; mutation < 6; ++mutation) {
       auto bad = plan;
       switch (mutation) {
