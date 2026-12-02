@@ -505,10 +505,14 @@ JSAsyncFuncObject 取 Promise 并返回该 Promise。asyncFunctionBuilder.cpp:24
 证明后只折叠这些封闭后缀，再复用既有 async owner：它继续证明状态对象唯一性、Promise
 寄存器、await/resume、隐式 catch/reject、用户 handler 和来源映射，不准入新的 wrapper。
 
-verified directive 保存经计费的不可变原始方法与 frame/profile。TreeFlow 和每次 recovery
-投影从该输入重算完成后缀和 async owner，并核对全部原始/工作来源及返回位置。归一化图
-不制造一个“通知解析值”的虚假表达式；通知端口归属 native async 的 settlement 完成边界，
-隐式拒绝也不能伪造为源码 ReturnStmt。同步通知的显式事件验证路径保持不变。
+文件读取阶段拥有通知后缀、Promise 状态和 async 归一化的原始证明。如果原归一化指令流
+被保留，directive 根据相同文件、方法、所属 record 和图身份借用该输入的
+独立提升指令，逐项核对工作/原始 PC、原生返回分类及通知是否已经消除。
+供 TreeFlow 和 recovery 使用的快照只保留已核对的原始/工作位置和返回分类。
+这些消费者按 directive 的工作图修订独立复验各自的对应关系。原归一化指令流被数组
+折叠、异常清理投影或参数投影替换时，仍由原始方法与 frame/profile 重新执行现有证明。
+独立运行的 raw 入口保留同一路径。通知端口归属 native async 的 settlement 完成边界，
+隐式拒绝由同一个 async owner 验证。同步通知的显式事件验证路径保持不变。
 
 缓冲在分配前计费；反向摘要及成员归属为 O(V+E)，PC/范围重映射为 O(N log N)。请求
 注解仍由真实 ModuleSymbol 引用流核对；仅在不可执行分支补足已证明的加载请求。普通调用 Node 差分与原始/重编译

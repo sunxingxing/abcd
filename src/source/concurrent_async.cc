@@ -1,4 +1,5 @@
 #include "concurrent_async.h"
+#include "method_timing.h"
 
 #include <algorithm>
 #include <array>
@@ -301,6 +302,31 @@ ConcurrentAsyncResult NormalizeConcurrentAsync(const abc::MethodBody& original,
   catch (const std::bad_alloc&) { ConcurrentFailure e; e.kind = ConcurrentError::kResourceLimit; return e; }
   catch (const std::length_error&) { ConcurrentFailure e; e.kind = ConcurrentError::kResourceLimit; return e; }
 }
+namespace {
+template <class GetSite>
+std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentSites(
+    std::size_t count, GetSite get, const analysis::ValueProgram& graph, std::uint64_t work) {
+  ConcurrentFailure failure; failure.kind = ConcurrentError::kCorrespondence;
+  if (graph.ops.size() > work) { failure.kind = ConcurrentError::kWorkLimit; return failure; }
+  if (count != graph.ops.size() || graph.origins.size() != count) return failure;
+  // A normalization origin is not permission to erase another op. Require a
+  // complete bijection, including dead sites; returns must be actual raw
+  // settlement ports, and no notification survives as an unrelated value op.
+  MethodTiming::Checkpoint();
+  for (std::size_t i = 0; i < count; ++i) {
+    MethodTiming::Poll();
+    const auto& operation = graph.ops[i];
+    if (operation.origin.value >= graph.origins.size()) return failure;
+    const auto& origin = graph.origins[operation.origin.value];
+    const auto site = get(i);
+    if (origin.site.value != i || origin.pc != site.pc || !site.original ||
+        origin.original != site.original || std::holds_alternative<analysis::ValueConcurrentNotification>(operation.operation)) return failure;
+    if (operation.life == analysis::ValueLife::kLive &&
+        site.returned != std::holds_alternative<analysis::ValueReturn>(operation.operation)) return failure;
+  }
+  return count;
+}
+}  // namespace
 std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
@@ -312,27 +338,22 @@ std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     failure.pc = error->async.location.pc; return failure;
   }
   const auto& normalized = std::get<ConcurrentAsyncBody>(built);
-  if (normalized.work > budget.work || graph.ops.size() > budget.work - normalized.work) { failure.kind = ConcurrentError::kWorkLimit; return failure; }
-  if (graph.ops.size() != normalized.body.instructions.size() || graph.origins.size() != graph.ops.size()) return failure;
-  // A normalization origin is not permission to erase another op. Require a
-  // complete bijection, including dead sites; returns must be actual raw
-  // settlement ports, and no notification survives as an unrelated value op.
-  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    const auto& operation = graph.ops[i];
-    if (operation.origin.value >= graph.origins.size()) return failure;
-    const auto& origin = graph.origins[operation.origin.value];
-    if (origin.site.value != i || origin.pc != normalized.body.instructions[i].offset ||
-        origin.original != normalized.origins[i] || std::holds_alternative<analysis::ValueConcurrentNotification>(operation.operation)) return failure;
-    const auto lifted = analysis::LiftSemanticInstruction(normalized.body.instructions[i], profile, frame.registers, &frame);
+  if (normalized.work > budget.work) { failure.kind = ConcurrentError::kWorkLimit; return failure; }
+  auto verified = VerifyConcurrentSites(normalized.body.instructions.size(), [&](std::size_t i) {
+    const auto& instruction = normalized.body.instructions[i];
+    const auto lifted = analysis::LiftSemanticInstruction(instruction, profile, frame.registers, &frame);
     const auto* raw = std::get_if<analysis::SemanticInstruction>(&lifted);
-    const bool returned = raw && std::holds_alternative<analysis::ReturnOperation>(raw->operation);
-    if (operation.life == analysis::ValueLife::kLive &&
-        returned != std::holds_alternative<analysis::ValueReturn>(operation.operation)) return failure;
-  }
-  return normalized.work + graph.ops.size();
+    return ConcurrentAsyncSite{instruction.offset, normalized.origins[i],
+        raw && std::holds_alternative<analysis::ReturnOperation>(raw->operation)};
+  }, graph, budget.work - normalized.work);
+  if (auto* work = std::get_if<std::uint64_t>(&verified)) *work += normalized.work;
+  return verified;
 }
 std::variant<std::uint64_t, ConcurrentFailure> VerifyConcurrentAsync(
     const ConcurrentAsyncEvidence& evidence, const analysis::ValueProgram& graph, analysis::SemanticBudget budget) {
-  return VerifyConcurrentAsync(evidence.original, evidence.frame, evidence.profile, graph, budget);
+  if (const auto* raw = std::get_if<abc::MethodBody>(&evidence.input))
+    return VerifyConcurrentAsync(*raw, evidence.frame, evidence.profile, graph, budget);
+  const auto& sites = std::get<std::vector<ConcurrentAsyncSite>>(evidence.input);
+  return VerifyConcurrentSites(sites.size(), [&](std::size_t i) { return sites[i]; }, graph, budget.work);
 }
 }  // namespace abcd::source

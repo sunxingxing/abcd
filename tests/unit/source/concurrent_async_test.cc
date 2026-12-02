@@ -20,12 +20,14 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
   const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
   const auto identity = MakeRouteInputIdentity(hash, header);
   std::size_t checked = 0;
+  std::size_t reused = 0;
+  std::optional<FunctionContext> other_owner;
   for (const auto& method : index.methods) {
     const auto attrs = std::get<abc::MethodAttributes>(abc::DecodeMethodAttributes(method.access_flags, header.profile));
     if (attrs.kind != abc::FunctionKind::kConcurrent) continue;
     const auto site = sites.Find(method.offset);
     Check(site.count == 1);
-    const FunctionContext context{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
+    FunctionContext context{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
         *file, header, index, lookup, roles, sites, site.first, identity))};
     Check(context.Concurrent() && context.Concurrent()->asynchronous);
     const auto record = std::ranges::find(index.records, method.owner_offset, &abc::RecordInfo::offset);
@@ -72,9 +74,56 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
     wrong.origins.front().original.reset();
     const auto rejected = ProveConcurrentDirective(context, wrong, {tight, directive.Work()}, &original);
     Check(std::get<ConcurrentFailure>(rejected).kind == ConcurrentError::kCorrespondence);
+    if (!prepared.ConcurrentProjection().empty()) {
+      const auto compact = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, {}, &original, &prepared));
+      Check(compact.AllocatedBytes() < directive.AllocatedBytes());
+      Check(compact.Work() < directive.Work());
+      Check(compact.Identity() == context.Identity() && compact.Method() == context.Target());
+      Check(compact.Revision() == graph.revision && compact.CfgRevision() == graph.cfg_revision);
+      const auto check_sites = [&](const ConcurrentAsyncEvidence& sites, const ValueProgram& input) {
+        return VerifyConcurrentAsync(sites, input, {0, input.ops.size()});
+      };
+      const auto* sealed = compact.Async();
+      Check(sealed != nullptr);
+      Check(std::get<std::uint64_t>(check_sites(*sealed, graph)) == graph.ops.size());
+      Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
+      wrong = graph;
+      wrong.origins.front().pc.value++;
+      Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
+      wrong = graph;
+      wrong.ops.front().operation = ValueConcurrentNotification{};
+      Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
+      wrong = graph;
+      wrong.revision.value++;
+      Check(std::get<ConcurrentFailure>(ProveConcurrentDirective(context, wrong, {}, &original, &prepared)).kind ==
+            ConcurrentError::kCorrespondence);
+      const auto other_original = original;
+      Check(std::get<ConcurrentFailure>(ProveConcurrentDirective(context, graph, {}, &other_original, &prepared)).kind ==
+            ConcurrentError::kCorrespondence);
+      if (other_owner)
+        Check(std::get<ConcurrentFailure>(
+            ProveConcurrentDirective(*other_owner, graph, {}, &original, &prepared)).kind ==
+              ConcurrentError::kCorrespondence);
+      auto corrupt = *sealed;
+      auto& sites = std::get<std::vector<ConcurrentAsyncSite>>(corrupt.input);
+      const auto live = std::ranges::find(graph.ops, ValueLife::kLive, &ValueOp::life);
+      Check(live != graph.ops.end());
+      auto& site = sites[live - graph.ops.begin()];
+      site.returned = !site.returned;
+      Check(std::get<ConcurrentFailure>(check_sites(corrupt, graph)).kind == ConcurrentError::kCorrespondence);
+      wrong = graph;
+      auto& operation = wrong.ops[live - graph.ops.begin()].operation;
+      operation = site.returned ? ValueOperation{ValueReturn{}} : ValueOperation{ValueCopy{}};
+      Check(std::get<ConcurrentFailure>(check_sites(*sealed, wrong)).kind == ConcurrentError::kCorrespondence);
+      Check(std::get<ConcurrentFailure>(VerifyConcurrentAsync(*evidence, wrong)).kind ==
+            ConcurrentError::kCorrespondence);
+      ++reused;
+    }
+    other_owner.emplace(std::move(context));
     ++checked;
   }
   Check(checked > 0);
+  Check(reused > 0);
 }
 }  // namespace
 int main(int argc, char** argv) {

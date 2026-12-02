@@ -5,6 +5,7 @@
 #include "abcd/source/source_route.h"
 namespace abcd::source {
 class FunctionContext;
+class FilePhasedFunction;
 struct ConcurrentCompletion;
 struct ConcurrentAsyncEvidence;
 class ConcurrentDirective {
@@ -28,9 +29,14 @@ class ConcurrentDirective {
   abc::EntityOffset record_;std::vector<abc::ModuleRequestId> requests_,bindings_;
   abc::EntityOffset method_;analysis::IrRevision revision_;analysis::CfgRevision cfg_revision_;
   friend std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
-      const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget,const abc::MethodBody*);
+      const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget,const abc::MethodBody*,
+      const FilePhasedFunction*);
 };
 [[nodiscard]] std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
-    const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget = {},const abc::MethodBody* = nullptr);
+    const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget = {},
+    const abc::MethodBody* = nullptr);
+[[nodiscard]] std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
+    const FunctionContext&,const analysis::ValueProgram&,analysis::SemanticBudget,
+    const abc::MethodBody*,const FilePhasedFunction*);
 }
 #endif
