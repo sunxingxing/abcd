@@ -1384,7 +1384,7 @@ class Domain {
       for(const auto allocation:object_->allocations) {budget_.Step(2);Require(!index_.constructed[allocation.value]);index_.constructed[allocation.value]=1;}
     }
     for (const auto owner : chain_) { budget_.Step(); index_.owners[owner.value] = 1; }
-    Dependencies();
+    Dependencies(!reference && !object_ && !array_);
   }
   ~Domain() {
     for (const auto op : index_.needed_ops) index_.needed[op.value] = 0;
@@ -1715,9 +1715,18 @@ class Domain {
     budget_.Step(2); // Mark now and prepay nonthrowing cleanup.
     index_.needed[id.value] = 1; index_.needed_ops.push_back(id);
   }
-  void Dependencies() {
+  void Dependencies(bool local) {
     Needed(last_owner_);
-    for (const auto* region : route_) { budget_.Step(); Needed(region->branch); }
+    for (std::size_t i = 0; i < route_.size(); ++i) {
+      budget_.Step(); const auto& region = *route_[i]; Needed(region.branch);
+      if (!local || i + 1 == route_.size() || !selections_.IsScopedContinuation(region.branch)) continue;
+      // A retained intermediate can separate this exact consumer from the
+      // tail's movable operand tree. Check the original observation here;
+      // its result and any intervening effects keep their existing schedule.
+      const auto use = *index_.branches[region.branch.value];
+      const auto owner = std::get<OpId>(graph_.uses[use.value].owner);
+      if (Inside(owner)) Needed(owner);
+    }
     if (object_) {
       for (const auto allocation : object_->allocations) { budget_.Step(); Needed(allocation); }
       for (const auto field : object_->definitions) { budget_.Step(); Needed(field); }

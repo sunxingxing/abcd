@@ -1,0 +1,164 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/scoped_selection_consumers/api18-o2.abc",
+      "source": "tests/fixtures/isa/scoped_selection_consumers/source.js",
+      "sha256": "df18852a850f7bdd57498f307d9983af1072291077894e504f81d4099f33d85e",
+      "source_sha256": "fee932cef8939b0181dafbdf8e24c76cf4ea095d0e96cf4da9d946e897ac3fac",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_selection_consumers",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=2",
+        "--output=tests/fixtures/isa/scoped_selection_consumers/api18-o2.abc",
+        "tests/fixtures/isa/scoped_selection_consumers/source.js"
+      ],
+      "prior_refusal": {
+        "call_reference": {
+          "call": 300,
+          "kind": 1,
+          "placement": 1,
+          "property": 7,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 509,
+        "pc": 727,
+        "reason": "tree_stage",
+        "working_pc": 727
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/scoped_selection_consumers/api18-o0.abc",
+      "source": "tests/fixtures/isa/scoped_selection_consumers/source.js",
+      "sha256": "526172b7be2328ce4f2dd8b83cace2133b05574b67d3677c0bc93d3fdd26cbc9",
+      "source_sha256": "fee932cef8939b0181dafbdf8e24c76cf4ea095d0e96cf4da9d946e897ac3fac",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_selection_consumers",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/scoped_selection_consumers/api18-o0.abc",
+        "tests/fixtures/isa/scoped_selection_consumers/source.js"
+      ],
+      "expected_refusal": {
+        "causes": [
+          {
+            "domain": "abcd::source::EvaluationError",
+            "value": 5
+          },
+          {
+            "domain": "abcd::source::EvaluationObligation",
+            "value": 0
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "evaluation": {
+          "location": {
+            "method": 509
+          },
+          "obligation": 0
+        },
+        "method": 509,
+        "reason": "tree_stage"
+      }
+    },
+    {
+      "path": "tests/fixtures/isa/scoped_selection_consumers/api12-o2.abc",
+      "source": "tests/fixtures/isa/scoped_selection_consumers/source.js",
+      "sha256": "71d1dc3a5155ee71e008cdbf32697b309b0dab7f98623cbfdf199d6e93a3d145",
+      "source_sha256": "fee932cef8939b0181dafbdf8e24c76cf4ea095d0e96cf4da9d946e897ac3fac",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_selection_consumers",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=2",
+        "--target-api-sub-version=beta3",
+        "--output=tests/fixtures/isa/scoped_selection_consumers/api12-o2.abc",
+        "tests/fixtures/isa/scoped_selection_consumers/source.js"
+      ],
+      "prior_refusal": {
+        "call_reference": {
+          "call": 300,
+          "kind": 1,
+          "placement": 1,
+          "property": 7,
+          "temporary": 4
+        },
+        "causes": [
+          {
+            "domain": "abcd::source::FunctionTreeError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::ExpressionError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallPlanError",
+            "value": 4
+          },
+          {
+            "domain": "abcd::source::CallReferenceError",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::EvaluationKind",
+            "value": 1
+          },
+          {
+            "domain": "abcd::source::TemporaryReason",
+            "value": 4
+          }
+        ],
+        "causes_truncated": false,
+        "class": "unproved",
+        "method": 464,
+        "pc": 727,
+        "reason": "tree_stage",
+        "working_pc": 727
+      }
+    }
+  ]
+}

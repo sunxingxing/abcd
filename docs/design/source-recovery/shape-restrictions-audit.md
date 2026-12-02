@@ -8838,3 +8838,24 @@ receiver proof still apply. The previously materialized argument before a
 callee and the separate catch before an invocation retain their source
 placements. The Home.ets status entry links early and late comparisons,
 ordered nested calls, observable getter effects and absence counterexamples.
+
+### Middle observations in a scoped selection domain (2026-12-02)
+
+A retained intermediate result can interrupt reverse traversal from the tail
+expression while an earlier selected value still has a verified local use.
+The tail walk alone can omit that earlier use, even though the scoped
+continuation owns it. For an ordinary local interval, seed its original
+`InlineUse` consumer within the existing domain. The continuation remains
+the existing candidate and supplies no movement justification on its own.
+The reverse interval proof and the independent forward replay still consume
+each exact use once, account for intervening events, and reject a different
+owner or reordered evaluation. Construction and member reference domains
+keep their own effect checks. There is no extra graph or reanalysis pass.
+
+Pinned API 12 and API 18 O2 modules exercise an observable predicate,
+multiple later selections, direct and closure consumers, and chained
+construction terms. Getter throws, method replacement, receiver identity,
+coercion and result traces exercise the order constraints. The corresponding API 18 O0
+form still has its earlier evaluation ownership refusal. See the
+[MultiDayWeather status](status.md#仓内动态-abc--multidayweather2026-12-02)
+for byte parity, count attribution, and extended compiler controls.

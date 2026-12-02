@@ -286,6 +286,9 @@ class CompiledSources(unittest.TestCase):
  def test_scoped_reference_arguments(self):
   self.check_optional_call_fixture('scoped_reference_arguments')
 
+ def test_scoped_selection_consumers(self):
+  self.check_optional_call_fixture('scoped_selection_consumers')
+
  def test_forward_value_regions(self):
   self.check_optional_call_fixture('forward_value_regions')
 
@@ -433,7 +436,7 @@ class CompiledSources(unittest.TestCase):
       self.assertEqual([''.join(chr(c) for c in child['object_runtime_name_utf16']) for child in members[1:]],expected['names'])
       self.assertEqual([child['object_member_kind'] for child in members[1:]],expected['kinds'])
      out=Path(temporary)/str(i)
-     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source'],check=True,capture_output=True)
+     subprocess.run([BUILD/'abc_structure',abc,out,'--value-source','--debug-artifacts','--workers','8'],check=True,capture_output=True)
      records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
      self.assertEqual(len(records),1);record=records[0]
      if record['source_status']==3 and 'expected_refusal' in fixture:
