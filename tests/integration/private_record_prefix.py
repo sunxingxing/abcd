@@ -475,6 +475,101 @@ console.log(JSON.stringify({observed, events, length: Widget.length}));
             assert observed[0]["observed"] == expected and observed[0]["length"] == 1, observed
 
 
+def check_private_reference_arguments(work):
+    cases = {
+        "single": "api.parse(this.#payload?.data)",
+        "nested": "api.parse(api.parse(this.#payload?.data)?.hps?.msg?.body)",
+        "computed": "api[key](api[key](this.#payload?.[key])?.hps?.msg?.body)",
+        "global": "JSON.parse(JSON.parse(this.#payload?.data)?.hps?.msg?.body)",
+        "brand": "api.parse((#payload in input) ? 11 : 19)",
+        "write": "api.parse((this.#payload = api.source)?.data)",
+    }
+    runner = """import {pathToFileURL} from 'node:url';
+const {default: Widget} = await import(pathToFileURL(process.argv[1]));
+const previousJSON = globalThis.JSON;
+const mode = process.argv[2];
+const rows = [];
+const owned = mode === 'brand' ? new Widget({}, {parse: value => value}) : null;
+for (const payload of [0, 1, 2, 3, 4, 5]) for (const tail of [0, 1, 2, 3, 4])
+for (let fail = 0; fail <= 13; ++fail) for (const mutate of [false, true]) {
+  const events = [];
+  const fault = {};
+  const data = {};
+  const output = {};
+  let observed = 0, read = 0;
+  const encode = value => value === fault ? 'fault' : value === data ? 'data' :
+    value === output ? 'output' : value instanceof TypeError ? 'TypeError' :
+    value === undefined ? 'undefined' : value;
+  const hit = (...event) => { events.push(event); if (++observed === fail) throw fault; };
+  const inner = tail === 0 ? null : tail === 1 ? undefined : {
+    get hps() {
+      hit('hps');
+      return tail === 2 ? null : {get msg() {
+        hit('msg');
+        return tail === 3 ? undefined : {get body() { hit('body'); return data; }};
+      }};
+    }
+  };
+  const api = {get parse() {
+    const ordinal = ++read;
+    hit('get', ordinal);
+    return function(value) {
+      hit('call', ordinal, this === api, encode(value));
+      return ordinal === 2 ? inner : output;
+    };
+  }};
+  const select = () => {
+    hit('payload');
+    if (mutate) Object.defineProperty(api, 'parse', {value() { hit('replacement'); }});
+    return data;
+  };
+  const object = {get data() { return select(); }, get parse() { return select(); }};
+  const input = mode === 'brand' ? [null, undefined, owned, Object.create(owned), {}, new Proxy(owned, {})][payload]
+    : [null, undefined, object, object, false, 0][payload];
+  const key = {[Symbol.toPrimitive]() { hit('key'); return 'parse'; }};
+  if (mode === 'global') globalThis.JSON = api;
+  try { rows.push([events, encode(new Widget(input, api, key).message())]); }
+  finally { globalThis.JSON = previousJSON; }
+}
+console.log(JSON.stringify(rows));
+"""
+    for name, expression in cases.items():
+        original = work / f"private-reference-{name}.mjs"
+        original.write_text(prefix + f"""export default class Widget {{
+  #payload;
+  #message;
+  constructor(input, api, key) {{
+    this.#payload = input;
+    try {{ this.#message = {expression}; }}
+    catch (error) {{ this.#message = error; }}
+  }}
+  message() {{ return this.#message; }}
+}}
+""", encoding="utf-8")
+        for level in (0, 2):
+            target = work / f"private-reference-{name}-{level}"
+            abc = target.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--record-name={name}", f"--output={abc}",
+                            str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(target), "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            records = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"]
+            record, = [row for row in records if row["source_status"] != 2]
+            if name == "write":
+                assert record["source_status"] == 4 and "source" not in record, record
+                assert observe_module(target / record["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
+                continue
+            assert record["source_status"] == 0 and record["source_language"] == "arkts", (name, record)
+            restored = target.with_name(target.name + "-restored").with_suffix(".mjs")
+            restored.write_bytes((target / record["source"]).read_bytes())
+            observed = [subprocess.check_output(
+                ["node", "--input-type=module", "-e", runner, str(module), name], text=True, timeout=20)
+                for module in (original, restored)]
+            assert observed[0] == observed[1], (name, level)
+            assert len(json.loads(observed[0])) == 6 * 5 * 14 * 2
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
@@ -482,6 +577,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_native_private_fields(work)
     check_private_member_family(work)
     check_private_constructor_defaults(work)
+    check_private_reference_arguments(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")

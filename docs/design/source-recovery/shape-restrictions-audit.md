@@ -8666,3 +8666,31 @@ source coverage checks still validate the actual owner and native syntax.
 The fixture matrix distinguishes ordinary and computed defaults on another
 object, a mixed receiver, a receiver observer, a field getter, and an inert
 default with an independently effectful initializer.
+
+
+### Bound private observations in phased argument prefixes (2026-12-02)
+
+`OperandSelections::Prefix` failed to classify a bound private observation
+before it could verify the original reads of a nested member Reference.
+`DescribeEvaluation` already distinguishes private field reads, brand tests,
+writes and definitions. The selected argument prefix now consumes that fact
+alongside the corridor's existing classification. The narrower placement
+leaves root selection for other corridor users unchanged. The initial shared
+corridor change shifted generated local and catch names in an already
+complete straight-line private class.
+
+The same prefix accounting checks both reads and brand tests when they have
+one enclosed use, match the original catch dispatch and preserve the earlier
+operand order. The evaluation and source consumers still check the class and
+private ordinal, the receiver, and the exact owned operation. Writes and
+definitions retain their own storage obligations.
+
+The `private_record_prefix_source_test` cases check single or nested arguments,
+named or computed members, module-global or formal receivers, private brand
+tests and a private write requiring storage ownership. The baseline refuses the
+five positive forms at both optimization levels. The SDK-compiled cases use paired Node observations of member lookup order,
+receiver, short-circuit and exception identity. Separate Ark replays cover
+brand checks and member lookup order using byte-identical fixture output.
+A straight-line private member and ordinary input shapes provide unchanged
+controls. The direct private member callee and a private write requiring
+independent cross-phase storage remain outside this evidence.
