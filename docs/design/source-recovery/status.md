@@ -82,8 +82,9 @@
   证明、合流和异常负载不借用该诊断作准入。诊断随整条拒绝及部分成员
   缺口回执传出，无新增构图或求解。
 - 真实导出入口 13619399 在 PC 135 和 139 分别将新数组写入槽 4 和槽 2。
-  在该导出记录声明的 17 个方法中，这是两个槽各自唯一的写点。还需核对
-  跨记录创建的写入归属，及初始化前调用的边界。该导出模块请求
+  从记录声明的 17 个方法出发，复用文件创建索引核对全部 16 处函数创建，
+  目标均在该记录内，无开放的对象或类方法目标。对这组方法枚举模块写入，
+  这两处是两个槽各自唯一的 ABC 写点。导出模块请求
   `libperfsupport.so`。固定运行时的原生加载会调用宿主代码，N-API 可同步
   启动尚未执行的模块，只有 ABC 文件内无环不足以证明导入已初始化。
 - 已通过 HDC 取得手机安装的微信 8.0.23.37 的入口 HAP 和原生库。
@@ -103,7 +104,15 @@
   一致。只将 setter 的写入操作数替换为 `Hole` 后，守卫抛 `ReferenceError`，
   无守卫的属性访问抛 `TypeError`。八次运行中仅改变夹具的一个写入操作数、
   读取守卫与校验和。此对照约束导入证明需核对该槽的后续写入。它复现的是
-  独立夹具中的行为，微信的后续写入仍按实际字节码证据继续核对。
+  独立夹具中的行为。微信的普通 ABC 写点已有上述闭合证据，写槽前在宿主
+  路径上的初始化顺序仍需独立证明。
+- 导出记录 `Support` 本身重现独立拒绝。方法 13619312 的 PC 165 创建
+  13619457，方法记录同时带 `BaseConstructor` 和 Sendable 标志，
+  `CreationTreeContext` 报 `kKind`。单方法读取可准备 28 个操作，无普通
+  外层捕获。API 24 的 O0/O2 在普通声明、async 声明和含 rest 参数的嵌套
+  函数中复现同一拒绝，六份只去掉 `"use sendable"` 的对照均完整。固定
+  `RuntimeDefinefunc` 给 Sendable 分支分配共享函数、空词法环境及 Sendable
+  模块，独立于普通创建的三个前提。源码修复需保留指令并核对这些边界。
 - 基线 `957f873e` 的同配置全文件 8 worker 前后复验中，680 份旧源码
   逐字节一致，所有记录状态和阶段调用计数一致，仅上述 11 条增加来源。
   峰值 RSS 259,162,112 → 262,422,528 字节。7 项定向 CTest 通过。
@@ -112,6 +121,9 @@
 
 [逐条对照](../../../artifacts/decompile/f1568-tdz/comparison.json) ·
 [导出者方法写点](../../../artifacts/decompile/f1568-tdz/exporter-methods-13618901.json) ·
+[创建归属与写点普查](../../../artifacts/decompile/f1568-tdz/support-slot-writes.tsv) ·
+[Sendable 函数夹具对照](../../../artifacts/decompile/f1568-tdz/sendable-function-fixtures.json) ·
+[导出者独立失败](../../../artifacts/decompile/f1568-tdz/support-13619399-record-source.json) ·
 [安装包与原生初始化证据](../../../artifacts/decompile/f1568-tdz/device-native-assessment.md) ·
 [Ark 执行对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json) ·
 [Ark 后续写入对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-late-store-matrix.json) ·

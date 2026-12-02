@@ -185,6 +185,18 @@ close the reachable writers for the importer and check their stored domains.
 See the [late-write traces](../../../artifacts/decompile/f1568-tdz/ark-tdz-late-store-matrix.json)
 and [replay driver](../../../artifacts/decompile/f1568-tdz/replay-ark-tdz-late-store.py).
 
+For a file-local writer census, the current frame's function chooses the
+module for a store. A method's physical record alone therefore cannot close
+the owner set. A focused check of one exporter borrowed the file's existing
+creation occurrence index and followed all its function targets. All 16
+targets remained within the exporter's 17 declared methods. No class or open
+literal target appeared, and the only writes to the two relevant slots were
+directly preceded by fresh array allocations in the entry. Including the
+Sendable child in the census is conservative. Its runtime uses an empty
+lexical environment and a Sendable module, and its body contains no store
+to either slot. This leaves the host entry order as a separate obligation.
+See the [writer census](../../../artifacts/decompile/f1568-tdz/support-slot-writes.tsv).
+
 The mutable result records working revisions and lives under `FileFunction`'s
 file/method/record identity. It cannot be reused after graph mutation or passed
 to the printer as a certificate. Standalone resolver callers must establish
