@@ -291,6 +291,8 @@ std::variant<ClassPrivateInstallation, ClassInitializerError> ClassPrivateInstal
     result.creation_ = request.creation;
     result.store_ = request.initializer_store;
     result.installation_ = request.installation;
+    result.constructor_ = request.signature.ConstructorMethod();
+    result.constructor_initializer_ = request.signature.Initializer();
     result.work_ = checked.Work();
     return result;
   } catch (TreeStructureError error) {

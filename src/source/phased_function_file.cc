@@ -146,7 +146,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     InputCaptureMode mode, const ParentModuleInput* parent_modules, const InheritedModuleInput* inherited,
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableClassSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
-    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields) {
+    std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
+    const ClassPrivateInstallation* private_class) {
   try {
     auto left = budget;
     const auto admit = [&](std::size_t count, std::size_t width = 1) {
@@ -193,6 +194,12 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     std::vector<analysis::YieldSite> yields;
     std::optional<abc::CodeOffset> generator_method_entry;
     const auto* class_method = context.ClassContext();
+    if (private_class && class_method && class_method->Constructor()) {
+      const auto* proven = private_class->ConstructorInitializer(method.offset);
+      Require(proven && context.Callable() == CallableKind::kBaseConstructor &&
+          class_method->InstanceInitializer() == proven->slot &&
+          ApplyBaseInstanceInitialization(body, *proven), Error::kInitializer);
+    }
     const bool native_generator = IsGeneratorCallable(context.Callable());
     // A class buffer's ordinary function remains an ordinary public callable.
     // Its explicitly allocated generator can be normalized independently.

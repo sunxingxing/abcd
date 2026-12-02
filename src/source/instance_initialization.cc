@@ -397,17 +397,19 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
   for (const auto call : calls) { Erase(code[call - 1]); Erase(code[call]); }
   return calls.size();
 }
-std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
+std::variant<BaseInitializationCall, InstanceInitializationError> ProveBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget, abc::ProfileId profile) {
+    analysis::SemanticBudget budget, abc::ProfileId profile, BaseInitializationPrefix policy) {
   using namespace analysis;
+  const bool allow_private_order = policy == BaseInitializationPrefix::kUnobservedReceiver;
   if (!frame.this_value || frame.this_value->value >= frame.registers) return Error::kReceiver;
   const auto& code = body.instructions;
+  enum class Receiver : std::uint8_t { kOther, kEntry, kMixed };
   struct Value {
     ValueKinds kinds = ValueKinds::Unknown();
-    bool receiver = false;
+    Receiver receiver = Receiver::kOther;
     Value Join(const Value& other) const {
-      return {kinds.Join(other.kinds), receiver && other.receiver};
+      return {kinds.Join(other.kinds), receiver == other.receiver ? receiver : Receiver::kMixed};
     }
   };
   struct RegisterFact { Value all_paths, path; std::size_t segment = 0; };
@@ -422,7 +424,8 @@ std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitializ
     std::uint64_t depth = 0, index = 0;
     for (; at < code.size(); ++at) {
       check.Step();
-      if (LexicalLoad(code[at].decoded, depth, index)) break;
+      if (LexicalLoad(code[at].decoded, depth, index) &&
+          (!allow_private_order || (depth == 0 && index == slot.value))) break;
     }
     if (at + 2 >= code.size() || depth != 0 || index != slot.value) return Error::kLoad;
     const auto& call = code[at + 1].decoded;
@@ -435,7 +438,7 @@ std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitializ
     std::vector<RegisterFact> registers;
     if (at) {
       check.Size(registers, frame.registers);
-      registers[frame.this_value->value].all_paths = {ValueKinds::Defined(), true};
+      registers[frame.this_value->value].all_paths = {ValueKinds::Defined(), Receiver::kEntry};
     }
     std::vector<Arrival> arrivals;
     std::optional<Value> accumulator = Value{};
@@ -464,10 +467,59 @@ std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitializ
       return {};
     };
 
-    // Reordering initialization would expose newly created fields if any
-    // prefix path ran user code, threw, looped, or skipped the initializer.
+    const auto write = [&](const ScalarSlot& destination, Value value) {
+      if (const auto* reg = std::get_if<abc::RegisterId>(&destination)) {
+        auto& fact = registers[reg->value];
+        fact.path = value;
+        fact.segment = segment;
+        fact.all_paths = bypassed ? fact.all_paths.Join(value) : value;
+      } else {
+        accumulator = value;
+      }
+    };
+    const auto observation_free = [&](const SemanticInstruction& instruction) {
+      const auto& effects = instruction.effects;
+      const auto language = effects.normal | effects.before_throw;
+      constexpr auto boundary = LanguageEffect::kHeapWrite | LanguageEffect::kModuleWrite |
+          LanguageEffect::kEnvironmentRead | LanguageEffect::kEnvironmentWrite |
+          LanguageEffect::kArgumentsRead | LanguageEffect::kSuspension |
+          LanguageEffect::kDebugger | LanguageEffect::kConcurrentNotification;
+      if ((static_cast<std::uint16_t>(language) & static_cast<std::uint16_t>(boundary)) != 0)
+        return false;
+      const auto& operation = instruction.operation;
+      if (std::holds_alternative<ThisProperty>(operation)) return false;
+      const auto super_lookup = std::visit([](const auto& op) {
+        if constexpr (requires { op.lookup == PropertyLookup::kSuper; })
+          return op.lookup == PropertyLookup::kSuper;
+        else
+          return false;
+      }, operation);
+      if (super_lookup || effects.exceptional == ExceptionalCompletion::kAlwaysThrow)
+        return false;
+      const auto& access = effects.normal_registers;
+      for (std::size_t i = 0; i < access.read_count; ++i) {
+        check.Step();
+        if (read(std::visit([](auto slot) -> ScalarValue { return slot; }, access.reads[i])).receiver != Receiver::kOther)
+          return false;
+      }
+      if (access.range) {
+        const auto [first, count] = *access.range;
+        for (std::uint32_t r = first.value; r < first.value + count; ++r) {
+          check.Step();
+          if (read(abc::RegisterId{r}).receiver != Receiver::kOther) return false;
+        }
+      }
+      if (access.write) write(*access.write, {});
+      return true;
+    };
+
     // A forward join borrows decoded target PCs. Keep only shared register
     // facts and the current straight-line writes, with no per-edge frame copy.
+    // For a private-field caller, effects can remain in the constructor only
+    // while they cannot observe its newly allocated receiver. Environment
+    // observers and implicit receiver operations carry authority outside the
+    // ordinary register reads, so a receiver-use census alone cannot admit them.
+    bool needs_private_field_order = false;
     const auto end = code.begin() + at + 1;
     for (std::size_t i = 0; i < at; ++i) {
       check.Step();
@@ -504,36 +556,46 @@ std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitializ
         continue;
       }
       const auto* assignment = std::get_if<ScalarAssignment>(&op);
-      if (!assignment) return Error::kPrefix;
-      Value value;
-      if (pure) {
+      if (allow_private_order && std::holds_alternative<FrameThisLoad>(op)) {
+        const auto receiver = read(*frame.this_value);
+        if (receiver.receiver != Receiver::kEntry) return Error::kReceiver;
+        accumulator = receiver;
+        continue;
+      }
+      if (assignment && pure) {
+        Value value;
         if (const auto* scalar = std::get_if<ScalarValue>(&assignment->expression)) value = read(*scalar);
-      } else {
-        const auto* unary = std::get_if<UnaryExpression>(&assignment->expression);
-        if (!unary) return Error::kPrefix;
-        const auto kind = read(unary->input).kinds;
-        switch (detail::DescribeScalarValue(*assignment).kind) {
-          case detail::ValueRuleKind::kNegate: value.kinds = detail::NegatedNumber(kind); break;
-          case detail::ValueRuleKind::kLegacyNegate: value.kinds = detail::LegacyNegatedNumber(kind); break;
-          default: return Error::kPrefix;
+        write(assignment->destination, value);
+        continue;
+      }
+      if (assignment) {
+        if (const auto* unary = std::get_if<UnaryExpression>(&assignment->expression)) {
+          const auto kind = read(unary->input).kinds;
+          Value numeric;
+          switch (detail::DescribeScalarValue(*assignment).kind) {
+            case detail::ValueRuleKind::kNegate: numeric.kinds = detail::NegatedNumber(kind); break;
+            case detail::ValueRuleKind::kLegacyNegate: numeric.kinds = detail::LegacyNegatedNumber(kind); break;
+            default: break;
+          }
+          if (numeric.kinds.IsNumber()) {
+            write(assignment->destination, numeric);
+            continue;
+          }
         }
-        if (!value.kinds.IsNumber()) return Error::kPrefix;
       }
-      if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
-        auto& fact = registers[reg->value];
-        fact.path = value;
-        fact.segment = segment;
-        fact.all_paths = bypassed ? fact.all_paths.Join(value) : value;
-      } else {
-        accumulator = value;
-      }
+      if (!allow_private_order || pure ||
+          abc::GetControlTransfer(code[i].decoded.opcode) != abc::ControlTransfer::kFallthrough ||
+          !observation_free(*semantic))
+        return Error::kPrefix;
+      needs_private_field_order = true;
     }
 
     join(at);
     if (!accumulator || bypassed) return Error::kReentry;
     if (at) {
       const auto& fact = registers[receiver.raw_bits];
-      if (!(fact.segment == segment ? fact.path : fact.all_paths).receiver) return Error::kReceiver;
+      if ((fact.segment == segment ? fact.path : fact.all_paths).receiver != Receiver::kEntry)
+        return Error::kReceiver;
     } else if (receiver.raw_bits != frame.this_value->value) {
       return Error::kReceiver;
     }
@@ -553,7 +615,7 @@ std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitializ
       if (handler.offset.value <= call_pc) return Error::kReentry;
     }
     if (const auto error = CheckInitializerResultUses(body, std::array{at + 1}, check)) return *error;
-    return at + 1;
+    return BaseInitializationCall{at + 1, code[at + 1].offset, slot, needs_private_field_order};
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
   } catch (const std::bad_alloc&) {
@@ -563,6 +625,14 @@ std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitializ
   }
 }
 
+std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
+    const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
+    analysis::SemanticBudget budget, abc::ProfileId profile) {
+  const auto proof = ProveBaseInstanceInitialization(body, frame, slot, budget, profile,
+      BaseInitializationPrefix::kInert);
+  if (const auto* call = std::get_if<BaseInitializationCall>(&proof)) return call->instruction;
+  return std::get<InstanceInitializationError>(proof);
+}
 std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
     abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
     analysis::SemanticBudget budget, abc::ProfileId profile) {
@@ -570,6 +640,16 @@ std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitializa
   if (const auto* at = std::get_if<std::size_t>(&position); at && !ApplyBaseInstanceInitialization(body, *at))
     return Error::kCall;
   return position;
+}
+bool ApplyBaseInstanceInitialization(abc::MethodBody& body, const BaseInitializationCall& proof) {
+  const auto call = proof.instruction;
+  if (!call || call >= body.instructions.size()) return false;
+  const auto& original = body.instructions[call];
+  std::uint64_t depth = 0, slot = 0;
+  return original.offset == proof.pc &&
+      original.decoded.opcode == abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 &&
+      LexicalLoad(body.instructions[call - 1].decoded, depth, slot) &&
+      depth == 0 && slot == proof.slot.value && ApplyBaseInstanceInitialization(body, call);
 }
 bool ApplyBaseInstanceInitialization(abc::MethodBody& body, std::size_t call) {
   if (!call || call >= body.instructions.size()) return false;

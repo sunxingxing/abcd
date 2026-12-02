@@ -401,12 +401,87 @@ console.log(JSON.stringify([
             assert json.loads(observed) == [17, True, False, 29, "TypeError"], (path, observed)
 
 
+def check_private_constructor_defaults(work):
+    cases = {
+        "earlier_default": ("probe.fallback", "-7", True),
+        "computed_default": ("probe[probe.key]", "-7", True),
+        "pure_default": ("11", "globalThis.fixtureField", True),
+        "receiver_default": ("this.fallback", "-7", False),
+        "mixed_receiver": ("(probe.choose ? this : probe).fallback", "-7", False),
+        "effectful_field": ("probe.fallback", "globalThis.fixtureField", False),
+    }
+    runner = """import {pathToFileURL} from 'node:url';
+const {default: Widget} = await import(pathToFileURL(process.argv[1]));
+const events = [];
+const defaultError = {};
+const bodyError = {};
+let fail = false;
+const fallback = () => {
+  events.push('default');
+  if (fail) throw defaultError;
+  return 11;
+};
+Object.defineProperty(globalThis, 'fixtureField', {get() { events.push('field'); return -7; }});
+const probe = {get key() { events.push('key'); return 'fallback'; }, get fallback() { return fallback(); }};
+function construct(args) {
+  try {
+    const value = Reflect.construct(Widget, [probe, ...args]);
+    const result = value.read();
+    return result === bodyError ? 'body' : result;
+  } catch (error) { return error === defaultError ? 'default' : error.name; }
+}
+const cases = [[], [undefined], [19], [null],
+  [{valueOf() { events.push('coerce'); throw bodyError; }}]];
+const observed = cases.map(construct);
+fail = true;
+observed.push(construct([]), construct([undefined]), construct([19]));
+console.log(JSON.stringify({observed, events, length: Widget.length}));
+"""
+    for name, (default, field, supported) in cases.items():
+        original = work / f"default-order-{name}.mjs"
+        original.write_text(prefix + f"""export default class Widget {{
+  #secret = {field};
+  constructor(probe, value = {default}) {{
+    try {{ this.#secret += value; }}
+    catch (error) {{ this.#secret = error; }}
+  }}
+  read() {{ return this.#secret; }}
+}}
+""", encoding="utf-8")
+        for level in (0, 2):
+            output = work / f"default-order-{name}-{level}"
+            abc = output.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--record-name={name}", f"--output={abc}",
+                            str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            records = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"]
+            record, = [row for row in records if row["source_status"] != 2]
+            if not supported:
+                assert record["source_status"] == 4 and "source" not in record, record
+                assert observe_module(output / record["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
+                continue
+            assert record["source_status"] == 0 and record["source_language"] == "arkts", (name, record)
+            restored = output.with_name(output.name + "-restored").with_suffix(".mjs")
+            restored.write_bytes((output / record["source"]).read_bytes())
+            observed = [json.loads(subprocess.check_output(
+                ["node", "--input-type=module", "-e", runner, str(module)], text=True, timeout=20))
+                for module in (original, restored)]
+            assert observed[0] == observed[1], (name, level, observed)
+            expected = [4, 4, 12, -7, "body", "default", "default", 12]
+            if name == "pure_default":
+                expected[5:7] = [4, 4]
+            assert observed[0]["observed"] == expected and observed[0]["length"] == 1, observed
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
     check_entry_installations(work)
     check_native_private_fields(work)
     check_private_member_family(work)
+    check_private_constructor_defaults(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")

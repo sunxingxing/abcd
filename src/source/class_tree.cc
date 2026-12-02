@@ -1,3 +1,4 @@
+#include "effect_order.h"
 #include "class_tree.h"
 
 #include <algorithm>
@@ -937,6 +938,32 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         if (op.life == analysis::ValueLife::kLive && super_lookup) throw ClassTreeFailure{Error::kCreation};
       }
     };
+    // The certified base prefix can move across only those field effects
+    // which are confined to defining these own private fields on the fresh
+    // ordinary instance. Raw operand/call and native field coverage are
+    // checked independently. VM resource failures are excluded by the
+    // source contract, but coercion, heap observations and user code are not.
+    const auto check_private_field_order = [&](const analysis::ValueProgram& graph) {
+      const auto* call = private_class ? private_class->ConstructorInitializer(tree.creation.target) : nullptr;
+      if (!call || !call->needs_private_field_order) return;
+      using namespace analysis;
+      for (const auto& effect : graph.ops) {
+        step(1);
+        if (!HasOrderedEffect(effect)) continue;
+        if (const auto* field = std::get_if<ValuePrivateField>(&effect.operation);
+            field && field->action == PrivateFieldAction::kDefine) continue;
+        const auto* unary = std::get_if<ValueUnary>(&effect.operation);
+        if (unary && effect.use_count == 1 && effect.first_use.value < graph.uses.size()) {
+          const auto& input = graph.uses[effect.first_use.value].operand;
+          if (NumberEvaluation(graph, input) &&
+              (unary->op == UnaryOperator::kNegate ||
+               (unary->op == UnaryOperator::kLegacyNegate &&
+                LegacyNegationEvaluation(graph, input, ArithmeticSemantics::kPinnedRuntime))))
+            continue;
+        }
+        throw ClassTreeFailure{ClassInitializerReadFailure{ClassInitializerError::kFlow}};
+      }
+    };
     // A stored instance initializer this creation owns is printed as native
     // fields or the class is refused; it is never silently dropped.
     step(2 * (std::bit_width(creator.Instances().size()) + 1));
@@ -963,6 +990,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       admit(body.context.AllocatedBytes(), 1);
       step(body.Work());
       check_instance_home(instance, body.function.values.graph);
+      check_private_field_order(body.function.values.graph);
       std::optional<CaptureCells> captures;
       auto built = build_fields(body, captures);
       tree.instance_fields = ClassInstanceFields{instance, std::move(body.context), std::move(built.tree),

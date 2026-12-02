@@ -30,7 +30,8 @@ class PrivateClassSignature {
   abc::MethodPosition Constructor() const { return constructor_; }
   const abc::FrameLayout& Frame() const { return frame_; }
   const analysis::ClassCreation& Creation() const { return creation_; }
-  std::size_t InitializerCall() const { return call_; }
+  abc::EntityOffset ConstructorMethod() const { return target_; }
+  const BaseInitializationCall& Initializer() const { return call_; }
   bool Matches(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset constructor) const {
     return identity_ == identity && creator_ == creator && target_ == constructor;
   }
@@ -43,7 +44,7 @@ class PrivateClassSignature {
   abc::MethodPosition constructor_;
   analysis::ClassCreation creation_;
   abc::FrameLayout frame_;
-  std::size_t call_;
+  BaseInitializationCall call_;
 };
 struct RecordPrefixGap {
   abc::CodeOffset begin;
@@ -109,7 +110,8 @@ enum class FunctionBodyMode : std::uint8_t {
     const InheritedModuleInput* inherited = nullptr, const abc::MethodLookup* lookup = nullptr,
     std::uint32_t instruction_count_hint = 0,
     std::span<const analysis::PrivateFieldSite> private_fields = {},
-    PrivateEntryAttempt* private_entry = nullptr);
+    PrivateEntryAttempt* private_entry = nullptr,
+    const ClassPrivateInstallation* private_class = nullptr);
 // A complete cleanup entry may pass these original class installation
 // identities to evaluation. Ownership and effect placement are checked by the
 // common class projection. No proof is minted for a truncated entry.
