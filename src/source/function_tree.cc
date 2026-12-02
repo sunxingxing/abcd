@@ -2062,12 +2062,13 @@ class TreeBuilder {
     // Select a representation from the common evaluation placements. Statement
     // roots and lexical declarations retain their conditional statement scope.
     // No opcode/layout admission; expression/anchor placement stays shared.
+    const bool has_array_pattern = exceptions_ && !exceptions_->input.flow.patterns.empty();
     const auto* part = &root;
     while (part->decision) {
       Step(); auto next = part->decision->evaluate;
       const auto predicate = part->decision->predicate.value_or(next);
       if (part->decision->declaration) return true;
-      if (exceptions_ && part->decision->prefix == DecisionPrefix::kLinear) {
+      if (exceptions_ && part->decision->prefix == DecisionPrefix::kLinear && !has_array_pattern) {
         part = &control_.nodes[predicate.value];
         continue;
       }
@@ -2077,6 +2078,20 @@ class TreeBuilder {
         const auto& node = control_.nodes[next.value];
         if (exceptions_) {
           if (next == predicate) break;
+          if (has_array_pattern) {
+            // Destructuring owns a statement surface across its certified
+            // acquisition, element reads and close. A comma prefix cannot
+            // publish any one of those private operations.
+            const auto& block = DecisionBlock(node);
+            for (std::uint32_t i = 0; i < block.op_count; ++i) {
+              Step();
+              const auto operation = block.first_op.value + i;
+              const auto expression = forest_.operations[operation];
+              if (evaluation_.operations[operation].kind == EvaluationKind::kRoot &&
+                  expression && std::holds_alternative<ArrayPatternExpr>(
+                      tree_.expressions[expression->value].expression)) return true;
+            }
+          }
           RequireDecisionContinuation(node);
           next = *node.next;
           continue;
