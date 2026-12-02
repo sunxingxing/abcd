@@ -8,7 +8,11 @@ const root = mkdtempSync(join(build, 'abcd-scoped-predicates-'));
 const left = '(host.enabled ? (!host.primary || host.primary.setting === undefined || host.primary.setting) : flag.first)';
 const right = "(flag.second && (host.parameters.options.policy === undefined || host.parameters.options.policy || host.parameters.options.policy === 'allow'))";
 const compound = `${left} && host.override && ${right} ? options.first : options.second`;
+const savedCalls = "host.enabled && (flag.first || options.test(host.a ?? '') || options.test(host.b ?? ''))";
 const cases = [
+  {label: 'selected-call-suffix', input: "host.enabled && (flag.first || options.test(host.a ?? ''))", suffix: true},
+  {label: 'selected-call-suffix-chain', input: savedCalls, suffix: true},
+  {label: 'literal-call-suffix-chain', input: "host.enabled && (flag.first || ['all','self'].includes(host.a ?? '') || ['all','self'].includes(host.b ?? ''))", suffix: true},
   {label: 'nested-or', input: 'host.a ? host.b || host.c || host.d : flag.first'},
   {label: 'nested-comparison', input: 'host.a ? !host.b || host.c === undefined || host.d : flag.first'},
   {label: 'scoped-compound', input: compound, mayRefuse: [0]},
@@ -64,7 +68,17 @@ function observe(run, fixture, state, fault) {
   property(flag, 'second', constant(state % 4 !== 0), 'flag.second');
   property(options, 'first', constant('chosen-first'), 'options.first');
   property(options, 'second', constant('chosen-second'), 'options.second');
-  property(host, 'a', constant(state % 3 ? value(0, 4) : null));
+  property(options, 'test', () => function (input) {
+    event('inner-call');
+    trace.push(this === options, input);
+    return state % 7 === 0 || input === 'yes';
+  }, 'inner-get');
+  property(host, 'a', () => {
+    if (fault === 'replace-inner') {
+      Object.defineProperty(options, 'test', {value() { event('replacement-call'); return 'replacement'; }});
+    }
+    return state % 3 ? value(0, 4) : null;
+  });
   property(host, 'b', constant(value(0, 2)));
   property(host, 'c', constant(value(0, 3)));
   property(host, 'd', constant(value(0, 1)));
@@ -86,7 +100,7 @@ try {
       const label = `${fixture.label}-O${level}`;
       const abc = join(root, label + '.abc');
       const output = join(root, label);
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${fixture.suffix ? 18 : 12}`,
         `--opt-level=${level}`, `--output=${abc}`, file]);
       execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8', '--value-source']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
@@ -102,7 +116,7 @@ try {
       execFileSync(process.execPath, ['--check', path]);
       const recovered = (await import(pathToFileURL(path))).run;
       for (let state = 0; state < 48; state++) {
-        for (const fault of faults) {
+        for (const fault of fixture.suffix ? [...faults, 'inner-get', 'inner-call', 'replace-inner'] : faults) {
           assert.deepEqual(observe(recovered, fixture, state, fault), observe(original, fixture, state, fault),
             `${label}/${state}/${fault}`);
           comparisons++;

@@ -3,6 +3,7 @@
 #include "../../../src/source/tree_checks.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <algorithm>
+#include <string_view>
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
@@ -103,8 +104,44 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
   test::Check(rejected);
   std::cout<<"roots="<<count<<" copies="<<copies<<" split="<<split<<" reverse="<<backwards<<" final_write="<<final_write<<" work="<<budget.Work()<<" bytes="<<budget.Bytes()<<'\n';
 }
+std::uint64_t CheckSuffix(unsigned count, bool reverse) {
+  const auto graph = Graph(count, 0, false, reverse, false);
+  const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
+  std::optional<EdgeId> entry;
+  std::optional<OpId> root;
+  for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+    const auto& op = graph.ops[i];
+    if (std::holds_alternative<ValueBranch>(op.operation))
+      entry = EdgeId{graph.blocks[op.block.value].first_edge.value + 1};
+    if (std::holds_alternative<ValueInvoke>(op.operation) && plan.operations[i].kind == EvaluationKind::kPhiInput)
+      root = OpId{i};
+  }
+  test::Check(entry && root);
+  const auto tail = graph.ops[root->value].block;
+  TreeCheckBudget budget({});
+  SelectionArmCoverage coverage(graph, plan, {}, budget);
+  // The final call yields the phi input. Earlier writes in the same arm
+  // are sibling effects, so one call cannot own all continuation events.
+  const auto unindexed = budget.ActiveBytes();
+  test::Check(!coverage.CoversSuffix(*entry, tail, *root, {}));
+  test::Check(budget.ActiveBytes() > unindexed);
+  const auto indexed_work = budget.Work();
+  const auto indexed_bytes = budget.Bytes();
+  test::Check(!coverage.CoversSuffix(*entry, tail, *root, {}));
+  test::Check(budget.Bytes() == indexed_bytes);
+  std::cout << "suffix_roots=" << count << " reverse=" << reverse
+            << " index_work=" << indexed_work << " index_bytes=" << indexed_bytes
+            << " repeat_work=" << budget.Work() - indexed_work << '\n';
+  return budget.Work() - indexed_work;
 }
-int main(){
+}
+int main(int argc, char** argv){
+  if (argc == 2 && std::string_view(argv[1]) == "--suffix") {
+    const auto query_work = CheckSuffix(2, false);
+    for (const unsigned count : {200u, 201u, 400u, 800u})
+      for (const bool reverse : {false, true}) test::Check(CheckSuffix(count, reverse) == query_work);
+    return 0;
+  }
   for(bool split:{false,true})for(bool reverse:{false,true})Check(2,1,split,reverse,false);
   for(unsigned count:{1u,200u,201u,400u,800u})for(bool split:{false,true})for(bool reverse:{false,true})Check(count,0,split,reverse);
   for(unsigned copies:{1u,200u,201u})for(bool split:{false,true})for(bool reverse:{false,true})Check(2,copies,split,reverse);
