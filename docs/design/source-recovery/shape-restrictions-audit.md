@@ -8547,3 +8547,16 @@ evaluation order and exact operand ownership. An unrelated normal entry
 fails the census and an exceptional edge cannot supply a native arm.
 See the SharedDaysFormView evidence and compiled behavior regressions
 in short_circuit_reference_prefix.mjs.
+
+### Forwarded handlers on a close path with live catch storage (2026-12-02)
+
+A handler with an exact same-payload rethrow can still own the only
+source placement of a live catch snapshot. Forwarding into an entered
+qualified close preserves the physical handler when its retained storage
+can reach a later visible catch with varying inputs. The existing
+completion order supplies the route and the existing varying-phi and
+protected-range checks own the retention decision. A close with only
+private protocol state and an observer of the exception payload can
+still erase the transparent handler. No new graph or completion solve
+is needed. The iterator close transport suite covers isolated and nested
+forwarders, multiple throwing entries, close ordering and live state.
