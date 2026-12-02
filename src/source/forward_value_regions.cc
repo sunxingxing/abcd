@@ -531,33 +531,50 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   return Publish(view, std::move(proof), outer, members, quota, false);
 }
 
-std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram& graph, ControlQuota& quota) {
-  const ControlGraphView view(graph);
+static std::vector<std::uint8_t> IndexForwardValueJoins(ControlGraphView view,
+    std::span<const analysis::ValueDefinition> values, ControlQuota& quota) {
   std::vector<std::uint8_t> joins;
-  for (const auto& value : graph.values) {
+  for (const auto& value : values) {
     quota.Work();
     if (value.life != analysis::ValueLife::kLive) continue;
     if (const auto* phi = std::get_if<analysis::PhiDefinition>(&value.origin)) {
       if (joins.empty()) quota.Size(joins, view.NodeCount());
+      Require(phi->block.value < joins.size());
       joins[phi->block.value] = 1;
     }
   }
+  return joins;
+}
+std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram& graph, ControlQuota& quota) {
+  const ControlGraphView view(graph);
+  const auto joins = IndexForwardValueJoins(view, graph.values, quota);
   if (joins.empty()) return {};
   const ControlNodeId entry{0};
   return BuildRegions(view, joins, {&entry, 1}, {}, quota);
 }
 ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, ControlQuota& quota) {
+  return BuildScopedForwardControl(view, entries, transfers, quota, std::nullopt);
+}
+ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
+    std::span<const NestedForwardTransfer> transfers, ControlQuota& quota,
+    std::optional<std::span<const analysis::ValueDefinition>> normal_values) {
+  const auto joins = normal_values ? IndexForwardValueJoins(view, *normal_values, quota) : std::vector<std::uint8_t>{};
+  // The normal ControlPlan owner verifies its final mapped layout. Keep an
+  // immediate projected replay where callers already depend on it.
+  const bool verify_projection = !normal_values || !transfers.empty();
   try {
-    if (auto structured = BuildRegions(view, {}, entries, transfers, quota)) {
-      VerifyScopedForwardControl(view, entries, transfers, *structured, quota);
-      return std::move(*structured);
+    if (!normal_values || !joins.empty()) {
+      if (auto structured = BuildRegions(view, joins, entries, transfers, quota)) {
+        if (verify_projection) VerifyScopedForwardControl(view, entries, transfers, *structured, quota);
+        return std::move(*structured);
+      }
     }
   } catch (ControlError error) {
     if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
   }
   auto forward = BuildForwardControlView(view, entries, quota, transfers);
-  VerifyForwardControlView(view, entries, forward, quota, transfers);
+  if (verify_projection) VerifyForwardControlView(view, entries, forward, quota, transfers);
   return forward;
 }
 ForwardValueAnchor ValueRegionAnchor(const ForwardRegions& forward, ForwardScopeId scope) {

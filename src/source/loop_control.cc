@@ -21,7 +21,8 @@ class LoopControlBuilder {
       : graph_(graph), roots_(roots), forest_(std::move(forest)), quota_(quota), transfers_(transfers),
         constraints_(constraints) {}
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
-                    ControlFallback fallback = ControlFallback::kNone) {
+                    ControlFallback fallback = ControlFallback::kNone,
+                    std::optional<std::span<const analysis::ValueDefinition>> normal_values = {}) {
     forward = forward || !transfers_.empty();
     ResolveLoopExits(backedges);
     Units(forward);
@@ -29,11 +30,10 @@ class LoopControlBuilder {
       if(forward) {
         const auto roots=ForwardEntries();
         const auto transfers = ForwardTransfers();
-        if (graph_.Kind() == ControlViewKind::kProjection)
-          return BuildScopedForwardControl(View(), roots, transfers, quota_);
-        auto projected = BuildForwardControlView(View(), roots, quota_, transfers);
-        if (!transfers.empty()) VerifyForwardControlView(View(), roots, projected, quota_, transfers);
-        return projected;
+        // Preserve closed decisions in this loop projection before a forward
+        // label can split their expression-valued arms. Original value joins
+        // are still at their original block IDs in normal flow.
+        return BuildScopedForwardControl(View(), roots, transfers, quota_, normal_values);
       }
       try { return BuildControlSkeleton(ControlGraphView{ControlProjection{
           graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, quota_); }
@@ -685,7 +685,7 @@ ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph, Control
   const ScopedControlEntry root{entry, {}};
   quota.Admit(1, sizeof(LoopControlBuilder));
   return LoopControlBuilder(view, {&root, 1}, {std::move(forest.loops), std::move(forest.owners)}, quota)
-      .Build(true, forest.backedges);
+      .Build(true, forest.backedges, ControlFallback::kNone, std::span{graph.values});
 }
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan, ControlQuota& quota) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
