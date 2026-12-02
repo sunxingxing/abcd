@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const [structure, compiler, disassemble] = process.argv.slice(2);
-const root = mkdtempSync(join(tmpdir(), 'abcd-computed-literal-'));
+const [structure, compiler, disassemble, buildDirectory] = process.argv.slice(2);
+const root = mkdtempSync(join(buildDirectory, 'abcd-computed-literal-'));
 const cases = [
   ['conditional-value', '[keys.reason]: input.reason ? input.left : input.right'],
   ['caught-conditional-value', '[keys.reason]: input.reason ? input.left : input.right', true],
@@ -57,6 +56,97 @@ function computedDefinitions(abc) {
   execFileSync(disassemble, [abc, assembly]);
   const source = readFileSync(assembly, 'utf8');
   return (source.match(/^\s+callruntime\.definefieldbyvalue /gm) ?? []).length;
+}
+
+async function checkUnbufferedFields() {
+  const variants = [
+    ['joint-field', `return {[fields.v0]: row.v0,
+      [fields.selected]: row.deep?.[hint] ?? fallback, [fields.end]: row.end};`, 3],
+    ['optional-field', `return {[fields.v0]: row.v0,
+      [fields.selected]: row.deep?.[hint], [fields.end]: row.end};`, 3],
+    ['escaped-set', `const saved = {}; row.expose(saved);
+      saved[fields.selected] = row.deep?.[hint] ?? fallback; return saved;`, 0],
+  ];
+  const assigned = Symbol('assigned value');
+  const run = (select, failure, value, names, missing) => {
+    const events = [];
+    const mark = (name, value) => {
+      events.push(name);
+      if (name === failure) throw marker;
+      return value;
+    };
+    const fields = {
+      get v0() { return mark('key first', names.first); },
+      get selected() { return mark('key selected', names.selected); },
+      get end() { return mark('key end', names.end); },
+    };
+    let exposed;
+    const row = {
+      prepare() { assert.equal(this, row); mark('prepare'); },
+      get v0() { return mark('value first', false); },
+      get deep() { return mark('receiver', value === undefined ? undefined : {
+        get [symbol]() { return mark('lookup', value); },
+      }); },
+      get end() { return mark('value end', 4); },
+      expose(target) {
+        assert.equal(this, row);
+        mark('expose');
+        exposed = target;
+        const prototype = {};
+        Object.defineProperty(prototype, names.selected, { set(value) {
+          assert.equal(this, exposed);
+          mark('setter');
+          Object.defineProperty(this, assigned, { value });
+        }});
+        Object.setPrototypeOf(exposed, prototype);
+      },
+    };
+    try {
+      const result = select(fields, missing ? null : row, symbol, undefined, 7, undefined);
+      if (exposed) assert.equal(result, exposed);
+      else assert.equal(Object.getPrototypeOf(result), Object.prototype);
+      return { events, entries: Reflect.ownKeys(result).map(key => [key, Object.getOwnPropertyDescriptor(result, key)]) };
+    } catch (error) {
+      assert.equal(error, marker);
+      return { events, threw: true };
+    }
+  };
+  let comparisons = 0;
+  for (const [name, body, definitions] of variants) {
+    const source = `export function select(fields, row, hint, tag, fallback, other) {
+      if (!row) return {};
+      row.prepare();
+      ${body}
+    }`;
+    const { select: original } = await asModule(source);
+    const input = join(root, `${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const output = join(root, `${name}-API${api}-O${opt}`);
+      const abc = `${output}.abc`;
+      compile(input, abc, api, opt, 'js');
+      assert.equal(computedDefinitions(abc), definitions);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.filter(r => r.source_status !== 2);
+      assert.equal(records.length, 1);
+      const [record] = records;
+      assert.ok(record.source_complete, `${name}/API${api}/O${opt}: ${JSON.stringify(record.source_failure)}`);
+      const { select: restored } = await asModule(readFileSync(join(output, record.source), 'utf8'));
+      for (const value of [undefined, null, false, 0, 5]) for (const names of [
+        { first: '__proto__', selected: symbol, end: 'end' },
+        { first: 'same', selected: 'same', end: 'same' },
+      ]) {
+        for (const failure of [null, 'prepare', 'key first', 'value first', 'key selected', 'receiver',
+          'lookup', 'key end', 'value end', 'expose', 'setter']) {
+          assert.deepEqual(run(restored, failure, value, names, false), run(original, failure, value, names, false));
+          ++comparisons;
+        }
+      }
+      assert.deepEqual(run(restored, null, 0, {}, true), run(original, null, 0, {}, true));
+      ++comparisons;
+    }
+  }
+  return comparisons;
 }
 
 async function checkDeferredObservations() {
@@ -139,7 +229,7 @@ async function checkDeferredObservations() {
 }
 
 try {
-  let comparisons = 0;
+  let comparisons = await checkUnbufferedFields();
   for (const [name, field, caught, joint] of cases) {
     const body = `return {[keys.code]: input.code, ${field}};`;
     const source = joint ? `export function select(data, keys, helper) {
