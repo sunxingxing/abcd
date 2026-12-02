@@ -178,10 +178,32 @@ bool InForwardedHandler(const ForOfEmissionView& view, WorkBlockId block) {
   return !view.forwarding.blocks.empty() && view.forwarding.blocks[block.value].has_value();
 }
 
+struct QualifiedCloseRoot { ControlId unit; std::uint32_t state; };
+std::pmr::vector<QualifiedCloseRoot> QualifiedCloseRoots(
+    const ForOfEmissionView& view, Quota& quota) {
+  std::pmr::vector<QualifiedCloseRoot> roots(&quota.memory);
+  if (!view.completion_ports) return roots;
+  const auto& ports = *view.completion_ports;
+  // Each projected action borrows its verified root once. Successful copy
+  // placement and exceptional staging consume the same sparse index.
+  for (std::uint32_t i = 0; i < view.closes.size(); ++i) {
+    quota.Step(); if (!view.closes[i]) continue;
+    const auto& close = *view.closes[i];
+    const auto at = std::lower_bound(ports.entries.begin(), ports.entries.end(), close.entry,
+        [&](const auto& entry, auto edge) { quota.Step(); return entry.original.edge < edge; });
+    quota.Require(at != ports.entries.end() && at->original.edge == close.entry);
+    const auto root = ports.roots[at - ports.entries.begin()];
+    quota.Require(root.has_value());
+    roots.push_back({ControlId{i}, *root});
+  }
+  return roots;
+}
+
 template<class Append, class Read, class Substitute, class Store, class Available>
 std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
     std::span<const std::optional<WorkBlockId>> raw_blocks, ForOfEmissionView& view,
-    CloseStageCoverage& coverage, std::pmr::vector<StageAssignment>& pending,
+    std::span<const QualifiedCloseRoot> roots, CloseStageCoverage& coverage,
+    std::pmr::vector<StageAssignment>& pending,
     const std::pmr::vector<StageAssignment>& assignments,
     Append append, Read read, Substitute substitute, Store store, Available available, Quota& quota) {
   using Proof = ForOfCloseStageProof;
@@ -194,21 +216,13 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
     if (arc.next && hidden(ports.qualified[*arc.next].position)) return arc.next;
     return {};
   };
-  std::pmr::vector<std::optional<std::uint32_t>> roots(view.closes.size(), {}, &quota.memory);
   std::pmr::vector<std::uint8_t> placed(ports.qualified.size(), 0, &quota.memory);
   quota.Step(graph.edges.size());
   coverage.entries.resize(graph.edges.size());
-  for (std::size_t i = 0; i < view.closes.size(); ++i) {
-    quota.Step(); if (!view.closes[i]) continue;
-    const auto& close = *view.closes[i];
-    const auto at = std::lower_bound(ports.entries.begin(), ports.entries.end(), close.entry,
-        [&](const auto& entry, auto edge) { quota.Step(); return entry.original.edge < edge; });
-    if (at == ports.entries.end() || at->original.edge != close.entry) continue;
-    const auto root = ports.roots[at - ports.entries.begin()];
-    if (!root) continue;
-    roots[i] = root;
-    placed[*root] = 1;
-    coverage.entries[close.edge.value] = 1;
+  for (const auto& root : roots) {
+    quota.Step();
+    placed[root.state] = 1;
+    coverage.entries[view.closes[root.unit.value]->edge.value] = 1;
   }
   // A retained Catch is a source boundary, even when its bytecode eventually
   // rethrows. Transport only through the handler proven to be implicit.
@@ -269,9 +283,10 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
     if (placed[id]) store(ranges[id], unproved);
   }
   const auto first_assignment = assignments.size();
-  for (std::size_t i = 0; i < roots.size(); ++i) {
-    quota.Step(); if (!roots[i]) continue;
-    const auto& range = ranges[*roots[i]];
+  for (const auto& root : roots) {
+    quota.Step();
+    const auto i = root.unit.value;
+    const auto& range = ranges[root.state];
     if (range.proof == Proof::kNoDemand) continue;
     if (view.close_stages.entries.empty()) quota.Array(view.close_stages.entries, view.closes.size());
     auto& result = view.close_stages.entries[i];
@@ -292,8 +307,9 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
 void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks,
     std::span<const ControlId> reverse_order, std::span<const PhiBundle* const> bundles,
-    std::span<const ValueId> known_identities, std::optional<ValueIdentities>& identities,
-    ForOfEmissionView& view, CloseStageCoverage& coverage, ValueAvailability& availability, Quota& quota) {
+    std::span<const QualifiedCloseRoot> qualified_roots, std::span<const ValueId> known_identities,
+    std::optional<ValueIdentities>& identities, ForOfEmissionView& view, CloseStageCoverage& coverage,
+    ValueAvailability& availability, Quota& quota) {
   if (!evaluation.exceptions) return;
   using Proof = ForOfCloseStageProof;
   const auto& phis = *evaluation.phis;
@@ -436,8 +452,8 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   };
   std::size_t first = 0;
   if (view.completion_ports) {
-    first = IndexQualifiedCloseStages(graph, raw_blocks, view, coverage, pending, assignments,
-        append, read, substitute, store, available, quota);
+    first = IndexQualifiedCloseStages(graph, raw_blocks, view, qualified_roots, coverage,
+        pending, assignments, append, read, substitute, store, available, quota);
   } else if (reverse_order.empty()) {
     for (std::uint32_t i = 0; i < view.closes.size(); ++i) {
       quota.Step(); if (view.closes[i]) entry(ControlId{i});
@@ -1026,6 +1042,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   const auto known = has_copies ? std::span<const ValueId>{} : std::span<const ValueId>{plan.identity.canonical};
   if (!view.completion_ports) IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
   std::optional<ValueIdentities> identities;
+  const auto qualified_roots = QualifiedCloseRoots(view, quota);
   if (has_throw_copies) {
     CloseStageCoverage coverage(quota);
     auto close_identities = known;
@@ -1039,8 +1056,8 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       quota.Step(identities->work);
       close_identities = identities->canonical;
     }
-    IndexCloseStages(graph, evaluation, raw_blocks, reverse_order, bundles, close_identities,
-        identities, view, coverage, availability, quota);
+    IndexCloseStages(graph, evaluation, raw_blocks, reverse_order, bundles, qualified_roots,
+        close_identities, identities, view, coverage, availability, quota);
     PlaceCloseStages(graph, evaluation, raw_blocks, identities, close_identities, coverage,
         plan, bundles, close_owners, availability, view, quota);
   }
@@ -1106,17 +1123,20 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   };
 
   struct Transfer { ControlId id; std::optional<ForOfLoopResume> resume; };
-  const auto close_transfer = [&](ControlId close, const ForOfEmissionClose& entry)
-      -> std::optional<Transfer> {
+  const auto close_transfer = [&](ControlId close, const ForOfEmissionClose& entry,
+                                  IteratorProtocolId last) -> std::optional<Transfer> {
     const auto transfer = entry.transfer ? entry.transfer : close_transfers.Find(view, close, entry);
     if (!transfer) return {};
-    if (*transfer == close) return Transfer{close, {}};
+    if (*transfer == close) {
+      if (last != entry.protocol) return {};
+      return Transfer{close, {}};
+    }
     const auto& jump = std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
     const auto& loop = control.skeleton.loops[jump.loop.value];
     const bool breaking = jump.kind == LoopTransferKind::kBreak;
-    if (breaking && view.wrappers[jump.loop.value] == entry.protocol.value &&
+    if (breaking && view.wrappers[jump.loop.value] == last.value &&
         entry.pending.kind == PendingCompletionKind::kBreak) return Transfer{*transfer, {}};
-    const auto closing = view.loops[entry.protocol.value].loop;
+    const auto closing = view.loops[last.value].loop;
     if (!closing || nearest.empty() ||
         (breaking && entry.pending.kind == PendingCompletionKind::kContinue))
       return {};
@@ -1163,66 +1183,162 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     routes[a].first = std::min(routes[a].first, routes[b].first);
     return a;
   };
-  std::pmr::vector<EdgeId> outcomes(&quota.memory);
   std::pmr::vector<std::uint8_t> empty_transfers(result.transfers.size(), 0, &quota.memory);
   std::pmr::vector<std::optional<std::uint32_t>> represented(graph.edges.size(), {}, &quota.memory);
-  for (std::uint32_t c = 0; c < view.closes.size(); ++c) {
-    quota.Step();
-    const auto& close = view.closes[c];
-    if (!close || (close->pending.kind != PendingCompletionKind::kBreak &&
-                   close->pending.kind != PendingCompletionKind::kContinue)) continue;
-    outcomes.clear();
-    std::optional<EdgeId> representative;
-    bool modeled = true;
-    for (std::uint32_t p = 0; p < close->port_count; ++p) {
-      quota.Step();
-      const auto& port = view.ports[close->first_port + p].outcome;
-      if (port.pending != close->pending) continue;
-      const auto* exit = std::get_if<CompletionEdge>(&port.exit);
-      const auto id = exit ? original_edge(*exit) : std::nullopt;
-      // A certified guard bypass resumes the same pending transfer. Its copy
-      // program must agree with the other outcomes at the verified boundary.
-      const bool resumes = port.outcome.kind == CloseOutcomeKind::kMissingOrNullish ||
-          port.outcome.kind == CloseOutcomeKind::kSuccessObject || port.outcome.BypassesGuard();
-      if (!id || !normal_boundary(*id) || !resumes) { modeled = false; continue; }
-      outcomes.push_back(*id);
-      if (bundles[id->value] && !bundles[id->value]->schedule.steps.empty() &&
-          (!representative || *id < *representative)) representative = id;
-    }
-    const auto transfer = close_transfer(ControlId{c}, *close);
+  const auto jumps = [](const ForOfEmissionClose& close) {
+    return close.pending.kind == PendingCompletionKind::kBreak ||
+        close.pending.kind == PendingCompletionKind::kContinue;
+  };
+  const auto resumes = [](const CloseOutcomeLeaving& outcome) {
+    return outcome.outcome.kind == CloseOutcomeKind::kMissingOrNullish ||
+        outcome.outcome.kind == CloseOutcomeKind::kSuccessObject || outcome.outcome.BypassesGuard();
+  };
+  const auto copies_on = [&](EdgeId edge) {
+    return bundles[edge.value] && !bundles[edge.value]->schedule.steps.empty();
+  };
+  const auto select = [&](std::optional<EdgeId>& representative, EdgeId edge) {
+    if (copies_on(edge) && (!representative || edge < *representative)) representative = edge;
+  };
+  const auto attach = [&](std::optional<std::uint32_t>& owner, std::uint32_t route) {
+    owner = owner ? merge(*owner, route) : root(route);
+  };
+  const auto place = [&](ControlId id, const ForOfEmissionClose& close, IteratorProtocolId last,
+                         std::optional<EdgeId> representative, bool modeled) -> std::optional<std::uint32_t> {
+    const auto transfer = close_transfer(id, close, last);
     if (!representative) {
       if (transfer) {
         quota.Require(!result.transfers[transfer->id.value]);
         empty_transfers[transfer->id.value] = 1;
       }
-      continue;
+      return {};
     }
     quota.Require(modeled && transfer && !empty_transfers[transfer->id.value]);
-    auto& index = result.transfers[transfer->id.value];
-    // Each transfer keeps its original jump. Overlapping certified outcomes
-    // share one route only when their copies and post-close resume agree.
-    // Merge equivalence classes before choosing the single physical owner.
-    for (const auto edge : outcomes) {
-      quota.Step();
-      if (const auto existing = represented[edge.value])
-        index = index ? merge(*index, *existing) : root(*existing);
-    }
-    if (index) {
-      const auto& route = routes[routes[root(*index)].first];
-      quota.Require(route.protocol == close->protocol && route.copies.resume == transfer->resume);
-      representative = route.copies.edge;
-    } else {
-      index = static_cast<std::uint32_t>(routes.size());
-      routes.push_back({close->protocol, {*representative, transfer->resume}, *index, *index});
-    }
     const auto input = bundles[representative->value]->expression_input;
     quota.Require(!input || !AssignmentProducer(evaluation, *input));
-    for (const auto edge : outcomes) {
+    auto& index = result.transfers[transfer->id.value];
+    if (!index) {
+      index = static_cast<std::uint32_t>(routes.size());
+      routes.push_back({last, {*representative, transfer->resume}, *index, *index});
+    } else {
+      const auto& route = routes[routes[root(*index)].first];
+      quota.Require(route.protocol == last && route.copies.resume == transfer->resume &&
+          equivalent(route.copies.edge, *representative));
+    }
+    return index;
+  };
+  const auto record = [&](EdgeId edge, std::uint32_t route) {
+    if (!represented[edge.value]) {
+      const auto representative = routes[routes[root(route)].first].copies.edge;
+      quota.Require(equivalent(representative, edge));
+    }
+    attach(represented[edge.value], route);
+  };
+  if (view.completion_ports) {
+    // A placed action exposes its local outcomes in view.ports. Nested
+    // closes can continue through another qualified state before supplying
+    // the final normal edge. Borrow that DAG without expanding paths. Each
+    // suffix is summarized once and accepted action owners flow forward once.
+    const auto& certificate = *view.completion_ports;
+    struct Summary {
+      std::optional<EdgeId> representative;
+      std::optional<IteratorProtocolId> last;
+      bool modeled = true;
+    };
+    struct Relay { std::uint32_t next; };
+    struct Terminal { EdgeId edge; IteratorProtocolId last; };
+    struct Unmodeled {};
+    using Step = std::variant<std::monostate, Relay, Terminal, Unmodeled>;
+    const auto state_entry = [&](std::uint32_t id) -> const CompletionPortEntry* {
+      const auto* entry = std::get_if<CompletionEntryIndex>(&certificate.qualified[id].position);
+      return entry ? &certificate.entries[entry->value] : nullptr;
+    };
+    const auto transition = [&](std::uint32_t state, const CompletionQualifiedTransition& arc) -> Step {
+      const auto* entry = state_entry(state);
+      if (!entry || (entry->original.pending.kind != PendingCompletionKind::kBreak &&
+                     entry->original.pending.kind != PendingCompletionKind::kContinue)) return {};
+      const auto outcome = arc.CloseExit();
+      if (!outcome) return Unmodeled{};
+      const auto& exit = certificate.exits[*outcome].original;
+      if (entry->original.pending != exit.pending)
+        return exit.pending.kind == PendingCompletionKind::kThrow ? Step{} : Step{Unmodeled{}};
+      const auto* cut = std::get_if<CompletionEdge>(&exit.exit);
+      const auto edge = cut ? original_edge(*cut) : std::nullopt;
+      if (!edge || !resumes(exit)) return Unmodeled{};
+      if (arc.next) {
+        const auto* next = state_entry(*arc.next);
+        if (!next || next->original.pending != entry->original.pending ||
+            (copies_on(*edge) && !result.Suppresses(*edge))) return Unmodeled{};
+        return Relay{*arc.next};
+      }
+      if (!normal_boundary(*edge)) return Unmodeled{};
+      return Terminal{*edge, entry->protocol};
+    };
+    const auto include = [&](Summary& summary, std::optional<IteratorProtocolId> last) {
+      if (last) {
+        summary.modeled &= !summary.last || summary.last == last;
+        summary.last = last;
+      }
+    };
+    quota.Step(certificate.qualified.size());
+    std::pmr::vector<Summary> suffixes(certificate.qualified.size(), {}, &quota.memory);
+    for (auto at = certificate.order.rbegin(); at != certificate.order.rend(); ++at) {
+      quota.Step(); const auto id = *at;
+      const auto& state = certificate.qualified[id];
+      auto& suffix = suffixes[id];
+      for (const auto& arc : std::span{certificate.transitions}.subspan(state.first, state.count)) {
+        quota.Step(); const auto step = transition(id, arc);
+        if (const auto* relay = std::get_if<Relay>(&step)) {
+          const auto& next = suffixes[relay->next];
+          suffix.modeled &= next.modeled;
+          include(suffix, next.last);
+          if (next.representative) select(suffix.representative, *next.representative);
+        } else if (const auto* terminal = std::get_if<Terminal>(&step)) {
+          include(suffix, terminal->last);
+          select(suffix.representative, terminal->edge);
+        } else if (std::holds_alternative<Unmodeled>(step)) suffix.modeled = false;
+      }
+    }
+    quota.Step(certificate.qualified.size());
+    std::pmr::vector<std::optional<std::uint32_t>> owners(certificate.qualified.size(), {}, &quota.memory);
+    for (const auto& root : qualified_roots) {
       quota.Step();
-      auto& owner = represented[edge.value];
-      if (owner) continue; // Its route was merged above.
-      quota.Require(equivalent(*representative, edge));
-      owner = *index;
+      const auto& close = *view.closes[root.unit.value];
+      if (!jumps(close)) continue;
+      const auto& suffix = suffixes[root.state];
+      if (const auto owner = place(root.unit, close, suffix.last.value_or(close.protocol),
+              suffix.representative, suffix.modeled)) attach(owners[root.state], *owner);
+    }
+    for (const auto id : certificate.order) {
+      quota.Step();
+      if (!owners[id]) continue;
+      const auto& state = certificate.qualified[id];
+      for (const auto& arc : std::span{certificate.transitions}.subspan(state.first, state.count)) {
+        quota.Step(); const auto step = transition(id, arc);
+        if (const auto* relay = std::get_if<Relay>(&step)) attach(owners[relay->next], *owners[id]);
+        else if (const auto* terminal = std::get_if<Terminal>(&step)) record(terminal->edge, *owners[id]);
+      }
+    }
+  } else {
+    std::pmr::vector<EdgeId> outcomes(&quota.memory);
+    for (std::uint32_t c = 0; c < view.closes.size(); ++c) {
+      quota.Step();
+      const auto& close = view.closes[c];
+      if (!close || !jumps(*close)) continue;
+      outcomes.clear();
+      std::optional<EdgeId> representative;
+      bool modeled = true;
+      for (const auto& port : std::span{view.ports}.subspan(close->first_port, close->port_count)) {
+        quota.Step();
+        if (port.outcome.pending != close->pending) continue;
+        const auto* exit = std::get_if<CompletionEdge>(&port.outcome.exit);
+        const auto edge = exit ? original_edge(*exit) : std::nullopt;
+        if (!edge || !normal_boundary(*edge) || !resumes(port.outcome)) { modeled = false; continue; }
+        outcomes.push_back(*edge);
+        select(representative, *edge);
+      }
+      if (const auto owner = place({c}, *close, close->protocol, representative, modeled)) {
+        for (const auto edge : outcomes) { quota.Step(); record(edge, *owner); }
+      }
     }
   }
   for (std::size_t i = 0; i < represented.size(); ++i) {

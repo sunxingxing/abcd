@@ -8446,3 +8446,16 @@ statements. The expanded rest still executes strict indexed Set when its
 result has no source binding. An omitted effect and an observable write to
 an enclosing handler remain independent obligations. Reproduction and
 variants are linked in the f1032/34117 status entry.
+
+### Pending transfer copies after chained iterator closes (2026-12-02)
+
+The source close unit contains its local transitions. Normal edge-copy
+placement queries the same qualified completion relation through all implicit
+continuations of the pending transfer. It borrows its existing order and
+terminal identities. Every accepted successful path has the same last
+exited iterator and equivalent original copy program. An implicit relay
+with a still-required edge copy, a changed pending transfer, or a distinct
+resume scope cannot use that placement. The source jump still witnesses the
+exact lexical target. Exception stages retain independent reaching-value and
+throw checks. No new graph or per-action path enumeration is needed. See
+the f1033/94761 status entry and the 2/3-level differential tests.
