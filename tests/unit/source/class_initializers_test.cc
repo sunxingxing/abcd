@@ -10,7 +10,9 @@
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_environment.h"
 #include "abcd/analysis/value_simplify.h"
+#include "abcd/source/source_tree.h"
 #include "analysis/ssa_fixture.h"
+#include <algorithm>
 #include <array>
 namespace {
 using namespace abcd;
@@ -51,6 +53,24 @@ void InstanceInitializerResultUses() {
       InstanceInitializationError::kAccumulator);
   auto ignored_derived = constructor({byte(Op::kNOP), byte(Op::kLDUNDEFINED), byte(Op::kRETURN)}, true);
   test::Check(std::get<std::size_t>(ProjectDerivedInstanceInitialization(ignored_derived, {3})) == 1);
+
+  const PrivateConstructorInitialization captured = DerivedInitializerSlot{{3}};
+  const auto source_constructor = constructor({byte(Op::kLDUNDEFINED), byte(Op::kRETURN)}, true);
+  auto same = source_constructor;
+  test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
+      same, captured, CallableKind::kBaseConstructor, {3})) == InstanceInitializationError::kCall);
+  test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
+      same, captured, CallableKind::kDerivedConstructor, {4})) == InstanceInitializationError::kCall);
+  auto wrong_receiver = source_constructor;
+  auto initializer = std::ranges::find(wrong_receiver.instructions, Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8,
+      [](const auto& site) { return site.decoded.opcode; });
+  test::Check(initializer != wrong_receiver.instructions.end());
+  initializer->decoded.operands[1].raw_bits = 1;
+  test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
+      wrong_receiver, captured, CallableKind::kDerivedConstructor, {3})) == InstanceInitializationError::kReceiver);
+  test::Check(initializer->decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
+  test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
+      same, captured, CallableKind::kDerivedConstructor, {3})) == 1);
 }
 
 void BaseInitializerPrefixControl() {

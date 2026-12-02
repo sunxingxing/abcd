@@ -32,6 +32,8 @@ bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
         origin.original.value_or(origin.pc) == pc;
   };
   const auto& member = *site->retained_member;
+  if (std::visit([](const auto& initializer) { return initializer.slot; }, signature.Initializer()) != member.slot)
+    return false;
   if (!at(klass, site->class_site) || !at(store, member.store) || !at(installation, witness.pc)) return false;
   const auto* creation = std::get_if<ValueClassCreation>(&graph.ops[klass.value].operation);
   const auto& expected = signature.Creation();
