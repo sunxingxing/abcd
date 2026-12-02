@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 跳过无法配对的守卫查询（2026-12-03）
+
+- 同一守卫配对同时需要命名守卫和活的词法或 Sendable 读取。模块读取由
+  模块证明处理。复用已有普查和配对的同一个读取判定，在缺任一条件时
+  返回空证据。可能配对的图继续检查原有效果、异常和支配关系。
+- 实样的 119 次守卫查询中，45 个图仅有活命名守卫而没有可配对读取，
+  共 34,780 个工作操作。3213717 含 10,464 个工作操作和 37 个命名
+  守卫。匹配的 8 worker 选区中调用数维持 119，实际身份求解与支配树
+  构建分别由 119 降至 74，守卫查询累计线程 CPU 4.747 → 1.209 ms。
+  3213717 单次守卫查询线程 CPU 1.023 → 0.015 ms。
+- 固定夹具覆盖 1/200/201 个模块守卫的零临时内存路径，已有词法、Sendable、
+  复制、异常和证据篡改反例继续独立校验。4 项定向 CTest 通过。
+- Release 从固定依赖重建后，以留存的 `88c5cd7c` 同选项输出作基线。
+  8 worker 四包 6,569 条的状态、诊断和已记录阶段次数一致。6,501 份源码
+  及两类位置映射逐字节一致。仓内包 60.412 → 60.490 秒，候选四包最高
+  RSS 312,426,496 字节。定向线程 CPU 降低，本次整包未测得提速。
+
+[工作图普查](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/working-guard-census.log) ·
+[构建与求解计数](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/guard-census-perf.json) ·
+[固定 CTest](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-guard-census-ctest.log) ·
+[四包对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-guard-census-88c5cd7c/summary.json) ·
+[位置对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-guard-census-88c5cd7c/position-parity.json)
+
 ## 仓内 3210827 · 守卫证据的临时峰与持有量（2026-12-03）
 
 - `3213402` 的原始 199 指令阶段获 535,340 字节并成功，随后默认参数

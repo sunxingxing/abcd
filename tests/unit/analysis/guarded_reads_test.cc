@@ -117,6 +117,25 @@ void SendableSlotGuard() {
     if (std::holds_alternative<ValueLexicalLoad>(op.operation)) op.operation = SendableLoad{{{0}, {0}}};
   test::Check(std::get<GuardedReads>(ProveGuardedReads(escapes)).reads.empty());
 }
+void NamedModuleGuardsWithoutBindingReads() {
+  for (const auto count : {1U, 200U, 201U}) {
+    auto graph = Graph(count, true, true);
+    std::size_t replaced = 0;
+    for (auto& op : graph.ops) {
+      if (!std::holds_alternative<ValueLexicalLoad>(op.operation)) continue;
+      op.operation = ValueModuleRead{ModuleSpace::kExternal, {0}};
+      ++replaced;
+    }
+    test::Check(replaced == count);
+    const SemanticBudget budget{0, graph.ops.size()};
+    const auto proof = std::get<GuardedReads>(ProveGuardedReads(graph, budget));
+    test::Check(proof.reads.empty() && proof.RetainedBytes() == 0 && proof.peak_bytes == 0);
+    test::Check(proof.work == budget.work);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyGuardedReads(graph, proof, budget)));
+    test::Check(std::get<GuardedReadError>(ProveGuardedReads(graph, {0, budget.work - 1})) ==
+        GuardedReadError::kWorkLimit);
+  }
+}
 void EmptyGuardCensus() {
   const auto body = test::Body({static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED)});
   test::WithCapturedExceptionGraph(body, 0, [](const auto& graph, const auto&, const auto&) {
@@ -149,5 +168,6 @@ int main() {
   MixedCatchInput(false, true);
   MixedCatchInput(false, true, true);
   SendableSlotGuard();
+  NamedModuleGuardsWithoutBindingReads();
   EmptyGuardCensus();
 }

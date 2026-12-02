@@ -24,6 +24,10 @@ State Join(State a, State b) {
   if (b.kind == StateKind::kBottom || a == b) return a;
   return {StateKind::kConflict, {}};
 }
+bool BindingLoad(const ValueOp& op) {
+  return std::holds_alternative<ValueLexicalLoad>(op.operation) ||
+      std::holds_alternative<SendableLoad>(op.operation);
+}
 bool Event(const ValueOp& op) {
   return op.life == ValueLife::kLive && (op.normal != LanguageEffect::kNone ||
       op.before_throw != LanguageEffect::kNone || op.exceptional != ExceptionalCompletion::kImpossible);
@@ -43,14 +47,19 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
       const auto* guard = std::get_if<ValueGuard>(&op.operation);
       return guard && guard->name.has_value();
     };
-    // The phased importer has already verified this graph. A guarded read
-    // must own a live named guard, so an empty census needs no value or path
-    // equations. For a possible guard, solve and check the full graph below.
-    const auto required = std::ranges::any_of(graph.ops, [&](const auto& op) {
-      step(); return op.life == ValueLife::kLive && named_guard(op);
-    });
-    if (!required) return GuardedReads{graph.revision, graph.cfg_revision, {}, 0,
-                                      budget.work - remaining.work};
+    // A read must seed the live effect state and be paired with a named guard.
+    // Module guards have their own proof and cannot create these pairs.
+    bool has_guard = false;
+    bool has_binding_load = false;
+    for (const auto& op : graph.ops) {
+      step();
+      if (op.life != ValueLife::kLive) continue;
+      has_guard |= named_guard(op);
+      has_binding_load |= BindingLoad(op);
+      if (has_guard && has_binding_load) break;
+    }
+    if (!has_guard || !has_binding_load)
+      return GuardedReads{graph.revision, graph.cfg_revision, {}, 0, budget.work - remaining.work};
     detail::IdfScratch memory{remaining.bytes};
     auto identities = AnalyzeValueIdentities(graph, {memory.Available(), remaining.work});
     if (const auto* error = std::get_if<ValueSimplifyError>(&identities)) {
@@ -149,9 +158,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
             const auto* result = std::get_if<OpResult>(&graph.values[root.value].origin);
             if (result && result->op.value < graph.ops.size()) {
               const auto read = result->op; const auto& load = graph.ops[read.value];
-              const bool binding_load = std::holds_alternative<ValueLexicalLoad>(load.operation) ||
-                  std::holds_alternative<SendableLoad>(load.operation);
-              if (binding_load && load.result == root &&
+              if (BindingLoad(load) && load.result == root &&
                   load.exceptional == ExceptionalCompletion::kImpossible && prior == State{StateKind::kEvent, read} &&
                   dom.Dominates({load.block.value}, {op.block.value})) {
                 if (candidates[read.value]) invalid[read.value] = 1;
