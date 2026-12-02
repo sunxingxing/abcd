@@ -154,6 +154,10 @@
   `forward_layout_source_test` 通过。`forward_tree_source_test` 在
   `e006e878` 和候选同样停于断言 `mutated`，用例假定每个前向布局都产生
   可修改的 `BreakStmt`。
+- 回归用例已同时校验标号转移和结构化分支。64 个图的正常执行共 6,400 次
+  Node 行为对照通过。56 个标号转移变体和 8 个结构化分支变体均改变了
+  原行为。两种树的 Phi 赋值顺序各自接受不合法移动的反例校验。四项前向
+  控制定向测试全部通过，生产代码无变更。
 - 原 CFG 已证成环后重跑原图前向规划、结构和前向两次查找同一原图的循环
   森林，是现有回退路径的独立重复工作。后者应先核对可变退出细化的所有权。
 
@@ -166,6 +170,7 @@
 [主工作树整包](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-official-comparison.json) ·
 [主工作树定向测试](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-official-ctest.log) ·
 [基线同一断言](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-baseline-ctest.log) ·
+[修正后的前向控制回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/forward-tree-regression-ctest.log) ·
 [旧源码变化的独立行为对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/fflate-oracle.log)
 
 ## 仓内动态语料 · 成员实参先发布闭合纯值（2026-12-02）
