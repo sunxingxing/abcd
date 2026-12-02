@@ -600,6 +600,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/local_classes_test.py)
     add_test(NAME isa_for_of_user_try_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/for_of_user_try_test.py)
+    set_tests_properties(isa_for_of_user_try_source_test
+      PROPERTIES ENVIRONMENT "ABCD_ISA_BUILD=$<TARGET_FILE_DIR:abc_structure>")
     add_test(NAME isa_async_arguments_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/async_arguments_test.py)
     add_test(NAME isa_for_in_rhs_source_test COMMAND ${Python3_EXECUTABLE}
