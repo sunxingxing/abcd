@@ -604,6 +604,33 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (call && array_calls[call->value]) index.literal_events = BuildLiteralEventView(graph, plan, budget);
     }
   }
+  // Reverse value order propagates field ownership through existing local
+  // inline trees and pinned key/value roots. Each operand is visited once.
+  for (std::size_t i = graph.ops.size(); i-- > 0;) {
+    budget.Step(); const auto& op = graph.ops[i];
+    if (index.fields[i]) index.expressions[i] = OpId{static_cast<std::uint32_t>(i)};
+    if (!index.expressions[i]) continue;
+    for (std::uint32_t j = 0; j < op.use_count; ++j) {
+      budget.Step(); const UseId use{op.first_use.value + j};
+      if (index.fields[i] && graph.uses[use.value].role != OperandRole::kStoredValue &&
+          graph.uses[use.value].role != OperandRole::kKey) continue;
+      const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
+      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
+      if (!result || result->op.value >= i || graph.ops[result->op.value].block != op.block) continue;
+      const auto placement = BeforeLogicalFusion(graph, plan, result->op.value);
+      const bool root = index.fields[i] && placement.kind == EvaluationKind::kRoot &&
+          placement.temporary == TemporaryReason::kEffectSnapshot;
+      const bool owned = placement.kind == EvaluationKind::kInline && placement.consumer == use;
+      if (root || owned) {
+        if (index.expressions[result->op.value]) {
+          auto evidence = EvaluationAt(graph, plan, result->op, EvaluationObligation::kProducerOwnership);
+          evidence.expected_consumer = use; evidence.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(i)});
+          throw EvaluationFailure{EvaluationError::kOwnership, evidence};
+        }
+        index.expressions[result->op.value] = index.expressions[i];
+      }
+    }
+  }
   if(!joints.empty()) {
   // Joint discovery is not a generic phi-use exemption. The later region's
   // independently derived truth projection must own every predicate and the
@@ -616,6 +643,15 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   for(const auto& region:regions) if(region.logical) for(const auto op:region.logical->truths) {
     budget.Step();truth_owners[op.value]=region.logical->shared_owner.value_or(region.branch);
   }
+  const auto native_field_scope = [&](OpId branch) {
+    const auto use = index.consumers[branch.value].InlineUse();
+    if (!use) return false;
+    const auto* operand = std::get_if<OpId>(&graph.uses[use->value].owner);
+    const auto field = operand ? index.expressions[operand->value] : std::nullopt;
+    if (!field || !IsComputedDataDefinition(graph.ops[field->value].operation)) return false;
+    const auto allocation = index.fields[field->value];
+    return allocation && plan.literals->objects[*index.objects[allocation->value]].requires_native;
+  };
   for (const auto& region:regions) {
     budget.Step();if(region.parent || !region.complete_phi || !joint_values[region.merged.value])continue;
     const auto& proof=joints[*joint_values[region.merged.value]];
@@ -636,7 +672,13 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (!next || !edge) continue;
     const auto& later=regions[*next];
     if (keep.owner != decltype(keep.owner){later.merged}) continue;
-    if (later.logical && later.logical->value == region.merged) {
+    const auto& departure = graph.edges[edge->value];
+    const bool scoped = region.prefix_parent && later.parent == region.prefix_parent &&
+        departure.target == later.join && native_field_scope(*region.prefix_parent);
+    // A child of the enclosing expression does not publish its phi as a
+    // separate local route. Save the prefix at its first test in the same
+    // arm. The shared-phi and tree proofs still cover the actual keep edge.
+    if (!scoped && later.logical && later.logical->value == region.merged) {
       const auto incoming=later.logical->shared_keep
           ? std::optional{std::get<EdgeId>(*graph.uses[later.logical->shared_keep->value].incoming)}
           : later.logical->keep_consequent?later.keep_input:later.evaluate_input;
@@ -658,7 +700,6 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     // scope keeps those other incoming values and no edge gets reassigned.
     if (!later.consequent) continue;
     std::optional<UseId> first_test;
-    const auto& departure = graph.edges[edge->value];
     const auto position = [&](UseId use) {
       const auto& op = graph.ops[std::get<OpId>(graph.uses[use.value].owner).value];
       return std::tuple{corridors.position[op.block.value], op.order, use};
@@ -671,7 +712,8 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       if (!first_test || position(use) < position(*first_test)) first_test = use;
     }
     if (first_test) {
-      consumer = {SelectionExitKind::kPredicateKeep, SelectionExitReason::kNone, first_test, {}, proof.keep, {}};
+      consumer = {SelectionExitKind::kPredicateKeep, SelectionExitReason::kNone, first_test, {}, proof.keep,
+          scoped ? std::optional{*edge} : std::nullopt};
       consumer.saves_value = true;
     }
   }
@@ -776,33 +818,6 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     scoped_bytes = scoped_roots.capacity() * sizeof(OpId);
   }
   budget.Release(scoped_bytes);
-  // Reverse value order propagates field ownership through existing local
-  // inline trees and pinned key/value roots. Each operand is visited once.
-  for (std::size_t i = graph.ops.size(); i-- > 0;) {
-    budget.Step(); const auto& op = graph.ops[i];
-    if (index.fields[i]) index.expressions[i] = OpId{static_cast<std::uint32_t>(i)};
-    if (!index.expressions[i]) continue;
-    for (std::uint32_t j = 0; j < op.use_count; ++j) {
-      budget.Step(); const UseId use{op.first_use.value + j};
-      if (index.fields[i] && graph.uses[use.value].role != OperandRole::kStoredValue &&
-          graph.uses[use.value].role != OperandRole::kKey) continue;
-      const auto* value = std::get_if<ValueId>(&graph.uses[use.value].operand);
-      const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-      if (!result || result->op.value >= i || graph.ops[result->op.value].block != op.block) continue;
-      const auto placement = BeforeLogicalFusion(graph, plan, result->op.value);
-      const bool root = index.fields[i] && placement.kind == EvaluationKind::kRoot &&
-          placement.temporary == TemporaryReason::kEffectSnapshot;
-      const bool owned = placement.kind == EvaluationKind::kInline && placement.consumer == use;
-      if (root || owned) {
-        if (index.expressions[result->op.value]) {
-          auto evidence = EvaluationAt(graph, plan, result->op, EvaluationObligation::kProducerOwnership);
-          evidence.expected_consumer = use; evidence.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(i)});
-          throw EvaluationFailure{EvaluationError::kOwnership, evidence};
-        }
-        index.expressions[result->op.value] = index.expressions[i];
-      }
-    }
-  }
   // Only the first selected field can start an object's route. Index this once
   // so ordinary prefix/suffix fields do not cause a whole-object retry at each
   // later selection. All selections of one RHS share the same field owner;
@@ -2939,16 +2954,20 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     const auto* reference = std::get_if<JointReferenceOwner>(&proposal.owner);
     joint_origins[i] = {proposal.value, reference ? std::optional{reference->call} : std::nullopt};
   }
-  {
-    const auto local = LocalJointDomains(graph, joint_proposals, budget);
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < joint_proposals.size(); ++i) {
-      budget.Step(); if (!local[i]) continue;
-      if (count != i) joint_proposals[count] = std::move(joint_proposals[i]);
-      ++count;
+  auto local = LocalJointDomains(graph, joint_proposals, budget);
+  std::size_t count = 0;
+  for (std::size_t i = 0; i < joint_proposals.size(); ++i) {
+    budget.Step();
+    // Native fields need to discover their enclosing arm before the exact
+    // scoped save can be checked. This is a proposal, not local admission.
+    if (!local[i] && !std::holds_alternative<JointLiteralOwner>(joint_proposals[i].owner)) continue;
+    if (count != i) {
+      local[count] = local[i];
+      joint_proposals[count] = std::move(joint_proposals[i]);
     }
-    joint_proposals.resize(count);
+    ++count;
   }
+  joint_proposals.resize(count);
   const auto regions = FindSelectionExpressions(graph, *control, plan, budget, nullptr,
       joint_proposals, true, ConstructionArmDiscovery::kCandidates);
   if (regions.empty()) return;
@@ -3011,7 +3030,9 @@ void BuildLogicalValues(const ValueProgram& graph, EvaluationPlan& plan, TreeChe
     for (const auto* region : route) {
       budget.Step(); const auto at = joint_values[region->merged.value]; if (!at) continue;
       const auto& proof = joint_proposals[*at];
-      if (index.consumers[region->branch.value].saves_value) continue;
+      const auto& consumer = index.consumers[region->branch.value];
+      if (!local[*at] && !consumer.ScopedKeep()) { closed = false; continue; }
+      if (consumer.saves_value) continue;
       const auto target = std::get<ValueId>(graph.uses[proof.keep.value].owner);
       // Without a saved value, tests and keep must belong to a complete native
       // selection. Reaching its first predicate does not seal a partial phi.
@@ -3933,7 +3954,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     const auto branch = *plan.logical_values[proof.value.value];
     witness = EvaluationAt(graph, plan, branch, EvaluationObligation::kLogicalCoverage);
     witness.value = proof.value; witness.expected_consumer = proof.keep;
-    Require(local_eligible[i]);
+    Require(local_eligible[i] || index.consumers[branch.value].ScopedKeep());
     Require(!local_domains.empty() && local_domains[proof.value.value] && !reference_branches[branch.value]);
     if (!index.consumers[branch.value].saves_value) {
       const auto target = std::get<ValueId>(graph.uses[proof.keep.value].owner);

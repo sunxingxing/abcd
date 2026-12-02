@@ -9219,6 +9219,29 @@ Set and calls the inherited setter. Try-protected spread with a selected
 field currently needs the separate phased native interval proof; the normal
 ownership result does not discharge handler visibility or dispatch.
 
+### Branch-local keep in a native computed field (2026-12-03)
+
+An inner choice can feed a nullish test and one unchanged incoming edge
+inside an enclosing field. Another arm of the enclosing selection can reach
+the result join without running that choice. Global dominance remains
+required for an independently published local route.
+
+When the exact consumer is inside a staged, private native computed
+definition, the existing expression-owner index identifies that field.
+A prefix with the same enclosing selection as its consumer can retain the
+value at its first observation. The original tested value, roles, keep
+edge, target join, and field evaluation interval remain checked by joint
+use, selection-domain and tree replay. The field index runs before these
+queries and is shared with the checks that already use it. No new topology
+or path analysis is needed.
+
+SDK18 and SDK24 O0/O2 cases combine dynamic keys, nested nullish selections,
+a side-effecting key, and ordinary named fields or escaping stores. A
+previously saved late key still needs its separate literal order proof. A
+broad scoped save affected temporary numbering in two preexisting call
+arguments. Their byte and position parity guard verifies that the new
+placement belongs only to a proved native computed-field domain.
+
 ### Late immediate leaves in a native object field (2026-12-03)
 
 A primitive used by a native field and again outside the construction
