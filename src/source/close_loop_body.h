@@ -33,8 +33,10 @@ struct CloseBodyIndex {
   std::span<const analysis::ValueId> canonical = {};
   const MixedIteratorAdvance* mixed_advance = nullptr;
 };
-// One ordinary successor and no language effect, exception, or completion.
-// Register reads and writes remain subject to the caller's transport proof.
+// No language effect, catch entry, or explicit completion at this phase.
+[[nodiscard]] bool IsInertCloseEvent(const analysis::ExceptionFlow&, analysis::ExceptionNodeId);
+// Inert event with one ordinary successor. Register reads and writes remain
+// subject to the caller's transport proof.
 [[nodiscard]] bool IsCloseTransport(const analysis::ExceptionFlow&, analysis::ExceptionNodeId);
 // Original control only; source ranges are checked AFTER the body is derived.
 // Return protection stays close code; only the body wrapper receives this role.

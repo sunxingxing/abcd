@@ -8673,6 +8673,20 @@ still erase the transparent handler. No new graph or completion solve
 is needed. The iterator close transport suite covers isolated and nested
 forwarders, multiple throwing entries, close ordering and live state.
 
+### Inert close preparation in an ordinary protected range (2026-12-02)
+
+An ordinary try can intersect a verified close's private register preparation
+or branch on the already proved close flag. Its original handler stays in
+source when its body contains no reachable observable close event and its
+handler contains no close member. The close boundary extends its existing
+instruction prefix census with an observable count and uses the same typed
+effect classification as the transport proof. Original entry, exit, private
+state and exception checks still apply. Existing protocol-associated ranges
+retain their role-specific checks. O0/O2 relocation varies only the protected
+range, and a visible catch of a close error distinguishes the rejected
+observable overlap in an Ark Previewer trace.
+[Extent, verification and remaining gaps](status.md#外部-f1057--用户-try-中的迭代器关闭准备2026-12-02).
+
 ### Member arguments within a staged array element (2026-12-02)
 
 The existing `ReferenceArguments` forest distinguishes a staged array's
