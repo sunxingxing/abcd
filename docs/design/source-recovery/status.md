@@ -5,6 +5,18 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 字面量分支证明的 Release 单测（2026-12-02）
+
+`fdc8743f` 的 `phi_literal_evaluation_test` 用旧指针写法访问已改为
+variant 的构造选臂。现从当前活动选臂取得其原始输入，分别将入口边和使用
+改成越界 ID，复验器对这两份受损计划均返回 `EvaluationFailure`。
+测试保留直接输入或区间输入的原有种类。以同一主线 Release 编译参数和
+归档重编，旧版在两处访问失败，修正后完整目标通过，包含 200/201/400/800
+档构造、覆盖和依赖预算。此次变更仅涉及测试和本记录。
+
+[旧版编译诊断](../../../artifacts/decompile/phi-arm-variant/before-compile.log)
+· [Release 测试输出](../../../artifacts/decompile/phi-arm-variant/release-test.log)
+
 ## 外部动态语料 · f1042 捕获类构造器与私有字段（2026-12-02）
 
 - f1042/42739 `TRWindowManager.ets` 的构造器 42890 先在局部环境保存
