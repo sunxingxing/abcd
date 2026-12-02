@@ -6,6 +6,33 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 谓词共享结果的合流输入（2026-12-02）
+
+- `658965 WeatherDataController.ets` 的方法 `665270` 在 PC 124 保存成员，
+  PC 237 才调用。可选读取选择先产生 Phi 17。PC 202 读取它作真假测试，
+  边 172 又把同一个值交给 Phi 18。原发现只接受一个活跃观察，丢失了
+  该选择作为后续谓词输入的归属，外层实参无法封闭。
+- 分相选择发现读取已有边复制索引，将唯一的测试和后续选择实际拥有的 Phi
+  输入一起核对。每个原始观察都计入，只有正常的准确输入边可以继续。
+  候选用于仍需要成员 Reference 的实参，普通语句控制保留原有投影。
+  已有求值和树级复验继续检查可用性、原接收者、效果顺序与异常。
+- API 12、18、24 O2 的单级和多级可选读取夹具通过 1,944 次行为对照，
+  覆盖空接收者、短路、真假结果、替换成员、原接收者、异常和拒绝身份。
+  首例在基线仍报 `kNotInline`。关联 Release CTest 5 项通过。
+- 8 worker 对照覆盖 1,752 条记录，原有 1,717 份源码逐字节一致。
+  20 条拒绝和 15 条仅结构。新增的 398 次效果排序来自同一目标记录
+  继续执行原有检查，11 条选区重现全部增量。源码投影构图、关闭求解与端口
+  求解次数相同。墙钟 25.155 → 25.804 秒，峰值 RSS
+  302,923,776 → 313,786,368 字节。
+- 目标记录推进到方法 `664151` 的 PC 235。PC 153 的可选读取结果经过
+  比较，再由后续谓词使用并在原边转发比较结果。现有分组无法封闭这段
+  前缀。O0 的部分载体形式与多次读取的空值测试也仍有独立缺口。
+
+[整文件与 11 条选区](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather8-restricted.json) ·
+[基线夹具](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/formal-red.log) ·
+[定向回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/weather-final-ctest.log) ·
+[待续诊断](../../../artifacts/decompile/repo-dynamic-06cb63-current/weather-fixtures/next.md)
+
 ## 2026-12-02 外部动态语料 f1033 的类字段固定接收者
 
 - `f1033/125128` 中 `TxLogDestination` 的 `static_initializer`（125530）
