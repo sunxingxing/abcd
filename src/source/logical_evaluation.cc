@@ -822,6 +822,18 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto field = index.expressions[owner.value];
     if (!field || !index.fields[field->value]) continue;
     index.selection_fields[region.branch.value] = field;
+    // An early indexed definition has no standalone source statement if the
+    // array is emitted at its final write. Fuse the selection only when the
+    // whole construction owns that direct operand. Otherwise the original
+    // phi stores its value before the later elements are evaluated.
+    if (owner != *field || graph.uses[use->value].role != OperandRole::kStoredValue) continue;
+    const auto allocation = *index.fields[field->value];
+    const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
+    if (literal.indexed_first && owner != plan.literals->definitions[literal.first + literal.count - 1]) {
+      if (index.construction_consumers.empty())
+        budget.Array(index.construction_consumers, graph.ops.size());
+      index.construction_consumers[region.branch.value] = 1;
+    }
   }
   // A selected value can feed the next selector's predicate before the field
   // receives the final value. Propagate the field owner backwards once.
@@ -3396,7 +3408,7 @@ std::vector<std::optional<OpId>> IndexRetainedArrayCommits(
       if (!ValueAvailableAt(graph, dominators, *value, commit.block, commit.order)) {
         valid = false; break;
       }
-      if (phased && id != last && value->value < plan.logical_values.size() && plan.logical_values[value->value]) {
+      if (id != last && value->value < plan.logical_values.size() && plan.logical_values[value->value]) {
         const auto branch = *plan.logical_values[value->value];
         if (!SavedSelection(plan, *value) || plan.operations[branch.value].consumer == step.value) {
           valid = false; break;
