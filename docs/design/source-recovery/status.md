@@ -5,6 +5,52 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · SliderButtonComponent（2026-12-03）
+
+- 首条失败 1873752 的方法 1874865 在 PC 507 拒绝 `Stack.transition`
+  的成员引用。PC 293 已取出成员，PC 301 才读取扩展状态。选中臂的
+  PC 390 与 PC 443 分别调用原 `geometryTag.endsWith`，为动画对象提供
+  `duration` 与 `delay`。PC 363 原始对象缓冲按 `duration`、`delay`、
+  `curve` 排列，初值均为 null，后续各定义独立由原条件和读取支配。
+- 普通 `Domain` 已完整覆盖外层引用，准确选中原属性操作 101 / 用点
+  165。内层 `TransitionEffect.asymmetric` 已通过字面量路径发布两条
+  字段选择。外层按自己的普通索引核对嵌套前缀时，因该索引不追踪字段
+  所有权而找不到已发布的内层调用。普通和字面量索引现在共同核对同一
+  scoped prefix 的准确已发布所有者。外层复用既有控制与顺序证明，内层
+  继续独立验证字面量和每条实际输入。没有新增图、缓存、索引或重求解。
+- API18 O0/O2 的 72 个独立编译变体覆盖形参、捕获、类方法，一至三个
+  字段选择及另一臂存在独立调用的情况。36 条由拒绝转完整，12 份已
+  完整源码逐字节不变。另有观察调用位于条件前缀的 24 条仍拒绝。
+  固定测试的首组布局在旧主线复现同链拒绝，候选六组布局通过 516 组
+  Node 对照，核对原 receiver、读取后替换外层方法、两次以上 getter、逐事件
+  抛出及字段顺序。真实片段的 Node 与 Ark Previewer API24 O0/O2 每组
+  各通过 384 条。推迟外层读取或合并两次条件读取的变异分别检出
+  384 与 112 条。
+- 基于 `d2c4ad36` 的 8 worker 定向对照只有 1873752 从拒绝转完整，
+  七条结构对照一致。恢复的 ArkTS 为 51,541 字节，SHA-256
+  `4a6913de27476cc8bec19905833993f796c18b918899b976ea62daaeff92369e`。
+  首次完成增加 171 次投影构图，68 次求值和 41 次效果顺序校验，关闭
+  和完成端口次数不变。
+
+- **主线 8 worker 验收。** 基于 `d2c4ad36` 的 5,731 条仓内整包，只改变
+  1873752。旧 5,679 份源码、入口及方法位置映射逐字节一致。整包墙钟
+  58.683 → 58.469 秒，峰值 RSS 307,200,000 → 308,264,960 字节。
+  八条定向选区解释所有阶段增量，外部 f1060、f1062、f1066 的导出状态、
+  已发布源码及阶段计数一致。正式源码与 Ark 行为对照及 API24 O0/O2
+  重编译使用的版本逐字节相同，三项主线源码回归通过。该包还剩 40 条拒绝、
+  1 条部分和 11 条仅结构。下一条未完整代码记录是 2084878 `AMSExecutors`。
+
+[主线整包对照](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/main-d2c4ad36-comparison/summary.json) ·
+[主线位置映射](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/main-d2c4ad36-comparison/position-parity.json) ·
+[主线源码回归](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/main-compiled-tests.log) ·
+[整文件重编](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/root-candidate-sdk-recompile.json) ·
+[原始指令](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/1874865-annotated.txt) ·
+[字面量字段](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/pc363-buffer.json) ·
+[候选前缀所有者](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/owners.log) ·
+[编译变体](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/root-fixture-parity.json) ·
+[固定行为回归](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/fixed-tests-candidate.log) ·
+[真实 Ark 行为](../../../artifacts/decompile/repo-dynamic-106461-current/slider-button/root-candidate-ark-runtime.json)
+
 ## 外部 f1062 · 计算字段的构造完成边界（2026-12-03）
 
 - **首个失败和共因。** 135922 的 `onH5ClickRelationBusinessTouch`

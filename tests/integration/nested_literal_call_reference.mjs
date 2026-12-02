@@ -924,7 +924,92 @@ async function compareProjectedLiteralPhiArms() {
   return comparisons;
 }
 
+async function compareNestedReferencePrefixes() {
+  function observe(run, selected, mask, fault) {
+    const events = [];
+    const marker = {};
+    const at = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const target = {get finish() {
+      return at('outer getter', function (value) {
+        assert.equal(this, target);
+        return at('outer call', value);
+      });
+    }};
+    let flag = 0, base = 0;
+    const input = {
+      get selected() {
+        Object.defineProperty(target, 'finish', {value: () => at('late reference', null)});
+        return at('selected', selected);
+      },
+      get flag() { return at('flag ' + flag, Boolean(mask & (1 << flag++))); },
+      get fallback() { return at('fallback', -1); },
+      get curve() { return at('curve', 'linear'); },
+    };
+    const effect = {get animate() {
+      return at('animate getter', function (fields) {
+        assert.equal(this, effect);
+        return at('animate call', [Object.keys(fields), Object.values(fields)]);
+      });
+    }};
+    const nested = {
+      get effect() { return at('effect ' + base++, effect); },
+      get combine() {
+        return at('combine getter', function (left, right) {
+          assert.equal(this, nested);
+          assert.equal(left, effect);
+          return at('combine call', right);
+        });
+      },
+    };
+    try {
+      return {events, value: run(target, input, nested)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, thrown: fault};
+    }
+  }
+
+  let comparisons = 0;
+  for (const count of [1, 2, 3]) {
+    const fields = Array.from({length: count}, (_, i) => `key${i}: input.flag ? ${i + 1} : ${i + 5}`);
+    fields.push('curve: input.curve');
+    const source = `export function run(target, input, nested) {
+      return target.finish(input.selected ? nested.combine(nested.effect,
+        nested.effect.animate({${fields.join(', ')}})) : input.fallback);
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `scoped-reference-fields-${count}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const label = `scoped-reference-fields-${count}-O${opt}`;
+      const output = join(directory, label);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const selected of [false, true]) for (let mask = 0; mask < 1 << count; ++mask) {
+        const trace = observe(original, selected, mask, '');
+        for (const fault of ['', ...trace.events]) {
+          assert.deepEqual(observe(recovered, selected, mask, fault), observe(original, selected, mask, fault),
+            `${label}/${selected}/${mask}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const nestedPrefixes = await compareNestedReferencePrefixes();
   const projectedLiteralArms = await compareProjectedLiteralPhiArms();
   const nestedPhiArms = await compareNestedPhiProducerArms();
   const forwardedPredicates = await compareForwardedPredicateInputs();
@@ -976,6 +1061,7 @@ try {
   console.log(`Forwarded predicate inputs: ${forwardedPredicates} behavior comparisons passed`);
   console.log(`Native literal arm ownership: ${literalArms} behavior comparisons passed`);
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
+  console.log(`Nested reference prefixes: ${nestedPrefixes} behavior comparisons passed`);
   console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
   console.log(`Staged copy arms: ${stagedCopies} behavior comparisons passed`);
   console.log(`Nested stage references: ${nestedStages} behavior comparisons passed`);

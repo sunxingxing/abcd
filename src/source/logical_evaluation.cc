@@ -2328,9 +2328,13 @@ struct ReferencePrefixIndex {
       return *phi;
     return {};
   }
-  std::optional<OpId> Nested(std::size_t region, OpId call) const {
-    const auto owner = routed[region];
-    return owner == call ? std::nullopt : owner;
+  bool OwnsNested(std::size_t region, OpId call, OpId owner,
+      const ReferencePrefixIndex* alternate) const {
+    // Membership in For(call) already places this prefix in that call's
+    // selected arm. Its published inner call may own the literal containing
+    // the occurrence even when the enclosing interval owns no literal.
+    return owner != call && (routed[region] == owner ||
+        (alternate && alternate->routed[region] == owner));
   }
 };
 std::vector<std::optional<OpId>> ReferenceBranchOwners(const EvaluationPlan& plan, TreeCheckBudget& budget) {
@@ -2667,11 +2671,12 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
         if(!Domain(graph,plan,index,route,intervals,domain_index,used,budget,object,references.Owners(call),call).Build(selected)) return false;
         if(std::none_of(selected.begin(),selected.end(),[&](const auto& item){return item.first==*property && item.second==graph.ops[i].first_use;})) return false;
         const auto& prefixes = through ? literal_prefixes : plain_prefixes;
+        const auto& alternate = through ? plain_prefixes : literal_prefixes;
         for(const auto r:prefixes.For(call)) {
           budget.Step(); const auto& prefix=regions[r];
           const auto owner = reference_owned[prefix.branch.value];
           if (owner) {
-            if (owner != prefixes.Nested(r, call)) return false;
+            if (!prefixes.OwnsNested(r, call, *owner, &alternate)) return false;
             continue;
           }
           if(!prefix.complete_phi || !index.consumers[prefix.branch.value].InlineUse() || !ready(prefix)) return false;
@@ -3675,12 +3680,13 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       if (linear) continue;
       for (const auto* member : route) { budget.Step(); prefix_domains.Publish(*member); }
       const auto& prefix_index = proof.literal ? *literal_prefixes : *plain_prefixes;
+      const auto& alternate = proof.literal ? plain_prefixes : literal_prefixes;
       const auto prefixes = prefix_index.For(proof.call);
       std::size_t owned = 0, separate = 0;
       for (const auto r : prefixes) {
         budget.Step(); const auto& prefix=regions[r];
         if (const auto child = published_owners[prefix.branch.value]; child && child != proof.call) {
-          Require(child == prefix_index.Nested(r, proof.call) &&
+          Require(prefix_index.OwnsNested(r, proof.call, *child, alternate ? &*alternate : nullptr) &&
               plan.logical_values[prefix.merged.value] == prefix.branch);
           continue;
         }
