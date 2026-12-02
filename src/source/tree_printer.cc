@@ -4180,46 +4180,56 @@ namespace {
 std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tree,
     std::vector<std::uint16_t>& ordinals, analysis::SemanticBudget& budget) {
   if (!tree.instance_fields) return {};
-  const auto& fields = *tree.instance_fields;
-  const auto& initializer = fields.context.InitializerSite();
+  const auto& instance = *tree.instance_fields;
+  const auto& initializer = instance.context.InitializerSite();
   if (!initializer || !initializer->private_class) return {};
-  const auto* creation = fields.context.CreationSite();
   const auto pc = tree.creation.original_pc.value_or(tree.creation.pc);
-  const auto& body = fields.Tree();
-  if (!creation || creation->creator != tree.creation.creator || tree.sendable || fields.Family() ||
-      initializer->creation != tree.operation || *initializer->private_class != pc ||
-      body.body.value >= body.statements.size()) throw Error::kUnsupportedContext;
-  const auto* block = std::get_if<BlockStmt>(&body.statements[body.body.value].statement);
-  if (!block || block->first_child > body.children.size() ||
-      block->child_count > body.children.size() - block->first_child) throw Error::kUnsupportedContext;
-  const auto reserve = [&](std::size_t count) {
-    if (count > budget.bytes / sizeof(std::uint16_t)) throw Error::kResourceLimit;
-    budget.bytes -= count * sizeof(std::uint16_t);
+  const PrivateFieldOwner owner{tree.creation.creator, pc};
+  const auto count = initializer->private_field_count;
+  if (!count || tree.sendable) throw Error::kUnsupportedContext;
+  const auto reserve = [&](std::size_t size) {
+    if (size > budget.bytes / sizeof(std::uint16_t)) throw Error::kResourceLimit;
+    budget.bytes -= size * sizeof(std::uint16_t);
   };
   const auto step = [&] {
     if (!budget.work) throw Error::kWorkLimit;
     --budget.work;
   };
-  reserve(block->child_count);
-  ordinals.reserve(block->child_count);
-  reserve(ordinals.capacity() - block->child_count);
-  const PrivateFieldOwner owner{creation->creator, pc};
-  for (const auto child : std::span(body.children).subspan(block->first_child, block->child_count)) {
-    step();
-    if (child.value >= body.statements.size()) throw Error::kUnsupportedContext;
-    const auto* statement = std::get_if<ExpressionStmt>(&body.statements[child.value].statement);
-    if (!statement) continue;
-    if (statement->expression.value >= body.expressions.size()) throw Error::kUnsupportedContext;
-    const auto* field = std::get_if<FieldDefinitionExpr>(&body.expressions[statement->expression.value].expression);
-    const auto* key = field ? std::get_if<analysis::PrivateFieldId>(&field->key) : nullptr;
-    if (!key) continue;
-    if (owner != PrivateFieldOwner{key->creator, key->creation}) throw Error::kUnsupportedContext;
-    ordinals.push_back(key->ordinal);
-  }
-  if (ordinals.empty() || ordinals.size() != initializer->private_field_count)
-    throw Error::kUnsupportedContext;
+  reserve(count);
+  ordinals.reserve(count);
+  reserve(ordinals.capacity() - count);
+  const auto collect = [&](const ClassFieldBody& fields, ClassInitializerKind kind) {
+    const auto* creation = fields.context.CreationSite();
+    const auto& context = fields.context.InitializerSite();
+    const auto& body = fields.Tree();
+    if (!creation || creation->creator != owner.first || fields.Family() || !context || context->kind != kind ||
+        context->creation != tree.operation || context->private_class != pc ||
+        context->private_field_count != count || body.body.value >= body.statements.size())
+      throw Error::kUnsupportedContext;
+    const auto* block = std::get_if<BlockStmt>(&body.statements[body.body.value].statement);
+    if (!block || block->first_child > body.children.size() ||
+        block->child_count > body.children.size() - block->first_child) throw Error::kUnsupportedContext;
+    for (const auto child : std::span(body.children).subspan(block->first_child, block->child_count)) {
+      step();
+      if (child.value >= body.statements.size()) throw Error::kUnsupportedContext;
+      const auto* statement = std::get_if<ExpressionStmt>(&body.statements[child.value].statement);
+      if (!statement) continue;
+      if (statement->expression.value >= body.expressions.size()) throw Error::kUnsupportedContext;
+      const auto* field = std::get_if<FieldDefinitionExpr>(&body.expressions[statement->expression.value].expression);
+      const auto* key = field ? std::get_if<analysis::PrivateFieldId>(&field->key) : nullptr;
+      if (!key) continue;
+      if (owner != PrivateFieldOwner{key->creator, key->creation} || key->ordinal >= count || ordinals.size() == count)
+        throw Error::kUnsupportedContext;
+      ordinals.push_back(key->ordinal);
+    }
+  };
+  collect(instance, ClassInitializerKind::kInstance);
+  if (tree.initializer && tree.initializer->context.InitializerSite() &&
+      tree.initializer->context.InitializerSite()->private_class)
+    collect(*tree.initializer, ClassInitializerKind::kStatic);
+  if (ordinals.size() != count) throw Error::kUnsupportedContext;
   std::ranges::sort(ordinals, [&](auto left, auto right) { step(); return left < right; });
-  if (ordinals.back() >= initializer->private_field_count || std::ranges::adjacent_find(ordinals,
+  if (std::ranges::adjacent_find(ordinals,
       [&](auto left, auto right) { step(); return left == right; }) != ordinals.end())
     throw Error::kUnsupportedContext;
   return PrivateFieldPrintScope{owner, ordinals};
@@ -4537,7 +4547,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           site->creator != tree.creation.creator || body.context.Callable() != CallableKind::kMethod ||
           !initializer || initializer->kind != kind)
         throw Failure::kUnsupportedContext;
-      if (initializer->private_class && (!instance || !private_scope))
+      if (initializer->private_class && !private_scope)
         throw Failure::kUnsupportedContext;
       const auto globals_check = VerifyTreeGlobals(body.Tree(), globals, budget);
       const auto* checked = std::get_if<TreeGlobals>(&globals_check);
@@ -4580,7 +4590,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         auto printed = PrintFields(single.tree, output, {limit.bytes - result.bytes}, budget,
             indent + 1, globals, single.record, single.flow.original.get(), instance,
             body.Captures(), parent, &body.context, static_types, prepared, concurrent,
-            instance && private_scope ? &*private_scope : nullptr);
+            initializer->private_class && private_scope ? &*private_scope : nullptr);
         if (const auto* error = std::get_if<TreePrintFailure>(&printed)) throw *error;
         auto positions = std::get<PrintedFunction>(std::move(printed));
         positions.enclosing_offset = result.bytes;

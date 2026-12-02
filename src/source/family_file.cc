@@ -1004,6 +1004,22 @@ class FamilyReader {
     }
     auto function = std::get<FileFunction>(std::move(read));
     Admit(function.allocated_bytes, 1);
+    if (cleanup_entry && private_entry_ && private_entry_->selected) {
+      // Keep the one installation binding in the entry's existing method
+      // deadline. The class reader and record projection borrow this result.
+      auto prepared = ReadClassPrivateInstallations(file_, header_, index_, lookup_, function, Remaining(),
+          private_entry_->input);
+      const auto bytes = private_entry_->input.capacity() * sizeof(PrivateEntryInput);
+      std::vector<PrivateEntryInput>().swap(private_entry_->input);
+      bytes_ += bytes;
+      function.allocated_bytes -= bytes;
+      if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) Fail(*error);
+      private_entry_->installations = std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
+      if (private_entry_->installations) {
+        Admit(private_entry_->installations->allocated_bytes, 1);
+        Step(private_entry_->installations->work);
+      }
+    }
     return function;
   }
   // One census for the creator, with one proof for each private self store.
@@ -1026,8 +1042,17 @@ class FamilyReader {
       };
       const auto available = left.bytes;
       auto closed_failure = [&]() -> std::optional<FamilyFileFailure> {
+        const ClassPrivateInstallation* private_class = nullptr;
+        if (creator.Normal() && private_entry_ && private_entry_->installations) {
+          const auto& installations = private_entry_->installations->sites;
+          const auto found = std::ranges::lower_bound(installations, call.creation, [&](auto a, auto b) {
+            charge(0, 1); return a < b;
+          }, &ClassPrivateInstallation::Creation);
+          if (found != installations.end() && found->Creation() == call.creation && found->Matches(creator.Graph()))
+            private_class = &*found;
+        }
         auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_,
-              creator, call, left, modules_);
+              creator, call, left, modules_, InputCaptureMode::kClosed, private_class);
         if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded))
           return FamilyFileFailure{*error, method_, parent_, pc_, root_};
         const auto& body = std::get<ClassInitializerFunction>(loaded);
@@ -1129,9 +1154,12 @@ class FamilyReader {
       SelfOrder(member.function.Normal(),id);
       const auto& values = member.function.Normal().values;
       const auto& order = member.function.Normal().self_order;
+      const auto installations = private_entry_ && private_entry_->installations ?
+          std::span<const ClassPrivateInstallation>(private_entry_->installations->sites) :
+          std::span<const ClassPrivateInstallation>{};
       auto projected = ProjectClassMembers(values.graph, values.initializers.calls, Remaining(),
           values.definitions.sites, order ? &*order : nullptr, {}, nullptr, ClassStorageSource::kExplicit,
-          ClassCreator{member.function.Normal()}.InitializerFacts());
+          ClassCreator{member.function.Normal()}.InitializerFacts(), installations);
       if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
       member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
       Admit(member.class_projection->allocated_bytes, 1); Step(member.class_projection->work);

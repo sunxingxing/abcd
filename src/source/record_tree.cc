@@ -882,17 +882,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     };
     EvaluationClassInput evaluation_classes{ClassCreator{*function}.InitializerFacts()};
     if (function->cleanup && !record_gap && !function->cleanup->Proof().PrivateNames().empty()) {
-      auto prepared = ReadClassPrivateInstallations(file, header, index, lookup, *function, {budget.bytes});
-      if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) {
-        if (*error == ClassInitializerError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
-        if (*error == ClassInitializerError::kWorkLimit)
-          return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
-        return fail_with(Error::kInitializer, *error);
-      }
-      evaluation_classes.private_installations =
-          std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
-      if (evaluation_classes.private_installations)
-        retain(evaluation_classes.private_installations->allocated_bytes);
+      if (!private_entry || !private_entry->installations)
+        return fail_with(Error::kInitializer, ClassInitializerError::kInput);
+      evaluation_classes.private_installations = private_entry->installations;
     }
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
@@ -1830,6 +1822,8 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     if ((refused && refused->failure.method_timeout) ||
         (failed && (failed->kind == RecordProgramError::kFileChanged || failed->kind == RecordProgramError::kRead)))
       return result;
+    private_entry.installations.reset();
+    std::vector<PrivateEntryInput>().swap(private_entry.input);
     // The entry graph covered the entire original method. An independently
     // verified prefix has a different boundary and cannot borrow its flow.
     // The failed attempt has already released its graph before this retry.

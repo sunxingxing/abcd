@@ -914,7 +914,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
             *initializer, budget,
             globals && globals->module_enclosure
                 ? &globals->module_enclosure->Context()
-                : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed));
+                : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed, private_class));
         admit(body.function.allocated_bytes, 1);
         admit(body.context.AllocatedBytes(), 1);
         step(body.Work());

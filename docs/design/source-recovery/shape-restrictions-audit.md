@@ -8694,3 +8694,35 @@ brand checks and member lookup order using byte-identical fixture output.
 A straight-line private member and ordinary input shapes provide unchanged
 controls. The direct private member callee and a private write requiring
 independent cross-phase storage remain outside this evidence.
+
+### Class observations and mixed private field initialization (2026-12-02)
+
+The original class-use census and environment-slot reaching-Commit solver
+already model the successful private installation at a direct observer.
+A known class passed to construction or read by a member uses the same
+original frame, captured initializer slot and reaching write as a module
+store. A module store continues to describe publication. Eligibility for
+the retained instance initializer follows the checked observation instead.
+The original class-use census runs only when EnvironmentFrames has a
+reachable class creation in the same physical frame as the private
+installation. This also admits a no-store module. The same topology,
+register identities, captures and slot solve serve all observers.
+Independent tests measure one new original class SSA per no-store positive
+and no added solve on the final f1042 package.
+
+The entry's existing time limit covers the original constructor signature
+and private window. Keep them only until the installer proof binds to the
+working graph. A rejected constructor can use the same verified cleanup
+graph for the existing prefix. The working proof is borrowed by class
+preparation, projection, final tree verification and printing. The static body's private
+slot resolves through the same environment index at its actual creation.
+An exact construction effect chain places installation before a possibly
+present static call. Field emission checks that the two initializer bodies
+own the same class and together define every original ordinal once.
+
+Independent SDK cases vary direct construction, result export, publication
+of the class itself, a global observation without module storage, public
+and private static definitions and a separately installed getter.
+The shared escape proof still refuses early visibility of the class
+receiver. Additional unproved captures or receiver observations inside
+static initializers and the phased/private definition path remain open.

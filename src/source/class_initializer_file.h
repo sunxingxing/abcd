@@ -45,7 +45,8 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
     const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInitializerCall&,
     analysis::SemanticBudget = {}, const RecordModuleContext* modules = nullptr,
-    InputCaptureMode mode = InputCaptureMode::kClosed);
+    InputCaptureMode mode = InputCaptureMode::kClosed,
+    const ClassPrivateInstallation* private_class = nullptr);
 // Stored instance initializer occurrence (class creation, prototype home,
 // single slot store): the same genuine DEFINEMETHOD binding and Closed body
 // read as above. Field placement and the constructor event are separate.

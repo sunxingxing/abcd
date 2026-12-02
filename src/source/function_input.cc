@@ -185,14 +185,13 @@ std::variant<FunctionInput, FunctionInputFailure> FunctionInput::BuildInput(
       const auto* context = owner ? owner->ClassContext() : nullptr;
       const auto initializer = owner ? owner->InitializerSite() : std::nullopt;
       const auto* creation = owner ? owner->CreationSite() : nullptr;
-      const bool instance = initializer && initializer->kind == ClassInitializerKind::kInstance &&
-          initializer->private_class && creation;
-      const auto klass = instance ? std::optional{std::pair{creation->creator, *initializer->private_class}}
+      const bool private_initializer = initializer && initializer->private_class && creation;
+      const auto klass = private_initializer ? std::optional{std::pair{creation->creator, *initializer->private_class}}
           : context ? context->PrivateFieldOwner() : std::nullopt;
       if (!klass) throw Error::kOwner;
       for (const auto& access : private_fields) {
         quota.Step();
-        if ((!instance && access.action == analysis::PrivateFieldAction::kDefine) ||
+        if ((!private_initializer && access.action == analysis::PrivateFieldAction::kDefine) ||
             *klass != std::pair{access.field.creator, access.field.creation})
           throw Error::kOwner;
       }

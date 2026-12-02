@@ -97,9 +97,7 @@ struct PrivateClassUses {
 };
 PrivateClassUses FindClassUses(
     const ExceptionFlow& flow, const EnvironmentFrames& frames,
-    std::span<const std::optional<ExceptionNodeId>> before,
-    std::size_t module_stores, Quota& owner) {
-  if (!module_stores) return {};
+    std::span<const std::optional<ExceptionNodeId>> before, Quota& owner) {
   Quota quota(owner.Remaining());
   Require(flow.frame.has_value(),Error::kOwnership);
   IdfQuota ssa_work{quota.Remaining().work};
@@ -527,7 +525,7 @@ PrivateClassUses FindClassUses(
 
 std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flow,
     const EnvironmentFrames& frames, std::span<const std::optional<ExceptionNodeId>> before,
-    std::size_t creation_count, std::size_t module_stores,
+    std::size_t creation_count,
     std::vector<PrivateClassDirectUse>& direct_uses, PrivateNameDirectEffects& direct_effects,
     std::vector<PrivateMemberCreation>& members, std::span<const ResolvedCaptureRead> captures,
     std::vector<CaptureInitialization>& capture_initializations, Quota& quota) {
@@ -564,11 +562,19 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
       checks.push_back({site.before,CapturedDepth{0},LexicalSlot{slot}});
   const auto ordered = [&](const auto& a, const auto& b) { quota.Step(); return a < b; };
   std::ranges::sort(tracked_frames,ordered);
+  bool has_class = false;
   // Ordinary accesses ask the same slot solve whether a private installation
   // may already have occurred in the selected instance. Unknown selectors
   // supply no fresh-generation fact, even if their raw slot number is known.
   for (const auto& observation : frames.Observations()) {
     quota.Step();
+    if (!has_class) {
+      // The slot proof pairs class and installation in the same physical
+      // frame. Unrelated class creators do not need a register-identity solve.
+      const auto* kind = std::get_if<EnvironmentFrameObserver>(&observation.operation);
+      if (kind && *kind == EnvironmentFrameObserver::kCreateClass && !observation.ancestor.depth.value)
+        has_class = std::binary_search(tracked_frames.begin(), tracked_frames.end(), observation.ancestor.frame, ordered);
+    }
     const auto* access = std::get_if<EnvironmentFrameCellAccess>(&observation.operation);
     if (!access || access->kind == EnvironmentFrameAccessKind::kPrivateName) continue;
     const auto owner = observation.ancestor;
@@ -587,7 +593,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     if (!capture.storage.first) continue;
     quota.Append(checks,EnvironmentSlotCheck{capture.before,capture.depth,{capture.storage.second}});
   }
-  auto class_uses = FindClassUses(flow,frames,before,module_stores,quota);
+  auto class_uses = has_class ? FindClassUses(flow,frames,before,quota) : PrivateClassUses{};
   using MemberStore = PrivateClassUses::MemberStore;
   std::vector<MemberStore> stored_members;
   for (const auto& use : class_uses.unresolved_prototype_uses) {
@@ -747,7 +753,9 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
           if (stored!=stored_members.end() && stored->Key()==key &&
               (observed_slot!=use->slot || observed_write==use->unique_write)) {
             quota.Append(reaching_stores,key);
-            if (observed_slot==use->slot && !prepared.module_stores.empty()) {
+            // A reachable class observer can be a construction, member
+            // lookup, call or export. The same captured store must reach it.
+            if (observed_slot==use->slot) {
               const auto& member = flow.instructions[flow.nodes[stored->creation.value].instruction.value];
               const auto& store = flow.instructions[flow.nodes[stored->commit.value].instruction.value];
               prepared.retained_member = RetainedPrivateClassMember{use->slot,member.pc,store.pc,
@@ -836,7 +844,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     std::vector<std::uint8_t> referenced;
     quota.Size(before,flow.instructions.size()); quota.Size(owners,flow.instructions.size());
     quota.Size(referenced,body.handlers.size());
-    std::size_t private_creations = 0, module_stores = 0;
+    std::size_t private_creations = 0;
     for (std::size_t i = 0; i < flow.nodes.size(); ++i) {
       quota.Step(); const auto& node = flow.nodes[i];
       if (node.phase != ExceptionPhase::kBefore) continue;
@@ -844,7 +852,6 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       before[node.instruction.value] = ExceptionNodeId{static_cast<std::uint32_t>(i)};
       const auto& op = flow.instructions[node.instruction.value].operation;
       private_creations += PrivateInstallation(op) != nullptr;
-      module_stores += std::holds_alternative<ModuleStore>(op);
     }
     std::optional<EnvironmentFrames> frames;
     std::optional<EnvironmentFlow> environments;
@@ -983,7 +990,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
           result.bytes_ += bytes;
         }
       }
-      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,module_stores,
+      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,
           result.direct_class_uses_,result.direct_effects_,result.private_members_,result.captured_reads_,
           result.capture_initializations_,quota);
       result.bytes_ += result.capture_initializations_.capacity()*sizeof(CaptureInitialization);
