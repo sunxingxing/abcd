@@ -486,6 +486,12 @@ class Composition {
     const auto property = MemberProperty(graph_, plan_, call);
     return property && !MemberReferenceInline(graph_, plan_, call, *property);
   }
+  bool ExposesReferenceSelection(OpId root) const {
+    // A completed Phi input can close a selection arm even when the
+    // consuming call is reached through the merged value.
+    return plan_.operations[root.value].kind == EvaluationKind::kPhiInput ||
+        FeedsUnplacedReference(root);
+  }
   std::vector<std::pair<OpId, OpId>> StagedProjections(
       std::span<const std::pair<OpId, UseId>> edges, std::span<const OpId> roots) {
     std::vector<std::pair<OpId, OpId>> result;
@@ -1354,7 +1360,7 @@ static bool ComposePhasePass(const ValueProgram& graph, EvaluationPlan& plan, Tr
       // A completed earlier argument can now carry its independent selections
       // through the later call's prefix. Reuse the existing discovery replay.
       discover_selections = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
-        budget.Step(); return proof.FeedsUnplacedReference(root);
+        budget.Step(); return proof.ExposesReferenceSelection(root);
       });
       staged = proof.StagedProjections(edges, roots);
       if (replay_references) {
@@ -1494,8 +1500,7 @@ static void ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
       // even when the argument already has an independent expression root.
       // Replay the original argument/selection intervals with that new proof.
       discover_selections = std::any_of(roots.begin(), roots.end(), [&](OpId root) {
-        budget.Step(); return plan.operations[root.value].kind == EvaluationKind::kPhiInput ||
-            proof.FeedsUnplacedReference(root);
+        budget.Step(); return proof.ExposesReferenceSelection(root);
       });
       roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
       if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {

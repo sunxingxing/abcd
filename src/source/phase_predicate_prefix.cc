@@ -26,7 +26,11 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
   budget.Array(parents, graph.ops.size()); budget.Array(roots, graph.ops.size());
   budget.Array(stack, graph.ops.size()); budget.Array(color, graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-    budget.Step(); const auto placement = BeforeLogicalFusion(graph, plan, i);
+    budget.Step();
+    // Arm discovery can borrow a published literal's exact inline use.
+    // The original-placement view keeps the allocation as a separate root.
+    const bool projected = include_literals && !plan.logical_objects.empty() && plan.logical_objects[i];
+    const auto placement = projected ? BeforeResultComposition(plan, i) : BeforeLogicalFusion(graph, plan, i);
     const OpId id{static_cast<std::uint32_t>(i)};
     if (plan.argument_prefixes.Owns(id)) {
       // This effect is already part of the exact argument's expression.
@@ -54,7 +58,9 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
   }
   if (include_literals && plan.literals) for (const auto& object : plan.literals->objects) {
     budget.Step();
-    if (object.form != LiteralForm::kExpression) continue;
+    if (object.form != LiteralForm::kExpression &&
+        (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value] ||
+         !parents[object.allocation.value])) continue;
     for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
       budget.Step(); Require(!parents[field.value] || parents[field.value] == object.allocation);
       parents[field.value] = object.allocation;

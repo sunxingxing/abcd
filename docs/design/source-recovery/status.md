@@ -6,6 +6,35 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 已投影字面量位于合流分支（2026-12-02）
+
+- `1305544 TransitionSource.mjs` 的箭头方法 `1305904` 在 PC 94 保存外层成员，
+  PC 202 使用原接收者调用。可选分支中的内层调用先消费已投影的对象实参，
+  自己的结果再沿原边进入合流。首次拒绝在分相分支发现。旧根索引恢复字面量
+  合成前的放置，PC 167 的分配已经作为内层实参，却仍被视为独立执行根。
+- 分支发现直接借用原合成证明中的确切内联使用和字段计划。合成普通操作和
+  受保护读取复用同一条重放触发条件，已验证的新 Phi 输入可能完成外层选择，
+  即使到调用还需越过合流值。现有成员引用证明独立复验接收者、求值顺序、
+  作用域及每条异常边，现有字面量证明仍验证私有定义。复用原有根索引、
+  字段与重放入口。
+- API18 O0/O2 的 64 个独立编译结果覆盖普通和派生捕获、带与不带 catch、
+  可选、条件、后续实参与已拆开的对象。8 个带 catch 的同类失败恢复。
+  无 catch 的 8 个同诊断形态走普通流，仍待定位。API12/18/24 O0/O2
+  的 2,592 项行为对照覆盖外层找值、内层接收者、属性顺序、后续实参和
+  抛出的原对象。7 项 Release CTest 通过。
+- 基于 `5e0bedf6` 的 8 worker 对照覆盖 1,752 条记录。唯一变化是 1305544
+  由拒绝转完整，输出 15,767 字节，原有 1,719 份源码逐字节一致。现为
+  1,720 完整、17 拒绝、15 仅结构。墙钟 30.12 → 29.89 秒，峰值 RSS
+  313,098,240 → 315,703,296 字节。13 条选区重现全部阶段增量，包括继续
+  40 次求值/建树、70 次既有投影与 19 次效果排序。关闭和完成端口求解相同。
+  下一条是 `1372233 SharedDaysFormView.mjs`，方法 `1372691` PC 286。
+
+[原始分支诊断](../../../artifacts/decompile/repo-dynamic-06cb63-current/transition/trace-derived.log) ·
+[合成后的重放](../../../artifacts/decompile/repo-dynamic-06cb63-current/transition/refresh-real.log) ·
+[基线回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/transition/transition-red.log) ·
+[定向测试](../../../artifacts/decompile/repo-dynamic-06cb63-current/transition/transition-ctest.log) ·
+[8 worker 整文件与选区](../../../artifacts/decompile/repo-dynamic-06cb63-current/transition8-comparison.json)
+
 ## 外部动态语料 · 守卫读取的隐式关闭快照归属（2026-12-02）
 
 - `f1034/32479 AbstractDbHelper.mjs` 的方法 `34753 reconcileColumns`
