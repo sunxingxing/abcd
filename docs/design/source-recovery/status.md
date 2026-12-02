@@ -5,6 +5,24 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 分阶段调用 · 保留表达式结构拒绝的类型（2026-12-03）
+
+- `phase_reference_test` 在 662cb401b 的两种 catch 快照形态中，把少
+  一个 work unit 的构建当成必然超限。两种形态实际各选择少两单位的
+  已有回退，重新校验通过，最终调用仍给出相同的拒绝类型。测试检查
+  回退预算、独立语义复验和最终调用拒绝。对已封存同一个计划的严格
+  少一单位复验断言继续适用。
+- 直接跳到下一指令的等价布局已由通用组合验证器接纳，测试现覆盖
+  三个 ISA profile。修改该组合的实参列后，首个异常是
+  `TreeStructureError::kOwnership`。构建和验证统一分类，实际的字节
+  和 work 耗尽各保留自身类型。生产变更只处理失败路径。
+- Release 的默认引用、catch 快照和捕获后缀更新三项均通过。
+  [基线探针](../../../artifacts/build/phase-reference-662cb-budget/structural-error.log)
+- 主线 8 worker 对照 6,779 条 record，清单、各阶段调用与验证次数
+  一致，6,691 份源码与对应两类位置映射逐字节一致。`page.abc`
+  60.340 → 60.493 秒，候选峰值 RSS 313,032,704 字节。
+  [配对报告](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-phase-structure-662cb401/summary.json)
+
 ## 仓内 3210827 · 原地构造 `for…of` 普通异常包围（2026-12-03）
 
 - `insertDrawerModeAppInfo` 3213649 的基础投影为 1,865 个节点和 1,794
