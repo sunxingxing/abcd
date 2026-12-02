@@ -143,7 +143,11 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       wrong=control;wrong.regions[ordinary_region-control.regions.begin()].reset();refuse(std::move(wrong));
     }
     const SemanticBudget budget{};
-    ControlQuota q(budget);auto topology=ProjectProtocolControl(graph,plan,input,owner,q);
+    ControlQuota q(budget);
+    std::size_t peak = 0;
+    auto topology = ProjectProtocolControl(graph, plan, input, owner, q, {}, &peak);
+    const auto retained = budget.bytes - q.Remaining().bytes;
+    test::Check(retained < peak);
     // Ordinary try composition keeps these original phase IDs, even when
     // it inserts lexical ports. Exhaustion must still cut the same loop arc.
     std::vector<std::optional<ControlNodeId>> phases(input.flow.nodes.size());
@@ -172,20 +176,9 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       ++cuts;
     }
     test::Check(cuts == topology.loop_exit_constraints.size());
-    SemanticBudget used{budget.bytes-q.Remaining().bytes,budget.work-q.RemainingWork()};
-    if(ordinary_region!=control.regions.end()) {
-      // Delegated loop discovery releases its scratch before returning the
-      // retained forest. Find the actual admission boundary, not retained size.
-      std::size_t lo=used.bytes,hi=budget.bytes;
-      while(lo<hi) {
-        const auto mid=lo+(hi-lo)/2;bool admitted=false;
-        try{ControlQuota trial({mid,used.work});ProjectProtocolControl(graph,plan,input,owner,trial);admitted=true;}
-        catch(ControlError e){test::Check(e==ControlError::kResourceLimit);}
-        catch(ExceptionControlError e){test::Check(e==ExceptionControlError::kResourceLimit);}
-        if(admitted)hi=mid;else lo=mid+1;
-      }
-      used.bytes=lo;
-    }
+    // Both kinds of projection release scratch before returning. The peak
+    // includes delegated loop discovery and is still the admission boundary.
+    SemanticBudget used{peak, budget.work - q.RemainingWork()};
     ControlQuota exact(used);ProjectProtocolControl(graph,plan,input,owner,exact);
     for(bool bytes:{false,true}) {
       bool refused=false;auto small=used;
@@ -195,7 +188,7 @@ void Case(const char* path,unsigned padding,unsigned entity) {
       catch(ExceptionControlError e){refused=e==(bytes?ExceptionControlError::kResourceLimit:ExceptionControlError::kWorkLimit);}
       test::Check(refused);
     }
-    std::cout<<"padding="<<padding<<" units="<<control.units.size()<<" bytes="<<used.bytes<<" work="<<used.work<<'\n';
+    std::cout<<"padding="<<padding<<" units="<<control.units.size()<<" bytes="<<used.bytes<<" retained="<<retained<<" work="<<used.work<<'\n';
   }catch(const Refused&){test::Check(false);}
 }
 int main(int argc,char**argv) {

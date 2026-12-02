@@ -24,6 +24,10 @@ struct ExceptionTopology {
   ControlLoopLayout loops;
   ExceptionControl mapping;
 };
+// The projection owns these live buffers. Shared iterator receipts are
+// borrowed from the caller's grant and are excluded.
+std::size_t ControlMappingBytes(const ExceptionControl&);
+std::size_t ControlTopologyBytes(const ExceptionTopology&, ControlQuota&);
 std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
     const analysis::ValueProgram&, const ExceptionPlan&,
     std::span<const std::uint8_t> retained, ControlQuota&);
@@ -32,13 +36,15 @@ std::vector<std::optional<analysis::CatchScope>> ProjectExceptionScopes(
 ControlPrefixPlacement PhasePrefix(const analysis::ValueProgram&, analysis::WorkBlockId);
 ExceptionTopology ProjectExceptionControl(const analysis::ValueProgram& graph,
     const ExceptionPlan& regions, ControlQuota& quota, TryExitMode);
+// The result's retained storage is charged to quota. An optional peak covers
+// all earlier exclusive scratch grants from this projection.
 ExceptionTopology ProjectProtocolControl(const analysis::ValueProgram&, const ExceptionPlan&,
     const analysis::PhasedValueInput&, const VerifiedProtocolRegionOwnership&, ControlQuota&,
-    std::shared_ptr<const IteratorContinuationProof> = {});
-// Wrap an already sealed control projection with the remaining ordinary tries.
-// Original operations/edges remain in graph; no synthetic ValueProgram is made.
+    std::shared_ptr<const IteratorContinuationProof> = {}, std::size_t* peak_bytes = nullptr);
+// Wrap a sealed base projection, charging its live storage during wrapping.
+// The input projection is moved in, with no charge in the caller's quota.
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology, const ExceptionPlan&,
-    const analysis::ValueProgram&, ControlQuota&);
+    const analysis::ValueProgram&, ControlQuota&, std::size_t* peak_bytes);
 // Borrowed lexical wrapper layout, not an ExceptionPlan or dispatch proof.
 // Original TryIds/ranges remain stable; parents may skip sealed dispatch units.
 struct TryLoopLayout {
@@ -46,6 +52,6 @@ struct TryLoopLayout {
   std::span<const analysis::CatchRegion> regions;
 };
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
-    const analysis::ValueProgram& graph, ControlQuota& quota, TryExitMode);
+    const analysis::ValueProgram& graph, ControlQuota& quota, TryExitMode, std::size_t* peak_bytes = nullptr);
 }  // namespace abcd::source
 #endif

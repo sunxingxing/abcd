@@ -165,6 +165,11 @@ authorized. Linked specialist contracts remain binding.
   Account honestly for dense inputs/output; use compact representations and
   resource limits, never discarded semantics. Small slow test oracles are OK.
 - Test 200/201 and geometric scaling; follow `docs/design/algorithms.md`.
+- At an analysis handoff, account separately for live result storage, temporary
+  peak, and cumulative work. Reuse a byte grant after its scratch is destroyed,
+  carry every surviving allocation into the next stage, and report the peak to
+  a caller that tracks it. Use the existing allocator or quota owner to measure
+  these quantities.
 - Assign each reusable topology, immutable index, and proof to one analysis
   owner. Borrow existing incoming and outgoing edges and pass checked results
   to later stages. Key reuse by the graph and plan revisions and by any edge,

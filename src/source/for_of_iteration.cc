@@ -416,7 +416,9 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     const auto& canonical=identity.canonical;
     q.Require(canonical.size()==g.values.size(),ForOfIterationError::kIdentity);
     ControlQuota topology_quota(q.Remaining());
-    auto topology=ProjectProtocolControl(g,regions,input,owner,topology_quota);
+    std::size_t topology_peak = 0;
+    auto topology = ProjectProtocolControl(g, regions, input, owner, topology_quota, {}, &topology_peak);
+    q.memory.Observe(topology_peak);
     q.memory.Retain(q.Remaining().bytes-topology_quota.Remaining().bytes);
     q.Step(q.left-topology_quota.RemainingWork());
     std::pmr::vector<ControlNodeId> roots(&q.memory);

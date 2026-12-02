@@ -24,6 +24,11 @@ struct Entry {
   ControlId body;
   TryId region;
 };
+struct EnclosedTopology {
+  ExceptionTopology topology;
+  std::vector<CatchRegion> regions;
+  std::vector<TryId> order;
+};
 // The ordinary wrapper algorithm consumes a sealed graph, not the implementation
 // edges of its statements. Both builder and verifier rebuild this projection
 // from original identities. Close outcome/exception ports remain in mapping.
@@ -32,7 +37,7 @@ class Enclosure {
   Enclosure(ExceptionTopology base, const ExceptionPlan& plan,
       const ValueProgram& graph, ControlQuota& quota)
       : base_(std::move(base)), plan_(plan), graph_(graph), q_(quota) {}
-  ExceptionTopology Build() {
+  EnclosedTopology Build() {
     const auto count = base_.blocks.size(), regions = plan_.regions.size();
     Require(count < UINT32_MAX && regions < UINT32_MAX-count && base_.edges.size()<UINT32_MAX,
         ExceptionControlError::kResourceLimit);
@@ -185,8 +190,7 @@ class Enclosure {
     std::size_t rcount=0;
     for(const auto r:plan_.layout.source_order){q_.Work();if(Ordinary(r)){order[rcount++]=r;if(parents_[r.value])regions_layout[r.value].parent=CatchScope{parents_[r.value]->region,parents_[r.value]->part};else regions_layout[r.value].parent.reset();}}
     out_.mapping.region_roles=std::move(base_.mapping.region_roles);
-    ComposeExceptionLoops(out_,{order,regions_layout},graph_,q_,TryExitMode::kLexical);
-    return std::move(out_);
+    return {std::move(out_), std::move(regions_layout), std::move(order)};
   }
  private:
   bool Ordinary(TryId r) const {return base_.mapping.region_roles[r.value]==ExceptionRegionRole::kOrdinaryTry;}
@@ -246,8 +250,27 @@ class Enclosure {
   std::uint32_t next_=0,arcs_=0;
 };
 }
-ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base,const ExceptionPlan& plan,
-    const ValueProgram& graph,ControlQuota& q) {
-  q.Admit(1,sizeof(Enclosure));return Enclosure(std::move(base),plan,graph,q).Build();
+ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base, const ExceptionPlan& plan,
+    const ValueProgram& graph, ControlQuota& quota, std::size_t* peak_bytes) {
+  const auto grant = quota.Remaining();
+  ControlQuota wrapping(grant);
+  wrapping.Admit(ControlTopologyBytes(base, wrapping), 1);
+  wrapping.Admit(1, sizeof(Enclosure));
+  auto enclosed = Enclosure(std::move(base), plan, graph, wrapping).Build();
+  // The superseded base buffers and the wrapping indexes die before loop
+  // discovery. The new topology and lexical layout remain charged together.
+  ControlQuota composition({grant.bytes, wrapping.RemainingWork()});
+  composition.Admit(ControlTopologyBytes(enclosed.topology, composition), 1);
+  composition.Admit(enclosed.regions.capacity(), sizeof(CatchRegion));
+  composition.Admit(enclosed.order.capacity(), sizeof(TryId));
+  const auto before_loops = composition.Remaining();
+  std::size_t loop_peak = 0;
+  ComposeExceptionLoops(enclosed.topology, {enclosed.order, enclosed.regions}, graph, composition,
+      TryExitMode::kLexical, peak_bytes ? &loop_peak : nullptr);
+  if (peak_bytes) *peak_bytes = std::max(grant.bytes - wrapping.Remaining().bytes,
+      grant.bytes - before_loops.bytes + loop_peak);
+  quota.Work(grant.work - composition.RemainingWork());
+  quota.Admit(ControlTopologyBytes(enclosed.topology, quota), 1);
+  return std::move(enclosed.topology);
 }
-}
+}  // namespace abcd::source
