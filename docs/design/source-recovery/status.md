@@ -38,6 +38,9 @@
   −274、变量投影 −61。旧版直接写入遇到同一打印拒绝后，又以计数
   写入重放同一个家族。当前完整文本在直接写入容量内，避免旧计数重试。
   输入、关闭及端口求解调用持平。下一条是 67992。
+- 数组模式、rest、枚举和异步迭代器组合四项既有回归通过。组合夹具
+  显式请求 8 worker 和调试 manifest，在修复前后各通过 60 组，
+  避免默认源码输出下读取不存在的 manifest。
 
 [原始指令](../../../artifacts/decompile/f1068-66125/bytecode.txt) ·
 [打印首个拒绝](../../../artifacts/decompile/f1068-66125/paired-diagnose.log) ·
@@ -47,7 +50,9 @@
 [五文件 8 worker 配对](../../../artifacts/decompile/f1068-66125/compare-bd626e41/summary.json) ·
 [位置对照](../../../artifacts/decompile/f1068-66125/root-all-position-parity.json) ·
 [实样 Node 行为](../../../artifacts/decompile/f1068-66125/root-real-sync-official-node.json) ·
-[实样 Ark 行为](../../../artifacts/decompile/f1068-66125/root-real-sync-official-ark.json)
+[实样 Ark 行为](../../../artifacts/decompile/f1068-66125/root-real-sync-official-ark.json) ·
+[组合回归前](../../../artifacts/decompile/f1068-66125/root-for-of-composition-before-fixed.log) ·
+[组合回归后](../../../artifacts/decompile/f1068-66125/root-for-of-composition-after-fixed.log)
 
 ## 外部 f1068 · 交叉异常范围的词法清理（2026-12-03）
 
