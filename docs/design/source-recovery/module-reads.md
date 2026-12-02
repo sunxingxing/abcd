@@ -163,10 +163,21 @@ loader invokes a host callable and its N-API namespace loader can execute
 an instantiated program. A closed same-file request list therefore does not
 by itself close such a host execution path. Keep the read as a live binding
 and the existing refusal while either obligation is unproved.
-- The mutable result records working revisions and lives under `FileFunction`'s
-  file/method/record identity. It cannot be reused after graph mutation or passed
-  to the printer as a certificate. Standalone resolver callers must establish
-  same-file metadata and verified-IR preconditions themselves.
+
+An Ark Previewer differential test used two cyclic modules compiled at O0 and
+O2. Starting with the exporter lets the reader reach `values[0]` before the
+exporter's store. With the encoded guard, the read throws `ReferenceError`.
+With only the guard replaced by no-ops, the property access throws `TypeError`
+on the raw Hole. Starting with the reader makes the exporter store the array
+before the same access, and both forms return `7`. The initialized case and the
+two uninitialized paths establish why the proof must cover the actual read,
+including exception behavior. See the
+[eight execution traces](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json).
+
+The mutable result records working revisions and lives under `FileFunction`'s
+file/method/record identity. It cannot be reused after graph mutation or passed
+to the printer as a certificate. Standalone resolver callers must establish
+same-file metadata and verified-IR preconditions themselves.
 
 Missing module metadata, out-of-range slots and invalid selected requests fail
 with typed errors. Slot/request failures retain the operation's original PC.

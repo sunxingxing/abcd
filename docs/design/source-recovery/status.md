@@ -62,6 +62,12 @@
   `initialize`，晚于两个槽的写入。库内的同步加载 API 出现在另一函数。
   写槽之前仍包含原生依赖加载、属性读取及可触发 getter 的全局读取，尚无
   排除这些路径同步重入的证明。
+- 两个循环依赖模块经 O0 和 O2 编译，共在 Ark Previewer 执行八次。
+  从导出方开始时，读取方先访问未初始化的 `values[0]`。原守卫抛出
+  `ReferenceError`，仅将守卫替换成空指令后则由属性读取抛出 `TypeError`。
+  从读取方开始时，导出方先写入数组，两种字节码均返回 `7`。两种优化级别
+  得到同样结果。此对照验证了缺少初始化证明会改变异常类型。微信中尚待
+  证明的是写槽前的原生与脚本路径能否执行读取方。
 - 基线 `957f873e` 的同配置全文件 8 worker 前后复验中，680 份旧源码
   逐字节一致，所有记录状态和阶段调用计数一致，仅上述 11 条增加来源。
   峰值 RSS 259,162,112 → 262,422,528 字节。7 项定向 CTest 通过。
@@ -71,6 +77,7 @@
 [逐条对照](../../../artifacts/decompile/f1568-tdz/comparison.json) ·
 [导出者方法写点](../../../artifacts/decompile/f1568-tdz/exporter-methods-13618901.json) ·
 [安装包与原生初始化证据](../../../artifacts/decompile/f1568-tdz/device-native-assessment.md) ·
+[Ark 执行对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json) ·
 [模块读取与初始化义务](module-reads.md)
 
 
