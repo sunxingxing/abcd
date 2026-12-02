@@ -2,14 +2,17 @@
 
 本文件落实用户最新要求：**pasteboard 只是启动点，目标是所有样本及后续新应用的
 通用反编译引擎。** 本合同约束所有任务，不是 T12 才执行的附加测试建议。
-当前只设计，不恢复批量测试、JS 执行或 RSS 测量。
+迭代阶段回归变更涉及的重点样本，完整语料在最终验收时统一回归。
 
 ## 1. 覆盖对象和已有证据
 
-两个根目录都属于目标集合：
+以下输入都纳入覆盖审计：
 
 - `/Users/sun/abcd/samples/abc_with_code`：仅取其中 ABC 作为引擎输入。
-- `/Users/sun/abcd/samples/abc`：包括子目录，作为批量真实输入；不得只取根目录或应用名文件。
+- `/Users/sun/abcd/samples/abc`：`dynamic/` 是仓内动态样本的修复范围，
+  `static/` 和根目录的无效输入保留各自的分类证据。
+- `/Users/sun/abc/dynamic`：外部动态样本的修复范围，按原相对路径跟踪。
+- `/Users/sun/abc/static`：外部静态样本的分类范围，复用已有跳过证据。
 
 本次只读路径清点确认 paired 目录有以下 5 个 ABC：
 
@@ -26,8 +29,9 @@ manifest 与 ABC 证据确认，不能由应用名推断。用途不是只有这
 `tests/corpus/README.md` 的既有历史记录为 900 文件、894 唯一内容、402 动态文件、
 498 静态文件，正常流阶段曾覆盖 5,486,254 个动态方法。这些是已记录的早期分类/解析
 证据，**不是本次重新扫描，不是新源码通路成功数**。本设计不复制一个新静态分类缓存。
-实际执行以有效内容 hash 与 detector revision 校验后的 `tests/corpus/abc-index.json`
-为准；当前文件系统可增删，不能把历史数量写成生产常量。
+当前分类目录见 [语料来源](../../../tests/corpus/README.md#语料来源)。实际执行以
+有效内容 hash 与 detector revision 校验后的 `tests/corpus/abc-index.json` 为准，
+当前文件系统可增删，不能把历史数量写成生产常量。
 
 静态 ABC 继续暂不支持，按既有证据持久 skip；未知版本、malformed、decode failure
 都不是 static。全样本目标不是要求当前忽略静态边界，更不是把静态 skip 算成功。
@@ -46,7 +50,7 @@ manifest 与 ABC 证据确认，不能由应用名推断。用途不是只有这
 
 - `tests/corpus/source-cohorts.json`：小型、审阅后提交的分组/留出政策，引用已有 hash/profile。
 - `docs/design/source-recovery/capabilities.md`：实施 T00 创建的人工审阅能力合同表。
-- `out/source-audit/<run-id>/index.json` 与分片 receipts：生成结果，不入 git，不读作引擎输入。
+- `artifacts/decompile/source-audit/<run-id>/index.json` 与分片 receipts：生成结果，不入 git，不读作引擎输入。
 - `tests/corpus/pasteboard-value-tree.json` 只固定最初切片，不能充当全语料总清单。
 
 内部 typed records 至少有：ContentId、ApplicationFamilyId（可未知）、ProfileIds、
@@ -129,8 +133,8 @@ unresolved-method-count，不能因为没有 method denominator 而从覆盖报�
 
 ## 6. 后续能力任务 Cnn 合同
 
-T00–T12 是通用主干落地计划，不可能预先穷举未来所有 ABC 组合。后续由全样本失败
-聚合产生 Cnn 任务；按缺失语义能力归组，不能每个失败函数单开修补 writer。
+T00–T12 是通用主干落地计划。后续由全样本失败聚合识别缺失语义能力，
+在当前待修 record 内用共用分析修复和验证，避免为单个失败函数另建 writer。
 每个 Cnn 在开工前必须提交具体设计，格式如下：
 
 | 字段 | 必填内容 |
@@ -145,17 +149,16 @@ T00–T12 是通用主干落地计划，不可能预先穷举未来所有 ABC �
 | 复杂度 | I/E/U/P/K 维度、预算失败点、是否引入新的组合爆炸 |
 | 发布标准 | receipt、回归不降、来源闭合、语义审查、暂停验证标记 |
 
-顺序遵循用户已指定的 pinned `isa.yaml` group 顺序；同组先补缺失格式和语义，再补
-输出表达能力。先前优先的 DEFINE*/constant object loaders 已实现能力不能在新路丢失。
-函数/类结构 gate 和当前 T00–T12 主干依赖可以优先处理必要基础；改变组顺序须记录
-明确依赖原因，不能仅因某单一样本好改就长期插队。
+仓内与外部动态样本各自按 ABC 文件顺序和文件内 record 顺序修复。开始前同步主线，
+重新确认当前 record 的首个失败事实。该 record 需要的格式、语义及输出前提在同一次
+修复中处理，使用同类变体和反例验证共用规则。对照发布源码时使用 8 worker。
 
 阶段算法：
 
 ```text
 stream all valid dynamic inputs through current stages (when validation authorized)
 aggregate typed failure signatures by profile + capability + missing proof
-prioritize dependency prerequisites, then pinned ISA group order
+select the first outstanding record in the cohort's file and record order
 freeze one Cnn contract and cross-application cases
 implement through the common pipeline, not source text special cases
 verify development + retained regressions + held-out groups
@@ -171,7 +174,7 @@ publish updated capability/coverage receipts; retain failures in the denominator
 - T01–T03 的最小支持域按 typed operations 明确，P1 仅用于选最小能力组合。
 - T04–T10 每任务必须附跨应用方法和历史 profile 影响审计；没有证据不得声称普适。
 - T11 不能假定 ArkUI record 形状，普通库/模块/匿名方法也必须复用 RecordTree。
-- T12 审计两个 corpus 根的全体输入及所有可索引实体，不把 19/219 设为全局上限。
+- T12 审计上述语料根的全体输入及所有可索引实体，独立报告动态反编译与静态分类。
 - G5 后仍有动态缺口时生成 Cnn，继续朝 G6 推进；不能宣布“设计完成所以覆盖目标完成”。
 
-当前没有启动扫描/测试，也没有重写分类文件。所有新清单和工具变更由对应任务实施。
+当前路径、已跑的重点复验和仍待执行的全量验收见 [状态记录](status.md)。
