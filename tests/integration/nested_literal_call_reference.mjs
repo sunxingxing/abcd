@@ -673,7 +673,82 @@ async function compareLiteralArms() {
   return comparisons;
 }
 
+async function compareForwardedPredicateInputs() {
+  let comparisons = 0;
+  for (const [name, selection] of [
+    ['one-read', "data?.value"],
+    ['nested-read', "data?.detail?.value"],
+  ]) {
+    const source = `export async function run(provider, data, choose, token, payload) {
+      return await provider.update(token, false, payload, "", choose ? ${selection} || "" : "");
+    }`;
+    const input = join(directory, 'forwarded-predicate-' + name + '.js');
+    writeFileSync(input, source);
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    for (const api of [12, 18, 24]) {
+      const label = 'forwarded-predicate-' + name + '-API' + api;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        '--opt-level=2', `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = manifest.records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      const token = {}, payload = {}, failure = {};
+      const hostile = {[Symbol.toPrimitive]() { assert.fail('unexpected conversion'); }};
+      const observe = async (run, choose, base, value, fault) => {
+        const log = [];
+        const event = action => {
+          log.push(action);
+          if (action === fault) throw failure;
+        };
+        const provider = {
+          get update() {
+            event('member lookup');
+            return function (actualToken, flag, actualPayload, empty, argument) {
+              assert.equal(this, provider);
+              assert.equal(actualToken, token);
+              assert.equal(actualPayload, payload);
+              assert.equal(flag, false);
+              assert.equal(empty, '');
+              event('invoke');
+              return fault === 'reject' ? Promise.reject(failure) : Promise.resolve(argument);
+            };
+          },
+        };
+        const leaf = {
+          get value() {
+            event('value');
+            Object.defineProperty(provider, 'update', {value() { assert.fail('member was looked up again'); }});
+            return value;
+          },
+        };
+        const data = base === 'absent' ? null : name === 'one-read' ? leaf : {
+          get detail() {
+            event('detail');
+            return base === 'missing-detail' ? undefined : leaf;
+          },
+        };
+        try { return [await run(provider, data, choose, token, payload), log]; }
+        catch (error) { assert.equal(error, failure); return [error, log]; }
+      };
+      for (const choose of [false, true]) for (const base of ['absent', 'missing-detail', 'present']) {
+        for (const value of [undefined, null, false, 0, -0, NaN, '', 'ready', hostile]) {
+          for (const fault of ['', 'member lookup', 'detail', 'value', 'invoke', 'reject']) {
+            assert.deepEqual(await observe(recovered, choose, base, value, fault),
+              await observe(original, choose, base, value, fault), `${label}/${base}/${fault}`);
+            comparisons++;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  const forwardedPredicates = await compareForwardedPredicateInputs();
   const literalArms = await compareLiteralArms();
   const inlineReferences = await compareInlineReferencePrefixes();
   const stagedCopies = await compareStagedCopyArms();
@@ -717,6 +792,7 @@ try {
       }
     }
   }
+  console.log(`Forwarded predicate inputs: ${forwardedPredicates} behavior comparisons passed`);
   console.log(`Native literal arm ownership: ${literalArms} behavior comparisons passed`);
   console.log(`Nested literal call reference: ${comparisons} behavior comparisons passed`);
   console.log(`Nested construction operands: ${nestedConstruction} behavior comparisons passed`);
