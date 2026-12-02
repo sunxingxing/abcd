@@ -196,6 +196,9 @@ class CompiledSources(unittest.TestCase):
  def test_phased_nested_optional_call_boundary(self):
   self.check_optional_call_fixture('phased_nested_optional_call')
 
+ def test_phased_guarded_member_argument(self):
+  self.check_optional_call_fixture('phased_guarded_member_argument')
+
  def test_phased_predicate_suffix(self):
   self.check_optional_call_fixture('phased_predicate_suffix')
 

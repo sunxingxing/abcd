@@ -8992,3 +8992,34 @@ returns and member arguments. Primitive keys, including symbols, duplicate
 keys and `__proto__`, verify own definition behavior independently from Ark's
 key coercion order. Mixed groups with a preexisting named-field admission or
 separate operand ownership failure remain explicit coverage boundaries.
+
+### A guarded callee inside another Reference's selected argument (2026-12-02)
+
+The first read of a method used by an optional call is observed by its
+original nullish tests and by its one original receiver invocation. When
+this selection is an argument, the enclosing invocation's Reference starts
+before that read. Treating it as a comma-expression root would separate the
+read from its Reference or introduce another lookup before the same guard.
+The enclosing interval instead consumes the original predicate snapshot.
+
+The existing phased predicate census checks the guarded callee once per
+eligible read in that census. The existing argument-demand table limits this
+query to a selection used by a member Reference that still needs a proof.
+The owner meet must lead to the same first predicate that reads the saved
+method. The outer prefix verifies
+catch and local staging, then checks the exact ordered effect edge into the
+predicate. The snapshot continues to belong to the original guarded
+Reference, and does not occupy a second source prefix. The arm and call
+verifiers independently keep receiver identity, conditional execution and
+original exception edges. Previously unproved explicit callees continue to
+require their own available Reference proof.
+
+Pinned O2 cases cover both nullable methods and nullable bases, dynamic or
+named lookups, getters, nested arguments and resumed or caught execution.
+They observe that a noncallable value still evaluates its call arguments on
+the selected path and throws after the lookup, and that replacement during
+argument evaluation cannot change either previously read callee. An optional
+invocation used by arithmetic reproduced duplicate publication in the first
+candidate. The same ownership query marks it as an implicit predicate read
+for ordinary and nested predicates as well. O0 callee storage with multiple
+ordinary uses remains a separate admission boundary.

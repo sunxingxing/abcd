@@ -5,6 +5,57 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · AodPrepareTask / AodRestartTask（2026-12-02）
+
+- **第一处失败。** `87885fba` 的记录 1593053 在方法 1593201、PC 913 拒绝，
+  `CallReferenceError::kNotInline > CallRouteGate::kPrefixEvent`。该前缀第一个
+  拒绝为 op299 / PC 881 的 `getFoldScreenInfo` 读取。原方法先读 `updateContext`，
+  再读取 `context` 和其方法，后者只被空值测试和原 PC 906 的实际调用使用。
+  计划已证明读取是原谓词快照，旧区间仍把它当作普通 callee 前缀并拒绝。紧邻
+  1593343 的方法 1593491 有同样的义务与对应独立用点。
+- **共同证明。** `IndexPhasePredicatePrefixes` 从原用点复用 `PhasedGuardedCallee`，
+  只为已有索引标记的待验证成员实参，检查同一谓词能否拥有这次受保护的读取。
+  被判竞争归属的读取后续不再重复检查。Prefix 在原 dispatch 与 staging 校验
+  之后核对读取与首个测试之间的准确效果边，保留原来已发布的快照作为真实调用
+  的一部分。普通逗号前缀不会重复发布这个读。普通及嵌套谓词也在完成原效果
+  和暂存检查后复用同一所有者查询。原 receiver、选中臂、异常及独立 CallPlan/
+  树校验保持。没有引入新图、额外拓扑缓存或第二条源码发布通路。
+- **等价与反例。** API 18 的 64 个编译变体包括 async 和 try、类接收者与
+  形参、具名及计算属性、零实参和两个有 getter 效果的实参。16 个方法可选的
+  O2 同因拒绝转完整，32 份基对象可选的源码逐字节相同。16 个 O0 在更早的
+  Method Reference 多用途边界保持拒绝。固定 O2 夹具同时覆盖
+  `obj.m?.()` 与 `obj?.m()` 以及已支持的可选调用算术操作数。163 条 Node
+  轨迹核对空对象与空方法、非函数、动态重绑、getter 次序、接收者与异常对象
+  身份。原版在目标形态拒绝，首个候选在算术形态破坏旧输出，经统一消费校正。
+  真样本原样片段另有 576 和 512 条轨迹，晚读 callee 及丢 receiver 的突变可检出。
+- **定向。** 早期整包比较暴露 12 条已完整记录因同一个快照被当普通前缀再次
+  登记而拒绝。修订后，8 worker 定向对照覆盖两个目标、12 条曾回退的记录和
+  仍拒绝的 3815293。12 份旧源码保持字节一致，3815293 的诊断字段保持一致。恢复
+  `AodPrepareTask.mjs` 4,625 字节和 `AodRestartTask.mjs` 6,358 字节，分别为
+  `91558098e59b7ab493daed5561026c12ff8829c58485fa69018eddb439df11ba` 与
+  `18103fac375290405dcf63da591bd4cc20f6ed27018b2074ae1844c186be39c9`，均通过
+  Node 语法检查。固定夹具用锁定的 es2abc 重编译字节一致，九项相关测试通过。
+  真实记录的 Node 对照覆盖调用片段。完整应用的 Ark VM 行为尚未复验。
+- **整包。** 同一份 ABC 在 Release、8 worker 下对照 5,731 条记录，只有两个
+  目标由拒绝转完整。5,676 份旧源码逐字节一致。最终有 5,677 条完整、42 条
+  拒绝、1 条部分和 11 条仅结构。加验的 f1054、f1056 共 300 条记录，状态、
+  源码和阶段次数一致。仓内整包 58.176 → 59.047 秒，峰值 RSS
+  309,706,752 → 310,329,344 字节。两个目标首次完成增加 35 次投影构图、3 次
+  求值和 27 次效果顺序查询。关闭入口、关闭求解和完成端口次数保持原值。
+  整包另有一次效果顺序求解来自记录 3815293。该次查询在现有 63 个操作的图上
+  用实参谓词的执行锚验证顺序。相邻查询的锚集合不同，缓存键无法匹配。定向复验
+  确认其余 12 条旧记录的阶段次数一致，3815293 仍报告原字面量阶段拒绝。
+
+[原始门槛与实际用点](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/call-route-trace.log)
+· [精确归属探针](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/owned-exact.log)
+· [独立编译形态](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/fixtures-owned-guard.log)
+· [两个真实方法](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/revised-real-fold-context.log)
+· [固定行为夹具](../../../tests/integration/phased_guarded_member_argument.mjs)
+· [重复发布反例](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/exact-regressions.log)
+· [15 条定向对照](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/revised-guard-comparison/summary.json)
+· [整包验收与次数归因](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/release-acceptance.json)
+· [额外顺序求解的调用栈](../../../artifacts/decompile/repo-dynamic-106461-current/aod-prepare/effect-site-current.log)
+
 ## 仓内动态 ABC · AiSuggestionActionManager（2026-12-02）
 
 - **第一处失败。** 主线 `abfe4dc2` 对 `1064613bf011fc51354f2106d873abeb.abc`

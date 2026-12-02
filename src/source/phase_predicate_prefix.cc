@@ -5,6 +5,7 @@
 #include "phase_composition.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
+#include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "reference_arguments.h"
 #include <algorithm>
@@ -218,6 +219,15 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
         graph.values[op.result->value].domain.IsLanguage() &&
         BeforeLogicalFusion(graph, plan, i).kind == EvaluationKind::kRoot;
   }
+  enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
+  std::vector<Demand> demands; budget.Array(demands, graph.ops.size());
+  if (arguments) for (const auto& region : regions) {
+    budget.Step();
+    if (!region.complete_phi) continue;
+    const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
+    if (use && arguments->NeedsMemberArgument(graph, plan, *use))
+      demands[region.branch.value] = Demand::kArgument;
+  }
   std::size_t edge_count = 0;
   for (const auto& use : graph.uses) {
     budget.Step(); if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use) ||
@@ -249,13 +259,17 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     }
     if (!target) { foreign[source.value] = 1; continue; }
     if (*target == source) continue;
-    if (use.role == OperandRole::kCallee) {
-      // Calls with a receiver require their own Reference proof. A value
-      // call can observe the same saved value as its guarding predicates;
-      // the enclosure census still checks every use of that value.
+    if (use.role == OperandRole::kCallee && !foreign[source.value]) {
+      // A saved member read can belong to this predicate only when the
+      // original optional call has its one guarded callee occurrence here.
+      // A refused read stays foreign, including any later callee uses.
       const auto* owner = std::get_if<OpId>(&use.owner);
       const auto* call = owner ? std::get_if<ValueInvoke>(&graph.ops[owner->value].operation) : nullptr;
-      if (!call || call->receiver == InvokeReceiver::kExplicit) foreign[source.value] = 1;
+      const bool guarded = demands[target->value] == Demand::kArgument && call &&
+          call->receiver == InvokeReceiver::kExplicit &&
+          *target == PhasePredicateExecutionRoot(graph, plan, roots, result->op) &&
+          PhasedGuardedCallee(graph, plan, result->op, *owner);
+      if (!call || (call->receiver == InvokeReceiver::kExplicit && !guarded)) foreign[source.value] = 1;
     }
     edges[edge_count] = {source, heads[target->value]}; heads[target->value] = edge_count++;
     ++pending[source.value];
@@ -303,15 +317,6 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   PhasePredicatePrefixes result;
   budget.Array(result.ranges, graph.ops.size());
   std::vector<ExecutionAnchor> anchors; budget.Array(anchors, graph.ops.size());
-  enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
-  std::vector<Demand> demands; budget.Array(demands, graph.ops.size());
-  if (arguments) for (const auto& region : regions) {
-    budget.Step();
-    if (!region.complete_phi) continue;
-    const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
-    if (use && arguments->NeedsMemberArgument(graph, plan, *use))
-      demands[region.branch.value] = Demand::kArgument;
-  }
   if (arguments) for (const auto& region : regions) {
     budget.Step();
     if (!region.complete_phi) continue;
