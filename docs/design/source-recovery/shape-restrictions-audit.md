@@ -1,5 +1,32 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-03 缓冲对象方法保留创建名称
+
+- `f1079/112427` 的方法 112551 具有明确的空创建名。外层缓冲对象以另一个
+  键安装同一个方法，原指令没有按属性键设置名称。API24 O0/O2 的同类
+  夹具也把普通字符串键和空名 METHOD 分开编码，旧版拒绝打印方法简写。
+- 现有对象打印从同一个 `PrepareNativeNames` 结果选择简写或方法值。后一种
+  在新对象上用明确的创建名定义原种类的方法，取出刚定义的自有数据属性，
+  再用原键安装。内部键通过一个无效果的计算表达式触发前端设置名称。
+  这保留方法的 `name`、形参长度、接收者和构造语义，无环境调用、额外控制
+  或图构造。访问器仍需自己的已有证明。
+- 现有对象方法的直接 `super` 检查和家族的词法 home-object 对应治理
+  直接和箭头后代的原对象依赖。需要它们的例子仍拒绝。独立 Node/Ark 对照
+  显示换 home 会改变直接及后代 `super`，把方法改成普通函数会引入
+  `.prototype` 和构造能力。归属验证仍由原家族、操作数及打印检查负责。
+  已支持的字节码值调用由现有打印保留间接 `eval`。API24 两档的直接、
+  间接样式都编码成现有 global read / 值调用，恢复仍输出 `(0, eval)`。
+  pinned 前端的独立 `EcmaDirecteval` 路径没有被该打印规则接纳。
+- 已验证空名、标识符、路径、`__proto__` 等七种创建名的同步、异步及
+  生成器方法，列入与 Ark O0/O2 的行为对照。独立缓冲实例覆盖跨 receiver、
+  同名对照、属性描述符和普通对象原型。需要动态键命名的编译例仍沿原门，
+  当前恢复只使用已证的静态对象属性归属。
+  [独立 SDK 及运行时对照](../../../artifacts/decompile/f1079-ordered/112551-method-name/runtime.json) ·
+  [命名范围验证](../../../artifacts/decompile/f1079-ordered/112551-method-name/name-variants.json) ·
+  [eval 证据](../../../artifacts/decompile/f1079-ordered/112551-method-name/eval-boundary.json) ·
+  [实际方法行为](../../../artifacts/decompile/f1079-ordered/112551-method-name/real-method-runtime.json) ·
+  [真实记录与夹具](../../../artifacts/decompile/f1079-ordered/112551-method-name/probe-2c2693ff/summary.json)
+
 ## 2026-12-03 分相调用实参中的词法绑定后置更新
 
 - `f1079/112427` 的方法 117015 在原 PC 191 拒绝从先前属性读取建立

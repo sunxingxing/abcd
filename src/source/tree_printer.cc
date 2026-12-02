@@ -224,8 +224,13 @@ struct ObjectCursor {
 struct EndProperty { PropertyId id; };
 // method: object-literal method shorthand; the object cursor already printed
 // any async/generator prefix and the key in the creating function's context.
-struct BeginFunction { bool grouped = true; std::optional<std::u16string_view> declaration; bool method = false; };
-struct EndFunction { bool grouped = true; bool method = false; };
+enum class ObjectMethodForm : std::uint8_t { kNone, kShorthand, kNamedValue };
+struct BeginFunction {
+  bool grouped = true;
+  std::optional<std::u16string_view> declaration;
+  ObjectMethodForm method = ObjectMethodForm::kNone;
+};
+struct EndFunction { bool grouped = true; ObjectMethodForm method = ObjectMethodForm::kNone; };
 struct BeginGeneratorMethodBody {};
 struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
@@ -559,8 +564,8 @@ class TreePrinter {
         throw Error::kUnsupportedContext;
       // Only the actual class root is a class member. An arrow method carrier
       // retains its original callable kind and cannot observe its home object.
-      // Elsewhere a method callable is printable only as object-literal method
-      // shorthand; BeginFunction refuses every other occurrence form.
+      // Other method callables use native object-method syntax. A private
+      // method value can retain a name that differs from its destination key.
       if ((Tree().callable == CallableKind::kBaseConstructor || Tree().callable == CallableKind::kDerivedConstructor) && !ClassRoot())
         throw Error::kUnsupportedContext;
       owners_[i] = {Tree().owner, i};
@@ -2102,14 +2107,26 @@ class TreePrinter {
         Key(name);
       }
       Append("(");
-    } else if (IsMethodCallable(Tree().callable) != start.method) {
+    } else if (IsMethodCallable(Tree().callable) != (start.method != ObjectMethodForm::kNone)) {
       throw Error::kUnsupportedContext;
-    } else if (start.method) {
-      // Native shorthand names the method by its key; NamedEvaluation of the
-      // same key produced the runtime name, so no naming envelope remains.
-      if (!NativeName() || Tree().self || Tree().invocation != InvocationForm::kDeclared ||
+    } else if (start.method != ObjectMethodForm::kNone) {
+      if (Tree().self || Tree().invocation != InvocationForm::kDeclared ||
           (Tree().callable != CallableKind::kMethod && Tree().callable != CallableKind::kAsyncMethod &&
            Tree().callable != CallableKind::kGeneratorMethod)) throw Error::kUnsupportedContext;
+      if (start.method == ObjectMethodForm::kNamedValue) {
+        // Keep a native callable of the original kind. Extracting the fresh
+        // own data property preserves the method name without an ambient call.
+        // Prepared families already reject super for methods with no source
+        // home object, including inherited arrow uses.
+        if (!Tree().inferred_name || Tree().home_object != HomeObjectBinding::kNone)
+          throw Error::kUnsupportedContext;
+        Append("({");
+        if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
+        if (Tree().callable == CallableKind::kGeneratorMethod) Append("*");
+        // The effect-free sequence requests runtime name setting even on
+        // frontends that buffer a constant method key and erase its spelling.
+        Append("[(0, "); Quoted(Tree().names[Tree().inferred_name->value]); Append(")]");
+      } else if (!NativeName()) throw Error::kUnsupportedContext;
       Append("(");
     } else if (start.declaration) {
       if(Tree().callable!=CallableKind::kFunction || !Tree().inferred_name ||
@@ -2248,7 +2265,9 @@ class TreePrinter {
         Result().anchors[i] = Tree().generator_method_entry ? generator_method_exit_ : written_;
     }
     // Class-body syntax closes with the block itself, not an expression wrap.
-    if (!ClassRoot() && !ProgramBody() && !end.method) {
+    if (end.method == ObjectMethodForm::kNamedValue) {
+      Append("})["); Quoted(Tree().names[Tree().inferred_name->value]); Append("]");
+    } else if (!ClassRoot() && !ProgramBody() && end.method == ObjectMethodForm::kNone) {
       if (SendableFunction()) {
         if (end.grouped || (!Tree().self && Tree().names[Tree().inferred_name->value].empty())) Append(")");
       } else if (Tree().inferred_name && !NativeName() && (!Tree().self || Tree().self_form == SelfForm::kCreationBinding)) {
@@ -2325,6 +2344,9 @@ class TreePrinter {
       if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
       const auto& method = family_->members[child->member].tree;
       const auto callable = method.callable;
+      const bool retain_name = property.kind == ObjectPropertyKind::kMethod && !native_names_[child->member];
+      if (retain_name && property.name_setting != analysis::PropertyNameSetting::kNone)
+        throw Error::kUnsupportedContext;
       // Native accessors are synchronous non-generator methods. Setter defaults
       // are legal; rest parameters and getter parameters are not.
       if (property.kind == ObjectPropertyKind::kGetter || property.kind == ObjectPropertyKind::kSetter) {
@@ -2335,16 +2357,20 @@ class TreePrinter {
       Push(ObjectCursor{cursor.range, cursor.index + 1, cursor.kind, cursor.multiline});
       Push(EndProperty{id});
       BeginExpression(property.value);
-      if (property.kind == ObjectPropertyKind::kGetter) Append("get ");
-      if (property.kind == ObjectPropertyKind::kSetter) Append("set ");
-      if (callable == CallableKind::kAsyncMethod) Append("async ");
-      if (callable == CallableKind::kGeneratorMethod) Append("*");
+      if (!retain_name) {
+        if (property.kind == ObjectPropertyKind::kGetter) Append("get ");
+        if (property.kind == ObjectPropertyKind::kSetter) Append("set ");
+        if (callable == CallableKind::kAsyncMethod) Append("async ");
+        if (callable == CallableKind::kGeneratorMethod) Append("*");
+      }
       const auto& name = Tree().names[property.key->value];
       Step(name.size());
       if (ClassifyObjectKey(name) == MemberKeySyntax::kIdentifier) Identifier(name);
       else { Append("["); Quoted(name); Append("]"); }
+      if (retain_name) Append(": ");
       const auto parent = current_; current_ = child->member;
-      Push(BeginFunction{false, std::nullopt, true}); current_ = parent;
+      Push(BeginFunction{false, std::nullopt, retain_name ? ObjectMethodForm::kNamedValue : ObjectMethodForm::kShorthand});
+      current_ = parent;
       return;
     }
     if (property.key_coercion == PropertyKeyCoercion::kPortableAfterValue) {
