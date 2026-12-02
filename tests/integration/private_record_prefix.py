@@ -591,6 +591,8 @@ def check_private_reference_arguments(work):
         "computed": "api[key](api[key](this.#payload?.[key])?.hps?.msg?.body)",
         "global": "JSON.parse(JSON.parse(this.#payload?.data)?.hps?.msg?.body)",
         "brand": "api.parse((#payload in input) ? 11 : 19)",
+        "linear-read": "api.parse(input.#payload)",
+        "linear-brand": "api.parse(#payload in input)",
         "write": "api.parse((this.#payload = api.source)?.data)",
     }
     runner = """import {pathToFileURL} from 'node:url';
@@ -598,7 +600,8 @@ const {default: Widget} = await import(pathToFileURL(process.argv[1]));
 const previousJSON = globalThis.JSON;
 const mode = process.argv[2];
 const rows = [];
-const owned = mode === 'brand' ? new Widget({}, {parse: value => value}) : null;
+const privateReceiver = ['brand', 'linear-read', 'linear-brand'].includes(mode);
+const owned = privateReceiver ? new Widget({}, {parse: value => value}) : null;
 for (const payload of [0, 1, 2, 3, 4, 5]) for (const tail of [0, 1, 2, 3, 4])
 for (let fail = 0; fail <= 13; ++fail) for (const mutate of [false, true]) {
   const events = [];
@@ -633,7 +636,7 @@ for (let fail = 0; fail <= 13; ++fail) for (const mutate of [false, true]) {
     return data;
   };
   const object = {get data() { return select(); }, get parse() { return select(); }};
-  const input = mode === 'brand' ? [null, undefined, owned, Object.create(owned), {}, new Proxy(owned, {})][payload]
+  const input = privateReceiver ? [null, undefined, owned, Object.create(owned), {}, new Proxy(owned, {})][payload]
     : [null, undefined, object, object, false, 0][payload];
   const key = {[Symbol.toPrimitive]() { hit('key'); return 'parse'; }};
   if (mode === 'global') globalThis.JSON = api;
@@ -679,6 +682,166 @@ console.log(JSON.stringify(rows));
             assert len(json.loads(observed[0])) == 6 * 5 * 14 * 2
 
 
+def check_captured_private_constructor(work):
+    sources = {
+        "read_write_has": """const owner = this;
+    this.readLater = () => owner.#value;
+    this.writeLater = value => { owner.#value = value; };
+    this.hasLater = candidate => #value in candidate;""",
+        "nested": """this.readLater = () => {
+      const owner = this;
+      return () => owner.#value;
+    };""",
+        "catch": """this.readLater = candidate => {
+      try { return candidate.#value; }
+      catch (error) { return error.name; }
+    };
+    this.identity = () => this;""",
+        "observed_default": "this.identity = () => this;",
+    }
+    template = """class Scope {{
+  #value = 7;
+  constructor({parameter}) {{
+    {body}
+  }}
+  read() {{ return this.#value; }}
+}}
+export default Scope;
+"""
+    runner = """import {pathToFileURL} from 'node:url';
+const [name, ...files] = process.argv.slice(1);
+const evaluate = async path => {
+  const {default: Scope} = await import(pathToFileURL(path));
+  const first = new Scope(true);
+  const second = new Scope(false);
+  if (name === 'nested') return [first.readLater()(), second.readLater()()];
+  if (name === 'catch') return [first.identity() === first, first.readLater(second), first.readLater({})];
+  const initial = first.readLater();
+  const value = {};
+  first.writeLater(value);
+  let error;
+  try { first.hasLater(1); } catch (failure) { error = failure.name; }
+  return [initial, first.readLater() === value, second.read(), first.hasLater(second), first.hasLater({}), error];
+};
+console.log(JSON.stringify(await Promise.all(files.map(evaluate))));
+"""
+    expected = {"read_write_has": [7, True, 7, True, False, "TypeError"],
+                "nested": [7, 7], "catch": [True, 7, "TypeError"]}
+    for name, body in sources.items():
+        parameter = "unused = globalThis.observe(this)" if name == "observed_default" else "unused"
+        original = work / f"{name}-captured.mjs"
+        original.write_text(template.format(parameter=parameter, body=body), encoding="utf-8")
+        source = original.with_suffix(".js")
+        source.write_bytes(original.read_bytes())
+        for level in (0, 2):
+            out = work / f"{name}-captured-O{level}"
+            abc = out.with_suffix(".abc")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--output={abc}", source],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run([exporter, abc, out, "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            record, = (row for row in manifest["records"] if row["source_status"] != 2)
+            if name == "observed_default":
+                assert record["source_status"] == 4, record
+                continue
+            assert record["source_complete"] and record["source_language"] == "arkts", record
+            restored = work / f"{name}-captured-O{level}-restored.mjs"
+            restored.write_bytes((out / record["source"]).read_bytes())
+            traces = json.loads(subprocess.check_output(
+                ["node", "--input-type=module", "-e", runner, name, original, restored],
+                text=True, timeout=20))
+            assert traces == [expected[name], expected[name]], (name, level, traces)
+
+
+def check_reused_private_templates(work):
+    disassembler = "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+    access = "receiver === undefined ? this.#data : receiver.#data"
+    before = "class First { #data = 7; constructor() { this.reader = receiver => ACCESS; } }"
+    variants = {
+        "shared_constructor": "constructor() { this.reader = receiver => ACCESS; }",
+        "unrelated_ancestor": """constructor(flag) {
+          this.wrapper = () => {
+            let marker = flag;
+            return receiver => marker ? (ACCESS) : 0;
+          };
+        }""",
+    }
+    runner = """import {pathToFileURL} from 'node:url';
+const {First, Second} = await import(pathToFileURL(process.argv[1]));
+const first = new First(), second = new Second();
+const trace = (value, other) => {
+  let error;
+  try { value.reader(other); } catch (failure) { error = failure.name; }
+  return [value.reader(), value.reader(value), error];
+};
+console.log(JSON.stringify([trace(first, second), trace(second, first)]));
+"""
+
+    def instructions(assembly, method, opcode):
+        start = next(i for i, line in enumerate(assembly)
+                     if line.startswith(".function") and method + "(any" in line)
+        end = next(i for i in range(start, len(assembly)) if assembly[i].startswith("#   LINE_NUMBER_TABLE"))
+        return [line for line in assembly[start:end] if line.lstrip().startswith(opcode + " ")]
+
+    def encoded(line, opcode, size):
+        offset = int(re.search(r"offset: 0x([0-9a-f]+)", line)[1], 16)
+        raw = bytes(int(value, 16) for value in re.findall(r"0x([0-9a-f]{2})", line.split("[")[-1]))
+        assert len(raw) == size and raw[0] == opcode, line
+        return offset, raw
+
+    for name, constructor in variants.items():
+        original = work / f"{name}.js"
+        original.write_text((before + "\nclass Second { #data = 19; " + constructor +
+                             " }\nexport { First, Second };\n").replace("ACCESS", access), encoding="utf-8")
+        for level in (0, 2):
+            target = work / f"{name}-O{level}"
+            abc, pa = target.with_suffix(".abc"), target.with_suffix(".pa")
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--output={abc}", original], check=True, timeout=30)
+            subprocess.run([disassembler, "--verbose", abc, pa], check=True, timeout=30)
+            assembly = pa.read_text(encoding="utf-8").splitlines()
+            if name == "shared_constructor":
+                first, second = instructions(assembly, ".func_main_0", "defineclasswithbuffer")
+                opcode, size = 0x35, 9
+            else:
+                first, = instructions(assembly, "=#First", "definefunc")
+                wrapper, = instructions(assembly, "=#Second", "definefunc")
+                wrapper_name = re.search(r"definefunc [^,]+, (\S+):\(", wrapper)[1]
+                assert instructions(assembly, wrapper_name, "newlexenv")
+                second, = instructions(assembly, wrapper_name, "definefunc")
+                opcode, size = 0x33, 5
+            _, first_wire = encoded(first, opcode, size)
+            offset, second_wire = encoded(second, opcode, size)
+            image = bytearray(abc.read_bytes())
+            # Each compiled occurrence is kept. Only the regional method pool
+            # operand changes. This makes method identity identical while the
+            # two creation edges still bind their own lexical environments.
+            assert first_wire[2:4] != second_wire[2:4] and image[offset:offset + size] == second_wire
+            image[offset + 2:offset + 4] = first_wire[2:4]
+            image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+            mutated = target.with_name(target.name + "-shared").with_suffix(".abc")
+            mutated.write_bytes(image)
+            for sample in (abc, mutated):
+                out = sample.with_suffix("")
+                subprocess.run([exporter, sample, out, "--debug-artifacts", "--workers", "8"],
+                               check=True, capture_output=True, timeout=30)
+                records = json.loads((out / "manifest.json").read_text(encoding="utf-8"))["records"]
+                record, = (row for row in records if row["source_status"] != 2)
+                if name == "unrelated_ancestor" and sample == mutated:
+                    assert record["source_status"] == 4 and "source" not in record, record
+                    continue
+                assert record["source_complete"], record
+                if name != "shared_constructor":
+                    continue
+                restored = sample.with_name(sample.stem + "-restored.mjs")
+                restored.write_bytes((out / record["source"]).read_bytes())
+                trace = json.loads(subprocess.check_output(
+                    ["node", "--input-type=module", "-e", runner, restored], text=True, timeout=20))
+                assert trace == [[7, 7, "TypeError"], [19, 19, "TypeError"]], trace
+
+
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
@@ -688,6 +851,8 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_private_member_family(work)
     check_private_constructor_defaults(work)
     check_private_reference_arguments(work)
+    check_captured_private_constructor(work)
+    check_reused_private_templates(work)
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")

@@ -11,6 +11,7 @@ struct MethodConstants;
 struct CleanupCaptureContext {
   const MethodConstants& constants;
   const abc::MethodLookup& methods;
+  std::vector<CapturedBaseInitializer>* initializers = nullptr;
 };
 struct CleanupPop {
   analysis::InstructionId instruction;

@@ -21,11 +21,12 @@
 #include "abcd/analysis/exception_ssa.h"
 #include "../analysis/capture_flow.h"
 #include "object_buffer.h"
+#include "instance_initialization.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
 namespace {
-enum class State : std::uint8_t { kQueued, kKnown, kUnknown };
+enum class State : std::uint8_t { kQueued, kQueuedConstructor, kKnown, kUnknown };
 struct Dependency {
   abc::MethodPosition parent, child;
   analysis::CaptureChain chain;
@@ -120,8 +121,9 @@ struct CellAccessOrder {
 class CaptureProof {
  public:
   CaptureProof(const MethodConstants& constants, const abc::MethodLookup* methods,
-               analysis::SemanticBudget budget, CaptureDetail detail)
-      : constants_(constants), methods_(methods), detail_(detail), bytes_(budget.bytes),
+               analysis::SemanticBudget budget, CaptureDetail detail,
+               std::vector<CapturedBaseInitializer>* initializers)
+      : constants_(constants), methods_(methods), detail_(detail), initializers_(initializers), bytes_(budget.bytes),
         work_(budget.work), initial_work_(budget.work), state_memory_(bytes_),
         states_(CaptureTargetOrder{&work_}, &state_memory_),
         accesses_(CellAccessOrder{&work_}, &state_memory_) {}
@@ -140,12 +142,17 @@ class CaptureProof {
       } else if (const auto lifted = analysis::LiftClassCreation(instruction.decoded);
                  std::holds_alternative<analysis::ClassCreation>(lifted)) {
         const auto first_member = buffered_members_.size();
+        std::optional<abc::MethodPosition> constructor;
         if (ClassTargets(constants_.method, std::get<analysis::ClassCreation>(lifted),
                          [&](auto target, std::optional<std::uint32_t> property) {
                            RootTarget(target);
-                           if (detail_ == CaptureDetail::kPrivateAccesses && property)
-                             Append(buffered_members_,BufferedMemberOccurrence{instruction.offset,target,*property});
+                           if (detail_ != CaptureDetail::kPrivateAccesses) return;
+                           if (property)
+                             Append(buffered_members_, BufferedMemberOccurrence{instruction.offset, target, *property});
+                           else if (initializers_)
+                             constructor = target;
                          })) {
+          if (constructor) states_.at(*constructor) = State::kQueuedConstructor;
           roots_.push_back({instruction.offset, begin, root_targets_.size()});
         } else {
           root_targets_.resize(begin);
@@ -175,7 +182,8 @@ class CaptureProof {
     }
     for (std::size_t cursor = 0; cursor < pending_.size(); ++cursor) {
       const auto target = pending_[cursor];
-      states_.at(target) = Inspect(target) ? State::kKnown : State::kUnknown;
+      auto& state = states_.at(target);
+      state = Inspect(target, state == State::kQueuedConstructor) ? State::kKnown : State::kUnknown;
     }
     const auto edge_key = [](const Dependency& edge) {
       return std::tuple(edge.child, edge.parent, edge.chain.locals, edge.chain.outer.value);
@@ -268,6 +276,14 @@ class CaptureProof {
     result.lexical_reads.erase(repeated.begin(),repeated.end());
     // Raw instructions and the decoded buffer provide occurrence order.
     result.buffered_members = std::move(buffered_members_);
+    if (initializers_ && !base_initializers_.empty()) {
+      std::erase_if(base_initializers_, [&](const auto& item) {
+        return states_.at(item.constructor) != State::kKnown;
+      });
+      std::ranges::sort(base_initializers_, [&](auto a, auto b) { Charge(); return a < b; },
+                        &CapturedBaseInitializer::constructor);
+      *initializers_ = std::move(base_initializers_);
+    }
     result.work_units = initial_work_ - work_;
     return result;
   }
@@ -501,7 +517,7 @@ class CaptureProof {
     }
     return true;
   }
-  bool Inspect(abc::MethodPosition target) {
+  bool Inspect(abc::MethodPosition target, bool prove_initializer) {
     const auto& info = constants_.index.methods[target.value];
     if (!info.code) return false;
     const auto frame = std::uint64_t(info.code->registers) + info.code->arguments;
@@ -543,9 +559,27 @@ class CaptureProof {
     scratch.Take(bound->allocated_bytes);
     Charge(bound->instruction_visits);
     const auto identity = [](analysis::InstructionId site) { return std::optional{site}; };
-    return InspectCaptures(target, method->instructions, *bound, method->ssa,
+    std::optional<abc::FrameLayout> constructor_frame;
+    const auto base_initializer = [&] {
+      if (!prove_initializer || bound->allocations.empty()) return false;
+      const auto attributes = abc::DecodeMethodAttributes(info.access_flags, constants_.header.profile);
+      const auto* flags = std::get_if<abc::MethodAttributes>(&attributes);
+      return flags && !flags->sendable &&
+          (flags->kind == abc::FunctionKind::kBaseConstructor || flags->kind == abc::FunctionKind::kNone);
+    }();
+    const auto known = InspectCaptures(target, method->instructions, *bound, method->ssa,
         identity, identity, [&](auto site) { return method->ssa.Reads(site); },
-        [&](auto site) { return method->ssa.Write(site); });
+        [&](auto site) { return method->ssa.Write(site); }, base_initializer ? &constructor_frame : nullptr);
+    if (known && constructor_frame && constructor_frame->this_value) {
+      std::uint64_t work = 0;
+      const auto initializer = ProveCapturedBaseInitializer(*body, *constructor_frame, {bytes_, work_},
+          constants_.header.profile, BaseInitializationPrefix::kUnobservedReceiver,
+          *bound, method->instructions, work);
+      Charge(work);
+      if (const auto* proved = std::get_if<BaseInitializationCall>(&initializer))
+        Append(base_initializers_, CapturedBaseInitializer{target, *constructor_frame, *proved});
+    }
+    return known;
   }
   bool InspectException(abc::MethodPosition target, const abc::MethodBody& body,
                         std::uint64_t frame) {
@@ -621,27 +655,33 @@ class CaptureProof {
   bool InspectCaptures(abc::MethodPosition target,
       std::span<const analysis::SemanticInstruction> instructions,
       const Environments& environments, const Ssa& ssa,
-      OriginalSite original_site, BeforeSite before_site, ReadAt read_at, WriteAfter write_after) {
+      OriginalSite original_site, BeforeSite before_site, ReadAt read_at, WriteAfter write_after,
+      std::optional<abc::FrameLayout>* constructor_frame = nullptr) {
     const auto& info = constants_.index.methods[target.value];
     CaptureScratch receiver_memory(bytes_);
-    std::optional<abc::RegisterId> this_slot;
+    std::optional<abc::FrameLayout> frame;
     std::vector<std::optional<analysis::SsaValueId>> roots;
     bool read_abi = false;
     bool attempted_identities = false;
-    const auto observes_receiver = [&](analysis::InstructionId phase) {
-      using namespace analysis;
+    const auto frame_layout = [&]() -> const std::optional<abc::FrameLayout>& {
       if (!read_abi) {
         read_abi = true;
         Charge(std::uint64_t{info.annotations.count}+1);
         const auto call = abc::ReadCallType(constants_.file,constants_.header,constants_.index,
             info.annotations,{bytes_});
         if (const auto* flags = std::get_if<abc::CallType>(&call)) {
-          const auto frame = abc::BuildFrameLayout(info.code->registers,info.code->arguments,
+          const auto framed = abc::BuildFrameLayout(info.code->registers,info.code->arguments,
               abc::DecodeCallFlags(flags->value));
-          if (const auto* layout = std::get_if<abc::FrameLayout>(&frame)) this_slot = layout->this_value;
+          if (const auto* layout = std::get_if<abc::FrameLayout>(&framed)) frame = *layout;
         }
       }
-      if (!this_slot) return PrivateReceiver::kUnproved;
+      return frame;
+    };
+    const auto observes_receiver = [&](analysis::InstructionId phase) {
+      using namespace analysis;
+      const auto& layout = frame_layout();
+      if (!layout || !layout->this_value) return PrivateReceiver::kUnproved;
+      const auto this_slot = *layout->this_value;
       const auto read_work = std::bit_width(ssa.AllReads().size())+1;
       Charge(read_work);
       const auto operands = read_at(phase);
@@ -649,7 +689,7 @@ class CaptureProof {
       if (operands.empty() || operands.front().ordinal != 0) return PrivateReceiver::kUnproved;
       const auto input = operands.front().value;
       const auto& value = ssa.Values()[input.value];
-      if (detail::IsEntryRegister(value,*this_slot)) return PrivateReceiver::kEntryThis;
+      if (detail::IsEntryRegister(value,this_slot)) return PrivateReceiver::kEntryThis;
       const auto* definition = std::get_if<InstructionValue>(&value.origin);
       const auto source = definition ? original_site(definition->instruction) : std::nullopt;
       if (!std::holds_alternative<PhiValue>(value.origin) &&
@@ -676,7 +716,7 @@ class CaptureProof {
         Charge(check.Work());
       }
       const auto root = roots.empty() ? std::nullopt : roots[input.value];
-      return root && detail::IsEntryRegister(ssa.Values()[root->value],*this_slot)
+      return root && detail::IsEntryRegister(ssa.Values()[root->value],this_slot)
           ? PrivateReceiver::kEntryThis : PrivateReceiver::kUnproved;
     };
     for (const auto& binding : environments.bindings) {
@@ -758,11 +798,13 @@ class CaptureProof {
         if (!PrimitiveBuffer(info.offset, buffer->literal)) return false;
       }
     }
+    if (constructor_frame) *constructor_frame = frame_layout();
     return true;
   }
   const MethodConstants& constants_;
   const abc::MethodLookup* methods_;
   CaptureDetail detail_;
+  std::vector<CapturedBaseInitializer>* initializers_;
   std::size_t bytes_;
   std::uint64_t work_;
   std::uint64_t initial_work_;
@@ -776,15 +818,17 @@ class CaptureProof {
   std::vector<abc::MethodPosition> root_targets_;
   std::vector<CapturedPrivateAccess> private_accesses_;
   std::vector<BufferedMemberOccurrence> buffered_members_;
+  std::vector<CapturedBaseInitializer> base_initializers_;
 };
 }  // namespace
 
-std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
+static std::variant<CapturePreservations, SourceFailure> ProveCaptures(
     const abc::MethodBody& body, const MethodConstants& constants,
-    const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail detail) {
+    const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail detail,
+    std::vector<CapturedBaseInitializer>* initializers) {
   try {
     if (constants.index.methods.size() > UINT32_MAX) return Resource();
-    return CaptureProof(constants, methods, budget, detail).Build(body);
+    return CaptureProof(constants, methods, budget, detail, initializers).Build(body);
   } catch (const SourceFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {
@@ -792,5 +836,17 @@ std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
   } catch (const std::length_error&) {
     return Resource();
   }
+}
+std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
+    const abc::MethodBody& body, const MethodConstants& constants,
+    const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail detail) {
+  return ProveCaptures(body, constants, methods, budget, detail, nullptr);
+}
+
+std::variant<CapturePreservations, SourceFailure> ProveCapturePreservation(
+    const abc::MethodBody& body, const MethodConstants& constants,
+    const abc::MethodLookup* methods, analysis::SemanticBudget budget, CaptureDetail detail,
+    std::vector<CapturedBaseInitializer>& initializers) {
+  return ProveCaptures(body, constants, methods, budget, detail, &initializers);
 }
 }  // namespace abcd::source

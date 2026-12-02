@@ -61,6 +61,13 @@ bool PhaseCorridors::Expression(const ValueOperation& operation) {
       std::holds_alternative<ValueConstruct>(operation) ||
       std::holds_alternative<ValueConstructApply>(operation);
 }
+bool PhaseCorridors::ArgumentExpression(const ValueOperation& operation, const EvaluationShape* known) {
+  if (Expression(operation)) return true;
+  if (!std::holds_alternative<ValuePrivateField>(operation)) return false;
+  if (known) return known->expression && !known->assignment_result;
+  const auto shape = DescribeEvaluation(operation);
+  return shape && shape->expression && !shape->assignment_result;
+}
 bool PhaseCorridors::Aggregate(const ValueOperation& operation) {
   return std::holds_alternative<ValueObjectAllocation>(operation) ||
       std::holds_alternative<ValueArrayAllocation>(operation);
@@ -398,6 +405,8 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
       !EvaluationMayThrow(graph_, plan_, producer) && child.result &&
       graph_.values[child.result->value].domain.IsLanguage();
   const bool closed = pure && child.use_count == 0 && shape->Count() == 0;
+  const bool argument_expression = plan_.phase_prefix_domain == PhasePrefixDomain::kSelection
+      ? ArgumentExpression(child.operation, shape ? &*shape : nullptr) : Expression(child.operation);
   const bool suspending = shape && shape->source == SourceEvaluation::kSuspending;
   if (suspending && !EmbeddableSuspension(producer))
     return std::nullopt;
@@ -412,7 +421,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // with their observed use, exception route and pre-throw state.
   if (child.life != ValueLife::kLive ||
       (!child.result && !assignment) ||
-      (!Expression(child.operation) && !checked_read && !closed && !assignment && !suspending) ||
+      (!argument_expression && !checked_read && !closed && !assignment && !suspending) ||
       (!Expression(parent.operation) && !ConsumesOperands(parent.operation))) return std::nullopt;
   if (!assignment && !saved) {
     const auto& uses = uses_[child.result->value];
