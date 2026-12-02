@@ -5,6 +5,19 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 选臂覆盖单测 · 合流块的真实入边（2026-12-02）
+
+- 旧断言把条件分支的第一条边当作返回块的入边。Release 探针复现了分支边先
+  到独立 Phi 复制块，再进返回块的情况。复制块中只有复制事件，返回操作
+  只覆盖实际返回块。对复制块要求返回操作覆盖会触发旧断言。
+- 测试现在沿图找返回块的实际入边，要求块有多个普通前驱。集合覆盖应通过，
+  同一事实仍不能证明入口归属。原有缺事件、交叠、前缀与规模断言均保留。
+  `selection_sequence_coverage_test` 与 `selection_suffix_coverage_test`
+  在主线 Release 均通过。`logical_regions_test` 的短路操作数归属另有已知缺口。
+
+[失败输入探针](../../../artifacts/decompile/f1054-ordered/selection-sequence-witness.log) ·
+[修正后的测试](../../../artifacts/decompile/f1054-ordered/restored-sequence-ctest.log)
+
 ## 外部 f1054 · 短路选臂内的成员调用续段（2026-12-02）
 
 - **第一处失败。** `7e93ef7f` 的 f1054 共 110 条记录，唯一拒绝的是
