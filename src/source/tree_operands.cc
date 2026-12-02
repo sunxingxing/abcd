@@ -1081,6 +1081,7 @@ class OperandCheck {
                 op.use_count == 3 && operation.arguments == 1 && call.array_arguments && call.arguments.count == 0,
                 Error::kOperand);
             if (call.reference == CallReference::kMember) Receiver(op, call, input(0), input(1));
+            else if (call.reference == CallReference::kGuardedMember) GuardedReceiver(op, input(0), input(1));
             else RequireMeaning(HasUndefinedApplyReceiver(graph_, evaluation_, op), Error::kOperand);
             const auto source = ResolveEvaluationOperand(evaluation_, input(2));
             const auto* value = std::get_if<analysis::ValueId>(&source);

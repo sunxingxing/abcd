@@ -1357,10 +1357,15 @@ class ForestBuilder {
     if (hosted) receiver = Use(analysis::UseId{op.first_use.value + 1}, origin);
     const auto spread = member ? std::get<MemberCall>(binding).array :
         (std::holds_alternative<ValueCall>(binding) ? std::get<ValueCall>(binding).array : std::nullopt);
+    // Guarded and ordinary calls use the same verified private argument
+    // carrier. Guarded calls can be emitted only by the optional projection.
+    const auto reference = guarded ? CallReference::kGuardedMember :
+        member ? CallReference::kMember : CallReference::kValue;
+    if (guarded)
+      Require(std::holds_alternative<SymbolExpr>(forest_.expressions[callee.value].expression), Error::kOwnership);
     if (spread) {
-      Require(!guarded, Error::kUnsupportedOperation);
       const auto array = Use(analysis::UseId{op.first_use.value + 2}, origin);
-      return Add(CallExpr{callee, {}, member ? CallReference::kMember : CallReference::kValue, array}, origin);
+      return Add(CallExpr{callee, {}, reference, array}, origin);
     }
     if (const auto* construct = std::get_if<ConstructCall>(&binding); construct && construct->array) {
       if (construct->form == ArrayArgumentForm::kHostConstructApply) {
@@ -1409,9 +1414,7 @@ class ForestBuilder {
     if (std::holds_alternative<ConstructCall>(binding))
       return Add(ConstructExpr{callee, arguments}, origin);
     if (receiver) return Add(HostReceiverCallExpr{callee, *receiver, arguments}, origin);
-    if (guarded) Require(std::holds_alternative<SymbolExpr>(forest_.expressions[callee.value].expression), Error::kOwnership);
-    return Add(CallExpr{callee, arguments, guarded ? CallReference::kGuardedMember :
-        member ? CallReference::kMember : CallReference::kValue}, origin);
+    return Add(CallExpr{callee, arguments, reference}, origin);
   }
   void Step(std::uint64_t count = 1) {
     Require(count <= work_, Error::kWorkLimit);
