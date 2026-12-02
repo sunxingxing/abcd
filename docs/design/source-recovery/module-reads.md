@@ -174,6 +174,17 @@ two uninitialized paths establish why the proof must cover the actual read,
 including exception behavior. See the
 [eight execution traces](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json).
 
+A separate acyclic pair exercises later mutation. The reader first gets `7`
+from the initialized export. An exported setter then writes to the same slot.
+With a language `undefined` store, guard presence leaves the subsequent
+property exception unchanged. Replacing only that setter's operand with Hole
+makes the guarded read throw `ReferenceError` and the unguarded property
+access throw `TypeError` with the raw-Hole diagnostic. Both O0 and O2 show this
+difference after successful module initialization. A file-owned proof must
+close the reachable writers for the importer and check their stored domains.
+See the [late-write traces](../../../artifacts/decompile/f1568-tdz/ark-tdz-late-store-matrix.json)
+and [replay driver](../../../artifacts/decompile/f1568-tdz/replay-ark-tdz-late-store.py).
+
 The mutable result records working revisions and lives under `FileFunction`'s
 file/method/record identity. It cannot be reused after graph mutation or passed
 to the printer as a certificate. Standalone resolver callers must establish
