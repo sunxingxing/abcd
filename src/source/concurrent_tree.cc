@@ -4,9 +4,9 @@
 namespace abcd::source {
 namespace {
 using Error=TreeStructureError;
-void Match(const FunctionTree& tree,const analysis::ValueProgram& graph) {
+void Match(const FunctionTree& tree,analysis::IrRevision revision,analysis::CfgRevision cfg_revision) {
   RequireTree(tree.concurrent && tree.concurrent->Identity()==tree.identity&&tree.concurrent->Method()==tree.method &&
-      tree.concurrent->Revision()==graph.revision&&tree.concurrent->CfgRevision()==graph.cfg_revision&&
+      tree.concurrent->Revision()==revision&&tree.concurrent->CfgRevision()==cfg_revision&&
       ConcurrentOutput(tree.identity.contract)==ConcurrentOutputPolicy::kArkDirectiveV1&&
       (tree.callable==CallableKind::kFunction||tree.callable==CallableKind::kAsyncFunction)&&
       (tree.callable==CallableKind::kAsyncFunction)==(tree.concurrent->Async()!=nullptr)&&tree.strictness==Strictness::kStrict&&
@@ -21,19 +21,23 @@ ConcurrentCompletion Recompute(const analysis::ValueProgram& graph,TreeCheckBudg
   }
   auto proof=std::get<ConcurrentCompletion>(std::move(built));budget.Admit(proof.allocated_bytes,1);budget.Step(proof.work);return proof;
 }
+template <class Input>
+void CheckAsync(const ConcurrentAsyncEvidence& evidence, const Input& graph, TreeCheckBudget& budget) {
+  const auto checked = VerifyConcurrentAsync(evidence, graph, budget.Remaining());
+  if (const auto* error = std::get_if<ConcurrentFailure>(&checked)) {
+    if (error->kind == ConcurrentError::kResourceLimit) throw Error::kResourceLimit;
+    if (error->kind == ConcurrentError::kWorkLimit) throw Error::kWorkLimit;
+    throw Error::kOwnership;
+  }
+  budget.Step(std::get<std::uint64_t>(checked));
+}
 }
 void VerifyConcurrentTree(const analysis::ValueProgram& graph,const EvaluationPlan& evaluation,
     const FunctionTree& tree,TreeFlow& flow,TreeCheckBudget& budget) {
   if(!tree.concurrent){RequireTree(!evaluation.concurrent,Error::kOwnership);return;}
-  Match(tree,graph);
+  Match(tree,graph.revision,graph.cfg_revision);
   if (tree.concurrent->Async()) {
-    auto checked=VerifyConcurrentAsync(*tree.concurrent->Async(),graph,budget.Remaining());
-    if(const auto* error=std::get_if<ConcurrentFailure>(&checked)) {
-      if(error->kind==ConcurrentError::kResourceLimit)throw Error::kResourceLimit;
-      if(error->kind==ConcurrentError::kWorkLimit)throw Error::kWorkLimit;
-      throw Error::kOwnership;
-    }
-    budget.Step(std::get<std::uint64_t>(checked));
+    CheckAsync(*tree.concurrent->Async(), graph, budget);
     RequireTree(!evaluation.concurrent,Error::kOwnership);return;
   }
   auto proof=Recompute(graph,budget);
@@ -55,8 +59,22 @@ void VerifyConcurrentTree(const analysis::ValueProgram& graph,const EvaluationPl
   }
 }
 void VerifyOriginalConcurrent(const FunctionTree& tree,const OriginalFlow& original,TreeCheckBudget& budget) {
-  RequireTree(tree.concurrent.has_value()==!original.concurrent_operations.empty(),Error::kOwnership);
-  if(!tree.concurrent){RequireTree(original.notifications.empty(),Error::kOwnership);return;}
+  const bool expected_sync = !original.concurrent_operations.empty();
+  RequireTree(tree.concurrent.has_value() == (original.concurrent_async || expected_sync) &&
+      !(original.concurrent_async && expected_sync), Error::kOwnership);
+  if (!tree.concurrent) {
+    RequireTree(original.notifications.empty(), Error::kOwnership);
+    return;
+  }
+  Match(tree,original.value_revision,original.cfg_revision);
+  RequireTree((tree.concurrent->Async() != nullptr) == original.concurrent_async, Error::kOwnership);
+  if (const auto* async = tree.concurrent->Async()) {
+    RequireTree(!original.operations.empty() && original.notifications.empty(), Error::kOwnership);
+    // The stored origins, block bounds, life and operation category are
+    // independent of the projected tree. Async comparison needs no new CFG.
+    CheckAsync(*async, original, budget);
+    return;
+  }
   RequireTree(original.concurrent_operations.size()==original.operations.size(),Error::kOwnership);
   analysis::ValueProgram graph;graph.revision=original.value_revision;graph.cfg_revision=original.cfg_revision;
   auto copy=[&](auto& into,const auto& from){budget.Array(into,from.size());std::copy(from.begin(),from.end(),into.begin());};
@@ -66,16 +84,6 @@ void VerifyOriginalConcurrent(const FunctionTree& tree,const OriginalFlow& origi
   for(std::size_t i=0;i<graph.ops.size();++i) {
     budget.Step();const auto& op=original.operations[i];RequireTree(op.block.value<graph.blocks.size()&&i>=graph.blocks[op.block.value].first_op.value,Error::kOwnership);
     graph.ops[i]={original.concurrent_operations[i],op.block,static_cast<std::uint32_t>(i-graph.blocks[op.block.value].first_op.value),op.first_use,op.use_count,op.result,op.normal,op.before_throw,op.exceptional,op.origin,op.life};
-  }
-  Match(tree,graph);
-  if(tree.concurrent->Async()) {
-    auto checked=VerifyConcurrentAsync(*tree.concurrent->Async(),graph,budget.Remaining());
-    if(const auto* error=std::get_if<ConcurrentFailure>(&checked)) {
-      if(error->kind==ConcurrentError::kResourceLimit)throw Error::kResourceLimit;
-      if(error->kind==ConcurrentError::kWorkLimit)throw Error::kWorkLimit;
-      throw Error::kOwnership;
-    }
-    budget.Step(std::get<std::uint64_t>(checked)); RequireTree(original.notifications.empty(),Error::kOwnership);return;
   }
   auto proof=Recompute(graph,budget);
   RequireTree(proof.returns.size()==original.notifications.size(),Error::kOwnership);
