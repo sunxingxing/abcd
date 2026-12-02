@@ -88,13 +88,19 @@
   `DeviceInfo` 的入口在两个追踪判断之间执行实际类创建与导出。
   去追踪可作为独立的近似视图，选择两类入口的非追踪路径并保持其他
   副作用、异常和序列。按真实记录手工导出的 `q51` 示例保留了
-  `Log` 再导出。Node 确认依赖更新后仍读到原绑定的新值。通用追踪范围
-  证明和批量发布尚未实现。
+  `Log` 再导出。Node 确认依赖更新后仍读到原绑定的新值。
+- 第二份真实记录 `6344935 DeviceInfo` 的入口方法 6345356 在临时 ABC
+  副本中屏蔽了 PC [3, 42) 和 [75, 98) 的追踪区间。既有反编译器
+  完整还原该副本的类、初始化及导出。示例删除了只在导入声明出现的
+  三个追踪绑定，并标为「近似恢复」。API 24 的 O0/O2 均能重编这份 ArkTS。
+  尚未执行设备上的应用，也未实现通用追踪范围证明和批量发布。
 
 [微信逐条对照](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/comparison.json)
 · [定向回归](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/tests-final.log)
 · [导出日志](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/wechat.log)
 · [q51 去追踪示例](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/q51.no-profile.example.mjs)
+· [DeviceInfo 去追踪示例](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/DeviceInfo.no-profile.example.ets)
+· [DeviceInfo 重编](../../../artifacts/decompile/f1568-tdz/approximate-import-diagnostics/c261-no-profile-recompile.log)
 
 ## 外部动态语料 · f1042 私有类初始化与观察（2026-12-02）
 
