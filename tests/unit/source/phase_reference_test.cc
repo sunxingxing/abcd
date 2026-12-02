@@ -340,6 +340,112 @@ std::uint64_t CatchSnapshots(abc::ProfileId profile, std::uint32_t count, bool c
   test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, forged, {})));
   return work + evaluation.work;
 }
+
+// The nested protected body keeps a caught slot alive on both arms of a
+// Reference argument. The handler can read it across a call that throws,
+// even when there are no repeated Before snapshots to coalesce.
+void CatchBindingThroughSelection(abc::ProfileId profile, bool changed, bool compact_copy) {
+  const auto opcode = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t kCurrent = 0, kSaved = 1, kCallee = 2, kArgument = 3;
+  constexpr std::uint8_t kFirst = 7, kSecond = 8, kOther = 9, kTarget = 10;
+  std::vector<std::uint8_t> bytes;
+  const auto point = [&] { return static_cast<std::uint32_t>(bytes.size()); };
+  const auto copy = [&](std::uint8_t dest, std::uint8_t src) {
+    if (compact_copy) {
+      constexpr unsigned kRegisterBits = 4;
+      const auto operands = static_cast<std::uint8_t>((src << kRegisterBits) | dest);
+      bytes.insert(bytes.end(), {opcode(abc::Opcode::kMOV_V4_V4), operands});
+    } else bytes.insert(bytes.end(), {opcode(abc::Opcode::kMOV_V8_V8), dest, src});
+  };
+  const auto load = [&](std::uint8_t reg) {
+    bytes.insert(bytes.end(), {opcode(abc::Opcode::kLDA_V8), reg});
+  };
+  const auto read = [&](std::uint8_t name) {
+    load(kTarget);
+    bytes.insert(bytes.end(), {opcode(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, name, 0});
+  };
+  const auto jump = [&](abc::Opcode code) {
+    const auto at = point();
+    bytes.insert(bytes.end(), {opcode(code), 0});
+    return at;
+  };
+  const auto target = [&](std::uint32_t at) {
+    test::Check(point() > at && point() - at <= INT8_MAX);
+    bytes[at + 1] = static_cast<std::uint8_t>(point() - at);
+  };
+  copy(kSaved, kOther);
+  const auto start = point();
+  copy(kCurrent, kFirst);
+  read(0);
+  copy(kCurrent, kSecond);
+  read(1);
+  load(kCurrent);
+  bytes.push_back(opcode(abc::Opcode::kRETURN));
+  const auto caught = point();
+  copy(kSaved, kCurrent);
+  read(2);
+  bytes.insert(bytes.end(), {opcode(abc::Opcode::kSTA_V8), kCallee});
+  read(3);
+  bytes.insert(bytes.end(), {opcode(abc::Opcode::kSTA_V8), kArgument,
+      opcode(abc::Opcode::kLDNULL), opcode(abc::Opcode::kSTRICTEQ_IMM8_V8), 0, kArgument});
+  const auto nullish = jump(abc::Opcode::kJNEZ_IMM8);
+  bytes.insert(bytes.end(), {opcode(abc::Opcode::kLDUNDEFINED),
+      opcode(abc::Opcode::kSTRICTEQ_IMM8_V8), 0, kArgument});
+  copy(kSaved, kCurrent);
+  const auto defined = jump(abc::Opcode::kJEQZ_IMM8);
+  target(nullish);
+  copy(kSaved, changed ? kOther : kCurrent);
+  bytes.insert(bytes.end(), {opcode(abc::Opcode::kLDTRUE), opcode(abc::Opcode::kSTA_V8), kArgument});
+  target(defined);
+  load(kCallee);
+  bytes.insert(bytes.end(), {opcode(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, kTarget, kArgument,
+      opcode(abc::Opcode::kRETURN)});
+  const auto nested_caught = point();
+  load(kSaved);
+  bytes.push_back(opcode(abc::Opcode::kRETURN));
+
+  auto body = test::Body(bytes);
+  for (const auto end : {caught, nested_caught}) {
+    abc::TryRegion region;
+    region.offset = {start}; region.length = end - start; region.handler_count = 1;
+    region.first_handler = static_cast<std::uint32_t>(body.handlers.size());
+    abc::CatchHandler handler;
+    handler.offset = {end}; handler.length = (end == caught ? nested_caught : point()) - end;
+    body.tries.push_back(region); body.handlers.push_back(handler);
+  }
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 7, {true, true, false, true}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
+  IdfQuota ssa_work{kDefaultSemanticWork};
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers, ssa_work));
+  std::vector<EntryValueFact> entries;
+  for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& value = ssa.Values()[i];
+    const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
+    if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
+      entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
+  }
+  const auto env = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  IdfQuota value_work{kDefaultSemanticWork};
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
+      value_work, {}, PendingExceptionValues::kLanguage));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
+  const PhasedValueInput input{flow, ssa, env, values, proof, frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph));
+  const auto calls = BuildPhasedCallPlan(graph, evaluation);
+  const auto snapshots = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, {}));
+  test::Check(snapshots.values.empty() && snapshots.has_catch_phi_candidate == !changed);
+  test::Check(evaluation.phis && evaluation.phis->has_phi_binding_roots == !changed);
+  test::Check(std::holds_alternative<CallPlan>(calls) == !changed);
+  if (!changed) {
+    test::Check(evaluation.phis->catch_bindings == CatchPhiBindings::kReuse);
+    // Replay with its accounted work and memory allowance. The older plan
+    // has enough work for its own decline, never for silently losing a proof.
+    test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
+        graph, {SemanticBudget{}.bytes, evaluation.work})));
+  }
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
+}
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view{argv[1]} == "--catch-snapshots") {
@@ -348,6 +454,10 @@ int main(int argc, char** argv) {
       CatchSnapshots(profile, 1, false, false);
       CatchSnapshots(profile, 1, false, true);
       CatchSnapshots(profile, 1, true, false);
+      for (const auto compact_copy : {false, true}) {
+        CatchBindingThroughSelection(profile, false, compact_copy);
+        CatchBindingThroughSelection(profile, true, compact_copy);
+      }
     }
     const auto work = CatchSnapshots(abc::ProfileId::kDynamic1206, 200, false, false);
     const auto adjacent = CatchSnapshots(abc::ProfileId::kDynamic1206, 201, false, true);

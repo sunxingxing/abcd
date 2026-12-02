@@ -1841,7 +1841,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   left.bytes -= live;
 
   for (const auto catch_bindings : {CatchPhiBindings::kPreserve, CatchPhiBindings::kReuse}) {
-    if (aliases.values.empty() || (catch_bindings == CatchPhiBindings::kReuse && !aliases.has_catch_phi_candidate)) break;
+    // The retained catch binding is proved independently of aliases between
+    // staged Before snapshots. Each route needs its own original premise.
+    if (catch_bindings == CatchPhiBindings::kPreserve && aliases.values.empty()) continue;
+    if (catch_bindings == CatchPhiBindings::kReuse && !aliases.has_catch_phi_candidate) break;
     std::uint64_t spent = 0;
     bool exact = false;
     auto alternative = build_selected(left, ExceptionStageDomain::kUniform, aliases.values, &spent, &exact, catch_bindings);

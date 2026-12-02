@@ -8524,3 +8524,13 @@ existing coverage represents the guard's separate close entry. A different
 handler, protocol, snapshot, or existing execution owner keeps its original
 placement. Branches, multiple reads separated by state changes and closure
 errors are tested in `loop_member_selection.mjs`; no new graph or re-solve.
+
+### Catch binding reuse without duplicate snapshots (2026-12-02)
+
+A private join can carry the same already materialized catch value on every
+incoming edge. The existing Phi identity proof can reuse that catch binding
+independently of whether two exceptional Before sites share a materialized
+snapshot. The unresolved Reference scheduler now tests each premise for its
+own existing candidate. The candidate still has to preserve the exact callee
+read and independently replay availability, selected evaluation, effect order
+and catch staging. Distinct incoming slot values have no identity witness.

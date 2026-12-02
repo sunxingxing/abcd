@@ -6,6 +6,44 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 外部动态语料 · 独立复用已保存的 catch 槽（2026-12-02）
+
+- `f1034/45241 BasePreferences.ets` 方法 `45422 get` 的空值选择同时
+  搬运已有 catch 槽。两条正常边上的辅助 Phi 输入确切相同，其中一个
+  搬运挡住了第二个判断，保存的成员读取不能归回其所属实参调用。
+- 旧调度用「有可复用的 Before 快照」同时要求已有的两个候选。该方法的
+  Before 别名为空，已有 catch Phi 复用前提成立。两个候选分别按自己的
+  前提运行。原有身份、支配、循环激活、派发、效果和预算检查继续负责
+  接受候选。真实例从 0 次进入已有复用候选改为 1 次并通过。
+- 3 个动态 profile 的宽/窄拷贝、相等/不等 catch 值四种组合共 12 个
+  新回归，其中等值例在旧调度失败。新 `catch_snapshot_reference_test`
+  通过。原 `phase_reference_test` 普通入口在两边同处报
+  `bad_variant_access`。60 个独立编译变体的状态相同，51 份旧源码
+  逐字节一致，9 条在两边同位拒绝。对旧可发布变体执行了 15,300 项 Node 行为对照。
+- 主线 `2ae30090` 的 8 worker 对照覆盖 7 个 ABC、885 条记录。
+  完整 819 → 820，旧 819 份源码逐字节相同，唯一恢复是 45241
+  的 27,810 字节。f1034 至此 190 条完整、9 条仅结构。
+  11 条选区重现目标文件的全部计数新增，其中 +129 次投影、+266 次
+  效果排序、+17 次求值。其余六个文件计数不变，所有关闭与完成求解次数
+  不变。候选最高峰 94,191,616 字节。
+- 更早的匹配 5e0bedf6 三对整文件计时中，墙钟中位 1.468 → 1.614 秒，
+  RSS 峰值 87,572,480 → 89,735,168 字节。投影独占线程 CPU 中位
+  291.2 → 351.4 毫秒，工作窗口等待为 0。此前三个相关回退选区
+  仍完整且旧源码一致。这轮范围为小包与定向验证，未做外部全量及 Ark VM 差分。
+- 主工作树重新构建，5 项 Release CTest 通过。再次导出 f1034 的 199 条，
+  仅 45241 恢复，189 份旧源码相同，阶段计数增量与七包对照一致。合入后的
+  仓内 1,752 条记录状态、1,720 份源码字节及求解计数均一致，墙钟 29.85 秒，
+  峰值 RSS 316,620,800 字节。按顺序检查 f1035 和 f1036 均无拒绝，
+  外部下一条为 `f1037/100976`（方法 `101432`，PC 147）。
+
+[旧调度的首个事实](../../../artifacts/decompile/f1034-reference/r45241-catch-trace.log) ·
+[原有候选复验](../../../artifacts/decompile/f1034-reference/r45241-catch-probe.log) ·
+[主线整包与选区](../../../artifacts/decompile/f1034-reference/compare8-main/summary.json) ·
+[整文件计时](../../../artifacts/decompile/f1034-reference/timing8.json) ·
+[Node 行为](../../../artifacts/decompile/f1034-reference/check-catch-probes.log) ·
+[主工作树两份 ABC 的复验](../../../artifacts/decompile/f1034-reference/official-main/summary.json) ·
+[主工作树定向测试](../../../artifacts/decompile/f1034-reference/official-main-ctest.log)
+
 ## 仓内动态语料 · 已投影字面量位于合流分支（2026-12-02）
 
 - `1305544 TransitionSource.mjs` 的箭头方法 `1305904` 在 PC 94 保存外层成员，
