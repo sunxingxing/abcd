@@ -195,8 +195,94 @@ export async function run(items, make, call, change, onError) {
   return count;
 }
 
+async function checkForwardValueRegions() {
+  const draw = 'canvas.beginPath(); canvas.moveTo(x, i * (length / (flag ? low : high)) + origin);';
+  const shared = `if (canvas.gate(i)) {
+    if (canvas.skip(i)) continue;
+    canvas.a(i);
+  } else if (canvas.other(i)) canvas.b(i);
+  canvas.common(i);`;
+  const cases = {
+    'shared-loop': [shared, ''],
+    'shared-next-loop': ['', `for (let i = 0; i < high; ++i) { ${shared} }`],
+    'ordinary-loop': ['', ''],
+  };
+  function run(make, flag, low, high, fault) {
+    const trace = [];
+    const marker = new Error('original');
+    const step = name => { trace.push(name); if (fault === name) throw marker; };
+    const coordinate = {};
+    const canvas = {
+      beginPath() { assert.equal(this, canvas); step('begin'); install(); },
+      gate(i) { step(`gate ${i}`); return i % 2 === 0; },
+      skip(i) { step(`skip ${i}`); return i === 2; },
+      other(i) { step(`other ${i}`); return i === 1; },
+      a(i) { step(`a ${i}`); },
+      b(i) { step(`b ${i}`); },
+      common(i) { step(`common ${i}`); },
+    };
+    const install = () => Object.defineProperty(canvas, 'moveTo', {configurable: true, get() {
+      step('lookup');
+      if (fault === 'noncallable') return 7;
+      return function (x, y) {
+        assert.equal(this, canvas);
+        assert.equal(x, coordinate);
+        step(`draw ${y}`);
+      };
+    }});
+    const length = {[Symbol.toPrimitive]() {
+      step('length');
+      Object.defineProperty(canvas, 'moveTo', {value() { step('replacement'); }});
+      return 14;
+    }};
+    const origin = {[Symbol.toPrimitive]() { step('origin'); return 3; }};
+    try {
+      return {result: make(canvas, length, origin)(flag, coordinate, low, high), trace};
+    } catch (error) {
+      if (error === marker || error instanceof TypeError)
+        return {trace, error: error === marker ? 'original' : error.name};
+      throw error;
+    }
+  }
+  let comparisons = 0;
+  for (const [name, [inside, following]] of Object.entries(cases)) {
+    const source = `export function make(canvas, incoming, initial) {
+      let length = incoming, origin = initial;
+      return (flag, x, low, high) => {
+        for (let i = 0; i <= (flag ? low : high); ++i) { ${draw} ${inside} }
+        ${following}
+      };
+    }`;
+    const file = join(scratch, `${name}.mjs`);
+    writeFileSync(file, source);
+    const load = text => import(`data:text/javascript,${encodeURIComponent(text)}`);
+    const {make: original} = await load(source);
+    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+      const label = `${name}-${api}-O${level}`, out = join(scratch, label);
+      const profile = api === 12 ? ['--target-api-sub-version=beta3'] : [];
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        ...profile, `--opt-level=${level}`, `--output=${out}.abc`, file]);
+      execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = manifest.records.find(row => row.source_status !== 2);
+      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const {make} = await load(readFileSync(join(out, record.source), 'utf8'));
+      for (const flag of [false, true]) for (const [low, high] of [[1, 3], [3, 1], [-1, 0]]) {
+        const {trace} = run(original, flag, low, high);
+        for (const fault of [undefined, 'noncallable', ...new Set(trace)]) {
+          assert.deepEqual(run(make, flag, low, high, fault), run(original, flag, low, high, fault),
+            `${label}/${flag}/${low}/${high}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 let compared = 0;
 try {
+  console.log(`${await checkForwardValueRegions()} comparisons of scoped loop value regions`);
   for (const loading of ['', 'lazy ']) {
     const source = `import ${loading}{ log } from "dep";
 export function run(tag, sender, list) {

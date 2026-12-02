@@ -20,6 +20,9 @@ struct ForwardValueAnchor {
 [[nodiscard]] ControlPlan BuildScopedForwardControl(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers,
     ControlQuota& quota);
+[[nodiscard]] ControlPlan BuildScopedForwardControl(ControlGraphView graph,
+    std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers,
+    ControlQuota& quota, std::optional<std::span<const analysis::ValueDefinition>> normal_values);
 void VerifyScopedForwardControl(ControlGraphView graph, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, const ControlPlan& plan, ControlQuota& quota);
 [[nodiscard]] std::optional<ControlPlan> BuildForwardValueRegions(

@@ -81,6 +81,56 @@
 [模块读取与初始化义务](module-reads.md)
 
 
+## 仓内动态语料 · 前向循环内的局部选值（2026-12-02）
+
+- `06cb63` 的 `1468695 WeekDataCanvas.mjs`（方法 1473149，PC 308）在
+  `CallReferenceError::kNotInline` 拒绝。普通循环进入前向布局后，两条纯
+  选值臂都被表示为标号区域。原有布尔证明仍成立，选择规划已无法获得两个
+  原始路径，因而无法还原包含算术与词法读取的成员实参。
+- 在普通循环的前向投影视图复用已有作用域值区域规划，使用原始 live Phi
+  的合流点约束局部候选。原有视图、退出端口和控制计划验证继续负责独立核对。
+  投影的支配关系须按实际循环入口与转移重算，因为普通 CFG 的原始回边已经
+  映射为转移端口。原前向布局的 Kahn 入度在排序时被耗尽，且没有保留入边
+  端点，不能回答支配求解所需的前驱查询。该分析仅在前向回退且存在活跃 Phi
+  时用于普通循环。普通控制计划的主验证继续负责发布，构建阶段沿用原前向
+  路径的中间复验条件。
+- API 12/18/24 的 O0/O2 共 18 个新增编译结果、1,254 次 Node 行为对照通过。
+  夹具覆盖共享尾部在当前和相邻循环、普通循环、continue、接收者、查询期间
+  替换成员、强制转换和抛错。32 个独立变体中 12 个同链恢复、已有 20 份源码
+  逐字节一致。前向布局及原有循环保留引用的行为测试通过。
+- 相同 `5515939b` Release 配置的 8 worker 双整包覆盖 1,752 条，仅 `1468695`
+  拒绝转完整。源码 57,070 字节，通过 Node 语法检查。原有 1,729 份源码有
+  1,728 份逐字节相同。`1326474` 的 `inflt` 把前向标号和 Phi 赋值改为局部
+  条件、逻辑表达式和分支。用 Node zlib 对照 164 个有效输入，另对照 60 个
+  截断或变异输入，基线与候选的返回结果及异常一致。未执行 Ark VM 差分。
+- 单次匹配导出 30.146 → 29.802 秒，峰值 RSS 310,214,656 → 324,042,752
+  字节。同一 15 条选区复现全部计数增量，其中投影构图 +275、控制 +44、
+  控制验证 +45、效果排序 +16、求值 +24。计数包含此前中断的方法在进一步
+  恢复后运行的阶段。独立 8 worker 计数探针与候选 1,730 份源码及清单精确
+  一致。普通循环内尝试 12 次，10 次发布、2 次返回原前向布局。构建逆邻接、
+  入口支配及出口后支配各 12 次，局部和外层投影分别 133、10 次。最终独立
+  验证重建局部和外层投影 131、10 次，无额外支配求解，未触发中间验证。
+  只在入口出现 Phi、无可行分支或无实入边合流的预检均未命中。
+- 主工作树 Release 独立 8 worker 导出与候选的 1,730 份源码和清单相同，
+  峰值 RSS 321,585,152 字节。重跑 Node 语法和上述 zlib 行为对照均通过。
+  `loop_member_selection_source_test`、`forward_layout_test` 和
+  `forward_layout_source_test` 通过。`forward_tree_source_test` 在
+  `e006e878` 和候选同样停于断言 `mutated`，用例假定每个前向布局都产生
+  可修改的 `BreakStmt`。
+- 原 CFG 已证成环后重跑原图前向规划、结构和前向两次查找同一原图的循环
+  森林，是现有回退路径的独立重复工作。后者应先核对可变退出细化的所有权。
+
+[首个拒绝与作用域](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/evidence.md) ·
+[基线行为回归](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/behavior-baseline.log) ·
+[候选行为对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/behavior-candidate.log) ·
+[前向布局与预算](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/forward-layout-test.log) ·
+[整包逐条对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-comparison.json) ·
+[控制内部计数](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-scope-counts.json) ·
+[主工作树整包](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-official-comparison.json) ·
+[主工作树定向测试](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-official-ctest.log) ·
+[基线同一断言](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/week8-baseline-ctest.log) ·
+[旧源码变化的独立行为对照](../../../artifacts/decompile/repo-dynamic-06cb63-current/week-data-canvas/fflate-oracle.log)
+
 ## 仓内动态语料 · 成员实参先发布闭合纯值（2026-12-02）
 
 - `06cb63` 的 `1421171 WeatherConditionDaysCard.mjs`（方法 1428927，PC 597）
