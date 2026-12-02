@@ -64,6 +64,34 @@ when a later source representation is unsupported, and publishes the new typed
 placement cause and original/working location alongside the original two-exit
 witness.
 
+## Normal edge copies after chained closes
+
+A projected close unit retains the initiating action's local outcome ports.
+An unchanged pending break or continue can have a verified normal continuation
+through other implicit close entries. The terminal physical edge may have a
+copy schedule even when none of the initiating unit's local ports does.
+
+Normal copy placement borrows the existing qualified order. A backward
+summary establishes the last exited iterator and whether any normal outcome
+needs a copy program. A forward pass gives each terminal edge its source
+transfer owner. Both use the same qualified transitions and examine shared
+states once per pass. The original post-close copy scheduler verifies operand
+equivalence and lexical resume. It emits the agreed program only after the
+last native iterator has left. It must agree with every successful outcome,
+including a missing return method and a proved guard bypass. A relay with a
+still required copy, an incompatible pending transfer, or a different final
+scope retains the refusal. Each changed exception still takes its original
+path and uses its own catch-stage proof.
+
+Exceptional staging and normal copy placement share a sparse qualified root
+index. This adds bounded state summaries only where close exits demand normal
+copies. It does not build, duplicate or recompute the topology. With Q
+qualified states, T transitions, C projected close actions, and K actual copy
+work, the added passes are O(Q + T + C log E + K), where E is the number of
+verified entries. The action and edge merges reuse the same equivalence classes
+as the existing post-close plan. Nested break, 2/3 live iterators and alternative
+copy programs are covered by `iterator_close_transport_source_test`.
+
 ## Independent checks
 
 - The port verifier derives the certificate again from immutable inputs and

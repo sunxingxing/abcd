@@ -6,6 +6,30 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 2026-12-02 外部动态语料 f1033 的嵌套关闭后 Phi 复制
+
+- `HealerImpl.applyPatch`（f1033/94761，方法 95214）在树 census 发现
+  edge 906 的表达式 293 无归属。PC 1081 的原始边在两次同一 `break` 的
+  IteratorClose 成功后进入续接，之前的正常复制计划只看触发动作的第一层端口。
+- 使用现有 qualified completion 关系，按已保存的顺序汇总每个共享后缀，再把
+  原终端边交给同一套 post-close 复制、作用域和独立验证。复制留在最后退出的
+  原生迭代器之后。不同目标、尚有复制的隐式中转边、未保持的 pending completion
+  或不一致的终端程序仍需独立证明。关闭异常继续保留其原路径。正常复制与 catch
+  保存共享稀疏的已验证入口索引，无新拓扑、邻接复制或 CFG 求解。
+- 原有 iterator_close_transport 增补两层、三层、外层 while、并行值和不同
+  break 路线。API 12/18/24 O0/O2 共 64,320 项，其中新加 51,840 项，包含
+  短输入和正常耗尽、内外 `return` getter、重复关闭次数、非对象结果和同时失败的
+  原异常身份。独立探针 84 种编译形式中 30 条同首拒转完整。需要额外保留 catch
+  或用户 `finally` 的变体仍有独立控制和阶段证明缺口。
+- 基于 `8dcb048a` 的实际 8 worker 五 ABC 对照覆盖 668 条，619 份旧源码
+  逐字节一致，仅 94761 转完整。f1033 现为 102 完整、9 仅结构、1 拒绝。墙钟
+  1.052 → 1.182 秒，峰值 RSS 96,911,360 → 103,694,336 字节。11 条选区重现
+  全部阶段计数变化，包括此记录进入后续阶段的 267 次图投影。下一个为 125128。
+
+[首个孤立复制和完成端口](../../../artifacts/decompile/f1033-ordered/healer-close-stage-trace.log) ·
+[行为回归](../../../artifacts/decompile/f1033-ordered/healer-final-green.log) ·
+[8 worker 整包和选区](../../../artifacts/decompile/f1033-ordered/healer8/summary.json)
+
 ## 2026-12-02 外部动态语料 f1032 的数组剩余元素收集
 
 - `Socket.handleMessage`（f1032/34117，方法 34844）在异常控制报告

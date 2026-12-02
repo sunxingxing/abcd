@@ -260,16 +260,105 @@ function trace(select, length, selectAt, failAt, outcome) {
   return events;
 }
 
+const nestedBreakBody = `for (const x of items) {
+  for (const y of child(x)) {
+    if (take(y)) { TRANSFER }
+    mark(y);
+  }
+  mark(x);
+}`;
+const nestedBreaks = {
+  two: `exit: ${nestedBreakBody.replace('TRANSFER', 'saved = y; break exit;')}`,
+  three: `exit: ${nestedBreakBody.replace('    if (take(y)) { TRANSFER }', `
+    for (const z of child(y)) {
+      if (take(z)) { saved = z; break exit; }
+      mark(z);
+    }`)}`,
+  enclosingWhile: `exit: while (take(saved)) {
+    ${nestedBreakBody.replace('TRANSFER', 'saved = y; break exit;')}
+    mark(earlier);
+  }`,
+  parallel: `exit: ${nestedBreakBody.replace('TRANSFER',
+    'const prior = saved; saved = y; earlier = prior; break exit;')}`,
+  alternatives: `exit: ${nestedBreakBody.replace('TRANSFER',
+    'if (take(x)) { saved = x; break exit; } saved = y; break exit;')}`,
+};
+
+function observeNestedBreak(select, size, innerSize, decisions, failureAt, outerClose, innerClose) {
+  const events = [];
+  const bodyError = new Error('body');
+  const closingErrors = new Map();
+  const identity = value => value?.id ?? value;
+  let decision = 0;
+  const note = event => {
+    events.push(event);
+    if (event === failureAt) throw bodyError;
+  };
+  const iterable = (parent, end, level) => {
+    const tag = parent?.id ?? 'outer';
+    const close = level === 0 ? outerClose : innerClose;
+    const closingError = new Error(`${tag}:close`);
+    closingErrors.set(closingError, closingError.message);
+    return { [Symbol.iterator]() {
+      note(`${tag}:acquire`);
+      let index = 0;
+      const iterator = {
+        get next() {
+          note(`${tag}:get-next`);
+          return function () {
+            assert.equal(this, iterator);
+            const at = index++;
+            note(`${tag}:next:${at}`);
+            return {
+              get done() { note(`${tag}:done:${at}`); return at >= end; },
+              get value() { note(`${tag}:value:${at}`); return {id: `${tag}.${at}`, level}; },
+            };
+          };
+        },
+      };
+      if (close !== 'missing') Object.defineProperty(iterator, 'return', {
+        get() {
+          events.push(`${tag}:get-return`);
+          if (close === 'lookup') throw closingError;
+          if (close === 'null') return null;
+          return function () {
+            assert.equal(this, iterator);
+            assert.equal(arguments.length, 0);
+            events.push(`${tag}:return`);
+            if (close === 'call') throw closingError;
+            return close === 'primitive' ? 9 : {};
+          };
+        },
+      });
+      return iterator;
+    } };
+  };
+  try {
+    const result = select(iterable(null, size, 0), value => {
+      note(`${value.id}:child`);
+      return iterable(value, innerSize, value.level + 1);
+    }, value => {
+      note(`${identity(value)}:take`);
+      return decisions.includes(decision++);
+    }, value => note(`${identity(value)}:mark`));
+    events.push(['return', result.map(identity)]);
+  } catch (error) {
+    events.push(['throw', error === bodyError ? 'body' : (closingErrors.get(error) ?? error.name)]);
+  }
+  return events;
+}
+
 try {
   let cases = 0;
-  const recover = async (name, source, optimization, api = 12) => {
+  const recover = async (name, source, optimization, api = 12, optimizeTryCatch = false) => {
     const input = join(root, name + '.js');
     writeFileSync(input, source);
     const output = join(root, `${name}-API${api}-O${optimization}`);
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
-      `--opt-level=${optimization}`, `--output=${abc}`, input]);
-    execFileSync(engine, [abc, output, '--value-source']);
+      `--opt-level=${optimization}`, ...(optimizeTryCatch ? ['--opt-try-catch-func'] : []),
+      `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const record = manifest.records.find(item => item.source_status !== 2);
     assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
@@ -343,6 +432,28 @@ try {
             `cyclic${index}/API${api}/O${optimization}/${size}/${count}/${throwAt}/${closeFails}`);
           cases++;
         }
+    }
+  }
+  for (const [name, body] of Object.entries(nestedBreaks)) {
+    const source = `export function select(items, child, take, mark) {
+      let saved = 1, earlier = 2;
+      ${body}
+      return [saved, earlier];
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
+    for (const api of [12, 18, 24]) for (const optimization of [0, 2]) {
+      const actual = await recover(`nested-break-${name}`, source, optimization, api, true);
+      for (const size of [0, 1, 3]) for (const innerSize of [0, 1, 3])
+        for (const decisions of [[], [0], [1], [0, 1], [0, 2], [0, 1, 2]])
+          for (const failureAt of [undefined, 'outer.0:child', 'outer.0:done:0', 'outer.0.0:mark'])
+            for (const [outer, inner] of [['object', 'object'], ['missing', 'null'], ['null', 'missing'],
+              ['lookup', 'object'], ['object', 'lookup'], ['object', 'primitive'],
+              ['call', 'lookup'], ['object', 'call']]) {
+              const input = [size, innerSize, decisions, failureAt, outer, inner];
+              assert.deepEqual(observeNestedBreak(actual, ...input), observeNestedBreak(expected, ...input),
+                `${name}/API${api}/O${optimization}/${JSON.stringify(input)}`);
+              cases++;
+            }
     }
   }
   console.log(JSON.stringify({cases}));
