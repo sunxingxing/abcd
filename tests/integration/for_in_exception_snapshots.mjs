@@ -39,6 +39,9 @@ const cases = [
   ['mixed-snapshots', `other = visit('fixed');
     for (const key in input) { saved = visit(key); }`, '[saved, other]'],
   ['stable', 'for (const key in input) { visit(key); }'],
+  ['forwarded-key', `for (const key in input) {
+    saved = visit.call(input, input[key], choose(key) ? 'fixed' : key);
+  }`],
 ];
 
 const thrown = Object.freeze({kind: 'thrown'});
@@ -61,14 +64,28 @@ function trace(run, failure, chooseFirst, length) {
       checkpoint(`descriptor:${acquisition}:${key}`);
       return Reflect.getOwnPropertyDescriptor(target, key);
     },
+    get(target, key, receiver) {
+      checkpoint(`read:${key}`);
+      return Reflect.get(target, key, receiver);
+    },
   });
-  const value = run(input, key => {
+  const visit = key => {
     if (typeof key === 'object' && key !== null) {
       assert.equal(key, thrown);
       events.push('caught');
     } else checkpoint(`visit:${key}`);
     return key === 'fixed' ? fixedResult : savedResult;
-  }, key => chooseFirst ? key === 'a' : key === 'b');
+  };
+  Object.defineProperty(visit, 'call', {get() {
+    checkpoint('callee');
+    return function(receiver, previous, key) {
+      assert.equal(this, visit);
+      assert.equal(receiver, input);
+      assert.equal(previous, true);
+      return visit(key);
+    };
+  }});
+  const value = run(input, visit, key => chooseFirst ? key === 'a' : key === 'b');
   const observe = value => {
     if (Array.isArray(value)) return value.map(observe);
     if (value === savedResult) return 'saved identity';
@@ -96,7 +113,7 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
         `--opt-level=${level}`, `--output=${abc}`, source]);
-      execFileSync(structure, [abc, output, '--value-source']);
+      execFileSync(structure, [abc, output, '--value-source', '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
       assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
@@ -104,7 +121,8 @@ try {
       for (const length of [0, 1, 3])
         for (const choose of [false, true])
           for (const failure of [undefined, 'keys:1', 'descriptor:1:a', 'descriptor:1:b', 'descriptor:1:c',
-            'visit:a', 'visit:b', 'visit:c', 'visit:fixed', 'visit:null', 'keys:2', 'descriptor:2:a', 'descriptor:2:b']) {
+            'visit:a', 'visit:b', 'visit:c', 'visit:fixed', 'visit:null', 'keys:2', 'descriptor:2:a', 'descriptor:2:b',
+            'callee', 'read:a', 'read:b']) {
             assert.deepEqual(trace(run, failure, choose, length), trace(expected, failure, choose, length), label);
             ++comparisons;
           }

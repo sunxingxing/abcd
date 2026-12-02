@@ -41,6 +41,9 @@ std::optional<EvaluationStorageLifetime> RetainedEvaluationLifetime(const analys
   if (value.life != ValueLife::kLive || !value.domain.IsLanguage()) return {};
   if (plan.for_of && id.value < plan.for_of->bindings.size() && plan.for_of->bindings[id.value])
     return EvaluationStorageLifetime::kIteration;
+  if (plan.for_in && id.value < plan.for_in->values.size() && plan.for_in->values[id.value] &&
+      plan.for_in->values[id.value]->role == ForInRole::kNextResult)
+    return EvaluationStorageLifetime::kIteration;
   return std::visit([&](const auto& origin) -> std::optional<EvaluationStorageLifetime> {
     using T = std::decay_t<decltype(origin)>;
     if constexpr (std::is_same_v<T, EntryDefinition>) {

@@ -6,6 +6,33 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 仓内动态语料 · 选择实参转发原枚举键（2026-12-02）
+
+- **首因与共性。** `Prismjs/892211` 的 `DFS/893182` 在 PC 120 调用前已有
+  PC 97 选择结果的两个 Phi 来边。一条读形参，另一条转发成功枚举后的当前键。
+  发现两种分相候选时都没有形成选择，导致 PC 79 的成员读取无法和原调用合成。
+  共用的保留值查询已区分 `for…of` 的迭代期存储，漏掉了 `for…in` 已证的键。
+- **共用机制。** `RetainedEvaluationLifetime` 从已有 `ForInPlan` 获取键的
+  `kNextResult` 角色，仅把已有语言值证明的键判为迭代期存储。选择臂由同一
+  查询得到该事实，独立验证仍核对实际使用位置、原生枚举符号、来边和 getter、
+  接收者及异常顺序。原枚举器、结束检查和混入内部值的读取不取得这个事实。
+  无新图、索引或求解。
+- **等价与反例。** `for_in_plan_test --evaluation` 对有无 catch、拆块的四种
+  真枚举计划分别验证成功键、枚举器、带内部值的键，旧引擎命中新断言的红例。
+  编译用例新增被保护的枚举键选择实参，校验早先 getter、接收者及异常身份。
+  O0/O2 枚举快照套件共 3,072 项 Node 对照，原生求值、发射和事件检查通过。
+- **8 worker 对照。** 与 `8d347c46` 比较，`06911c…abc` 的 2,054 条中只有
+  `Prismjs/892211` 由拒绝转完整。2,033 份旧源码逐字节一致，整文件现在为
+  2,034 完整、6 拒绝、14 仅结构。耗时 11.761 → 11.685 秒，峰值 RSS
+  168,214,528 → 169,590,784 字节。22 条选区重现全部阶段调用变化，含投影
+  +129 和效果排序 +94，均随旧拒绝记录推进。44,717 字节源码通过 Node 语法
+  检查。下一条仓内拒绝为 `1397184/l12.mjs`，方法 `1397491`，树流义务。
+
+[旧选择调查](../../../artifacts/decompile/file-utils-ordered/prism-ref-trace.log) ·
+[主线整文件和选区](../../../artifacts/decompile/file-utils-ordered/prism-final-comparison.json) ·
+[枚举回归](../../../artifacts/decompile/file-utils-ordered/prism-forin-source-test.log) ·
+[原生回归](../../../artifacts/decompile/file-utils-ordered/prism-forin-unit.log)
+
 ## 外部动态语料 · f1026 数组实参中的稳定 Phi 读取（2026-12-02）
 
 - **首因与共性。** `BaseStudyViewModel/56295` 的方法 `57072` 报
@@ -59,10 +86,10 @@
   原有 2,033 份源码逐字节一致。墙钟 11.393 → 11.710 秒，峰值 RSS
   167,559,168 → 174,342,144 字节。22 条配对选区重现全部分析调用增量，
   含 +2 次源码投影，来自该记录越过前置构造器拒绝后进入原有阶段。
-- **后续。** `Prismjs` 整条仍拒绝。`DFS/893182` 在 PC 79 读取成员，PC 87
-  读取一个较早的实参，PC 94 后选择最后一个实参，PC 120 调用。独立成员调用、
-  条件实参和枚举循环的简单复现已能恢复。仍需定位真实枚举和异常路径上遗漏的
-  引用归属证明。未在 Ark VM 执行应用，也未重跑全量语料。
+- **此阶段的后续。** `Prismjs` 随后停在 `DFS/893182`。它在 PC 79 读取成员，PC 87
+  读取一个较早的实参，PC 94 后选择最后一个实参，PC 120 调用。后续修复见
+  [选择实参转发原枚举键](#仓内动态语料--选择实参转发原枚举键2026-12-02)。
+  未在 Ark VM 执行应用，也未重跑全量语料。
 
 [首因指令](../../../artifacts/decompile/file-utils-ordered/prism-constructor-instructions.jsonl) ·
 [整文件和选区对照](../../../artifacts/decompile/file-utils-ordered/prism-comparison.json) ·
