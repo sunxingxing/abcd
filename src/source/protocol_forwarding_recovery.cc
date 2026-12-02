@@ -16,15 +16,6 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
   Need(f.blocks.size()==raw.blocks.size() && f.operations.size()==raw.operations.size() && f.exits.size()==raw.exceptional_exits.size());
   RecoveryScratch memory(budget);
   std::pmr::vector<std::optional<std::uint32_t>> exits(raw.operations.size(),{},&memory);
-  std::pmr::vector<std::optional<std::uint32_t>> enumerations(raw.operations.size(),{},&memory);
-  for (std::uint32_t i = 0; i < raw.enumerations.size(); ++i) {
-    budget.Step(); const auto& loop = raw.enumerations[i];
-    const auto* route = std::get_if<ForwardedExceptionRoute>(&loop.acquisition);
-    if (!route || route->owner != ForwardingOwner::kProtocolProjection) continue;
-    const auto operation = loop.original.acquisition.operation;
-    Need(operation.value < enumerations.size() && !enumerations[operation.value]);
-    enumerations[operation.value] = i;
-  }
   std::pmr::vector<std::uint32_t> pending(raw.blocks.size(),0,&memory),offset(raw.blocks.size()+1,0,&memory);
   std::pmr::vector<WorkBlockId> pred(raw.edges.size(),{},&memory),queue(&memory);queue.reserve(raw.blocks.size());
   std::pmr::vector<std::uint8_t> terminal(raw.blocks.size(),0,&memory),good(raw.blocks.size(),0,&memory);
@@ -126,6 +117,8 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
       if (RecoverForwardedExclusion(flow, e, *targets[r.value])) continue;
       FlowPoint before;
       if (flow.original_actions[exit.op.value]) {
+        // ProjectOriginal already binds native enumeration ports here. The
+        // enumeration verifier consumes this checked forwarding route later.
         const auto& a=*flow.original_actions[exit.op.value];
         Need(a.exceptions.thrown==*targets[r.value] && !a.exceptions.finalizer);before=a.before;
       } else if (FindOriginalActionRegion(raw, exit.op)) {
@@ -135,21 +128,10 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,Tre
         const auto& action = flow.original_regions[id.value];
         Need(action && action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
         before = action->before;
-      } else if (const auto action = FindClassMemberExceptionAction(flow, exit.op)) {
-        Need(action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
-        before = action->before;
       } else {
-        // A native for-in acquisition has an event port, not a fabricated
-        // ExprId/action. Its shared route was checked by ForInRecovery above;
-        // this proof still rechecks every original handler edge and payload.
-        Need(enumerations[exit.op.value]);
-        const auto& loop=raw.enumerations[*enumerations[exit.op.value]];
-        const auto& route=std::get<ForwardedExceptionRoute>(loop.acquisition);
-        Need(route.exit.value==e && route.handler==exit.handler->entry &&
-            route.payload==f.regions[r.value]->payload && route.destination==f.regions[r.value]->destination &&
-            loop.statement.value<flow.enumerations.size() && flow.enumerations[loop.statement.value]);
-        const auto& ports=*flow.enumerations[loop.statement.value];
-        Need(ports.thrown==*targets[r.value]);before=ports.acquire_before;
+        const auto action = FindClassMemberExceptionAction(flow, exit.op);
+        Need(action && action->exceptions.thrown == *targets[r.value] && !action->exceptions.finalizer);
+        before = action->before;
       }
       flow.original_exceptions[e]=FlowForwardedException{before,*targets[r.value],ForInExceptionExitId{e},exit.handler->entry,f.regions[r.value]->payload};
       flow.original_exception_evaluations[e]=before;

@@ -18,6 +18,22 @@ void Arc(const RecoveryFlow& flow, FlowPoint from, FlowPoint to,
   }
   Need(found);
 }
+void VerifyThrow(const RecoveryFlow& flow, ForInExceptionExitId exit,
+                 FlowPoint before, FlowPoint thrown) {
+  const auto& failure = flow.original_exceptions[exit.value];
+  Need(failure.has_value());
+  if (const auto* direct = std::get_if<FlowOriginalException>(&*failure)) {
+    Need(direct->before == before && direct->thrown == thrown);
+  } else if (const auto* forwarded = std::get_if<FlowForwardedException>(&*failure)) {
+    const auto& handler = flow.original->exceptional_exits[exit.value].handler;
+    Need(handler && handler->entry == forwarded->handler && forwarded->exit == exit &&
+        forwarded->before == before && forwarded->thrown == thrown);
+  } else {
+    const auto* close = std::get_if<FlowIterationException>(&*failure);
+    Need(close && close->kind == FlowIterationFailureKind::kStep &&
+        close->original_exit == exit.value && close->before == before && close->thrown == thrown);
+  }
+}
 void RawEvent(const OriginalFlow& raw, const ForInEvent& event,
               EnumerationAction action, TreeCheckBudget& budget) {
   budget.Step(); Need(event.operation.value < raw.operations.size() && event.result.value < raw.values.size() &&
@@ -127,45 +143,39 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, TreeCheck
     writes.push_back({p.key_write,key.binding}); acquire[events.acquisition.operation.value]=i;
     const auto& raised=raw.exceptional_exits[events.acquisition.exceptional_exit.value];
     if(const auto* forwarded=std::get_if<ForwardedExceptionRoute>(&original.acquisition)) {
-      const auto target = forwarded->destination
-          ? FindOriginalPhase(flow, forwarded->destination->entry, ExceptionPhase::kCatch)
-          : std::optional{flow.terminal};
       Need(forwarded->exit==events.acquisition.exceptional_exit && raised.handler && raised.handler->entry==forwarded->handler &&
-          forwarded->destination == raw.exceptional_exits[events.advance.exceptional_exit.value].handler &&
-          target == p.thrown);
+          forwarded->destination == raw.exceptional_exits[events.advance.exceptional_exit.value].handler);
       switch (forwarded->owner) {
-        case ForwardingOwner::kEnumeration:
+        case ForwardingOwner::kEnumeration: {
           Need(forwarded->handler.value < raw.forwarded_blocks.size() && raw.forwarded_blocks[forwarded->handler.value]);
+          const auto target = forwarded->destination
+              ? FindOriginalPhase(flow, forwarded->destination->entry, ExceptionPhase::kCatch)
+              : std::optional{flow.terminal};
+          Need(target == p.thrown && forwarded->payload.value < raw.values.size());
+          const auto* caught = std::get_if<CatchDefinition>(&raw.values[forwarded->payload.value].origin);
+          Need(caught && caught->block == forwarded->handler);
+          flow.original_exceptions[forwarded->exit.value] = FlowForwardedException{
+              p.acquire_before, p.thrown, forwarded->exit, forwarded->handler, forwarded->payload};
           break;
+        }
         case ForwardingOwner::kProtocolProjection: {
-          Need(raw.iterations.has_value());
-          const auto& projection = raw.iterations->view.forwarding;
-          Need(forwarded->handler.value < projection.blocks.size() && projection.blocks[forwarded->handler.value]);
-          const auto region = *projection.blocks[forwarded->handler.value];
-          Need(region.value < projection.regions.size() && projection.regions[region.value] &&
-              projection.regions[region.value]->payload == forwarded->payload &&
-              projection.regions[region.value]->destination == forwarded->destination &&
-              forwarded->exit.value < projection.exits.size() && projection.exits[forwarded->exit.value] == region &&
-              !raw.forwarded_blocks[forwarded->handler.value]);
+          // The forwarding owner checks the physical relay and its final
+          // destination. On a nested enumeration that destination can be an
+          // enclosing iterator's native close, with no source catch point.
+          const auto& failure = flow.original_exceptions[forwarded->exit.value];
+          const auto* route = failure ? std::get_if<FlowForwardedException>(&*failure) : nullptr;
+          Need(route && route->exit == forwarded->exit && route->handler == forwarded->handler &&
+              route->payload == forwarded->payload && route->before == p.acquire_before &&
+              route->thrown == p.thrown && !raw.forwarded_blocks[forwarded->handler.value]);
           break;
         }
         default: Need(false);
       }
-      Need(forwarded->payload.value < raw.values.size());
-      const auto& payload=raw.values[forwarded->payload.value];
-      const auto* caught=std::get_if<CatchDefinition>(&payload.origin);
-      Need(caught && caught->block==forwarded->handler);
-      flow.original_exceptions[forwarded->exit.value]=FlowForwardedException{p.acquire_before,p.thrown,forwarded->exit,forwarded->handler,forwarded->payload};
     } else {
       Need(std::get<PhysicalCatch>(original.acquisition).exit==events.acquisition.exceptional_exit);
-      const auto& failure = flow.original_exceptions[events.acquisition.exceptional_exit.value];
-      const auto* route = failure ? std::get_if<FlowOriginalException>(&*failure) : nullptr;
-      Need(route && route->before == p.acquire_before && route->thrown == p.thrown);
+      VerifyThrow(flow, events.acquisition.exceptional_exit, p.acquire_before, p.thrown);
     }
-    const auto& next_failure=flow.original_exceptions[events.advance.exceptional_exit.value];
-    Need(next_failure.has_value());
-    const auto* next_route=std::get_if<FlowOriginalException>(&*next_failure);
-    Need(next_route && next_route->before==p.next_before && next_route->thrown==p.thrown);
+    VerifyThrow(flow, events.advance.exceptional_exit, p.next_before, p.thrown);
   }
   for(const auto& exit:raw.enumeration_exits) {
     budget.Step();Need(exit.loop<raw.enumerations.size() && exit.statement.value<tree.statements.size());
