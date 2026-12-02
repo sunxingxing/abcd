@@ -39,7 +39,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
                                          ClosureWrites closure_writes,
                                          std::span<const CapturePreservation> preserved,
                                          CallResultValues calls, FrameReceiver receiver,
-                                         const ArgumentFrameFact* arguments, ArithmeticSemantics arithmetic, GlobalReadValues globals) {
+                                         const ArgumentFrameFact* arguments, ArithmeticSemantics arithmetic, GlobalReadValues globals,
+                                         ModuleReadPolicy module_reads) {
   try {
   if (first_abi_register > frame_size ||
       method.instructions.size() != body.instructions.size() ||
@@ -227,6 +228,11 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
         language_loads[i] = 1;
         modules.push_back({site, ModuleReadProof::kGuarded, std::nullopt,
                            InstructionId{static_cast<std::uint32_t>(at)}});
+        continue;
+      }
+      if (!guard && module_reads == ModuleReadPolicy::kApproximateExternal && IsEagerExternalValue(*load)) {
+        language_loads[i] = 1;
+        modules.push_back({site, ModuleReadProof::kApproximate});
         continue;
       }
       if (load->space != ModuleSpace::kLocal) continue;

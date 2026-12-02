@@ -1,6 +1,8 @@
 #ifndef ABCD_SOURCE_RECORD_MODULE_CONTEXT_H_
 #define ABCD_SOURCE_RECORD_MODULE_CONTEXT_H_
 
+#include "abcd/analysis/module_load.h"
+
 #include <memory>
 #include <utility>
 #include <variant>
@@ -58,6 +60,12 @@ class RecordModuleContext {
   // no-reentry, resource-failure or capture-initialization certificate.
   bool OrdinarySynchronous(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     return &file == file_ && owner == record_ && module_ && ordinary_synchronous_;
+  }
+  analysis::ModuleReadPolicy ExternalReadPolicy(const corpus::AbcFile& file, abc::EntityOffset owner) const {
+    const auto* attributes = Attributes(file, owner);
+    return attributes && module_ && !module_->imports.empty() && !attributes->common_js.value_or(false) &&
+        !attributes->shared.value_or(false) ? analysis::ModuleReadPolicy::kApproximateExternal
+                                           : analysis::ModuleReadPolicy::kExact;
   }
   bool GlobalScriptOwner(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);

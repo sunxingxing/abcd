@@ -149,6 +149,8 @@ struct PrintedSource {
   // A retained class/member gap makes the surrounding record incomplete.
   // This is recovery status, never permission to execute a partial artifact.
   bool incomplete = false;
+  // The emitted text states perceptible behavior differences at their sites.
+  bool approximate = false;
   bool arkts = false;
   std::vector<OmittedClassMember> omitted_members;
   struct ConditionalBinding {

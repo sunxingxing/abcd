@@ -863,8 +863,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       quota.Admit(initialized.capacity(), sizeof(LanguageLoadFact));
     }
     quota.Step(initialized.size());
+    const auto module_reads = binding ? binding->record.ExternalReadPolicy(binding->file, binding->record.record())
+                                      : ModuleReadPolicy::kExact;
     auto modules = PhaseResult<ExceptionModules>(ProveExceptionModules(flow, ssa,
-        quota.Remaining(), initialized), Error::kValues);
+        quota.Remaining(), initialized, module_reads), Error::kValues);
     quota.Admit(modules.AllocatedBytes()); quota.Step(modules.work_units);
     auto receiver = FrameReceiver::kUnknown;
     switch (context.Callable()) {
@@ -1058,6 +1060,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         return PhasedInputFailure{original, peak_bytes(), quota.Work() + failure->work_units, failure->pc};
       }
       auto proof = std::get<ExceptionInputProof>(std::move(verified));
+      proof.module_reads = module_reads;
       quota.Step(proof.work_units);
       const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
       auto built_import = BuildPhasedValues(input, quota.Remaining());

@@ -58,7 +58,8 @@ class FunctionInput {
       const FunctionContext* owner = nullptr, const ParentModuleInput* modules = nullptr,
       analysis::GlobalReadValues globals = analysis::GlobalReadValues::kUnknown,
       const InheritedModuleInput* inherited = nullptr,
-      std::span<const analysis::PrivateFieldSite> private_fields = {});
+      std::span<const analysis::PrivateFieldSite> private_fields = {},
+      analysis::ModuleReadPolicy module_reads = analysis::ModuleReadPolicy::kExact);
   bool HasOwner() const { return owner_.has_value(); }
   analysis::ModuleDomain ModuleDomain() const {
     return owner_ ? owner_->module_domain : analysis::ModuleDomain::kOrdinary;
@@ -104,7 +105,8 @@ class FunctionInput {
       const abc::MethodBody&, const abc::FrameLayout&, InputCaptureMode,
       analysis::SemanticBudget, const FunctionContext*, const ParentModuleInput*,
       analysis::GlobalReadValues, const InheritedModuleInput*,
-      std::span<const analysis::PrivateFieldSite>, std::span<const analysis::PrivateInstallationSite>);
+      std::span<const analysis::PrivateFieldSite>, std::span<const analysis::PrivateInstallationSite>,
+      analysis::ModuleReadPolicy);
   // Snapshot only validated occurrence context. No public setter may attach an
   // owner after domain verification. Class properties distinguish same-PC uses.
   friend struct InheritedModuleInput;

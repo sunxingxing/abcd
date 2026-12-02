@@ -1029,6 +1029,7 @@ class TreePrinter {
       if (!parents[child]) continue;
       const auto parent = *parents[child];
       draft_.members[parent].incomplete |= draft_.members[child].incomplete;
+      draft_.members[parent].approximate |= draft_.members[child].approximate;
       if (--children[parent] == 0) pending[count++] = parent;
     }
     if (count != parents.size()) throw Error::kUnsupportedContext;
@@ -1349,7 +1350,13 @@ class TreePrinter {
   void Expression(const TreeLiteral& node) {
     std::visit([&](auto value) { Literal(value); }, node);
   }
+  void MarkApproximateImport() {
+    Append("/* 近似恢复 (APPROXIMATE): the ABC load does not check initialization. "
+           "JavaScript throws ReferenceError here if the import is uninitialized. */ ");
+    Result().approximate = true;
+  }
   void Expression(SymbolExpr node) {
+    if (node.approximate_import) MarkApproximateImport();
     if (NativeStaticReceiver(Initializers().Storage(node.symbol))) Append("this");
     else Name(node.symbol);
   }
@@ -1883,6 +1890,7 @@ class TreePrinter {
     }
     auto positions = std::get<PrintedClassTree>(std::move(emitted));
     Result().incomplete |= positions.incomplete;
+    Result().approximate |= positions.approximate;
     Result().arkts |= positions.arkts;
     Result().javascript_only |= positions.javascript_only;
     if (script_body_) {
@@ -2666,6 +2674,7 @@ class TreePrinter {
       const bool protect = StatementIdentifierGrouping(Tree().names[Tree().symbols[storage.value].name.value],
           {operand.context, operand.statement_start});
       if (protect) Append("(");
+      if (read->approximate_import) MarkApproximateImport();
       Name(binding);
       if (protect) Append(")");
       return;
@@ -4338,6 +4347,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       auto positions = std::get<PrintedFamilyDraft>(std::move(printed));
       for (const auto& body : positions.members) {
         result.incomplete |= body.incomplete;
+        result.approximate |= body.approximate;
         result.arkts |= body.arkts;
         result.javascript_only |= body.javascript_only;
       }
@@ -4558,6 +4568,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         account_print(positions);
         for (const auto& member : positions.members) {
           result.incomplete |= member.incomplete;
+          result.approximate |= member.approximate;
           result.arkts |= member.arkts;
           result.javascript_only |= member.javascript_only;
         }
@@ -4574,6 +4585,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         auto positions = std::get<PrintedFunction>(std::move(printed));
         positions.enclosing_offset = result.bytes;
         account_print(positions);
+        result.approximate |= positions.approximate;
         result.arkts |= positions.arkts;
         result.javascript_only |= positions.javascript_only;
         if (!script_host_operations) {

@@ -26,6 +26,7 @@ struct ExceptionInputProof {
   // owners retain their immutable arena and independently close creation/writes.
   std::span<const LanguageLoadFact> initialized_modules;
   std::shared_ptr<const GuardedCatchEvidence> guarded;
+  ModuleReadPolicy module_reads = ModuleReadPolicy::kExact;
 };
 // Import can retain a Hole-valued protocol without interpreting it as JS.
 // Source consumers still use kLanguage; transport is not source admission.

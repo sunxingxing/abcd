@@ -44,6 +44,11 @@ python3 tools/artifacts.py clean
 `manifest.json` 记录每条 record 的输出路径与状态。独立运行需要清单的回归脚本时可设
 `ABCD_DEBUG_ARTIFACTS=1`，CTest 已为这些回归启用该环境设置。
 
+无初始化守卫的普通具名导入读取可输出为 JavaScript 的实时导入绑定。源码在
+读取处标记「近似恢复」，说明 JavaScript 提前读取时会抛出 `ReferenceError`。
+调试清单用 `approximate_source` 记录这类产物的路径，`source_status` 为 5。
+其他确实存在代码缺口的输出仍由 `incomplete_source` 标识。
+
 独立 Bundle 的模块字段可能依赖 Ark 加载时使用的描述符。已确认宿主把 ABC 作为
 未命名的普通缓冲区传给锁定版本的 Ark 时，可传 `--bundle-anonymous-buffer`。
 已从宿主取得确切描述符时，可传 `--bundle-descriptor VALUE`。这些前提都来自

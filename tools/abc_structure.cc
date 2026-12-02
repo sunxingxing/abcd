@@ -59,6 +59,7 @@ enum class SourceStatus : unsigned {
   kNoModule = 2,
   kProgram = 3,
   kIncomplete = 4,
+  kApproximate = 5,
 };
 enum class SourceMode { kNone, kValueTree };
 int Fail(ExportError kind, std::uint32_t entity = 0) {
@@ -169,7 +170,8 @@ struct MethodPerformanceReport {
     }
     const auto* printed = std::get_if<source::PrintedSource>(&result);
     const auto* refused = std::get_if<source::RouteRefusal>(&result);
-    const auto outcome = printed ? (printed->incomplete ? "incomplete" : "complete") :
+    const auto outcome = printed ? (printed->incomplete ? "incomplete" :
+        printed->approximate ? "approximate" : "complete") :
         refused && refused->failure.method_timeout ? "timeout" : "refused";
     tools::WriteExportDiagnostic({{"method_performance", method.value}, {"record", record.value},
         {"source_status", outcome}, {"sha256", Hex(identity.file_hash)},
@@ -507,6 +509,7 @@ int Export(const std::filesystem::path& input,
         source::PrintedSource output_only;
         output_only.text = std::move(printed->text);
         output_only.incomplete = printed->incomplete;
+        output_only.approximate = printed->approximate;
         *printed = std::move(output_only);
       }
     }
@@ -523,7 +526,7 @@ int Export(const std::filesystem::path& input,
     return printed->text.AllocatedBytes();
   };
   structure::RecordCounts totals;
-  std::size_t written = 0, incomplete = 0, skipped = 0;
+  std::size_t written = 0, incomplete = 0, approximate = 0, skipped = 0;
   bool comma = false;
   auto write = [&](std::size_t ordinal, const PreparedRecord& prepared) {
     const auto record_index = selected[ordinal];
@@ -697,10 +700,14 @@ int Export(const std::filesystem::path& input,
           program.close();
           if (!program) return Fail(ExportError::kOutput, record.offset.value);
           source_bytes += artifact->text.size();
-          const bool complete = !artifact->incomplete;
-          record_manifest["source_status"] = static_cast<unsigned>(complete ? SourceStatus::kWritten : SourceStatus::kIncomplete);
-          record_manifest["source_complete"] = complete;
-          record_manifest[complete ? "source" : "incomplete_source"] = source_path;
+          const auto status = artifact->incomplete ? SourceStatus::kIncomplete :
+              artifact->approximate ? SourceStatus::kApproximate : SourceStatus::kWritten;
+          record_manifest["source_status"] = static_cast<unsigned>(status);
+          record_manifest["source_complete"] = status == SourceStatus::kWritten;
+          if (artifact->approximate) record_manifest["source_approximate"] = true;
+          const auto* key = status == SourceStatus::kWritten ? "source" :
+              status == SourceStatus::kApproximate ? "approximate_source" : "incomplete_source";
+          record_manifest[key] = source_path;
           if (debug_artifacts) {
             const auto map_stem = std::filesystem::path("positions") / source_record_path->stem;
             if (!WritePositionMaps(tree.path, map_stem, record.offset, *artifact, record_manifest))
@@ -738,6 +745,8 @@ int Export(const std::filesystem::path& input,
       ++written;
     } else if (record_manifest.contains("incomplete_source")) {
       ++incomplete;
+    } else if (record_manifest.contains("approximate_source")) {
+      ++approximate;
     } else {
       ++skipped;
       if (record.method_count) tools::WriteExportDiagnostic(record_manifest);
@@ -761,6 +770,7 @@ int Export(const std::filesystem::path& input,
     if (!manifest) return Fail(ExportError::kOutput);
   } else {
     counts = {{"written", written}, {"incomplete", incomplete}, {"skipped", skipped}};
+    if (approximate) counts["approximate"] = approximate;
   }
   if (file.CheckUnchanged()) return Fail(ExportError::kChanged);
   // Validate all report text before publishing; a non-UTF-8 Linux path must

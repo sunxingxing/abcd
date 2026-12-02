@@ -27,11 +27,14 @@ enum class ExceptionModuleError : std::uint8_t { kInvalidFlow, kResourceLimit, k
 // initialized_modules instead contains sorted unique original-coordinate LOCAL
 // load sites whose owner proves initialization and Language-only later writes.
 // These yield kInitialized source facts without moving a guard or throw edge.
+// The approximate source policy models JS GetValue only at eligible unguarded
+// Commit nodes. The read ledger carries the approximation to publication.
 // O(I+N+E+V+P log P) work and bounded O(I+N+P) storage for instructions,
 // phase nodes, edges, SSA values and phi inputs. No per-load graph searches.
 [[nodiscard]] std::variant<ExceptionModules, ExceptionModuleError>
 ProveExceptionModules(const ExceptionFlow& flow, const ExceptionSsa& ssa,
                       SemanticBudget budget = {},
-                      std::span<const LanguageLoadFact> initialized_modules = {});
+                      std::span<const LanguageLoadFact> initialized_modules = {},
+                      ModuleReadPolicy module_reads = ModuleReadPolicy::kExact);
 }  // namespace abcd::analysis
 #endif

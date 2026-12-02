@@ -23,6 +23,16 @@ struct ModuleLoad {
   // import entry of that request; the runtime reads the same namespace object.
   bool request_namespace = false;
 };
+// Ordinary JS can spell a live named import, with its own TDZ check.
+enum class ModuleReadPolicy : std::uint8_t { kExact, kApproximateExternal };
+constexpr bool IsEagerExternalValue(ModuleSpace space, ModuleLoading loading,
+                                    ModuleDomain domain, bool request_namespace) {
+  return space == ModuleSpace::kExternal && loading == ModuleLoading::kOrdinary &&
+      domain == ModuleDomain::kOrdinary && !request_namespace;
+}
+constexpr bool IsEagerExternalValue(const ModuleLoad& load) {
+  return IsEagerExternalValue(load.space, load.loading, load.domain, load.request_namespace);
+}
 enum class ModuleLoadError { kUnsupportedOpcode, kMalformedInstruction };
 // Pinned v7.0 local/external module value reads. Slot is NOT a string pool or
 // module-request index. Normal completion replaces acc, preserving private

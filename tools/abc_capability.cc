@@ -32,22 +32,25 @@ constexpr unsigned kModuleContext = 1;
 constexpr unsigned kNoModule = 2;
 constexpr unsigned kProgram = 3;
 constexpr unsigned kIncomplete = 4;
+constexpr unsigned kApproximate = 5;
 constexpr unsigned kManifestSchema = 2;
 constexpr std::string_view kValueSourceView = "declarations_with_value_source";
 constexpr std::size_t kTopCauses = 40;
 
 struct Tally {
-  std::uint64_t records = 0, non_module = 0, module_unknown = 0, complete = 0, incomplete = 0;
+  std::uint64_t records = 0, non_module = 0, module_unknown = 0, complete = 0, incomplete = 0, approximate = 0;
   std::uint64_t module_context = 0, profile_refused = 0, failed = 0;
   // Subsets of module_unknown: records without structural metadata.
   std::uint64_t structure_failed = 0, unknown_status = 0;
   json Json() const {
-    return {{"records", records}, {"non_module", non_module},
+    json result{{"records", records}, {"non_module", non_module},
             {"module_unknown", module_unknown},
             {"module_records", records - non_module - module_unknown}, {"complete", complete},
             {"incomplete", incomplete}, {"failed", failed},
             {"profile_refused", profile_refused}, {"module_context_failed", module_context},
             {"structure_failed", structure_failed}, {"unknown_status", unknown_status}};
+    if (approximate) result["approximate"] = approximate;
+    return result;
   }
 };
 
@@ -133,6 +136,7 @@ int Run(const std::vector<std::filesystem::path>& exports,
       if (status == kNoModule) { count(&Tally::non_module); continue; }
       if (status == kWritten) { count(&Tally::complete); continue; }
       if (status == kIncomplete) { count(&Tally::incomplete); continue; }
+      if (status == kApproximate) { count(&Tally::approximate); continue; }
       // Failures may precede module classification (profile, whole-file
       // index): classify from metadata before counting the outcome.
       const auto module = ClassifyModule(root, record);

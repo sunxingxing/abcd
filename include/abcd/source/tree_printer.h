@@ -42,6 +42,7 @@ struct PrintedFunction {
   std::vector<PrintedFunction> class_members;
   // Recovery completeness only, not a claim of behavioral verification.
   bool incomplete = false;
+  bool approximate = false;
   bool arkts = false;
   bool javascript_only = false;
   // Formal ordinal indexes complete parameter syntax (name and initializer),

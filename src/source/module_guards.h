@@ -9,9 +9,10 @@ namespace abcd::source {
 struct ParameterExpressionInput;
 struct ModuleReadSite {
   analysis::OpId read;
-  // Absence is an initialized local read, never an omitted required check.
-  // Original input owner evidence independently authorizes this alternative.
+  // A read without a guard is an initialized local, a namespace, or an
+  // explicitly approximate eager import. Never omit an encoded check.
   std::optional<analysis::OpId> guard;
+  bool approximate = false;
   bool operator==(const ModuleReadSite&) const = default;
 };
 // The ops strictly between a module read and its Hole guard, if any, are pure
