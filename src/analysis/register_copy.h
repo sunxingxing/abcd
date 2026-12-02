@@ -7,9 +7,47 @@
 #include <vector>
 
 #include "abcd/analysis/detail/register_transport.h"
+#include "abcd/analysis/internal_value_failure.h"
 #include "idf_scratch.h"
 
 namespace abcd::analysis::detail {
+// Diagnose a rejected value through its exact single-source copies. The
+// caller maps its SSA producer sites to semantic instructions. A join or an
+// exception payload needs independent evidence and ends this witness.
+template <class Ssa, class Site, class CopyInput, class Proved, class Charge>
+std::optional<InternalInputEvidence> DiagnoseMixedRegisterInput(
+    const Ssa& ssa, std::span<const SemanticInstruction> instructions,
+    SsaValueId input, Site site, CopyInput copy_input, Proved proved, Charge charge) {
+  const auto values = ssa.Values();
+  const auto lookup_work = std::bit_width(ssa.AllReads().size()) + 1;
+  for (std::size_t hops = 0; hops < values.size(); ++hops) {
+    if (input.value >= values.size() || !charge(1)) return {};
+    const auto& value = values[input.value];
+    if (std::holds_alternative<MethodEntry>(value.origin)) {
+      if (std::holds_alternative<Accumulator>(value.slot)) return EntryAccumulatorInput{};
+      return UnprovedEntryRegisterInput{std::get<abc::RegisterId>(value.slot)};
+    }
+    const auto* producer = std::get_if<InstructionValue>(&value.origin);
+    if (!producer) return {};
+    const auto instruction = site(producer->instruction);
+    if (!instruction || instruction->value >= instructions.size()) return {};
+    const auto& op = instructions[instruction->value].operation;
+    if (!proved(*instruction, input)) {
+      if (const auto* load = std::get_if<ModuleLoad>(&op))
+        return UnprovedModuleInput{*instruction, load->space, load->slot, load->loading, load->domain};
+      if (const auto* load = std::get_if<LexicalLoad>(&op))
+        return UnprovedLexicalInput{*instruction, load->address};
+      if (const auto* load = std::get_if<SendableLoad>(&op))
+        return UnprovedSendableInput{*instruction, load->address};
+    }
+    if (!RegisterTransport(op) || !charge(lookup_work)) return {};
+    const auto next = copy_input(producer->instruction);
+    if (!next) return {};
+    input = *next;
+  }
+  return {};
+}
+
 // Follow only SSA identity edges. All roots of a reachable copy/phi region
 // must be the invocation accumulator. No caller value or VM kind is assumed.
 // The verified SSA anchors cycles with at least one incoming definition.

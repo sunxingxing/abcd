@@ -62,17 +62,21 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     return true;
   };
   detail::EntryAccumulatorOrigin entry_accumulator{bytes};
+  const auto commit_site = [&](InstructionId site) -> std::optional<InstructionId> {
+    if (site.value >= flow.nodes.size()) return {};
+    const auto& node = flow.nodes[site.value];
+    if (node.phase != ExceptionPhase::kCommit || node.instruction.value >= flow.instructions.size()) return {};
+    return node.instruction;
+  };
   const auto copy_input = [&](InstructionId site) -> std::optional<SsaValueId> {
-    if (!site.value || site.value >= flow.nodes.size()) return {};
-    const auto& commit = flow.nodes[site.value];
+    const auto instruction = commit_site(site);
+    if (!site.value || !instruction) return {};
     // The flow stores each instruction's Before and Commit pair together.
     // Use the Before identity since Commit has no register reads.
     const ExceptionNodeId before{site.value - 1};
-    if (commit.phase != ExceptionPhase::kCommit ||
-        flow.nodes[before.value].phase != ExceptionPhase::kBefore ||
-        flow.nodes[before.value].instruction != commit.instruction ||
-        commit.instruction.value >= flow.instructions.size() ||
-        !detail::RegisterTransport(flow.instructions[commit.instruction.value].operation)) return {};
+    if (flow.nodes[before.value].phase != ExceptionPhase::kBefore ||
+        flow.nodes[before.value].instruction != *instruction ||
+        !detail::RegisterTransport(flow.instructions[instruction->value].operation)) return {};
     const auto operands = ssa.Reads(before);
     if (operands.size() != 1) return {};
     return operands.front().value;
@@ -184,8 +188,28 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       }
       if ((consumer && !record) ||
           (!record && !kinds.IsLanguage() && !hole_transport && !enumerator && !opaque_copy) ||
-          (std::holds_alternative<NextPropertyName>(instruction.operation) && !enumerator))
-        return fail(Error::kInternalValue, pc, id, read.value);
+          (std::holds_alternative<NextPropertyName>(instruction.operation) && !enumerator)) {
+        std::optional<InternalValueEvidence> evidence;
+        if (const auto reason = InternalReason(kinds); reason == InternalValueReason::kMixed) {
+          auto input = detail::DiagnoseMixedRegisterInput(ssa, flow.instructions, read.value,
+              commit_site, copy_input,
+              [&](InstructionId, SsaValueId value) { return values.Facts()[value.value].IsLanguage(); },
+              charge);
+          if (input) {
+            auto producer = ssa.Values()[read.value.value].origin;
+            if (auto* operation = std::get_if<InstructionValue>(&producer)) {
+              // The diagnosed identity path started at this exact Commit.
+              operation->instruction = *commit_site(operation->instruction);
+            }
+            evidence = InternalValueEvidence{reason, read.value, node.instruction,
+                read.ordinal, producer, kinds};
+            evidence->input = std::move(input);
+          }
+        }
+        auto failure = fail(Error::kInternalValue, pc, id, read.value);
+        failure.internal_value = std::move(evidence);
+        return failure;
+      }
       ++proof.reads;
     }
     if (snapshot && ordinal != window->Count())

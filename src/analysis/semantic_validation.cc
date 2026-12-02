@@ -27,36 +27,6 @@ bool AcceptsProtocolHole(const SemanticOperation& operation, const RegisterValue
   return false;
 }
 
-// On an existing refusal, follow only exact single-source register copies.
-// A phi or effectful producer needs its own proof and ends this witness.
-std::optional<InternalInputEvidence> DiagnoseMixedInput(
-    const SemanticMethod& method, std::span<const std::uint8_t> language_loads, SsaValueId input) {
-  const auto values = method.ssa.Values();
-  for (std::size_t hops = 0; hops <= values.size(); ++hops) {
-    const auto& value = values[input.value];
-    if (std::holds_alternative<MethodEntry>(value.origin)) {
-      if (std::holds_alternative<Accumulator>(value.slot)) return EntryAccumulatorInput{};
-      return UnprovedEntryRegisterInput{std::get<abc::RegisterId>(value.slot)};
-    }
-    const auto* producer = std::get_if<InstructionValue>(&value.origin);
-    if (!producer) return {};
-    const auto i = producer->instruction;
-    const auto& op = method.instructions[i.value].operation;
-    if (!language_loads[i.value]) {
-      if (const auto* load = std::get_if<ModuleLoad>(&op))
-        return UnprovedModuleInput{i, load->space, load->slot, load->loading, load->domain};
-      if (const auto* load = std::get_if<LexicalLoad>(&op))
-        return UnprovedLexicalInput{i, load->address};
-      if (const auto* load = std::get_if<SendableLoad>(&op))
-        return UnprovedSendableInput{i, load->address};
-    }
-    if (!detail::RegisterTransport(op)) return {};
-    const auto reads = method.ssa.Reads(i);
-    if (reads.size() != 1) return {};
-    input = reads.front().value;
-  }
-  return {};
-}
 }  // namespace
 
 SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
@@ -346,8 +316,16 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
           const auto reason = InternalReason(kinds);
           InternalValueEvidence evidence{reason, read.value, read.instruction, read.ordinal,
               method.ssa.Values()[read.value.value].origin, kinds};
-          if (reason == InternalValueReason::kMixed)
-            evidence.input = DiagnoseMixedInput(method, language_loads, read.value);
+          if (reason == InternalValueReason::kMixed) {
+            evidence.input = detail::DiagnoseMixedRegisterInput(method.ssa, method.instructions, read.value,
+                [](InstructionId site) { return std::optional{site}; }, copy_input,
+                [&](InstructionId site, SsaValueId) { return language_loads[site.value] != 0; },
+                [&](std::uint64_t units) {
+                  if (units > quota.Remaining() - origin_work) return false;
+                  origin_work += units;
+                  return true;
+                });
+          }
           return SemanticProofFailure{SemanticProofError::kInternalValue, body.instructions[i].offset,
               budget.bytes - remaining + analyzed->AllocatedBytes(),
               argument_inputs.work + bound->instruction_visits + locals->work_units + initialization_work + quota.Consumed() + origin_work +

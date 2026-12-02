@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/exception_environment.h"
 #include "abcd/analysis/exception_value_flow.h"
+#include "abcd/analysis/internal_value_failure.h"
 
 namespace abcd::analysis {
 enum class ExceptionInputError : std::uint8_t {
@@ -15,6 +16,7 @@ struct ExceptionInputFailure {
   std::optional<SsaValueId> value;
   std::uint64_t work_units = 0;
   std::optional<ExceptionThrowDomainError> throw_domain;
+  std::optional<InternalValueEvidence> internal_value;
 };
 struct ExceptionInputProof {
   std::uint64_t reads = 0;

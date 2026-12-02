@@ -1391,6 +1391,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             item.internal_value = proof->internal_value;
           if (const auto* proof = std::get_if<analysis::ExceptionInputFailure>(&gap.failure)) {
             item.node = proof->node; item.value = proof->value;
+            item.internal_value = proof->internal_value;
           }
           const auto append_causes = [&](const auto& reason) {
             retain((kMaxFailureCauses + 1) * kMaxFailureDomainBytes);
