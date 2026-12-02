@@ -8969,3 +8969,26 @@ must fail before any inner argument effect and only on the taken arm.
 Separate receiver checks distinguish outer and nested member invocations
 from the unbound direct invocation. The RealTimeCard status links baseline
 attribution, adversarial event traces and byte-level comparisons.
+
+### Joint selection ancestry through a computed literal field (2026-12-02)
+
+A value selected by optional access may have pure tests and an exact
+unchanged keep edge before its final use as either the key or value of a
+computed field. The former joint-use census recognized the keep and tests,
+but stopped its consumer ancestry at the computed definition. This left the
+complete object interval without the intermediate selection owner.
+
+Use the existing staged definition membership and exact base operand of a
+computed own data definition as a candidate literal owner. The key and RHS
+are separate occurrences. Base transport is not an extra observation of the
+private object; a different or escaping receiver cannot use the same premise.
+The existing joint-use census, native object interval, field event ordering
+and independent replay still check every participating observation. This adds
+no topology or additional construction path. Previously unvisited validation
+can now run after the record is admitted, as measured in the status entry.
+
+Pinned O0/O2 cases cover selected keys and values, an earlier saved fallback,
+returns and member arguments. Primitive keys, including symbols, duplicate
+keys and `__proto__`, verify own definition behavior independently from Ark's
+key coercion order. Mixed groups with a preexisting named-field admission or
+separate operand ownership failure remain explicit coverage boundaries.

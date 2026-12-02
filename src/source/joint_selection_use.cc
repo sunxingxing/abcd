@@ -67,7 +67,10 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   using namespace analysis;
   const auto& op = graph.ops[owner.value];
   const bool element = std::holds_alternative<ValueIndexedWrite>(op.operation);
-  if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element) || op.use_count != 2) return {};
+  const bool computed = IsComputedDataDefinition(op.operation) &&
+      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, owner);
+  if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element && !computed) ||
+      op.use_count != (computed ? 3U : 2U)) return {};
   const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
   const auto* base = std::get_if<ValueId>(&operand);
   const auto* result = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
@@ -265,11 +268,15 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
         const auto placement=BeforeLogicalFusion(graph,plan,owner.value);
         if(graph.ops[owner.value].result && (placement.kind==EvaluationKind::kInline || placement.kind==EvaluationKind::kPhiInput || Kept(placement) || Saved(placement)))
           parents[i]=graph.ops[owner.value].result;
-        // A value stored by a literal field belongs to that literal.
-        else if(const auto base=LiteralBase(graph,plan,owner,indexed); base && occurrence.role==OperandRole::kStoredValue) {
-          parents[i]=*base;
-          const auto allocation=std::get<OpResult>(graph.values[base->value].origin).op;
-          if (indexed[allocation.value]) roots[i]=JointLiteralOwner{allocation};
+        // A staged computed key or value belongs to its exact private
+        // definition. The native object's interval still proves every field.
+        else if (const auto base = LiteralBase(graph, plan, owner, indexed); base) {
+          const bool computed = IsComputedDataDefinition(graph.ops[owner.value].operation);
+          if (occurrence.role == OperandRole::kStoredValue || (computed && occurrence.role == OperandRole::kKey)) {
+            parents[i] = *base;
+            const auto allocation = std::get<OpResult>(graph.values[base->value].origin).op;
+            if (indexed[allocation.value] || computed) roots[i] = JointLiteralOwner{allocation};
+          }
         }
         // A tested value belongs to the selection its branch decides
         // (`!(a || b)?.c`, `(a || b)?.c ? x : y`); resolved below.
