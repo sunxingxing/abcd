@@ -747,10 +747,16 @@ inline std::optional<CellPostfix> CellPostfixOwning(const analysis::ValueProgram
 // including a number-identity ToNumeric whose postfix update reads it.
 inline bool NumericScratch(const analysis::ValueProgram& graph, const EvaluationPlan& plan, analysis::OpId id) {
   const auto& op = graph.ops[id.value];
-  if (AbsorbedCellPostfix(graph, plan, id)) return false;
-  if (NeedsNumericScratch(graph, op)) return true;
+  const auto kind = plan.operations[id.value].kind;
   const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
-  return unary && unary->op == analysis::UnaryOperator::kToNumeric && PostfixUpdateOf(graph, plan, id).has_value();
+  // These operations have no independent source update. In particular, the
+  // array proof already owns a cursor update as part of the array expression.
+  if (!unary || op.life != analysis::ValueLife::kLive || kind == EvaluationKind::kElidedPure ||
+      kind == EvaluationKind::kArrayCursor || kind == EvaluationKind::kPostfixUpdate ||
+      kind == EvaluationKind::kCellUpdate || MemberUpdateIntrinsic(plan, id) || AbsorbedCellPostfix(graph, plan, id))
+    return false;
+  return NeedsNumericScratch(graph, op) ||
+      (unary->op == analysis::UnaryOperator::kToNumeric && PostfixUpdateOf(graph, plan, id).has_value());
 }
 [[nodiscard]] bool PredicateSnapshot(const analysis::ValueProgram& graph,
     const analysis::ValueOp& consumer, const analysis::ValueOperand& operand);

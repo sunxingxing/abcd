@@ -79,7 +79,7 @@ try {
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
       assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
@@ -93,7 +93,65 @@ try {
       }
     }
   }
-  console.log(`Staged numeric updates: ${comparisons} behavior comparisons passed`);
+  const spreads = {
+    direct: 'const result = fn(...args, 13); return [result, ++index];',
+    member: 'const result = owner.call(...args, 13); return [result, index++, index];',
+    caught: 'try { const result = fn(...args, 13); return [result, ++index]; } catch (error) { return error; }',
+    array: 'const result = fn([...args, 13]); return [result, --index];',
+  };
+  const spreadTrace = (run, name, size, fault, start) => {
+    const events = [];
+    const failure = {};
+    const step = event => {
+      events.push(event);
+      if (event === fault) throw failure;
+    };
+    const args = { *[Symbol.iterator]() {
+      step('iterator');
+      for (let i = 0; i < size; ++i) { step(i); yield i; }
+    } };
+    const call = function(...values) {
+      assert.equal(this, name === 'member' ? owner : undefined);
+      step('call');
+      return values;
+    };
+    const owner = {get call() { step('get'); return call; }};
+    const index = {[Symbol.toPrimitive]() { step('convert'); return start; }};
+    try {
+      const value = run(call, owner, args, index);
+      return {events, value: value === failure ? 'caught' : value};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, value: 'thrown'};
+    }
+  };
+
+  let spreadComparisons = 0;
+  for (const [name, body] of Object.entries(spreads)) {
+    const source = `export function run(fn, owner, args, index) { ${body} }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `spread-${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [12, 24]) for (const level of [0, 2]) {
+      const label = `spread-${name}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const size of [0, 1, 3]) for (const fault of ['', 'get', 'iterator', 0, 'call', 'convert'])
+        for (const start of [5, 5n]) {
+          assert.deepEqual(spreadTrace(recovered, name, size, fault, start),
+            spreadTrace(original, name, size, fault, start), `${label} ${size} ${fault} ${start}`);
+          ++spreadComparisons;
+        }
+    }
+  }
+  console.log(`Staged numeric updates: ${comparisons} behavior comparisons and ${spreadComparisons} spread comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

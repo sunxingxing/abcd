@@ -2896,10 +2896,7 @@ class FlowCheck {
     budget_.Array(published, tree_.symbols.size());
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       budget_.Step();
-      const auto& op = graph_.ops[i];
-      const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation);
-      if (op.life != analysis::ValueLife::kLive || evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
-          !unary || MemberUpdateIntrinsic(evaluation_, {static_cast<std::uint32_t>(i)}) || !NumericScratch(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) continue;
+      if (!NumericScratch(graph_, evaluation_, {static_cast<std::uint32_t>(i)})) continue;
       Require(flow_.expressions[i].has_value(), Error::kSnapshot);
       const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[flow_.expressions[i]->value].expression);
       Require(sequence, Error::kSnapshot);
