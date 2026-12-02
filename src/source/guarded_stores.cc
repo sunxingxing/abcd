@@ -71,7 +71,8 @@ GuardedStores BuildGuardedStores(const ValueProgram& graph,
 }
 void VerifyGuardedStores(const ValueProgram& graph,
     const ValueEnvironments& environments, const GuardedReads& reads,
-    const ExceptionDispatch& dispatch, const GuardedStores& supplied, TreeCheckBudget& budget) {
+    const ExceptionDispatch& dispatch, const GuardedStores& supplied, TreeCheckBudget& owner) {
+  TreeCheckBudget budget(owner.Remaining());
   Require(supplied.revision == graph.revision && supplied.cfg_revision == graph.cfg_revision, GuardedStoreError::kCorrespondence);
   auto fresh_reads = analysis::ProveGuardedReads(graph, budget.Remaining());
   if (const auto* error = std::get_if<analysis::GuardedReadError>(&fresh_reads)) {
@@ -80,7 +81,9 @@ void VerifyGuardedStores(const ValueProgram& graph,
     throw GuardedStoreError::kCorrespondence;
   }
   const auto& guards = std::get<analysis::GuardedReads>(fresh_reads);
-  budget.Admit(guards.allocated_bytes, 1); budget.Step(guards.work);
+  budget.Admit(guards.peak_bytes, 1);
+  budget.Release(guards.peak_bytes);
+  budget.Admit(guards.RetainedBytes(), 1); budget.Step(guards.work);
   Require(guards.reads == reads.reads, GuardedStoreError::kCorrespondence);
   auto fresh_environments = analysis::BuildPhasedValueEnvironments(graph, budget.Remaining());
   if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&fresh_environments)) {
@@ -92,5 +95,10 @@ void VerifyGuardedStores(const ValueProgram& graph,
   budget.Admit(scopes.allocated_bytes, 1); budget.Step(scopes.work);
   const auto expected = BuildGuardedStores(graph, scopes, guards, dispatch, budget);
   Require(expected.stores == supplied.stores, GuardedStoreError::kCorrespondence);
+  // The caller observes the whole replay at its current live-storage base.
+  // Only work survives the reproof; the returned store certificate is borrowed.
+  owner.Admit(budget.Bytes(), 1);
+  owner.Release(budget.Bytes());
+  owner.Step(budget.Work());
 }
 }  // namespace abcd::source

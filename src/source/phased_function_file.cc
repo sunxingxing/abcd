@@ -160,6 +160,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       Require(work <= left.work, Error::kWorkLimit); left.work -= work;
     };
     const auto arena = [&]<class T>(const std::vector<T>& values) { admit(values.capacity(), sizeof(T)); };
+    const auto release = [&]<class T>(std::vector<T>& items) {
+      const auto bytes = items.capacity() * sizeof(T);
+      std::vector<T>{}.swap(items);
+      left.bytes += bytes;
+    };
     const auto& identity = context.Identity();
     Require(IsSourceContract(identity.contract) && identity.profile == header.profile && identity.abc_version == header.version &&
         identity.file_size == header.file_size, Error::kIdentity);
@@ -466,7 +471,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       throw PhasedFileFailure{*error};
     }
     auto guarded = std::get<analysis::GuardedReads>(std::move(guarded_result));
-    admit(guarded.allocated_bytes); step(guarded.work);
+    admit(guarded.RetainedBytes()); step(guarded.work);
     std::vector<std::optional<GuardedStore>> checked_stores;
     // Every guarded write needs a proved read/guard pair from this graph.
     const bool covered_capture_store = !guarded.reads.empty() && !body.tries.empty() &&
@@ -497,15 +502,17 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         throw PhasedFileFailure{GuardedStoreError::kCatchState};
       }
       const auto& dispatch = std::get<analysis::ExceptionDispatch>(selected);
-      admit(dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
       TreeCheckBudget checked(left);
+      checked.Admit(dispatch.spans.capacity(), sizeof(analysis::DispatchSpan));
       const auto proof = BuildGuardedStores(phases.Graph(), *phases.CellEnvironments(), guarded, dispatch, checked);
       VerifyGuardedStores(phases.Graph(), *phases.CellEnvironments(), guarded, dispatch, proof, checked);
       if (!proof.stores.empty()) {
         checked.Array(checked_stores, phases.Graph().ops.size());
         for (const auto& store : proof.stores) { checked.Step(); checked_stores[store.store.value] = store; }
       }
-      admit(checked.Bytes()); step(checked.Work());
+      // Dispatch and replay scratch stay in this scope. Only the indexed
+      // store obligations are used by the following capture census.
+      arena(checked_stores); step(checked.Work());
     }
     std::size_t next_guarded = 0;
     // Retain the conditional scope proof once per method. This does NOT
@@ -580,6 +587,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
           CaptureOrigin{method.offset, instruction.origin.value_or(instruction.pc), instruction.pc}});
       accesses.push_back({before.instruction, load ? analysis::LocalAccessKind::kLoad : analysis::LocalAccessKind::kStore});
     }
+    release(checked_stores);
     analysis::ModuleInitialization states;
     // Empty inherited state with no local stores stays empty on both exits.
     // The checked creation and Before/Commit correspondence remain in Phases.
@@ -595,11 +603,6 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     if (phases.ForOfInput()) {
       // The sealed protocol owns the identical working body already used by
       // Body(). An independently normalized original snapshot remains owned.
-      const auto release = [&]<class T>(std::vector<T>& items) {
-        const auto bytes = items.capacity() * sizeof(T);
-        std::vector<T>{}.swap(items);
-        left.bytes += bytes;
-      };
       release(body.instructions);
       release(body.tries);
       release(body.handlers);

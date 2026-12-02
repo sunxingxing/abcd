@@ -20,8 +20,9 @@ struct GuardedReads {
   IrRevision revision;
   CfgRevision cfg_revision;
   std::vector<GuardedRead> reads; // read OpId order
-  std::size_t allocated_bytes = 0;
+  std::size_t peak_bytes = 0;
   std::uint64_t work = 0;
+  [[nodiscard]] std::size_t RetainedBytes() const { return reads.capacity() * sizeof(GuardedRead); }
 };
 // Requires an independently verified phased graph. Identity and completed-guard
 // dominance cover all uses, including phi/catch transport. A shared finite

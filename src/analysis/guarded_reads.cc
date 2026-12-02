@@ -199,7 +199,7 @@ std::variant<GuardedReads, GuardedReadError> ProveGuardedReads(
     memory.Retain(count * sizeof(GuardedRead)); proved.reads.reserve(count);
     memory.Retain((proved.reads.capacity() - count) * sizeof(GuardedRead));
     for (std::size_t i = 0; i < candidates.size(); ++i) { step(); if (candidates[i] && !invalid[i]) proved.reads.push_back(*candidates[i]); }
-    proved.allocated_bytes = memory.Peak(); proved.work = budget.work - remaining.work;
+    proved.peak_bytes = memory.Peak(); proved.work = budget.work - remaining.work;
     return proved;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

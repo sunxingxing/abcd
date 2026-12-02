@@ -174,7 +174,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         return Error::kOwnership;
       }
       const auto& evidence = std::get<analysis::GuardedReads>(proof);
-      admit(evidence.allocated_bytes, 1); step(evidence.work);
+      // The checked evidence is only read here and dies before the next query.
+      step(evidence.work);
       std::size_t found = 0, peers = 0;
       for (std::size_t i = 0; i < plan.guarded_reads.size(); ++i) {
         step(); const auto& pair = plan.guarded_reads[i];
