@@ -1289,6 +1289,9 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_caught_iteration.mjs" $<TARGET_FILE:abc_structure>
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/caught_iteration.js")
+    add_test(NAME for_of_enumeration_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_enumeration.mjs" $<TARGET_FILE:abc_structure>
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     add_test(NAME for_of_enclosing_loop_environment_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_enclosing_break.mjs" --compile $<TARGET_FILE:abc_structure>
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
