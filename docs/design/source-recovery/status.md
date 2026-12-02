@@ -5,6 +5,36 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 原地构造 `for…of` 普通异常包围（2026-12-03）
+
+- `insertDrawerModeAppInfo` 3213649 的基础投影为 1,865 个节点和 1,794
+  条弧。包围阶段复制另一列弧时申请 21,528 字节，当时剩 19,030 字节。
+  现有投影由包围阶段独占，直接更新边目标并追加普通 try 和完成节点。
+  原节点、原弧、ordinal、来源、异常及恢复路由保留。借原输入身份索引
+  查询已有范围。原始结果的独立验证仍从其输入重新比较对应关系。
+- 同一个退出目标在每个普通 try 的保护区和处理器各保留最多一个完成口。
+  已有口在容量用完时仍可复用，追加新口前继续预检。固定测试含容量恰好用尽时重复
+  使用保护区完成口、同目标的独立处理器口和篡改原弧。两组固定拓扑各
+  对照 0/200/201/400/800，前后共 14,893 行一致。最小包围夹具的峰值
+  86,540 → 65,088 字节，复用储存使最终持有量增加 1,976 字节。最大
+  档峰值 667,748 → 583,488 字节，持有 246,646 → 171,822 字节。
+- 8 worker 选区确认原 1,794 条弧原地更新，同方法包围阶段授权使用
+  646,450 → 381,830 字节。`insertDrawerModeAppInfo` 完成树校验，
+  记录继续到 `insertGridLayoutInfo` 3213140 的树资源检查。恢复后
+  后续阶段实际投影继续运行，探针调用数 3 → 8。Node 的 user-try
+  每侧 865 组及 multiple/nested 每侧 1,248 组行为一致。
+  [首个分配](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-control-allocation.log) ·
+  [实样对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/drawer-enclosure-comparison.json) ·
+  [编译与运行时对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/enclosure-runtime.json)
+- 主线 Release 的 14 项定向测试通过。8 worker 对照 6,779 条
+  record，原 6,691 份源码和对应两类位置映射逐字节一致。唯一清单变化
+  是 3210827 的首个失败。单独选中该条和七条仅结构记录，精确复现全包
+  新增一次方法、投影和求值、两次树构建与验证、67 次效果顺序检查。
+  关闭入口与完成端口的求解次数不变。5,731 条 `page.abc` 墙钟时间
+  59.995 → 60.340 秒，峰值 RSS 316,669,952 → 315,031,552 字节。
+  `f1080` 的 103 条清单一致，当前仍有两条拒绝。
+  [8 worker 配对](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-enclosure-in-place-a8011f304/summary.json)
+
 ## 外部 f1079 · 缓冲对象方法的创建名称（2026-12-03）
 
 - 记录 112427 的方法 118455 在 PC3688 从对象缓冲区把空名方法装到包内路径键。SDK

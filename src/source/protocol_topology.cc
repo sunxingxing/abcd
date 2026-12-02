@@ -274,8 +274,8 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& graph, const Except
   ControlQuota projection(grant);
   auto base = BuildProtocolTopology(graph, regions, input, owner, projection, std::move(continuations));
   quota.Work(quota.RemainingWork() - projection.RemainingWork());
-  // The phase/edge indexes already died. The enclosure receives the same base
-  // topology and must budget both it and the replacement while both are live.
+  // The phase/edge indexes already died. The enclosure extends this owned
+  // topology and admits any old/new reserve overlap.
   if (base.ordinary) {
     auto topology = ComposeOrdinaryEnclosures(std::move(base.topology), regions, graph, quota, peak_bytes);
     if (peak_bytes) *peak_bytes = std::max(*peak_bytes, grant.bytes - projection.Remaining().bytes);

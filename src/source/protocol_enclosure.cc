@@ -29,6 +29,8 @@ struct EnclosedTopology {
   std::vector<CatchRegion> regions;
   std::vector<TryId> order;
 };
+constexpr auto kOrdinaryArms = 2;
+using NormalPorts = std::array<std::optional<ControlId>, kOrdinaryArms>;
 // The ordinary wrapper algorithm consumes a sealed graph, not the implementation
 // edges of its statements. Both builder and verifier rebuild this projection
 // from original identities. Close outcome/exception ports remain in mapping.
@@ -36,22 +38,21 @@ class Enclosure {
  public:
   Enclosure(ExceptionTopology base, const ExceptionPlan& plan,
       const ValueProgram& graph, ControlQuota& quota)
-      : base_(std::move(base)), plan_(plan), graph_(graph), q_(quota) {}
+      : topology_(std::move(base)), plan_(plan), graph_(graph), q_(quota) {}
   EnclosedTopology Build() {
-    const auto count = base_.blocks.size(), regions = plan_.regions.size();
-    Require(count < UINT32_MAX && regions < UINT32_MAX-count && base_.edges.size()<UINT32_MAX,
+    const auto count = topology_.blocks.size(), regions = plan_.regions.size();
+    Require(count < UINT32_MAX && regions < UINT32_MAX-count && topology_.edges.size()<UINT32_MAX,
         ExceptionControlError::kResourceLimit);
     // Sparse summary admission bounds nested propagation as well as storage.
     // This is a resource arena limit, never a successful semantic truncation.
     constexpr std::size_t kCompletionSlotsPerInput = 8;
-    Require(count+regions<=UINT32_MAX-base_.edges.size(),ExceptionControlError::kResourceLimit);
-    const auto input_size=count+regions+base_.edges.size();
+    Require(count+regions<=UINT32_MAX-topology_.edges.size(),ExceptionControlError::kResourceLimit);
+    const auto input_size=count+regions+topology_.edges.size();
     Require(input_size<=SIZE_MAX/kCompletionSlotsPerInput,ExceptionControlError::kResourceLimit);
     max_ports_=input_size*kCompletionSlotsPerInput;
     q_.Size(scopes_, count); q_.Size(parents_, regions); q_.Size(wrappers_, regions);
-    q_.Size(phase_, graph_.blocks.size()); q_.Size(raw_, graph_.phases.size());
-    q_.Size(exits_, regions); q_.Size(out_.ports, regions);q_.Size(normal_ports_,regions);
-    q_.Size(out_.mapping.regions, regions); q_.Size(out_.entries, base_.entries.size()+2*regions);
+    q_.Size(phase_, graph_.blocks.size());
+    q_.Size(exits_, regions); q_.Size(topology_.ports, regions);q_.Size(normal_ports_,regions);
     q_.Size(entries_, regions);
     std::vector<std::uint8_t> retained;q_.Size(retained,regions);
     for(std::uint32_t r=0;r<regions;++r){q_.Work();retained[r]=Ordinary({r});}
@@ -64,7 +65,7 @@ class Enclosure {
     }
     for (std::uint32_t n=0;n<count;++n) {
       q_.Work();
-      if (const auto* phase=std::get_if<PhaseControlUnit>(&base_.mapping.units[n])) {
+      if (const auto* phase=std::get_if<PhaseControlUnit>(&topology_.mapping.units[n])) {
         phase_[phase->block.value]=ControlId{n};
         scopes_[n]=ScopeOf(projected_scopes[phase->block.value]);
       }
@@ -76,21 +77,18 @@ class Enclosure {
       if (region.binding && phase_[region.binding->block.value])
         scopes_[phase_[region.binding->block.value]->value]=Resolve(ControlScope{r,CatchPart::kHandler});
     }
-    for (std::uint32_t b=0;b<graph_.phases.size();++b) {
-      q_.Work();raw_[b]=graph_.phases[b].input;
-    }
-    // Original input identities are indexed once, not searched for each port.
-    std::vector<std::optional<Scope>> input_scope;
+    // Borrow projected scopes through the index used for original close
+    // entries; the original phase already owns its input identity.
     std::vector<std::optional<WorkBlockId>> input_phase;
     std::size_t raw_count=0;
     for (const auto& p:graph_.phases){q_.Work();raw_count=std::max(raw_count,std::size_t(p.input.value)+1);}
-    q_.Size(input_scope,raw_count);q_.Size(input_phase,raw_count);
+    q_.Size(input_phase,raw_count);
     for (std::uint32_t b=0;b<graph_.phases.size();++b) {
-      q_.Work();input_phase[raw_[b].value]=WorkBlockId{b};input_scope[raw_[b].value]=ScopeOf(projected_scopes[b]);
+      q_.Work();input_phase[graph_.phases[b].input.value]=WorkBlockId{b};
     }
-    for (std::uint32_t n=0;n<count;++n)if(const auto* close=std::get_if<ProtocolCloseUnit>(&base_.mapping.units[n])) {
-      q_.Work();Require(close->entry.source.value<input_scope.size() && input_scope[close->entry.source.value]);
-      scopes_[n]=*input_scope[close->entry.source.value];
+    for (std::uint32_t n=0;n<count;++n)if(const auto* close=std::get_if<ProtocolCloseUnit>(&topology_.mapping.units[n])) {
+      q_.Work();Require(close->entry.source.value<input_phase.size() && input_phase[close->entry.source.value]);
+      scopes_[n]=ScopeOf(projected_scopes[input_phase[close->entry.source.value]->value]);
     }
     next_=static_cast<std::uint32_t>(count);
     for (const auto r:plan_.layout.source_order) {
@@ -104,7 +102,7 @@ class Enclosure {
     std::sort(entries_.begin(),entries_.end(),[&](const auto& a,const auto& b){q_.Work();return std::tie(a.parent,a.body)<std::tie(b.parent,b.body);});
     for(std::size_t i=1;i<entries_.size();++i){q_.Work();Require(entries_[i-1].parent!=entries_[i].parent || entries_[i-1].body!=entries_[i].body,ExceptionControlError::kCrossEntry);}
     Index();
-    for(const auto& edge:base_.edges) {
+    for(const auto& edge:topology_.edges) {
       q_.Work();const auto owner=scopes_[edge.source.value];
       if(owner && Leaves(*owner,{edge.target.value}))Exit(owner->region,{edge.target.value});
     }
@@ -115,27 +113,41 @@ class Enclosure {
       exits.erase(std::unique(exits.begin(),exits.end()),exits.end());
       if(const auto p=parents_[r.value])for(auto e:exits){q_.Work();if(Leaves(*p,e))Exit(p->region,e);}
     }
-    Require(base_.edges.size()<=UINT32_MAX-next_,ExceptionControlError::kResourceLimit);
-    for(std::size_t r=0;r<exits_.size();++r){q_.Work();q_.Size(normal_ports_[r],exits_[r].size());}
-    std::size_t capacity=next_+base_.edges.size();
-    for(const auto& exits:exits_){q_.Work();Require(exits.size()<=UINT32_MAX-capacity,ExceptionControlError::kResourceLimit);capacity+=exits.size();}
-    q_.Size(out_.blocks,capacity);q_.Size(out_.mapping.units,capacity);q_.Size(out_.owners,capacity);
-    q_.Size(out_.edges,base_.edges.size());q_.Size(out_.mapping.arcs,base_.edges.size());
-    std::size_t roots=0;
-    for(const auto root:base_.entries){q_.Work();out_.entries[roots++]=Target(root,scopes_[root.value]);}
+    std::size_t capacity=next_;
+    for(std::size_t r=0;r<exits_.size();++r) {
+      q_.Work();
+      auto& ports=normal_ports_[r];
+      constexpr auto parts=std::tuple_size_v<NormalPorts>;
+      Require(exits_[r].size()<=(UINT32_MAX-capacity)/parts,ExceptionControlError::kResourceLimit);
+      capacity+=parts*exits_[r].size();
+      q_.Size(ports,exits_[r].size());
+    }
+    // The owner keeps every original node and arc ID. Allocate only room for
+    // new wrappers and their bounded exits, before taking any row references.
+    Extend(topology_.blocks,capacity);Extend(topology_.mapping.units,capacity);Extend(topology_.owners,capacity);
+    const auto original_roots=topology_.entries.size();
+    Require(original_roots);
+    const auto entry=topology_.entries.front();
+    Require(entries_.size()<=(UINT32_MAX-original_roots)/kOrdinaryArms,ExceptionControlError::kResourceLimit);
+    Extend(topology_.entries,original_roots+kOrdinaryArms*entries_.size());
+    for(std::size_t i=0;i<original_roots;++i) {
+      q_.Work();const auto root=topology_.entries[i];topology_.entries[i]=Target(root,scopes_[root.value]);
+    }
     // The file entry enters a wrapper if the try starts at the first phase.
-    Require(!base_.entries.empty());out_.entries[0]=Target(base_.entries[0],{});
+    topology_.entries[0]=Target(entry,{});
+    auto roots=original_roots;
+    // BuildProtocolTopology assigned each node's dense arc range and each
+    // source ordinal. Enclosure changes only targets, including when two
+    // distinct original edges use the same completion port.
     for(std::uint32_t n=0;n<count;++n) {
-      q_.Work();out_.mapping.units[n]=base_.mapping.units[n];
-      out_.owners[n]=scopes_[n]?std::optional{scopes_[n]->region}:std::nullopt;
-      auto& node=out_.blocks[n];node=base_.blocks[n];node.first_arc={arcs_};node.arc_count=0;
-      const auto& block=base_.blocks[n];
+      q_.Work();topology_.owners[n]=scopes_[n]?std::optional{scopes_[n]->region}:std::nullopt;
+      const auto& block=topology_.blocks[n];
       for(std::size_t a=0;a<block.arc_count;++a) {
-        q_.Work();const auto index=block.first_arc.value+a;const auto& edge=base_.edges[index];
-        const auto origin=base_.mapping.arcs[index].edge;
+        q_.Work();const auto index=block.first_arc.value+a;auto& edge=topology_.edges[index];
+        const auto origin=topology_.mapping.arcs[index].edge;
         std::optional<TryExitSource> source;
         if(origin)source=*origin;
-        else if(const auto* close=std::get_if<ProtocolCloseUnit>(&base_.mapping.units[n])) {
+        else if(const auto* close=std::get_if<ProtocolCloseUnit>(&topology_.mapping.units[n])) {
           // A synthetic continuation is the completion of this ORIGINAL
           // entry-qualified native exit, not an implementation close edge.
           const auto phase=input_phase[close->entry.source.value];Require(phase);
@@ -143,9 +155,7 @@ class Enclosure {
           for(std::uint32_t e=0;e<block.edge_count;++e){q_.Work();const EdgeId id{block.first_edge.value+e};if(graph_.edges[id.value].successor==close->entry.successor){Require(!source);source=id;}}
           Require(source);
         }
-        const auto target=Target({edge.target.value},scopes_[n],source);
-        auto& b=out_.blocks[n];Require(arcs_<out_.edges.size());
-        out_.edges[arcs_]={{n},{target.value},edge.kind,b.arc_count++};out_.mapping.arcs[arcs_++]=base_.mapping.arcs[index];
+        edge.target={Target({edge.target.value},scopes_[n],source).value};
       }
     }
     for(const auto r:plan_.layout.source_order) {
@@ -153,31 +163,24 @@ class Enclosure {
       const auto wrapper=*wrappers_[r.value];const auto& region=plan_.regions[r.value];
       const auto body=Target(*phase_[region.body.value],ControlScope{r,CatchPart::kProtected});
       const auto handler=phase_[region.binding->block.value];Require(handler);
-      out_.mapping.units[wrapper.value]=TryControlUnit{r};
-      out_.mapping.regions[r.value]=TryControlRegion{wrapper,body,*handler,{}};
-      out_.owners[wrapper.value]=parents_[r.value]?std::optional{parents_[r.value]->region}:std::nullopt;
-      q_.Size(out_.ports[r.value],exits_[r.value].size());
+      topology_.mapping.units[wrapper.value]=TryControlUnit{r};
+      topology_.mapping.regions[r.value]=TryControlRegion{wrapper,body,*handler,{}};
+      topology_.owners[wrapper.value]=parents_[r.value]?std::optional{parents_[r.value]->region}:std::nullopt;
+      q_.Size(topology_.ports[r.value],exits_[r.value].size());
       for(std::size_t i=0;i<exits_[r.value].size();++i) {
-        q_.Work();const auto e=exits_[r.value][i];const auto& unit=base_.mapping.units[e.value];
+        q_.Work();const auto e=exits_[r.value][i];const auto& unit=topology_.mapping.units[e.value];
         const auto* phase=std::get_if<PhaseControlUnit>(&unit);Require(phase);
-        out_.ports[r.value][i]={phase->block,{Target(e,parents_[r.value],r).value}};
+        topology_.ports[r.value][i]={phase->block,{Target(e,parents_[r.value],r).value}};
       }
       // Loop/try composition sorts and indexes ports by ORIGINAL phase target.
-      std::sort(out_.ports[r.value].begin(),out_.ports[r.value].end(),[&](const auto& a,const auto& b){q_.Work();return a.target<b.target;});
-      out_.entries[roots++]=body;out_.entries[roots++]=*handler;
+      std::sort(topology_.ports[r.value].begin(),topology_.ports[r.value].end(),[&](const auto& a,const auto& b){q_.Work();return a.target<b.target;});
+      topology_.entries[roots++]=body;topology_.entries[roots++]=*handler;
     }
-    for(std::size_t n=count;n<next_;++n){q_.Work();out_.blocks[n].first_arc={arcs_};}
-    out_.blocks.resize(next_);out_.mapping.units.resize(next_);out_.owners.resize(next_);
-    out_.edges.resize(arcs_);out_.mapping.arcs.resize(arcs_);
+    for(std::size_t n=count;n<next_;++n){q_.Work();topology_.blocks[n].first_arc={static_cast<std::uint32_t>(topology_.edges.size())};}
+    topology_.blocks.resize(next_);topology_.mapping.units.resize(next_);topology_.owners.resize(next_);
     std::vector<bool> seen;q_.Size(seen,next_);std::size_t unique=0;
-    for(std::size_t i=0;i<roots;++i){q_.Work();const auto r=out_.entries[i];Require(r.value<seen.size());if(!seen[r.value]){seen[r.value]=true;out_.entries[unique++]=r;}}
-    out_.entries.resize(unique);
-    out_.mapping.continuations=std::move(base_.mapping.continuations);
-    // Enclosure retains the phase IDs and the original arc kind used by each
-    // certified exhaustion cut. The loop composer must still honor them.
-    out_.loop_exit_constraints=std::move(base_.loop_exit_constraints);
-    out_.mapping.protocol_ports=std::move(base_.mapping.protocol_ports);
-    out_.mapping.inactive_phases=std::move(base_.mapping.inactive_phases);
+    for(std::size_t i=0;i<roots;++i){q_.Work();const auto r=topology_.entries[i];Require(r.value<seen.size());if(!seen[r.value]){seen[r.value]=true;topology_.entries[unique++]=r;}}
+    topology_.entries.resize(unique);
     // The shared ordinary try/loop composer receives a lexical layout with
     // only retained ordinary wrappers. Their exits use the same lexical
     // transfer proof as ordinary tries without an iterator. Parent links
@@ -189,11 +192,22 @@ class Enclosure {
     std::copy(plan_.layout.regions.begin(),plan_.layout.regions.end(),regions_layout.begin());
     std::size_t rcount=0;
     for(const auto r:plan_.layout.source_order){q_.Work();if(Ordinary(r)){order[rcount++]=r;if(parents_[r.value])regions_layout[r.value].parent=CatchScope{parents_[r.value]->region,parents_[r.value]->part};else regions_layout[r.value].parent.reset();}}
-    out_.mapping.region_roles=std::move(base_.mapping.region_roles);
-    return {std::move(out_), std::move(regions_layout), std::move(order)};
+    return {std::move(topology_), std::move(regions_layout), std::move(order)};
   }
  private:
-  bool Ordinary(TryId r) const {return base_.mapping.region_roles[r.value]==ExceptionRegionRole::kOrdinaryTry;}
+  template<class T>
+  void Extend(std::vector<T>& rows,std::size_t count) {
+    if(count>rows.capacity()) {
+      // The input was admitted already. Its old allocation overlaps reserve.
+      q_.Admit(count,sizeof(T));
+      q_.Work(rows.size());
+      rows.reserve(count);
+      q_.Admit(rows.capacity()-count,sizeof(T));
+    }
+    if(count>rows.size())q_.Work(count-rows.size());
+    rows.resize(count);
+  }
+  bool Ordinary(TryId r) const {return topology_.mapping.region_roles[r.value]==ExceptionRegionRole::kOrdinaryTry;}
   Scope Resolve(Scope scope) const {
     if(!scope || Ordinary(scope->region))return scope;
     return parents_[scope->region.value];
@@ -224,30 +238,29 @@ class Enclosure {
     const auto e=std::lower_bound(entries_.begin(),entries_.end(),std::pair{scope,node},[&](const auto& a,const auto& b){q_.Work();return std::pair{a.parent,a.body}<b;});
     if(e!=entries_.end() && e->parent==scope && e->body==node)return *wrappers_[e->region.value];
     Require(source && scope && Leaves(*scope,node),ExceptionControlError::kCrossEntry);
-    Require(next_<out_.mapping.units.size(),ExceptionControlError::kResourceLimit);
-    const auto* phase=std::get_if<PhaseControlUnit>(&base_.mapping.units[node.value]);Require(phase);
+    const auto* phase=std::get_if<PhaseControlUnit>(&topology_.mapping.units[node.value]);Require(phase);
     const auto& exits=exits_[scope->region.value];
     const auto at=std::lower_bound(exits.begin(),exits.end(),node,[&](auto a,auto b){q_.Work();return a<b;});
     Require(at!=exits.end() && *at==node);
     auto& port=normal_ports_[scope->region.value][at-exits.begin()][scope->part==CatchPart::kProtected?0:1];
     if(port)return *port;
+    Require(next_<topology_.mapping.units.size(),ExceptionControlError::kResourceLimit);
     // One completion-keyed normal port, with EVERY incoming original arc
     // retained above. Edge-specific terminal copies would spuriously give
     // the native loop two different exits (exhaustion versus native break).
     // TryId denotes the region summary, not a fabricated original edge.
     const ControlId id{next_++};port=id;
-    out_.mapping.units[id.value]=TryExitUnit{scope->region,scope->part,scope->region,phase->block};out_.owners[id.value]=scope->region;return id;
+    topology_.mapping.units[id.value]=TryExitUnit{scope->region,scope->part,scope->region,phase->block};topology_.owners[id.value]=scope->region;return id;
   }
-  ExceptionTopology base_,out_;const ExceptionPlan& plan_;const ValueProgram& graph_;ControlQuota& q_;
+  ExceptionTopology topology_;const ExceptionPlan& plan_;const ValueProgram& graph_;ControlQuota& q_;
   std::vector<Scope> scopes_,parents_;
   std::vector<std::optional<ControlId>> wrappers_,phase_;
-  std::vector<ExceptionNodeId> raw_;
   std::vector<std::vector<ControlId>> exits_;
-  std::vector<std::vector<std::array<std::optional<ControlId>,2>>> normal_ports_;
+  std::vector<std::vector<NormalPorts>> normal_ports_;
   std::vector<Entry> entries_;
   std::vector<std::size_t> begin_,end_;
   std::size_t port_count_=0,max_ports_=0;
-  std::uint32_t next_=0,arcs_=0;
+  std::uint32_t next_=0;
 };
 }
 ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base, const ExceptionPlan& plan,
@@ -257,8 +270,8 @@ ExceptionTopology ComposeOrdinaryEnclosures(ExceptionTopology base, const Except
   wrapping.Admit(ControlTopologyBytes(base, wrapping), 1);
   wrapping.Admit(1, sizeof(Enclosure));
   auto enclosed = Enclosure(std::move(base), plan, graph, wrapping).Build();
-  // The superseded base buffers and the wrapping indexes die before loop
-  // discovery. The new topology and lexical layout remain charged together.
+  // Superseded growth buffers and wrapping indexes die before loop discovery.
+  // The same topology and the new lexical layout remain charged together.
   ControlQuota composition({grant.bytes, wrapping.RemainingWork()});
   composition.Admit(ControlTopologyBytes(enclosed.topology, composition), 1);
   composition.Admit(enclosed.regions.capacity(), sizeof(CatchRegion));
