@@ -65,6 +65,15 @@ std::optional<UseId> uses_of(const ValueProgram& graph, const EvaluationPlan& pl
 bool MemberRead(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
+// A private observation can be staged as a selected argument's eager
+// prefix. Its original dispatch, effect order and single use are still
+// checked by Prefix. Putting it in every corridor changes unrelated roots.
+bool PrefixExpression(const ValueOperation& operation) {
+  if (PhaseCorridors::Expression(operation)) return true;
+  if (!std::holds_alternative<ValuePrivateField>(operation)) return false;
+  const auto shape = DescribeEvaluation(operation);
+  return shape && shape->expression && !shape->assignment_result;
+}
 // A plain call's callee read: evaluated before the arguments, no receiver.
 bool BindingRead(const ValueOperation& operation) {
   return std::holds_alternative<ValueGlobalRead>(operation) || std::holds_alternative<ValueModuleRead>(operation) ||
@@ -2488,7 +2497,7 @@ class OperandSelections {
           continue;
         }
         if (kind != EvaluationKind::kRoot || !op.result ||
-            (!PhaseCorridors::Expression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
+            (!PrefixExpression(op.operation) && !corridors_.EmbeddableSuspension(id)) ||
             callees_[op.result->value] || !add_prefix(id)) return Refuse(call, CallRouteGate::kPrefixEvent, id);
         if (GuardedInput(plan_, id)) {
           if (prefix_guard || CheckedReadPlacement(plan_, id) != CheckedReadOwner::kRoot)
