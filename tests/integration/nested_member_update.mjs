@@ -7,6 +7,10 @@ import {pathToFileURL} from 'node:url';
 const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(process.cwd(), 'abcd-nested-member-update-'));
 const cases = {
+  selectedSavedBeforeGet: 'export function run(receiver, choose, arm) { const old = receiver.value++; return receiver.action(old, choose() ? arm(1) : arm(0)); }',
+  selectedAfterUpdate: 'export function run(receiver, choose, arm) { return receiver.action(receiver.value++, choose() ? arm(1) : arm(0)); }',
+  selectedBetweenUpdates: 'export function run(receiver, choose, arm, other) { return receiver.action(receiver.value++, choose() ? arm(1) : arm(0), --other.value); }',
+  selectedBeforeUpdate: 'export function run(receiver, choose, arm) { return receiver.action(choose() ? arm(1) : arm(0), ++receiver.value); }',
   captured: 'export function run(receiver) { return async function run(factor) { await receiver.action(++receiver.value * factor); }; }',
   postfix: 'export async function run(receiver, counter, factor) { await receiver.action(counter.value++ * factor); }',
   live: 'export let shared; export function set(v) { shared = v; } export async function run(factor) { await shared.action(++shared.value * factor); }',
@@ -17,7 +21,8 @@ const inputs = [0, -0, NaN, '4', 3n];
 const faults = ['normal', 'callee', 'get', 'convert', 'set', 'invoke', 'reassign'];
 let comparisons = 0;
 
-async function observe(module, name, value, fault) {
+async function observe(module, name, value, fault, branch) {
+  const selected = name.startsWith('selected');
   const events = [];
   const error = {fault};
   const event = (kind, ...args) => {
@@ -29,12 +34,15 @@ async function observe(module, name, value, fault) {
       event('get', label, this === obj);
       return {[Symbol.toPrimitive](hint) { event('convert', hint); return value; }};
     },
-    set(v) { event('set', label, this === obj, v); },
+    set(v) {
+      event('set', label, this === obj, v);
+      if (selected) Object.defineProperty(obj, 'action', {value: () => event('replacement')});
+    },
   });
   const receiver = counter('original', {});
   const alternate = counter('alternate', {});
   const sink = function (...args) { event('invoke', this === receiver, args); };
-  Object.defineProperty(receiver, 'action', { get() {
+  Object.defineProperty(receiver, 'action', { configurable: true, get() {
     event('callee', this === receiver);
     if (fault === 'reassign' && name === 'live') module.set(alternate);
     return sink;
@@ -43,6 +51,11 @@ async function observe(module, name, value, fault) {
   const caught = (saved, failure) => { events.push(['catch', saved, failure === error]); return 'caught'; };
   let pending;
   try {
+    if (selected) {
+      const choose = () => { event('choose'); return branch; };
+      const arm = ordinal => { event('arm', ordinal); return ordinal; };
+      return {events, outcome: module.run(receiver, choose, arm, alternate)};
+    }
     if (name === 'captured') pending = module.run(receiver)(factor);
     else if (name === 'live') { module.set(receiver); pending = module.run(factor); }
     else pending = module.run(receiver, receiver, factor, caught);
@@ -68,6 +81,12 @@ try {
       const records = manifest.records.filter(record => record.source_status !== 2);
       assert.equal(records.length, 1, label);
       const [record] = records;
+      if (name === 'selectedSavedBeforeGet' && !record.source_complete) {
+        // If the earlier update cannot be materialized, moving it after
+        // GetValue would invoke the old action instead of its replacement.
+        assert(record.source_failure?.evaluation, label);
+        continue;
+      }
       if (name === 'catchResult' && !record.source_complete) {
         // The additional assignment has its own result and abrupt exits.
         assert(record.source_failure?.call_reference, label);
@@ -78,10 +97,13 @@ try {
       execFileSync(process.execPath, ['--check', file]);
       const recovered = await import(pathToFileURL(file));
       for (const value of inputs) {
-        for (const fault of faults) {
-          assert.deepEqual(await observe(recovered, name, value, fault),
-            await observe(original, name, value, fault), `${label}/${String(value)}/${fault}`);
-          comparisons++;
+        const selected = name.startsWith('selected');
+        for (const fault of selected ? [...faults, 'choose', 'arm'] : faults) {
+          for (const branch of selected ? [false, true] : [true]) {
+            assert.deepEqual(await observe(recovered, name, value, fault, branch),
+              await observe(original, name, value, fault, branch), `${label}/${String(value)}/${fault}/${branch}`);
+            comparisons++;
+          }
         }
       }
     }

@@ -5,6 +5,53 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1053 · 成员更新与条件实参（2026-12-02）
+
+- **首个失败和共因。** `a27cd5af` 的 f1053 共 169 条记录，唯一拒绝项为
+  ByteBuffer（110532）。其 `writeBool`（111686）先调用
+  `checkWriteCapacity(1)`，在 PC 26 取得 `this.setInt8`，再更新偏移量、
+  选择位值并在 PC 60 调用。原普通流把此取值归为直线区间的内联移动，
+  于 `kOwnership / kInlineConsumer` 拒绝。规划条件实参时又尚未发布
+  成员写入与更新结果使用的对应关系。独立编译的前置与后置更新同样丢失这一交接。
+- **等价和相邻情况。** 对 SDK O0、O2 各编译 14 种形式。带选择的成员调用
+  新增 14 个完整结果，涵盖更新在选择之前、之后、两边以及选择臂含调用。
+  直线实参、普通函数调用和只读字段原先均已恢复，6 份源码逐字节相同。
+  另 8 个结果仍拒绝。先写入再读取调用目标的显式暂存涉及不同顺序
+  （`kLogicalCoverage`），带 catch 的更新仍有 `kOrder`，有副作用的
+  计算键及对应复合赋值仍有 `kOperandOwnership`。
+- **适用条件和证明归属。** 普通流在规划选择前发布既有 `MemberUpdatePlan`。
+  成员更新仍证明相同属性引用、数值转换、读写顺序和实际使用者。
+  `EvaluationSequence::Before` 证明从取值到调用的直线顺序时才由该通道
+  移动调用目标。跨选择时，选择区间使用原 Set 对应的结果使用，按实际经过的
+  臂证明执行次数、引用和效果顺序。两条通道都保留独立验证。
+- **真实行为和开销。** 恢复的调用为 `this.setInt8(this.mByteOffset++, $arg0 ? 1 : 0)`。
+  对实际发布的方法，用观测接收者在 Node 中核对 200 组调用，包括偏移量
+  setter 替换目标方法、转换或调用抛出、BigInt 和条件真值。文件实测
+  8 worker 完整数 146 → 147，另 22 条仅结构，146 份原有源码逐字节一致。
+  投影构图 4,576 → 4,724，新增 148 次全部来自恢复记录；关闭/端口求解
+  分别保持 51/2。六个旧成员更新夹具的源码及各阶段调用、验证次数均一致。
+  配对导出耗时 0.836 → 0.826 秒，进程峰值 RSS 53,526,528 → 52,658,176
+  字节。独立编译的 O0/O2 仓内夹具对照 820 组 Node 行为（其中新增 540
+  组），先写入再读取目标的对照允许保留原拒绝；旧套件的 6,366 组差分
+  及 8 个可观察变异通过。此次范围为 f1053 与定向夹具。
+
+- 主线 `15cf4be9` 的 8 worker 对照覆盖四包和八条 Home 邻近记录，共
+  865 条。只有 110532 转完整，807 份既有源码逐字节一致。字节数为
+  12,672，与原候选相同。f1053 从 0.814 到 0.794 秒，候选峰值 RSS
+  为 52,150,272 字节。选区复现全部 +148 次投影构图等阶段增量，关闭和
+  完成端口求解次数持平。f1052、f1054、f1055 和 Home 选区的其他清单、
+  源码及全部阶段计数相同。
+- 对主线生成的 `writeBool` 重放 1,305 条独立 Node 轨迹，并验证四个变异
+  都可检出，涵盖 getter 与 setter 次序、接收者、后置结果、双重故障优先级。七项定向 CTest 通过。
+
+[主线整包与选区](../../../artifacts/decompile/f1053-ordered/main-comparison/summary.json) ·
+[主线方法行为](../../../artifacts/decompile/f1053-ordered/independent-mainline-order-oracle.json) ·
+[编译变体](../../../artifacts/decompile/f1053-ordered/compiled-variants.json)
+· [真实方法行为](../../../artifacts/decompile/f1053-ordered/real-node.log)
+· [编译夹具](../../../artifacts/decompile/f1053-ordered/nested-test.log)
+· [旧套件](../../../artifacts/decompile/f1053-ordered/previous-test.log)
+· [逐项计数与源码对比](../../../artifacts/decompile/f1053-ordered/comparison.json)
+
 ## 外部动态语料 · f1052 计算字段的完整实参区间（2026-12-02）
 
 - 在 `00c7f478` 按文件和 record 顺序检查，f1051 为 175 完整、10 仅结构。
