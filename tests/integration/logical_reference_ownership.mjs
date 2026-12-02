@@ -265,7 +265,7 @@ async function checkObjectMemberReference() {
       const out = join(root, `${name}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '8', '--value-source']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure)}`);
@@ -373,7 +373,7 @@ async function checkSiblingOperands() {
       const out = join(root, `${name}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '8', '--value-source']);
       const { records } = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
@@ -457,7 +457,7 @@ async function checkPhasedGuardedArguments() {
     writeFileSync(input, source);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       '--opt-level=2', `--output=${abc}`, input]);
-    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '1']);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
     const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.find(item => item.source_status !== 2);
     assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
     const expected = (await import(pathToFileURL(original))).run;
@@ -536,7 +536,7 @@ async function checkNestedFallbackOperands() {
       }`);
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
       '--opt-level=2', `--output=${output}.abc`, input]);
-    execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '1']);
+    execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
     const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
       .find(item => item.source_status !== 2);
     assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
@@ -616,7 +616,7 @@ async function checkComposedEarlierArguments() {
       const out = join(root, `composed-argument-${name}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '8', '--value-source']);
       const records = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records;
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${optimization} ${JSON.stringify(record?.source_failure)}`);
@@ -716,7 +716,7 @@ async function checkEarlierSelections() {
       const out = join(root, `earlier-selection-${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '1']);
+      execFileSync(engine, [out + '.abc', out, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}/O${level} ${JSON.stringify(record?.source_failure)}`);
@@ -732,6 +732,89 @@ async function checkEarlierSelections() {
     }
   }
   return cases;
+}
+
+async function checkCompletedSelectionSnapshots() {
+  const choice = 'source.list[key].section?.[source.offset - (key === 0 ? 0 : source.count[key - 1]) - 1]?.times ?? 0';
+  const reference = `source.player?.seekTo((${choice}) * 1000)`;
+  const programs = {
+    returned: `return ${reference};`,
+    discarded: `${reference};`,
+    selectedValue: `return source.player?.seekTo(${choice});`,
+    earlierSelection: `source.remember(source.previous?.value ?? 1); return ${reference};`,
+    looped: `for (let i = 0; i < source.limit; i++) { if (i === key) return ${reference}; }`,
+  };
+  function observe(run, key, absent, fault) {
+    const trace = [];
+    const marker = {};
+    const at = (name, value) => {
+      trace.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const player = {get seekTo() {
+      return at('callee', function (value) {
+        assert.equal(this, player);
+        return at('call', value);
+      });
+    }};
+    const duration = {[Symbol.toPrimitive]() { return at('coerce', 2); }};
+    const item = {get times() { return at('times', absent === 'times' ? null : duration); }};
+    const section = {};
+    const list = {};
+    for (const index of [0, 1]) {
+      Object.defineProperty(section, index, {get() { return at('lookup', absent === 'item' ? null : item); }});
+      Object.defineProperty(list, index, {get() { return at('entry', {get section() {
+        if (fault === 'replace') Object.defineProperty(player, 'seekTo', {value() { return at('replacement'); }});
+        return at('section', absent === 'section' ? null : section);
+      }}); }});
+    }
+    const source = {
+      get player() { return at('receiver', absent === 'receiver' ? null : player); },
+      get list() { return at('list', list); },
+      get offset() { return at('offset', 2); },
+      get count() { return at('count', {get 0() { return at('prior count', 1); }}); },
+      get previous() { return at('previous', {get value() { return at('previous value', 3); }}); },
+      remember(value) { assert.equal(this, source); assert.equal(value, 3); at('remember'); },
+      get limit() { return at('limit', 2); },
+    };
+    try {
+      const result = run(source, key);
+      return {trace, result: result === duration ? '<value>' : result};
+    } catch (error) {
+      if (error !== marker) throw error;
+      return {trace, raised: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(programs)) {
+    const input = join(root, `completion-${name}.js`);
+    const text = `export function run(source, key) { ${body} }`;
+    writeFileSync(input, text);
+    const expected = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
+    for (const api of [12, 18]) for (const opt of [0, 2]) {
+      const label = `${name}-API${api}-O${opt}`;
+      const output = join(root, `completion-${label}`);
+      const bytecode = output + '.abc';
+      const profile = api === 12 ? ['--target-api-sub-version=beta1'] : [];
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        ...profile, `--opt-level=${opt}`, `--output=${bytecode}`, input]);
+      execFileSync(engine, [bytecode, output, '--debug-artifacts', '--value-source', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const key of [0, 1]) for (const absent of [null, 'receiver', 'section', 'item', 'times']) {
+        const baseline = observe(expected, key, absent, null);
+        for (const fault of [null, 'replace', ...new Set(baseline.trace)]) {
+          assert.deepEqual(observe(actual, key, absent, fault), observe(expected, key, absent, fault),
+            `${label}, ${key}, ${absent}, ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
 }
 
 try {
@@ -751,7 +834,7 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',
         `--opt-level=${optimization}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8', '--value-source']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${name}-O${optimization} ${JSON.stringify(record?.source_failure)}`);
@@ -784,7 +867,8 @@ try {
   }
   console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
-    composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections()}));
+    composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),
+    completedSelectionSnapshots: await checkCompletedSelectionSnapshots()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

@@ -45,7 +45,7 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram&, EvaluationPlan&,
 bool PhasedGuardedCallee(const analysis::ValueProgram&, const EvaluationPlan&, analysis::OpId property, analysis::OpId call);
 void CommitPredicateSnapshots(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&, const ClassKeyOperands* = nullptr);
 void RetainProjectedSnapshotInputs(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
-    const ClassKeyOperands&, std::span<const SelectionRegion>);
+    const ClassKeyOperands&, std::span<const SelectionRegion>, std::span<const SelectionRegion> completed = {});
 void VerifyPredicateSnapshots(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&,
     const ClassKeyOperands* = nullptr, std::span<const SelectionRegion> = {});
 // The builder starts from a freshly constructed local forest. Its backwards

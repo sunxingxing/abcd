@@ -9,6 +9,8 @@
 #include "logical_regions.h"
 #include "evaluation_operands.h"
 
+#include <algorithm>
+
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -23,15 +25,16 @@ struct Interval {
 class ProjectedChildren {
  public:
   ProjectedChildren(const ValueProgram& graph, const EvaluationPlan& plan,
-      std::span<const SelectionRegion> regions, TreeCheckBudget& budget) {
-    if (regions.empty()) return;
+      std::span<const SelectionRegion> regions, std::span<const SelectionRegion> completed,
+      TreeCheckBudget& budget) {
+    if (regions.empty() && completed.empty()) return;
     std::vector<const SelectionRegion*> by_branch;
     std::vector<OpId> pending;
     budget.Array(by_branch, graph.ops.size());
     budget.Array(attached_, graph.ops.size());
     budget.Array(ranges_, graph.ops.size());
     budget.Array(children_, graph.ops.size());
-    budget.Array(pending, regions.size());
+    budget.Array(pending, std::min(graph.ops.size(), regions.size() + completed.size()));
     std::size_t queued = 0, count = 0;
     const auto attach = [&](OpId parent, OpId child) {
       budget.Step();
@@ -39,10 +42,18 @@ class ProjectedChildren {
       attached_[child.value] = 1;
       children_[count++] = child;
     };
-    for (const auto& region : regions) {
+    const auto published = [&](const SelectionRegion& region) {
+      return plan.logical_values[region.merged.value] == region.branch;
+    };
+    // The completion pass includes decisions outside the first discovery.
+    // Prefer its matching rows without dropping earlier independent owners.
+    for (const auto rows : {regions, completed}) for (const auto& region : rows) {
       budget.Step();
-      by_branch[region.branch.value] = &region;
-      if (plan.logical_values[region.merged.value] == region.branch) pending[queued++] = region.branch;
+      auto& row = by_branch[region.branch.value];
+      const bool already_published = row && published(*row);
+      const bool new_published = published(region);
+      if (new_published && !already_published) pending[queued++] = region.branch;
+      if (new_published || !already_published) row = &region;
     }
     for (std::size_t i = 0; i < queued; ++i) {
       budget.Step();
@@ -120,7 +131,8 @@ class ProjectedChildren {
 // Each operation/use is visited once. The same index is rebuilt by verification.
 std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& plan,
     TreeCheckBudget& budget, const ClassKeyOperands* class_keys, bool projected = false,
-    std::span<const SelectionRegion> regions = {}) {
+    std::span<const SelectionRegion> regions = {}, std::span<const SelectionRegion> completed = {}) {
+  const bool have_regions = !regions.empty() || !completed.empty();
   struct UseCheck {
     std::optional<OpId> operation;
     EvaluationObligation obligation = EvaluationObligation::kUse;
@@ -145,12 +157,12 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   std::vector<Frame> stack; std::vector<Visit> visits; std::vector<UseId> ordered;
   budget.Array(stack, graph.ops.size()); budget.Array(visits, graph.ops.size());
   budget.Array(ordered, graph.uses.size());
-  const ProjectedChildren children(graph, plan, regions, budget);
+  const ProjectedChildren children(graph, plan, regions, completed, budget);
   const auto placement_at = [&](std::size_t i) {
     return projected ? plan.operations[i] : BeforeLogicalFusion(graph, plan, i);
   };
   const auto selection_at = [&](UseId use) -> std::optional<OpId> {
-    if (regions.empty() || AssignmentProducer(plan, use)) return {};
+    if (!have_regions || AssignmentProducer(plan, use)) return {};
     const auto operand = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value || value->value >= plan.logical_values.size()) return {};
@@ -162,7 +174,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   const auto owned = [&](OpId op) {
     const auto placement = placement_at(op.value);
     if (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPredicateSnapshot) return true;
-    if (!regions.empty() && placement.kind == EvaluationKind::kNestedLiteral) return true;
+    if (have_regions && placement.kind == EvaluationKind::kNestedLiteral) return true;
     return placement.kind == EvaluationKind::kLogicalValue && placement.consumer &&
         placement.consumer->value < graph.uses.size() &&
         std::holds_alternative<OpId>(graph.uses[placement.consumer->value].owner) &&
@@ -228,7 +240,7 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
       Require(used < ordered.size()); ordered[used++] = use; ++frame.next;
     }
   }
-  if (!regions.empty()) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+  if (have_regions) for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     budget.Step();
     const OpId id{static_cast<std::uint32_t>(i)};
     const auto placement = plan.operations[i].kind;
@@ -517,9 +529,9 @@ bool Reownable(const ValueProgram& graph, const EvaluationPlan& plan, OpId produ
 }
 std::vector<OpId> UninitializedSnapshots(const ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget, const ClassKeyOperands* class_keys,
-    std::span<const SelectionRegion> regions = {}) {
+    std::span<const SelectionRegion> regions = {}, std::span<const SelectionRegion> completed = {}) {
   std::vector<std::optional<UseId>> first; budget.Array(first, graph.ops.size());
-  const auto ordered = OrderedUses(graph, plan, budget, class_keys, true, regions);
+  const auto ordered = OrderedUses(graph, plan, budget, class_keys, true, regions, completed);
   for (const auto use : ordered) {
     budget.Step(); const auto& occurrence = graph.uses[use.value];
     const auto* owner = std::get_if<OpId>(&occurrence.owner);
@@ -726,7 +738,8 @@ void CommitPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, T
   if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, class_keys);
 }
 void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
-    const ClassKeyOperands& class_keys, std::span<const SelectionRegion> regions) {
+    const ClassKeyOperands& class_keys, std::span<const SelectionRegion> regions,
+    std::span<const SelectionRegion> completed) {
   if (plan.logical_values.empty()) return;
   for (const auto& placement : plan.operations) {
     budget.Step();
@@ -734,7 +747,7 @@ void RetainProjectedSnapshotInputs(const ValueProgram& graph, EvaluationPlan& pl
     // Moving a selection into a later operand can put a read ahead of the
     // snapshot assignment in its test. Restore the original definition and
     // affected inputs before independent verification of the final forest.
-    const auto rejected = UninitializedSnapshots(graph, plan, budget, &class_keys, regions);
+    const auto rejected = UninitializedSnapshots(graph, plan, budget, &class_keys, regions, completed);
     if (!rejected.empty()) RestoreSnapshotEvaluations(graph, plan, rejected, budget, &class_keys);
     return;
   }
