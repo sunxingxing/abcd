@@ -5,6 +5,42 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1075/66909 · 计算字段内保留分支选择（2026-12-03）
+
+- `CppBridgeUtils.resolveBorderEdgeProps`（67434）在 PC 161 分配对象。
+  左、右字段的空值分支先选方向值，再将它作为空值检查和实际保留边的输入。
+  非空值旁路也到达表达式总汇合，但不执行内层选择。旧的整体支配门把这两份
+  原本有效的分支内证明提前剔除，导致动态字段的 staged literal 无法封闭。
+- 联合使用检查沿用原谓词用途和 keep 边。已有字段归属索引在此检查前生成。
+  只有外层消费者经原求值归属落在私有、需原生定义的计算字段上，且前缀与
+  消费值共用同一选择域和原始汇合边，才在该分支的首次消费保存值。表达式
+  域和树回放仍独立校验实际操作数和边。现有查询前移复用，没有新增构图。
+  第一版还影响了两个既有方法实参的临时变量编号，正式方案收紧后两条源码
+  及位置映射恢复逐字节一致。
+- 七项正式 CTest 通过。计算字段固定回归共 17,788 组，新增 6,624 组，
+  覆盖 SDK18/24 O0/O2、动态键的副作用、同名属性以及外泄对象普通赋值
+  对继承 setter 的调用。36 份编译变体中 16 条转完整，16 份已发布源码
+  逐字节不变。4 个提前保存计算键的变体仍由 `kLateValue / kLiteralOrder`
+  拒绝。实样实际模块在 Node 以及 Ark O0/O2 各通过 4,592 组，涵盖 7 次
+  输入读取、4 次独立键转换、空值回退和可见异常。es2abc 测试副本转换
+  12 个同名引号导出别名。真实输出通过 Node 原样解析与执行。
+- 与 `22d1afb8` 精确 Release 对照，8 worker 检查 f1072–f1075 以及
+  仓内样本，共 6,590 条。只有 66909 转完整，6,510 份旧源码和两类
+  位置映射逐字节一致。f1075 为 222 完整、9 仅结构，墙钟
+  0.718 → 0.752 秒，峰值 RSS 51,806,208 → 51,019,776 字节。
+  五包峰值为 316,047,360 字节。目标加七条结构记录复现全部阶段增量，
+  含投影图 +53、效果序 +27、求值 +7。其他四包阶段次数及关闭和端口求解
+  计数不变。另以 f1087/70099 做换版选区，同一证明恢复该目标。
+  外部顺序继续 f1076。
+
+[原始指令](../../../artifacts/decompile/f1075-ordered/bytecode-67434.txt) ·
+[五包及选区](../../../artifacts/decompile/f1075-ordered/root-compound-final-22d1afb8/summary.json) ·
+[仓内位置对照](../../../artifacts/decompile/f1075-ordered/root-compound-final-22d1afb8/page-positions.json) ·
+[实样 Node](../../../artifacts/decompile/f1075-ordered/root-compound-final-22d1afb8/root-real-module-node.json) ·
+[实样 Ark](../../../artifacts/decompile/f1075-ordered/root-compound-final-22d1afb8/root-real-module-ark.json) ·
+[定向 CTest](../../../artifacts/decompile/f1075-ordered/root-compound-final-22d1afb8/root-ctest.log) ·
+[换版与两个源守卫](../../../artifacts/decompile/f1075-ordered/compare-compound-v3-focused/summary.json)
+
 ## 仓内 3203415 · 相位对象字段的共享立即数（2026-12-03）
 
 - 在 `4abcf05c9`，`RdbStoreManager.updateRegionFolderInfo`（3207898）

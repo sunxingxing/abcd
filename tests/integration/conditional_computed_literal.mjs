@@ -321,6 +321,101 @@ async function checkSpreadSelections() {
   return comparisons;
 }
 
+async function checkScopedComputedFallbacks() {
+  const names = ['left', 'top', 'right', 'bottom', 'all', 'start', 'end'];
+  const key = name => `"${name}" + suffix + ""`;
+  const read = names.map(name => `${name} = source[${key(name)}]`).join(', ');
+  const left = 'left ?? ((rtl ? end : start) ?? all)';
+  const right = 'right ?? ((rtl ? start : end) ?? all)';
+  const programs = [
+    ['scoped-computed-fields', `return {[${key('left')}]: ${left}, [${key('top')}]: top ?? all,
+      [${key('right')}]: ${right}, [${key('bottom')}]: bottom ?? all};`],
+    ['scoped-computed-key-call', `return {[source.key()]: ${left}};`],
+    ['scoped-named-field', `return {left: ${left}, right: ${right}};`],
+    ['scoped-escaped-assignment', `const result = {};
+      source.expose(result); result[${key('left')}] = ${left}; return result;`],
+  ];
+  function observe(select, rtl, payload, changing, failure) {
+    const events = [];
+    const trace = (name, value) => {
+      events.push(name);
+      if (events.length === failure) throw marker;
+      return value;
+    };
+    const identity = {};
+    const suffix = {[Symbol.toPrimitive](hint) {
+      const index = ++conversion;
+      return trace(`suffix ${hint} ${index}`, changing ? index : 'Width');
+    }};
+    const values = payload.map(value => value === marker ? identity : value);
+    let conversion = 0, reads = 0;
+    let exposed;
+    const prototype = {};
+    Object.defineProperty(prototype, changing ? 'left8' : 'leftWidth', {
+      set(value) { assert.equal(this, exposed); trace('setter', value); },
+    });
+    let source;
+    const properties = {
+      get key() {
+        return trace('key getter', function () { assert.equal(this, source); return trace('key call', symbol); });
+      },
+      expose(result) {
+        assert.equal(this, source);
+        exposed = result;
+        Object.setPrototypeOf(result, prototype);
+        trace('expose');
+      },
+    };
+    source = new Proxy(properties, {get(target, name) {
+      return Object.hasOwn(target, name) ? Reflect.get(target, name) : trace(`read ${String(name)}`, values[reads++]);
+    }});
+    try {
+      const result = select(source, suffix, rtl);
+      assert.equal(Object.getPrototypeOf(result), exposed ? prototype : Object.prototype);
+      if (exposed) assert.equal(result, exposed);
+      return {events, descriptors: Reflect.ownKeys(result).map(name => {
+        const descriptor = Object.getOwnPropertyDescriptor(result, name);
+        if (descriptor.value === identity) descriptor.value = marker;
+        return [name, descriptor];
+      })};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of programs) {
+    const source = `export function select(source, suffix, rtl) { const ${read}; ${body} }`;
+    const {select: original} = await asModule(source);
+    const input = join(root, `${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `${name}-API${api}-O${opt}`;
+      const output = join(root, label);
+      const abc = `${output}.abc`;
+      compile(input, abc, api, opt, 'js');
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.filter(r => r.source_status !== 2);
+      assert.equal(records.length, 1);
+      const [record] = records;
+      assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const {select: restored} = await asModule(readFileSync(join(output, record.source), 'utf8'));
+      for (const payload of [[0, false, '', -0, 5, null, undefined], [null, undefined, null, undefined, 7, 0, marker],
+        [null, 0, undefined, false, 9, null, symbol], [undefined, null, undefined, null, marker, undefined, null]]) {
+        for (const rtl of [false, true, 'rtl']) for (const changing of [false, true]) {
+          const expected = observe(original, rtl, payload, changing, 0);
+          for (let fault = 0; fault <= expected.events.length; ++fault) {
+            assert.deepEqual(observe(restored, rtl, payload, changing, fault),
+              observe(original, rtl, payload, changing, fault), `${label}/${rtl}/${changing}/event ${fault}`);
+            comparisons++;
+          }
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = await checkUnbufferedFields();
   for (const [name, field, caught, joint] of cases) {
@@ -375,6 +470,7 @@ try {
   }
   comparisons += await checkDeferredObservations();
   comparisons += await checkSpreadSelections();
+  comparisons += await checkScopedComputedFallbacks();
   console.log(JSON.stringify({comparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});

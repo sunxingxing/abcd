@@ -20,6 +20,8 @@ struct SelectionConsumer {
   // This use evaluates a joint selection once. Other original observations,
   // including an unchanged phi input, read the retained value.
   bool saves_value = false;
+  // A retained keep edge scoped to the same enclosing selection as the save.
+  bool ScopedKeep() const { return saves_value && edge.has_value(); }
   // Only admitted exits supply an operand occurrence to the interval proof.
   std::optional<analysis::UseId> InlineUse() const {
     return kind == SelectionExitKind::kUnique || kind == SelectionExitKind::kPredicateKeep ? use : std::nullopt;
