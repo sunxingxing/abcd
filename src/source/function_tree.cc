@@ -834,12 +834,15 @@ class TreeBuilder {
     const auto site = iteration_->close_stages.before[entry.value];
     return site && iteration_->closes[site->unit.value]->edge == stage.placement.edge;
   }
-  bool InlineLiteralStage(analysis::OpId id) const {
-    // The original allocation owns this prefix. A field can reuse the same
-    // RHS expression ID while its own throw port follows operand evaluation.
+  bool InlineLiteralStage(const ThrowExpressions& stage) const {
     if (evaluation_.exception_stage_domain != ExceptionStageDomain::kUniform ||
-        evaluation_.phase_compositions.empty() || evaluation_.logical_objects.empty() ||
-        !evaluation_.logical_objects[id.value]) return false;
+        evaluation_.phase_compositions.empty()) return false;
+    const auto id = stage.root;
+    // A checked field prefix already executes inside the literal value.
+    // Preserve its save there so an earlier throwing sibling cannot bypass
+    // the value after the save. The field's own tail still follows its operands.
+    if (stage.placement.operation != id && LiteralFieldPrefix(evaluation_, id)) return true;
+    if (evaluation_.logical_objects.empty() || !evaluation_.logical_objects[id.value]) return false;
     const auto kind = evaluation_.operations[id.value].kind;
     return kind == EvaluationKind::kInline || kind == EvaluationKind::kNestedLiteral;
   }
@@ -853,7 +856,7 @@ class TreeBuilder {
       Step();
       const auto property = forest_.initializers[stage.root.value];
       if (!property) {
-        if (InlineLiteralStage(stage.root)) {
+        if (InlineLiteralStage(stage)) {
           ++field_prefixes_;
           has_inline_literal_stages_ = true;
         }
@@ -1800,7 +1803,7 @@ class TreeBuilder {
       const auto field = forest_.initializers[operation.value];
       if (field && PlainFieldValue(*field) && CloseFieldTail(range)) continue;
       const auto property = entry != operation && field && FieldStagePrefix(*field) ? field : std::nullopt;
-      const bool literal = root && !field && !composed.empty() && composed[root->value] && InlineLiteralStage(operation);
+      const bool literal = root && !field && !composed.empty() && composed[root->value] && InlineLiteralStage(range);
       if (!root || (!property && !literal && (selected.empty() || selected[root->value] == Selection::kOutside))) continue;
       Require(range.count != 0, Error::kOwnership);
       if (!selected.empty() && !literal) {

@@ -6,6 +6,27 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+## 2026-12-02 外部动态语料 f1032 的字面量前缀 catch 保存
+
+- `Recorder.recordAudio`（f1032/23603，方法 23905）在源码变量投影的
+  `VerifyExceptionStageCounts` 拒绝。PC 419 的保存属于已证明的字面量字段
+  前缀，旧树把它放到了外围调用之前。早期 getter 抛错时，实际存在绕过该字段
+  的路径，不能放宽保存次数检查。
+- 现有字面量构建在已验证的合成域内消费同一个 `LiteralFieldPrefix` 所有权。
+  复用已有子树访问和边调度，把保存留在前缀求值之前。字段自身的提交位置、
+  catch 槽和值、处理器与执行次数继续独立验证。无新拓扑、索引、求解或重试。
+- 现有 phased_nested_literal_fields 套件 2,482 项通过，其中新夹具 520 项。
+  新夹具在旧引擎以同一个计数断言拒绝。O0/O2 验证换序、嵌套对象、数组、
+  条件字段、同步 catch、async/finally、getter 与转换抛错。
+- 当前主线 `e2806aea` 起跑四 ABC 的 8 worker 对照覆盖 556 条，516 份已有源码逐字节一致，仅 23603
+  转完整。f1032 为 112 完整、10 仅结构、1 拒绝。目标包墙钟 0.774 → 0.913 秒，
+  峰值 55,984,128 → 58,392,576 字节。11 条选区精确复现 +16 源码投影。
+  下一条为 f1032/34117 Socket 的 CloseEntryError::kLoop。
+
+[当前主线整包和选区](../../../artifacts/decompile/f1032-main/summary.json) ·
+[同一首拒和异常绕过](../../../artifacts/decompile/f1032-ordered/stage-path-trace.log) ·
+[分相字段对照](../../../artifacts/decompile/f1032-main/phased-nested-fields.log)
+
 ## 仓内动态语料 · 可选调用的私有实参数组（2026-12-02）
 
 - **首个失效义务。** `1437926/a3.mjs` 方法 `1438112` 及
