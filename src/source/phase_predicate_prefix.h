@@ -20,10 +20,13 @@ std::vector<analysis::OpId> IndexPhaseInlineRootsWithLiteralFields(const analysi
 // retained value can have other uses.
 analysis::OpId PhasePredicateExecutionRoot(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, analysis::OpId);
+struct ReferenceArguments;
 struct PhasePredicatePrefixes {
   struct Range { std::size_t first = 0, count = 0; };
   std::vector<Range> ranges;
   std::vector<analysis::OpId> operations;
+  // Exact Phi-input producers that execute under the indicated argument arm.
+  std::vector<std::optional<analysis::OpId>> argument_arms;
   EffectOrder order;
 };
 // Root-use equations identify exclusive decision/selected-arm dependencies.
@@ -34,6 +37,6 @@ struct PhasePredicatePrefixes {
 // with the common operand verifier, which recomputes this index independently.
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&,
     const EvaluationPlan&, std::span<const analysis::OpId> roots, TreeCheckBudget&,
-    std::span<const SelectionRegion> regions = {});
+    std::span<const SelectionRegion> regions = {}, const ReferenceArguments* arguments = nullptr);
 }
 #endif

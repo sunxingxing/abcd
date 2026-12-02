@@ -6,6 +6,7 @@
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
 #include "logical_regions.h"
+#include "reference_arguments.h"
 #include <algorithm>
 namespace abcd::source {
 namespace {
@@ -131,7 +132,7 @@ OpId PhasePredicateExecutionRoot(const ValueProgram& graph, const EvaluationPlan
 }
 PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, std::span<const OpId> roots, TreeCheckBudget& budget,
-    std::span<const SelectionRegion> regions) {
+    std::span<const SelectionRegion> regions, const ReferenceArguments* arguments) {
   Require(roots.size() == graph.ops.size());
   // A scalar suffix and its enclosing decision use the same initialization
   // proof. Passing an empty region list must not revive a discharged guard.
@@ -296,7 +297,33 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
   PhasePredicatePrefixes result;
   budget.Array(result.ranges, graph.ops.size());
   std::vector<ExecutionAnchor> anchors; budget.Array(anchors, graph.ops.size());
-  std::vector<std::uint8_t> ordered; budget.Array(ordered, graph.ops.size());
+  enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
+  std::vector<Demand> demands; budget.Array(demands, graph.ops.size());
+  if (arguments) for (const auto& region : regions) {
+    budget.Step();
+    if (!region.complete_phi) continue;
+    const auto* use = ReferenceArguments::SoleUse(graph, region.merged, budget);
+    if (use && arguments->NeedsMemberArgument(graph, plan, *use))
+      demands[region.branch.value] = Demand::kArgument;
+  }
+  if (arguments) for (const auto& region : regions) {
+    budget.Step();
+    if (!region.complete_phi) continue;
+    // The selected Phi already owns its effectful reads. Its pure consumer
+    // must go with them when the Reference needs the whole predicate as one
+    // input. The existing enclosure and ordering checks still apply.
+    for (auto at = graph.values[region.merged.value].first_use; at; at = graph.uses[at->value].next) {
+      budget.Step(); const auto& use = graph.uses[at->value];
+      if (use.life != ValueLife::kLive) continue;
+      const auto* owner = std::get_if<OpId>(&use.owner);
+      if (!owner) continue;
+      const auto root = roots[owner->value];
+      if (!candidates[root.value] || foreign[root.value] || pending[root.value] ||
+          !destinations[root.value] || *destinations[root.value] == root) continue;
+      auto& demand = demands[destinations[root.value]->value];
+      if (demand == Demand::kArgument) demand = Demand::kOrdered;
+    }
+  }
   // This placement represents an ordered condition evaluation, including its
   // pure dependencies. Pure-only materializations keep their existing binding
   // placement; moving them into a sequence adds syntax without owning an effect.
@@ -304,23 +331,45 @@ PhasePredicatePrefixes IndexPhasePredicatePrefixes(const analysis::ValueProgram&
     budget.Step(); const auto root = roots[i];
     if (!HasOrderedEffect(graph.ops[i]) || pending[root.value] || !destinations[root.value] ||
         *destinations[root.value] == root) continue;
-    ordered[destinations[root.value]->value] = 1;
+    demands[destinations[root.value]->value] = Demand::kOrdered;
   }
   for (const auto& region : regions) {
     budget.Step();
     // An inner decision can observe a pure private snapshot on each of its
     // copied edges. Its assignment belongs to the taking path.
-    if (region.copy_arms && !region.complete_phi) ordered[region.branch.value] = 1;
+    if (region.copy_arms && !region.complete_phi) demands[region.branch.value] = Demand::kOrdered;
   }
   std::size_t count = 0;
+  bool has_argument_arms = false;
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    if (arguments && enclosures[i]) {
+      const auto candidate = *enclosures[i];
+      enclosures[i].reset();
+      const auto placement = BeforeLogicalFusion(graph, plan, i);
+      // A pure tail has no dispatch of its own. An effectful tail still
+      // owns its own execution boundary, including a composed invocation.
+      if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
+          !HasOrderedEffect(graph.ops[i]) && demands[candidate.value] != Demand::kNone) {
+        const auto& use = graph.uses[placement.consumer->value];
+        const auto* edge = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+        const auto* merged = std::get_if<ValueId>(&use.owner);
+        const auto* phi = edge && phi_owners[edge->value] ? &*phi_owners[edge->value] : nullptr;
+        if (phi && phi->branch == candidate && merged && phi->merged == *merged &&
+            use.life == ValueLife::kLive && use.role == OperandRole::kPhiInput) {
+          enclosures[i] = candidate;
+          has_argument_arms = true;
+        }
+      }
+    }
     budget.Step(); if (!destinations[i] || pending[i] || !candidates[i] || foreign[i] ||
         *destinations[i] == OpId{static_cast<std::uint32_t>(i)}) continue;
     const auto branch = *destinations[i];
-    if (!ordered[branch.value] || !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) continue;
+    if (demands[branch.value] != Demand::kOrdered ||
+        !std::holds_alternative<ValueBranch>(graph.ops[branch.value].operation)) continue;
     ++result.ranges[branch.value].count; ++count;
     anchors[i] = anchors[branch.value] = ExecutionAnchor::kRequired;
   }
+  if (has_argument_arms) result.argument_arms = std::move(enclosures);
   if (!count) return result;
   std::vector<OpId> effect_roots;
   if (!plan.phase_compositions.empty() || (discharge_cell_guards && plan.cells)) {
