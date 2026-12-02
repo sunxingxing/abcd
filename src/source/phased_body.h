@@ -79,6 +79,9 @@ struct PhasedControlFailure {
   // Present only for the file owner that can replay the same instructions
   // with the proved caller-only dispatch projected out of the working body.
   std::optional<std::uint64_t> caller_cleanup_work;
+  // A selective replay keeps the original TryIds. An empty selection keeps
+  // the existing all-local-handlers caller replay.
+  std::vector<analysis::TryId> caller_cleanup_regions;
 };
 // A genuine earlier refusal, retained only as an omission alternative. It
 // never supplies a graph, grants a body, or weakens a later proof.

@@ -374,6 +374,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     if (const auto* failure = std::get_if<PhasedControlFailure>(&analyzed);
         failure && failure->caller_cleanup_work) {
       step(*failure->caller_cleanup_work);
+      const auto& projected = failure->caller_cleanup_regions;
+      admit(projected.capacity(), sizeof(analysis::TryId));
       // Dispatch and catch reachability changed. Rebuild the affected phase
       // and SSA facts from the working body; original instructions and PCs
       // remain available for occurrence and ABI correspondence.
@@ -383,11 +385,29 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         step(count);
         auto instructions = body.instructions;
         admit(instructions.capacity() - count, sizeof(abc::BodyInstruction));
+        std::vector<abc::TryRegion> tries;
+        std::vector<abc::CatchHandler> handlers;
+        if (!projected.empty()) {
+          admit(body.tries.size(), sizeof(abc::TryRegion));
+          admit(body.handlers.size(), sizeof(abc::CatchHandler));
+          step(body.tries.size() + body.handlers.size());
+          tries = body.tries;
+          handlers = body.handlers;
+          admit(tries.capacity() - body.tries.size(), sizeof(abc::TryRegion));
+          admit(handlers.capacity() - body.handlers.size(), sizeof(abc::CatchHandler));
+        }
         original.emplace(std::move(body));
-        body.instructions = std::move(instructions);
+        body = {std::move(instructions), std::move(tries), std::move(handlers)};
       }
-      std::vector<abc::TryRegion>{}.swap(body.tries);
-      std::vector<abc::CatchHandler>{}.swap(body.handlers);
+      if (projected.empty()) {
+        std::vector<abc::TryRegion>{}.swap(body.tries);
+        std::vector<abc::CatchHandler>{}.swap(body.handlers);
+      } else {
+        for (const auto region : projected) {
+          step(1);
+          body.tries[region.value].length = 0;
+        }
+      }
       analyzed = build_phases(false);
     }
     if (auto* failure = std::get_if<PhasedInputFailure>(&analyzed)) {

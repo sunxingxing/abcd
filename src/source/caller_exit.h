@@ -20,6 +20,10 @@ class CallerExits {
   // All live local arrivals must forward to the caller, using the same
   // environment and catch-payload prerequisites as the per-operation query.
   bool AllLocalHandlersForward(analysis::SemanticBudget& budget);
+  // A crossing lexical cleanup can be omitted if its live entries forward
+  // to the caller and doing so cannot expose a still-active handler.
+  std::vector<analysis::TryId> CallerCleanupRegions(const abc::MethodBody&,
+                                                   analysis::SemanticBudget&);
  private:
   bool ForHandler(const analysis::ValueHandler&, analysis::SemanticBudget&);
   const analysis::ValueProgram& graph_;
