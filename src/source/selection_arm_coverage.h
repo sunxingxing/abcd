@@ -4,6 +4,11 @@
 #include "evaluation_plan.h"
 #include "../analysis/value_flow.h"
 namespace abcd::source {
+// Borrow the distinct scalar predicates of a verified short-circuit decision.
+// Their shared ports must include the original entry and exhaust the normal
+// incoming edges. The caller supplies the target's existing incoming census.
+[[nodiscard]] bool OwnsSelectionArmEntries(const analysis::ValueProgram&, analysis::EdgeId,
+    std::uint32_t normal_incoming, std::span<const SelectionCondition>, TreeCheckBudget&);
 // A census of already native evaluation ownership, not relocation permission.
 // Requires verified normal SSA, evaluation and selection correspondence. The
 // dominated arm must contain exactly the root's native expression events;
@@ -18,7 +23,8 @@ class SelectionArmCoverage {
   SelectionArmCoverage& operator=(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage(SelectionArmCoverage&&) = delete;
   SelectionArmCoverage& operator=(SelectionArmCoverage&&) = delete;
-  [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId root) const;
+  [[nodiscard]] bool Covers(analysis::EdgeId entry, analysis::OpId root,
+      std::span<const SelectionCondition> shared = {}) const;
   // Verify coverage from an entry block whose incoming control the caller
   // has already proved, such as a prefix continuation or a shared arm.
   [[nodiscard]] bool CoversContinuation(analysis::WorkBlockId, analysis::OpId root) const;

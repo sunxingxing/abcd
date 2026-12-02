@@ -225,10 +225,30 @@ SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const Eval
     budget.Step(); if (edge.kind != FlowEdgeKind::kException) ++incoming_[edge.target.value];
   }
 }
-bool SelectionArmCoverage::Covers(EdgeId entry, OpId root) const {
+bool OwnsSelectionArmEntries(const ValueProgram& graph, EdgeId entry, std::uint32_t normal_incoming,
+    std::span<const SelectionCondition> conditions, TreeCheckBudget& budget) {
+  const auto& original = graph.edges[entry.value];
+  if (original.kind == FlowEdgeKind::kException) return false;
+  if (normal_incoming == 1) return true;
+  if (conditions.empty() || conditions.size() != normal_incoming) return false;
+  bool includes_entry = false;
+  for (const auto& condition : conditions) {
+    budget.Step();
+    const auto& block = graph.blocks[graph.ops[condition.branch.value].block.value];
+    const EdgeId edge{block.first_edge.value + (condition.shared_on_taken ? 0U : 1U)};
+    const auto& port = graph.edges[edge.value];
+    if (port.target != original.target || port.kind == FlowEdgeKind::kException) return false;
+    includes_entry |= edge == entry;
+  }
+  return includes_entry;
+}
+bool SelectionArmCoverage::Covers(EdgeId entry, OpId root,
+    std::span<const SelectionCondition> shared) const {
   budget_.Step();
   if (entry.value >= graph_.edges.size() || root.value >= events_.size() ||
-      !events_[root.value].native || incoming_[graph_.edges[entry.value].target.value] != 1) return false;
+      !events_[root.value].native ||
+      !OwnsSelectionArmEntries(graph_, entry, incoming_[graph_.edges[entry.value].target.value], shared, budget_))
+    return false;
   return CoversSequence(entry, std::span{&root, 1});
 }
 bool SelectionArmCoverage::CoversContinuation(WorkBlockId start, OpId root) const {

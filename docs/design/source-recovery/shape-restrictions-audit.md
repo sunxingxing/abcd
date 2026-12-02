@@ -8534,3 +8534,16 @@ snapshot. The unresolved Reference scheduler now tests each premise for its
 own existing candidate. The candidate still has to preserve the exact callee
 read and independently replay availability, selected evaluation, effect order
 and catch staging. Distinct incoming slot values have no identity witness.
+
+### Shared decision entries into a native construction arm (2026-12-02)
+
+A construction's private effects may start at one block reached by several
+original short-circuit ports. Reuse the branch owner's exact normal-edge
+census in selection discovery, scheduling and independent publication replay.
+Every proved port targets the same entry, the original entry is included, and
+the verified decision exhausts its normal predecessors. Event coverage and
+dominance remain independent. The existing Reference interval still checks
+evaluation order and exact operand ownership. An unrelated normal entry
+fails the census and an exceptional edge cannot supply a native arm.
+See the SharedDaysFormView evidence and compiled behavior regressions
+in short_circuit_reference_prefix.mjs.
