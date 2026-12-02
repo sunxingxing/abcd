@@ -108,14 +108,92 @@ function observeClassStore(publish, failAt) {
   }
 }
 
+const NativeMap = Map;
+function lateCaptureSource(kind) {
+  const closure = expression => kind === 'async' ? `async () => ${expression}` :
+    kind === 'generator' ? `function* () { yield ${expression}; }` : `() => ${expression}`;
+  return `
+    export default class Router {
+      static routes = new Map([
+        ["class", ${closure('new DeferredClass()')}],
+        ["value", ${closure('deferredValue')}]
+      ]);
+      resolve() { return Router.routes; }
+    }
+    class DeferredClass {}
+    let deferredValue = 17;
+  `;
+}
+
+async function observeLateCapture(url, kind, eager, abort) {
+  const early = [], keys = [], marker = {};
+  const inspect = run => {
+    const outcome = value => value instanceof Error ? value.name :
+      typeof value === 'object' ? value.constructor.name : value;
+    try {
+      const read = run();
+      const value = kind === 'generator' ? read.next().value : read;
+      return Promise.resolve(value).then(outcome, outcome);
+    } catch (error) {
+      return Promise.resolve(outcome(error));
+    }
+  };
+  globalThis.Map = class extends NativeMap {
+    constructor(entries) {
+      keys.push(...entries.map(([key]) => key));
+      if (eager) for (const [, run] of entries) early.push(inspect(run));
+      if (abort) throw marker;
+      super(entries);
+    }
+  };
+  try {
+    const {default: Router} = await import(url);
+    const routes = new Router().resolve();
+    assert.equal(routes, Router.routes);
+    const earlyReads = await Promise.all(early);
+    const laterReads = await Promise.all([...routes.values()].map(inspect));
+    if (eager) assert.deepEqual(earlyReads, ['ReferenceError', 'ReferenceError']);
+    assert.deepEqual(laterReads, ['DeferredClass', 17]);
+    return {keys, earlyReads, laterReads};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {keys, earlyReads: await Promise.all(early), threw: true};
+  } finally {
+    globalThis.Map = NativeMap;
+  }
+}
+
 try {
   let compared = 0;
+  for (const kind of ['sync', 'async', 'generator']) {
+    const source = lateCaptureSource(kind);
+    const input = join(directory, `late-${kind}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const name = `late-${kind}-O${opt}`;
+      const output = join(directory, name), abc = output + '.abc';
+      execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${name} ${JSON.stringify(record)}`);
+      for (const eager of [false, true]) for (const abort of [false, true]) {
+        const run = `#${name}-${eager}-${abort}`;
+        const expected = 'data:text/javascript,' + encodeURIComponent(source) + run;
+        const actual = pathToFileURL(join(output, record.source)).href + run;
+        assert.deepEqual(await observeLateCapture(actual, kind, eager, abort),
+          await observeLateCapture(expected, kind, eager, abort), run);
+        ++compared;
+      }
+    }
+  }
   const reference = readFileSync(fixture, 'utf8');
   for (const level of [0, 2]) {
     const output = join(directory, `O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, fixture]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
@@ -135,7 +213,7 @@ try {
     const output = join(directory, `captured-local-O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, nameCollision]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
@@ -152,7 +230,7 @@ try {
     const output = join(directory, `class-store-O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, classStoreFile]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
