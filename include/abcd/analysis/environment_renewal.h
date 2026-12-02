@@ -136,6 +136,10 @@ struct EnvironmentRenewal {
   std::vector<EnvironmentRenewalRole> coverage;  // instruction-indexed
   // Scalar SSA definitions whose uses close over the certified reset stores.
   std::vector<std::uint8_t> reset_values;
+  // The scalar phases still execute. No continuation can observe their
+  // current frame, and every arrival can supply the remaining local pops.
+  std::vector<std::uint8_t> unobserved;
+  std::shared_ptr<const EnvironmentDemand> pop_demand;
   bool ResetTransport(InstructionId site) const {
     if (site.value >= coverage.size()) return false;
     const auto role = coverage[site.value];
@@ -154,12 +158,13 @@ enum class EnvironmentCarryMode : std::uint8_t { kReject, kTopologyOnly };
 struct EnvironmentTopologyView {
   explicit EnvironmentTopologyView(const EnvironmentFlow& flow)
       : environments(&flow.environments), before(flow.before),
-        bindings(flow.bindings), allocations(flow.allocations),
+        bindings(flow.bindings), allocations(flow.allocations), unobserved(flow.unobserved),
         allocated_bytes(flow.allocated_bytes), work(flow.instruction_visits) {}
   const EnvironmentIndex* environments;
   std::span<const std::optional<EnvironmentRef>> before;
   std::span<const BoundLexicalSite> bindings;
   std::span<const EnvironmentAllocation> allocations;
+  std::span<const std::uint8_t> unobserved;
   std::size_t allocated_bytes;
   std::uint64_t work;
 };
@@ -208,7 +213,7 @@ std::variant<EnvironmentRenewal, EnvironmentRenewalFailure>
 ProveEnvironmentRenewal(
     const ExceptionFlow&, const ExceptionSsa&,
     EnvironmentRenewalResources = EnvironmentRenewalResources::kObservable,
-    SemanticBudget = {});
+    SemanticBudget = {}, std::shared_ptr<const EnvironmentDemand> pop_demand = {});
 std::variant<std::uint64_t, EnvironmentRenewalFailure> VerifyEnvironmentRenewal(
     const ExceptionFlow&, const ExceptionSsa&, const EnvironmentRenewal&,
     SemanticBudget = {});

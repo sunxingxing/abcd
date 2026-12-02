@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <source_location>
 
 #include "abcd/abc/call_type.h"
@@ -37,7 +38,10 @@ T Take(std::variant<U...> v, std::source_location site = std::source_location::c
 enum class ResetVariant {
   kAlwaysInitialize, kConditional, kObserveMixedPhi, kCarriedConditional, kCarriedObserveMixedPhi
 };
-void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize) {
+enum class ExceptionalSuffix { kNone, kUnobserved, kLexicalRead, kInsufficientFrames };
+void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwaysInitialize,
+                                    ExceptionalSuffix suffix = ExceptionalSuffix::kNone,
+                                    unsigned suffix_nops = 0) {
   // A returning outer iteration reaches the next inner seed with the last
   // inner generation retired. The replacement edge into the inner header
   // still carries an active environment and must keep its original input.
@@ -60,8 +64,11 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   constexpr auto kInitialize = std::uint8_t{3};
   constexpr auto kMixed = std::uint8_t{4};
   constexpr auto kSlot = std::uint8_t{0}; // depth 0, slot 0
+  constexpr auto kFault = std::uint8_t{5};
+  const bool exceptional = suffix != ExceptionalSuffix::kNone;
   const bool conditional_store = variant != ResetVariant::kAlwaysInitialize;
   const bool carried = variant == ResetVariant::kCarriedConditional || variant == ResetVariant::kCarriedObserveMixedPhi;
+  if (exceptional) emit(Op::kNEWLEXENV_IMM8, {1});
   const auto outer = emit(Op::kLDA_V8, {kOuterCondition});
   const auto done = emit(Op::kJEQZ_IMM8, {0});
   const auto seed = emit(Op::kNEWLEXENV_IMM8, {1});
@@ -71,6 +78,11 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   }
   const auto inner = emit(Op::kLDA_V8, {kInnerCondition});
   const auto leave = emit(Op::kJEQZ_IMM8, {0});
+  std::optional<std::size_t> active, retired;
+  if (exceptional) {
+    emit(Op::kLDA_V8, {kFault});
+    active = emit(Op::kJEQZ_IMM8, {0});
+  }
   std::optional<std::size_t> skip;
   if (conditional_store) {
     if (carried) emit(Op::kDEFINEFUNC_IMM8_ID16_IMM8, {0, 0, 0, 0});
@@ -104,11 +116,33 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   const auto departure = emit(Op::kPOPLEXENV);
   link(leave, departure);
   if (observe_mixed) link(*observe_mixed, departure);
+  if (exceptional) {
+    emit(Op::kLDA_V8, {kFault});
+    retired = emit(Op::kJEQZ_IMM8, {0});
+  }
   link(emit(Op::kJMP_IMM8, {0}), outer);
   link(done, emit(Op::kRETURNUNDEFINED));
 
   constexpr auto profile = abc::ProfileId::kDynamic1206;
   abc::MethodBody body;
+  abc::CodeOffset catch_pc;
+  if (exceptional) {
+    constexpr auto kThrowExtension = static_cast<std::uint8_t>(
+        static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE) >> std::numeric_limits<std::uint8_t>::digits);
+    const auto start = emit(Op::kLDUNDEFINED);
+    link(*active, start);
+    emit(Op::kTHROW_PREF_NONE, {kThrowExtension});
+    link(*retired, emit(Op::kLDUNDEFINED));
+    emit(Op::kTHROW_PREF_NONE, {kThrowExtension});
+    catch_pc = {static_cast<std::uint32_t>(emit(Op::kPOPLEXENV))};
+    for (unsigned i = 0; i < suffix_nops; ++i) emit(Op::kNOP);
+    if (suffix == ExceptionalSuffix::kLexicalRead) emit(Op::kLDLEXVAR_IMM4_IMM4, {kSlot});
+    if (suffix == ExceptionalSuffix::kInsufficientFrames) emit(Op::kPOPLEXENV);
+    emit(Op::kTHROW_PREF_NONE, {kThrowExtension});
+    body.handlers.push_back({{}, catch_pc, static_cast<std::uint32_t>(bytes.size() - catch_pc.value)});
+    body.tries.push_back({{static_cast<std::uint32_t>(start)},
+                          static_cast<std::uint32_t>(catch_pc.value - start), 0, 1});
+  }
   for (std::uint32_t pc = 0; pc < bytes.size();) {
     const auto decoded = Take<abc::DecodedInstruction>(
         abc::DecodeInstruction(std::span(bytes).subspan(pc), profile));
@@ -118,7 +152,7 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
     body.instructions.push_back({{pc}, decoded, target});
     pc += decoded.size;
   }
-  const auto registers = std::uint64_t{conditional_store ? kMixed : kSaved} + 1;
+  const auto registers = std::uint64_t{exceptional ? kFault : conditional_store ? kMixed : kSaved} + 1;
   auto flow_owner = std::make_shared<const ExceptionFlow>(
       Take<ExceptionFlow>(BuildExceptionFlow(body, profile, registers)));
   const auto& flow = *flow_owner;
@@ -126,6 +160,38 @@ void CheckFreshSeedAfterOuterBackedge(ResetVariant variant = ResetVariant::kAlwa
   auto ssa_owner = std::make_shared<const ExceptionSsa>(
       Take<ExceptionSsa>(ExceptionSsa::Build(flow, registers, quota)));
   const auto& ssa = *ssa_owner;
+  if (exceptional) {
+    constexpr auto resources = EnvironmentRenewalResources::kExcluded;
+    const auto exact = Take<EnvironmentRenewalFailure>(ProveEnvironmentRenewal(flow, ssa, resources));
+    Check(exact.kind == EnvironmentRenewalError::kException && exact.pc == catch_pc);
+    std::shared_ptr<const EnvironmentDemand> demand;
+    const auto legacy = Take<EnvironmentFlowFailure>(AnalyzeExceptionEnvironments(flow, {}, {}, demand));
+    Check(demand && legacy.kind == EnvironmentFlowError::kAmbiguousJoin);
+    auto projected = ProveEnvironmentRenewal(flow, ssa, resources, {}, demand);
+    if (suffix != ExceptionalSuffix::kUnobserved) {
+      const auto rejected = Take<EnvironmentRenewalFailure>(std::move(projected));
+      Check(rejected.kind == EnvironmentRenewalError::kException && rejected.pc == catch_pc);
+      return;
+    }
+    auto proof = Take<EnvironmentRenewal>(std::move(projected));
+    Check(proof.events.size() == 1 && proof.transfers.size() == 1 && proof.pop_demand == demand);
+    const auto handler = std::ranges::find_if(flow.nodes, [&](const auto& node) {
+      return node.phase == ExceptionPhase::kCatch && flow.instructions[node.instruction.value].pc == catch_pc;
+    });
+    Check(handler != flow.nodes.end());
+    const auto joined = static_cast<std::size_t>(handler - flow.nodes.begin());
+    auto environments = Take<EnvironmentFlow>(ProjectRenewedEnvironments(flow, ssa, proof));
+    Check(environments.Reachable(joined) && !environments.before[joined] && environments.unobserved[joined]);
+    Check(std::ranges::count(proof.unobserved, true) > suffix_nops);
+    EnvironmentRenewalEvidence owner(flow_owner, ssa_owner, proof);
+    environments.unobserved[joined] = false;
+    Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyRenewedEnvironmentFlow(owner, environments)));
+    auto forged = std::make_shared<EnvironmentDemand>(*demand);
+    forged->local_pops[joined] = 0;
+    proof.pop_demand = std::move(forged);
+    Check(std::holds_alternative<EnvironmentRenewalFailure>(VerifyEnvironmentRenewal(flow, ssa, proof)));
+    return;
+  }
   auto renewal = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded);
   if (const auto* failure = std::get_if<EnvironmentRenewalFailure>(&renewal); failure && !observe_mixed)
     std::cerr << "renewal at PC " << failure->pc.value << ", error " << static_cast<unsigned>(failure->kind) << '\n';
@@ -1077,6 +1143,11 @@ int main(int argc, char** argv) {
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kObserveMixedPhi);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kCarriedConditional);
     CheckFreshSeedAfterOuterBackedge(ResetVariant::kCarriedObserveMixedPhi);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kUnobserved);
+    for (const auto count : {200U, 201U, 800U})
+      CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kUnobserved, count);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kLexicalRead);
+    CheckFreshSeedAfterOuterBackedge(ResetVariant::kAlwaysInitialize, ExceptionalSuffix::kInsufficientFrames);
     const auto fixtures = std::filesystem::path(path).parent_path();
     CheckObservableCarry(fixtures / "late-capture-O0.abc");
     CheckObservableCarry(fixtures / "late-capture-O2.abc");

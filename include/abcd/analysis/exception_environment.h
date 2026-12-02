@@ -21,5 +21,10 @@ AnalyzeExceptionEnvironments(const ExceptionFlow& flow,
                              EnvironmentBudget budget = {},
                              ExceptionEnvironmentUse use = ExceptionEnvironmentUse::kSource,
                              EntryFrameCount entry_frames = {});
+// On an unresolved source join, hand off the already computed demand on the
+// original phased graph. This proves no particular arrival has enough frames.
+[[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>
+AnalyzeExceptionEnvironments(const ExceptionFlow&, EnvironmentBudget, EntryFrameCount,
+                             std::shared_ptr<const EnvironmentDemand>& unresolved_demand);
 }  // namespace abcd::analysis
 #endif

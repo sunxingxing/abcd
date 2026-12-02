@@ -7573,6 +7573,30 @@ and paths that observe differing cells retain their original refusal or
 partial output. No new frame graph, representative edge, or source
 storage is needed for this case.
 
+## Observer-free exceptional suffix during lexical frame renewal (2026-12-03)
+
+The input demand proof can accept a mismatch at an exceptional join and still
+need renewal at an earlier live lexical binding. Renewal now consumes the finite
+pop-demand certificate from that input analysis. The original exception edges
+remain available to scalar and completion analysis. Renewal checks every edge
+of a suffix that loses current-frame identity and each later entry into it.
+Every arrival supplies the required number of frames. A current-frame
+observation, frame installation, or pop that cannot be supplied still fails.
+The working projection keeps reachability for scalar operations while keeping
+the frame identity absent. Its verifier checks that distinction.
+
+An excess frame cannot be forgotten if any downstream lexical use, closure
+creation, or suspension observes the current environment. A finite, observer-free
+suffix can keep arbitrary scalar effects, catch staging, and rethrows, subject
+to their independent original control and exception proofs. Exact active
+lexical reads and loop frame generations still use the existing binding and
+renewal rules. Pinned compiler O0/O2 variants add a captured outer frame
+independently of the inner register assignments. This changes only the frame
+availability obligation for the suffix. Fixed tests also cover independent
+catch rejection, insufficient physical depth and equivalent graph splitting.
+The existing demand, original adjacency, and typed semantic effect checks
+govern all such variations.
+
 ## Retained prefix elements across a normal control join (2026-12-01)
 
 A counterexample to the original direct-phi opportunity is a prefix array

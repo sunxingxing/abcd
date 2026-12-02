@@ -8,6 +8,15 @@ namespace abcd::analysis::detail {
 enum class FrameTransition { kRetain, kPush, kPop };
 enum class EnvironmentPopCheck : std::uint8_t { kRequireFrame, kIgnoreUnobservedFrame };
 
+inline bool ObservesEnvironment(const SemanticInstruction& instruction) {
+  const auto& operation = instruction.operation;
+  if (std::holds_alternative<PopEnvironment>(operation)) return false;
+  const auto effects = instruction.effects.normal | instruction.effects.before_throw;
+  return ObservesCurrentEnvironment(effects) ||
+         std::holds_alternative<BufferedObjectCreation>(operation) ||
+         std::holds_alternative<BufferedArrayCreation>(operation);
+}
+
 // Capture summaries may forget an unobserved current pointer across a pop.
 // Source-binding callers use AnalyzeEnvironmentSites and require its frame.
 [[nodiscard]] std::variant<EnvironmentFlow, EnvironmentFlowFailure>

@@ -12,15 +12,6 @@ namespace abcd::analysis {
 namespace {
 static_assert(kMaxNormalSuccessors <= std::numeric_limits<std::uint8_t>::digits);
 
-bool ObservesEnvironment(const SemanticInstruction& instruction) {
-  const auto& op = instruction.operation;
-  if (std::holds_alternative<PopEnvironment>(op)) return false;
-  const auto effects = instruction.effects.normal | instruction.effects.before_throw;
-  return ObservesCurrentEnvironment(effects) ||
-         std::holds_alternative<BufferedObjectCreation>(op) ||
-         std::holds_alternative<BufferedArrayCreation>(op);
-}
-
 // Iterative Tarjan on the unchanged phased graph. Components finish in
 // reverse topological order. Neutral cycles share their exit demand. A cycle
 // containing a pop has no finite frame-availability bound. An observer
@@ -117,7 +108,8 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
                 ExceptionEnvironmentUse use,
                 std::span<const EnvironmentFrameEdge> alternative_arrivals,
                 EntryFrameCount entry_frames = {},
-                detail::EnvironmentPopCheck pop_check = detail::EnvironmentPopCheck::kRequireFrame) {
+                detail::EnvironmentPopCheck pop_check = detail::EnvironmentPopCheck::kRequireFrame,
+                std::shared_ptr<const EnvironmentDemand>* unresolved_demand = nullptr) {
   const auto count = flow.nodes.size();
   constexpr auto kSiteBytes = sizeof(EnvironmentSite) + sizeof(FlowBlock);
   if (count > UINT32_MAX || count > budget.bytes / kSiteBytes)
@@ -209,7 +201,7 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
       for (std::size_t i = 0; i < count; ++i) {
         const auto& node = flow.nodes[i];
         sites[i].observes_environment = node.phase != ExceptionPhase::kCatch &&
-            ObservesEnvironment(flow.instructions[node.instruction.value]);
+            detail::ObservesEnvironment(flow.instructions[node.instruction.value]);
       }
       const auto bytes = ComputeDemand(sites, graph, *demand, budget.bytes - retained, pop_check);
       const auto remaining = budget.bytes - retained - bytes;
@@ -226,6 +218,8 @@ AnalyzeBindings(const ExceptionFlow& flow, EnvironmentBudget budget,
       } else if (std::get<EnvironmentFlowFailure>(projected).kind ==
                  EnvironmentFlowError::kResourceLimit) {
         return projected;
+      } else if (unresolved_demand) {
+        *unresolved_demand = std::move(demand);
       }
     }
     if (auto* environments = std::get_if<EnvironmentFlow>(&result)) {
@@ -246,6 +240,15 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure>
 AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget,
                              ExceptionEnvironmentUse use, EntryFrameCount entry_frames) {
   return AnalyzeBindings(flow, budget, use, {}, entry_frames);
+}
+
+std::variant<EnvironmentFlow, EnvironmentFlowFailure>
+AnalyzeExceptionEnvironments(const ExceptionFlow& flow, EnvironmentBudget budget,
+                             EntryFrameCount entry_frames,
+                             std::shared_ptr<const EnvironmentDemand>& unresolved_demand) {
+  unresolved_demand.reset();
+  return AnalyzeBindings(flow, budget, ExceptionEnvironmentUse::kSource, {}, entry_frames,
+                         detail::EnvironmentPopCheck::kRequireFrame, &unresolved_demand);
 }
 
 std::variant<CaptureEnvironmentBindings, EnvironmentFlowFailure>

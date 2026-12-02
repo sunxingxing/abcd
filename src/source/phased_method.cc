@@ -758,8 +758,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     const auto& ssa = *ssa_owner;
     std::shared_ptr<const ConditionalFrameBinding> conditional_binding_join;
     std::shared_ptr<const PhasedOmissionRefusal> frame_omission_refusal;
+    std::shared_ptr<const EnvironmentDemand> unresolved_demand;
     auto environment_result = AnalyzeExceptionEnvironments(flow,
-        {quota.Remaining().bytes}, ExceptionEnvironmentUse::kSource, entry_frames);
+        {quota.Remaining().bytes}, entry_frames, unresolved_demand);
     if (const auto* failed =
             std::get_if<EnvironmentFlowFailure>(&environment_result)) {
       PhasedFlowFailure failure{PhaseError(*failed, Error::kEnvironment),
@@ -779,6 +780,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           quota.Remaining().work / kLegacyEnvironmentVisitBound)
         return Error::kWorkLimit;
       quota.Step(flow.nodes.size() * kLegacyEnvironmentVisitBound);
+      const auto demand_bytes = unresolved_demand ? unresolved_demand->RetainedBytes() : 0;
+      quota.Admit(demand_bytes);
       // Legacy-first, typed admission. All physical definitions and original
       // exceptional ports remain in the owner-held, independently replayed
       // proof.
@@ -787,7 +790,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           kSourceResourceFailures == ResourceFailureScope::kExcluded
               ? EnvironmentRenewalResources::kExcluded
               : EnvironmentRenewalResources::kObservable,
-          quota.Remaining());
+          quota.Remaining(), std::move(unresolved_demand));
+      const auto* renewed_proof = std::get_if<EnvironmentRenewal>(&renewed);
+      if (!renewed_proof || !renewed_proof->pop_demand) quota.Release(demand_bytes);
       if (const auto* error =
               std::get_if<EnvironmentRenewalFailure>(&renewed)) {
         failure.renewal = *error;
