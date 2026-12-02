@@ -370,6 +370,37 @@ const forwardedSnapshots = {
   withoutSnapshot: ['for (const entry of row.metadata)', 'return entry.value;'],
 };
 
+async function observeFlatClose(select, length, failAt, closeFails) {
+  const events = [];
+  const bodyError = {}, closeError = {};
+  const seed = {}, items = Array.from({length}, () => ({}));
+  const identify = value => value === bodyError ? 'body error' : value === closeError ? 'close error' :
+    value === seed ? 'seed' : items.indexOf(value);
+  let calls = 0;
+  const itemsSource = {[Symbol.iterator]() {
+    let index = 0;
+    return {
+      next() { events.push(['next', index]); return index < length ? {value: items[index++]} : {done: true}; },
+      return() {
+        events.push(['close']);
+        if (closeFails) throw closeError;
+        return {};
+      },
+    };
+  }};
+  const touch = (value, ...caught) => {
+    if (caught.length) {
+      events.push(['catch', identify(value), identify(caught[0])]);
+      return;
+    }
+    events.push(['touch', identify(value)]);
+    if (calls++ === failAt) throw bodyError;
+    return items.indexOf(value) % 2 === 0;
+  };
+  const result = await select(itemsSource, touch, seed);
+  return {events, result: identify(result)};
+}
+
 function observeForwardedSnapshot(select, size, selectIndex, stop, injected, closes) {
   const events = [];
   const bodyError = {};
@@ -557,6 +588,39 @@ try {
             }
     }
   }
+  // The catch reads the state which reached the original throw. A second
+  // failure during iterator closing must retain the pending exception.
+  let flatCloseCases = 0;
+  for (const asynchronous of [false, true]) {
+    for (const [kind, handler] of [['rethrow', 'throw error;'], ['write', 'saved = flag; throw error;']]) {
+      const source = `export ${asynchronous ? 'async ' : ''}function select(input, touch, flag) {
+        let saved = flag;
+        try {
+          const values = ${asynchronous ? 'await input' : 'input'};
+          for (const item of values) {
+            try {
+              if (touch(item)) { saved = item; touch(item); }
+              else { saved = flag; touch(flag); }
+            } catch (error) { ${handler} }
+          }
+        } catch (error) { touch(saved, error); }
+        return saved;
+      }`;
+      const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
+      const name = `flat-close-${asynchronous ? 'async' : 'sync'}-${kind}`;
+      for (const optimization of [0, 2]) {
+        const actual = await recover(name, source, optimization, 18, true);
+        for (const length of [0, 1, 3]) for (const fault of [-1, 0, 1, 2, 3, 4, 5])
+          for (const closeFails of [false, true]) {
+            const args = [length, fault, closeFails];
+            assert.deepEqual(await observeFlatClose(actual, ...args), await observeFlatClose(expected, ...args),
+              `${name}/O${optimization}/${length}/${fault}/${closeFails}`);
+            ++flatCloseCases;
+          }
+      }
+    }
+  }
+  console.log(JSON.stringify({flatCloseCases}));
   let forwardingCases = 0;
   for (const [name, [head, completion]] of Object.entries(forwardedSnapshots)) {
     const remembers = name !== 'withoutSnapshot';

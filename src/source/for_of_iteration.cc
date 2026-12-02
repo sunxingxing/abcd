@@ -619,7 +619,12 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
         if(proof.loop && !inside(proof.loop,to)){
           q.Require(!(bits&kUnadvanced),ForOfIterationError::kAdvance);
           const auto* close=std::get_if<ProtocolCloseUnit>(&topology.mapping.units[to.value]);
-          if(!body_nodes.contains({key.first,to.value}) && !(close && close->protocol==proof.protocol))continue;
+          // A retained ordinary try can leave through a projected boundary
+          // on its way to another body node outside the natural loop.
+          const auto* exit = std::get_if<TryExitUnit>(&topology.mapping.units[to.value]);
+          const auto target = exit ? raw[g.phases[exit->target.value].input.value] : std::nullopt;
+          if (!body_nodes.contains({key.first, to.value}) && !(close && close->protocol == proof.protocol) &&
+              !(target && body_nodes.contains({key.first, target->value}))) continue;
         }
         if(proof.scope && std::holds_alternative<SinglePassIteratorScope>(*proof.scope) && !single_nodes.contains({key.first,to.value})) {
           q.Require(!(bits&kUnadvanced),ForOfIterationError::kAdvance);continue;

@@ -1,5 +1,34 @@
 # 按用户要求进行的恢复条件审计
 
+## 2026-12-02 关闭转发中的 catch 状态与迭代体边界
+
+1. **共同原因。** 在 `w40` 和 SDK 分支写入后重抛的独立夹具中，私有
+   清理处理器能透明转发异常，但语言可见 catch 仍观察到每条原始抛出边
+   的保存值。flat 的 `CloseCompletionSummary.entries` 已证明 pending
+   throw 的优先级和目的地。原转发索引只向 qualified ports 询问该事实。
+   私有 catch 自己是否有变化的 phi 不能决定最终 catch 的读值需求。
+2. **其他出现位置。** 同步与异步方法、O0 与 O2 的四个 `split_write`
+   变体都从同一证明恢复。独立普通 try 的投影出口可落在自然循环外，
+   原来的循环工作列表会在到达实际绑定之前截断。用原始目标查当前协议
+   的已证体内成员后，仍沿拓扑中的现有边传播，保留此前的 advance 检查。
+3. **适用条件与反例。** 两种图修订必须都匹配。flat 入口需要已验证的
+   throw 目的地和有变化输入的可见 catch。原始 `CompletionEdge` 的
+   `source` 与 `successor` 取自构造分相图的同一 `ExceptionNode`
+   邻接。仅原异常弧指向的 catch 输入才与 `ExceptionPlan` 中
+   `RaiseTransfer` 的目标所有者对应；正常边不能触发该标记。SDK 反例
+   在清理中改写变量，或让 iterator.return 与待处理异常同时失败，分别
+   观察状态写与原始异常身份。`cross_write-sync-O0` 在独立 qualified
+   路径上遇到重叠的私有区域，仍在原位置拒绝；捕获词法环境的变体仍须
+   满足独立的环境续代条件。
+4. **分析归属与开销。** 封印和拓扑复验共用 `IndexCloseCatchStorage`，
+   后者直接借用原始后继数组，无须重扫分相图边或建立逆索引。flat
+   逐入口查询外层 catch 并排序所需私有 catch；按已进区域查询该集合。
+   对 B 个块、E 个已验入口、R 个区域与 K 个匹配/候选 catch 节点，
+   时间上界为 O(B + (E + R + K) log(K + 1))，额外存储 O(K)。
+   qualified 继续独立沿端口关系回传需求，循环绑定继续使用现有工作列表。
+   [配对与独立拒绝](../../../artifacts/decompile/f1056-ordered/final-59970077/comparison.json) ·
+   [原始路径](../../../artifacts/decompile/f1056-ordered/relations.log)
+
 ## 2026-12-02 前缀和调用续段的原生事件归属
 
 短路选择的接收者与方法读取可位于已证明的前缀，调用则在续段执行。

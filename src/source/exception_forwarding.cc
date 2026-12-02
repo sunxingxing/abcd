@@ -19,12 +19,12 @@ bool ScopePop(const ValueOp& op) {
       op.before_throw == LanguageEffect::kNone;
 }
 
-// The verified completion DAG already owns the path from a close entry to
-// the first visible catch. A varying phi that only services the close does
-// not by itself require a source save. Mark just entries that can deliver
-// state to a retained catch with varying inputs.
+// A varying phi private to a close needs no source save. A retained catch
+// with varying inputs does. Consult the verified close relation to identify
+// the original entries that can deliver a throw to that catch.
 void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan,
-    const CompletionPorts& ports, std::span<const std::uint8_t> entered,
+    const CloseCompletionSummary& summary, std::span<const ExceptionNode> original_nodes,
+    std::span<const std::uint8_t> entered,
     std::span<const std::uint8_t> varying, std::span<std::uint8_t> terminal,
     detail::ForInQuota& quota) {
   std::pmr::vector<ExceptionNodeId> nodes(&quota.memory);
@@ -40,6 +40,36 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
     const auto* target = std::get_if<ExceptionNodeId>(&pending.target);
     return target && std::binary_search(nodes.begin(), nodes.end(), *target, less);
   };
+  const auto mark_entered = [&](auto& catchers, bool needs_varying_input) {
+    std::sort(catchers.begin(), catchers.end(), less);
+    for (std::uint32_t i = 0; i < entered.size(); ++i) {
+      quota.Step();
+      if (!entered[i] || !plan.regions[i].binding) continue;
+      const auto block = plan.regions[i].binding->block;
+      if ((!needs_varying_input || varying[block.value]) &&
+          std::binary_search(catchers.begin(), catchers.end(), graph.phases[block.value].input, less))
+        terminal[block.value] = 1;
+    }
+  };
+  if (!summary.completion_ports) {
+    // The flat proof verifies throw priority and destination per original
+    // entry. Its CompletionEdge indexes the same exception adjacency used
+    // to construct the phased graph. A normal arc does not enter a Catch.
+    std::pmr::vector<ExceptionNodeId> catchers(&quota.memory);
+    for (const auto& entry : summary.entries) {
+      quota.Step();
+      if (!external_catch(entry.pending)) continue;
+      const auto edge = entry.source;
+      quota.Require(edge.source.value < original_nodes.size(), ForInError::kCatchState);
+      const auto& node = original_nodes[edge.source.value];
+      quota.Require(edge.successor < node.successor_count, ForInError::kCatchState);
+      const auto& arc = node.successors[edge.successor];
+      if (arc.kind == ExceptionArcKind::kException) catchers.push_back(arc.target);
+    }
+    if (!catchers.empty()) mark_entered(catchers, false);
+    return;
+  }
+  const auto& ports = *summary.completion_ports;
   std::pmr::vector<std::uint8_t> demand(ports.qualified.size(), 0, &quota.memory);
   quota.Step(demand.size());
   for (auto i = ports.order.rbegin(); i != ports.order.rend(); ++i) {
@@ -71,14 +101,7 @@ void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan
     if (ports.roots[i] && demand[*ports.roots[i]] && ports.entries[i].catcher)
       nodes.push_back(*ports.entries[i].catcher);
   }
-  std::sort(nodes.begin(), nodes.end(), less);
-  for (std::uint32_t i = 0; i < entered.size(); ++i) {
-    quota.Step();
-    if (!entered[i] || !plan.regions[i].binding) continue;
-    const auto block = plan.regions[i].binding->block;
-    if (varying[block.value] && std::binary_search(nodes.begin(), nodes.end(), graph.phases[block.value].input, less))
-      terminal[block.value] = 1;
-  }
+  mark_entered(nodes, true);
 }
 }  // namespace
 std::optional<ForwardedException> ExceptionForwarding::ForCatch(
@@ -203,7 +226,8 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
   } catch (const std::length_error&) { quota.witness.kind = ForInError::kResourceLimit; return quota.witness; }
 }
 std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
-    const ValueProgram& g,const ExceptionPlan& plan,std::span<const std::uint8_t> owned,
+    const ValueProgram& g,const ExceptionPlan& plan,std::span<const ExceptionNode> original_nodes,
+    std::span<const std::uint8_t> owned,
     std::span<const std::uint8_t> close,SemanticBudget budget,std::span<const std::uint8_t> retained,
     std::span<const std::uint8_t> entered, std::span<const TryId> loop_bodies,
     const CloseCompletionSummary* verified_closes) {
@@ -213,8 +237,9 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
     q.Require(retained.empty() || retained.size()==plan.regions.size());
     q.Require(entered.empty() || entered.size()==plan.regions.size());
     std::pmr::vector<std::uint8_t> allowed_overlap(&q.memory);
+    if (verified_closes)
+      q.Require(verified_closes->revision == g.revision && verified_closes->cfg_revision == g.cfg_revision);
     if (verified_closes && verified_closes->completion_ports) {
-      q.Require(verified_closes->revision==g.revision && verified_closes->cfg_revision==g.cfg_revision);
       q.Step(plan.regions.size());allowed_overlap.resize(plan.regions.size());
       for (const auto& region:verified_closes->regions) {
         q.Step();q.Require(region.boundary && !region.boundary->missing);
@@ -321,14 +346,15 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         const auto target = route->destination->entry.value;
         const auto& layout = plan.layout.regions[r];
         const bool forwards_close_enclosure = r < allowed_overlap.size() && allowed_overlap[r];
-        if (!varying[target] || forwards_close_enclosure ||
+        const bool flat_close = verified_closes && !verified_closes->completion_ports && close[target];
+        if ((!varying[target] && !flat_close) || forwards_close_enclosure ||
             !disjoint(layout.body) || !disjoint(layout.handler)) continue;
         next[r] = incoming[target];
         incoming[target] = TryId{r};
         reaches_entered_close |= close[target] != 0;
       }
-      if (reaches_entered_close && verified_closes && verified_closes->completion_ports)
-        IndexCloseCatchStorage(g, plan, *verified_closes->completion_ports, entered, varying, terminal, q);
+      if (reaches_entered_close && verified_closes && !entered.empty())
+        IndexCloseCatchStorage(g, plan, *verified_closes, original_nodes, entered, varying, terminal, q);
       for (std::uint32_t b = 0; b < terminal.size(); ++b) {
         q.Step();
         if (terminal[b] && incoming[b]) queue.push_back({b});
