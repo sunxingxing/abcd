@@ -172,7 +172,7 @@ async function checkLiteralSnapshots(directory) {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(record => record.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ name, level, failure: record.source_failure }));
@@ -255,7 +255,7 @@ async function checkSeparateFieldSaves(directory) {
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, input]);
-    execFileSync(engine, [abc, output, '--debug-artifacts']);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
     const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
     const record = records.find(record => record.source_status !== 2);
     assert.equal(record.source_status, 0, JSON.stringify({ level, record }));
@@ -348,7 +348,7 @@ async function checkCompletedArguments(directory) {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(record => record.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ index, api, level, record }));
@@ -454,7 +454,7 @@ function checkGuardedFieldSelections(directory) {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=24',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
       const record = records.find(record => record.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ label, level, record }));
@@ -560,7 +560,7 @@ async function checkRetainedLiteralFields(directory) {
       const output = join(directory, `${name}-O${level}`), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(item => item.source_status !== 2);
       if (name === 'differentCatchSnapshots') {
@@ -585,8 +585,100 @@ async function checkRetainedLiteralFields(directory) {
   return cases;
 }
 
+async function checkComposedCatchFieldPrefixes(directory) {
+  const variants = {
+    compound: '{length: input.size, offset: (offset += input.step)}',
+    reordered: '{offset: (offset += input.step), length: input.size}',
+    nested: '{child: {length: input.size, offset: (offset += input.step)}}',
+    branch: '{length: input.size, offset: (offset += input.test ? input.yes : input.no)}',
+    array: '[input.size, (offset += input.step)]',
+  };
+  const observe = async (run, choose, fail) => {
+    const trace = [];
+    const failure = {};
+    const mark = (event, result) => {
+      trace.push(event);
+      if (event === fail) throw failure;
+      return result;
+    };
+    const state = {get fd() { return mark('fd', 3); }};
+    const write = function(fd, value, fields) {
+      assert.equal(this, owner);
+      trace.push({fd, value, fields, keys: Object.keys(fields)});
+      return mark('call', 41);
+    };
+    const owner = {get write() { return mark('callee', write); }};
+    const step = {valueOf() { return mark('coercion', 11); }};
+    const input = {
+      open() { return mark('open', state); },
+      get table() { return mark('table', owner); },
+      read() { return mark('read', 5); },
+      get size() { return mark('size', 7); },
+      get step() { return mark('step', step); },
+      get test() { return mark('test', choose); },
+      get yes() { return mark('yes', step); },
+      get no() { return mark('no', 13); },
+      caught(saved, error) {
+        assert.equal(error, failure);
+        assert.ok(saved === state || saved === undefined);
+        return mark('catch', saved === state ? 'opened' : 'unopened');
+      },
+      later() { return mark('later', Promise.resolve()); },
+      close(saved) { assert.ok(saved === undefined || saved === state); mark('close'); },
+    };
+    try { return {result: await run(input), trace}; } catch (error) {
+      assert.equal(error, failure);
+      return {rejected: true, trace};
+    }
+  };
+  let cases = 0;
+  for (const [name, literal] of Object.entries(variants)) {
+    const action = `state = input.open();
+        input.table.write(state.fd, input.read(), ${literal});`;
+    for (const useFinally of [false, true]) {
+      const source = useFinally ?
+        `export async function run(input) {
+          let state, offset = 0;
+          try {
+            try { ${action} return offset; } catch (exception) { input.caught(state, exception); }
+            await input.later();
+          } finally { input.close(state); }
+        }` :
+        `export function run(input) {
+          let state, offset = 0;
+          try { ${action} return offset; }
+          catch (exception) { return input.caught(state, exception); }
+        }`;
+      const path = join(directory, `catch-prefix-${name}-${useFinally}.js`);
+      writeFileSync(path, source);
+      const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
+      for (const optimization of [0, 2]) {
+        const output = join(directory, `catch-prefix-${name}-${useFinally}-O${optimization}`);
+        const abc = output + '.abc';
+        execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+          `--opt-level=${optimization}`, `--output=${abc}`, path]);
+        execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+        const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+        const record = records.find(item => item.source_status !== 2);
+        assert.equal(record.source_status, 0, JSON.stringify({name, useFinally, optimization, record}));
+        const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+        for (const choose of [false, true]) {
+          for (const fail of [undefined, 'open', 'table', 'callee', 'fd', 'read', 'size',
+            'step', 'test', 'yes', 'no', 'coercion', 'call']) {
+            assert.deepEqual(await observe(actual, choose, fail), await observe(original, choose, fail),
+              `${name}/${useFinally}/O${optimization}/${choose}/${fail}`);
+            ++cases;
+          }
+        }
+      }
+    }
+  }
+  return cases;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-nested-literal-fields-'));
 try {
+  const composedCatchPrefixes = await checkComposedCatchFieldPrefixes(directory);
   let cases = 0;
   for (const [name, source] of Object.entries(variants)) {
     const input = join(directory, name + '.js');
@@ -597,7 +689,7 @@ try {
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--debug-artifacts']);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(record => record.source_status !== 2);
       assert.equal(record.source_status, 0, JSON.stringify({ name, level, failure: record.source_failure }));
@@ -613,7 +705,7 @@ try {
       }
     }
   }
-  console.log(JSON.stringify({ cases, snapshotCases: await checkLiteralSnapshots(directory),
+  console.log(JSON.stringify({ cases, composedCatchPrefixes, snapshotCases: await checkLiteralSnapshots(directory),
     separateSaveCases: await checkSeparateFieldSaves(directory),
     completedArgumentCases: await checkCompletedArguments(directory),
     guardedFieldCases: checkGuardedFieldSelections(directory),
