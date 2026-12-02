@@ -11,6 +11,7 @@
 #include "constructor_forwarding.h"
 #include "default_body.h"
 #include "derived_value_states.h"
+#include "effect_order.h"
 #include "implicit_constructor.h"
 namespace abcd::source {
 namespace {
@@ -48,7 +49,96 @@ void SelectReferenceGuards(const analysis::ValueProgram& graph,
   }
   reads.erase(reads.begin(), kept.base());
 }
+
+}  // namespace
+
+std::variant<ReceiverPublications, Error> ProveReceiverPublications(
+    const FileFunction& function, const DerivedProjection& projection,
+    std::span<const CellId> requested, analysis::SemanticBudget budget) {
+  using namespace analysis;
+  if (requested.empty()) return ReceiverPublications{};
+  const auto initial = budget;
+  try {
+    const auto& graph = function.values.graph;
+    Require(graph.revision == projection.revision && graph.cfg_revision == projection.cfg_revision &&
+        function.values.cells, Error::kRevision);
+    const auto& cells = *function.values.cells;
+    const auto calls = projection.calls.empty() ? std::span{&projection.call, 1} :
+        std::span<const OpId>{projection.calls};
+    const auto step = [&](std::uint64_t amount = 1) {
+      Require(amount <= budget.work, Error::kWorkLimit);
+      budget.work -= amount;
+    };
+    struct Candidate {
+      std::size_t covered = 0;
+      std::optional<OpId> last_call;
+    };
+    Require(requested.size() <= budget.bytes / sizeof(Candidate), Error::kResourceLimit);
+    std::vector<Candidate> candidates(requested.size());
+    Require(candidates.capacity() <= budget.bytes / sizeof(Candidate), Error::kResourceLimit);
+    budget.bytes -= candidates.capacity() * sizeof(Candidate);
+    for (std::size_t i = 0; i < requested.size(); ++i) {
+      step(1 + std::bit_width(projection.receiver_initializations.size()));
+      const auto cell = requested[i];
+      const auto found = std::ranges::lower_bound(projection.receiver_initializations,
+          cell, {}, &ReceiverInitialization::cell);
+      Require(found != projection.receiver_initializations.end() && found->cell == cell &&
+          found->carrier_candidate && (!i || requested[i - 1] < cell), Error::kOperand);
+    }
+    {
+      auto proof = BuildEffectOrder(graph, budget);
+      if (const auto* error = std::get_if<ValueAvailabilityError>(&proof))
+        throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
+            *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrigin;
+      const auto& order = std::get<EffectOrder>(proof);
+      step(order.work);
+      for (const auto call : calls) {
+        const auto receiver = graph.ops[call.value].result;
+        auto previous = call;
+        for (auto next = order->after[call.value]; receiver && next; next = order->after[next->value]) {
+          step(1 + std::bit_width(projection.guards.size()));
+          const auto* incoming = std::get_if<OpId>(&order->before[next->value]);
+          if (!incoming || *incoming != previous) break;
+          previous = *next;
+          const auto& op = graph.ops[next->value];
+          if (std::binary_search(projection.guards.begin(), projection.guards.end(), *next)) continue;
+          // Bounds-checked lexical accesses run no user code. Only a store
+          // of this exact construction result establishes publication.
+          const auto cell = cells.operations[next->value];
+          if (!cell || op.exceptional != ExceptionalCompletion::kImpossible ||
+              op.before_throw != LanguageEffect::kNone) break;
+          if (std::holds_alternative<ValueLexicalLoad>(op.operation)) continue;
+          if (!std::holds_alternative<ValueLexicalStore>(op.operation)) break;
+          const auto* stored = std::get_if<ValueId>(&graph.uses[op.first_use.value].operand);
+          if (!stored || *stored != *receiver) continue;
+          step(1 + std::bit_width(requested.size()));
+          const auto found = std::ranges::lower_bound(requested, *cell);
+          if (found == requested.end() || *found != *cell) continue;
+          auto& candidate = candidates[found - requested.begin()];
+          if (candidate.last_call == call) continue;
+          candidate.last_call = call;
+          ++candidate.covered;
+        }
+      }
+    }
+    ReceiverPublications result;
+    const auto count = std::ranges::count(candidates, calls.size(), &Candidate::covered);
+    step(candidates.size());
+    Require(static_cast<std::size_t>(count) <= budget.bytes / sizeof(CellId), Error::kResourceLimit);
+    result.cells.reserve(count);
+    Require(result.cells.capacity() <= budget.bytes / sizeof(CellId), Error::kResourceLimit);
+    for (std::size_t i = 0; i < requested.size(); ++i) {
+      step();
+      if (candidates[i].covered == calls.size()) result.cells.push_back(requested[i]);
+    }
+    result.allocated_bytes = result.cells.capacity() * sizeof(CellId);
+    result.work = initial.work - budget.work;
+    return result;
+  } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
 }
+
 std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     const FileFunction& function, const FunctionContext& owner, analysis::SemanticBudget budget,
     const DerivedCaptureInput* captures, const DefaultBody* defaults,
@@ -316,6 +406,18 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         Require(site < states.site_order.size(), Error::kOrigin);
         return states.site_order[site];
       };
+      // A non-native explicit constructor has one successful binding per
+      // reachable path. Later writes of its proven super result preserve that
+      // identity. Other writes may only install the initial marker before
+      // any successful construction.
+      std::optional<InstructionRank> first_construction;
+      bool can_have_carrier = !result.native && result.form == DerivedConstructorForm::kExplicit;
+      if (can_have_carrier) for (const auto call : calls) {
+        step();
+        const auto at = rank(graph.ops[call.value]);
+        if (!at) { can_have_carrier = false; break; }
+        if (!first_construction || *at < *first_construction) first_construction = at;
+      }
       for (std::size_t c = 0; c < cells.cells.size(); ++c) {
         step(); const auto& cell = cells.cells[c];
         const auto* local = std::get_if<AllocatedCell>(&cell.storage);
@@ -332,7 +434,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           if (write != states.capture_writes.end() &&
               std::tuple(write->allocation.value, write->slot.value) == key) continue;
         }
-        bool stored = false, receiver = true;
+        bool stored = false, receiver = true, marker_writes = true;
         std::optional<InstructionRank> last_other;
         for (const auto& access : std::span(cells.accesses).subspan(cell.first, cell.count)) {
           step(); if (access.kind != CellAccessKind::kStore) continue;
@@ -343,9 +445,11 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
           const auto& use = graph.uses[op.first_use.value];
           Require(use.life == ValueLife::kLive && use.owner == decltype(use.owner){access.operation} &&
               use.role == OperandRole::kStoredValue && use.purpose == ReadPurpose::kOperand, Error::kOperand);
-          const bool actual_receiver = classify(use.operand) == State::kSuper;
+          const auto kind = classify(use.operand);
+          const bool actual_receiver = kind == State::kSuper;
           stored = true; receiver &= actual_receiver;
           if (!actual_receiver) {
+            marker_writes &= kind == State::kUndefined;
             if (!last_other || *last_other < *position) last_other = *position;
           }
         }
@@ -369,7 +473,13 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
               initialized = site; first_receiver = *position;
             }
           }
-          if (initialized) result.receiver_initializations.push_back({{static_cast<std::uint32_t>(c)}, *initialized});
+          if (initialized) {
+            const CellId id{static_cast<std::uint32_t>(c)};
+            const bool candidate = can_have_carrier && marker_writes &&
+                first_construction && *last_other < *first_construction && cell.observed &&
+                !FindRenewedCell(cells, id);
+            result.receiver_initializations.push_back({id, *initialized, candidate});
+          }
         }
       }
     }

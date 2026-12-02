@@ -21,6 +21,15 @@ inline std::optional<analysis::ValueId> InitializedReceiverCheckInput(
   if (value.life != analysis::ValueLife::kLive || !value.domain.IsLanguage()) return {};
   return *operand;
 }
+inline std::optional<analysis::OpId> CapturedReceiverLoad(
+    const analysis::ValueProgram& graph, analysis::ValueId value) {
+  const auto* result = std::get_if<analysis::OpResult>(&graph.values[value.value].origin);
+  if (!result || result->op.value >= graph.ops.size()) return {};
+  const auto& load = graph.ops[result->op.value];
+  if (load.life != analysis::ValueLife::kLive || load.result != value ||
+      !std::holds_alternative<analysis::ValueLexicalLoad>(load.operation)) return {};
+  return result->op;
+}
 // Pinned JSFunction::Construct allocates the base receiver before body entry.
 // Bind this premise to the entry SSA value, never an overwritten ABI slot.
 inline bool IsBaseReceiverEntry(CallableKind callable,

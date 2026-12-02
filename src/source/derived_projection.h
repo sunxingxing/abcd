@@ -15,6 +15,7 @@ struct DerivedCaptureInput {
 struct ReceiverInitialization {
   CellId cell;
   analysis::InstructionId store;
+  bool carrier_candidate = false;
   bool operator==(const ReceiverInitialization&) const = default;
 };
 enum class DerivedConstructorForm : std::uint8_t { kExplicit, kImplicit, kInvocationRest };
@@ -62,6 +63,16 @@ struct DerivedProtocolFailure {
     const FileFunction&, const FunctionContext&, analysis::SemanticBudget = {},
     const DerivedCaptureInput* captures = nullptr, const DefaultBody* defaults = nullptr,
     std::optional<analysis::DerivedConstructorError>* protocol_failure = nullptr);
+struct ReceiverPublications {
+  std::vector<CellId> cells;
+  std::size_t allocated_bytes = 0;
+  std::uint64_t work = 0;
+};
+// Check publication timing only for proved candidates with a capture that
+// may run early. All stored values were classified by ProjectDerivedConstructor.
+[[nodiscard]] std::variant<ReceiverPublications, DerivedProjectionError> ProveReceiverPublications(
+    const FileFunction&, const DerivedProjection&, std::span<const CellId>,
+    analysis::SemanticBudget = {});
 // Recheck against the current same-owner body/working graph before consuming a
 // cached projection. Revision equality alone is insufficient: IDs and complete
 // guard coverage must match a fresh protocol proof.

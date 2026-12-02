@@ -111,6 +111,9 @@ struct ExpressionConstants {
   std::shared_ptr<const ClassInnerScopeProof> sendable_class_scope;
   std::u16string_view sendable_class_name;
   const DefaultBody* derived_defaults = nullptr;
+  // The family proved the receiver carrier across the actual arrow creation.
+  // These original throwing checks keep their own source execution event.
+  std::span<const analysis::OpId> lexical_receiver_checks;
 };
 }  // namespace abcd::source
 #endif

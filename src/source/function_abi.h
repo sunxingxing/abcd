@@ -32,21 +32,23 @@ struct ConstructedAbi {
 // establish body correspondence and the parameter-environment contract.
 // Explicit capture symbols are free bindings, not ABI parameters. This census
 // does not discharge their enclosing-owner or creation-site obligations.
-// An arrow cannot observe a dynamic receiver entry or an owner-local ThisExpr;
-// lexical receiver recovery requires a separate explicit capture binding.
+// An arrow cannot observe a dynamic receiver entry. Its lexical this reads
+// must correspond to the verified enclosing receiver's original checks.
 // When supplied, use the same normal evaluation whose tree correspondence the
 // caller just verified. Elided operations and aliases do not read the frame.
 [[nodiscard]] std::variant<ConstructedAbi, FunctionAbiError> BuildFunctionAbi(
     const analysis::ValueProgram& graph, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length,
     analysis::SemanticBudget budget = {}, const RestAbiInput* rest = nullptr,
-    const EvaluationPlan* verified_normal = nullptr);
+    const EvaluationPlan* verified_normal = nullptr,
+    std::span<const analysis::OpId> lexical_receiver_checks = {});
 // Same census with a freshly checked phased source projection. Elisions/aliases
 // suppress their own reads; retained uses count their canonical entry identity.
 // Phi/catch inputs are retained, not inferred from generated names or text.
 [[nodiscard]] std::variant<ConstructedAbi, FunctionAbiError> BuildPhasedFunctionAbi(
     const analysis::ValueProgram& graph, const EvaluationPlan& evaluation, const FunctionTree& tree,
     const abc::FrameLayout& frame, std::uint32_t length,
-    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* = nullptr, const RestAbiInput* rest = nullptr);
+    analysis::SemanticBudget budget = {}, const ForOfEvaluationInput* = nullptr, const RestAbiInput* rest = nullptr,
+    std::span<const analysis::OpId> lexical_receiver_checks = {});
 }  // namespace abcd::source
 #endif
