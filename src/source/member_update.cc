@@ -589,7 +589,10 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     for (const auto& update : out.updates) {
       budget.Step();
       active[update.call.value] = 1;
-      out.reference_moves[update.callee.value] = g.ops[update.call.value].first_use;
+      // A selection between GetValue and Call needs its checked branch
+      // interval. Only the straight-line sequence owns a move here.
+      if (sequence.Before(update.callee, update.call))
+        out.reference_moves[update.callee.value] = g.ops[update.call.value].first_use;
     }
     // The eager forest identifies the actual use to move. Only values first
     // produced between this callee and invocation participate. The common

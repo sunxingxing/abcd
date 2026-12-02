@@ -1113,6 +1113,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       BuildPredicateSnapshots(graph, plan, snapshot_budget);
       admit(snapshot_budget.Bytes(), 1); step(snapshot_budget.Work());
     }
+    if (flow == EvaluationFlow::kNormal) {
+      // Selection intervals consume the original Set as the value-producing
+      // argument. Publish its member-update certificate before planning them.
+      TreeCheckBudget members({bytes, work});
+      BuildMemberUpdates(graph, plan, members);
+      admit(members.Bytes(), 1); step(members.Work());
+    }
     const ClosedPureOperands closed_operands{visible, pinned};
     if (flow == EvaluationFlow::kNormal && plan.phis) {
       TreeCheckBudget logical_budget({bytes, work});
@@ -1188,7 +1195,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       bytes += phased_dominators.Bytes();
       phased_dominators = {};
     }
-    if(flow==EvaluationFlow::kNormal){TreeCheckBudget members({bytes,work});BuildMemberUpdates(graph,plan,members);admit(members.Bytes(),1);step(members.Work());}
     const auto normalized = BuildIntegerNaNs(graph, plan, {bytes, work});
     if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
     const auto normalization_cost = std::get<IntegerNaNCost>(normalized);
