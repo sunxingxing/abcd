@@ -336,6 +336,10 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressions(
       const auto& op = graph.ops[i];
       const auto end = corridors.EffectsBefore(id);
       intervals[i] = corridors.Interval(id);
+      if (plan.operations[i].kind == EvaluationKind::kCellUpdate) {
+        Require(!composed.empty() && composed[i] == kComposedCellPostfixMember, Error::kOwnership);
+        continue;
+      }
       if (in_composition(i) || MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)}) || IsArrayInitialization(plan, {static_cast<std::uint32_t>(i)}) ||
           NestedLiteralUse(plan, id) || !Inputs(op, BeforeLogicalFusion(graph, plan, i))) continue;
       const auto shape = DescribeEvaluation(op.operation);

@@ -202,6 +202,10 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       if (graph.ops[owner->value].life != ValueLife::kLive ||
           kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure || kind == EvaluationKind::kCellGuard ||
           kind == EvaluationKind::kReceiverGuard || kind == EvaluationKind::kPostfixUpdate) continue;
+      // Ignore the intrinsic arithmetic read of the old value. The exact
+      // write remains indexed so replay can prove its single canonical use.
+      if (kind == EvaluationKind::kCellUpdate &&
+          !std::holds_alternative<ValueLexicalStore>(graph.ops[owner->value].operation)) continue;
       // Only the independently paired guard dependency is absorbed. Catch
       // snapshots and every other canonical use still prevent duplication.
       if (kind == EvaluationKind::kModuleGuard && !module_peers_.empty() &&

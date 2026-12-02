@@ -724,12 +724,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         continue;
       }
       if (placement.kind == EvaluationKind::kCellUpdate) {
-        // Re-derived: the conversion's native `x++` reads, converts and stores.
-        const auto cell = CellPostfixOwning(graph, plan, analysis::OpId{static_cast<std::uint32_t>(i)});
-        Require(flow == EvaluationFlow::kNormal && cell && !placement.consumer && !placement.temporary &&
-            plan.operations[cell->load.value].kind == EvaluationKind::kCellUpdate &&
-            plan.operations[cell->store.value].kind == EvaluationKind::kCellUpdate &&
-            plan.operations[cell->conversion.value].kind == EvaluationKind::kInline, Error::kOwnership);
+        Require(!placement.temporary, Error::kOwnership);
+        if (flow == EvaluationFlow::kNormal) {
+          const auto cell = CellPostfixOwning(graph, plan, id);
+          Require(!placement.consumer && cell && plan.operations[cell->load.value].kind == EvaluationKind::kCellUpdate &&
+              plan.operations[cell->store.value].kind == EvaluationKind::kCellUpdate &&
+              plan.operations[cell->conversion.value].kind == EvaluationKind::kInline, Error::kOwnership);
+        }
         visits[i] = EvaluationVisit::kDone;
         continue;
       }
@@ -973,8 +974,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               // that inline expression; the expression has already completed.
               // Only the native update's own conversion reads its absorbed load.
               if (placement.kind == EvaluationKind::kCellUpdate) {
-                const auto cell = CellPostfixOwning(graph, plan, *result);
-                Require(cell && cell->load == *result && cell->conversion == frame.op, Error::kOwnership);
+                const auto cell = AbsorbedCellPostfix(graph, plan, frame.op);
+                Require(cell && cell->load == *result, Error::kOwnership);
                 continue;
               }
               if (placement.kind == EvaluationKind::kPostfixUpdate) {

@@ -56,6 +56,7 @@ void ComposeCheckedCalls(const analysis::ValueProgram&, EvaluationPlan&, TreeChe
 // Independently re-proves every listed composition. Returns an OpId-indexed
 // mask of operations owned by a composed tree (roots and inline members); the
 // ordinary corridor equations do not apply to them. Throws EvaluationError.
+inline constexpr std::uint8_t kComposedCellPostfixMember = 2;
 [[nodiscard]] std::vector<std::uint8_t> VerifyPhaseCompositions(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, TreeCheckBudget& budget);
 }  // namespace abcd::source

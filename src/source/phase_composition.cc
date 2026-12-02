@@ -46,6 +46,17 @@ struct PendingCheckedArguments {
   std::vector<OpId> earlier;
 };
 struct NativeLiteralField { OpId allocation, last; };
+void MarkCellPostfixMembers(const ValueProgram& graph, const EvaluationPlan& plan, OpId carrier,
+    std::span<std::uint8_t> coverage, TreeCheckBudget& budget, bool allow_overlap = false) {
+  const auto cell = AbsorbedCellPostfix(graph, plan, carrier);
+  if (!cell) return;
+  for (const auto part : {cell->load, cell->update, cell->store}) {
+    budget.Step();
+    Require((!coverage[part.value] || (allow_overlap && coverage[part.value] == kComposedCellPostfixMember)) &&
+        (part == cell->update || !plan.operations[part.value].consumer));
+    coverage[part.value] = kComposedCellPostfixMember;
+  }
+}
 template <class T>
 std::size_t Storage(const std::vector<T>& values) {
   return values.capacity() * sizeof(T);
@@ -239,6 +250,38 @@ class Composition {
         thrower_[consumer.value] = guard;
       }
       last_[consumer.value] = guard; begin_[consumer.value] = preceding.after;
+      return true;
+    }
+    if (const auto cell = AbsorbedCellPostfix(graph_, plan_, consumer)) {
+      const auto loaded = *graph_.ops[cell->load.value].result;
+      const auto updated = *graph_.ops[cell->update.value].result;
+      const auto old_use = corridors_.UniqueUse(*op.result);
+      if (corridors_.UniqueUse(loaded) != op.first_use ||
+          corridors_.UniqueUse(updated) != graph_.ops[cell->store.value].first_use || !old_use) return fail();
+      // An atom accepted as its own root would no longer prove that its
+      // one old-value observation follows the original write-back.
+      if (mode == Mode::kVerify && (Placement(consumer).kind != EvaluationKind::kInline ||
+          Placement(consumer).consumer != old_use)) return fail();
+      const auto precedes = [&](OpId first, OpId next) {
+        const auto& part = graph_.ops[next.value];
+        const auto stop = Next({part.block, part.order});
+        return stop.kind == Stop::Kind::kEvent && stop.op == first;
+      };
+      if (!precedes(cell->load, cell->conversion) || !precedes(cell->conversion, cell->update) ||
+          !precedes(cell->update, cell->store)) return fail();
+      std::optional<OpId> throwing;
+      for (const auto part : {cell->load, cell->conversion, cell->update, cell->store}) {
+        budget_.Step();
+        if (!EvaluationMayThrow(graph_, plan_, part)) continue;
+        if (corridors_.NeedsLocalStage(part) || (throwing && !corridors_.SameCatch(*throwing, part))) return fail();
+        throwing = part;
+      }
+      if (!transitive_ && throwing && !may_throw) return fail();
+      const auto& load = graph_.ops[cell->load.value];
+      valid_[consumer.value] = events_[consumer.value] = selection_[consumer.value] = 1;
+      begin_[consumer.value] = {load.block, load.order};
+      last_[consumer.value] = cell->store;
+      if (transitive_) thrower_[consumer.value] = throwing;
       return true;
     }
     if (const auto* mutation=MemberUpdateAt(plan_,consumer)) {
@@ -568,7 +611,7 @@ class Composition {
       budget_.Step();
       auto& frame = stack_.back();
       const auto& op = graph_.ops[frame.op.value];
-      if (MemberUpdateAt(plan_,frame.op)) frame.ordinal=op.use_count;
+      if (MemberUpdateAt(plan_,frame.op) || AbsorbedCellPostfix(graph_, plan_, frame.op)) frame.ordinal=op.use_count;
       if (frame.ordinal == op.use_count) {
         Require(nodes_.size() < nodes_.capacity()); nodes_.push_back(frame.op); stack_.pop_back();
         continue;
@@ -809,7 +852,7 @@ class Composition {
     while (!stack_.empty()) {
       budget_.Step(); const auto node = stack_.back().op; stack_.pop_back();
       const auto& op = graph_.ops[node.value];
-      if(MemberUpdateAt(plan_,node))continue;
+      if(MemberUpdateAt(plan_,node) || AbsorbedCellPostfix(graph_, plan_, node))continue;
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
         budget_.Step(); const UseId use{op.first_use.value + ordinal};
         const auto link = Edge(node, use, false);
@@ -840,7 +883,7 @@ class Composition {
         }
       }
       const auto& op = graph_.ops[node.value];
-      if(MemberUpdateAt(plan_,node))continue;
+      if(MemberUpdateAt(plan_,node) || AbsorbedCellPostfix(graph_, plan_, node))continue;
       for (std::uint32_t ordinal = 0; ordinal < op.use_count; ++ordinal) {
         budget_.Step(); const auto link = Edge(node, UseId{op.first_use.value + ordinal}, false);
         if (!link.producer) continue;
@@ -1348,6 +1391,7 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph
     budget.Step(); Require(!i || proposal.roots[i - 1] < proposal.roots[i]);
     for (const auto op : proof.Verify(proposal.roots[i])) {
       budget.Step(); Require(!covered[op.value]); covered[op.value] = 1;
+      MarkCellPostfixMembers(graph, plan, op, covered, budget);
     }
   }
   for (const auto& operand : proposal.operands) { budget.Step(); Require(covered[operand.producer.value]); }
@@ -1669,6 +1713,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     proof.ReplayReferences(reuse);
     for (const auto node : proof.Verify(root, observations, cut, reference_proof(root))) {
       budget.Step(); Require(!mask[node.value]); mask[node.value] = 1;
+      MarkCellPostfixMembers(graph, plan, node, mask, budget);
     }
   }
   Require(replay == plan.phase_reference_replays.end());
@@ -1691,7 +1736,11 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       for (const auto node : checked.Verify(root, observations, cut, reference_proof(root))) {
         budget.Step();
         const auto enclosing = node.value < plan.literal_fields.members.size() ? plan.literal_fields.members[node.value] : std::nullopt;
-        Require(!mask[node.value] || covered(node) || (enclosing && mask[enclosing->value])); mask[node.value] = 1;
+        const bool overlap = mask[node.value] != 0;
+        Require(!overlap || (mask[node.value] != kComposedCellPostfixMember &&
+            (covered(node) || (enclosing && mask[enclosing->value]))));
+        mask[node.value] = 1;
+        MarkCellPostfixMembers(graph, plan, node, mask, budget, overlap);
         if (GuardedInput(plan, node)) {
           const auto guard = *GuardedPeer(plan, node);
           Require(!mask[guard.value] || covered(guard) ||
@@ -1711,7 +1760,11 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     if (plan.operations[pair.read.value].kind == EvaluationKind::kInline) Require(mask[pair.read.value] && mask[pair.guard.value]);
   }
   const auto saved = VerifyResultSavedEvaluation(graph, plan, budget);
-  if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) { budget.Step(); mask[i] |= saved[i]; }
+  if (!saved.empty()) for (std::size_t i = 0; i < mask.size(); ++i) {
+    budget.Step();
+    Require(!mask[i] || !saved[i] || mask[i] == saved[i]);
+    mask[i] |= saved[i];
+  }
   return mask;
 }
 }  // namespace abcd::source

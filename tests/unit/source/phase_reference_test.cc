@@ -15,7 +15,9 @@ enum class Corridor {
   kPure, kEffect, kJump, kBranch, kChangedCatch, kStableCatch, kWrongReceiver, kDuplicate,
   kArgument, kArguments, kReversedArguments, kHandlerChange, kTypeofArgument,
   kClosure, kClosureEnvironment, kClosureHandler, kPureResult, kClosurePureResult,
-  kLiteral, kNestedLiteral, kLiteralArguments, kLiteralReversed, kLiteralHandler, kLexical, kLexicalGuard, kLexicalWrite
+  kLiteral, kNestedLiteral, kLiteralArguments, kLiteralReversed, kLiteralHandler,
+  kLexical, kLexicalGuard, kLexicalWrite, kCellPostfix, kCellPostfixEarlyUse,
+  kCellPostfixRepeatedUse, kCellPostfixCatchSnapshot
 };
 std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor = Corridor::kPure,
                   bool computed = false, bool global = false) {
@@ -39,17 +41,47 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     bytes.insert(bytes.begin() + 3, {op(abc::Opcode::kTRYLDGLOBALBYNAME_IMM8_ID16), 0, 0, 0,
         op(abc::Opcode::kSTA_V8), kParameter});
   }
-  const bool lexical = corridor == Corridor::kLexical || corridor == Corridor::kLexicalGuard || corridor == Corridor::kLexicalWrite;
+  const bool cell_postfix = corridor == Corridor::kCellPostfix || corridor == Corridor::kCellPostfixEarlyUse ||
+      corridor == Corridor::kCellPostfixRepeatedUse || corridor == Corridor::kCellPostfixCatchSnapshot;
+  const bool lexical = corridor == Corridor::kLexical || corridor == Corridor::kLexicalGuard ||
+      corridor == Corridor::kLexicalWrite || cell_postfix;
   std::uint32_t try_begin = 0;
   if (lexical) {
     const std::vector<std::uint8_t> prelude{op(abc::Opcode::kNEWLEXENV_IMM8), 1,
         op(abc::Opcode::kLDA_V8), kParameter, op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0};
     try_begin = static_cast<std::uint32_t>(prelude.size());
     bytes.insert(bytes.begin(), prelude.begin(), prelude.end());
+    if (corridor == Corridor::kCellPostfixCatchSnapshot) {
+      const std::vector<std::uint8_t> save{op(abc::Opcode::kMOV_V8_V8), kSecondArgument, kParameter};
+      bytes.insert(bytes.begin() + try_begin, save.begin(), save.end());
+      try_begin += save.size();
+    }
   }
   for (std::uint32_t i = 0; i < count; ++i)
     bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), kArgument, kArgument});
   switch (corridor) {
+    case Corridor::kCellPostfix: case Corridor::kCellPostfixEarlyUse:
+    case Corridor::kCellPostfixRepeatedUse: case Corridor::kCellPostfixCatchSnapshot:
+      bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0,
+          op(abc::Opcode::kTONUMERIC_IMM8), 0, op(abc::Opcode::kSTA_V8), kArgument});
+      if (corridor == Corridor::kCellPostfixCatchSnapshot) {
+        // Both throws use the same handler, but the normal continuation of
+        // ToNumeric changes the register that the handler reads.
+        bytes.insert(bytes.end(), {op(abc::Opcode::kLDFALSE), op(abc::Opcode::kSTA_V8), kSecondArgument,
+            op(abc::Opcode::kLDA_V8), kArgument});
+      }
+      bytes.insert(bytes.end(), {op(abc::Opcode::kINC_IMM8), 0});
+      if (corridor == Corridor::kCellPostfixEarlyUse) {
+        // Observe the already converted old value while the lexical cell
+        // still contains the original object, before the write-back.
+        bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSecondArgument,
+            op(abc::Opcode::kLDA_V8), kCallee,
+            op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0, kParameter, kArgument,
+            op(abc::Opcode::kSTA_V8), kCallee,
+            op(abc::Opcode::kLDA_V8), kSecondArgument});
+      }
+      bytes.insert(bytes.end(), {op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
+      break;
     case Corridor::kLexical: case Corridor::kLexicalGuard: case Corridor::kLexicalWrite:
       bytes.insert(bytes.end(), {op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0});
       if (corridor == Corridor::kLexicalGuard) {
@@ -123,12 +155,16 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     case Corridor::kHandlerChange: case Corridor::kPureResult: break;
   }
   const auto before_call = static_cast<std::uint32_t>(bytes.size());
-  if (corridor == Corridor::kArguments || corridor == Corridor::kReversedArguments ||
-      corridor == Corridor::kLiteralArguments || corridor == Corridor::kLiteralReversed) {
+  if (corridor == Corridor::kCellPostfixEarlyUse) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee, op(abc::Opcode::kRETURN)});
+  } else if (corridor == Corridor::kArguments || corridor == Corridor::kReversedArguments ||
+      corridor == Corridor::kLiteralArguments || corridor == Corridor::kLiteralReversed ||
+      corridor == Corridor::kCellPostfixRepeatedUse) {
     const bool reversed = corridor == Corridor::kReversedArguments || corridor == Corridor::kLiteralReversed;
     bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee,
         op(abc::Opcode::kCALLTHIS2_IMM8_V8_V8_V8), 0, kParameter,
-        reversed ? kSecondArgument : kArgument, reversed ? kArgument : kSecondArgument,
+        reversed ? kSecondArgument : kArgument,
+        reversed || corridor == Corridor::kCellPostfixRepeatedUse ? kArgument : kSecondArgument,
         op(abc::Opcode::kRETURN)});
   } else bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kCallee,
       op(abc::Opcode::kCALLTHIS1_IMM8_V8_V8), 0,
@@ -141,8 +177,10 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     bytes.push_back(op(abc::Opcode::kRETURN));
   }
   const auto handler_pc = static_cast<std::uint32_t>(bytes.size());
-  const bool snapshot = corridor == Corridor::kChangedCatch || corridor == Corridor::kStableCatch;
-  if (snapshot) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kArgument});
+  const bool snapshot = corridor == Corridor::kChangedCatch || corridor == Corridor::kStableCatch ||
+      corridor == Corridor::kCellPostfixCatchSnapshot;
+  if (snapshot) bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8),
+      corridor == Corridor::kCellPostfixCatchSnapshot ? kSecondArgument : kArgument});
   bytes.push_back(op(abc::Opcode::kRETURN));
   auto body = test::Body(bytes);
   abc::TryRegion region; region.offset = {try_begin}; region.length = handler_pc - try_begin; region.handler_count = 1;
@@ -166,7 +204,9 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
   if (lexical) loads = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env)).loads;
   IdfQuota value_work{kDefaultSemanticWork};
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow, ssa, entries,
-      value_work, {}, PendingExceptionValues::kLanguage, loads));
+      value_work, {}, PendingExceptionValues::kLanguage, loads, {},
+      cell_postfix ? CallResultValues::kLanguage : CallResultValues::kUnknown, FrameReceiver::kUnknown,
+      cell_postfix ? kSourceArithmetic : ArithmeticSemantics::kPinnedRuntime));
   const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
@@ -183,12 +223,14 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     if (std::holds_alternative<ValueFunctionCreation>(graph.ops[i].operation))
       functions.push_back({OpId{static_cast<std::uint32_t>(i)}, FunctionOwnerId{1}, {}});
   const auto evaluation = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, {}, IncomingCells::kReject, functions));
-  const bool accepted = (lexical && corridor != Corridor::kLexicalWrite) || corridor == Corridor::kPure || corridor == Corridor::kEffect || corridor == Corridor::kStableCatch ||
+  const bool accepted = (lexical && !cell_postfix && corridor != Corridor::kLexicalWrite) ||
+      corridor == Corridor::kCellPostfix || corridor == Corridor::kPure || corridor == Corridor::kEffect || corridor == Corridor::kStableCatch ||
       corridor == Corridor::kArgument || corridor == Corridor::kArguments || corridor == Corridor::kTypeofArgument ||
       corridor == Corridor::kClosure || pure_result || corridor == Corridor::kLiteral ||
       corridor == Corridor::kNestedLiteral || corridor == Corridor::kLiteralArguments;
   const bool fused = accepted || corridor == Corridor::kWrongReceiver;
-  test::Check((evaluation.operations[kProperty.value].kind == EvaluationKind::kInline) == fused);
+  if (!cell_postfix || accepted)
+    test::Check((evaluation.operations[kProperty.value].kind == EvaluationKind::kInline) == fused);
   if (corridor == Corridor::kEffect) {
     const auto& prefixes = evaluation.argument_prefixes;
     test::Check(prefixes.roots.size() == 1);
@@ -203,7 +245,48 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
     test::Check((evaluation.operations[function.creation.value].kind == EvaluationKind::kInline) == accepted);
   test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
   const auto calls = BuildPhasedCallPlan(graph, evaluation);
-  test::Check(std::holds_alternative<CallPlan>(calls) == accepted);
+  if (!cell_postfix || accepted) test::Check(std::holds_alternative<CallPlan>(calls) == accepted);
+  if (cell_postfix) {
+    std::optional<CellPostfix> native;
+    for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+      if (const auto cell = AbsorbedCellPostfix(graph, evaluation, OpId{i})) {
+        test::Check(!native);
+        native = cell;
+      }
+    }
+    test::Check(native.has_value() == accepted);
+    if (native) {
+      auto extra = evaluation;
+      extra.operations[kProperty.value] = {EvaluationKind::kCellUpdate, {}, {}};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, extra)));
+      auto missing = evaluation;
+      missing.operations[native->store.value] = {EvaluationKind::kRoot, {}, {}};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, missing)));
+      auto wrong = evaluation;
+      wrong.operations[native->update.value].consumer = graph.ops[native->conversion.value].first_use;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, wrong)));
+      auto root = evaluation;
+      root.operations[native->conversion.value] = {EvaluationKind::kRoot, {}, {}};
+      root.phase_compositions = {native->conversion};
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(graph, root, {})));
+
+      // Replay cannot move constituent exceptions to a different handler.
+      // Corrupt just its dispatch certificate after import to exercise the
+      // expression verifier without relying on the input decoder to refuse.
+      auto different_catch = graph;
+      const auto exit = [&](OpId operation) {
+        return std::find_if(different_catch.exceptional_exits.begin(), different_catch.exceptional_exits.end(),
+            [&](const auto& event) { return event.op == operation; });
+      };
+      const auto conversion = exit(native->conversion);
+      const auto update = exit(native->update);
+      test::Check(conversion != different_catch.exceptional_exits.end() &&
+          update != different_catch.exceptional_exits.end());
+      test::Check(conversion->handler && conversion->handler == update->handler);
+      update->handler.reset();
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhaseExpressions(different_catch, evaluation, {})));
+    }
+  }
   if (corridor == Corridor::kWrongReceiver)
     test::Check(std::get<CallPlanFailure>(calls) == CallPlanError::kReceiver);
   const auto checked = std::get<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation));
@@ -213,9 +296,14 @@ std::uint64_t Run(std::uint32_t count, abc::ProfileId profile, Corridor corridor
       graph, evaluation, {SemanticBudget{}.bytes, checked - 1})) == EvaluationError::kWorkLimit);
   test::Check(std::holds_alternative<EvaluationPlan>(BuildPhasedEvaluationPlan(
       graph, {SemanticBudget{}.bytes, evaluation.work}, IncomingCells::kReject, functions)));
-  test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(
-      graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject, functions)) == EvaluationError::kWorkLimit);
+  // A rejected compound candidate can reach a different existing fallback
+  // under a smaller construction budget. Replay of one sealed plan has the
+  // exact cutoff asserted above.
+  if (!cell_postfix || accepted)
+    test::Check(std::get<EvaluationFailure>(BuildPhasedEvaluationPlan(
+        graph, {SemanticBudget{}.bytes, evaluation.work - 1}, IncomingCells::kReject, functions)) == EvaluationError::kWorkLimit);
   test::Check(std::get<EvaluationFailure>(VerifyPhaseExpressions(graph, evaluation, {0})) == EvaluationError::kResourceLimit);
+  if (cell_postfix) return evaluation.work + std::get<PhaseEvaluationCost>(VerifyPhaseExpressions(graph, evaluation, {})).work;
   if (!fused) {
     auto forged = evaluation;
     const auto call = snapshot ? graph.ops.size() - 4 : graph.ops.size() - 3;
@@ -448,6 +536,21 @@ void CatchBindingThroughSelection(abc::ProfileId profile, bool changed, bool com
 }
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view{argv[1]} == "--cell-postfix") {
+    for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
+                              abc::ProfileId::kDynamic1301}) {
+      for (const auto postfix : {Corridor::kCellPostfixEarlyUse, Corridor::kCellPostfixRepeatedUse,
+          Corridor::kCellPostfixCatchSnapshot}) Run(1, profile, postfix);
+      std::uint64_t previous = 0;
+      for (const auto count : {1U, 2U, 200U, 201U, 402U}) {
+        const auto work = Run(count, profile, Corridor::kCellPostfix);
+        if (count == 201) test::Check(work < 2 * previous);
+        if (count == 402) test::Check(work < 3 * previous);
+        previous = work;
+      }
+    }
+    return 0;
+  }
   if (argc == 2 && std::string_view{argv[1]} == "--catch-snapshots") {
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206,
                                abc::ProfileId::kDynamic1301}) {

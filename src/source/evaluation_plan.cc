@@ -710,24 +710,62 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (!unset(i) || skipped(inc)) continue;
       if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
           unary && unary->op == analysis::UnaryOperator::kToNumeric) {
-        if (flow != EvaluationFlow::kNormal) continue; // Captured-cell composition is a separate proof.
         // `o.m(x++)` on a captured binding: the conversion becomes native
         // `x++`; its old value keeps exactly one later consumer.
-        const auto cell = CellPostfixAt(graph, plan, inc);
+        std::optional<analysis::UseId> write;
+        if (numeric_order) {
+          if (i >= plan.numeric_successors.size() || !plan.numeric_successors[i]) continue;
+          const auto updated = *graph.ops[plan.numeric_successors[i]->value].result;
+          write = readers[updated.value];
+          if (!write || next_reader[write->value]) continue;
+        }
+        const auto cell = CellPostfixAt(graph, plan, inc, write);
         if (!cell || !unset(cell->load.value) || !unset(cell->update.value) || !unset(cell->store.value) ||
             skipped(cell->load) || skipped(cell->update) || skipped(cell->store)) continue;
+        if (numeric_order) {
+          const auto loaded = *graph.ops[cell->load.value].result;
+          std::optional<analysis::UseId> visible_load;
+          for (auto at = readers[loaded.value]; at; at = next_reader[at->value]) {
+            step();
+            const auto* owner = std::get_if<analysis::OpId>(&graph.uses[at->value].owner);
+            if (owner && plan.operations[owner->value].kind == EvaluationKind::kCellGuard) continue;
+            if (visible_load || *at != graph.ops[i].first_use) { visible_load.reset(); break; }
+            visible_load = *at;
+          }
+          if (!visible_load) continue;
+          const auto& order = *numeric_order;
+          const auto must_follow = [&](analysis::OpId a, analysis::OpId b) {
+            // Contract only events whose existing ownership proof discards
+            // their source effect. Both original effect directions must
+            // agree at each step, including through a protected corridor.
+            while (const auto next = order->after[a.value]) {
+              step();
+              if (order->before[next->value] != EffectPredecessor{a}) return false;
+              if (*next == b) return true;
+              const auto kind = plan.operations[next->value].kind;
+              if (kind != EvaluationKind::kCellGuard && kind != EvaluationKind::kElidedPure) return false;
+              a = *next;
+            }
+            return false;
+          };
+          if (!must_follow(cell->load, cell->conversion) || !must_follow(cell->conversion, cell->update) ||
+              !must_follow(cell->update, cell->store)) continue;
+        }
         std::size_t others = 0; bool later = true;
         for (auto at = readers[graph.ops[i].result->value]; at; at = next_reader[at->value]) {
           step(); const auto& use = graph.uses[at->value];
           const auto* owner = std::get_if<analysis::OpId>(&use.owner);
           if (owner && *owner == cell->update) continue;
           ++others;
-          later &= owner && graph.ops[owner->value].block == graph.ops[i].block &&
-              graph.ops[owner->value].order > graph.ops[cell->store.value].order;
+          later &= owner && (numeric_order ? numeric_order->Before(graph, cell->store,
+              graph.ops[owner->value].block, graph.ops[owner->value].order) :
+              graph.ops[owner->value].block == graph.ops[i].block &&
+              graph.ops[owner->value].order > graph.ops[cell->store.value].order);
         }
         if (others != 1 || !later) continue;
         for (const auto part : {cell->load, cell->update, cell->store})
           plan.operations[part.value] = {EvaluationKind::kCellUpdate, {}, {}};
+        plan.operations[cell->update.value].consumer = write;
         if (postfix_marked) *postfix_marked = true;
         continue;
       }
