@@ -59,8 +59,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
         (std::holds_alternative<ValueRestArguments>(op.operation) ||
          std::holds_alternative<ValueArgumentSnapshot>(op.operation))) return Error::kParameter;
     needs_self |= op.life == ValueLife::kLive && std::holds_alternative<ValueFrameFunction>(op.operation);
-    const auto kind = evaluation.operations[static_cast<std::size_t>(&op - graph.ops.data())].kind;
-    update_count += op.life == ValueLife::kLive && kind != EvaluationKind::kElidedPure && kind != EvaluationKind::kArrayCursor && kind != EvaluationKind::kPostfixUpdate && kind != EvaluationKind::kCellUpdate && !MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(&op-graph.ops.data())}) && NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(&op-graph.ops.data())});
+    update_count += NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(&op - graph.ops.data())});
   }
   const std::size_t hole_count = NeedsHoleToken(evaluation) ? 1 : 0;
   const auto cell_count = evaluation.cells ? evaluation.cells->cells.cells.size() : 0;
@@ -304,9 +303,7 @@ std::variant<BindingPlan, BindingError> BuildBindings(
       if (!work) return Error::kWorkLimit;
       --work;
       const auto& op = graph.ops[i];
-      if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kElidedPure || evaluation.operations[i].kind == EvaluationKind::kArrayCursor ||
-          evaluation.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation.operations[i].kind == EvaluationKind::kCellUpdate ||
-          (MemberUpdateIntrinsic(evaluation,{static_cast<std::uint32_t>(i)}) || !NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}))) continue;
+      if (!NumericScratch(graph, evaluation, OpId{static_cast<std::uint32_t>(i)})) continue;
       // The producer's private result is unavailable until its Commit. Its
       // own snapshot can stage conversion without exposing input/phi/cell
       // storage; the outer publication still stores the exact returned value
