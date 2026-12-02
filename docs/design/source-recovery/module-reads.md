@@ -197,6 +197,17 @@ lexical environment and a Sendable module, and its body contains no store
 to either slot. This leaves the host entry order as a separate obligation.
 See the [writer census](../../../artifacts/decompile/f1568-tdz/support-slot-writes.tsv).
 
+When initialization order is open, retain both possible slot states. The
+Hole arm must keep the original consumer and its completion, including which
+instruction throws and which handler receives it. The initialized arm keeps
+the live language value. A complete source projection must reproduce both
+arms or prove that any removed arm is unreachable. Partial output may keep
+independently verified regions and mark the read and any dependent effects,
+control exits, and handlers as gaps. A later statement reached only after the
+unresolved operation completes does not become an unconditional statement.
+An initialized-only analysis can expose downstream failures under an explicit
+premise. Its result does not certify unconditional source publication.
+
 The mutable result records working revisions and lives under `FileFunction`'s
 file/method/record identity. It cannot be reused after graph mutation or passed
 to the printer as a certificate. Standalone resolver callers must establish
