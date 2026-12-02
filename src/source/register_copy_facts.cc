@@ -274,30 +274,10 @@ std::optional<RegisterSsa> AsyncStateSsa(const abc::MethodBody& body, abc::Profi
       unreachable[i] = !reached[Before(i).value];
     }
   }
-  // RegisterSsa consumes a topology with one effect per event. Its ordinary
-  // edge kind carries only successor identity here; RawEventGraph established
-  // both resume and exception semantics, including the fresh catch accumulator.
-  std::pmr::vector<RegisterSite> sites(nodes.size(), arena.Resource());
-  NormalFlow topology;
-  if (nodes.size() > arena.Available() / sizeof(FlowBlock)) throw std::bad_alloc{};
-  topology.blocks.resize(nodes.size());
-  arena.Retain(topology.blocks.capacity() * sizeof(FlowBlock));
-  for (std::uint32_t i = 0; i < nodes.size(); ++i) {
-    MethodTiming::Poll();
-    const auto& node = nodes[i];
-    const auto pc = graph.Pc(i);
-    sites[i] = {pc, node.registers};
-    auto& block = topology.blocks[i];
-    if (node.count > block.successors.size()) return {};
-    block.begin = block.end = pc;
-    block.first_instruction = i;
-    block.instruction_count = 1;
-    block.successor_count = node.count;
-    for (std::size_t e = 0; e < node.count; ++e)
-      block.successors[e] = {{node.next[e]}, FlowEdgeKind::kTaken};
-  }
+  // The raw graph already owns every phase effect and successor ordinal.
+  // Its catch and resume entries keep their different accumulator effects.
   IdfQuota work{arena.RemainingWork()};
-  auto built = RegisterSsa::BuildSites(sites, topology, frame.registers, work, {arena.Available()});
+  auto built = RegisterSsa::BuildRawEvents(graph, frame.registers, work, {arena.Available()});
   MethodTiming::Checkpoint();
   if (auto* ssa = std::get_if<RegisterSsa>(&built)) return std::move(*ssa);
   const auto exhausted = std::visit([](const auto& error) {

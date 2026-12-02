@@ -4,8 +4,14 @@
 #include <stdexcept>
 
 #include "register_ssa_builder.h"
+#include "dominator_builder.h"
 
 namespace abcd::analysis {
+DominatorResult detail::RegisterFlow::RawDominators(BlockId entry, IdfBudget budget) const {
+  try { return detail::DominatorBuilder(*this, entry, {budget.bytes}).Build(); }
+  catch (DominatorError error) { return error; }
+  catch (const std::bad_alloc&) { return DominatorError::kResourceLimit; }
+}
 std::span<const SsaRead> RegisterSsa::Reads(InstructionId instruction) const {
   if (!reads_) return {};
   const std::span<const SsaRead> all{reads_.get(), read_count_};
@@ -140,6 +146,11 @@ std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError
 RegisterSsa::BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
     std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget) {
   return BuildImpl(nullptr, detail::RegisterFlow{graph, site_offsets}, frame_size, quota, budget, {}, sites);
+}
+std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
+RegisterSsa::BuildRawEvents(const RawEventGraph& graph, std::uint64_t frame_size, IdfQuota& quota,
+                            IdfBudget budget) {
+  return BuildImpl(nullptr, detail::RegisterFlow{graph}, frame_size, quota, budget, {}, {});
 }
 std::variant<RegisterSsa, RegisterUseFailure, IdfError, DominatorError, SsaError>
 RegisterSsa::BuildImpl(const abc::MethodBody* body, const detail::RegisterFlow& graph,

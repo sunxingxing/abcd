@@ -3,6 +3,7 @@
 #include "../../../src/source/module_aliases.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
+#include "abcd/source/concurrent_directive.h"
 using namespace abcd;
 using namespace source;
 using test::Check;
@@ -40,8 +41,37 @@ void ReadConcurrentMethods(const char* path, std::size_t grant) {
     Check(std::holds_alternative<FilePhasedFunction>(bounded));
     const auto& prepared = std::get<FilePhasedFunction>(bounded);
     Check(prepared.Work() == full.Work() && prepared.AllocatedBytes() == full.AllocatedBytes());
-    const ConcurrentAsyncEvidence proof{prepared.OriginalBody(), context.Frame(), header.profile};
-    Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentAsync(proof, prepared.Phases().Graph())));
+    const auto& original = prepared.OriginalBody();
+    const auto& graph = prepared.Phases().Graph();
+    const auto directive = std::get<ConcurrentDirective>(ProveConcurrentDirective(context, graph, {}, &original));
+    const auto* evidence = directive.Async();
+    Check(evidence != nullptr);
+    const auto verify = [&](std::size_t bytes) {
+      return VerifyConcurrentAsync(*evidence, graph, {bytes, directive.Work()});
+    };
+    const auto work = std::get<std::uint64_t>(verify(SemanticBudget{}.bytes));
+    std::size_t low = 0;
+    std::size_t high = SemanticBudget{}.bytes;
+    while (low < high) {
+      const auto middle = low + (high - low) / 2;
+      if (std::holds_alternative<std::uint64_t>(verify(middle))) high = middle;
+      else low = middle + 1;
+    }
+    // Independent replay and the durable original need grants at disjoint
+    // times. Old copy-first admission needed replay plus its snapshot.
+    const auto tight = std::max(low, directive.AllocatedBytes());
+    Check(tight - low < evidence->allocated_bytes);
+    Check(std::holds_alternative<ConcurrentFailure>(verify(tight - evidence->allocated_bytes)));
+    const auto result = ProveConcurrentDirective(context, graph, {tight, directive.Work()}, &original);
+    Check(std::holds_alternative<ConcurrentDirective>(result));
+    const auto& bounded_directive = std::get<ConcurrentDirective>(result);
+    Check(bounded_directive.Work() == directive.Work());
+    Check(bounded_directive.AllocatedBytes() == directive.AllocatedBytes());
+    Check(std::get<std::uint64_t>(VerifyConcurrentAsync(*bounded_directive.Async(), graph, {low, work})) == work);
+    auto wrong = graph;
+    wrong.origins.front().original.reset();
+    const auto rejected = ProveConcurrentDirective(context, wrong, {tight, directive.Work()}, &original);
+    Check(std::get<ConcurrentFailure>(rejected).kind == ConcurrentError::kCorrespondence);
     ++checked;
   }
   Check(checked > 0);

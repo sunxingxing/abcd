@@ -38,6 +38,16 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
   std::uint64_t completion_work = 0;
   if (owner.Callable() == CallableKind::kAsyncFunction) {
     if (!original || !metadata.asynchronous) { auto e=metadata.location; e.kind=ConcurrentError::kAsync; return e; }
+    // This replay uses the caller's immutable raw body. Its temporary arenas
+    // end before the durable copy required for independent tree validation.
+    auto checked = VerifyConcurrentAsync(*original, owner.Frame(), owner.Identity().profile, graph, budget);
+    if (const auto* error = std::get_if<ConcurrentFailure>(&checked)) {
+      auto failure = *error;
+      failure.method = owner.Target();
+      failure.record = metadata.location.record;
+      return failure;
+    }
+    completion_work = std::get<std::uint64_t>(checked);
     const auto before = budget.bytes;
     auto evidence = std::allocate_shared<ConcurrentAsyncEvidence>(DirectiveAllocator<ConcurrentAsyncEvidence>{budget.bytes});
     evidence->frame=owner.Frame(); evidence->profile=owner.Identity().profile;
@@ -49,9 +59,7 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
       budget.bytes-=(into.capacity()-from.size())*sizeof(T); evidence->allocated_bytes+=into.capacity()*sizeof(T);
     };
     copy(evidence->original.instructions,original->instructions); copy(evidence->original.tries,original->tries); copy(evidence->original.handlers,original->handlers);
-    auto checked=VerifyConcurrentAsync(*evidence,graph,budget);
-    if(const auto* error=std::get_if<ConcurrentFailure>(&checked)){auto e=*error;e.method=owner.Target();e.record=metadata.location.record;return e;}
-    completion_work=std::get<std::uint64_t>(checked);result.async_=std::move(evidence);
+    result.async_=std::move(evidence);
   } else {
     const auto checked=BuildConcurrentCompletion(graph,budget);
     if(const auto* error=std::get_if<ConcurrentFailure>(&checked)){auto failure=*error;failure.method=owner.Target();failure.record=metadata.location.record;return failure;}

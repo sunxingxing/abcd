@@ -5,6 +5,7 @@
 #include "abcd/analysis/register_uses.h"
 
 namespace abcd::analysis {
+class RawEventGraph;
 struct InstructionId {
   std::uint32_t value = 0;
   auto operator<=>(const InstructionId&) const = default;
@@ -92,6 +93,11 @@ class RegisterSsa {
   BuildPhases(std::span<const RegisterSite> sites, const ExceptionFlow& graph,
               std::span<const std::uint32_t> site_offsets, std::uint64_t frame_size,
               IdfQuota& quota, IdfBudget budget = {});
+  // Borrow a connected raw event graph whose owner checked reachable effects.
+  // SSA coordinates remain raw event node IDs in their original order.
+  [[nodiscard]] static std::variant<RegisterSsa, RegisterUseFailure, IdfError,
+                                    DominatorError, SsaError>
+  BuildRawEvents(const RawEventGraph&, std::uint64_t frame_size, IdfQuota& quota, IdfBudget budget = {});
   [[nodiscard]] std::span<const RegisterValue> Values() const {
     return {values_.get(), values_ ? value_count_ : 0};
   }
