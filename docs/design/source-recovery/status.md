@@ -24,7 +24,10 @@
   键转换、更新失败回退和各个可见动作抛错。完整产物通过 Node 语法检查，
   且原样交给 es2abc 在两个优化级别重编译通过。新增回归对照 3,504
   组。SDK24 O2 的 64/200/201 字段各测稀疏和共用同一立即数，两类六例都
-  从同因拒绝转完整。每例投影构建均为 5，效果序均为 35，关闭求解为 0。
+  从同因拒绝转完整。加测 400/800 字段，两类共四例也从同因拒绝转完整。
+  新版 400 → 800 字段的稀疏组用时 45.52 → 86.92 毫秒，
+  共用立即数组 174.29 → 350.26 毫秒。十例的投影构建均为 5，
+  效果序均为 35，关闭求解为 0。800 字段的最高进程 RSS 为 85,065,728 字节。
 - 与 `4abcf05c9` 精确 Release 对照，8 worker 检查仓内 5,731 条和
   外部 f1075 的 231 条，只变化 3203415。5,911 份既有源码及两类位置映射
   逐字节一致。仓内包为 5,690 完整、29 拒绝、1 部分、11 仅结构，
@@ -41,7 +44,9 @@
 [Ark](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-real-ark.json) ·
 [原样重编译](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-entire-recompile.log) ·
 [定向测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/main-4abcf05c/root-ctest.log) ·
-[规模试验](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/scale-after-23198d01d.json)
+[规模试验](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/scale-after-23198d01d.json) ·
+[400/800 字段基线](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/scale-before-4abcf05c9-high.json) ·
+[400/800 字段结果](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-store-manager/scale-after-23198d01d-high.json)
 
 ## 外部 f1075/51231 · 撤回谓词快照后的操作数顺序（2026-12-03）
 
