@@ -1463,6 +1463,19 @@ class OperandCheck {
           site->pc == graph_.origins[method.origin.value].original.value_or(graph_.origins[method.origin.value].pc) &&
           fields.Tree().identity == tree_.identity && fields.Tree().method == site->target &&
           fields.Flow().original, Error::kConstant);
+      if (tree.initializer) {
+        const auto& initializer = *tree.initializer;
+        const auto& context = initializer.context.InitializerSite();
+        if (context && context->private_class) {
+          const auto& call = initializer.call;
+          RequireMeaning(context->kind == ClassInitializerKind::kStatic && context->private_class == pc &&
+              context->private_field_count == window->fields && context->creation == creation &&
+              context->method == call.method && tree.initializer_site == call &&
+              call.call.value < owners.size() && owners[call.call.value] == creation &&
+              call.method.value < owners.size() && owners[call.method.value] == creation &&
+              initializer.Flow().original, Error::kConstant);
+        }
+      }
     }
   }
   std::vector<std::uint8_t> functions_seen_;

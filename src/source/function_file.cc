@@ -466,19 +466,37 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       installations.reserve(candidates.size());
       checked.Admit(installations.capacity() - candidates.size(),
           sizeof(analysis::PrivateInstallationSite));
+      std::vector<PrivateEntryInput> entry_input;
+      if (consider_full_entry) {
+        if (!lookup) return std::nullopt;
+        checked.Admit(candidates.size(), sizeof(PrivateEntryInput));
+        entry_input.reserve(candidates.size());
+        checked.Admit(entry_input.capacity() - candidates.size(), sizeof(PrivateEntryInput));
+      }
       for (const auto& candidate : candidates) {
         checked.Step(1 + candidate.direct_domains.size());
         const auto window = ReadPrivateNameWindow(
             file, header, index, method.offset, candidate, checked.Remaining());
         const bool bound = window && proof.CapturesPreserve(candidate, *window) &&
             proof.EntryPreserves(candidate, *window) && proof.CapturesKeepNamesPrivate(candidate, *window);
-        if (!private_class_entry &&
-            (!bound || !candidate.retained_member || candidate.module_stores.empty() ||
-             !window->fields || window->methods || window->instance_brand))
-          return std::nullopt;
+        if (consider_full_entry) {
+          if (!bound || !candidate.retained_member || !window->fields || window->methods || window->instance_brand)
+            return std::nullopt;
+          // Once the shared raw proof cannot bind the constructor, the full
+          // route would reread this same entry for its prefix. Keep the
+          // verified signature and field window for the eventual value graph.
+          auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, candidate,
+              identity, checked.Remaining(), PrivateConstructorRead::kCompleteClass);
+          if (!call || !call->signature) return std::nullopt;
+          entry_input.push_back({candidate.installation, std::move(*call->signature), *window});
+        }
         if (bound) installations.push_back({candidate.installation, candidate.creation});
       }
-      if (consider_full_entry) private_entry->selected = true;
+      if (consider_full_entry) {
+        admit(entry_input.capacity(), sizeof(PrivateEntryInput));
+        private_entry->input = std::move(entry_input);
+        private_entry->selected = true;
+      }
       // Explicit probes still diagnose missing premises at their original
       // instructions. Automatic admission requires every private site above.
       return FunctionInputAccess::BuildEntry(identity, method, body, frame, mode, checked.Remaining(), installations, module_policy);
@@ -623,11 +641,13 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
 std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
 ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
-    const FileFunction& function, analysis::SemanticBudget budget) {
+    const FileFunction& function, analysis::SemanticBudget budget,
+    std::span<const PrivateEntryInput> entry_input) {
   using Error = ClassInitializerError;
   if (!function.cleanup || function.record_prefix_gap) return Error::kInput;
   const auto candidates = function.cleanup->Proof().PrivateNames();
   if (candidates.empty()) return std::shared_ptr<const ClassPrivateInstallations>{};
+  if (!entry_input.empty() && entry_input.size() != candidates.size()) return Error::kInput;
   const auto& input = function.input;
   const auto position = lookup.Find(input.Method());
   if (!position || position->value >= index.methods.size()) return Error::kInput;
@@ -648,26 +668,35 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       const auto site = creator.FindSite(pc);
       return site && site->value < graph.input.sites.size() ? graph.input.sites[site->value] : std::nullopt;
     };
-    for (const auto& site : candidates) {
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
       checked.Step();
+      const auto& site = candidates[i];
       if (!site.retained_member) return Error::kInput;
       const auto installation = at(site.installation);
       const auto creation = at(site.class_site);
       const auto store = at(site.retained_member->store);
       if (!installation || !creation || !store) return Error::kInput;
-      const auto call = ReadPrivateInitializerCall(file, header, index, lookup, method, site,
-          input.Identity(), checked.Remaining(), PrivateConstructorRead::kCompleteClass);
-      if (!call || !call->signature) return Error::kInput;
+      std::optional<PrivateEntryInput> standalone;
+      if (entry_input.empty()) {
+        const auto call = ReadPrivateInitializerCall(file, header, index, lookup, method, site,
+            input.Identity(), checked.Remaining(), PrivateConstructorRead::kCompleteClass);
+        if (!call || !call->signature) return Error::kInput;
+        checked.Step(1 + site.direct_domains.size());
+        const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site, checked.Remaining());
+        if (!window) return Error::kInput;
+        standalone.emplace(site.installation, *call->signature, *window);
+      }
+      const auto& raw = standalone ? *standalone : entry_input[i];
+      if (raw.installation != site.installation || raw.signature.ClassSite() != site.class_site ||
+          !raw.signature.Matches(input.Identity(), method.offset, raw.signature.ConstructorMethod()))
+        return Error::kInput;
       const analysis::PrivateInstallationSite witness{site.installation, site.creation};
       auto bound = ClassPrivateInstallation::Bind(graph, {*creation, *store, *installation,
-          *function.cleanup, *call->signature, witness, header.profile, function.frame}, checked.Remaining());
+          *function.cleanup, raw.signature, witness, header.profile, function.frame}, checked.Remaining());
       if (const auto* error = std::get_if<Error>(&bound)) return *error;
       auto& fact = std::get<ClassPrivateInstallation>(bound);
       checked.Step(fact.Work());
-      checked.Step(1 + site.direct_domains.size());
-      const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site, checked.Remaining());
-      if (!window) return Error::kInput;
-      ClassPrivateInstallationAccess::SetWindow(fact, *window);
+      ClassPrivateInstallationAccess::SetWindow(fact, raw.window);
       result->sites.push_back(std::move(fact));
     }
     std::sort(result->sites.begin(), result->sites.end(), [&](const auto& a, const auto& b) {

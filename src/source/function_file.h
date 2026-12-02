@@ -85,7 +85,16 @@ using FunctionFileFailure = std::variant<FunctionFileError, abc::BodyFailure,
     ModuleReadFailure, CleanupFailure, InstanceInitializationError>;
 // Record-scoped selection. Only a proved full private entry can select it.
 // On a later refusal the record may retry using its existing prefix route.
-struct PrivateEntryAttempt { bool selected = false; };
+struct PrivateEntryInput {
+  abc::CodeOffset installation;
+  PrivateClassSignature signature;
+  analysis::PrivateNameWindow window;
+};
+struct PrivateEntryAttempt {
+  bool selected = false;
+  std::vector<PrivateEntryInput> input;
+  std::shared_ptr<const ClassPrivateInstallations> installations;
+};
 enum class FunctionBodyMode : std::uint8_t {
   kOriginal, kCleanupEntry, kSelectReceiverPhase,
   // Preserve all entry instructions with proved private installation premises.
@@ -117,6 +126,7 @@ enum class FunctionBodyMode : std::uint8_t {
 // common class projection. No proof is minted for a truncated entry.
 [[nodiscard]] std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
 ReadClassPrivateInstallations(const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::MethodLookup&, const FileFunction&, analysis::SemanticBudget = {});
+    const abc::MethodLookup&, const FileFunction&, analysis::SemanticBudget = {},
+    std::span<const PrivateEntryInput> = {});
 }  // namespace abcd::source
 #endif

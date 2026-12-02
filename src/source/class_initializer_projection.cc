@@ -22,8 +22,7 @@ bool MatchesPrivateInstallation(const analysis::ValueProgram& graph,
   const auto& body = original.Original();
   budget.Step(std::bit_width(body.instructions.size()) + 1);
   const auto* site = cleanup.PrivateNamesAt(witness.pc);
-  if (!site || !site->retained_member || site->module_stores.empty() ||
-      signature.ClassSite() != site->class_site) return false;
+  if (!site || !site->retained_member || signature.ClassSite() != site->class_site) return false;
   const auto at = [&](OpId id, abc::CodeOffset pc) {
     if (id.value >= graph.ops.size()) return false;
     const auto& op = graph.ops[id.value];
@@ -457,7 +456,10 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     std::vector<std::uint8_t> successors(graph.ops.size());
     admit(successors.capacity() - successors.size(), sizeof(std::uint8_t));
     admit(graph.ops.size(), sizeof(std::uint8_t));
-    std::vector<std::uint8_t> claimed(graph.ops.size());
+    // Distinguish a construction corridor ending in its static invocation.
+    // The ordinary private instance-only corridor still ends at installation.
+    enum class ConstructionEnd : std::uint8_t { kNone, kInstance, kStatic, kPrivateStatic };
+    std::vector<ConstructionEnd> claimed(graph.ops.size());
     admit(claimed.capacity() - claimed.size(), sizeof(std::uint8_t));
     admit(graph.ops.size(), sizeof(std::optional<OpId>));
     result.owners.resize(graph.ops.size());
@@ -542,10 +544,20 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       const auto actual = std::lower_bound(candidates.calls.begin(), candidates.calls.end(), call.method,
           [&](const auto& candidate, auto method) { step(); return candidate.method < method; });
       require(actual != candidates.calls.end() && *actual == call);
-      require(!claimed[call.creation.value]);
-      claimed[call.creation.value] = 1;
+      require(claimed[call.creation.value] == ConstructionEnd::kNone);
+      claimed[call.creation.value] = ConstructionEnd::kStatic;
       const auto& creation = graph.ops[call.creation.value];
       const auto& invoke = graph.ops[call.call.value];
+      if (!private_installations.empty()) {
+        const auto attached = std::ranges::lower_bound(private_installations, call.creation, [&](auto a, auto b) {
+          step(); return a < b;
+        }, &ClassPrivateInstallation::Creation);
+        if (attached != private_installations.end() && attached->Creation() == call.creation) {
+          require(attached->Matches(graph) &&
+              order.Before(graph, attached->Installation(), invoke.block, invoke.order), Error::kFlow);
+          claimed[call.creation.value] = ConstructionEnd::kPrivateStatic;
+        }
+      }
       const auto project = [&](OpId id) {
         const auto& op = graph.ops[id.value];
         require(order.Before(graph, call.creation, op.block, op.order) &&
@@ -644,7 +656,9 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       require(HasOrderedEffect(creation), Error::kFlow);
     }
     for (const auto& instance : instances) {
-      step(); claimed[instance.creation.value] = 1;
+      step();
+      if (claimed[instance.creation.value] == ConstructionEnd::kNone)
+        claimed[instance.creation.value] = ConstructionEnd::kInstance;
     }
     for (const auto& request : private_installations) {
       step();
@@ -655,7 +669,8 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       const auto& event = graph.ops[installation.value];
       // The existing initializer projection must own the stored body. A PC or
       // matching slot number on its own cannot tie the install to this class.
-      require(claimed[klass.value] && result.owners[store.value] == klass && effects[store.value] == klass &&
+      require(claimed[klass.value] != ConstructionEnd::kNone &&
+          result.owners[store.value] == klass && effects[store.value] == klass &&
           !result.owners[installation.value] && !effects[installation.value] && HasOrderedEffect(event) &&
           order.Before(graph, store, event.block, event.order), Error::kFlow);
       result.owners[installation.value] = klass;
@@ -665,7 +680,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     // Extend that proof only for classes whose initializer is being moved.
     // Their installations, stores and calls still form one effect chain.
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      step(); if (!effects[i] || !claimed[effects[i]->value]) continue;
+      step(); if (!effects[i] || claimed[effects[i]->value] == ConstructionEnd::kNone) continue;
       const auto* predecessor = std::get_if<OpId>(&order->before[i]);
       require(predecessor && (*predecessor == *effects[i] || effects[predecessor->value] == effects[i]), Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order) &&
@@ -675,9 +690,15 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     }
     for (const auto& request : private_installations) {
       step();
-      // Installation closes this class's construction region. All its known
-      // ordered member effects must reach that tail on normal execution.
-      require(!successors[request.Installation().value], Error::kFlow);
+      if (claimed[request.Creation().value] != ConstructionEnd::kPrivateStatic)
+        require(!successors[request.Installation().value], Error::kFlow);
+    }
+    if (!private_installations.empty()) {
+      for (const auto& call : requested) {
+        step();
+        if (claimed[call.creation.value] == ConstructionEnd::kPrivateStatic)
+          require(!successors[call.call.value], Error::kFlow);
+      }
     }
     return finish(&order);
   } catch (TreeStructureError error) {

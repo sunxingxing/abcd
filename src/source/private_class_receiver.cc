@@ -101,9 +101,7 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
       const auto& op = graph.ops[id.value];
       if (std::holds_alternative<ValueCopy>(op.operation) && op.result &&
           receiver(ValueOperand{*op.result})) continue;
-      const auto* field = std::get_if<ValueOwnWrite>(&op.operation);
-      require(field && field->kind == OwnWriteKind::kDefineField &&
-          use.role == OperandRole::kBase && op.use_count == 2 && !op.result &&
+      require(use.role == OperandRole::kBase && !op.result && IsReceiverField(graph, op, ids.canonical) &&
           !receiver(graph.uses[op.first_use.value + 1].operand), Error::kObservation);
     }
     // All ordered operations, including RHS calls/reads and each field Commit,
@@ -117,9 +115,7 @@ BuildPrivateClassReceiver(const analysis::ValueProgram& graph,
           (previous ? EffectPredecessor{*previous} : EffectPredecessor{EntryEffect{}}), Error::kOrder);
       if (previous) require(order.Before(graph, *previous, op.block, op.order), Error::kOrder);
       result.evidence.effects.push_back(id);
-      if (const auto* field = std::get_if<ValueOwnWrite>(&op.operation);
-          field && field->kind == OwnWriteKind::kDefineField &&
-          receiver(graph.uses[op.first_use.value].operand))
+      if (IsReceiverField(graph, op, ids.canonical))
         result.evidence.fields.push_back(id);
       previous = id; next = order->after[id.value];
       if (!next) require(order->normal_return[id.value], Error::kOrder);

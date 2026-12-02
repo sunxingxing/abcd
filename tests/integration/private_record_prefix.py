@@ -222,6 +222,115 @@ console.log(JSON.stringify(trace));
                 assert json.loads(observations[0]) == trace, observations
 
 
+def check_private_initialization_observers(work):
+    template = """globalThis.trace.push("module");
+class Counter {
+  #value = globalThis.initialize();
+  STATIC_FIELDS
+  static create() { return FACTORY; }
+  read() { return this.#value; }
+}
+PUBLICATION
+"""
+    definitions = {
+        "without_module_store": ("", "new Counter()", "globalThis.result = Counter.create(); export {};"),
+        "construct_before_export": ("", "new Counter()", "export const result = new Counter();"),
+        "call_before_export": ("", "new Counter()", "export const result = Counter.create();"),
+        "public_static": ("static factory = new globalThis.Factory();", "this.factory.create(Counter)",
+                          "export const result = Counter.create();"),
+        "private_static": ("static #factory = new globalThis.Factory();", "this.#factory.create(Counter)",
+                           "export const result = Counter.create();"),
+        "private_static_export": ("static #factory = new globalThis.Factory();", "this.#factory.create(Counter)",
+                                  "export { Counter };"),
+        "private_static_getter": ("static #factory = new globalThis.Factory();", "this.#factory.create(Counter)",
+                                  "export const result = Counter.create();"),
+        "exposed_initializer": ("static #factory = globalThis.expose(this);", "this.#factory.create(Counter)",
+                                "export const result = Counter.create();"),
+    }
+    runner = """import {pathToFileURL} from 'node:url';
+const [target, variant, throws] = process.argv.slice(1);
+const trace = (globalThis.trace = []);
+const marker = {};
+globalThis.initialize = () => {
+  trace.push("instance");
+  if (throws === "instance") throw marker;
+  return 7;
+};
+globalThis.Factory = class {
+  constructor() {
+    trace.push("static");
+    if (throws === "static") throw marker;
+  }
+  get create() {
+    trace.push("lookup");
+    if (throws === "lookup") throw marker;
+    return function(type) {
+      trace.push(this instanceof globalThis.Factory ? "receiver" : "lost receiver");
+      if (throws === "invoke") throw marker;
+      return new type();
+    };
+  }
+};
+try {
+  const api = await import(pathToFileURL(target));
+  const value = variant === "private_static_export" ? api.Counter.create() : api.result ?? globalThis.result;
+  trace.push(value.read());
+  if (variant === "private_static_getter") trace.push(value.doubled);
+  const method = value.read;
+  try { method.call({}); } catch (e) { trace.push(e.name); }
+} catch (e) {
+  trace.push(e === marker ? "expected" : e.name + " " + e.message);
+}
+console.log(JSON.stringify(trace));
+"""
+    for name, (static, factory, publication) in definitions.items():
+        original = work / f"{name}.mjs"
+        text = template.replace("STATIC_FIELDS", static).replace("FACTORY", factory)
+        text = text.replace("PUBLICATION", publication)
+        if name == "private_static_getter":
+            text = text.replace("  read()", "  get doubled() { return this.#value * 2; }\n  read()")
+        original.write_text(text, encoding="utf-8")
+        # The SDK compiles JS source, while Node imports the unchanged source as ESM.
+        source = original.with_suffix(".js")
+        source.write_bytes(original.read_bytes())
+        for level in (0, 2):
+            abc = work / f"{name}-observe-O{level}.abc"
+            subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
+                            f"--opt-level={level}", f"--output={abc}", source],
+                           check=True, capture_output=True, timeout=30)
+            output = work / abc.stem
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            record, = (row for row in manifest["records"] if row["source_status"] != 2)
+            if name == "exposed_initializer":
+                assert record["source_status"] == 4, record
+                continue
+            assert record["source_complete"] and record["source_language"] == "arkts", record
+            emitted = (output / record["source"]).read_bytes()
+            recovered = original.with_name(f"{name}-observe-O{level}-recovered.mjs")
+            recovered.write_bytes(emitted)
+            for mode in ("none", "static", "lookup", "invoke", "instance") if static else ("none", "instance"):
+                values = [json.loads(subprocess.check_output(
+                    ["node", "--input-type=module", "-e", runner, str(path), name, mode],
+                    text=True, timeout=20)) for path in (original, recovered)]
+                expected = ["module"]
+                for event in (["static", "lookup", "receiver"] if static else []) + ["instance"]:
+                    if event == "receiver" and mode == "invoke":
+                        expected.extend([event, "expected"])
+                        break
+                    expected.append(event)
+                    if mode == event:
+                        expected.append("expected")
+                        break
+                else:
+                    expected.append(7)
+                    if name == "private_static_getter":
+                        expected.append(14)
+                    expected.append("TypeError")
+                assert values[0] == values[1] == expected, (name, level, mode, values, expected)
+
+
 def check_private_capture_slots(work):
     original = work / "capture.mjs"
     original.write_text("""export function writer() {
@@ -573,6 +682,7 @@ console.log(JSON.stringify(rows));
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_private_capture_slots(work)
+    check_private_initialization_observers(work)
     check_entry_installations(work)
     check_native_private_fields(work)
     check_private_member_family(work)

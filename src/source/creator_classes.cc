@@ -75,6 +75,10 @@ bool ValidClassOwnerRange(ClassOwnerRange range, std::uint64_t expected) {
   constexpr auto end = std::uint64_t{UINT32_MAX} + 1;
   return range.begin == expected && range.begin < range.end && range.end <= end;
 }
+static std::span<const ClassPrivateInstallation> PrivateClassSites(const ClassPrivateInstallations* installations) {
+  return installations ? std::span<const ClassPrivateInstallation>(installations->sites)
+                       : std::span<const ClassPrivateInstallation>{};
+}
 std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
     const CreatorClassInput& input, analysis::SemanticBudget budget) {
   return Run(budget, [&](Quota& q) {
@@ -103,7 +107,7 @@ std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
       auto proof = q.Take<ClassProjection>(ProjectClassMembers(
           creator.Graph(), creator.Initializers(), q.Left(),
           creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(),
-          ClassStorageSource::kExplicit, creator.InitializerFacts()));
+          ClassStorageSource::kExplicit, creator.InitializerFacts(), PrivateClassSites(input.private_installations)));
       q.Admit(proof.allocated_bytes); q.Step(proof.work);
       result.initialization_projection.emplace(std::move(proof));
     }
@@ -168,7 +172,7 @@ std::variant<CreatorClassCost, CreatorClassFailure> VerifyCreatorClasses(
       projection.emplace(q.Take<ClassProjection>(ProjectClassMembers(
           graph, input.creator.Initializers(), q.Left(),
           input.creator.Definitions(), input.creator.SelfOrder(), {}, input.creator.SendableEnvironments(),
-          ClassStorageSource::kExplicit, input.creator.InitializerFacts())));
+          ClassStorageSource::kExplicit, input.creator.InitializerFacts(), PrivateClassSites(input.private_installations))));
       q.Admit(projection->allocated_bytes);
       q.Step(projection->work);
     }

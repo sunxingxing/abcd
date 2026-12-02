@@ -1,6 +1,7 @@
 #include "class_initializer_file.h"
 #include "phased_function_file.h"
 #include "tree_checks.h"
+#include "abcd/analysis/value_environment.h"
 #include <algorithm>
 namespace abcd::source {
 struct ClassInitializerContextAccess {
@@ -8,8 +9,13 @@ struct ClassInitializerContextAccess {
       analysis::ModuleDomain inherited_module) {
     return FunctionContext(std::move(context), occurrence, inherited_module);
   }
+  static void PrivateFields(FunctionContext& context, abc::CodeOffset owner, std::uint16_t count) {
+    context.initializer_->private_class = owner;
+    context.initializer_->private_field_count = count;
+  }
 };
 namespace {
+
 std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
@@ -109,9 +115,23 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIni
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites& sites, const ClassCreator& parent,
     const ClassInitializerCall& call, analysis::SemanticBudget budget, const RecordModuleContext* modules,
-    InputCaptureMode mode) {
-  return ReadInitializer(file, header, index, parent, ResolveClassInitializerContext(
-      file, header, index, lookup, roles, sites, parent, call, budget), budget, modules, mode);
+    InputCaptureMode mode, const ClassPrivateInstallation* private_class) {
+  auto resolved = ResolveClassInitializerContext(file, header, index, lookup, roles, sites, parent, call, budget);
+  auto* context = std::get_if<FunctionContext>(&resolved);
+  if (!context || !private_class)
+    return ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode);
+  if (!parent.Normal()) return ClassInitializerReadFailure{ClassInitializerError::kInput};
+  auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class, budget);
+  if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
+  const auto& fields = std::get<ClassPrivateFieldSites>(bound);
+  if (!fields.sites.empty())
+    ClassInitializerContextAccess::PrivateFields(*context, fields.sites.front().field.creation,
+                                                private_class->FieldWindow()->fields);
+  budget.bytes -= fields.sites.capacity() * sizeof(analysis::PrivateFieldSite);
+  budget.work -= fields.work;
+  auto initialized = ReadInitializer(file, header, index, parent, std::move(resolved), budget, modules, mode, fields.sites);
+  if (auto* loaded = std::get_if<ClassInitializerFunction>(&initialized)) loaded->verification_work += fields.work;
+  return initialized;
 }
 
 std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
@@ -163,6 +183,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
 std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
     const FileFunction& parent, const FunctionContext& context, const ClassPrivateInstallation& installation,
     analysis::SemanticBudget budget) {
+  using namespace analysis;
   using Error = ClassInitializerError;
   try {
     const auto& graph = parent.values.graph;
@@ -176,14 +197,36 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     const auto creator = parent.input.Method();
     const auto& initializer = context.InitializerSite();
     abc::CodeOffset creation = site->class_site;
-    analysis::CapturedDepth depth{};
+    CapturedDepth depth{};
+    const auto instance = initializer && initializer->kind == ClassInitializerKind::kInstance;
+    const auto accesses = proof.PrivateAccessesFor(context.Position());
+    if (accesses.empty() && !instance) return ClassPrivateFieldSites{};
+    const EnvironmentIndex* environments = nullptr;
+    std::optional<EnvironmentRef> class_frame, capture_frame;
     if (initializer) {
       const auto* occurrence = context.CreationSite();
-      if (!occurrence || occurrence->creator != creator || initializer->kind != ClassInitializerKind::kInstance ||
-          initializer->creation != installation.Creation() || initializer->private_class != site->class_site ||
-          !site->retained_member || occurrence->pc != site->retained_member->creation) return Error::kInput;
+      if (!occurrence || occurrence->creator != creator || initializer->creation != installation.Creation())
+        return Error::kInput;
       creation = occurrence->pc;
-      depth = site->retained_member->class_depth;
+      if (instance) {
+        if (initializer->private_class != site->class_site || !site->retained_member ||
+            occurrence->pc != site->retained_member->creation) return Error::kInput;
+        depth = site->retained_member->class_depth;
+      } else {
+        // This is the exact static method occurrence resolved from the class's
+        // call. Use the existing environment identities at its creation and
+        // at the private-name installation instead of inferring a depth.
+        const auto* topology = ClassCreator{parent}.Environments();
+        if (!topology || topology->revision != graph.revision || topology->cfg_revision != graph.cfg_revision ||
+            topology->flow.renewal || topology->flow.demand ||
+            initializer->method.value >= topology->flow.before.size() ||
+            installation.Installation().value >= topology->flow.before.size()) return Error::kInput;
+        class_frame = topology->flow.before[installation.Installation().value];
+        capture_frame = topology->flow.before[initializer->method.value];
+        if (!class_frame || !capture_frame || !std::holds_alternative<EnvironmentId>(*class_frame))
+          return Error::kInput;
+        environments = &topology->flow.environments;
+      }
     } else {
       const auto* member = context.ClassContext();
       if (!member) return Error::kInput;
@@ -195,8 +238,6 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
       }
       if (member->PrivateFieldOwner() != std::pair{creator, site->class_site}) return Error::kInput;
     }
-    const auto accesses = proof.PrivateAccessesFor(context.Position());
-    if (accesses.empty() && !initializer) return ClassPrivateFieldSites{};
     const auto targets = proof.PrivateTargetsAt(creation);
     if (!std::ranges::binary_search(targets, context.Position(), [&](auto left, auto right) {
           checked.Step();
@@ -210,11 +251,19 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
     bool defines = false;
     for (const auto& access : accesses) {
       checked.Step();
-      if (access.cell.depth != depth || access.cell.slot.value < window.first.value) continue;
+      if (access.cell.slot.value < window.first.value) continue;
       const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
       if (ordinal >= window.fields) continue;
-      // An action-less observation can only define a field of the retained
-      // instance initializer. The bytecode lifter still checks the operands.
+      if (environments) {
+        checked.Step(std::numeric_limits<decltype(CapturedDepth{}.value)>::digits);
+        const auto resolved = environments->ResolveCapture(*capture_frame, access.cell.depth, access.cell.slot);
+        const auto* binding = std::get_if<LexicalBinding>(&resolved);
+        if (!binding || binding->environment != *class_frame) continue;
+      } else if (access.cell.depth != depth) {
+        continue;
+      }
+      // A definition belongs to an actual initializer on its entry receiver.
+      // The lifter independently checks the original wire operands.
       const auto action = access.action.value_or(analysis::PrivateFieldAction::kDefine);
       if (action == analysis::PrivateFieldAction::kDefine) {
         if (!initializer || access.receiver != PrivateReceiver::kEntryThis) return Error::kInput;
@@ -222,7 +271,7 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
       }
       fields.sites.push_back({access.pc, access.address, {creator, site->class_site, ordinal}, action});
     }
-    if (initializer && !defines) return Error::kInput;
+    if (instance && !defines) return Error::kInput;
     fields.work = checked.Work();
     return fields;
   } catch (TreeStructureError error) {
