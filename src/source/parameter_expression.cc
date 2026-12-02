@@ -555,6 +555,9 @@ struct Check {
                E::kScope);
           continue;
         }
+        // The captured-formal signature has to initialize its private cells.
+        // Keep the established arity-marker route for register-only defaults.
+        if (has_cell_defaults && ParameterReceiverInput(g.values[v->value])) continue;
         std::optional<std::uint32_t> p;
         if (const auto* entry =
                 std::get_if<EntryDefinition>(&g.values[v->value].origin))
