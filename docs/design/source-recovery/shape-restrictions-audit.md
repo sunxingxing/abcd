@@ -9023,3 +9023,26 @@ invocation used by arithmetic reproduced duplicate publication in the first
 candidate. The same ownership query marks it as an implicit predicate read
 for ordinary and nested predicates as well. O0 callee storage with multiple
 ordinary uses remains a separate admission boundary.
+
+### 外部 48978 的异常到达和词法声明
+
+`EnvironmentFrames::NestedExceptionArrivals` 对已有帧 SSA 的原始入口按物理前缀分组；
+条件是共享可确认的尾部帧。注册分配、重复调用、块拆分或 pop 后重抛不需要匹配指令串。
+不同尾部由另一个选择者控制时，当前二路表示缺少共同基准。
+`AnalyzeEnvironmentBindingTransitions` 沿原始异常图重放成功分配和 pop，检查每个
+观察点两侧的声明。分组与声明身份均不能证明动态单元仍在 catch 作用域、读具有相同
+TDZ 行为或 marker 在下一次浅帧异常前已经复位。真实样例及
+`CheckManyBindingArrivals` 覆盖的范围见状态页。
+
+
+同一帧深度与槽号可能索引不同的活单元。复用条件为两个异常入口集合能在原帧图上
+区分、每次原始观察都能证明声明身份，且打印位置仍保留这两个单元的可见性、TDZ
+及异常目标。早于第一次局部分配的失败、循环内抛出和 pop 后重抛分别覆盖三类入口。
+当两个类别对应多个源语句时，所有语句都消费同一份最终 RecoveryFlow 的有效边。
+语法投影可将原始操作纳入一个可选调用。此时原操作仍按自己的 owner、property
+和异常出口逐项验证，置位和正常复位移到同一打印器实际使用的投影根。多出一次
+可能抛出的 getter、绕过正常复位或不能证明 named cell 的访问都不能授权打印。
+当前的有限表示要求局部候选在本次调用内只安装一次；同一分配站点反复激活、
+多个相互独立的汇合、捕获创建和写入继续保留原有义务。
+[发布模块的 328 组验证](../../../artifacts/decompile/f1056-frame-48978/published-8df098f9-oracle.log) ·
+[异常入口和投影边界的 Release 测试](../../../artifacts/decompile/f1056-frame-48978/published-regressions.log)。

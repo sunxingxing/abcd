@@ -330,19 +330,10 @@ std::vector<FrameCloseArrival> CloseArrivals(const abc::MethodBody& body,
   return result;
 }
 
-std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
-    const analysis::FramedValueInput& framed, std::span<const FrameCloseArrival> arrivals,
+std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
+    const analysis::FramedValueInput& framed, std::span<const analysis::EnvironmentFrameEdge> alternatives,
     PhaseBudget& quota) {
   using namespace analysis;
-  if (arrivals.empty()) return {};
-  std::vector<EnvironmentFrameEdge> alternatives;
-  quota.Admit(arrivals.size(), sizeof(EnvironmentFrameEdge));
-  alternatives.reserve(arrivals.size());
-  quota.Admit(alternatives.capacity() - arrivals.size(), sizeof(EnvironmentFrameEdge));
-  for (const auto& arrival : arrivals) {
-    quota.Step();
-    alternatives.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
-  }
   // ExceptionBindingView shares the imported graph's phase coordinates. Its
   // chosen declarations cannot certify the physical slot selected on a close
   // failure. The exact frame graph and its slot facts stay with framed_values.
@@ -357,6 +348,95 @@ std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
   }
   quota.Step(framed.flow.nodes.size() * kVisitsPerPhase);
   return {};
+}
+
+std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
+    const analysis::FramedValueInput& framed, std::span<const FrameCloseArrival> arrivals,
+    PhaseBudget& quota) {
+  using namespace analysis;
+  if (arrivals.empty()) return {};
+  std::vector<EnvironmentFrameEdge> alternatives;
+  quota.Admit(arrivals.size(), sizeof(EnvironmentFrameEdge));
+  alternatives.reserve(arrivals.size());
+  quota.Admit(alternatives.capacity() - arrivals.size(), sizeof(EnvironmentFrameEdge));
+  for (const auto& arrival : arrivals) {
+    quota.Step();
+    alternatives.push_back({arrival.source, arrival.successor, ExceptionArcKind::kException});
+  }
+  return RepresentativeBindings(framed, alternatives, quota);
+}
+
+std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
+    analysis::ExceptionNodeId join, FrameReadArrivals& selection, PhaseBudget& quota) {
+  using namespace analysis;
+  auto grouped = framed.frames->NestedExceptionArrivals(framed.flow, join, quota.Remaining());
+  auto* partition = std::get_if<EnvironmentFramePartition>(&grouped);
+  if (!partition) return {};
+  quota.Step(partition->work);
+  quota.Admit(partition->nested.capacity(), sizeof(EnvironmentFrameEdge));
+  if (partition->nested.empty()) return {};
+  auto view = RepresentativeBindings(framed, partition->nested, quota);
+  if (!view) return {};
+  const auto observations = framed.frames->Observations();
+  std::vector<ExceptionNodeId> phases;
+  quota.Admit(observations.size(), sizeof(ExceptionNodeId));
+  phases.reserve(observations.size());
+  quota.Admit(phases.capacity()-observations.size(), sizeof(ExceptionNodeId));
+  for (const auto& site : observations) { quota.Step(); phases.push_back(site.phase); }
+  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, *view, partition->nested, phases,
+      quota.Remaining());
+  const auto* routes = std::get_if<EnvironmentBindingTransitions>(&traced);
+  if (!routes) return {};
+  quota.Step(routes->work);
+  quota.Admit(routes->initial_allocations.capacity());
+  quota.Admit(routes->sites.capacity(), sizeof(EnvironmentBindingTransitionSite));
+  std::vector<std::optional<ExceptionNodeId>> allocations;
+  quota.Admit(view->Environments().Size(), sizeof(allocations[0]));
+  allocations.resize(view->Environments().Size());
+  for (const auto& allocation : view->Allocations()) {
+    quota.Step();
+    if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return {};
+    allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
+  }
+  const auto declaration = [&](EnvironmentRef frame, LexicalAddress address) -> std::optional<FrameReadBinding> {
+    const auto resolved = view->Environments().Resolve(frame, address);
+    const auto* storage = std::get_if<LexicalBinding>(&resolved);
+    if (!storage) return {};
+    FrameReadBinding result{*storage, {}};
+    if (const auto* local = std::get_if<EnvironmentId>(&storage->environment)) {
+      // A source-level invocation binding names one frame for the whole call.
+      // A later installation may also be unique, but needs its own occurrence proof.
+      if (local->value >= allocations.size() || !allocations[local->value] ||
+          local->value >= routes->initial_allocations.size() || !routes->initial_allocations[local->value]) return {};
+      result.allocation = allocations[local->value];
+    }
+    return result;
+  };
+  auto& reads = selection.reads;
+  const auto reached = std::ranges::count_if(routes->sites, [&](const auto& site) {
+    quota.Step(); return site.after.has_value();
+  });
+  quota.Admit(reached, sizeof(FrameReadChoice));
+  reads.reserve(reached);
+  quota.Admit(reads.capacity()-reached, sizeof(FrameReadChoice));
+  for (std::size_t i = 0; i < routes->sites.size(); ++i) {
+    quota.Step();
+    const auto& site = routes->sites[i];
+    if (site.phase != observations[i].phase || !site.before || view->Before()[site.phase.value] != site.before)
+      return {};
+    if (!site.after) continue;
+    // The source consumer can defer a GetValue. Creation and mutation need
+    // separate identity or assignment proofs on the selected physical frame.
+    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
+    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) return {};
+    const auto ordinary = declaration(*site.before, cell->address);
+    const auto nested = declaration(*site.after, cell->address);
+    if (!ordinary || !nested) return {};
+    reads.push_back({site.phase, *ordinary, *nested});
+  }
+  if (reads.empty()) return {};
+  selection.nested = std::move(partition->nested);
+  return view;
 }
 
 std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
@@ -746,13 +826,16 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                     }
                     allowance = physical.Remaining();
-                    if (!failure.frame_close_arrivals.empty() && values->AllocatedBytes() <= allowance.bytes) {
+                    const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
+                        context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
+                    if ((!failure.frame_close_arrivals.empty() || partial) && values->AllocatedBytes() <= allowance.bytes) {
                       allowance.bytes -= values->AllocatedBytes();
                       PhaseBudget bindings(allowance);
                       try {
-                        auto candidate = BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
-                        const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
-                            context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
+                        std::optional<FrameReadArrivals> reads;
+                        auto candidate = failure.frame_close_arrivals.empty()
+                            ? SelectFrameReads(framed, join->phase, reads.emplace(), bindings)
+                            : BindCloseArrivals(framed, failure.frame_close_arrivals, bindings);
                         if (candidate && !partial && lexical_bindings != LexicalBindingMode::kDraft) {
                           failure.frame_bindings = bindings.Shared<const ExceptionBindingView>(std::move(*candidate));
                           if (context.CreationSite() && !context.ClassContext()) {
@@ -768,8 +851,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         if (candidate && (partial || lexical_bindings == LexicalBindingMode::kDraft)) {
                           if (partial) conditional_binding_join = physical.Shared<const ConditionalFrameBinding>(
                               ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
-                                  candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
-                                  std::move(failure.frame_close_arrivals)});
+                                  // A live choice names each already bound cell directly. The legacy
+                                  // close proof instead needs the creator's entire physical chain.
+                                  !reads && candidate->CaptureAncestry() == EnvironmentCaptureAncestry::kPreserveChain,
+                                  std::move(failure.frame_close_arrivals), std::move(reads)});
                           environment_result = std::move(candidate->bindings_);
                         }
                       } catch (Error error) {

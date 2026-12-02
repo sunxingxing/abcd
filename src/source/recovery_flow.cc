@@ -2623,16 +2623,23 @@ const FlowReference* FindFlowOriginalCellReference(const RecoveryFlow& flow,anal
   }
   if(cell.binding.value>=flow.bindings.size()||reference.binding!=cell.binding||reference.site!=FlowReferenceSite{original.expression}||
       reference.kind!=(original.kind==CellAccessKind::kLoad?FlowReferenceKind::kRead:FlowReferenceKind::kWrite))return nullptr;
+  return HasOriginalCellAt(flow, original.cell, reference.point) ? &reference : nullptr;
+}
+bool HasOriginalCellAt(const RecoveryFlow& flow, CellId id, FlowPoint point) {
+  if (!flow.original || !flow.original->cells || id.value >= flow.original->cells->bindings.size() ||
+      point.value >= flow.events.size()) return false;
+  const auto& cell = flow.original->cells->bindings[id.value];
+  if (cell.binding.value >= flow.bindings.size()) return false;
   // Identity is separate from initialized value and external visibility. A
   // projected unit needs its own correspondence; a value alias cannot borrow
   // the original cell's read/write effects or exception location.
   const auto& binding=flow.bindings[cell.binding.value];
-  if(original.cell.value>=flow.original_cell_units.size()||!flow.original_cell_units[original.cell.value])return nullptr;
-  const auto& unit=*flow.original_cell_units[original.cell.value];
+  if(id.value>=flow.original_cell_units.size()||!flow.original_cell_units[id.value])return false;
+  const auto& unit=*flow.original_cell_units[id.value];
   const auto origin=std::holds_alternative<analysis::EnvironmentId>(cell.storage.environment)?std::optional{cell.scope}:std::nullopt;
   if(unit.original!=origin||unit.current!=binding.lifetime||unit.allocation!=binding.allocation||
-      unit.original_activation!=cell.activation)return nullptr;
-  return flow.BindingPresence(cell.binding,reference.point,FlowScopePhase::kBefore)==FlowUnitPresence::kActive?&reference:nullptr;
+      unit.original_activation!=cell.activation)return false;
+  return flow.BindingPresence(cell.binding,point,FlowScopePhase::kBefore)==FlowUnitPresence::kActive;
 }
 std::optional<FlowPoint> FindOriginalPhase(const RecoveryFlow& flow,analysis::WorkBlockId block,
     analysis::ExceptionPhase phase,std::optional<analysis::OpId> operation) {

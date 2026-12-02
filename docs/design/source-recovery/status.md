@@ -1,6 +1,6 @@
 # 当前状态
 
-更新时间 2026-12-02。本页只记录当前事实、阻塞项和证据索引。
+更新时间 2026-12-03。本页只记录当前事实、阻塞项和证据索引。
 2026-09-25 至 2026-10-12 的流水记录原样归档于
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
@@ -108,6 +108,54 @@
 · [主线固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-conditional-computed.log)
 · [主线单测](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-literal-units.log)
 · [匹配基线断言](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-literal-unit-baseline.log)
+
+## 外部 f1056/48978 · 异常入口选择的活绑定（2026-12-03）
+
+- 在 `50196fb6` 上，成员 49234（`z24`）因 PC 888、working PC 514、
+  异常节点 747 的 `EnvironmentRenewalError::kException` 而省略。八条原始入口中，
+  分配前失败和 pop 后重抛共用较浅的帧，其余六条来自循环环境。catch 在 PC 1755
+  读取同一深度和槽号时，两条路径分别指向外层字符串或本次调用的可变数组。
+  原有迭代器关闭证明可以选择固定值，无法授权把这个数组替换成快照。
+  [原始入口](../../../artifacts/decompile/f1056-frame-48978/real-partition.log) ·
+  [声明与槽](../../../artifacts/decompile/f1056-frame-48978/real-storage.log)
+- `EnvironmentFrames` 在已有词法帧 SSA 中按共同尾部分组。`AnalyzeEnvironmentBindingTransitions`
+  从原 CFG 的成功分配与 pop 求出真实声明并保留本次调用首次安装的证明。
+  `ResolveFrameReads` 借原指令映射、已排序的 exceptional exits 及 CellPlan 找到
+  同一读点和两个声明。初始化器最终冻结的 RecoveryFlow 验证六条可达异常、各自
+  的 handler、语句正常退出和 catch 内的原生 GetValue。可选调用通过现有
+  `NullishSyntax::Omission` 定位实际打印的语句。打印器为每次调用生成一个局部
+  标志，正常退出时复位，在 catch 原位置读取选中的单元。它逐函数核对实际发出的
+  读和语句。尚未获得打印授权的成员仍可保留带 PC 的源码缺口。
+  [最终映射](../../../artifacts/decompile/f1056-frame-48978/final-map.log) ·
+  [发布源码](../../../artifacts/decompile/f1056-frame-48978/published-8df098f9-full/sources/@ohos/themeservicecore/src/main/ets/service/impl/DeleteOnlineThemeServiceImpl.mjs)
+- 在 `8df098f9` 的匹配 Release，f1056 的 190 条记录中有 180 条完整、10 条仅结构。
+  仅 48978 从部分转为完整，源码 1,137 → 2,628 字节。其余 179 份源码逐字节相同。
+  主工作树 8 worker 复验 f1054、f1056、f1057 共 489 条，457 份既有源码逐字节相同。
+  f1056 正式整包 2.322 → 2.316 秒，峰值 RSS 98,648,064 → 96,763,904 字节。
+  投影图实际构建 4,773 → 4,784，恢复投影 4,672 → 4,682，close solve
+  269 → 271（含验证 126 → 127）。一个有源码义务的记录与七个仅结构记录的
+  8 worker 对照复现全部阶段增量。独立构建的整包实测 2.278 秒、95,846,400 字节。
+  [主工作树整包与选区](../../../artifacts/decompile/f1056-frame-48978/main-50196-comparison/summary.json) ·
+  [独立比对](../../../artifacts/decompile/f1056-frame-48978/published-8df098f9-comparison.json)
+- Node 从完整发布模块实例化并比较 328 组。清理回调可在 catch 前修改同一数组。
+  固定浅绑定在前 208 组错 96 组，缺少正常复位错 32 组。后 120 组中，漏掉可选
+  调用短路的复位错 80 组。`OptionalMarkerBoundary` 固定最终语句投影正例，
+  以及多出的异常、错过的复位、读确定性与单元失配反例。
+  `CheckManyBindingArrivals` 检查 3、200、201、402 路和错边、工作量上限。
+  主线产物通过两个单测及四项源码回归。两个旧 ISA 脚本使用本次 Release
+  的路径并启用 8 worker 调试清单，保留原断言。
+  [正式发布模块行为](../../../artifacts/decompile/f1056-frame-48978/main-8df098f9-oracle.log) ·
+  [帧标记测试](../../../artifacts/decompile/f1056-frame-48978/main-12c24c79-test.log) ·
+  [ISA 源码回归](../../../artifacts/decompile/f1056-frame-48978/main-8df098f9-isa-tests.log)
+- SDK es2abc 的 O0/O2 对照覆盖 continue、break、try 和回调捕获。continue 的
+  原产物完整。缩短一个内层异常区间后，首个观察点复现同一声明选择，第二个槽
+  在数组所在帧越界。未改写的 break 在另一个异常汇合处受到独立限制。当前只
+  授权可命名、能在原点按需取值的两个声明。重复安装的局部帧、catch 中尚需
+  重建的闭包与写入，需要各自的单元或身份载体。
+  [O0 声明](../../../artifacts/decompile/f1056-frame-48978/early-O0-split-storage.log) ·
+  [O2 入口](../../../artifacts/decompile/f1056-frame-48978/early-O2-split-partition.log) ·
+  [原产物 break](../../../artifacts/decompile/f1056-frame-48978/break-O2-partition.log) ·
+  [编译变体](../../../artifacts/decompile/f1056-frame-48978/qualified-compiler-variants.json)
 
 ## 仓内动态 ABC · RealTimeCard（2026-12-02）
 
@@ -271,7 +319,7 @@
   检查从既有 `TryExitUnit` 借用原始目标及已索引的体内成员关系。两处
   都不增加图、求解或全边遍历。[形状与反例](shape-restrictions-audit.md)
 - **冻结 Release、8 worker。** 七个外部 ABC 共 1,358 条。1,278 份
-  既有源码逐字节相同，唯一新增是 48641 的 4,163 字节。f1056 现有
+  既有源码逐字节相同，唯一新增是 48641 的 4,163 字节。该次 f1056 对照有
   179 条完整、10 条仅结构、1 条部分。部分记录 48978 的 1,137 字节、
   缺项及 SHA-256 均保持一致；成员 49234 的环境续代异常边仍待恢复。
   f1056 整包 2.241 → 2.260 秒，用户 CPU 4.58 → 4.62 秒，系统 CPU

@@ -34,6 +34,10 @@ struct EnvironmentFrameEdge {
   ExceptionArcKind kind;
   auto operator<=>(const EnvironmentFrameEdge&) const = default;
 };
+struct EnvironmentFramePartition {
+  std::vector<EnvironmentFrameEdge> nested;
+  std::uint64_t work = 0;
+};
 struct EnvironmentFrameInput {
   std::variant<EnvironmentFrameEntry, EnvironmentFrameEdge> edge;
   EnvironmentFrameId value;
@@ -123,6 +127,11 @@ class EnvironmentFrames {
     return definitions_[id.value];
   }
   [[nodiscard]] std::span<const EnvironmentFrameInput> Inputs(EnvironmentFrameId) const;
+  // Compare incoming prefixes over the same unresolved physical SSA operand.
+  // This proposes a two-way partition only. Replaying all original arcs must
+  // still establish a nameable binding for each observation on either side.
+  [[nodiscard]] std::variant<EnvironmentFramePartition, EnvironmentFrameError>
+  NestedExceptionArrivals(const ExceptionFlow&, ExceptionNodeId, SemanticBudget = {}) const;
   [[nodiscard]] std::size_t Size() const { return definitions_.size(); }
   [[nodiscard]] std::span<const EnvironmentFrameObservation> Observations() const { return observations_; }
   // Rebase an encoded slot address or a callee's entry-relative capture

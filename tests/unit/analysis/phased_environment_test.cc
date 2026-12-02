@@ -698,6 +698,25 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   const auto& view = std::get<ExceptionBindingView>(built);
   test::Check(view.Bindings().size() == 1 && view.Bindings()[0].binding.environment ==
       EnvironmentRef{EnvironmentId{0}});
+  const auto first = alternatives.front();
+  const auto handler_phase = flow.nodes[first.source.value].successors[first.ordinal].target;
+  const auto grouped = frames.NestedExceptionArrivals(flow, handler_phase);
+  const auto& partition = std::get<EnvironmentFramePartition>(grouped);
+  test::Check(partition.nested == alternatives);
+  const ExceptionNodeId reads[]{ExceptionNodeId{view.Bindings().front().instruction}};
+  const auto replay = AnalyzeEnvironmentBindingTransitions(flow, view, partition.nested, reads);
+  const auto& checked = std::get<EnvironmentBindingTransitions>(replay);
+  test::Check(checked.initial_allocations == std::vector<std::uint8_t>{1, 0});
+  test::Check(checked.sites.size() == 1 && checked.sites[0].before == EnvironmentRef{EnvironmentId{0}} &&
+      checked.sites[0].after == EnvironmentRef{EnvironmentId{1}});
+  test::Check(std::get<EnvironmentFrameError>(frames.NestedExceptionArrivals(flow, handler_phase,
+      {SemanticBudget{}.bytes, partition.work - 1})) == EnvironmentFrameError::kWorkLimit);
+  test::Check(std::get<EnvironmentFrameError>(AnalyzeEnvironmentBindingTransitions(flow, view,
+      partition.nested, reads, {SemanticBudget{}.bytes, checked.work - 1})) == EnvironmentFrameError::kWorkLimit);
+  auto redirected = flow;
+  redirected.nodes[first.source.value].successors[first.ordinal].target = first.source;
+  test::Check(std::get<EnvironmentFrameError>(frames.NestedExceptionArrivals(redirected, handler_phase)) ==
+      EnvironmentFrameError::kCorrespondence);
   alternatives.pop_back();
   test::Check(std::get<EnvironmentFlowFailure>(ExceptionBindingView::Build(
       flow, frames, alternatives)).kind == EnvironmentFlowError::kAmbiguousJoin);

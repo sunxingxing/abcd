@@ -103,6 +103,7 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
     budget.Step();
     if (!owner.tree->conditional_binding_join) continue;
     result.methods_.push_back(owner.tree);
+    result.native_slots_ |= !owner.tree->close_frame_selection->returns.empty();
     for (const auto& read : owner.tree->close_frame_selection->reads) {
       const auto key = index(read.storage);
       if (!key || read.storage.owner >= owner.tree->owner) return {};

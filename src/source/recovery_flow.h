@@ -929,6 +929,7 @@ void VerifyForInRecovery(const FunctionTree&, RecoveryFlow&, TreeCheckBudget&);
     analysis::WorkBlockId,analysis::ExceptionPhase,analysis::OpId);
 [[nodiscard]] std::optional<OriginalResult> FindFlowOriginalResult(const RecoveryFlow&,analysis::OpId);
 [[nodiscard]] std::optional<FlowOriginalControl> FindFlowOriginalControl(const RecoveryFlow&,analysis::OpId);
+[[nodiscard]] bool HasOriginalCellAt(const RecoveryFlow&, CellId, FlowPoint);
 [[nodiscard]] const FlowReference* FindFlowOriginalCellReference(const RecoveryFlow&,analysis::OpId);
 [[nodiscard]] std::optional<FlowOriginalResult> FindFlowOriginalGuard(const RecoveryFlow&,analysis::OpId);
 struct FlowNumberIdentity { ExprId expression; std::optional<FlowPoint> input; };

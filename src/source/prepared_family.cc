@@ -36,6 +36,7 @@ PreparedFamily& PreparedFamily::operator=(PreparedFamily&&) noexcept = default;
 PreparedFamily::~PreparedFamily() = default;
 const ConstructedFamily& PreparedFamily::Family() const { return storage_->family; }
 const RouteInputIdentity& PreparedFamily::Identity() const { return storage_->context.Identity(); }
+const ClassTreeContext* PreparedFamily::ClassContext() const { return storage_->context.ClassContext(); }
 const analysis::ClassMethodSite* PreparedFamily::ClassCreation() const { return storage_->context.ClassSite(); }
 const ClassDefinedMember* PreparedFamily::DefinedMemberCreation() const {
   const auto* context = storage_->context.ClassContext();

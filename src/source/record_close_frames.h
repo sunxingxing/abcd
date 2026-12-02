@@ -16,6 +16,7 @@ class RecordCloseFrames {
       std::span<const RecordPositionOwner> owners, const GlobalScope& scope, TreeCheckBudget& budget);
   [[nodiscard]] const CloseFrameSelection* Find(const FunctionTree& tree) const;
   [[nodiscard]] bool AllEmitted(std::span<const PrintedFunction> fragments, TreeCheckBudget& budget) const;
+  [[nodiscard]] bool NeedsNativeSlots() const { return native_slots_; }
   [[nodiscard]] std::string_view Marker() const { return marker_; }
   [[nodiscard]] std::string_view Payload() const { return payload_; }
   [[nodiscard]] std::size_t RetainedBytes() const {
@@ -24,6 +25,7 @@ class RecordCloseFrames {
  private:
   std::vector<const FunctionTree*> methods_;
   std::string marker_, payload_;
+  bool native_slots_ = false;
 };
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_RECORD_CLOSE_FRAMES_H_

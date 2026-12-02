@@ -50,6 +50,63 @@ std::optional<CapturedDepth> EnvironmentFrames::DistanceToAllocation(
   return found && *found==EnvironmentRef{*wanted} ? std::optional{distance} : std::nullopt;
 }
 
+std::variant<EnvironmentFramePartition, EnvironmentFrameError> EnvironmentFrames::NestedExceptionArrivals(
+    const ExceptionFlow& flow, ExceptionNodeId join, SemanticBudget budget) const {
+  if (join.value >= flow.nodes.size() || flow.nodes[join.value].phase != ExceptionPhase::kCatch ||
+      !ancestry_) return Error::kInput;
+  const auto value = Before(join);
+  if (!value) return Error::kCorrespondence;
+  const auto* phi = std::get_if<EnvironmentFramePhi>(&Definition(*value));
+  if (!phi || phi->phase != join) return Error::kCorrespondence;
+  const auto incoming = Inputs(*value);
+  const auto prefix = [&](EnvironmentFrameId input) -> std::pair<EnvironmentFrameId, std::int64_t> {
+    const auto& frame = anchors_[input.value];
+    if (!frame.local) return {frame.ancestor.frame, -std::int64_t{frame.ancestor.depth.value}};
+    const auto& tail = local_frames_[frame.local->value].tail;
+    const auto chain = ancestry_->Chain(*frame.local);
+    return {tail.frame, std::int64_t{chain->locals} - tail.depth.value};
+  };
+  std::optional<EnvironmentFrameId> base;
+  auto shallowest = std::numeric_limits<std::int64_t>::max();
+  EnvironmentFramePartition result;
+  const auto step = [&]() {
+    if (result.work == budget.work) throw Error::kWorkLimit;
+    ++result.work;
+  };
+  try {
+    for (const auto& input : incoming) {
+      step();
+      const auto* edge = std::get_if<EnvironmentFrameEdge>(&input.edge);
+      if (!edge || edge->kind != ExceptionArcKind::kException || edge->source.value >= flow.nodes.size())
+        return Error::kCorrespondence;
+      const auto& source = flow.nodes[edge->source.value];
+      if (edge->ordinal >= source.successor_count || edge->ordinal >= source.successors.size() ||
+          source.successors[edge->ordinal].kind != edge->kind || source.successors[edge->ordinal].target != join)
+        return Error::kCorrespondence;
+      const auto [tail, offset] = prefix(input.value);
+      if (base && *base != tail) return Error::kCorrespondence;
+      base = tail;
+      shallowest = std::min(shallowest, offset);
+    }
+    if (incoming.size() > budget.bytes / sizeof(EnvironmentFrameEdge)) return Error::kResourceLimit;
+    result.nested.reserve(incoming.size());
+    if (result.nested.capacity() > budget.bytes / sizeof(EnvironmentFrameEdge)) return Error::kResourceLimit;
+    for (const auto& input : incoming) {
+      step();
+      if (prefix(input.value).second > shallowest)
+        result.nested.push_back(std::get<EnvironmentFrameEdge>(input.edge));
+    }
+    std::sort(result.nested.begin(), result.nested.end(), [&](auto a, auto b) { step(); return a < b; });
+    return result;
+  } catch (Error error) {
+    return error;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
+  }
+}
+
 std::variant<EnvironmentFrameAncestor, EnvironmentFrameError> EnvironmentFrames::ResolveCell(
     EnvironmentFrameAncestor base, CapturedDepth distance, LexicalSlot slot) const {
   auto resolved = SelectAncestor(base, distance);

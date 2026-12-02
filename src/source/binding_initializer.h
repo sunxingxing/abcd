@@ -46,6 +46,9 @@ struct BindingScopeUse {
 };
 struct BindingInitializers {
   std::vector<BindingScopeUse> scope_uses;
+  // Issued once after the final projection commits. The printer must still
+  // witness a real emitted statement boundary and catch read for each site.
+  std::vector<StmtId> frame_markers;
   RecoveryCost cost;
   std::vector<std::optional<BindingInitializer>> statements;
   std::vector<std::uint8_t> omitted;

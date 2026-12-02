@@ -4,6 +4,7 @@
 #include "source_names.h"
 #include "source_name_retirement.h"
 #include "binding_initializer.h"
+#include "close_frame_selection.h"
 #include "generator_invocation_syntax.h"
 #include "declaration_retirement.h"
 #include "snapshot_projection.h"
@@ -354,6 +355,18 @@ class Initializers {
     plan_.normal_stores = std::move(CurrentFacts().projection->expressions.normal_stores);
     plan_.evaluations = std::move(CurrentFacts().projection->expressions.evaluations);
     RetireFieldGuardStorage(flow);
+    if (tree_.close_frame_selection && tree_.close_frame_selection->live) {
+      const auto& selected = *tree_.close_frame_selection->live;
+      const bool retained = std::ranges::all_of(selected.reads, [&](const auto& read) {
+        budget_.Step();
+        return plan_.Storage(read.alternate) == read.alternate &&
+            !plan_.literals[read.alternate.value] && !plan_.replacements[read.expression.value];
+      });
+      if (retained) {
+        auto placement = PlaceFrameMarkers(tree_, flow, selected, nullish_, budget_);
+        if (placement) plan_.frame_markers = std::move(placement->statements);
+      }
+    }
     return Finish();
   }
  private:

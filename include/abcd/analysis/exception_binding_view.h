@@ -75,5 +75,24 @@ class ExceptionBindingView {
   EnvironmentFlow bindings_;
   EnvironmentCaptureAncestry ancestry_;
 };
+
+struct EnvironmentBindingTransitionSite {
+  ExceptionNodeId phase;
+  std::optional<EnvironmentRef> before, after;
+};
+struct EnvironmentBindingTransitions {
+  std::vector<EnvironmentBindingTransitionSite> sites;
+  // No successful local allocation precedes this Commit on ANY original path.
+  // Such an installed frame is unique to this invocation, including on reentry.
+  std::vector<std::uint8_t> initial_allocations;
+  std::uint64_t work;
+};
+// Replay physical pushes and pops on both sides of the given exceptional
+// arrivals. The returned references identify static declarations. A consumer
+// must separately prove that its catch can name the same dynamic activation.
+[[nodiscard]] std::variant<EnvironmentBindingTransitions, EnvironmentFrameError>
+AnalyzeEnvironmentBindingTransitions(const ExceptionFlow&, const ExceptionBindingView&,
+    std::span<const EnvironmentFrameEdge>, std::span<const ExceptionNodeId> observations,
+    SemanticBudget = {});
 }  // namespace abcd::analysis
 #endif  // ABCD_ANALYSIS_EXCEPTION_BINDING_VIEW_H_
