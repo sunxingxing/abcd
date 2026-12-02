@@ -27,11 +27,17 @@ function observeLoop(fn){
  return results;
 }
 let cases=0;
+const mutants={transfer:0,branch:0};
 for(const row of rows){
  const observeCase=row.loop?observeLoop:observe;
  const expected=observeCase((seed,report,flag)=>{let saved=seed();if(row.loop){while(flag()){if(row.phi)saved=seed();else report(saved);report(saved);}return saved;}if(flag!==false&&flag!==0){if(row.phi)saved=seed();else report(saved);}report(saved);return saved;});cases+=expected.length;
  const generated=Function('return ('+row.source+');')();assert.deepEqual(observeCase(generated),expected);
- const mutant=row.source.replace(/break\s+[$\w]+\s*;/,';');assert.notEqual(mutant,row.source);
+ const noTransfer=row.source.replace(/break\s+[$\w]+\s*;/,';');
+ const transfer=noTransfer!==row.source;
+ const mutant=transfer?noTransfer:row.source.replace(/\bif \([^\n]+\) \{/,'if (false) {');
+ assert.notEqual(mutant,row.source);
  assert.notDeepEqual(observeCase(Function('return ('+mutant+');')()),expected);
+ ++mutants[transfer?'transfer':'branch'];
 }
-console.log(JSON.stringify({graphs:rows.length,cases,mutants:rows.length}));
+assert(mutants.transfer>0 && mutants.branch>0);
+console.log(JSON.stringify({graphs:rows.length,cases,mutants}));
