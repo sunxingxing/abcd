@@ -518,11 +518,14 @@ struct YieldReturnComposition {
 };
 enum class ParameterForm : std::uint8_t { kFrameFormals, kInvocationRest };
 enum class ConstructorForm : std::uint8_t { kExplicit, kImplicit };
-struct SendableConstructorDirective {
+struct SendableDirective {
   abc::EntityOffset method, creator;
   abc::CodeOffset creation_pc;
-  abc::PoolIndex constructor, literal;
-  bool operator==(const SendableConstructorDirective&)const=default;
+  abc::PoolIndex target;
+  // A class constructor is paired with its class buffer. A Sendable DEFINEFUNC
+  // has its own target pool reference and no class buffer.
+  std::optional<abc::PoolIndex> literal;
+  bool operator==(const SendableDirective&) const = default;
 };
 class ScriptScopeProof;
 class ParameterExpressionSource;
@@ -616,7 +619,7 @@ struct FunctionTree {
   // Invocation-private identity used only by a closed VM Hole protocol.
   std::optional<SymbolId> hole;
   std::optional<ConcurrentDirective> concurrent;
-  std::optional<SendableConstructorDirective> sendable;
+  std::optional<SendableDirective> sendable;
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   std::shared_ptr<const ParameterExpressionSource> parameter_expressions;
   std::optional<abc::EntityOffset> script_record;

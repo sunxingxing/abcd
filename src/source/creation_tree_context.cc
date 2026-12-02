@@ -45,7 +45,13 @@ std::variant<CreationTreeContext, CreationContextFailure> CreationTreeContext::R
     else Require(roles.At(*position) == (occurrence->tag == abc::LiteralTag::kMethod
         ? analysis::MethodRole::kOrdinary : occurrence->tag == abc::LiteralTag::kGeneratorMethod
         ? analysis::MethodRole::kGenerator : analysis::MethodRole::kConflict), Error::kRole);
-    Require(!occurrence->resolved.attributes.sendable, Error::kKind);
+    if (occurrence->resolved.attributes.sendable) {
+      const auto kind = occurrence->resolved.attributes.kind;
+      Require(mode == CreationContextMode::kFunction &&
+          creation.kind == analysis::CreationKind::kFunction &&
+          (kind == abc::FunctionKind::kBaseConstructor || kind == abc::FunctionKind::kAsync) &&
+          SendableOutput(identity.contract) == SendableOutputPolicy::kArkDirectiveV1, Error::kKind);
+    }
     std::optional<ConcurrentMetadata> concurrent;
     if (occurrence->resolved.attributes.kind == abc::FunctionKind::kConcurrent) {
       auto read=ReadConcurrentCreation(file,header,index,method,*occurrence,site,budget);

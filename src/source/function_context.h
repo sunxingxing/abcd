@@ -20,6 +20,8 @@ struct FunctionOccurrence {
   std::variant<RecordEntryKind, analysis::FunctionCreation, analysis::ClassCreation,
                analysis::BufferedObjectCreation> creation;
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
+  bool sendable_function = false;
+  std::optional<SendableDirective> SendableFunction(abc::EntityOffset method) const;
   bool operator==(const FunctionOccurrence&) const = default;
   bool MatchesCreation(const analysis::SemanticInstruction& instruction) const;
 };
@@ -85,6 +87,10 @@ class FunctionContext {
   const ClassConstructorSite* ConstructorSite() const {
     const auto* context = ClassContext(); return context ? context->Constructor() : nullptr;
   }
+  bool IsSendableFunction() const {
+    const auto* context = std::get_if<CreationTreeContext>(&context_);
+    return context && context->Site().resolved.attributes.sendable;
+  }
   abc::EntityOffset Target() const {
     if (const auto* context = ClassContext()) return context->Target();
     if (const auto* context = EntryContext()) return context->Target();
@@ -109,6 +115,7 @@ class FunctionContext {
     return std::visit([](const auto& context) { return context.Name(); }, context_);
   }
   analysis::ModuleDomain ModuleDomain() const {
+    if (IsSendableFunction()) return analysis::ModuleDomain::kSendable;
     if (const auto* site = ConstructorSite(); site && site->creation.kind == abc::ClassKind::kSendable)
       return analysis::ModuleDomain::kSendable;
     if (const auto* site = ClassSite(); site && site->creation.kind == abc::ClassKind::kSendable)

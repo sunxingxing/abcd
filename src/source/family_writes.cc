@@ -412,6 +412,7 @@ class WriteCheck {
         values.capture_mode == input.Mode() && values.record == input.Record() &&
         tree.identity == input.Identity() && values.method == input.Method() && tree.method == input.Method(), Error::kOwner);
     Require(input.Proof().closure_writes == analysis::ClosureWrites::kLanguage, Error::kDomain);
+    SendableFunction(input.SendableFunction(), tree);
   }
   void Owner(PhasedFamilyInput source, const FunctionTree& tree) {
     if (source.function.Graph().environment_renewal) {
@@ -421,6 +422,11 @@ class WriteCheck {
     }
     Require(tree.identity == source.function.Identity() && tree.method == source.function.Target(), Error::kOwner);
     Require(source.locals.writes == analysis::ClosureWrites::kLanguage, Error::kDomain);
+    SendableFunction(source.owner ? source.owner->SendableFunction() : std::nullopt, tree);
+  }
+  void SendableFunction(const std::optional<SendableDirective>& expected, const FunctionTree& tree) {
+    const auto actual = tree.sendable && !tree.sendable->literal ? tree.sendable : std::nullopt;
+    Require(actual == expected, Error::kOwner);
   }
   void InheritedModules(ClassCreator creator, const FunctionContext& owner,
                         const ModuleSlotSet& entry, std::span<const InputModuleRead> reads) {

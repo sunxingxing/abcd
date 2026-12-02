@@ -453,6 +453,47 @@ export class Static {
     assert.equal(record.source_failure?.internal_value,undefined,JSON.stringify(record));
     assert(record.source_complete || record.source_failure?.evaluation,JSON.stringify(record));
   }
+  const sendableFunctions = [
+    ['named', 'export function worker(value) { "use sendable"; return value + 1; }', module => module.worker, 'worker', 1],
+    ['async', 'export async function worker(value) { "use sendable"; return value + 1; }', module => module.worker, 'worker', 1],
+    ['nested', `export function factory() {
+      return function worker(...values) { "use sendable"; return values[0] + 1; };
+    }`, module => module.factory(), 'worker', 0],
+    ['anonymous', `export function factory() {
+      return function() { "use sendable"; return 7; };
+    }`, module => module.factory(), '', 0],
+  ];
+  for (const [form, source, select, name, length] of sendableFunctions) for (const level of [0, 2]) {
+    const label = `sendable-function-${form}-${level}`;
+    const input = join(dir, `${label}.ts`);
+    const binary = join(dir, `${label}.abc`);
+    const output = join(dir, label);
+    const options = ['--module', '--merge-abc', '--extension=ts', '--target-api-version=24',
+      `--record-name=${label}`, `--opt-level=${level}`];
+    writeFileSync(input, source);
+    run(compiler, [...options, `--output=${binary}`, input]);
+    const recover = (abc, directory) => {
+      run(structure, [abc, directory, '--value-source', '--language-source', '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(directory, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      assert.equal(record.source_language, 'arkts');
+      assert.match(record.source, /\.ets$/);
+      const recovered = readFileSync(join(directory, record.source), 'utf8');
+      assert.match(recovered, /"use sendable";/);
+      return {recovered, path: join(directory, record.source)};
+    };
+    const {recovered, path} = recover(binary, output);
+    const recompiled = join(dir, `${label}-roundtrip.abc`);
+    run(compiler, [...options, `--output=${recompiled}`, path]);
+    // Recovering the recompiled function must still observe its Sendable flag.
+    recover(recompiled, `${output}-roundtrip`);
+    const js = join(dir, `${label}.mjs`);
+    writeFileSync(js, recovered);
+    const fn = select(await import(pathToFileURL(js)));
+    assert.equal(fn.name, name);
+    assert.equal(fn.length, length);
+    assert.equal(await fn(6), 7);
+  }
   if(target) {
     const targetOut=join(dir,'target-out');run(structure,[target,targetOut,'--value-source','--language-source']);
     const r=JSON.parse(readFileSync(join(targetOut,'manifest.json'))).records.find(r=>r.entity===28934);

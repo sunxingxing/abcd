@@ -118,7 +118,22 @@
   标签不匹配、错误 PC 与异常 Commit 均拒绝。构建和验证使用已有环境事实，
   无新构图或求解。两项新回归在旧实现失败，主工作树 Release 的四项定向
   CTest 通过。Ark O0/O2 中，普通声明、嵌套和 async 的 Sendable 函数都可由
-  `JSValueRef::IsSendable` 区分。`Support` 的源码声明仍待接入。
+  `JSValueRef::IsSendable` 区分。
+- 源码路径现从同一 `DEFINEFUNC` 身份取得 Sendable 证明，保留空外层捕获与
+  独立模块边界，不继承普通父函数的槽初始化前提。发布复核原始创建及指令，
+  ArkTS 函数体保留 `"use sendable"`。Ark O0/O2 对照确认计算属性给共享函数
+  设置名字会抛 `TypeError`。打印使用原生具名函数，核对新增名字不会改变解析，
+  匿名函数使用不触发名称推断的值表达式。依赖共享模块绑定、外层普通捕获或
+  需要执行原属性命名操作的变体仍被拒绝。本路线无新增构图或求解。
+- 五项 Release CTest 通过。普通声明、async、嵌套 rest 函数和匿名函数的
+  O0/O2 输出均通过重编、Sendable 复验及 Node 名字、参数数和返回值检查。Ark
+  原样重编的两组对照保持三种 Sendable 形态和普通对照的运行时身份。另六份
+  普通函数旧源码逐字节一致。
+- 微信 8 worker 整包 10,767 条中仅 `Support/13618901` 拒绝→完整，输出
+  238,735 字节的 ArkTS。681 条完整、10,072 条拒绝、14 条仅结构。680 份
+  旧源码逐字节一致，峰值 RSS 273,350,656 字节。真实 `Support.ets` 通过
+  API 24 的 O0/O2 原样重编。无守卫导入造成的拒绝仍是
+  独立问题。
 - 基线 `957f873e` 的同配置全文件 8 worker 前后复验中，680 份旧源码
   逐字节一致，所有记录状态和阶段调用计数一致，仅上述 11 条增加来源。
   峰值 RSS 259,162,112 → 262,422,528 字节。7 项定向 CTest 通过。
@@ -131,6 +146,11 @@
 [Sendable 函数夹具对照](../../../artifacts/decompile/f1568-tdz/sendable-function-fixtures.json) ·
 [Ark Sendable 身份对照](../../../artifacts/decompile/f1568-tdz/ark-sendable-functions.json) ·
 [Sendable 捕获回归](../../../artifacts/decompile/f1568-tdz/sendable-capture-green.log) ·
+[Sendable 命名对照](../../../artifacts/decompile/f1568-tdz/ark-sendable-name-routes.json) ·
+[Sendable 输出与 Ark 重执行](../../../artifacts/decompile/f1568-tdz/sendable-directive-named/summary.json) ·
+[Sendable 正式回归](../../../artifacts/decompile/f1568-tdz/sendable-final-tests.log) ·
+[微信整包复验](../../../artifacts/decompile/f1568-tdz/sendable-wechat-full-comparison.json) ·
+[Support 原样重编](../../../artifacts/decompile/f1568-tdz/sendable-support-recompile.log) ·
 [导出者独立失败](../../../artifacts/decompile/f1568-tdz/support-13619399-record-source.json) ·
 [安装包与原生初始化证据](../../../artifacts/decompile/f1568-tdz/device-native-assessment.md) ·
 [Ark 执行对照](../../../artifacts/decompile/f1568-tdz/ark-tdz-runtime-matrix.json) ·

@@ -81,6 +81,7 @@ class FilePhasedFunction {
   std::span<const InputCaptureAccess> CaptureAccesses() const;
   bool MatchesOwner(const FunctionContext& context) const;
   analysis::ModuleDomain ModuleDomain() const;
+  std::optional<SendableDirective> SendableFunction() const;
   // Read for the record's module entry (no creation site); it owns its
   // record's bindings and proves its own local-load premises.
   bool IsModuleEntry() const;

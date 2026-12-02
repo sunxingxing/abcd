@@ -64,6 +64,9 @@ class FunctionInput {
     return owner_ ? owner_->module_domain : analysis::ModuleDomain::kOrdinary;
   }
   bool MatchesOwner(const FunctionContext& owner) const;
+  std::optional<SendableDirective> SendableFunction() const {
+    return owner_ ? owner_->SendableFunction(method_) : std::nullopt;
+  }
   const RouteInputIdentity& Identity() const { return identity_; }
   abc::EntityOffset Method() const { return method_; }
   abc::EntityOffset Record() const { return record_; }

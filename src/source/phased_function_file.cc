@@ -88,6 +88,9 @@ bool FilePhasedFunction::MatchesOwner(const FunctionContext& context) const {
       storage_->owner == context.Occurrence();
 }
 analysis::ModuleDomain FilePhasedFunction::ModuleDomain() const { return storage_->owner.module_domain; }
+std::optional<SendableDirective> FilePhasedFunction::SendableFunction() const {
+  return storage_->owner.SendableFunction(storage_->phases.Target());
+}
 std::span<const InputModuleRead> FilePhasedFunction::InitializedModuleReads() const { return storage_->module_reads; }
 const ModuleSlotSet& FilePhasedFunction::EntryModules() const { return storage_->entry_modules; }
 const ModuleSlotSet& FilePhasedFunction::InitializedModulesBefore(analysis::InstructionId creation) const {

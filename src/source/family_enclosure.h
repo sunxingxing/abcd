@@ -34,7 +34,7 @@ struct AdmittedFamilyTrees { std::size_t bytes; };
 // invocation form still belong to the child and must survive emission.
 [[nodiscard]] inline bool CanInferPropertyFunctionName(const FunctionTree& child,
     analysis::PropertyNameSetting setting) {
-  return child.inferred_name && !child.self && child.invocation == InvocationForm::kDeclared &&
+  return !child.sendable && child.inferred_name && !child.self && child.invocation == InvocationForm::kDeclared &&
       (setting == analysis::PropertyNameSetting::kPropertyKey ||
        child.names[child.inferred_name->value].empty());
 }
