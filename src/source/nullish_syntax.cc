@@ -542,8 +542,8 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
   StatementMeaning result;
   const auto& node = tree.statements[id.value].statement;
   if (const auto* expression = std::get_if<ExpressionStmt>(&node)) {
-    auto retained=expression->expression;
-    if(GrammarCategory(tree.expressions[retained.value].expression)==ExpressionGrammarCategory::kClassElement)return result;
+    const auto retained = expression->expression;
+    if (StatementGrammarCategory(tree, retained) != ExpressionGrammarCategory::kExpression) return result;
     const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[retained.value].expression);
     const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
     if (observation == StatementObservation::kAssigned) {
