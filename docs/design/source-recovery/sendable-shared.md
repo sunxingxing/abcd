@@ -351,3 +351,18 @@ it becomes unnecessary in those fixtures. The real `f0519` records 1660 and
 slot before its write retains refusal. This proof requires the existing
 checked guard correspondence for source emission. Untested surfaces include
 equivalent unguarded reads and arbitrary Ark VM exception paths.
+
+### Fixed receiver scratch in native field expressions
+
+A checked class-slot load can yield the exact same receiver several times
+inside a static field initializer. Register allocation can save one read in a
+private temporary between two operands. Native field syntax has no access to
+the surrounding static block's private bindings. The snapshot planner uses
+its existing definition coverage and committed effects to propagate the
+inert `this` of the same method owner to its unique field use. This does not
+require nearest-observation pairing for the fixed receiver. Storage elision
+still verifies private reads and writes, name resolution and unchanged
+exception/cleanup context. Other operands use the ordinary motion proof,
+including the order of property getters and coercions. The binding planner
+consumes the same recovery topology and publishes the usual checked
+replacement, without adding a source form or lowering.

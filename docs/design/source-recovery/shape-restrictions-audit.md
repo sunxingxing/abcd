@@ -8459,3 +8459,15 @@ resume scope cannot use that placement. The source jump still witnesses the
 exact lexical target. Exception stages retain independent reaching-value and
 throw checks. No new graph or per-action path enumeration is needed. See
 the f1033/94761 status entry and the 2/3-level differential tests.
+
+### Fixed method receivers read by native field initializers (2026-12-02)
+
+A native field cannot name private storage created in an earlier static
+block. The existing snapshot planner can propagate a proved inert `this`
+of the same method owner to a field use even when a second local observation
+prevents immediate bidirectional pairing. Unique covered use, private
+writable storage, absence of closure observations, callable ownership,
+normal completion, exception context and source name checks still apply.
+Getter values retain normal motion proof and cannot use the fixed receiver
+rule. Existing scope and expiring-cell checks are unchanged. See the
+f1033/125128 first-failure trace and ordinary/Sendable field behavior tests.
