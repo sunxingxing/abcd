@@ -1173,6 +1173,28 @@ compare the set of emitted host operations, including nested class bodies.
 The structure manifest serializes those names when present. Ordinary CLI
 exports have no host capability provider.
 
+### Same native module read leading to two close entries
+
+A guarded module access has two original exception ports even when it is
+one native GetValue. Both may enter an implicit iterator close. Their raw
+catch copies can be purely internal to that close, while a later external
+handler observes a saved binding. Ordinary copy grouping does not see the
+public snapshot created by that continuation.
+
+The existing close placement indexes both original Before events. If the
+known module pair has two still-owned saves of the same iterator protocol,
+with the same dispatch and identical verified public slot values, the load
+owns the physical save. The guard remains a covered raw close entry.
+Original single-entry guard correspondence keeps all intervening operations
+inert and keeps the read's save in scope at the guard. Different protocols,
+dispatch, snapshot values, or placement retain their independent obligations. Native
+syntax inside a conditional therefore consumes the one save once. A
+statement that formerly printed two identical private writes can print
+one. Operand, exceptional reaching definitions and close-order checks
+still inspect both original ports. No graph or snapshot solution is built
+again. Runtime comparisons include two separate reads of the same imported
+binding with a user state update between them.
+
 ## Multiple-exit refusal evidence (Round 55, step 0 only)
 
 `ExceptionControlRegionFailure` keeps the existing `kMultipleExits` enum and
