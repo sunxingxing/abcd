@@ -45,7 +45,7 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
   const auto graph=Graph(count,copies,split,backwards,final_write);
   const auto plan=std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
   test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan)));
-  std::vector<OpId> roots,children;std::optional<OpId> outside,child,returned;std::optional<EdgeId> entry,join_entry;
+  std::vector<OpId> roots,children;std::optional<OpId> outside,child,returned;std::optional<EdgeId> entry;
   for(std::size_t i=0;i<graph.ops.size();++i){
     const auto& operation=graph.ops[i];if(operation.life!=ValueLife::kLive)continue;
     const OpId id{static_cast<std::uint32_t>(i)};
@@ -62,7 +62,7 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
   // The branch's fallthrough enters the selected arm, including a jump-only
   // entry in reverse-layout variants. Neither block/operation ID orders it.
   for(std::size_t i=0;i<graph.ops.size();++i)if(std::holds_alternative<ValueBranch>(graph.ops[i].operation)){
-    const auto& block=graph.blocks[graph.ops[i].block.value];entry=EdgeId{block.first_edge.value+1};join_entry=block.first_edge;break;
+    const auto& block=graph.blocks[graph.ops[i].block.value];entry=EdgeId{block.first_edge.value+1};break;
   }
   test::Check(roots.size()>=count&&roots.size()<=2*count&&entry&&outside&&child);
   TreeCheckBudget budget({});SelectionArmCoverage coverage(graph,plan,{},budget);
@@ -70,9 +70,23 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
   const auto first_work=budget.Work();const auto first_bytes=budget.Bytes();const auto first_roots=roots;
   // Coverage is a set fact even at a join with competing entries. It cannot
   // be used as a single-entry or expression-representability certificate.
-  test::Check(returned&&join_entry);
+  // Edge copies can split the branch-to-join edge. Use an actual incoming
+  // edge of the return block to test the join itself.
+  test::Check(returned.has_value());
+  const auto join = graph.ops[returned->value].block;
+  std::optional<EdgeId> join_entry;
+  std::uint32_t normal_incoming = 0;
+  for (std::uint32_t i = 0; i < graph.edges.size(); ++i) {
+    const auto& edge = graph.edges[i];
+    if (edge.target == join && edge.kind != FlowEdgeKind::kException) {
+      join_entry = EdgeId{i};
+      ++normal_incoming;
+    }
+  }
+  test::Check(join_entry && normal_incoming > 1);
   const OpId join_roots[]{*returned};
-  test::Check(coverage.CoversSequence(*join_entry,join_roots));
+  test::Check(coverage.CoversSequence(*join_entry, join_roots));
+  test::Check(!OwnsSelectionArmEntries(graph, *join_entry, normal_incoming, {}, budget));
   std::reverse(roots.begin(),roots.end());
   test::Check(coverage.CoversSequence(*entry,roots)); // coverage never claims order
   auto bad=roots;bad.pop_back();test::Check(!coverage.CoversSequence(*entry,bad));
