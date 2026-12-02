@@ -55,6 +55,21 @@ enum class InstanceInitializationError : std::uint8_t {
 [[nodiscard]] std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
     analysis::SemanticBudget = {}, abc::ProfileId = abc::ProfileId::kDynamic2400);
+// A complete private class may commute the field call across a prefix with
+// externally visible effects only if the fresh receiver cannot be observed
+// there. The class still has to prove that its field definitions are latent
+// until that receiver becomes observable.
+enum class BaseInitializationPrefix : std::uint8_t { kInert, kUnobservedReceiver };
+struct BaseInitializationCall {
+  std::size_t instruction;
+  abc::CodeOffset pc;
+  analysis::LexicalSlot slot;
+  bool needs_private_field_order = false;
+};
+[[nodiscard]] std::variant<BaseInitializationCall, InstanceInitializationError>
+ProveBaseInstanceInitialization(const abc::MethodBody&, const abc::FrameLayout&, analysis::LexicalSlot,
+    analysis::SemanticBudget, abc::ProfileId, BaseInitializationPrefix);
+[[nodiscard]] bool ApplyBaseInstanceInitialization(abc::MethodBody&, const BaseInitializationCall&);
 // The caller must own a successful FindBaseInstanceInitialization result for
 // this unchanged body and provide the native fields that replace the call.
 [[nodiscard]] bool ApplyBaseInstanceInitialization(abc::MethodBody&, std::size_t call);

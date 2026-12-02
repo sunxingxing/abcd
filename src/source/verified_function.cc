@@ -345,7 +345,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
               ? Error::kFileChanged : Error::kBody;
       return FunctionPrepareFailure{kind, {}, failure.offset};
     }
-    if (private_constructor && !ApplyBaseInstanceInitialization(*body, private_constructor->InitializerCall()))
+    if (private_constructor && !ApplyBaseInstanceInitialization(*body, private_constructor->Initializer()))
       throw Error::kBody;
     // No caller-supplied graph/certificate can bypass this fresh input proof.
     // BuildValueStage currently bounds its constituent work passes separately;

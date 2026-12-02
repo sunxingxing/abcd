@@ -133,7 +133,7 @@ class FamilyReader {
       Admit(bytes, 1);
       Step(fields.work);
       auto root_body = ReadMethod(root, owner, InputCaptureMode::kConditional,
-          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, root_site);
+          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, root_site, private_class);
       bytes_ += bytes;
       return root_body;
     }();
@@ -870,7 +870,8 @@ class FamilyReader {
       const InheritedModuleInput* inherited = nullptr, bool carried_environment = false,
       std::optional<CaptureCreation> occurrence = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      ClassCreator root_creator = {}, std::optional<analysis::InstructionId> root_site = {}) {
+      ClassCreator root_creator = {}, std::optional<analysis::InstructionId> root_site = {},
+      const ClassPrivateInstallation* private_class = nullptr) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
     try {
@@ -878,7 +879,7 @@ class FamilyReader {
       auto function = [&] {
         const MethodPerformanceScope performance(MethodPhase::kRead);
         return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment,
-            occurrence, private_fields, root_creator, root_site);
+            occurrence, private_fields, root_creator, root_site, private_class);
       }();
       timing.Finish();
       function.Elapsed() = elapsed;
@@ -889,7 +890,8 @@ class FamilyReader {
       InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
       bool carried_environment, std::optional<CaptureCreation> occurrence,
       std::span<const analysis::PrivateFieldSite> private_fields,
-      ClassCreator root_creator, std::optional<analysis::InstructionId> root_site) {
+      ClassCreator root_creator, std::optional<analysis::InstructionId> root_site,
+      const ClassPrivateInstallation* private_class) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const auto count_hint = sites_.InstructionCount(position);
@@ -912,7 +914,7 @@ class FamilyReader {
       const auto read_body = [&](const SendableClassSlots* slots) {
         return FilePhasedFunction::Read(file_, header_, index_, *owner, Remaining(),
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
-            result_.lexical_bindings, slots, entry_frames, count_hint, private_fields);
+            result_.lexical_bindings, slots, entry_frames, count_hint, private_fields, private_class);
       };
       auto read = read_body(sendable);
       if (!sendable) {
@@ -972,7 +974,7 @@ class FamilyReader {
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
         InputCaptureMode::kConditional, Remaining(), modules_, owner, modules_input, body_mode, inherited, &lookup_,
-        count_hint, private_fields, cleanup_entry ? private_entry_ : nullptr);
+        count_hint, private_fields, cleanup_entry ? private_entry_ : nullptr, private_class);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();

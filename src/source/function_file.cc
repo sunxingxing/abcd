@@ -33,7 +33,7 @@ struct ClassPrivateInstallationAccess {
 struct PrivateClassSignatureAccess {
   static PrivateClassSignature Seal(RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
       const PrivateNamePreparation& site, abc::MethodPosition position, const abc::FrameLayout& frame,
-      std::size_t call) {
+      BaseInitializationCall call) {
     PrivateClassSignature result;
     result.identity_ = identity;
     result.creator_ = creator;
@@ -125,6 +125,7 @@ std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const c
   return {};
 }
 
+enum class PrivateConstructorRead { kFragment, kCompleteClass };
 struct PrivateInitializerCall {
   abc::CodeOffset pc;
   std::optional<PrivateClassSignature> signature;
@@ -133,17 +134,20 @@ struct PrivateInitializerCall {
 std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::MethodInfo& creator, const PrivateNamePreparation& site, RouteInputIdentity identity,
-    analysis::SemanticBudget budget) {
+    analysis::SemanticBudget budget, PrivateConstructorRead read = PrivateConstructorRead::kFragment) {
   if (!site.base_class || !site.retained_member) return {};
   const auto method = ReadPrivateMethodBody(file, header, index, lookup, creator, site.base_class->constructor, budget);
   if (!method || (method->kind != abc::FunctionKind::kBaseConstructor && method->kind != abc::FunctionKind::kNone))
     return {};
-  const auto matched = FindBaseInstanceInitialization(method->body, method->frame,
-      site.retained_member->slot, method->remaining, header.profile);
-  const auto* call = std::get_if<std::size_t>(&matched);
+  const bool complete = read == PrivateConstructorRead::kCompleteClass;
+  const auto prefix = complete && kSourceResourceFailures == ResourceFailureScope::kExcluded
+      ? BaseInitializationPrefix::kUnobservedReceiver : BaseInitializationPrefix::kInert;
+  const auto matched = ProveBaseInstanceInitialization(method->body, method->frame,
+      site.retained_member->slot, method->remaining, header.profile, prefix);
+  const auto* call = std::get_if<BaseInitializationCall>(&matched);
   if (!call) return {};
-  PrivateInitializerCall result{method->body.instructions[*call].offset,{}};
-  if (method->frame.parameters == site.base_class->length)
+  PrivateInitializerCall result{call->pc, {}};
+  if (complete || method->frame.parameters == site.base_class->length)
     result.signature = PrivateClassSignatureAccess::Seal(identity, creator.offset,
         index.methods[method->position.value].offset, site, method->position, method->frame, *call);
   return result;
@@ -369,7 +373,7 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
     const ParentModuleInput* modules_input, FunctionBodyMode body_mode,
     const InheritedModuleInput* inherited, const abc::MethodLookup* lookup,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
-    PrivateEntryAttempt* private_entry) {
+    PrivateEntryAttempt* private_entry, const ClassPrivateInstallation* private_class) {
   using Error = FunctionFileError;
   try {
     auto bytes = budget.bytes;
@@ -405,10 +409,17 @@ std::variant<FileFunction, FunctionFileFailure> ReadFunctionValues(
       const auto callable = owner->Callable();
       if (callable != CallableKind::kBaseConstructor && callable != CallableKind::kDerivedConstructor)
         return FunctionFileFailure{InstanceInitializationError::kCall};
-      const auto projected = callable == CallableKind::kBaseConstructor
-          ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work}, header.profile)
-          : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer(), {bytes, budget.work});
-      if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
+      if (private_class) {
+        const auto* proven = private_class->ConstructorInitializer(method.offset);
+        if (!proven || callable != CallableKind::kBaseConstructor ||
+            proven->slot != *context->InstanceInitializer() || !ApplyBaseInstanceInitialization(body, *proven))
+          return FunctionFileFailure{InstanceInitializationError::kCall};
+      } else {
+        const auto projected = callable == CallableKind::kBaseConstructor
+            ? ProjectInstanceInitialization(body, frame, *context->InstanceInitializer(), {bytes, budget.work}, header.profile)
+            : ProjectDerivedInstanceInitialization(body, *context->InstanceInitializer(), {bytes, budget.work});
+        if (const auto* error = std::get_if<InstanceInitializationError>(&projected)) return FunctionFileFailure{*error};
+      }
     }
     std::unique_ptr<CleanupBody> cleanup;
     bool module_cleanup = false;
@@ -642,7 +653,7 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       const auto store = at(site.retained_member->store);
       if (!installation || !creation || !store) return Error::kInput;
       const auto call = ReadPrivateInitializerCall(file, header, index, lookup, method, site,
-          input.Identity(), checked.Remaining());
+          input.Identity(), checked.Remaining(), PrivateConstructorRead::kCompleteClass);
       if (!call || !call->signature) return Error::kInput;
       const analysis::PrivateInstallationSite witness{site.installation, site.creation};
       auto bound = ClassPrivateInstallation::Bind(graph, {*creation, *store, *installation,

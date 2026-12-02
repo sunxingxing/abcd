@@ -8634,3 +8634,24 @@ closure, through parameter and global receivers. Their tests check member
 lookup, guarded imported calls, coercion, and abrupt execution. A getter
 prefix continues to fail the unrelated movement obligation. See the
 WeatherConditionDaysCard status entry for evidence.
+
+### Base private initializer timing across constructor defaults (2026-12-02)
+
+The stored-initializer proof owns the actual base constructor, its original
+call position, lexical slot, and fresh receiver. It can commute the native
+field call across an effectful prefix only if no register alias or implicit
+frame observation grants those effects access to the new object. Forward
+joins retain a may-be-receiver fact as well as exact call identity. The class
+then independently verifies that the initializer has no externally observable
+effect beyond defining its own certified private fields on that receiver.
+Language coercion, mutable field callbacks, reentry and protected prefixes
+retain the original refusal. Numeric negation reuses the common operand-domain
+proof, including the pinned legacy representability exclusion.
+
+The ordinary and phased constructor readers consume the same sealed call and
+check its original PC, slot and instruction encoding after reopening the same
+file. They do not derive another prefix or graph. Existing field operand and
+source coverage checks still validate the actual owner and native syntax.
+The fixture matrix distinguishes ordinary and computed defaults on another
+object, a mixed receiver, a receiver observer, a field getter, and an inert
+default with an independently effectful initializer.

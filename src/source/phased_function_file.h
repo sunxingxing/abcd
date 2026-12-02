@@ -15,8 +15,9 @@
 
 namespace abcd::source {
 class ClassSelfOrder;
+class ClassPrivateInstallation;
 enum class PhasedFileError : std::uint8_t {
-  kIdentity, kMethod, kFrame, kChanged, kResourceLimit, kWorkLimit
+  kIdentity, kMethod, kFrame, kChanged, kResourceLimit, kWorkLimit, kInitializer
 };
 using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
     abc::FrameError, abc::BodyFailure, PhasedMethodError, analysis::ExceptionLocalFailure, FunctionEmitError, PhasedInputFailure, PhasedFlowFailure, PhasedModuleFailure, PhasedImportFailure, PhasedControlFailure, analysis::GuardedReadError, GuardedStoreError, AsyncCompletionFailure, ConcurrentFailure, ProtocolRebaseError, PhasedParameterError, GeneratorCompletionFailure>;
@@ -60,7 +61,8 @@ class FilePhasedFunction {
       LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
       const SendableClassSlots* sendable_slots = nullptr,
       analysis::EntryFrameCount entry_frames = {}, std::uint32_t instruction_count_hint = 0,
-      std::span<const analysis::PrivateFieldSite> private_fields = {});
+      std::span<const analysis::PrivateFieldSite> private_fields = {},
+      const ClassPrivateInstallation* private_class = nullptr);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&, analysis::SemanticBudget);
   const abc::MethodBody& Body() const;

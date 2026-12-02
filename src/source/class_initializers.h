@@ -6,6 +6,7 @@
 #include "class_definitions.h"
 #include "class_initializer_call.h"
 #include "class_prototype.h"
+#include "instance_initialization.h"
 namespace abcd::analysis { struct ValueEnvironments; }
 namespace abcd::source {
 class ClassSelfOrder;
@@ -136,6 +137,9 @@ class ClassPrivateInstallation {
   analysis::OpId Creation() const { return creation_; }
   analysis::OpId Store() const { return store_; }
   analysis::OpId Installation() const { return installation_; }
+  const BaseInitializationCall* ConstructorInitializer(abc::EntityOffset method) const {
+    return method == constructor_ ? &constructor_initializer_ : nullptr;
+  }
   const std::optional<analysis::PrivateNameWindow>& FieldWindow() const { return window_; }
   std::uint64_t Work() const { return work_; }
  private:
@@ -147,6 +151,8 @@ class ClassPrivateInstallation {
   analysis::CfgRevision cfg_revision_;
   analysis::OpId creation_, store_, installation_;
   std::optional<analysis::PrivateNameWindow> window_;
+  abc::EntityOffset constructor_;
+  BaseInitializationCall constructor_initializer_{};
   std::uint64_t work_ = 0;
 };
 struct ClassPrivateInstallations {
