@@ -33,6 +33,7 @@ class Body {
       Require(shared->flow==&flow && shared->before.size()==flow.instructions.size() && shared->commit.size()==flow.instructions.size());
       before_=shared->before;commit_=shared->commit;ports_=shared->ports;members_=shared->members;
       completion_ports_=shared->completion_ports;
+      closed_landings_=shared->closed_landings;
     } else {
       owned_before_.resize(flow.instructions.size());owned_commit_.resize(flow.instructions.size());
       for(std::uint32_t n=0;n<flow.nodes.size();++n) {
@@ -59,7 +60,7 @@ class Body {
     // same next-result. Here original dominance/edges define the body region.
     const auto entry=Node(*value_commit).successors[0].target;
     std::pmr::vector<ExceptionNodeId> todo(&memory_);todo.push_back(entry);body_.insert(entry);
-    std::pmr::vector<CompletionEdge> dispatch(&memory_),exits(&memory_);
+    std::pmr::vector<CompletionEdge> dispatch(&memory_),closed_dispatch(&memory_),exits(&memory_);
     for(std::size_t i=0;i<todo.size();++i) {
       Step();const auto id=todo[i];const auto& node=Node(id);
       if(!Dominates(*value_commit,id) || !Dominates(c_.iteration.success,id))Missing(CloseOwnershipGap::kBodyIdentity,id);
@@ -114,17 +115,31 @@ class Body {
         // port. Its operations/dispatch remain in that close certificate.
         continue;
       }
-      if(dom_->nodes[id.value].begin!=0 && !body_.contains(id))Missing(CloseOwnershipGap::kBodyRange,id);
-      if(dom_->nodes[id.value].begin!=0 && Node(id).exception) {
+      if (!dom_->nodes[id.value].begin) continue;
+      const bool ordinary = body_.contains(id);
+      const bool after_close = !ordinary && IsClosedLanding(id);
+      if(!ordinary && !after_close)
+        Missing(CloseOwnershipGap::kBodyRange,id);
+      if(Node(id).exception) {
         bool found=false;
         for(std::uint8_t e=0;e<Node(id).successor_count;++e)if(Node(id).successors[e].kind==ExceptionArcKind::kException) {
-          Step();const CompletionEdge edge{id,e};const bool accepted=ThrowEntry(edge) || Nested(Node(id).successors[e].target);found|=accepted;
+          Step();
+          const CompletionEdge edge{id,e};
+          const bool wrapper_entry = ThrowEntry(edge);
+          const bool accepted = wrapper_entry || Nested(Node(id).successors[e].target);
+          found |= accepted;
+          if (after_close && wrapper_entry) {
+            Step(1 + std::bit_width(closed_entries_.size()));
+            if (std::binary_search(closed_entries_.begin(), closed_entries_.end(), edge))
+              closed_dispatch.push_back(edge);
+            else Missing(CloseOwnershipGap::kBodyDispatch, id, edge);
+          }
           if(!accepted)Missing(CloseOwnershipGap::kBodyDispatch,id,edge);
         }
         if(!found)Missing(CloseOwnershipGap::kBodyDispatch,id);
       }
     }
-    Sort(todo);Sort(dispatch);Sort(exits);
+    Sort(todo);Sort(dispatch);Sort(closed_dispatch);Sort(exits);
     Reserve(out.ordinary,todo.size());Reserve(out.transport,todo.size());
     for(const auto id:todo){Step();out.ordinary.push_back(id);if(prefix_.contains(id) || suffix_.contains(id))out.transport.push_back(id);}
     if(completion_ports_) {
@@ -153,6 +168,8 @@ class Body {
     }
     }
     Reserve(out.dispatch,dispatch.size());out.dispatch.assign(dispatch.begin(),dispatch.end());
+    Reserve(out.closed_dispatch,closed_dispatch.size());
+    out.closed_dispatch.assign(closed_dispatch.begin(),closed_dispatch.end());
     Reserve(out.exits,exits.size());out.exits.assign(exits.begin(),exits.end());
     return Finish(std::move(out));
   }
@@ -177,6 +194,17 @@ class Body {
   bool Port(CompletionEdge edge) {
     Step(1+std::bit_width(ports_.size()));
     return std::binary_search(ports_.begin(),ports_.end(),CloseBodyPort{c_.protocol,edge});
+  }
+  bool IsClosedLanding(ExceptionNodeId node) {
+    const auto begin = dom_->nodes[node.value].begin;
+    if (!begin || closed_landings_.empty()) return false;
+    const auto after = std::upper_bound(closed_landings_.begin(), closed_landings_.end(),
+        std::pair{c_.protocol, begin}, [&](auto key, const auto& landing) {
+          Step(); return key < std::pair{landing.protocol, landing.begin};
+        });
+    if (after == closed_landings_.begin()) return false;
+    const auto& landing = *std::prev(after);
+    return landing.protocol == c_.protocol && begin < landing.end;
   }
   bool Member(ExceptionNodeId n) {
     if(completion_ports_) {
@@ -245,10 +273,13 @@ class Body {
     Step(dom_->work.steps+dom_->work.eval_steps+dom_->work.edge_visits);
     }
     for(const auto& e:c_.entries) {
-      Step();if(e.catcher && e.entry.pending.kind==PendingCompletionKind::kThrow && Node(*e.catcher).instruction==plan_.layout.regions[region_.value].handler.begin)
-        entries_.push_back(e.entry.edge);
+      Step();
+      if (!e.catcher || e.entry.pending.kind != PendingCompletionKind::kThrow ||
+          Node(*e.catcher).instruction != plan_.layout.regions[region_.value].handler.begin) continue;
+      entries_.push_back(e.entry.edge);
+      if (!closed_landings_.empty() && e.closed_guard) closed_entries_.push_back(e.entry.edge);
     }
-    Sort(entries_);
+    Sort(entries_);Sort(closed_entries_);
     const auto& wrapper=plan_.layout.regions[region_.value].body;
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       Step();if(t==region_.value)continue;const auto& r=plan_.layout.regions[t];
@@ -273,10 +304,12 @@ class Body {
   std::span<const std::optional<ExceptionNodeId>> before_,commit_;
   std::span<const CloseBodyPort> ports_;
   std::span<const CloseBodyMember> members_;
+  std::span<const ClosedBodyLanding> closed_landings_;
   const CompletionPorts* completion_ports_=nullptr;
   std::pmr::set<std::uint32_t,RouteLess> qualified_seen_;
   std::pmr::set<ExceptionNodeId,NodeLess> body_,prefix_,suffix_;
   std::pmr::vector<CompletionEdge> entries_{&memory_};
+  std::pmr::vector<CompletionEdge> closed_entries_{&memory_};
   std::pmr::vector<InstructionId> nested_{&memory_};
   DominatorTree owned_dom_;const DominatorTree* dom_=nullptr;bool reverse_;CloseProtectedRange* out_=nullptr;
 };

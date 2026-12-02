@@ -234,7 +234,14 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay, Quo
   };
   q.Size(out.roots,out.entries.size());
   for(std::uint32_t e=0;e<out.entries.size();++e) {
-    q.Step();if(out.entries[e].disposition==CompletionPortDisposition::kAction)out.roots[e]=state(CompletionEntryIndex{e},0);
+    q.Step();
+    const auto& entry = out.entries[e];
+    if (entry.disposition == CompletionPortDisposition::kAction)
+      out.roots[e] = state(CompletionEntryIndex{e}, 0);
+    else if (entry.disposition == CompletionPortDisposition::kClosedThrow) {
+      Need(entry.original.pending.kind == PendingCompletionKind::kThrow, Error::kPayload);
+      out.roots[e] = state(CompletionEntryIndex{e}, add(0, entry.protocol.value));
+    }
   }
   for(std::size_t at=0;at<out.qualified.size();++at) {
     q.Step();const auto route=out.qualified[at];
@@ -450,6 +457,19 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
   for (std::size_t i = 1; i < out.entries.size(); ++i) {
     q.Step(); Need(out.entries[i-1].original.edge != out.entries[i].original.edge, Error::kEntry);
   }
+  for (const auto& region : summary.regions) {
+    for (const auto& range : region.boundary->protected_ranges) {
+      q.Step();
+      for (const auto edge : range.closed_dispatch) {
+        const auto entry = std::lower_bound(out.entries.begin(), out.entries.end(), edge,
+            [&](const auto& row, auto key) { q.Step(); return row.original.edge < key; });
+        Need(entry != out.entries.end() && entry->original.edge == edge &&
+            entry->protocol == region.protocol && entry->original.pending.kind == PendingCompletionKind::kThrow,
+            Error::kEntry);
+        entry->disposition = CompletionPortDisposition::kClosedThrow;
+      }
+    }
+  }
   // Legacy control can first refuse an ordinary multi-exit try elsewhere in
   // the method. An independently checked nested acquisition still needs the
   // same port analysis to compose the inner and outer close routes.
@@ -508,7 +528,8 @@ CompletionPorts Project(const abc::MethodBody& body, abc::ProfileId profile,
         entry.disposition=CompletionPortDisposition::kExcludedComparison;
       else if(infeasible)entry.disposition=CompletionPortDisposition::kInfeasible;
       else throw CompletionPortFailure{Error::kCoverage,entry.original.edge};
-    } else if (relay.OnlyContinuation(static_cast<std::uint32_t>(e))) {
+    } else if (out.entries[e].disposition != CompletionPortDisposition::kClosedThrow &&
+        relay.OnlyContinuation(static_cast<std::uint32_t>(e))) {
       out.entries[e].disposition = CompletionPortDisposition::kContinuation;
     }
   }

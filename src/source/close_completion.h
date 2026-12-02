@@ -70,6 +70,7 @@ struct CloseCompletionEntry {
   analysis::CompletionEdge source;
   analysis::PendingCompletion pending;
   std::array<CloseObligationResult, static_cast<std::size_t>(CloseObligation::kCount)> obligations;
+  bool retained_continuation = false;
   bool operator==(const CloseCompletionEntry&) const = default;
 };
 // A port is an original relation exit with its entry-qualified completion and
@@ -89,6 +90,9 @@ struct CloseProtectedRange {
   // user body. The final ownership seal must verify every such certificate.
   std::vector<analysis::ExceptionNodeId> protocol;
   std::vector<analysis::CompletionEdge> dispatch;
+  // The compiler wrapper still protects these retained statements even
+  // though every entry to the statement has already completed the close.
+  std::vector<analysis::CompletionEdge> closed_dispatch;
   std::vector<analysis::CompletionEdge> exits;
   std::optional<CloseCompletionFailure> missing;
   std::size_t peak_bytes = 0;

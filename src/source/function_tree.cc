@@ -2879,7 +2879,7 @@ class TreeBuilder {
     Require(regions_[transfer.scope.value].has_value(),Error::kControl);
     // EmitBlock/Arm already emitted the exact source edge's assignments. This
     // statement only leaves the lexical region; it must not repeat those copies.
-    const auto source = RegionTransferOrigin(control_, transfer, exceptions_);
+    const auto source = RegionTransferOrigin(control_, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
     Require(source.has_value(), Error::kOrigin);
     tree_.origins.push_back(*source);
     Append(draft,Statement(BreakStmt{*regions_[transfer.scope.value]},origin));

@@ -9,6 +9,7 @@ void Require(bool b) {if(!b)throw ExceptionControlError::kStructure;}
 struct EntryIndex {
   CompletionEdge edge;
   std::uint32_t unit;
+  bool retained_continuation = false;
   bool operator<(const EntryIndex& b) const {return edge<b.edge;}
 };
 }
@@ -109,7 +110,7 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
     // continuation, not another native return/throw action. Its original
     // edge and every outcome remain in the independently verified port owner.
     if(summary.completion_ports && members[entry.source.source.value])continue;
-    const ControlId id{static_cast<std::uint32_t>(count++)};
+    const ControlId id{static_cast<std::uint32_t>(count)};
     ProtocolCloseUnit unit{};unit.protocol=entry.protocol;unit.entry=entry.source;unit.pending=entry.pending;
     Require(!region->boundary->regions.empty());
     unit.first_port=static_cast<std::uint32_t>(port);
@@ -126,6 +127,14 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
           found->read==entry.read && found->protocol==entry.protocol && found->original.pending==entry.pending);
       const auto index=static_cast<std::uint32_t>(found-proof->entries.begin());
       Require(index<proof->roots.size());
+      // Cleanup stays ordinary control. Its original throw port has a
+      // verified closed bypass and emits no additional native close action.
+      if (found->disposition == CompletionPortDisposition::kClosedThrow) {
+        Require(proof->roots[index] && *proof->roots[index] < proof->qualified.size());
+        const auto& route = proof->qualified[*proof->roots[index]];
+        Require(route.position == CompletionPosition{CompletionEntryIndex{index}} && !route.executes);
+        continue;
+      }
       if (!proof->roots[index]) {
         Require(found->disposition == CompletionPortDisposition::kContinuation);
         continue;
@@ -145,15 +154,23 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
           [&](const auto& a,std::uint32_t b){q.Work();return a.entry<b;});
       for(;p!=ordered_ports.end() && p->entry==local;++p) append(*p);
     }
-    Require(unit.port_count!=0);t.mapping.units[id.value]=unit;entries[entry_count++]={entry.source,id.value};
+    Require(unit.port_count!=0);
+    t.mapping.units[id.value]=unit;
+    entries[entry_count++]={entry.source,id.value,entry.retained_continuation};
+    ++count;
   }
   // Each relation exit occurs once per entry; no duplicated storage is charged
   // by the entry table. Inputs remain borrowed under their owner's live grant.
   Require(summary.completion_ports || port==ports);t.mapping.protocol_ports.resize(port);
   t.mapping.units.resize(count);entries.resize(entry_count);
-  std::sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){q.Work();return a<b;});
-  for(std::size_t i=1;i<entries.size();++i){q.Work();Require(entries[i-1].edge!=entries[i].edge);}
   q.Size(t.blocks,count);q.Size(t.owners,count);q.Size(t.entries,count);
+  std::sort(entries.begin(),entries.end(),[&](const auto& a,const auto& b){q.Work();return a<b;});
+  for(std::size_t i=0;i<entries.size();++i) {
+    q.Work();
+    const auto& entry=entries[i];
+    Require(!i || entries[i-1].edge!=entry.edge);
+    if(entry.retained_continuation)t.blocks[entry.unit].completion=ControlCompletion::kAfterClose;
+  }
   q.Size(t.edges,g.edges.size()+summary.entries.size());q.Size(t.mapping.arcs,t.edges.size());
   std::vector<std::uint32_t> incoming;q.Size(incoming,count);
   std::size_t edge_count=0;
@@ -202,6 +219,8 @@ ExceptionTopology ProjectProtocolControl(const ValueProgram& g, const ExceptionP
               Require(exhausted.source.value<input.flow.nodes.size() &&
                   exhausted.successor<input.flow.nodes[exhausted.source.value].successor_count);
               destination=input.flow.nodes[exhausted.source.value].successors[exhausted.successor].target;
+            } else if (node.completion == ControlCompletion::kAfterClose) {
+              Require(ordinary);
             }
           }
           Require(destination.value<raw.size() && raw[destination.value]);

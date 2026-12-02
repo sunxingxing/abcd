@@ -16,6 +16,11 @@ struct CloseBodyMember {
   analysis::ExceptionNodeId node;
   auto operator<=>(const CloseBodyMember&) const = default;
 };
+struct ClosedBodyLanding {
+  IteratorProtocolId protocol;
+  std::uint32_t begin, end;
+  auto operator<=>(const ClosedBodyLanding&) const = default;
+};
 struct CloseBodyIndex {
   const analysis::ExceptionFlow* flow;
   std::span<const std::optional<analysis::ExceptionNodeId>> before, commit;
@@ -32,6 +37,7 @@ struct CloseBodyIndex {
   const ExceptionForwarding* forwarding = nullptr;
   std::span<const analysis::ValueId> canonical = {};
   const MixedIteratorAdvance* mixed_advance = nullptr;
+  std::span<const ClosedBodyLanding> closed_landings{};
 };
 // No language effect, catch entry, or explicit completion at this phase.
 [[nodiscard]] bool IsInertCloseEvent(const analysis::ExceptionFlow&, analysis::ExceptionNodeId);

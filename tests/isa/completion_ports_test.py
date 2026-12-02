@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 sys.dont_write_bytecode = True
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'tests/support/isa'))
@@ -25,7 +26,7 @@ class CompletionPorts(unittest.TestCase):
     self.assertEqual(sha(abc),fixture['sha256'])
     self.assertEqual(sha(source),fixture['source_sha256'])
     out=Path(temporary)/str(i)
-    subprocess.run([ENGINE,abc,out,'--value-source'],check=True,capture_output=True)
+    subprocess.run([ENGINE,abc,out,'--debug-artifacts','--workers','8'],check=True,capture_output=True)
     manifest_out=json.loads((out/'manifest.json').read_text())
     self.assertEqual(manifest_out['source_contract'],'language_source_v10')
     record=manifest_out['records'][-1]
@@ -47,8 +48,31 @@ class CompletionPorts(unittest.TestCase):
      executable = out/'node-source.mjs'
      executable.write_text(text)
     subprocess.run(['node','--check',executable],check=True,capture_output=True)
-    observed=json.loads(subprocess.check_output(['node',HARNESS,source,executable],text=True))
-    self.assertGreaterEqual(observed['cases'],200)
-    record_node(abc,out,source,__file__,observed['cases'],ENGINE,dependencies=[HARNESS])
+    retained=fixture.get('retained_cleanup')
+    oracle=HARNESS.with_name('retained_iterator_cleanup.mjs') if retained else HARNESS
+    observed=json.loads(subprocess.check_output(['node',oracle,source,executable],text=True))
+    self.assertGreaterEqual(observed['cases'],6 if retained else 200)
+    record_node(abc,out,source,__file__,observed['cases'],ENGINE,dependencies=[oracle])
+    if fixture.get('fresh_entry'):
+     self.check_fresh_entry(abc,out)
+
+ def check_fresh_entry(self,abc,out):
+  raw=abc.read_bytes()
+  # SDK API18 O0. Retarget the body condition at PC 102 directly to the
+  # inert prefix of the shared cleanup at PC 197 instead of the next-step
+  # corridor at PC 219. This path reaches cleanup while the iterator is open.
+  branch=bytes.fromhex('fb140f9b75006004')
+  changed=bytes.fromhex('fb140f9b5f006004')
+  self.assertEqual(raw.count(branch),1)
+  self.assertEqual(int.from_bytes(raw[8:12],'little'),zlib.adler32(raw[12:]))
+  patched=raw.replace(branch,changed)
+  patched=patched[:8]+zlib.adler32(patched[12:]).to_bytes(4,'little')+patched[12:]
+  mutant=out/'fresh-entry.abc'
+  mutant.write_bytes(patched)
+  exported=out/'fresh-entry'
+  subprocess.run([ENGINE,mutant,exported,'--debug-artifacts','--workers','8'],check=True,capture_output=True)
+  result=json.loads((exported/'manifest.json').read_text())['records'][-1]
+  self.assertEqual(result['source_status'],3,result)
+  self.assertNotIn('source',result)
 
 if __name__=='__main__':unittest.main()

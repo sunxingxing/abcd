@@ -269,7 +269,12 @@ class Composition {
       }
     }
     for (std::size_t n = 0; n < t_.mapping.units.size(); ++n) {
-      quota_.Work(); const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[n]);
+      quota_.Work();
+      if (t_.blocks[n].completion == ControlCompletion::kAfterClose) {
+        SeparateCloseExit(static_cast<std::uint32_t>(n));
+        continue;
+      }
+      const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[n]);
       if (!exit) continue;
       const auto port = Port(exit->region, exit->target);
       auto& completion = t_.ports[exit->region.value][port];
@@ -331,6 +336,19 @@ class Composition {
       std::get<TryExitUnit>(t_.mapping.units[representative->value]).source = exit->region;
     }
   }
+  void SeparateCloseExit(std::uint32_t n) {
+    const auto& source = t_.blocks[n];
+    const auto owner = t_.loops.owners[n];
+    Require(std::holds_alternative<ProtocolCloseUnit>(t_.mapping.units[n]) &&
+        source.arc_count == 1 && owner);
+    const auto target = t_.edges[source.first_arc.value].target;
+    Require(!Contains(*owner, t_.loops.owners[target.value]) && t_.owners[n] == t_.owners[target.value],
+        Error::kCrossEntry);
+    if (nested_destinations_.empty()) quota_.Size(nested_destinations_, t_.blocks.size());
+    Require(!nested_destinations_[n]);
+    nested_destinations_[n] = target;
+    ++separated_closes_;
+  }
   void Compact() {
     const auto representative = [&](ControlNodeId id) {
       return normal_aliases_[id.value].value_or(id);
@@ -338,7 +356,11 @@ class Composition {
     std::vector<std::size_t> incoming;
     std::vector<std::optional<ControlNodeId>> remap;
     quota_.Size(incoming, t_.blocks.size()); quota_.Size(remap, t_.blocks.size());
-    for (const auto& edge : t_.edges) { quota_.Work(); ++incoming[representative(edge.target).value]; }
+    for (const auto& edge : t_.edges) {
+      quota_.Work();
+      if (t_.blocks[edge.source.value].completion != ControlCompletion::kAfterClose)
+        ++incoming[representative(edge.target).value];
+    }
     for (const auto target : destinations_) { quota_.Work(); if (target) ++incoming[representative(*target).value]; }
     if (!nested_destinations_.empty()) {
       // A child label can lead to a parent port. Activate that summary only
@@ -358,7 +380,7 @@ class Composition {
       quota_.Size(t_.nested_transfers, ready);
     }
     std::uint32_t count = 0;
-    std::size_t arcs = t_.edges.size();
+    std::size_t arcs = t_.edges.size() - separated_closes_;
     for (std::size_t n = 0; n < remap.size(); ++n) {
       quota_.Work();
       if (normal_aliases_[n]) continue;
@@ -385,14 +407,15 @@ class Composition {
       node.termination = old.termination;
       node.completion = old.completion;
       node.prefix = old.prefix;
-      for (std::size_t e = 0; e < old.arc_count; ++e) {
+      const bool after_close = old.completion == ControlCompletion::kAfterClose;
+      for (std::size_t e = 0; !after_close && e < old.arc_count; ++e) {
         quota_.Work(); const auto index = old.first_arc.value + e;
         add(t_.edges[index].target, t_.edges[index].kind, t_.mapping.arcs[index]);
       }
       if (destinations_[n]) add(*destinations_[n], FlowEdgeKind::kTaken, {origins_[n]});
       if (!nested_destinations_.empty() && nested_destinations_[n]) {
-        const auto& exit = std::get<TryExitUnit>(t_.mapping.units[n]);
-        const auto anchor = t_.mapping.regions[exit.region.value]->wrapper;
+        const auto anchor = after_close ? ControlId{t_.loops.loops[t_.loops.owners[n]->value].header.value} :
+            t_.mapping.regions[std::get<TryExitUnit>(t_.mapping.units[n]).region.value]->wrapper;
         const auto target = remap[representative(*nested_destinations_[n]).value];
         Require(target && transfers < t_.nested_transfers.size());
         t_.nested_transfers[transfers++] = {id, {{anchor.value}, *target}};
@@ -414,6 +437,7 @@ class Composition {
   std::vector<Interval> intervals_;
   std::vector<std::optional<ControlNodeId>> destinations_, normal_aliases_, nested_destinations_;
   std::vector<std::optional<EdgeId>> origins_;
+  std::size_t separated_closes_ = 0;
 };
 }  // namespace
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,

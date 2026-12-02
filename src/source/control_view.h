@@ -12,7 +12,7 @@ enum class ControlViewKind : std::uint8_t { kNormal, kProjection };
 enum class ControlTermination : std::uint8_t { kNormal, kAbrupt, kExitless };
 // Source return remains abrupt. A normalized completion owner can additionally
 // require its exact terminal to stay outside a cleanup loop, regardless of PCs.
-enum class ControlCompletion : std::uint8_t { kOrdinary, kPreserving };
+enum class ControlCompletion : std::uint8_t { kOrdinary, kPreserving, kAfterClose };
 // Eligibility of this unit inside a decision's condition prefix. A loop
 // summary can be emitted as part of a statement region. Try and protocol
 // boundaries retain independent control ownership.

@@ -132,12 +132,17 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     constrained_sources[cut.source.value] = c;
   }
   std::size_t count = 0;
+  const bool projected = graph.Kind() == ControlViewKind::kProjection;
   for (std::uint32_t e = 0; e < graph.ArcCount(); ++e) {
     quota.Work();
     const ControlArcId id{e};
     const auto edge = graph.Arc(id);
     ++incoming[edge.target.value];
     predecessor[edge.target.value] = edge.source;
+    // This continuation begins after a native close. Even a uniquely reached
+    // terminal tail must stay outside the loop whose exit invokes close.
+    if (projected && graph.Node(edge.source).completion == ControlCompletion::kAfterClose)
+      root[edge.target.value] = true;
     const auto owner = exit_scope(id, edge.source);
     const auto target = loops.owners[edge.target.value];
     if (!constrained_sources.empty()) if (const auto c = constrained_sources[edge.source.value]) {

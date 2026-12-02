@@ -3,6 +3,7 @@
 #include "assignment_values.h"
 #include "completion_ports.h"
 #include "evaluation_liveness.h"
+#include "forward_control.h"
 #include "iterator_continuation.h"
 #include "edge_copy_index.h"
 #include "method_timing.h"
@@ -1153,10 +1154,11 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       if (last != entry.protocol) return {};
       return Transfer{close, {}};
     }
-    const auto& jump = std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
-    const auto& loop = control.skeleton.loops[jump.loop.value];
-    const bool breaking = jump.kind == LoopTransferKind::kBreak;
-    if (breaking && view.wrappers[jump.loop.value] == last.value &&
+    const auto* jump = std::get_if<LoopTransfer>(&control.skeleton.nodes[transfer->value].synthetic);
+    if (!jump) return {};
+    const auto& loop = control.skeleton.loops[jump->loop.value];
+    const bool breaking = jump->kind == LoopTransferKind::kBreak;
+    if (breaking && view.wrappers[jump->loop.value] == last.value &&
         entry.pending.kind == PendingCompletionKind::kBreak) return Transfer{*transfer, {}};
     const auto closing = view.loops[last.value].loop;
     if (!closing || nearest.empty() ||
@@ -1168,14 +1170,14 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     const auto parent = loop.parent ? nearest[loop.parent->value] : std::nullopt;
     const auto closing_parent = control.skeleton.loops[closing->value].parent;
     const auto enclosing = closing_parent ? nearest[closing_parent->value] : std::nullopt;
-    if ((breaking ? parent : nearest[jump.loop.value]) != enclosing)
+    if ((breaking ? parent : nearest[jump->loop.value]) != enclosing)
       return {};
     const auto destination = breaking ? loop.exit : std::optional{loop.header};
     if (!destination || destination->value >= control.units.size()) return {};
     const auto* phase = std::get_if<PhaseControlUnit>(&control.units[destination->value]);
     if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->block.value].input})
       return {};
-    return Transfer{*transfer, ForOfLoopResume{jump.kind, jump.loop}};
+    return Transfer{*transfer, ForOfLoopResume{jump->kind, jump->loop}};
   };
   struct Route {
     IteratorProtocolId protocol;
@@ -1742,8 +1744,23 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
     auto& close=*out.closes[n];
     if (unit->pending.kind==PendingCompletionKind::kBreak &&
         unit->pending.target!=CompletionTarget{source.ownership.Summary().iterations[unit->protocol.value].exit}) {
-      const auto transfer=close_transfers.Find(out,{n},close);
-      if (transfer && transfer->value!=n) {
+      const auto next = control.skeleton.nodes[n].next;
+      q.Require(!next || next->value < control.skeleton.nodes.size());
+      const auto* label = next ? std::get_if<RegionTransfer>(&control.skeleton.nodes[next->value].synthetic) : nullptr;
+      if (label) {
+        // The checked forward projection moves a retained close exit to a
+        // label. The source and landing must still be the exact close port.
+        const auto* original = std::get_if<WorkBlockId>(&label->source);
+        const auto& forward = control.skeleton.forward_regions;
+        q.Require(original && original->value == n && forward && label->scope.value < forward->regions.size());
+        const auto target = forward->regions[label->scope.value].target;
+        q.Require(target && target->value < control.units.size());
+        const auto* phase = std::get_if<PhaseControlUnit>(&control.units[target->value]);
+        q.Require(phase && unit->pending.target == CompletionTarget{g.phases[phase->block.value].input});
+        close.transfer = next;
+        continue;
+      }
+      if (const auto transfer = close_transfers.Find(out,{n},close); transfer && transfer->value != n) {
         const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
         const auto destination=control.skeleton.loops[jump.loop.value].exit;
         if (jump.kind==LoopTransferKind::kBreak && !out.wrappers[jump.loop.value] &&

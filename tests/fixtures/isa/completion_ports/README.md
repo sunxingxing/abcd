@@ -36,6 +36,14 @@ then returns from the catch or breaks the outer loop. These paths can preserve
 the cached `next` callee and still require Ark's close placement. Both O0 and
 O2 check that an already-closed iterator does not repeat its close effects.
 
+`retained_cleanup.js` keeps observable cleanup in ordinary control after
+native iterator close. Both optimizations test payload identity, exhaustion,
+the `return` getter and call, and cleanup throws. The C++ test checks that the
+same handler retains an open route with native close effects and a closed route
+with only a preserving bypass. The source test also retargets a condition in
+a temporary O0 copy so the same cleanup has a fresh incoming edge. That copy
+must be refused because the closed-only proof no longer applies.
+
 `outer_continue.js` remains an exact typed refusal for an iterator continuation.
 `user_try_ports.js` exercises an ordinary enclosure around array-pattern and
 iterator closes and passes 598 Node comparisons.

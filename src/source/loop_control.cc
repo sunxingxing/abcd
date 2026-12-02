@@ -163,8 +163,16 @@ class LoopControlBuilder {
       const auto anchor = transfer.exit.anchor;
       Require(anchor.value < graph_.NodeCount() && transfer.exit.target.value < graph_.NodeCount(),
           Error::kInvalidGraph);
-      const auto target = EntryTarget(transfer.exit.target, forest_.owners[anchor.value]);
-      result[i] = {transfer.source, {anchor, {target.value}}};
+      if (const auto loop = headers_[anchor.value]; loop && Inside(*loop, transfer.source) &&
+          !Inside(*loop, transfer.exit.target)) {
+        // The action executes in the loop body. Its ordinary landing belongs
+        // to the wrapper's component, after the native iterator has closed.
+        const auto target = EntryTarget(transfer.exit.target, forest_.loops[loop->value].parent);
+        result[i] = {transfer.source, {{Wrapper(*loop).value}, {target.value}}};
+      } else {
+        const auto target = EntryTarget(transfer.exit.target, forest_.owners[anchor.value]);
+        result[i] = {transfer.source, {anchor, {target.value}}};
+      }
     }
     return result;
   }

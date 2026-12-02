@@ -70,6 +70,7 @@ struct Continuation {
   std::optional<CompletionEdge> transfer;
   std::optional<ExceptionNodeId> close;
   std::optional<SsaValueId> return_carrier;
+  bool retained_continuation = false;
 };
 struct ContinuationArrival {
   CompletionEdge edge;
@@ -147,6 +148,7 @@ class Derivation {
       current_protocol_=region.protocol;current_read_=region.read.operation;
       auto close=Close(region,out.iterations[region.protocol.value]);out.closes.push_back(std::move(close));
     }
+    if (replay_ == CompletionReplay::kAllProtocols) ProveClosedThrowEntries(out);
     VerifyUnclosedIterations(out);
     VerifyArkClosedState();
     if(reverse)std::reverse(out.closes.begin(),out.closes.end());
@@ -1263,9 +1265,15 @@ class Derivation {
           return {{PendingCompletionKind::kThrow,Canonical(*value),CompletionCaller{}},n,{},continuation};
         }
       }
-      q_.Require(instruction.effects.exceptional==ExceptionalCompletion::kImpossible &&
-          instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone,
-          CloseEntryError::kContinuation,n);
+      const bool pure = instruction.effects.exceptional==ExceptionalCompletion::kImpossible &&
+          instruction.effects.normal==LanguageEffect::kNone && instruction.effects.before_throw==LanguageEffect::kNone;
+      if (!pure && replay_ == CompletionReplay::kAllProtocols && node.phase == ExceptionPhase::kBefore &&
+          loop && !Inside(*loop,n)) {
+        // The ordinary continuation owns this event. The close relation
+        // must reach its exact landing before control can publish a transfer.
+        return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation,{},true};
+      }
+      q_.Require(pure,CloseEntryError::kContinuation,n);
       q_.Require(node.successor_count==1,CloseEntryError::kContinuation,n);
       const auto next=node.successors[0].target;
       if(node.phase==ExceptionPhase::kCommit && std::holds_alternative<JumpOperation>(instruction.operation) && loop && !Inside(*loop,next)) {
@@ -1312,7 +1320,7 @@ class Derivation {
     pending.payload=Canonical(IncomingValue(*payload,edge));
     return pending;
   }
-  SsaValueId IncomingValue(SsaValueId phi, CompletionEdge edge) {
+  std::optional<SsaValueId> FindIncomingValue(SsaValueId phi, CompletionEdge edge) {
     // RegisterSsa publishes inputs in (phi, source, successor) order.
     const auto inputs = in_.ssa.AllInputs();
     const auto key = std::tuple{phi, BlockId{edge.source.value}, edge.successor};
@@ -1326,9 +1334,138 @@ class Derivation {
         });
     const auto* source = selected != inputs.end() && selected->phi == phi
         ? std::get_if<SsaEdge>(&selected->edge) : nullptr;
-    q_.Require(source && source->source.value == edge.source.value && source->successor == edge.successor,
-        CloseEntryError::kPayload, edge.source);
+    if (!source || source->source.value != edge.source.value || source->successor != edge.successor) return {};
     return selected->value;
+  }
+  SsaValueId IncomingValue(SsaValueId phi, CompletionEdge edge) {
+    const auto value = FindIncomingValue(phi, edge);
+    q_.Require(value.has_value(), CloseEntryError::kPayload, edge.source);
+    return *value;
+  }
+  std::optional<bool> KnownBranch(ExceptionNodeId source) {
+    const auto& node = Node(source);
+    const auto* branch = node.phase == ExceptionPhase::kCommit ?
+        std::get_if<BranchOperation>(&Instruction(source).operation) : nullptr;
+    if (!branch) return {};
+    const auto before = *before_[node.instruction.value];
+    const auto tested = Read(before, branch->predicate.input);
+    if (!tested || !deps_[tested->value].boolean) return {};
+    const auto truth = Predicate(Dependency{.converted=true}, branch->predicate.op);
+    if (!truth) return {};
+    return *deps_[tested->value].boolean ? truth->second : truth->first;
+  }
+  struct ReachableBranches {
+    std::uint8_t arcs = 0;
+    bool reached = false;
+  };
+  std::pmr::vector<ReachableBranches> BooleanReachability() {
+    q_.Step(in_.flow.nodes.size());
+    std::pmr::vector<ReachableBranches> reachable(in_.flow.nodes.size(), {}, &q_.memory);
+    std::pmr::vector<ExceptionNodeId> work(&q_.memory);
+    reachable.front().reached = true;
+    work.push_back(ExceptionNodeId{0});
+    // Borrow original successors. The structural dominators include both
+    // branch arms, including dead prefixes split across multiple blocks.
+    for (std::size_t i = 0; i < work.size(); ++i) {
+      q_.Step();
+      const auto source = work[i];
+      const auto& node = Node(source);
+      const auto taken = KnownBranch(source);
+      for (std::uint8_t successor = 0; successor < node.successor_count; ++successor) {
+        q_.Step();
+        const auto& edge = node.successors[successor];
+        if (taken && *taken != (edge.kind == ExceptionArcKind::kTaken)) continue;
+        reachable[source.value].arcs |= std::uint8_t{1} << successor;
+        auto& target = reachable[edge.target.value];
+        if (target.reached) continue;
+        target.reached = true;
+        work.push_back(edge.target);
+      }
+    }
+    return reachable;
+  }
+  void ProveClosedThrowEntries(CloseEntries& entries) {
+    std::pmr::vector<bool> demanded(&q_.memory);
+    for (const auto& close : entries.closes) {
+      q_.Step();
+      if (!close.state_write || !close.entries.front().retained_continuation) continue;
+      if (demanded.empty()) {
+        q_.Step(entries.iterations.size());
+        demanded.resize(entries.iterations.size());
+      }
+      demanded[close.protocol.value] = true;
+    }
+    if (demanded.empty()) return;
+    const auto reachable = BooleanReachability();
+    enum class Truth : std::uint8_t { kUnseen, kVisiting, kUnproved, kTrue };
+    struct Frame {
+      SsaValueId value;
+      std::uint32_t next;
+      std::optional<SsaValueId> waiting;
+      bool reached = false;
+    };
+    q_.Step(in_.ssa.Values().size());
+    std::pmr::vector<Truth> memo(in_.ssa.Values().size(), Truth::kUnseen, &q_.memory);
+    std::pmr::vector<Frame> pending(&q_.memory);
+    const auto start = [&](SsaValueId value) {
+      if (memo[value.value] != Truth::kUnseen) return;
+      const auto& d = deps_[value.value];
+      if (d.boolean) memo[value.value] = *d.boolean ? Truth::kTrue : Truth::kUnproved;
+      else if (std::holds_alternative<PhiValue>(in_.ssa.Values()[value.value].origin)) {
+        memo[value.value] = Truth::kVisiting;
+        pending.push_back({value, phi_offsets_[value.value], {}});
+      } else memo[value.value] = Truth::kUnproved;
+    };
+    const auto prove = [&](SsaValueId original) {
+      const auto root = deps_[original.value].copy_root;
+      start(root);
+      while (!pending.empty()) {
+        q_.Step();
+        auto& frame = pending.back();
+        if (frame.waiting && memo[frame.waiting->value] != Truth::kTrue) {
+          memo[frame.value.value] = Truth::kUnproved;
+          pending.pop_back();
+          continue;
+        }
+        frame.waiting.reset();
+        if (frame.next == phi_offsets_[frame.value.value + 1]) {
+          memo[frame.value.value] = frame.reached ? Truth::kTrue : Truth::kUnproved;
+          pending.pop_back();
+          continue;
+        }
+        const auto& arm = in_.ssa.AllInputs()[frame.next++];
+        const auto* incoming = std::get_if<SsaEdge>(&arm.edge);
+        if (incoming && !(reachable[incoming->source.value].arcs & (std::uint8_t{1} << incoming->successor)))
+          continue;
+        frame.reached = true;
+        frame.waiting = deps_[arm.value.value].copy_root;
+        start(*frame.waiting);
+      }
+      return memo[root.value] == Truth::kTrue;
+    };
+    for (auto& close : entries.closes) {
+      q_.Step();
+      if (!demanded[close.protocol.value] || !close.entries.front().catcher) continue;
+      const auto read = g_.phases[g_.ops[close.read.value].block.value].input;
+      const auto& guard = guards_[read.value];
+      q_.Require(guard && guard->predicate == close.predicate, CloseEntryError::kGuard, read);
+      if (!guard->storage) continue;
+      const auto reads = Reads(guard->first);
+      q_.Require(reads.size() == 1, CloseEntryError::kGuard, guard->first);
+      const auto root = deps_[reads.front().value.value].copy_root;
+      const auto* phi = std::get_if<PhiValue>(&in_.ssa.Values()[root.value].origin);
+      // The handler can be entered before or after an earlier close.
+      // Select the input of THIS original exception edge before checking
+      // copies and other Phis. Static branch facts exclude only their own
+      // impossible edges. Unknown operands or cycles keep the old proof.
+      for (auto& entry : close.entries) {
+        q_.Step();
+        if (!entry.catcher) continue;
+        const auto value = phi && phi->block.value == entry.catcher->value ?
+            FindIncomingValue(root, entry.entry.edge) : std::optional{root};
+        entry.closed_guard = value && prove(*value);
+      }
+    }
   }
   std::optional<SsaValueId> ReturnBinding(const Continuation& completion,
       const PendingCompletion& pending, CompletionEdge edge) const {
@@ -1509,7 +1646,8 @@ class Derivation {
             Dominates(success,edge.source),CloseEntryError::kExternalEntry,edge.source);
         auto completion = OnEntry(pending.pending, edge);
         const auto binding = ReturnBinding(pending, completion, edge);
-        close.entries.push_back({{edge,std::move(completion),binding},pending.origin,{},pending.transfer});
+        close.entries.push_back({{edge,std::move(completion),binding},pending.origin,{},pending.transfer,
+            false,pending.retained_continuation});
       }
     }
     q_.Require(!close.entries.empty(),CloseEntryError::kExternalEntry,guard.first);
@@ -1666,7 +1804,8 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
     for(std::size_t e=0;e<a.entries.size();++e) {
       const auto& x=a.entries[e];const auto& y=b.entries[e];
       if(!step())return CloseEntryFailure{CloseEntryError::kWorkLimit};
-      if(!Same(x.entry,y.entry)||x.origin!=y.origin || x.catcher!=y.catcher || x.transfer!=y.transfer)
+      if(!Same(x.entry,y.entry)||x.origin!=y.origin || x.catcher!=y.catcher || x.transfer!=y.transfer ||
+          x.closed_guard!=y.closed_guard || x.retained_continuation!=y.retained_continuation)
         return CloseEntryFailure{CloseEntryError::kCorrespondence,a.protocol,a.read};
     }
   }

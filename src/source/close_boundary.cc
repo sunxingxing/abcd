@@ -357,7 +357,7 @@ class Boundary {
         auto proof=std::get<CloseProtectedRange>(std::move(body));
         arena_.Observe(proof.peak_bytes);arena_.Step(proof.work);
         arena_.Retain(proof.ordinary.capacity()*sizeof(ExceptionNodeId)+proof.transport.capacity()*sizeof(ExceptionNodeId)+proof.protocol.capacity()*sizeof(ExceptionNodeId)+
-            proof.dispatch.capacity()*sizeof(CompletionEdge)+proof.exits.capacity()*sizeof(CompletionEdge));
+            (proof.dispatch.capacity()+proof.closed_dispatch.capacity()+proof.exits.capacity())*sizeof(CompletionEdge));
         if(proof.missing) {
           covered=false;Missing(proof.missing->kind,*proof.missing->ownership_gap,proof.missing->node,proof.missing->edge);
           if(out_.missing && !out_.missing->region)out_.missing->region=TryId{t};

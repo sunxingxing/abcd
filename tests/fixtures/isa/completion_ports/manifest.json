@@ -213,6 +213,47 @@
    ],
    "profile": 5,
    "ark_recompile": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/retained_cleanup.js",
+   "path": "tests/fixtures/isa/completion_ports/retained_cleanup-O0.abc",
+   "source_sha256": "682c98f539e4870c45d0f80ee9b0f8327420442045d7d910031747547c537fee",
+   "sha256": "24473dff0499662f8966581e0298dd42f3bb8d5a5c422452ed082c401264d9f8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=fixture",
+    "--source-file=retained_cleanup.js",
+    "--output=tests/fixtures/isa/completion_ports/retained_cleanup-O0.abc",
+    "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/retained_cleanup.js"
+   ],
+   "profile": 5,
+   "retained_cleanup": true,
+   "fresh_entry": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/retained_cleanup.js",
+   "path": "tests/fixtures/isa/completion_ports/retained_cleanup-O2.abc",
+   "source_sha256": "682c98f539e4870c45d0f80ee9b0f8327420442045d7d910031747547c537fee",
+   "sha256": "4c59da85f00d2ff13b536588255f83e3fc19ef2afc2ba6da7a32466d7f924959",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=fixture",
+    "--source-file=retained_cleanup.js",
+    "--output=tests/fixtures/isa/completion_ports/retained_cleanup-O2.abc",
+    "--opt-level=2",
+    "tests/fixtures/isa/completion_ports/retained_cleanup.js"
+   ],
+   "profile": 5,
+   "retained_cleanup": true
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."
