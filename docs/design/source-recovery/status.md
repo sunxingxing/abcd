@@ -5,6 +5,59 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · AiSuggestionActionManager（2026-12-02）
+
+- **第一处失败。** 主线 `abfe4dc2` 对 `1064613bf011fc51354f2106d873abeb.abc`
+  的 1472143 以 `EvaluationError::kUnsupportedOperation >
+  EvaluationObligation::kProjection > LiteralError::kDefinition >
+  EvaluationInputCheck::kLiteralStagedStorage` 拒绝。`buildPayloadParams`
+  （1472919）在 PC 201 的缓冲对象和八个自有字段均通过原始字面量证明。
+  `ObjectRoute` 在第四字段前停止。PC 381 的 optional Phi20 有两次纯测试及
+  精确保留边 376，原生字段的值来自后续 Phi21。联合用途分析只识别具名定义和
+  索引数组，未把第四个计算字段纳入消费森林，故得不到完整对象所有者。
+- **共同证明。** `DeriveJointSelectionUses` 只给 `LiteralPlan` 已索引的计算
+  自有数据定义增加候选祖先。保留精确分配值、计算定义的三操作数语义，以及
+  各自的 key 或 stored-value 发生点。`ObjectRoute` 的完整区间、`Domain` 和
+  独立树校验继续证明每条边、所有字段、求值顺序和异常。未增加图、投影通路或
+  索引。额外读取、错误接收者和非暂存定义仍需各自的所有权依据。
+- **等价与反例。** API 18 O0/O2 编译 64 个变体。56 个原先停在对象发布，
+  其中 44 个完整。另有 8 个较早的所有权拒绝，其中 6 个完整。变体包括预存
+  缺省值、计算键、计算值、混合字段、直接返回和成员实参。剩下 12 个暂存对象
+  及 2 个求值所有权失败保留独立定位，具名字段需要额外归属的混合对象仍待验证。
+  真实发布方法的 2,136 条独立效果轨迹通过，交换两个字段的突变被 1,152 条
+  识别，包含接收者、getter、Nullish、复用更早的 0 及逐事件抛出的身份。
+  既有计算字段 CTest 扩充两个 API 18 O0/O2 形态，原版同因拒绝，候选合计
+  2,920 条 Node 行为对照通过，并核对两个新形态原 ABC 的四个计算字段定义。
+  新增 `.mjs` 样本的字符串导出名超出 API 18 SDK 的 TS 解析边界，走 Node
+  行为验证。原七类保留 API 12/18 O0/O2 的 SDK 往返检查。
+- **定向与成本。** 匹配 8 worker 的 8 条选区只恢复 1472143。发布
+  10,735 字节，SHA256 `b294b24e34199104582a7a730da0592f2dc1c59334912a0f2895a0813cd472c9`，
+  `node --check` 通过。源码投影 1 → 47，求值 25 → 27，关闭求解 2 不变。
+  目标方法 `LocalJointDomains` 建造仍只求解一次，候选 1 → 7。独立验收首次
+  可执行，增一次同算法求解；整个目标方法的 `VerifyValueFlow` 从 44 到 50，
+  六次均在原拒绝点之后。未增加缓存。普通 `CheckEvaluationFlow` 仅核对用表，
+  后续可作为单独优化复用 `LiteralPath` 已核对的同修订正常支配树。
+- **主线复验。** 8 worker 的 5,731 条仅 1472143 由拒绝转完整，5,675 份
+  已发布源码逐字节相同。耗时 58.398 → 58.176 秒，峰值 RSS
+  310,411,264 → 309,706,752 字节。三份额外选区的状态、源码和阶段计数
+  均保持一致。8 条归因选区复现全部 +46 次源码投影和 +2 次求值。
+  合计验证 6,317 条，6,236 份既有源码逐字节相同。九项定向测试通过。
+  `literal_plan_test:1189` 用相同 Release 与旧联合用途对象重链后仍触发，
+  `logical_regions_test:767` 保持已记录的基线断言。仓内本包当前有 5,675
+  条完整、44 条拒绝、1 条部分及 11 条仅结构，下一条为 1593053 AodPrepareTask。
+
+[原始字段归属](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/object-trace.log)
+· [定向阶段计数](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/joint.log)
+· [支配求解旧侧](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/cost-original.log)
+· [支配求解候选](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/cost-modified.log)
+· [编译变体](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/fixtures-joint.log)
+· [真实方法行为](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/real-payload-candidate.log)
+· [匹配整包](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-comparison/summary.json)
+· [固定行为回归](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/fixed-api18-joint.log)
+· [主线固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-conditional-computed.log)
+· [主线单测](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-literal-units.log)
+· [匹配基线断言](../../../artifacts/decompile/repo-dynamic-106461-current/ai-suggestion/main-literal-unit-baseline.log)
+
 ## 仓内动态 ABC · RealTimeCard（2026-12-02）
 
 - **第一处失败。** `2993debd` 对记录 2071278 的方法 2073675 在 PC 44
