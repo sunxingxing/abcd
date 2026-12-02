@@ -11,7 +11,7 @@ const [engine,fixtures]=process.argv.slice(2);
 const root=mkdtempSync(join(tmpdir(),'abcd-for-of-composition-'));
 try {
   async function load(name,exported) {
-    const dest=join(root,name);execFileSync(engine,[join(fixtures,name+'.abc'),dest,'--value-source','--language-source']);
+    const dest=join(root,name);execFileSync(engine,[join(fixtures,name+'.abc'),dest,'--workers','8','--debug-artifacts']);
     const record=JSON.parse(readFileSync(join(dest,'manifest.json'))).records.find(r=>r.source_status!==2);
     assert.equal(record.source_status,0,JSON.stringify(record.source_failure));
     const file=join(dest,record.source);execFileSync(process.execPath,['--check',file]);
