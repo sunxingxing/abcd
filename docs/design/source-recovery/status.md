@@ -5,6 +5,29 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态语料 · 连续短路的左操作数归属（2026-12-02）
+
+- 在 `e850a7cf` 复现 `logical_regions_test` 中第 767 行。定向
+  诊断对应 1/2/4/200/201/402 段的原控制图分别找到同样数量的选择，
+  后五组只登记一个逻辑左操作数。其它区域由条件表示暴露原测试与保留边，
+  输入查询却要求该操作已取得本轮要建立的归属。
+- 单独撤销循环前提后，单测通过，但 `06cb63` 的整包 8 worker
+  对照有 4 条完整→拒绝。再复用同一原始测试、合流值和两条边的原生
+  逻辑证明，四条里恢复三条，`630061 CardService` 方法 634113
+  仍在 PC 429 报 `kLogicalCoverage > kValueMap`。生产候选未合入，
+  保存在 `refs/codex/drafts/projected-logical-left`。当前开放义务是
+  让首次登记与最终选择重放共享可用性及成员引用区间的覆盖条件。
+- 同一验证中新发现短路实参回归仍要求已支持的 getter 前缀被拒。
+  `e850a7cf` 和候选均已能发布 API 18 O2 输出。改用 Node 行为
+  断言覆盖 getter 是否触发、触发顺序、异常身份及成员接收者。更新后
+  的脚本在原生产路径通过 743 组实参、5,544 组索引数组与 448 组
+  短路行为对照。该 getter 的 API 12 O0 仍有独立的求值归属缺口。
+
+[旧归属探针](../../../artifacts/decompile/logical-left-audit/probe.log) ·
+[首版整包对照](../../../artifacts/decompile/logical-left-audit/comparison.json) ·
+[收窄候选复验](../../../artifacts/decompile/logical-left-audit/selected-v2.json) ·
+[更新后的行为对照](../../../artifacts/decompile/logical-left-audit/prefix-oracle-baseline.log)
+
 ## 仓内动态语料 · 同一选择臂的有序操作数（2026-12-02）
 
 - `06cb63` 的 `1508488 TidePage.mjs` 先在方法 1508786 的 PC 778 报成员
