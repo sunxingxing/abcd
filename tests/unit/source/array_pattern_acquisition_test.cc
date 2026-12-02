@@ -180,6 +180,29 @@ void Acquisition(const char* path) {
   SplitCloseContinuation(body, end, kUnused, kOther);
   same_join();
   body = unmodified;
+  // The dead difference between normal close continuations is not a write
+  // observed by the outer catch. Lookup and close failures see the old slot.
+  SplitCloseContinuation(body, end, kUnused, kOther);
+  const auto retained_copy = std::lower_bound(body.instructions.begin(), body.instructions.end(), end,
+      [](const auto& site, auto pc) { return site.offset < pc; });
+  Check(retained_copy != body.instructions.end() && retained_copy->offset == end);
+  auto terminal = test::Body({static_cast<std::uint8_t>(abc::Opcode::kRETURNUNDEFINED)}).instructions.front();
+  terminal.offset = {end.value + retained_copy->decoded.size};
+  body.instructions.erase(retained_copy + 1, body.instructions.end());
+  body.instructions.push_back(terminal);
+  AppendNestedRethrow(body, kUnused, kUnused, kUnused);
+  same_join();
+  const auto rethrow = std::find_if(body.instructions.rbegin(), body.instructions.rend(),
+      [&](const auto& site) { return site.offset < end && site.decoded.opcode == abc::Opcode::kTHROW_PREF_NONE; });
+  Check(rethrow != body.instructions.rend());
+  const auto mov = static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4);
+  InsertStepJoin(body, rethrow->offset, test::Body({mov, static_cast<std::uint8_t>(kUnused | (kOther << 4))}));
+  const auto store = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  InsertStepJoin(body, body.instructions.front().offset,
+      test::Body({static_cast<std::uint8_t>(abc::Opcode::kLDFALSE), store, kUnused,
+                  static_cast<std::uint8_t>(abc::Opcode::kLDTRUE), store, kOther}), false);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  body = unmodified;
   SplitCloseContinuation(body, end, kSecond, kOther);
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
   body = unmodified;

@@ -66,6 +66,7 @@ struct PatternMatch {
   std::vector<std::size_t> kept;   // Kept instruction indices, increasing.
   std::vector<std::size_t> regions;
   std::vector<abc::RegisterId> registers;  // Protocol registers (with iterator).
+  std::size_t abrupt_registers = 0; // The suffix is tracked only on mixed normal exits.
   std::vector<abc::RegisterId> normal_writes;
   std::vector<abc::RegisterId> normal_bindings;
   std::pmr::vector<ResultTransport> result_copies;
@@ -410,6 +411,8 @@ class PatternParser {
       Require(next_ < body_.instructions.size() && !body_.instructions[next_].decoded.accumulator_read);
     }
     match.end = next_;
+    match.abrupt_registers = registers_.size();
+    for (const auto& difference : match.close_exit_differences) Use(difference.slot);
     match.registers = registers_;
     return match;
   }
@@ -671,7 +674,6 @@ class PatternParser {
         NormalWrites(match, writes);
       }
     }
-    for (const auto& difference : proof->exit_differences) Use(difference.slot);
     match.close_exit_differences = std::move(proof->exit_differences);
     match.regions.insert(match.regions.end(), proof->regions.begin(), proof->regions.end());
     if (proof->continuation_jump) {
@@ -1197,12 +1199,16 @@ ReplayExitLiveness ReplayLiveness(const abc::MethodBody& body,
   // A retained intermediate handler may restore a slot before rethrowing
   // to an outer catch. Read liveness at the actual outgoing edge, where
   // the same solution has already accounted for those restorations.
+  // Mixed normal exit comparisons can need additional slots, even when
+  // every exceptional exit leaves their original values unchanged.
+  const auto abrupt_mask = static_cast<std::uint32_t>(
+      (std::uint64_t{1} << match.abrupt_registers) - 1);
   bool observes_abrupt_write = false;
   for (auto i = match.begin; i < match.end && !observes_abrupt_write; ++i) {
     MethodTiming::Poll();
     if (const auto target = nodes[i].raised;
         target && (*target < match.begin || *target >= match.end))
-      observes_abrupt_write = live[*target] != 0;
+      observes_abrupt_write = (live[*target] & abrupt_mask) != 0;
   }
   return {std::move(live), observes_abrupt_write};
 }

@@ -5,6 +5,49 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 外部 f1068 · 数组解构的正常差分与异常活跃性（2026-12-03）
+
+- **首个失败。** 28949 的 `getBusinessCredential`（29195）在 await
+  后进行两步解构，原推进 PC 286/366，正常和异常关闭读取 PC 453/531。
+  原解构步进与关闭重放均成立。工作 PC 525 的正常续段差分把 v5 纳入
+  出口活跃性清单。其异常恢复 `v5 ← v3` 已由入口版本相等证明，
+  旧活跃性却把这项正常差分计作异常候选写。工作 PC 212 的获取抛出边
+  已因此拒绝，后续才在循环入口报 `kLoop`。
+- **证明归属。** 原出口活跃性账本同时保留要核对的正常差分和可能在
+  异常退出改变的寄存器。先登记可能变化的槽，再追加只需正常差分检查
+  的槽。异常出口查同一活跃位图时只用前一部分。已有寄存器的异常变化
+  继续核对，正常出口仍检查全部原差分。重放结果、实际 dispatch、
+  邻接和工作列表均复用；没有新的构图或求解。
+- **等价和反例。** 已有 O0 夹具的派生版本保留两个不同的正常关闭
+  续段，让外层 catch 观察一项正常差分的槽。旧版拒绝，候选恢复。
+  实际重抛前把初始 false 的槽改成 true，继续拒绝；真实正常观察
+  的原反例也继续拒绝。SDK API18/24、O0/O2 与 O2 try 优化的 30
+  份同步、异步和嵌套对照源码逐字节一致。真实完整方法通过 531 组
+  Node 和每级 531 组 Ark Previewer 轨迹，两级 API24 整个源码可重编。
+- **8 worker 隔离配对。** 基于 `4d77c228`，166 条只恢复 28949
+  （5,417 字节），151 份旧源码逐字节相同，四条其他拒绝保持。
+  墙钟 1.192 → 1.192 秒，RSS 83,542,016 → 81,756,160 字节。
+  目标加七条仅结构选区解释全部增量，关闭入口 −3、关闭求解 −2、
+  端口求解 −1，继续后的投影构图 +38。下一条仍为 29307。
+
+- **主线 8 worker 验收。** 基于 `f2494d87` 核对 370 条记录，仅 28949
+  转完整，328 份既有源码逐字节一致。`f1068` 的 151 份既有入口和方法位置
+  映射逐字节一致，最终 152 条完整、10 条仅结构和 4 条拒绝。整包墙钟
+  1.165 → 1.190 秒，峰值 RSS 83,443,712 → 81,117,184 字节。目标和七条
+  结构的选区解释全部阶段增量，三个对照组的阶段调用次数一致。正式源码
+  通过 531 组 Node 对照，字节与两级 Ark 行为及重编使用的源码相同。
+  四项主线源码与单元回归通过。
+  下一条是 29307，方法 29478 在原 PC 511（工作 PC 486）拒绝结构归属。
+
+[主线 8 worker 对照](../../../artifacts/decompile/f1068-ordered/main-f2494d87-comparison/summary.json) ·
+[主线位置映射](../../../artifacts/decompile/f1068-ordered/main-f2494d87-comparison/position-parity.json) ·
+[正式方法的 Node 行为](../../../artifacts/decompile/f1068-ordered/main-f2494d87-comparison/real-node-behavior.json) ·
+[主线回归](../../../artifacts/decompile/f1068-ordered/main-array-tests.log) ·
+[最早活跃性事实](../../../artifacts/decompile/f1068-ordered/trace-facts.log) ·
+[8 worker 整包及选区](../../../artifacts/decompile/f1068-ordered/compare.log) ·
+[同一夹具的前后对照](../../../artifacts/decompile/f1068-ordered/pattern-unit-final.log) ·
+[真实 Ark 轨迹](../../../artifacts/decompile/f1068-ordered/root-selected-ark-runtime.json)
+
 ## 仓内动态 ABC · AMSExecutors（2026-12-03）
 
 - `1064613bf011fc51354f2106d873abeb.abc` 的 2084878 在方法 2085071
