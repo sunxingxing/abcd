@@ -1775,10 +1775,44 @@ void CheckHandlerEnvironment(HandlerEnvironment handler, std::size_t copies,
     }
   }
 }
+void CheckCaptureLayoutJoin(std::uint8_t other_slots, std::uint8_t selected_slot) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto body = test::Body(std::vector<std::uint8_t>{
+      byte(Op::kLDA_V8), 0, byte(Op::kJEQZ_IMM8), 6,
+      byte(Op::kNEWLEXENV_IMM8), 2, byte(Op::kJMP_IMM8), 4,
+      byte(Op::kNEWLEXENV_IMM8), other_slots,
+      byte(Op::kSTLEXVAR_IMM4_IMM4), static_cast<std::uint8_t>(selected_slot << 4),
+      byte(Op::kSTLEXVAR_IMM4_IMM4), 0x21,
+      byte(Op::kLDLEXVAR_IMM4_IMM4), static_cast<std::uint8_t>(selected_slot << 4),
+      byte(Op::kRETURN)});
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 1));
+  const auto source = AnalyzeExceptionEnvironments(flow, {}, ExceptionEnvironmentUse::kSource);
+  const auto* unavailable = std::get_if<EnvironmentFlowFailure>(&source);
+  test::Check(unavailable && unavailable->kind == EnvironmentFlowError::kAmbiguousJoin);
+  const auto capture = AnalyzeCaptureEnvironmentBindings(flow);
+  if (other_slots != 2 || selected_slot >= 2) {
+    test::Check(std::holds_alternative<EnvironmentFlowFailure>(capture));
+    return;
+  }
+  const auto& summary = std::get<CaptureEnvironmentBindings>(capture);
+  test::Check(summary.bindings.size() == 3);
+  const auto& local = summary.bindings.front().binding;
+  test::Check(std::holds_alternative<EnvironmentId>(local.environment) &&
+              local.slot == LexicalSlot{selected_slot});
+  const auto& outer = summary.bindings[1].binding;
+  test::Check(outer.environment == EnvironmentRef{CapturedDepth{0}} &&
+              outer.slot == LexicalSlot{2});
+  test::Check(summary.bindings.back().binding.environment == local.environment);
+}
 }  // namespace
 int main() {
   CheckPairedCatchPayloads();
   CheckCaptureDistanceToAllocation();
+  CheckCaptureLayoutJoin(2, 1);
+  CheckCaptureLayoutJoin(1, 0);
+  CheckCaptureLayoutJoin(2, 2);
   CheckAllocationAbsenceAtJoin();
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();

@@ -3034,13 +3034,15 @@ static std::size_t SelectionOperandBytes(const PhaseSelectionOperand& row) {
       row.ancestors.capacity() * sizeof(PhaseCallReference) +
       row.operands.capacity() * sizeof(PhaseArgumentOperand);
 }
-void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget) {
+std::vector<std::uint32_t> BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan,
+    TreeCheckBudget& budget) {
   // Forward labels own the transfers and their edge copies. Retain them
   // until control can expose a nested expression region with the same owners.
-  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return;
+  if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return {};
   const auto before = budget.ActiveBytes();
   std::size_t retained = 0;
   std::vector<PhaseSelectionOperand> operands;
+  std::vector<std::uint32_t> member_arguments;
   {
     std::optional<ReferenceArguments> arguments;
     std::vector<std::uint8_t> repeated;
@@ -3080,16 +3082,20 @@ void BuildPhaseSelectionOperands(const ValueProgram& graph, EvaluationPlan& plan
       operands = proof.CheckAll(regions, arguments);
       proof.Account();
     }
+    if (staged_fields && arguments && !operands.empty())
+      member_arguments = std::move(arguments->value_roots);
   }
   // The expression composer runs after candidate indexes and rejected
   // selections die. Only the published rows and their diagnostics survive.
   retained += operands.capacity() * sizeof(PhaseSelectionOperand);
+  retained += member_arguments.capacity() * sizeof(std::uint32_t);
   for (const auto& row : operands) {
     budget.Step();
     retained += SelectionOperandBytes(row);
   }
   budget.Release(budget.ActiveBytes() - before - retained);
   ApplyPhaseSelections(graph, plan, std::move(operands), budget);
+  return member_arguments;
 }
 static void IncludeSealedJoins(const EvaluationPlan& plan, std::span<std::optional<WorkBlockId>> joins,
     TreeCheckBudget& budget) {
@@ -3167,7 +3173,8 @@ static bool RetainSealedSelections(const EvaluationPlan& plan,
 // only an identical result up to each selection's execution owner, which
 // legitimately moves to the composed root; then adopt those owners.
 bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
-    TreeCheckBudget& budget, bool discover) {
+    TreeCheckBudget& budget, bool discover, std::span<const StagedPhiArm> required_arms) {
+  Require(discover || required_arms.empty());
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements)
     return plan.phase_selections.empty();
   if (plan.phase_selections.empty() && !discover) return true;
@@ -3211,11 +3218,35 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       budget.Step(); plan.phase_selections[i].execution = operands[i].execution;
     }
   };
+  const auto covers_arms = [&](std::span<const PhaseSelectionOperand> operands) {
+    if (required_arms.empty()) return true;
+    if (operands.size() <= plan.phase_selections.size()) return false;
+    std::vector<ValueId> adopted;
+    budget.Array(adopted, operands.size() - plan.phase_selections.size());
+    std::size_t next = 0;
+    for (const auto& row : operands) {
+      budget.Step();
+      // CheckAll proved all exact incoming occurrences of this complete Phi.
+      // A partial child or an already sealed Phi cannot justify a trial arm.
+      if (row.input && !plan.logical_values[row.value.value]) adopted[next++] = row.value;
+    }
+    adopted.resize(next);
+    budget.Step(adopted.size() * std::bit_width(adopted.size()));
+    std::sort(adopted.begin(), adopted.end());
+    bool covered = true;
+    for (const auto& arm : required_arms) {
+      budget.Step(1 + std::bit_width(adopted.size()));
+      const auto phi = std::get<ValueId>(graph.uses[arm.input.value].owner);
+      covered &= std::binary_search(adopted.begin(), adopted.end(), phi);
+    }
+    budget.Release(adopted.capacity() * sizeof(ValueId));
+    return covered;
+  };
   if (discover) {
     const auto retained = budget.ActiveBytes();
     {
       auto operands = replay(OperandSelections::Mode::kDiscover);
-      if (keeps_sealed(operands)) {
+      if (keeps_sealed(operands) && covers_arms(operands)) {
         // Publish the newly complete phi arms together with the refreshed
         // sealed executions from the same replay.
         if (operands.size() > plan.phase_selections.size())
@@ -3228,11 +3259,16 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
     // that proposal, reuse the CFG regions and keep the checked operand repair
     // whenever replay can still prove the previously sealed placements.
     budget.Release(budget.ActiveBytes() - retained);
+    if (!required_arms.empty()) return false;
   }
   auto operands = replay(OperandSelections::Mode::kReplay);
   if (!keeps_sealed(operands)) return false;
   refresh_sealed(operands);
   return true;
+}
+bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& plan,
+    TreeCheckBudget& budget, bool discover) {
+  return RefreshPhaseSelectionExecutions(graph, plan, budget, discover, {});
 }
 static bool PublishVerifiedSelections(const ValueProgram& graph, EvaluationPlan& plan,
     std::vector<PhaseSelectionOperand> operands, std::size_t saved_count, TreeCheckBudget& budget,

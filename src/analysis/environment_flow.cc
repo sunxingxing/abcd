@@ -1,6 +1,8 @@
 #include "abcd/analysis/environment_flow.h"
 #include "phase_environment.h"
+#include "abcd/analysis/detail/idf_scratch.h"
 
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -59,6 +61,7 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
         ++accesses;
       }
     }
+    const bool capture_layout = pop_check == detail::EnvironmentPopCheck::kIgnoreUnobservedFrame;
     std::vector<std::optional<EnvironmentRef>> entries, before;
     std::vector<BlockId> pending;
     std::vector<EnvironmentDefinition> definitions;
@@ -80,7 +83,7 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
         !reserve(pending, graph.blocks.size()) ||
         !reserve(before, sites.size()) ||
         !reserve(definitions, pushes) || !reserve(bindings, accesses) ||
-        !reserve(allocations, pushes) ||
+        (!capture_layout && !reserve(allocations, pushes)) ||
         (demand && (!reserve(available_depth, pushes) ||
                     !reserve(unobserved, sites.size()))))
       return EnvironmentFlowFailure{EnvironmentFlowError::kResourceLimit, {}};
@@ -94,10 +97,21 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
       if (const auto* local = std::get_if<EnvironmentId>(&head)) return available_depth[local->value];
       return demand->entry_frames.Available({0, std::get<CapturedDepth>(head)});
     };
+    // Capture consumers need entry-relative ancestry and slot bounds. Loop
+    // renewal can select different physical frames with the same layout,
+    // all of which still isolate their local writes from the creator.
+    // This index exists only for the capture view, never for source bindings.
+    using Layout = std::pair<EnvironmentRef, std::uint16_t>;
+    const auto compare = [&](const Layout& a, const Layout& b) {
+      ++visits;
+      return a < b;
+    };
+    detail::IdfScratch layout_memory(budget.bytes - spent);
+    std::pmr::map<Layout, EnvironmentId, decltype(compare)> layouts(compare, &layout_memory);
     // Flat agreement lattice: unseen -> one environment site -> conflict.
     // A block is scheduled only on the first transition. Matching backedges
     // need no reprocessing; any later disagreement invalidates the whole
-    // result.
+    // result. Only capture analysis uses layout IDs in place of physical IDs.
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       const auto id = pending[cursor];
       const auto& block = graph.blocks[id.value];
@@ -139,9 +153,18 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
         if (const auto* push = std::get_if<PushEnvironment>(&operation)) {
           const EnvironmentId allocated{
               static_cast<std::uint32_t>(definitions.size())};
+          if (capture_layout) {
+            const auto [layout, fresh] = layouts.try_emplace(
+                Layout{current, push->slots}, allocated);
+            if (!fresh) {
+              current = layout->second;
+              continue;
+            }
+          } else {
+            allocations.push_back({static_cast<std::uint32_t>(i), allocated});
+          }
           if (demand) available_depth.push_back(available(current) + 1);
-          definitions.push_back({current, *push});
-          allocations.push_back({static_cast<std::uint32_t>(i), allocated});
+          definitions.push_back({current, capture_layout ? PushEnvironment{push->slots, {}} : *push});
           current = allocated;
         } else if (std::holds_alternative<PopEnvironment>(operation)) {
           if (const auto* local = std::get_if<EnvironmentId>(&current)) {
@@ -173,9 +196,8 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
             continue;
           }
         }
-        // A common parent after branch-local pushes/pops can join. Different
-        // allocation sites cannot: choosing either would silently bind
-        // the other branch's lexical accesses and closures to the wrong scope.
+        // The source view needs an identical physical binding. The capture
+        // view needs only agreeing sender-relative ancestry and true slot bounds.
         if (entry && *entry != current)
           return EnvironmentFlowFailure{EnvironmentFlowError::kAmbiguousJoin,
                                         graph.blocks[target.value].begin};
@@ -185,6 +207,7 @@ static std::variant<EnvironmentFlow, EnvironmentFlowFailure> AnalyzeSites(
         }
       }
     }
+    layouts.clear();
     auto indexed = EnvironmentIndex::Build(definitions, {budget.bytes - spent});
     if (const auto* error = std::get_if<EnvironmentError>(&indexed))
       return EnvironmentFlowFailure{

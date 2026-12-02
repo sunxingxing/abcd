@@ -260,7 +260,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<std::uint8_t> staged;
   budget.Array(staged, graph.ops.size());
   const bool native_arms = !evaluation.literal_arm_inputs.empty() || ArrayInitializations(evaluation);
-  const bool borrow_literals = !native_arms && evaluation.literals && !evaluation.literals->objects.empty();
+  const auto staged_phi_arm = [&](OpId id) {
+    return !evaluation.logical_objects.empty() && evaluation.logical_objects[id.value] &&
+        evaluation.operations[id.value].kind == EvaluationKind::kPhiInput;
+  };
+  const bool borrow_literals = evaluation.literals && !evaluation.literals->objects.empty() &&
+      (!native_arms || (!evaluation.logical_objects.empty() &&
+        std::any_of(evaluation.literals->objects.begin(), evaluation.literals->objects.end(),
+            [&](const auto& object) { budget.Step(); return staged_phi_arm(object.allocation); })));
   const auto roots = borrow_literals ? IndexPhaseInlineRootsWithLiteralFields(graph, evaluation, budget) :
       IndexPhaseInlineRoots(graph, evaluation, budget);
   if (evaluation.exceptions && evaluation.exception_stage_domain == ExceptionStageDomain::kOriginal) for (std::size_t i = 0; i < evaluation.exceptions->placements.size(); ++i) {
@@ -355,12 +362,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     const auto use = observations[value.value];
     const auto* owner = use ? std::get_if<OpId>(&graph.uses[use->value].owner) : nullptr;
     if (!owner) return {};
+    if (staged_phi_arm(roots[owner->value])) return roots[owner->value];
     const auto root = eager_roots[owner->value];
     return BeforeLogicalFusion(graph, evaluation, root.value).kind == EvaluationKind::kPhiInput
         ? std::optional{root} : std::nullopt;
   };
   const auto belongs_to_operand = [&](OpId id, OpId producer, std::optional<OpId> callee) {
-    return eager_roots[id.value] == producer || roots[id.value] == callee;
+    return eager_roots[id.value] == producer || (staged_phi_arm(producer) && roots[id.value] == producer) ||
+        roots[id.value] == callee;
   };
   const auto blocked_argument = [&](ValueId value) {
     const auto& ancestry = references();
@@ -1117,16 +1126,61 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     result.resize(kept);
   }
   if (!nested.empty()) {
-    std::vector<std::uint8_t> claimed; budget.Array(claimed, graph.values.size());
-    for (const auto& region : nested) { budget.Step(); claimed[region.merged.value] = 1; }
-    std::size_t kept = 0;
-    for (std::size_t i = 0; i < result.size(); ++i) {
-      budget.Step(); if (claimed[result[i].merged.value]) continue;
-      if (kept != i) result[kept] = std::move(result[i]);
-      ++kept;
+    enum class Replacement : std::uint8_t { kNone, kAppend, kInsert, kInserted };
+    std::vector<Replacement> claimed; budget.Array(claimed, graph.values.size());
+    bool attached = false;
+    for (const auto& region : nested) {
+      budget.Step(); auto& slot = claimed[region.merged.value];
+      if (region.prefix_parent) { slot = Replacement::kInsert; attached = true; }
+      else if (slot == Replacement::kNone) slot = Replacement::kAppend;
     }
-    result.resize(kept);
-    for (auto& region : nested) { budget.Step(); result.push_back(std::move(region)); }
+    if (attached) {
+      // Child regions must precede the outer selection whose prefix consumes
+      // them. Splice at the old decision, retaining relative order inside
+      // the replacement family and the existing order of unrelated regions.
+      using Insertion = std::pair<ValueId, std::size_t>;
+      std::vector<Insertion> insertions;
+      budget.Array(insertions, nested.size());
+      std::size_t count = 0;
+      for (std::size_t i = 0; i < nested.size(); ++i) {
+        budget.Step(); const auto value = nested[i].merged;
+        if (claimed[value.value] == Replacement::kInsert) insertions[count++] = {value, i};
+      }
+      insertions.resize(count);
+      budget.Step(count * std::bit_width(count));
+      std::sort(insertions.begin(), insertions.end());
+      std::vector<SelectionRegion> ordered;
+      const auto capacity = result.size() + nested.size();
+      budget.Admit(capacity, sizeof(SelectionRegion)); ordered.reserve(capacity);
+      budget.Admit(ordered.capacity() - capacity, sizeof(SelectionRegion));
+      for (auto& region : result) {
+        budget.Step(); auto& slot = claimed[region.merged.value];
+        if (slot == Replacement::kNone) ordered.push_back(std::move(region));
+        if (slot != Replacement::kInsert) continue;
+        budget.Step(std::bit_width(count));
+        for (auto at = std::lower_bound(insertions.begin(), insertions.end(), Insertion{region.merged, 0});
+             at != insertions.end() && at->first == region.merged; ++at) {
+          budget.Step(); ordered.push_back(std::move(nested[at->second]));
+        }
+        slot = Replacement::kInserted;
+      }
+      const auto old_bytes = result.capacity() * sizeof(SelectionRegion);
+      result = std::move(ordered);
+      budget.Release(old_bytes + insertions.capacity() * sizeof(Insertion));
+    } else {
+      std::size_t kept = 0;
+      for (std::size_t i = 0; i < result.size(); ++i) {
+        budget.Step(); if (claimed[result[i].merged.value] != Replacement::kNone) continue;
+        if (kept != i) result[kept] = std::move(result[i]);
+        ++kept;
+      }
+      result.resize(kept);
+    }
+    for (auto& region : nested) {
+      budget.Step(); const auto replacement = claimed[region.merged.value];
+      if (replacement == Replacement::kInsert) throw EvaluationError::kOwnership;
+      if (replacement == Replacement::kAppend) result.push_back(std::move(region));
+    }
   }
   if (arguments && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection)
     *arguments = std::move(reference_inputs);

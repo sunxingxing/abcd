@@ -61,7 +61,8 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     budget.Step();
     if (object.form != LiteralForm::kExpression &&
         (plan.logical_objects.empty() || !plan.logical_objects[object.allocation.value] ||
-         !parents[object.allocation.value])) continue;
+         (!parents[object.allocation.value] &&
+          BeforeResultComposition(plan, object.allocation.value).kind != EvaluationKind::kPhiInput))) continue;
     for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
       budget.Step(); Require(!parents[field.value] || parents[field.value] == object.allocation);
       parents[field.value] = object.allocation;

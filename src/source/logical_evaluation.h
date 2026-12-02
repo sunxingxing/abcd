@@ -59,11 +59,21 @@ void BuildRetainedArrayCommits(const analysis::ValueProgram&, EvaluationPlan&, T
     const ClassKeyOperands* = nullptr);
 void VerifyLogicalValues(const analysis::ValueProgram& graph, const EvaluationPlan& plan, TreeCheckBudget& budget,
     const ClassKeyOperands* = nullptr, const analysis::DominatorTree* = nullptr);
-void BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+// Reuse the value roots already found by reference discovery while proving
+// staged literals. The optional index must not outlive this operation plan.
+std::vector<std::uint32_t> BuildPhaseSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&,
+    TreeCheckBudget&);
+struct StagedPhiArm {
+  analysis::OpId allocation;
+  analysis::UseId input;
+  OpEvaluation original;
+};
 // Replay sealed selections after a change of expression ownership. Discovery
 // can publish additional complete selections with the same scope proof.
 bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     bool discover_completed_arms = false);
+bool RefreshPhaseSelectionExecutions(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    bool discover_completed_arms, std::span<const StagedPhiArm> required_arms);
 void BuildComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
 bool AdoptComposedSelectionOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
     std::span<std::optional<analysis::WorkBlockId>> joins, std::span<const analysis::OpId> suffix_calls,
@@ -78,6 +88,8 @@ bool TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, TreeChe
     analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&);
+void BuildStagedPhiArms(const analysis::ValueProgram&, EvaluationPlan&, TreeCheckBudget&,
+    std::span<const std::uint32_t> member_arguments);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&, TreeCheckBudget&);
 // An inline, already selected construction at an original staged definition
 // is checked by the aggregate effect/catch proof, including across blocks.

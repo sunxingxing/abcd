@@ -5,6 +5,55 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 2920983 · 闭包捕获与字面量选臂（2026-12-03）
+
+- 构造方法 2933214 在 PC 1321 的接收者守卫首先被拒。构造器已有合法
+  `super` 初始化和唯一接收者写入。捕获分析无法分类闭包 2927501 的写入，
+  因为它的同一异常入口可携带两个物理身份不同、父帧和槽数相同的局部帧。
+  捕获分析借用现有帧需求求解，以父布局与槽数规范化局部帧。多条到达边
+  同意布局时仍能区分写本次调用的帧和写创建者的帧。槽边界和外层写入继续
+  独立验证；源码绑定仍以真实分配身份为准。已有资源分配器限制索引容量，
+  每次规范化至多 O(log L)，L 为不同布局数。
+- 下一道拒绝来自方法 2933040 的 PC 841 调用。属性读取在 PC 678，
+  参数两个臂的原生对象定义各包含已经验证的空值选择，但完整对象与原始
+  Phi 边的归属没有交给相位选择证明。对象区间复用现有效果序、异常范围和
+  字段祖先。首次选择发现的成员调用归属索引直接交给对象区间，过滤已经在
+  别处被观察的 Phi。只在被证明的对象选臂已改变所有权提案时重放已有
+  相位选择证明；仍使用原图、精确来边、完整 Phi 及既有接收者和异常校验。
+  同一判定的替换留在原前缀拥有者之前，只有已封存证明仍成立且所有试探的
+  对象臂都有完整证明时才一起发布。暂未分开处理同一方法内两组都有成员
+  调用归属、其中一组后续无法证明的提案，也未移动单臂已有的前缀拥有关系。
+- 四个编译配置（SDK 18/24、O0/O2）共 24 份编译产物、2,864 组 Node
+  对照，覆盖单臂或双臂、外层对象和数组、独立多处观察与混合组合。
+  64 组故意将方法查找推迟到参数求值后可被检出。独立多处观察的原有
+  示例在 SDK24 O2 上效果序次数为 21；预检优化消除了第一候选的 3 次
+  无效查询，无空值选择的对照始终是 9 次。捕获单测检查同布局、不同
+  槽数、越界和真实外层写。实际发布的两个方法每个运行环境各通过
+  96 和 2,340 组对照（Node、Ark O0、Ark O2），完整 .ets 也在两档重编。
+  定向 CTest 15/16，新增编译回归通过；原 `phased_literal_test` 普通入口
+  仍在既有基线记录的 `bad_variant_access` 处中止。
+- 主线 Release 候选对照 `f5764124`，以 8 worker 导出四个 ABC、6,093 条。
+  只恢复 2920983 的 321,569 字节，6,019 份旧源码及各自的入口和方法位置
+  逐字节一致。仓内目标 ABC 现在 5,687 完整、32 拒绝、1 部分、11 仅结构，
+  整包墙钟 58.255 → 61.775 秒，峰值 RSS 302,497,792 → 301,875,200 字节。
+  八条定向选区重现全部计数增量，其中投影图 +3,869、效果序 +1,525、求值
+  +484，来自先前拒绝的家族继续执行恢复和校验。关闭和端口求解计数一致，
+  三个外部对照的各阶段调用及验证计数一致。f1068 单次墙钟 1.111 → 2.164 秒，
+  等待与未改动的读取、求值等多个阶段 CPU 同时增加；上一候选的配对为
+  1.111 → 1.117 秒。这两次时间样本不足以把波动归因于索引移交。
+- 下一条按文件内顺序为 3142481 `CardItemInfo`，方法 3142781 的 PC 343
+  仍拒绝字面量暂存用途。仓内全体与外部全量的剩余记录待继续处理。
+
+[捕获原始指令](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/2927501-annotated.txt) ·
+[调用原始指令](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/2933040-annotated.txt) ·
+[适用范围审计](shape-restrictions-audit.md#捕获布局及相位对象选臂) ·
+[编译对照与预检计数](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/member-phi-preflight-parity.json) ·
+[最终整包与定向配对](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/root-main-final-comparison/summary.json) ·
+[位置对照](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/root-main-final-comparison/root-position-parity.json) ·
+[定向回归](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/root-main-final-ctest.log) ·
+[正式源码 Node](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/root-main-final-comparison/root-two-method-official-node.json) ·
+[正式源码 Ark](../../../artifacts/decompile/repo-dynamic-106461-current/page-desktop-view-model/root-main-final-comparison/root-two-method-official-ark.json)
+
 ## 外部 f1068 · 循环和可选调用中的数组解构表面（2026-12-03）
 
 - **首个失败。** 67992 的回调 68186 在写入 173 字节后拒绝
