@@ -1,10 +1,58 @@
 #include "../../../src/source/concurrent_async.h"
+#include "../../../src/source/family_file.h"
+#include "../../../src/source/module_aliases.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 using namespace abcd;
 using namespace source;
 using test::Check;
-int main() {
+namespace {
+void ReadConcurrentMethods(const char* path, std::size_t grant) {
+  using namespace analysis;
+  const auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(
+      std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
+  const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
+  const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
+  const auto identity = MakeRouteInputIdentity(hash, header);
+  std::size_t checked = 0;
+  for (const auto& method : index.methods) {
+    const auto attrs = std::get<abc::MethodAttributes>(abc::DecodeMethodAttributes(method.access_flags, header.profile));
+    if (attrs.kind != abc::FunctionKind::kConcurrent) continue;
+    const auto site = sites.Find(method.offset);
+    Check(site.count == 1);
+    const FunctionContext context{std::get<CreationTreeContext>(CreationTreeContext::Resolve(
+        *file, header, index, lookup, roles, sites, site.first, identity))};
+    Check(context.Concurrent() && context.Concurrent()->asynchronous);
+    const auto record = std::ranges::find(index.records, method.owner_offset, &abc::RecordInfo::offset);
+    Check(record != index.records.end());
+    const auto descriptor = std::get<RecordModuleContext>(ReadRecordModuleContext(
+        *file, header, index, *record, abc::FilePackaging::kMerged));
+    const PhasedModuleBinding module{*file, header, index, descriptor, {}};
+    const auto read = [&](SemanticBudget budget) {
+      return FilePhasedFunction::Read(*file, header, index, context, budget, &module);
+    };
+    const auto full = std::get<FilePhasedFunction>(read({}));
+    auto bounded = read({grant, kDefaultSemanticWork});
+    Check(std::holds_alternative<FilePhasedFunction>(bounded));
+    const auto& prepared = std::get<FilePhasedFunction>(bounded);
+    Check(prepared.Work() == full.Work() && prepared.AllocatedBytes() == full.AllocatedBytes());
+    const ConcurrentAsyncEvidence proof{prepared.OriginalBody(), context.Frame(), header.profile};
+    Check(std::holds_alternative<std::uint64_t>(VerifyConcurrentAsync(proof, prepared.Phases().Graph())));
+    ++checked;
+  }
+  Check(checked > 0);
+}
+}  // namespace
+int main(int argc, char** argv) {
+  if (argc == 3) {
+    ReadConcurrentMethods(argv[1], std::stoul(argv[2]));
+    return 0;
+  }
+  Check(argc == 1);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 0, {}));
   const auto profile = abc::ProfileId::kDynamic1206;
   // These raw tails deliberately have no implicit catch: notification proof

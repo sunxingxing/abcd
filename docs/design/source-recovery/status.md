@@ -5,6 +5,33 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3210827 · 并发异步归一化结果存储（2026-12-03）
+
+- 并发 async 方法原来把通知证明、投影体和位置映射的累计扣账带出
+  `NormalizeConcurrentAsync`。这些临时量在返回时销毁。并发和普通 async
+  现在共用文件读取阶段的存活量账，只计指令、异常区、处理器、原位置和
+  await 五个输出数组。归一化过程仍在原独占授权内检查临时分配，工作量
+  按旧路径全部保留，原通知、await 和异常收尾的独立验证不变。
+- 七个独立编译的方法在同一 ABI 对照中，降低的持有量逐条等于旧扣账减去
+  五个结果数组，工作量逐条相同。带 `finally` 的方法读取最低授权从
+  190,989 降至 172,863 字节；固定回归以 182,000 字节验证其文件读取和
+  独立异步校验。六个其他并发 async 方法在 124,000 字节上验证同一义务，
+  包括普通返回与不同 await 控制流，原合成反例继续校验。
+- 与 `85d2dd2e` 精确 Release 对照，8 项 CTest 和 1 项旧 ISA 源码
+  行为测试通过。四包用 8 worker 验证 6,569 条，状态一致，6,501 份源码及
+  两类位置映射逐字节一致。仓内整包 60.182 → 60.451 秒，四包峰值
+  RSS 315,195,392 字节。
+- 唯一诊断变化是 3210827 的 3214347 通过并发归一化和后续校验，记录继续
+  到普通 async 方法 3213402 的资源检查。8 条定向选区复现了全部阶段计数
+  变化，含继续执行的 59 次控制分析、70 次控制校验和 2 次关闭求解。
+  投影图构建次数保持相同。三个外部包的阶段次数一致。
+
+[文件授权对照](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/concurrent-file-grants.log) ·
+[固定 CTest](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-concurrent-ctest.log) ·
+[旧 ISA 行为测试](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-concurrent-legacy-isa.log) ·
+[四包与选区](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-concurrent-retained-85d2dd2e/summary.json) ·
+[诊断与阶段归因](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-concurrent-retained-85d2dd2e/diagnostic-attribution.json)
+
 ## 仓内 3210827 · 异常控制投影的临时与持有量（2026-12-03）
 
 - `RdbTaskPool` 3214807 的第二次异常控制验证可用 4,205,733 字节。旧实现
