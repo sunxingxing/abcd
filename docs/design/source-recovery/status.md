@@ -5,6 +5,59 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 3142481 · 无常量区对象中的可选读与空值回退（2026-12-03）
+
+- `CardItemInfo.toValuesBucket` 方法 3142781 在 PC 343 的空对象分配
+  报字面量暂存拒绝。PC 815 获取动态键，PC 823–869 读取可选的索引并
+  在空值时用回退，PC 873 定义字段。值被条件测试并沿另一条来边继续使用。
+  原有联合使用分析要求对象具有常量区，未将该值归于已验证的字段，
+  所以对象区间漏掉前一个可选分支。常量键和单独的可选读有对照。
+- 现有 `LiteralPlan` 已标明真正的暂存自有字段。联合使用分析借确切
+  receiver/base 来边把空对象的此类字段交回同一对象构造证明；
+  现有常量区与数组路径短路照常。原本的 Phi 使用清点、完整字段效果区间
+  和动态键转换顺序各自验证。处理每个相关用点增加至多一次常数时间查询，
+  无新建拓扑、索引或恢复路线。已逃逸对象的普通属性赋值继续用原
+  `[[Set]]` 行为，包括继承的 setter。
+- 在 SDK 18/24 O0/O2 上增加 12 份编译回归和 1,332 组 Node 对照。
+  基线在独立编译的动态键与可选读、空值回退组合复现同一暂存拒绝。
+  新旧字段用例共 8,092 组，覆盖重复键、Symbol、`__proto__`、精确
+  异常和逃逸接收者。正式实样独立 Node 对照 6,465 组，键为原始值；
+  Ark O0/O2 各 7,773 组，其中各 1,308 组用对象键验证转换发生在求值后。
+  故意延迟取键的版本在 Node 被 2,715 组、在两档 Ark 各被 3,273 组
+  检出。两个优化级均原样重编完整 .ets。
+- 相对 `c18df744` 的 8 worker 四包 6,359 条中，只恢复 3142481 的
+  12,938 字节。6,286 份既有源码和两类位置映射逐字节一致。
+  仓内包为 5,688 完整、31 拒绝、1 部分、11 仅结构，墙钟
+  60.898 → 61.284 秒，峰值 RSS 313,573,376 → 307,576,832 字节。
+  定向八条解释全部计数变化，含投影构建 +25、求值 +1、效果序 +2；
+  关闭和端口求解计数一致，三个外部对照包的阶段次数一致。独立插桩
+  记录目标选区的 `VerifyValueFlow` 为 138 → 159 次，其中原联合支配
+  检查首次在构造和独立验证各执行一次。未引入新的求解入口。
+  8 项正式定向回归通过。
+- 下一条仓内记录为 3177772 `LauncherLayoutCacheUtil`，方法 3181960
+  在 PC 962 的成员调用仍跨区域。
+
+[原始指令](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/3142781-names.txt) ·
+[首个消费者证据](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/real-consumer-trace.log) ·
+[固定回归](../../../tests/integration/conditional_computed_literal.mjs) ·
+[旧主线定向复现](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-old-fixed-test.log) ·
+[四包配对](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-comparison/summary.json) ·
+[仓内位置对照](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-comparison/root-page-positions.json) ·
+[可用性计数](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/normal-availability-counts.json) ·
+[定向回归](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-ctest.log) ·
+[实样 Node](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-comparison/root-card-node.json) ·
+[实样 Ark](../../../artifacts/decompile/repo-dynamic-106461-current/card-item-info/root-main-comparison/root-card-ark.json)
+
+## 外部 f1072–f1074 · 主线顺序复核（2026-12-03）
+
+`c18df744` 的 8 worker 整包复核显示，f1072 为 302 完整、10 仅结构，
+f1073 为 127 完整、9 仅结构，f1074 为 169 完整、11 仅结构。三包共
+628 条，拒绝和部分恢复均为 0。在仓内 3142481 的修复对照中，三包源码、
+位置和阶段次数继续一致。下一条外部为 f1075/47452，含展开的外层对象中
+有未能输出的条件字段。该条仍在原有字面量暂存证明处拒绝。
+
+[主线三包回执](../../../artifacts/decompile/f1072-ordered/official-c18df744/summary.json)
+
 ## 外部 f1071 · 挂起前的调用查找与选择边界（2026-12-03）
 
 - `f1071/92594` 的方法 94583 `unbindDevices` 在 PC 163 首次拒绝

@@ -67,8 +67,8 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   using namespace analysis;
   const auto& op = graph.ops[owner.value];
   const bool element = std::holds_alternative<ValueIndexedWrite>(op.operation);
-  const bool computed = IsComputedDataDefinition(op.operation) &&
-      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, owner);
+  const auto* literals = plan.literals ? &*plan.literals : nullptr;
+  const bool computed = IsComputedDataDefinition(op.operation) && IsStagedLiteral(literals, owner);
   if ((!std::holds_alternative<ValueOwnWrite>(op.operation) && !element && !computed) ||
       op.use_count != (computed ? 3U : 2U)) return {};
   const auto operand = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
@@ -77,7 +77,10 @@ std::optional<analysis::ValueId> LiteralBase(const analysis::ValueProgram& graph
   if (!result) return {};
   if (element) return indexed[result->op.value] ? std::optional{*base} : std::nullopt;
   const auto* allocation = std::get_if<ValueObjectAllocation>(&graph.ops[result->op.value].operation);
-  if (!allocation || !allocation->literal) return {};
+  // A checked staged definition retains its original private allocation
+  // through the exact base occurrence. The regional buffer is optional;
+  // the joint use and native field interval still prove every observation.
+  if (!allocation || (!allocation->literal && !computed && !IsStagedLiteral(literals, owner))) return {};
   return *base;
 }
 }  // namespace
