@@ -678,15 +678,24 @@ class OperandCheck {
           }
           else InputAt(0,expression);
         } else if constexpr (std::is_same_v<T, analysis::ValueSuperCheck>) {
-          RequireMeaning(
-              tree_.derived_protocol &&
-                  operation.kind ==
-                      analysis::SuperCheckKind::kRequireInitialized &&
-                  std::binary_search(tree_.derived_protocol->reads.begin(),
-                                     tree_.derived_protocol->reads.end(),
-                                     current_) &&
-                  Node<ThisExpr>(expression).owner == tree_.owner,
-              Error::kOperand);
+          const bool lexical = std::binary_search(constants_.lexical_receiver_checks.begin(),
+              constants_.lexical_receiver_checks.end(), current_);
+          RequireMeaning(operation.kind == analysis::SuperCheckKind::kRequireInitialized &&
+              Node<ThisExpr>(expression).owner == tree_.owner, Error::kOperand);
+          if (lexical) {
+            const auto value = InitializedReceiverCheckInput(graph_, current_);
+            const auto load = value ? CapturedReceiverLoad(graph_, *value) : std::nullopt;
+            RequireMeaning(IsArrowCallable(tree_.callable) && load && evaluation_.cells,
+                Error::kOperand);
+            const auto& cells = evaluation_.cells->cells;
+            const auto cell = cells.operations[load->value];
+            RequireMeaning(cell && std::holds_alternative<IncomingCell>(cells.cells[cell->value].storage),
+                Error::kOperand);
+          } else {
+            RequireMeaning(tree_.derived_protocol &&
+                std::binary_search(tree_.derived_protocol->reads.begin(),
+                    tree_.derived_protocol->reads.end(), current_), Error::kOperand);
+          }
           original_.operations[i].intrinsic_expression = expression;
         } else if constexpr (std::is_same_v<T, analysis::ValueReturn>) {
           InputAt(0, expression);

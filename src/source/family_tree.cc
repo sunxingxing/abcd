@@ -572,12 +572,7 @@ class FamilyTrees {
       } inputs_charge{left_.bytes, syntaxes_[i].allocated_bytes};
       MemberCharge effect_order_charge{left_.bytes};
       std::optional<ScopedEffectOrder> effect_order;
-      if (phase) {
-        effect_order.emplace(graph, left_.bytes);
-        const auto bytes = effect_order->Bytes();
-        Admit(bytes, 1);
-        effect_order_charge.bytes = bytes;
-      }
+      if (phase) KeepEffectOrder(graph, effect_order, effect_order_charge.bytes);
       auto local_aliases = std::move(normal_aliases_[i]);
       normal_aliases_[i].reset();
       if (local_aliases) inputs_charge.bytes += local_aliases->allocated_bytes;
@@ -643,8 +638,11 @@ class FamilyTrees {
             1);
         }
       }
+      std::vector<analysis::OpId> lexical_receiver_checks;
       auto receiver_guards = ReceiverGuards(family, i, context.Callable(),
-          derived ? &*derived : nullptr, phased_receivers);
+          derived ? &*derived : nullptr, phased_receivers, effect_order,
+          effect_order_charge.bytes, lexical_receiver_checks);
+      inputs_charge.bytes += lexical_receiver_checks.capacity() * sizeof(analysis::OpId);
       const auto guards = phased_derived ? phased_derived->Guards() :
           std::span<const analysis::OpId>(derived ? derived->guards : receiver_guards);
       std::optional<CheckedNormalControl> normal_control;
@@ -976,6 +974,7 @@ class FamilyTrees {
                                     : std::span<const std::u16string>{}};
       constants.name_reservations = &reserved;
       constants.receiver_guards = guards;
+      constants.lexical_receiver_checks = lexical_receiver_checks;
       if (context.InitializerSite() && context.InitializerSite()->sendable_receiver)
         constants.invocation_owner = &context;
       if (phase) constants.class_creator = *phase;
@@ -1178,8 +1177,9 @@ class FamilyTrees {
           phase ? phase->Phases().CellEnvironments() :
           (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr)};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
-          context.Frame(), context.Length(), left_,for_of?&*for_of:nullptr, &rest_input) :
-          BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_, &rest_input, &evaluation);
+          context.Frame(), context.Length(), left_, for_of ? &*for_of : nullptr, &rest_input, lexical_receiver_checks) :
+          BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), left_, &rest_input,
+              &evaluation, lexical_receiver_checks);
       // Evidence only, after the original refusal. Never spend analysis budget
       // or change the plan of a successful function; never replace its first cause.
       if (const auto* error = std::get_if<FunctionAbiError>(&abi_result);
@@ -1227,13 +1227,14 @@ class FamilyTrees {
         if (constructed.tree.home_object == HomeObjectBinding::kLexicalClass) {
           for (const auto& target : member.incoming->cells.targets) {
             Step(1);
-            if (target.child.value >= proved.size() || !proved[target.child.value]) continue;
+            if (target.child.value >= proved.size() || !proved[target.child.value] ||
+                proved[target.child.value]->fact != ReceiverFact::kInitialized) continue;
             Require(target.child.value < flow.cells.size() && flow.cells[target.child.value],
                 FamilyTreeError::kContext);
             if (receiver_captures.size() == receiver_captures.capacity())
               Reserve(receiver_captures, receiver_captures.capacity() * 2 + 1);
             receiver_captures.push_back({constructed.tree.owner,
-                *flow.cells[target.child.value], *proved[target.child.value]});
+                *flow.cells[target.child.value], proved[target.child.value]->owner});
           }
         }
         cells.emplace(std::move(member.incoming->cells));
@@ -1679,15 +1680,48 @@ class FamilyTrees {
     ReceiverInitialization initialized;
     analysis::BlockId block;
     std::uint32_t begin, end;
+    bool Contains(analysis::BlockId creation_block, std::uint32_t entry,
+                  analysis::InstructionId creation) const {
+      return (block != creation_block || initialized.store < creation) &&
+          begin <= entry && entry < end;
+    }
   };
   struct ReceiverScopes {
     std::vector<std::uint32_t> entries;
     std::vector<ReceiverScope> cells;
   };
+  enum class ReceiverFact { kInitialized, kTracksCommit };
+  struct ReceiverCell {
+    FunctionOwnerId owner;
+    ReceiverFact fact;
+  };
+  void KeepEffectOrder(const analysis::ValueProgram& graph,
+      std::optional<ScopedEffectOrder>& scope, std::size_t& charged) {
+    if (scope) return;
+    scope.emplace(graph, left_.bytes);
+    charged = scope->Bytes();
+    Admit(charged, 1);
+  }
+  analysis::BlockId ReceiverBlock(std::span<const analysis::FlowBlock> blocks,
+      analysis::InstructionId site) {
+    Step(1 + std::bit_width(blocks.size()));
+    const auto block = std::upper_bound(blocks.begin(), blocks.end(), site.value,
+        [](auto pc, const auto& owned) { return pc < owned.first_instruction; });
+    Require(block != blocks.begin(), FamilyTreeError::kContext);
+    return {static_cast<std::uint32_t>(block - blocks.begin() - 1)};
+  }
+  const ReceiverScope* FindReceiverScope(const ReceiverScopes& scopes, CellId cell) {
+    Step(1 + std::bit_width(scopes.cells.size()));
+    const auto scope = std::lower_bound(scopes.cells.begin(), scopes.cells.end(), cell,
+        [](const auto& row, auto id) { return row.initialized.cell < id; });
+    return scope != scopes.cells.end() && scope->initialized.cell == cell ? &*scope : nullptr;
+  }
   std::vector<analysis::OpId> ReceiverGuards(const FileFamily& family, std::size_t owner,
       CallableKind callable,
       const DerivedProjection* derived,
-      std::span<const std::optional<PhasedDerivedProjection>> phased_receivers) {
+      std::span<const std::optional<PhasedDerivedProjection>> phased_receivers,
+      std::optional<ScopedEffectOrder>& effect_order, std::size_t& effect_bytes,
+      std::vector<analysis::OpId>& lexical_checks) {
     const auto& member = family.members[owner];
     const auto* cells = member.function.Cells();
     const auto* phase = member.function.Phase();
@@ -1700,7 +1734,7 @@ class FamilyTrees {
     }
     if (derived) for (const auto cell : derived->receiver_cells) {
       Step(1); Require(cell.value < receivers.size(), FamilyTreeError::kContext);
-      receivers[cell.value] = family.Owner(FamilyId{static_cast<std::uint32_t>(owner)});
+      receivers[cell.value] = ReceiverCell{family.Owner(FamilyId{static_cast<std::uint32_t>(owner)}), ReceiverFact::kInitialized};
     }
     if (derived && !derived->receiver_initializations.empty()) {
       const auto& input = member.function.Normal().input.Input();
@@ -1716,14 +1750,54 @@ class FamilyTrees {
       for (const auto& node : dom.nodes) { Step(1); scopes.entries.push_back(node.begin); }
       Reserve(scopes.cells, derived->receiver_initializations.size());
       for (const auto initialized : derived->receiver_initializations) {
-        Step(1 + std::bit_width(input.flow.blocks.size()));
-        auto block = std::upper_bound(input.flow.blocks.begin(), input.flow.blocks.end(), initialized.store.value,
-            [](auto site, const auto& block) { return site < block.first_instruction; });
-        Require(block != input.flow.blocks.begin(), FamilyTreeError::kContext); --block;
-        const auto& node = dom.nodes[block - input.flow.blocks.begin()];
+        const auto block = ReceiverBlock(input.flow.blocks, initialized.store);
+        const auto& node = dom.nodes[block.value];
         Require(node.begin != 0, FamilyTreeError::kContext);
-        scopes.cells.push_back({initialized, {static_cast<std::uint32_t>(block - input.flow.blocks.begin())}, node.begin, node.end});
+        scopes.cells.push_back({initialized, block, node.begin, node.end});
       }
+      const auto& graph = member.function.Graph();
+      std::vector<CellId> requested;
+      for (const auto& child : member.children) {
+        Step(1);
+        if (child.captures.empty() || child.child.value < family.first_owner.value) continue;
+        const auto child_index = child.child.value - family.first_owner.value;
+        if (child_index >= family.members.size()) continue;
+        const auto& target = family.members[child_index];
+        if (!target.context || !IsArrowCallable(target.context->Callable())) continue;
+        Require(child.creation.value < graph.ops.size(), FamilyTreeError::kContext);
+        const auto& origin = graph.origins[graph.ops[child.creation.value].origin.value];
+        Require(origin.site.value < graph.input.sites.size() &&
+            graph.input.sites[origin.site.value] == child.creation, FamilyTreeError::kContext);
+        const analysis::InstructionId site{origin.site.value};
+        const auto block = ReceiverBlock(input.flow.blocks, site);
+        const auto entry = scopes.entries[block.value];
+        for (const auto cell : child.captures) {
+          const auto* candidate = FindReceiverScope(scopes, cell);
+          if (!candidate || !candidate->initialized.carrier_candidate ||
+              candidate->Contains(block, entry, site) || receivers[cell.value]) continue;
+          if (requested.size() == requested.capacity())
+            Reserve(requested, requested.capacity() * 2 + 1);
+          requested.push_back(cell);
+        }
+      }
+      if (!requested.empty()) {
+        std::ranges::sort(requested, [&](CellId a, CellId b) { Step(1); return a < b; });
+        const auto duplicates = std::ranges::unique(requested,
+            [&](CellId a, CellId b) { Step(1); return a == b; });
+        requested.erase(duplicates.begin(), duplicates.end());
+        KeepEffectOrder(graph, effect_order, effect_bytes);
+        const auto proof = ProveReceiverPublications(member.function.Normal(), *derived, requested, left_);
+        if (const auto* error = std::get_if<DerivedProjectionError>(&proof))
+          throw FamilyTreeFailure{member_, *error};
+        const auto& publications = std::get<ReceiverPublications>(proof);
+        Account(publications);
+        for (const auto cell : publications.cells) {
+          Step(1);
+          receivers[cell.value] = ReceiverCell{family.Owner(FamilyId{static_cast<std::uint32_t>(owner)}), ReceiverFact::kTracksCommit};
+        }
+        left_.bytes += publications.allocated_bytes;
+      }
+      left_.bytes += requested.capacity() * sizeof(CellId);
     }
     // Rebind freshly checks original creation initialization and current cell
     // identity. The derived protocol proves stores are super, either throughout
@@ -1741,18 +1815,18 @@ class FamilyTrees {
       std::optional<analysis::BlockId> creation_block;
       if (!scopes.cells.empty()) {
         const auto& blocks = family.members[edge.parent.value].function.Normal().input.Input().flow.blocks;
-        Step(1 + std::bit_width(blocks.size()));
-        auto block = std::upper_bound(blocks.begin(), blocks.end(), edge.site.value,
-            [](auto site, const auto& block) { return site < block.first_instruction; });
-        Require(block != blocks.begin(), FamilyTreeError::kContext); --block;
-        Require(static_cast<std::size_t>(block - blocks.begin()) < scopes.entries.size(), FamilyTreeError::kContext);
-        entry = scopes.entries[block - blocks.begin()];
-        creation_block = analysis::BlockId{static_cast<std::uint32_t>(block - blocks.begin())};
+        creation_block = ReceiverBlock(blocks, edge.site);
+        Require(creation_block->value < scopes.entries.size(), FamilyTreeError::kContext);
+        entry = scopes.entries[creation_block->value];
       }
       for (const auto& target : edge.cells.targets) {
         Step(1); Require(target.child.value < receivers.size(), FamilyTreeError::kContext);
         const auto* source = std::get_if<ParentCell>(&target.target);
-        if (source && source->cell.value < parent.size()) receivers[target.child.value] = parent[source->cell.value];
+        if (source && source->cell.value < parent.size()) {
+          const auto& binding = parent[source->cell.value];
+          if (binding && (binding->fact == ReceiverFact::kInitialized || IsArrowCallable(callable)))
+            receivers[target.child.value] = binding;
+        }
         if (source && phased_parent) {
           const auto& parent_function = family.members[edge.parent.value].function;
           Require(parent_function.Phase() && edge.phase_operation &&
@@ -1760,16 +1834,13 @@ class FamilyTrees {
               phased_parent->Matches(*parent_function.Phase(), parent_function.Graph()),
               FamilyTreeError::kContext);
           if (phased_parent->CapturesReceiver({*edge.phase_operation, source->cell}))
-            receivers[target.child.value] = family.Owner(edge.parent);
+            receivers[target.child.value] = ReceiverCell{family.Owner(edge.parent), ReceiverFact::kInitialized};
         }
-        if (source && entry && !receivers[target.child.value]) {
-          Step(1 + std::bit_width(scopes.cells.size()));
-          const auto scope = std::lower_bound(scopes.cells.begin(), scopes.cells.end(), source->cell,
-              [](const auto& scope, auto cell) { return scope.initialized.cell < cell; });
-          if (scope != scopes.cells.end() && scope->initialized.cell == source->cell &&
-              (scope->block != *creation_block || scope->initialized.store < edge.site) &&
-              scope->begin <= *entry && *entry < scope->end)
-            receivers[target.child.value] = family.Owner(edge.parent);
+        if (source && entry && (!receivers[target.child.value] ||
+            receivers[target.child.value]->fact != ReceiverFact::kInitialized)) {
+          const auto* scope = FindReceiverScope(scopes, source->cell);
+          if (scope && scope->Contains(*creation_block, *entry, edge.site))
+            receivers[target.child.value] = ReceiverCell{family.Owner(edge.parent), ReceiverFact::kInitialized};
         }
       }
     }
@@ -1783,19 +1854,20 @@ class FamilyTrees {
     std::size_t count = 0;
     for (const auto& op : graph.ops) { Step(1); count += std::holds_alternative<analysis::ValueSuperCheck>(op.operation); }
     std::vector<analysis::OpId> guards; Reserve(guards, count);
+    std::optional<EffectOrder> order;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       Step(1); const auto& op = graph.ops[i];
-      const auto value = InitializedReceiverCheckInput(graph, {static_cast<std::uint32_t>(i)});
+      const analysis::OpId guard{static_cast<std::uint32_t>(i)};
+      const auto value = InitializedReceiverCheckInput(graph, guard);
       if (!value) continue;
       const auto& definition = graph.values[value->value];
+      std::optional<analysis::OpId> lexical_read;
       if (!IsBaseReceiverEntry(callable, definition)) {
-        const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
-        if (!cells || !result || result->op.value >= cells->operations.size()) continue;
-        const auto cell = cells->operations[result->op.value];
+        const auto load = CapturedReceiverLoad(graph, *value);
+        if (!cells || !load || load->value >= cells->operations.size()) continue;
+        const auto cell = cells->operations[load->value];
         if (!cell || cell->value >= receivers.size() || !receivers[cell->value]) continue;
-        const auto& load = graph.ops[result->op.value];
-        Require(load.life == analysis::ValueLife::kLive && load.result == *value &&
-            std::holds_alternative<analysis::ValueLexicalLoad>(load.operation), FamilyTreeError::kContext);
+        if (receivers[cell->value]->fact == ReceiverFact::kTracksCommit) lexical_read = load;
       }
       Require(op.origin.value < graph.origins.size(), FamilyTreeError::kContext);
       const auto& origin = graph.origins[op.origin.value];
@@ -1810,8 +1882,28 @@ class FamilyTrees {
           op.normal == original.effects.normal && op.before_throw == original.effects.before_throw &&
           op.exceptional == original.effects.exceptional &&
           op.exception_cause == original.effects.exception_cause, FamilyTreeError::kContext);
-      guards.push_back({static_cast<std::uint32_t>(i)});
+      if (!lexical_read) {
+        guards.push_back(guard);
+        continue;
+      }
+      // A resumed or reentrant read of lexical this cannot replace a stale
+      // snapshot. Preserve the read at its original throwing observation.
+      if (!order) {
+        KeepEffectOrder(graph, effect_order, effect_bytes);
+        auto built = BuildEffectOrder(graph, left_);
+        if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&built))
+          Fail(*error == analysis::ValueAvailabilityError::kResourceLimit ? FamilyTreeError::kResourceLimit :
+              *error == analysis::ValueAvailabilityError::kWorkLimit ? FamilyTreeError::kWorkLimit : FamilyTreeError::kContext);
+        order.emplace(std::get<EffectOrder>(std::move(built)));
+        Account(*order);
+      }
+      const auto* previous = std::get_if<analysis::OpId>(&(*order)->before[i]);
+      if (previous && *previous == *lexical_read) {
+        if (lexical_checks.empty()) Reserve(lexical_checks, count);
+        lexical_checks.push_back(guard);
+      }
     }
+    if (order) left_.bytes += order->allocated_bytes;
     return guards;
   }
   // First store per slot along the root control sequence (never inside a
@@ -2121,7 +2213,7 @@ class FamilyTrees {
   FamilyId member_{0};
   std::optional<std::size_t> default_candidates_;
   bool defaults_proved_ = false;
-  std::vector<std::vector<std::optional<FunctionOwnerId>>> receiver_cells_;
+  std::vector<std::vector<std::optional<ReceiverCell>>> receiver_cells_;
   std::vector<ReceiverScopes> receiver_scopes_;
 };
 

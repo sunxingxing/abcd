@@ -397,6 +397,13 @@ class ForestBuilder {
           Require(std::holds_alternative<analysis::ValueSuperCheck>(op.operation) && !op.result, Error::kOwnership);
           return;
         }
+        if (std::binary_search(constants_.lexical_receiver_checks.begin(),
+            constants_.lexical_receiver_checks.end(), operation)) {
+          Require(IsArrowCallable(callable_) &&
+              std::holds_alternative<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
+          forest_.operations[i] = Add(ThisExpr{owner_}, origin);
+          return;
+        }
         if (constants_.derived_protocol &&
             std::binary_search(constants_.derived_protocol->reads.begin(),
                                constants_.derived_protocol->reads.end(),
