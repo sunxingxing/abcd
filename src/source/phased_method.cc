@@ -1240,14 +1240,18 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         std::optional<abc::CodeOffset> original, working;
         if(failure->exception_region){original=failure->exception_region->body_pc;working=failure->exception_region->working_body_pc;}
         PhasedControlFailure stopped{Error::kRegion,*failure,context.Target(),original,working};
-        if (allow_caller_cleanup && failure->cause.kind == CatchRegionError::kNormalEntry &&
-            !conditional_binding_join && awaits.empty() && yields.empty()) {
+        const bool crossing = failure->cause.kind == CatchRegionError::kCrossingScopes;
+        const bool normal_entry = failure->cause.kind == CatchRegionError::kNormalEntry &&
+            awaits.empty() && yields.empty();
+        if (allow_caller_cleanup && !conditional_binding_join && (normal_entry || crossing)) {
           // The original input already verified the actual frame pops and
           // imported every live exception edge. Reuse it to prove caller
           // propagation before the file owner changes the working dispatch.
           auto grant = quota.Remaining();
           try {
-            if (CallerExits(imported.graph).AllLocalHandlersForward(grant))
+            CallerExits exits(imported.graph);
+            if (crossing) stopped.caller_cleanup_regions = exits.CallerCleanupRegions(body, grant);
+            if (crossing ? !stopped.caller_cleanup_regions.empty() : exits.AllLocalHandlersForward(grant))
               stopped.caller_cleanup_work = quota.Work() + (quota.Remaining().work - grant.work);
           } catch (const ForInFailure& error) {
             if (error.kind == ForInError::kWorkLimit) return Error::kWorkLimit;
