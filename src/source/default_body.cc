@@ -350,16 +350,20 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildDeadUndefined(
     Require(original.ops.size() <= budget.work && original.revision.value < UINT64_MAX &&
         original.cfg_revision.value < UINT64_MAX, Error::kWorkLimit);
     const auto entry = parameters.formals[length].entry;
-    const auto prefix = ParameterEnvironmentPrefixEnd(original, length);
+    const auto formals = static_cast<std::uint32_t>(parameters.formals.size());
     const auto& block = original.blocks[0];
     std::optional<OpId> found;
     for (std::uint32_t n = 0; n < block.op_count; ++n) {
       const OpId id{block.first_op.value + n};
       const auto& op = original.ops[id.value];
-      if (id.value < prefix || std::holds_alternative<ValueNop>(op.operation)) continue;
-      // Before any live operation after the prologue: the dead test itself
-      // (its removed `ldundefined` copy may precede it).
-      if (op.life == ValueLife::kLive) break;
+      if (std::holds_alternative<ValueNop>(op.operation)) continue;
+      if (op.life == ValueLife::kLive) {
+        // An inert undefined default preserves its entry value. Retain
+        // raw-formal stores before the test even for later captured parameters.
+        // Effectful defaults still use the pre-default parameter frontier.
+        if (!ParameterEnvironmentOperation(original, id, formals)) break;
+        continue;
+      }
       const auto* binary = std::get_if<ValueBinary>(&op.operation);
       if (!binary) continue;
       if (binary->op != BinaryOperator::kStrictEqual || op.use_count != 2 ||
