@@ -219,8 +219,19 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
       test::Check(handler<f.blocks.size());auto overlap=close;overlap[handler]=1;
       test::Check(std::holds_alternative<ForInFailure>(build(graph,overlap)));
       const auto op=std::find_if(f.operations.begin(),f.operations.end(),[](const auto& o){return o.has_value();})-f.operations.begin();test::Check(op<graph.ops.size());
-      auto effectful=graph;effectful.ops[op].normal=LanguageEffect::kHeapWrite;
-      test::Check(std::holds_alternative<ForInFailure>(build(effectful,close)));
+      auto effectful = graph;
+      effectful.ops[op].normal = LanguageEffect::kHeapWrite;
+      // The ordinary catch remains responsible for the effect and its inputs.
+      const auto owner = *f.operations[op];
+      const auto ordinary = Take<ProtocolForwarding>(build(effectful, close), "effectful catch");
+      test::Check(!ordinary.regions[owner.value]);
+      const auto leaves_catch = [owner](const auto& original, const auto& checked) {
+        return std::equal(original.begin(), original.end(), checked.begin(), checked.end(),
+            [owner](const auto& before, const auto& after) { return before != owner || !after; });
+      };
+      test::Check(leaves_catch(f.blocks, ordinary.blocks));
+      test::Check(leaves_catch(f.operations, ordinary.operations));
+      test::Check(leaves_catch(f.exits, ordinary.exits));
       auto external=graph;bool changed=false;
       for(auto& edge:external.edges)if(edge.kind==FlowEdgeKind::kException && f.blocks[edge.target.value] && !f.blocks[edge.source.value]){edge.kind=FlowEdgeKind::kFallthrough;changed=true;break;}
       test::Check(changed && std::holds_alternative<ForInFailure>(build(external,close)));

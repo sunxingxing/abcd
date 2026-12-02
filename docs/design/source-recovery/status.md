@@ -90,6 +90,13 @@
   forwarding、scale、variants 三个诊断用例在父版第 210 行与候选第
   223 行均因既有 effectful 断言退出：测试预期整项拒绝，而现行协议
   分析也允许保留普通 catch。这三个用例的后续断言未执行。
+  后续在 `daf80704` 的原生产路径上确认，显式堆写入时保留普通 catch
+  是 `42ce3ee5` 已支持的行为。单测现在要求该 catch 的区域、块、操作和
+  入站异常均由普通异常恢复处理，转发计划不得认领。重叠、非法入口、
+  精确工作与内存边界的原断言继续执行。三个转发单测、转发 CLI、普通及
+  live-out 迭代单测、关闭转发源码共七项全部通过。生产 CLI 的 SHA-256
+  与上一次整包验证一致。[归属探针](../../../artifacts/decompile/f1056-ordered/forwarding-ownership-probe.log) ·
+  [七项回归](../../../artifacts/decompile/f1056-ordered/forwarding-ownership-tests.log)。
 - **主线复验。** 8 worker 配对 8 个外部 ABC 和 1 个仓内 ABC，共 3,299 条。
   仅 48641 转完整，原有 3,190 份源码逐字节一致。两个产物的 f1056 整包
   分别耗时 2.296 和 2.274 秒，峰值 RSS 为 98,795,520 和 97,484,800
