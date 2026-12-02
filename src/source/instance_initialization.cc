@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <iterator>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -398,74 +399,174 @@ std::variant<std::size_t, InstanceInitializationError> ProjectDerivedInstanceIni
 }
 std::variant<std::size_t, InstanceInitializationError> FindBaseInstanceInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget) {
-  if (!frame.this_value) return Error::kReceiver;
-  // Registers known to hold the entry this; the accumulator separately.
-  std::vector<std::uint8_t> holds(frame.registers, 0);
-  if (frame.this_value->value >= holds.size()) return Error::kReceiver;
-  holds[frame.this_value->value] = 1;
-  bool acc_this = false;
-  std::size_t at = 0;
-  const auto reg = [&](const abc::InstructionOperand& operand) -> std::optional<std::size_t> {
-    if (operand.kind != abc::OperandKind::kRegister || operand.raw_bits >= holds.size()) return {};
-    return static_cast<std::size_t>(operand.raw_bits);
-  };
-  for (; at < body.instructions.size(); ++at) {
-    const auto& decoded = body.instructions[at].decoded;
-    std::uint64_t depth = 0, index = 0;
-    if (LexicalLoad(decoded, depth, index)) break;
-    switch (decoded.opcode) {
-      case abc::Opcode::kMOV_V4_V4: case abc::Opcode::kMOV_V8_V8: case abc::Opcode::kMOV_V16_V16: {
-        const auto to = reg(decoded.operands[0]), from = reg(decoded.operands[1]);
-        if (decoded.operand_count != 2 || !to || !from) return Error::kPrefix;
-        holds[*to] = holds[*from]; break;
-      }
-      case abc::Opcode::kLDA_V8: {
-        const auto from = reg(decoded.operands[0]);
-        if (decoded.operand_count != 1 || !from) return Error::kPrefix;
-        acc_this = holds[*from]; break;
-      }
-      case abc::Opcode::kSTA_V8: {
-        const auto to = reg(decoded.operands[0]);
-        if (decoded.operand_count != 1 || !to) return Error::kPrefix;
-        holds[*to] = acc_this; break;
-      }
-      // Rest-parameter copy allocates a fresh array from the frame's own
-      // arguments without user code, so running it before the field
-      // initializer (where native [[Construct]] runs fields first) is
-      // unobservable. Default-parameter expressions are not admitted.
-      case abc::Opcode::kCOPYRESTARGS_IMM8: case abc::Opcode::kWIDE_COPYRESTARGS_PREF_IMM16:
-        acc_this = false; break;
-      default: return Error::kPrefix;
+    analysis::SemanticBudget budget, abc::ProfileId profile) {
+  using namespace analysis;
+  if (!frame.this_value || frame.this_value->value >= frame.registers) return Error::kReceiver;
+  const auto& code = body.instructions;
+  struct Value {
+    ValueKinds kinds = ValueKinds::Unknown();
+    bool receiver = false;
+    Value Join(const Value& other) const {
+      return {kinds.Join(other.kinds), receiver && other.receiver};
     }
+  };
+  struct RegisterFact { Value all_paths, path; std::size_t segment = 0; };
+  struct Arrival { std::optional<Value> accumulator; std::size_t forward_edges = 0; };
+  const auto merge = [](std::optional<Value>& target, Value from) {
+    target = target ? target->Join(from) : from;
+  };
+
+  try {
+    FieldCheck check(budget);
+    std::size_t at = 0;
+    std::uint64_t depth = 0, index = 0;
+    for (; at < code.size(); ++at) {
+      check.Step();
+      if (LexicalLoad(code[at].decoded, depth, index)) break;
+    }
+    if (at + 2 >= code.size() || depth != 0 || index != slot.value) return Error::kLoad;
+    const auto& call = code[at + 1].decoded;
+    if (call.opcode != abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 || call.operand_count != 2)
+      return Error::kCall;
+    const auto receiver = call.operands[1];
+    if (receiver.kind != abc::OperandKind::kRegister || receiver.raw_bits >= frame.registers)
+      return Error::kReceiver;
+
+    std::vector<RegisterFact> registers;
+    if (at) {
+      check.Size(registers, frame.registers);
+      registers[frame.this_value->value].all_paths = {ValueKinds::Defined(), true};
+    }
+    std::vector<Arrival> arrivals;
+    std::optional<Value> accumulator = Value{};
+    std::size_t segment = 1, bypassed = 0;
+    const auto join = [&](std::size_t instruction) {
+      if (arrivals.empty() || !arrivals[instruction].accumulator) return;
+      const auto& arrival = arrivals[instruction];
+      bypassed -= arrival.forward_edges;
+      merge(accumulator, *arrival.accumulator);
+      ++segment;
+    };
+    const auto read = [&](const ScalarValue& operand) -> Value {
+      if (std::holds_alternative<Accumulator>(operand)) return *accumulator;
+      if (const auto* reg = std::get_if<abc::RegisterId>(&operand)) {
+        const auto& known = registers[reg->value];
+        return known.segment == segment ? known.path : known.all_paths;
+      }
+      if (const auto* integer = std::get_if<analysis::IntegerLiteral>(&operand)) {
+        auto kinds = ValueKinds::FiniteNumber().WithIntegralNumber();
+        if (integer->value != std::numeric_limits<std::int32_t>::min()) kinds = kinds.WithoutInt32MinTag();
+        return {kinds};
+      }
+      if (const auto* number = std::get_if<Float64Bits>(&operand)) return {detail::FloatNumberKinds(*number)};
+      if (const auto* special = std::get_if<SpecialValue>(&operand); special && *special == SpecialValue::kInfinity)
+        return {ValueKinds::NonNaNNumber().WithoutInt32MinTag()};
+      return {};
+    };
+
+    // Reordering initialization would expose newly created fields if any
+    // prefix path ran user code, threw, looped, or skipped the initializer.
+    // A forward join borrows decoded target PCs. Keep only shared register
+    // facts and the current straight-line writes, with no per-edge frame copy.
+    const auto end = code.begin() + at + 1;
+    for (std::size_t i = 0; i < at; ++i) {
+      check.Step();
+      join(i);
+      if (!accumulator) continue;
+      const auto lifted = LiftSemanticInstruction(code[i], profile, frame.registers, &frame);
+      const auto* semantic = std::get_if<SemanticInstruction>(&lifted);
+      if (!semantic) return Error::kPrefix;
+      const auto& op = semantic->operation;
+      const auto pure = semantic->effects.normal == LanguageEffect::kNone &&
+          semantic->effects.exceptional == ExceptionalCompletion::kImpossible;
+      const auto* jump = std::get_if<JumpOperation>(&op);
+      const auto* branch = std::get_if<BranchOperation>(&op);
+      if (jump || branch) {
+        if (!pure) return Error::kPrefix;
+        const auto target = jump ? jump->target : branch->target;
+        const auto found = std::ranges::lower_bound(code.begin() + i + 1, end, target,
+            [&](auto left, auto right) { check.Step(); return left < right; }, &abc::BodyInstruction::offset);
+        if (found == end || found->offset != target) return Error::kReentry;
+        const auto destination = static_cast<std::size_t>(found - code.begin());
+        if (destination != i + 1) {
+          if (arrivals.empty()) check.Size(arrivals, at + 1);
+          auto& arrival = arrivals[destination];
+          merge(arrival.accumulator, *accumulator);
+          ++arrival.forward_edges;
+          ++bypassed;
+          if (jump) accumulator.reset();
+        }
+        continue;
+      }
+      if (pure && std::holds_alternative<NoOperation>(op)) continue;
+      if (std::holds_alternative<RestCopy>(op) || (pure && std::holds_alternative<StringLoad>(op))) {
+        accumulator = Value{};
+        continue;
+      }
+      const auto* assignment = std::get_if<ScalarAssignment>(&op);
+      if (!assignment) return Error::kPrefix;
+      Value value;
+      if (pure) {
+        if (const auto* scalar = std::get_if<ScalarValue>(&assignment->expression)) value = read(*scalar);
+      } else {
+        const auto* unary = std::get_if<UnaryExpression>(&assignment->expression);
+        if (!unary) return Error::kPrefix;
+        const auto kind = read(unary->input).kinds;
+        switch (detail::DescribeScalarValue(*assignment).kind) {
+          case detail::ValueRuleKind::kNegate: value.kinds = detail::NegatedNumber(kind); break;
+          case detail::ValueRuleKind::kLegacyNegate: value.kinds = detail::LegacyNegatedNumber(kind); break;
+          default: return Error::kPrefix;
+        }
+        if (!value.kinds.IsNumber()) return Error::kPrefix;
+      }
+      if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
+        auto& fact = registers[reg->value];
+        fact.path = value;
+        fact.segment = segment;
+        fact.all_paths = bypassed ? fact.all_paths.Join(value) : value;
+      } else {
+        accumulator = value;
+      }
+    }
+
+    join(at);
+    if (!accumulator || bypassed) return Error::kReentry;
+    if (at) {
+      const auto& fact = registers[receiver.raw_bits];
+      if (!(fact.segment == segment ? fact.path : fact.all_paths).receiver) return Error::kReceiver;
+    } else if (receiver.raw_bits != frame.this_value->value) {
+      return Error::kReceiver;
+    }
+    const auto call_pc = code[at + 1].offset.value;
+    for (std::size_t i = at; i < code.size(); ++i) {
+      check.Step();
+      if (code[i].branch_target && code[i].branch_target->value <= call_pc) return Error::kReentry;
+      std::uint64_t d = 0, s = 0;
+      if (i != at && LexicalLoad(code[i].decoded, d, s) && s == slot.value) return Error::kDuplicate;
+    }
+    for (const auto& region : body.tries) {
+      check.Step();
+      if (region.offset.value <= call_pc) return Error::kReentry;
+    }
+    for (const auto& handler : body.handlers) {
+      check.Step();
+      if (handler.offset.value <= call_pc) return Error::kReentry;
+    }
+    if (const auto error = CheckInitializerResultUses(body, std::array{at + 1}, check)) return *error;
+    return at + 1;
+  } catch (TreeStructureError error) {
+    return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
+  } catch (const std::bad_alloc&) {
+    return Error::kResourceLimit;
+  } catch (const std::length_error&) {
+    return Error::kResourceLimit;
   }
-  std::uint64_t depth = 0, index = 0;
-  if (at + 2 >= body.instructions.size() || !LexicalLoad(body.instructions[at].decoded, depth, index) ||
-      depth != 0 || index != slot.value) return Error::kLoad;
-  const auto& call = body.instructions[at + 1].decoded;
-  if (call.opcode != abc::Opcode::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8 || call.operand_count != 2) return Error::kCall;
-  const auto receiver = reg(call.operands[1]);
-  if (!receiver || !holds[*receiver]) return Error::kReceiver;
-  const auto call_pc = body.instructions[at + 1].offset.value;
-  for (const auto& instruction : body.instructions) {
-    if (instruction.branch_target && instruction.branch_target->value <= call_pc) return Error::kReentry;
-    std::uint64_t d = 0, s = 0;
-    if (&instruction != &body.instructions[at] && LexicalLoad(instruction.decoded, d, s) && s == slot.value)
-      return Error::kDuplicate;
-  }
-  for (const auto& region : body.tries)
-    if (region.offset.value <= call_pc) return Error::kReentry;
-  for (const auto& handler : body.handlers)
-    if (handler.offset.value <= call_pc) return Error::kReentry;
-  FieldCheck check(budget);
-  if (const auto error = CheckInitializerResultUses(body, std::array{at + 1}, check)) return *error;
-  return at + 1;
 }
 
 std::variant<std::size_t, InstanceInitializationError> ProjectInstanceInitialization(
     abc::MethodBody& body, const abc::FrameLayout& frame, analysis::LexicalSlot slot,
-    analysis::SemanticBudget budget) {
-  const auto position = FindBaseInstanceInitialization(body, frame, slot, budget);
+    analysis::SemanticBudget budget, abc::ProfileId profile) {
+  const auto position = FindBaseInstanceInitialization(body, frame, slot, budget, profile);
   if (const auto* at = std::get_if<std::size_t>(&position); at && !ApplyBaseInstanceInitialization(body, *at))
     return Error::kCall;
   return position;

@@ -26,10 +26,11 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents[1]/'tools/grouping_bytecode.py')
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
-published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base',
+published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
              'instance_derived', 'mixed_owners', 'public_tdz', 'static_block'}
 refusals = {
     'computed': [('abcd::source::FunctionTreeError', 1), ('abcd::source::ExpressionError', 4)],
+    'instance_effectful_default': [('abcd::source::InstanceInitializationError', 0)],
 }
 runner = r'''
 import {pathToFileURL} from 'node:url';
