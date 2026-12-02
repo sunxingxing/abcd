@@ -6,6 +6,37 @@
 更早的证据见 [progress.md](progress.md)。
 
 
+
+## 外部动态语料 · 经过隐式关闭的 catch 快照归属（2026-12-02）
+
+- `f1037/100976 p3.mjs` 的 `getMetadata`（101432）通过纯 rethrow 将
+  metadata 的 getter 异常转给外层关闭。边 136 的 catch Phi bundle 既有
+  两个协议私有值，也有后续用户 catch 观察的状态。原有关闭证明保留了这条
+  入口，源码转发投影却省略了原 rethrow，从而留下无人执行的快照表达式。
+- 转发证明借已有 qualified close 拓扑序，识别一个已进入的关闭处理器是否将
+  变动的状态带到可见 catch。只有这种情况才用原有传播保留相应 rethrow，
+  前提仍要求转发区域与隐式关闭不重叠。不同关闭及嵌套转发共用这一规则。
+  无需重建图或追加关闭求解。
+- 84 个独立编译形态中，60 个同链失败恢复，18 份已有源码逐字节一致，
+  包含无快照、死状态和有副作用的 handler。6 个 continue 例在原有其他
+  义务处拒绝。API 12/18/24 O0/O2 的新增回归通过 61,236 次 Node 行为对照，
+  同套既有 64,320 次通过。基线首个新夹具重现孤儿表达式。真实新源码通过 Node 语法检查。
+- 主线 `58832fa6` 的 8 worker 对照覆盖 10 个 ABC、1,180 条记录。
+  原有 1,084 份源码逐字节相同，仅 100976 恢复 8,559 字节。
+  f1037 150 条完整、10 条仅结构。目标文件墙钟 1.184 → 1.197 秒，
+  峰值 RSS 78,266,368 → 79,233,024 字节，十包候选最高 97,861,632 字节。
+  11 条选区重现全部增量，包括 +72 次投影、+29 次效果排序、+16 次求值。
+  另九包阶段计数不变，关闭入口、关闭求解与完成求解均无变化。
+  主工作树另行构建 Release，4 项定向 CTest 通过。8 worker 重跑 f1037
+  得到同一条恢复和同 149 份已有源码，峰值 RSS 78,020,608 字节。
+  当前未执行真实应用或 Ark VM 的差分运行。
+
+[原始异常边与阶段缺口](../../../artifacts/decompile/f1035-ordered/f1037-m101432-close-trace.log) ·
+[编译变体](../../../artifacts/decompile/f1035-ordered/forwarding-storage-compare.log) ·
+[Node 行为](../../../artifacts/decompile/f1035-ordered/forwarded-test-green.log) ·
+[整包及选区 A/B](../../../artifacts/decompile/f1035-ordered/compare8-f1037/summary.json) ·
+[主工作树复验](../../../artifacts/decompile/f1035-ordered/close-catch-official-evidence.log)
+
 ## 仓内动态语料 · 同一决策的共享构造入口（2026-12-02）
 
 - `06cb63` 的 `1372233 SharedDaysFormView.mjs`（方法 1372691）在

@@ -348,6 +348,107 @@ function observeNestedBreak(select, size, innerSize, decisions, failureAt, outer
   return events;
 }
 
+const forwardedSnapshots = {
+  returns: ['for (const entry of row.metadata)', 'return result;'],
+  breaks: ['for (const entry of row.metadata)', 'break outer;'],
+  retains: [
+    'let entries; try { entries = row.metadata; } catch (error) { throw error; } for (const entry of entries)',
+    'if (take()) return result;',
+  ],
+  multipleEntries: [
+    'let entries; try { entries = row.alternate ? row.otherMetadata : row.metadata; } catch (error) { throw error; } for (const entry of entries)',
+    'if (take()) return result;',
+  ],
+  nestedHandlers: [
+    'let entries; try { try { entries = row.metadata; } catch (error) { throw error; } } catch (error) { throw error; } for (const entry of entries)',
+    'return result;',
+  ],
+  effectfulHandler: [
+    'let entries; try { entries = row.metadata; } catch (error) { result = row.fallback; throw error; } for (const entry of entries)',
+    'return result;',
+  ],
+  withoutSnapshot: ['for (const entry of row.metadata)', 'return entry.value;'],
+};
+
+function observeForwardedSnapshot(select, size, selectIndex, stop, injected, closes) {
+  const events = [];
+  const bodyError = {};
+  const closeErrors = new Map();
+  const names = new Map([[bodyError, 'injected']]);
+  function value(name) {
+    const token = {};
+    names.set(token, name);
+    return token;
+  }
+  function visit(site) {
+    events.push(site);
+    if (site === injected) throw bodyError;
+  }
+  function iterable(tag, values, mode) {
+    return { [Symbol.iterator]() {
+      visit(`${tag}:acquire`);
+      let index = 0;
+      const iterator = {
+        get next() {
+          visit(`${tag}:next-get`);
+          return function () {
+            events.push([`${tag}:next-receiver`, this === iterator]);
+            const current = index++;
+            visit(`${tag}:next:${current}`);
+            return {
+              get done() { visit(`${tag}:done:${current}`); return current >= values.length; },
+              get value() { visit(`${tag}:value:${current}`); return values[current]; },
+            };
+          };
+        },
+        get return() {
+          visit(`${tag}:close-get`);
+          if (mode === 'missing') return undefined;
+          if (mode === 'lookup') throw closeErrors.get(tag);
+          return function () {
+            events.push([`${tag}:close-receiver`, this === iterator]);
+            if (mode === 'call') throw closeErrors.get(tag);
+            return mode === 'primitive' ? 1 : {};
+          };
+        },
+      };
+      closeErrors.set(tag, value(`${tag}:close-error`));
+      return iterator;
+    } };
+  }
+  const rows = Array.from({length: size}, (_, row) => {
+    const leaves = [0, 1].map(leaf => {
+      const saved = value(`row:${row}:leaf:${leaf}`);
+      return {
+        get name() { visit(`row:${row}:name:${leaf}`); return leaf; },
+        get value() { visit(`row:${row}:result:${leaf}`); return saved; },
+      };
+    });
+    const fallback = value(`row:${row}:fallback`);
+    return {
+      get moduleName() { visit(`row:${row}:module`); return row === 1 ? 'skip' : 'selected'; },
+      get alternate() { visit(`row:${row}:alternate`); return row === 2; },
+      get metadata() { visit(`row:${row}:metadata`); return iterable(`inner:${row}`, leaves, closes[1]); },
+      get otherMetadata() { visit(`row:${row}:other`); return iterable(`inner:${row}`, leaves, closes[1]); },
+      get fallback() { visit(`row:${row}:fallback`); return fallback; },
+    };
+  });
+  const target = {
+    get metadataArray() { visit('metadataArray'); return iterable('outer', rows, closes[0]); },
+  };
+  const identify = item => names.get(item) ?? (item instanceof TypeError ? 'TypeError' : item);
+  let attempts = 0;
+  try {
+    const result = select(target, 'selected', selectIndex,
+      (state, error) => events.push(['catch', identify(state), identify(error)]),
+      () => { visit('predicate'); return attempts++ === stop; });
+    return {events, result: identify(result)};
+  } catch (error) {
+    return {events, thrown: identify(error)};
+  }
+}
+
+
 try {
   let cases = 0;
   const recover = async (name, source, optimization, api = 12, optimizeTryCatch = false) => {
@@ -456,6 +557,38 @@ try {
             }
     }
   }
+  let forwardingCases = 0;
+  for (const [name, [head, completion]] of Object.entries(forwardedSnapshots)) {
+    const remembers = name !== 'withoutSnapshot';
+    const source = `export function select(target, moduleName, name, observe, take) {
+      ${remembers ? "let result = '';" : ''}
+      try {
+        const items = target.metadataArray;
+        outer: for (const row of items) {
+          if (row.moduleName !== moduleName) continue;
+          ${head} {
+            if (entry.name === name) { ${remembers ? 'result = entry.value;' : ''} ${completion} }
+          }
+        }
+      } catch (error) { observe(${remembers ? 'result' : 'undefined'}, error); }
+      return ${remembers ? 'result' : "''"};
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
+    for (const api of [12, 18, 24]) for (const optimization of [0, 2]) {
+      const actual = await recover(`forwarded-snapshot-${name}`, source, optimization, api, true);
+      for (const size of [0, 1, 3]) for (const match of [-1, 0, 1]) for (const stop of [-1, 0, 1])
+        for (const fault of [undefined, 'metadataArray', 'row:0:metadata', 'row:2:metadata', 'row:2:other',
+          'inner:0:next:0', 'row:0:name:1', 'row:0:result:0', 'predicate'])
+          for (const close of [['object', 'object'], ['object', 'lookup'], ['lookup', 'call'],
+            ['call', 'object'], ['primitive', 'missing'], ['missing', 'primitive']]) {
+            const input = [size, match, stop, fault, close];
+            assert.deepEqual(observeForwardedSnapshot(actual, ...input), observeForwardedSnapshot(expected, ...input),
+              `${name}/API${api}/O${optimization}/${JSON.stringify(input)}`);
+            ++forwardingCases;
+          }
+    }
+  }
+  console.log(JSON.stringify({forwardingCases}));
   console.log(JSON.stringify({cases}));
 } finally {
   rmSync(root, {recursive: true, force: true});

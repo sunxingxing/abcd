@@ -1,5 +1,6 @@
 #include "exception_forwarding.h"
 #include "close_completion.h"
+#include "completion_ports.h"
 #include "for_in_quota.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>
@@ -16,6 +17,68 @@ bool ScopePop(const ValueOp& op) {
   return std::holds_alternative<ValueEnvironmentPop>(op.operation) &&
       op.exceptional == ExceptionalCompletion::kImpossible &&
       op.before_throw == LanguageEffect::kNone;
+}
+
+// The verified completion DAG already owns the path from a close entry to
+// the first visible catch. A varying phi that only services the close does
+// not by itself require a source save. Mark just entries that can deliver
+// state to a retained catch with varying inputs.
+void IndexCloseCatchStorage(const ValueProgram& graph, const ExceptionPlan& plan,
+    const CompletionPorts& ports, std::span<const std::uint8_t> entered,
+    std::span<const std::uint8_t> varying, std::span<std::uint8_t> terminal,
+    detail::ForInQuota& quota) {
+  std::pmr::vector<ExceptionNodeId> nodes(&quota.memory);
+  for (std::uint32_t b = 0; b < terminal.size(); ++b) {
+    quota.Step();
+    if (terminal[b] && varying[b]) nodes.push_back(graph.phases[b].input);
+  }
+  if (nodes.empty()) return;
+  const auto less = [&](auto a, auto b) { quota.Step(); return a < b; };
+  std::sort(nodes.begin(), nodes.end(), less);
+  const auto external_catch = [&](const PendingCompletion& pending) {
+    if (pending.kind != PendingCompletionKind::kThrow) return false;
+    const auto* target = std::get_if<ExceptionNodeId>(&pending.target);
+    return target && std::binary_search(nodes.begin(), nodes.end(), *target, less);
+  };
+  std::pmr::vector<std::uint8_t> demand(ports.qualified.size(), 0, &quota.memory);
+  quota.Step(demand.size());
+  for (auto i = ports.order.rbegin(); i != ports.order.rend(); ++i) {
+    quota.Step(); const auto& state = ports.qualified[*i];
+    if (const auto* block = std::get_if<WorkBlockId>(&state.position); block && terminal[block->value]) {
+      demand[*i] = varying[block->value];
+      continue;
+    }
+    for (const auto& arc : std::span{ports.transitions}.subspan(state.first, state.count)) {
+      quota.Step();
+      if (arc.next) demand[*i] |= demand[*arc.next];
+      else if (const auto exit = arc.CloseExit()) demand[*i] |= external_catch(ports.exits[*exit].original.pending);
+      else if (const auto* edge = std::get_if<CompletionEdge>(&arc.origin)) {
+        // A transparent handler can end the path on a raw dispatch edge.
+        const auto* block = std::get_if<WorkBlockId>(&state.position);
+        quota.Require(block && graph.phases[block->value].input == edge->source, ForInError::kCatchState);
+        const auto& source = graph.blocks[block->value];
+        for (const auto& raw : std::span{graph.edges}.subspan(source.first_edge.value, source.edge_count)) {
+          quota.Step();
+          if (raw.successor == edge->successor && raw.kind == FlowEdgeKind::kException)
+            demand[*i] |= terminal[raw.target.value] && varying[raw.target.value];
+        }
+      }
+    }
+  }
+  nodes.clear();
+  for (std::size_t i = 0; i < ports.entries.size(); ++i) {
+    quota.Step();
+    if (ports.roots[i] && demand[*ports.roots[i]] && ports.entries[i].catcher)
+      nodes.push_back(*ports.entries[i].catcher);
+  }
+  std::sort(nodes.begin(), nodes.end(), less);
+  for (std::uint32_t i = 0; i < entered.size(); ++i) {
+    quota.Step();
+    if (!entered[i] || !plan.regions[i].binding) continue;
+    const auto block = plan.regions[i].binding->block;
+    if (varying[block.value] && std::binary_search(nodes.begin(), nodes.end(), graph.phases[block.value].input, less))
+      terminal[block.value] = 1;
+  }
 }
 }  // namespace
 std::optional<ForwardedException> ExceptionForwarding::ForCatch(
@@ -148,6 +211,7 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
   try {
     q.Require(owned.size()==plan.regions.size() && close.size()==g.blocks.size());
     q.Require(retained.empty() || retained.size()==plan.regions.size());
+    q.Require(entered.empty() || entered.size()==plan.regions.size());
     std::pmr::vector<std::uint8_t> allowed_overlap(&q.memory);
     if (verified_closes && verified_closes->completion_ports) {
       q.Require(verified_closes->revision==g.revision && verified_closes->cfg_revision==g.cfg_revision);
@@ -249,16 +313,22 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       std::pmr::vector<std::optional<TryId>> incoming(g.blocks.size(), {}, &q.memory),
           next(plan.regions.size(), {}, &q.memory);
       q.Step(incoming.size() + next.size());
+      bool reaches_entered_close = false;
       for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
         q.Step();
         const auto& route = out.regions[r];
         if (!route || !route->destination) continue;
         const auto target = route->destination->entry.value;
         const auto& layout = plan.layout.regions[r];
-        if (!varying[target] || !disjoint(layout.body) || !disjoint(layout.handler)) continue;
+        const bool forwards_close_enclosure = r < allowed_overlap.size() && allowed_overlap[r];
+        if (!varying[target] || forwards_close_enclosure ||
+            !disjoint(layout.body) || !disjoint(layout.handler)) continue;
         next[r] = incoming[target];
         incoming[target] = TryId{r};
+        reaches_entered_close |= close[target] != 0;
       }
+      if (reaches_entered_close && verified_closes && verified_closes->completion_ports)
+        IndexCloseCatchStorage(g, plan, *verified_closes->completion_ports, entered, varying, terminal, q);
       for (std::uint32_t b = 0; b < terminal.size(); ++b) {
         q.Step();
         if (terminal[b] && incoming[b]) queue.push_back({b});
@@ -277,7 +347,6 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       queue.clear();
     }
     // An entered close handler's port proof owns the incoming state.
-    q.Require(entered.empty() || entered.size() == plan.regions.size());
     for (std::uint32_t r = 0; r < entered.size(); ++r) {
       q.Step();
       if (!entered[r] || !plan.regions[r].binding) continue;
