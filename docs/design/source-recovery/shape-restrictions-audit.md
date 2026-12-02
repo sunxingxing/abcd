@@ -9219,6 +9219,30 @@ Set and calls the inherited setter. Try-protected spread with a selected
 field currently needs the separate phased native interval proof; the normal
 ownership result does not discharge handler visibility or dispatch.
 
+### Retraction inside an eager operand interval (2026-12-03)
+
+One eager expression can own several original snapshot definitions. A
+later projection may advance the first observation of a saved value.
+Restoring that definition as a standalone root invalidates the preceding
+snapshot prefix of its enclosing eager expression. The earlier effects
+must still run before the new root.
+
+Use the original ordered operations and exact operand ownership to
+propagate the latest restored boundary up that expression and down its
+owned inputs. Only the affected blocks need replay of this placement
+decision. The transient cutoff does not add a graph or establish
+cross-region motion. Later or unrelated snapshots retain their proven
+placements. The existing snapshot, selection and tree verifiers still
+check the first read, event order, language exceptions and receiver
+identity independently.
+
+The compiled tests vary the later selection, preserve a separate
+intervening call, and exercise observable key conversions and lookup.
+The restoration proof test covers a nested earlier operand, a later
+snapshot in the same expression and an unrelated expression in the
+same block, including widths 200, 201 and 800. Phased cross-region
+snapshots still use their separate corridor certificate.
+
 ### A guarded callee inside another Reference's selected argument (2026-12-02)
 
 The first read of a method used by an optional call is observed by its

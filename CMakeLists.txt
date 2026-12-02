@@ -1639,6 +1639,7 @@ if(BUILD_TESTING)
   add_executable(eager_snapshot_test tests/unit/source/eager_snapshot_test.cc)
   target_link_libraries(eager_snapshot_test PRIVATE abcd_source)
   add_test(NAME eager_snapshot_test COMMAND eager_snapshot_test)
+  add_test(NAME eager_snapshot_restore_prefix_test COMMAND eager_snapshot_test --restore-prefix)
   add_executable(logical_tree_test tests/unit/source/logical_tree_test.cc)
   target_link_libraries(logical_tree_test PRIVATE abcd_source)
   add_test(NAME logical_tree_test COMMAND logical_tree_test)
@@ -3271,7 +3272,8 @@ if(BUILD_TESTING)
       add_test(NAME logical_reference_ownership_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/logical_reference_ownership.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME committed_selection_composition_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/committed_selection_composition.mjs
         $<TARGET_FILE:abc_structure>

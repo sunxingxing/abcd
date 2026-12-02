@@ -561,33 +561,85 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
   // Restoring a definition can execute its inputs earlier. Retain every
   // affected assignment dependency at its original point as well, using one
   // bounded reverse ownership walk rather than repeated whole-forest retries.
-  std::vector<OpId> queue; std::vector<std::uint8_t> queued;
-  budget.Array(queue, graph.ops.size()); budget.Array(queued, graph.ops.size()); std::size_t size = 0;
+  enum class RestoreVisit : std::uint8_t { kNone, kAffectedBlock, kQueued };
+  std::vector<OpId> queue;
+  std::vector<RestoreVisit> visits;
+  budget.Array(queue, graph.ops.size()); budget.Array(visits, graph.ops.size()); std::size_t size = 0;
   const auto enqueue = [&](OpId id) {
-    if (queued[id.value]) return;
-    Require(size < queue.size()); queued[id.value] = 1; queue[size++] = id;
+    if (visits[id.value] == RestoreVisit::kQueued) return;
+    Require(size < queue.size()); visits[id.value] = RestoreVisit::kQueued; queue[size++] = id;
   };
   // A snapshot can free an earlier operand at any enclosing expression.
   // Visit each affected owner at most once, before changing its placement.
   std::vector<std::uint8_t> lost;
   if (!plan.snapshot_operands.empty()) budget.Array(lost, graph.ops.size());
+  const auto eager_owner = [&](OpId child) -> std::optional<OpId> {
+    const auto placement = plan.operations[child.value];
+    if (!placement.consumer || (placement.kind != EvaluationKind::kInline &&
+        placement.kind != EvaluationKind::kPredicateSnapshot)) return {};
+    const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
+    if (!owner || graph.ops[owner->value].block != graph.ops[child.value].block) return {};
+    return *owner;
+  };
   const auto mark_lost = [&](OpId child) {
     if (lost.empty()) return;
     for (;;) {
       budget.Step();
-      const auto placement = plan.operations[child.value];
-      if (!placement.consumer || (placement.kind != EvaluationKind::kInline &&
-          placement.kind != EvaluationKind::kPredicateSnapshot)) return;
-      const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
-      if (!owner || lost[owner->value] || graph.ops[owner->value].block != graph.ops[child.value].block) return;
+      const auto owner = eager_owner(child);
+      if (!owner || lost[owner->value]) return;
       lost[owner->value] = 1;
       child = *owner;
     }
   };
+  const auto restore = [&](OpId id) {
+    mark_lost(id);
+    plan.operations[id.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
+    enqueue(id);
+  };
+  // Restoring a later operand creates a standalone root at its original
+  // position. An earlier snapshot under the same eager expression must run
+  // before that root. Raise the last restored position to each original
+  // owner, then apply that cutoff down its exact input ownership edges. The
+  // block's definition order is already topological for these local edges.
+  // Later siblings whose original definition follows the cutoff can stay.
+  const auto retained = budget.ActiveBytes();
+  {
+    std::vector<std::optional<OpId>> prefixes;
+    for (const auto id : rejected) {
+      budget.Step();
+      if (!eager_owner(id)) continue;
+      if (prefixes.empty()) budget.Array(prefixes, graph.ops.size());
+      prefixes[id.value] = id;
+      const auto first = graph.blocks[graph.ops[id.value].block.value].first_op;
+      visits[first.value] = RestoreVisit::kAffectedBlock;
+    }
+    const auto extend = [](std::optional<OpId>& to, OpId cutoff) {
+      if (!to || *to < cutoff) to = cutoff;
+    };
+    if (!prefixes.empty()) for (const auto& block : graph.blocks) {
+      budget.Step();
+      if (!block.op_count || visits[block.first_op.value] != RestoreVisit::kAffectedBlock) continue;
+      visits[block.first_op.value] = RestoreVisit::kNone;
+      const auto end = block.first_op.value + block.op_count;
+      for (auto i = block.first_op.value; i < end; ++i) {
+        budget.Step();
+        if (!prefixes[i]) continue;
+        if (const auto owner = eager_owner({i})) extend(prefixes[owner->value], *prefixes[i]);
+      }
+      for (auto i = end; i-- > block.first_op.value;) {
+        budget.Step();
+        const OpId id{i};
+        if (const auto owner = eager_owner(id); owner && prefixes[owner->value])
+          extend(prefixes[i], *prefixes[owner->value]);
+        if (prefixes[i] && id <= *prefixes[i] && plan.operations[i].kind == EvaluationKind::kPredicateSnapshot)
+          restore(id);
+      }
+    }
+  }
+  budget.Release(budget.ActiveBytes() - retained);
   for (const auto id : rejected) {
     budget.Step();
-    mark_lost(id);
-    plan.operations[id.value] = {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses}; enqueue(id);
+    if (visits[id.value] != RestoreVisit::kQueued) restore(id);
   }
 
   for (std::size_t head = 0; head < size; ++head) {

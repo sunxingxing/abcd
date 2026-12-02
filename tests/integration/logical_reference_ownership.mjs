@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler] = process.argv.slice(2);
-const root = mkdtempSync(join(tmpdir(), 'abcd-logical-reference-ownership-'));
+const [engine, compiler, buildDirectory] = process.argv.slice(2);
+const root = mkdtempSync(join(buildDirectory, 'abcd-logical-reference-ownership-'));
 const chained = `chain.add('left', state.first?.head ?? '0').add('right', state.table?.[key]?.selected?.code ?? '1')`;
 const selectedCode = 'state.table?.entry?.selected?.code';
 const modeModule = `export default { kind: 'head', code: 'ok' };`;
@@ -900,6 +899,84 @@ async function checkCompletedSelectionSnapshots() {
   return comparisons;
 }
 
+async function checkRestoredSnapshotPrefixes() {
+  const programs = [
+    ['snapshot-full', '', 'index === 0 && next === 1 ? 1 : index'],
+    ['snapshot-no-late-selection', '', 'index'],
+    ['snapshot-prior-effect', 'source.prepare();', 'index'],
+  ];
+  function observe(run, key, flag, second, failure) {
+    const trace = [];
+    const marker = {};
+    const at = (name, value) => {
+      trace.push(name);
+      if (name === failure) throw marker;
+      return value;
+    };
+    const identity = {[Symbol.toPrimitive](hint) {
+      return at(`key:${hint}`, hint === 'string' ? 'entry' : 3);
+    }};
+    const row = {get flag() { return at('flag', flag); }};
+    let slice = 0;
+    const tokens = new Proxy({}, {get(_, name) {
+      if (name !== 'slice') return at('lookup', row);
+      const id = ++slice;
+      return at(`slice read ${id}`, function (...args) {
+        assert.equal(this, tokens);
+        return at(`slice call ${id}`, id === 2 ? second : args.map(arg => arg === identity ? 'original key' : arg));
+      });
+    }});
+    const state = {
+      get tokens() { return at('tokens', tokens); },
+      get index() { return at('index', key === 'object' ? identity : key); },
+      prepare() { assert.equal(this, state); at('prepare'); },
+    };
+    try {
+      return {trace, result: run(state)};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {trace, threw: true};
+    }
+  }
+  let comparisons = 0;
+  for (const [name, prepare, end] of programs) {
+    const source = `export function run(source) {
+      const tokens = source.tokens, index = source.index;
+      ${prepare}
+      const next = index + (tokens[index].flag ? 1 : 0);
+      const start = tokens.slice(0, ${end});
+      const rest = tokens.slice(next) ?? [];
+      return {start, rest};
+    }`;
+    const expected = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(root, `${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `${name}-API${api}-O${opt}`;
+      const output = join(root, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.filter(r => r.source_status !== 2);
+      assert.equal(records.length, 1);
+      const [record] = records;
+      assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const key of [0, 2, '2', 'object']) for (const flag of [false, true, 'truthy'])
+        for (const second of [undefined, null, false, []]) {
+          const original = observe(expected, key, flag, second, null);
+          for (const fault of [null, ...original.trace]) {
+            assert.deepEqual(observe(actual, key, flag, second, fault), observe(expected, key, flag, second, fault),
+              `${label}/${key}/${flag}/${fault}`);
+            comparisons++;
+          }
+        }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let cases = 0;
   for (const [name, body] of Object.entries(variants)) {
@@ -951,7 +1028,8 @@ try {
   console.log(JSON.stringify({cases, objectMemberCases: await checkObjectMemberReference(), siblingCases: await checkSiblingOperands(),
     phasedGuardedArguments: await checkPhasedGuardedArguments(), nestedFallbackOperands: await checkNestedFallbackOperands(),
     composedEarlierArguments: await checkComposedEarlierArguments(), earlierSelections: await checkEarlierSelections(),
-    completedSelectionSnapshots: await checkCompletedSelectionSnapshots(), spreadOperands: await checkSpreadOperands()}));
+    completedSelectionSnapshots: await checkCompletedSelectionSnapshots(), spreadOperands: await checkSpreadOperands(),
+    restoredSnapshotPrefixes: await checkRestoredSnapshotPrefixes()}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }
