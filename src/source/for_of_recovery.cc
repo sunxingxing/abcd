@@ -433,7 +433,11 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
         original.close.value<native.closes.size() && native.closes[original.close.value]==original.action &&
         original.action.value<tree.statements.size());
     const auto& close=*native.view.closes[original.close.value];
-    Need(close.enclosing_break && close.transfer && close.pending.kind==PendingCompletionKind::kBreak &&
+    Need(original.target.value < tree.statements.size());
+    const auto& target = tree.statements[original.target.value];
+    const bool label = std::holds_alternative<BlockStmt>(target.statement) &&
+        std::holds_alternative<RegionOrigin>(tree.origins[target.origin.value]);
+    Need((close.enclosing_break || label) && close.transfer && close.pending.kind==PendingCompletionKind::kBreak &&
         close.protocol.value<native.statements.size());
     const auto& node=tree.statements[original.action.value];
     const auto* jump=std::get_if<BreakStmt>(&node.statement);
@@ -474,6 +478,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
   // graph. A proved guard bypass performs zero native close events. The
   // independently replayed original edge qualifies that Throw transport.
   std::pmr::vector<std::optional<FlowPoint>> routes(&scratch);
+  bool has_closed_dispatch = false;
   const auto terminal_target=[&](const CompletionTarget& destination)->FlowPoint {
     if(std::holds_alternative<CompletionCaller>(destination))return f.terminal;
     const auto target=std::get<ExceptionNodeId>(destination);
@@ -497,6 +502,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
       if(entry_index) {
         Need(entry_index->value<certificate->entries.size());entry=&certificate->entries[entry_index->value];
         if(entry->original.pending.kind!=PendingCompletionKind::kThrow)continue;
+        has_closed_dispatch |= entry->disposition == CompletionPortDisposition::kClosedThrow;
         if(route.executes) {
           Need(entry->protocol.value<native.statements.size());const auto statement=native.statements[entry->protocol.value];
           Need(f.iterations[statement.value]);const auto close=f.iterations[statement.value]->throw_close;
@@ -789,24 +795,27 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
     } else if(owner) {
       const auto statement=native.statements[owner->value];
       const auto& p=*f.iterations[statement.value];const auto& close=f.iteration_closes[p.throw_close];
-      if(f.original_exceptions[e] && IsUnconditionalExceptionExclusion(*f.original_exceptions[e])) {
-        // Preserve a verified exclusion without creating a cleanup action.
-      } else if(raw.operations[exit.op.value].number_identity) {
-        const auto input=FindFlowOriginalNumberIdentity(f,exit.op);Need(input);
-        f.original_exceptions[e]=FlowExcludedNumberFailure{input->expression,input->input,close.entry};
-      } else if(raw.operations[exit.op.value].initialized_guard) {
-        // The common guarded-read solver owns conditional TDZ exclusion.
-        // Keep its value/provenance dependency; do not fabricate an action
-        // for the erased VM guard or weaken the loop's exception context.
-        const auto input=FindFlowOriginalGuard(f,exit.op);Need(input);
-        Need(input->expression.value<f.actions.size() && f.actions[input->expression.value]);
-        const auto& action=*f.actions[input->expression.value];
-        Need(action.exceptions.thrown==close.entry && !action.exceptions.finalizer);
-        f.original_exceptions[e]=FlowExcludedGuardFailure{input->expression,input->entry,close.entry};
-        // This close-context proof consumes a physical source read/action.
-        // Publish its occurrence obligation for every later cleanup pass.
-        f.original_exception_evaluations[e]=action.before;
-      } else {
+      std::optional<FlowPoint> bypass;
+      if (has_closed_dispatch) {
+        const auto& source = raw.blocks[block.value];
+        for (std::uint32_t i = 0; i < source.edge_count; ++i) {
+          budget.Step();
+          const auto& edge = raw.edges[source.first_edge.value + i];
+          if (edge.kind != FlowEdgeKind::kException || edge.target != exit.handler->entry) continue;
+          const CompletionEdge key{raw.phases[block.value].input, edge.successor};
+          const auto entry = std::lower_bound(certificate->entries.begin(), certificate->entries.end(), key,
+              [&](const auto& item, CompletionEdge value) { budget.Step(); return item.original.edge < value; });
+          if (entry == certificate->entries.end() || entry->original.edge != key ||
+              entry->disposition != CompletionPortDisposition::kClosedThrow) continue;
+          const auto index = static_cast<std::size_t>(entry - certificate->entries.begin());
+          Need(!bypass && entry->protocol == *owner && index < certificate->roots.size());
+          const auto root = certificate->roots[index];
+          Need(root && *root < routes.size() && routes[*root] && !certificate->qualified[*root].executes);
+          bypass = routes[*root];
+        }
+      }
+      const auto thrown = bypass.value_or(close.entry);
+      if (!RecoverForwardedExclusion(f, e, thrown)) {
         auto action=f.original_actions[exit.op.value];
         if(FindOriginalActionRegion(raw,exit.op)) {
           const auto id=*raw.action_region_members[exit.op.value];
@@ -815,8 +824,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,TreeCheckBudge
           action=FlowOriginalAction{native.before,native.normal,native.exceptions};
         }
         if (!action) action=FindClassMemberExceptionAction(f,exit.op);
-        Need(action && action->exceptions.thrown==close.entry && !action->exceptions.finalizer);
-        f.original_exceptions[e]=FlowIterationException{*owner,e,action->before,close.entry};
+        Need(action && action->exceptions.thrown==thrown && !action->exceptions.finalizer);
+        if (bypass) f.original_exceptions[e] = FlowOriginalException{action->before, thrown};
+        else f.original_exceptions[e] = FlowIterationException{*owner, e, action->before, thrown};
         f.original_exception_evaluations[e]=action->before;
       }
     }

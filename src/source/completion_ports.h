@@ -34,7 +34,7 @@ struct CompletionProtection {
   }
 };
 enum class CompletionPortDisposition : std::uint8_t {
-  kAction, kContinuation, kExcludedComparison, kInfeasible
+  kAction, kContinuation, kExcludedComparison, kInfeasible, kClosedThrow
 };
 struct CompletionPortEntry {
   IteratorProtocolId protocol;

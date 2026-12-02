@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
     const auto plan = Take<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
     const auto keys = Take<IteratorKeys>(ResolveIteratorKeys({*file, header, index}, method.offset, graph));
     const auto scan = Take<IteratorProtocolScan>(ScanIteratorProtocols(graph, input, plan, keys));
-    if (!padding && mode.empty()) {
+    if (!padding && (mode.empty() || mode == "retained-cleanup")) {
       const auto lookup = Take<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
       const auto roles = Take<MethodRoleIndex>(MethodRoleIndex::Build(*file, header, index, lookup));
       const auto sites = Take<FunctionCreationSites>(FunctionCreationSites::Build(*file, header, index, lookup));
@@ -244,6 +244,27 @@ int main(int argc, char** argv) {
         std::cerr<<"member read="<<r.read.value<<" role="<<unsigned(m.role)<<'\n';
     }
     auto ports = Take<CompletionPorts>(std::move(derived));
+    if (mode == "retained-cleanup") {
+      bool closed = false, open = false;
+      for (std::size_t i = 0; i < ports.entries.size(); ++i) {
+        const auto& entry = ports.entries[i];
+        if (entry.original.pending.kind != PendingCompletionKind::kThrow || !ports.roots[i]) continue;
+        const auto& route = ports.qualified[*ports.roots[i]];
+        if (entry.disposition == CompletionPortDisposition::kAction) {
+          Check(route.executes && route.closed == 0);
+          open = true;
+        } else if (entry.disposition == CompletionPortDisposition::kClosedThrow) {
+          Check(!route.executes && route.closed != 0 && route.count != 0);
+          for (auto p = route.first; p < route.first + route.count; ++p) {
+            const auto exit = ports.transitions[p].CloseExit();
+            Check(exit && ports.exits[*exit].original.outcome.BypassesGuard() &&
+                ports.exits[*exit].original.pending == entry.original.pending);
+          }
+          closed = true;
+        }
+      }
+      Check(open && closed);
+    }
     if (mode == "forward") {
       std::vector<std::uint32_t> pending;
       for (const auto& route : ports.qualified) {
@@ -323,6 +344,14 @@ int main(int argc, char** argv) {
       return VerifyCompletionPorts(body, header.profile, graph, input, plan, keys, scan, changed, budget);
     };
     Take<std::uint64_t>(verify(ports));
+    if (mode == "retained-cleanup") {
+      auto changed = ports;
+      const auto entry = std::ranges::find(changed.entries, CompletionPortDisposition::kClosedThrow,
+          &CompletionPortEntry::disposition);
+      Check(entry != changed.entries.end());
+      entry->disposition = CompletionPortDisposition::kAction;
+      Check(std::get<CompletionPortFailure>(verify(changed)).kind == CompletionPortError::kEntry);
+    }
     auto composed=Take<CloseCompletionSummary>(AnalyzeCloseCompletion(body,header.profile,graph,input,
         plan,keys,scan,{},kSourceContract,std::make_shared<CompletionPorts>(ports)));
     for(const auto& r:composed.regions)if(r.boundary && r.boundary->missing) {

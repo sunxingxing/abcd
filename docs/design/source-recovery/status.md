@@ -5,6 +5,62 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · AodStartTask（2026-12-03）
+
+- `1064613bf011fc51354f2106d873abeb.abc` 的记录 1593607 在方法
+  1593768 的 PC 383 报关闭续段未证明。读取 `iterator.return` 的 PC 385
+  先于正常关闭出口。出口后的第一处可观察读取在 PC 476，随后的
+  `Trace.end` 和事件投递仍处于编译器关闭处理器的保护范围内。
+  如果这些语句抛错，原 guard 会绕过第二次关闭并保留新抛出的异常。
+- 关闭完成关系、支配边界与准确的 Catch-phi 输入共同证明已关闭路线。
+  `CompletionPorts` 沿现有已关闭状态和异常退出解析实际目的地。续段在
+  原关闭之后保持普通控制，沿现有前向标签发布。源码恢复复核同一原 Break
+  边、标签、native close 尾部和原异常目的地。早期候选能生成完整文本，
+  但把清理 getter 提前到 `iterator.return` getter 之前。真实行为对照
+  检出了该错误，最终候选已验证关闭先于清理。
+- `db3ed66e` 隔离 Release 的 8 worker 定向选区仅 1593607 由拒绝变为
+  完整，其余七条结构记录逐条一致。导出 32,320 字节，SHA-256 为
+  `1d4409f6bfc5b4faf38a24816ebff446eaa95b6294ea480e8038c5d76fbcb8ba`。
+  真实方法的独立 Node 对照通过 10 组，覆盖缺失返回方法、getter/call 抛错、
+  非对象返回、正常耗尽、清理异常及原 body 异常优先级。隔离定向峰值 RSS 71,630,848 → 94,666,752 字节，投影构图
+  0 → 130、关闭入口 3 → 28、关闭求解 2 → 23、完成端口 1 → 4。
+  恢复后同记录读取的方法从 3 增至 26。定向时间不外推至整包。
+- 首次整包对照发现，上一候选把续段标记放在通用异常控制变体中，元素从
+  44 增至 48 字节。记录 5081953 的方法 5090999 仍因同一内存限制拒绝，
+  但拒绝位置提前到字面量求值。关闭投影现在将标记留在现有的控制完成字段，
+  源码阶段消费已经核对原边与目标的前向转移。通用元素回到 44 字节。
+  修订后的两组 8 worker 选区中，5081953 的诊断、所属选区的各阶段次数
+  与基线一致。1593607 的 32,320 字节输出与已通过真实 Ark 运行和 SDK
+  API24 O0/O2 重编的版本一致。修订后 11 项固定回归再次通过。
+- 固定 API18 O0/O2 夹具和邻接关闭测试共 11 项通过。夹具检查原始入边有
+  开放与已关闭两种 Ark guard 兑现，并包含把仍开放的活跃路径直接接到同一
+  清理续段的字节码反例。原基线隔离探针另验证了 64 个独立编译布局，
+  32 份已完整源码逐字节一致。恢复的 8 个外层 finally 和两个 finally 覆盖
+  返回值的变体通过 4,992 组 Ark 原 ABC 与重编输出差分。清理中含循环或
+  独立内层 catch 的部分组合仍有后续区域归属缺口。
+
+- **主线 8 worker 验收。** 合入父版本为 `fc5e901c`，以 `db3ed66e` 的冻结
+  导出比较仓内 5,731 条。只有 1593607 转完整，5,678 份既有源码及其入口、
+  方法位置映射逐字节一致。41 条拒绝、1 条部分和 11 条仅结构，均沿用原诊断，
+  包括 `SCBFloatManager` 的内存错误。下一条未完整是 1873752。
+  整包墙钟 59.288 → 59.338 秒，峰值 RSS 313,589,760 → 311,672,832 字节。
+  8 条定向选区解释全部阶段增量，其中关闭入口 +25、关闭求解 +21、完成端口
+  +3、投影构图 +130。正式源码的 10 组实际方法轨迹通过。
+  f1056 和 f1057 的旧产物及调用计数一致，f1060 对 `fc5e901c` 的 227 条
+  记录、217 份完整源码及位置映射、阶段调用计数一致。
+
+[主线 8 worker 整包](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/main-fc5e901c-comparison/summary.json) ·
+[位置映射](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/main-fc5e901c-comparison/position-parity.json) ·
+[正式源码轨迹](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/main-fc5e901c-comparison/real-node-trace.json) ·
+[f1060 主线产物一致性](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/main-fc5e901c-comparison/f1060-main-parity.json) ·
+[原始方法和首个失败](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/evidence.md) ·
+[8 worker 定向](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/db3ed66e-directed-fixed/summary.json) ·
+[真实方法顺序](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/db3ed66e-directed-fixed/real-trace.json) ·
+[Ark 独立夹具](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/db3ed66e-ark-fixtures.json) ·
+[控制元素尺寸](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/control-unit-size.log) ·
+[修订后的两组选区](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/size-fix/summary.json) ·
+[固定回归](../../../artifacts/decompile/repo-dynamic-106461-current/aod-start/size-fix-ctest.log)
+
 ## 外部 f1060 · 派生构造器的私有字段安装（2026-12-03）
 
 - **首个失败和共因。** `TimelineRecordQuery`（57543）的模块入口

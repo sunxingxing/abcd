@@ -653,10 +653,14 @@ class FlowCheck {
 
  private:
   void BindCloseTransfers() {
+    const auto labelled_exit = [&](const ForOfEmissionClose& close) -> const RegionTransfer* {
+      return close.transfer ? std::get_if<RegionTransfer>(&control_.nodes[close.transfer->value].synthetic) : nullptr;
+    };
     const auto direct = [&](const ForOfEmissionClose& close) {
       // A staged transfer targets the copy scope first. IterationLoop checks
       // its original enclosing-loop jump after those copies have run.
-      return close.enclosing_break && close.transfer && !iteration_->exit_copies.Transfer(*close.transfer);
+      return close.transfer && (close.enclosing_break || labelled_exit(close)) &&
+          !iteration_->exit_copies.Transfer(*close.transfer);
     };
     std::size_t count=0;
     for(const auto& close:iteration_->closes){budget_.Step();count+=close && direct(*close);}
@@ -684,9 +688,15 @@ class FlowCheck {
           ? std::holds_alternative<BreakStmt>(syntax)
           : std::holds_alternative<ContinueStmt>(syntax),Error::kPlacement);
       if (direct(*close)) {
-        const auto owner=*close->enclosing_break;
-        Require(owner.value<loops_.size() && loops_[owner.value],Error::kPlacement);
-        const auto target=LoopBreakTarget(owner,*loops_[owner.value]);
+        const auto target = [&] {
+          if (const auto* label = labelled_exit(*close)) {
+            Require(label->scope.value < regions_.size() && regions_[label->scope.value], Error::kPlacement);
+            return *regions_[label->scope.value];
+          }
+          const auto owner = *close->enclosing_break;
+          Require(owner.value < loops_.size() && loops_[owner.value], Error::kPlacement);
+          return LoopBreakTarget(owner, *loops_[owner.value]);
+        }();
         Require(std::get<BreakStmt>(syntax).target==target,Error::kPlacement);
         flow_.for_of->enclosing_breaks[next++]={{index},*statement,target,tree_.statements[statement->value].origin};
       }
@@ -2595,7 +2605,7 @@ class FlowCheck {
     const auto& transfer=std::get<RegionTransfer>(node.synthetic);
     const auto* jump=std::get_if<BreakStmt>(&syntax.statement);
     Require(jump && regions_[transfer.scope.value] && jump->target==*regions_[transfer.scope.value],Error::kControl);
-    const auto expected = RegionTransferOrigin(control_, transfer, exceptions_);
+    const auto expected = RegionTransferOrigin(control_, transfer, exceptions_, iteration_ ? &*iteration_ : nullptr);
     Require(expected.has_value(), Error::kPlacement);
     if(const auto* edge=std::get_if<EdgeOrigin>(&*expected)) {
       const auto* source=std::get_if<EdgeOrigin>(&origin);Require(source && source->edge==edge->edge,Error::kPlacement);

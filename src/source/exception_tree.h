@@ -2,6 +2,7 @@
 #define ABCD_SOURCE_EXCEPTION_TREE_H_
 
 #include "exception_control.h"
+#include "for_of_emission.h"
 #include "function_tree.h"
 
 namespace abcd::source {
@@ -59,7 +60,8 @@ inline std::optional<analysis::WorkBlockId> ExceptionNodeBlock(const ExceptionTr
 // A forward label owns a lexical transfer. The projected arc's phi copies
 // remain on the original edge, and a terminal try port keeps its try identity.
 inline std::optional<TreeOrigin> RegionTransferOrigin(const ControlPlan& plan,
-    const RegionTransfer& transfer, const ExceptionTreeInput* exceptions) {
+    const RegionTransfer& transfer, const ExceptionTreeInput* exceptions,
+    const ForOfEmissionView* iteration) {
   if (const auto* edge = std::get_if<analysis::EdgeId>(&transfer.source))
     return exceptions ? ExceptionArcOrigin(*exceptions, {edge->value})
                       : std::optional<TreeOrigin>{EdgeOrigin{*edge}};
@@ -72,6 +74,12 @@ inline std::optional<TreeOrigin> RegionTransferOrigin(const ControlPlan& plan,
     if (const auto* wrapper = std::get_if<TryControlUnit>(&unit)) return TryOrigin{wrapper->region};
     if (const auto* exit = std::get_if<TryExitUnit>(&unit)) return TryOrigin{exit->region};
     if (const auto* phase = std::get_if<PhaseControlUnit>(&unit)) return BlockExitOrigin{phase->block};
+    if (const auto* close = std::get_if<ProtocolCloseUnit>(&unit); close && iteration &&
+        terminal->value < iteration->closes.size()) {
+      const auto& action = iteration->closes[terminal->value];
+      if (action && action->entry == close->entry && action->pending == close->pending)
+        return EdgeOrigin{action->edge};
+    }
     return {};
   }
   const auto projected = plan.loops[std::get<LoopId>(transfer.source).value].header;

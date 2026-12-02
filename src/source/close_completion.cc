@@ -33,7 +33,8 @@ std::size_t CloseCompletionBytes(const CloseCompletionSummary& s) {
       bytes += Bytes(b.ports) + Bytes(b.unreachable_entries) + Bytes(b.private_slots) +
           Bytes(b.regions) + Bytes(b.enclosures) + Bytes(b.forwarding_enclosures) + Bytes(b.protected_ranges);
       for (const auto& p : b.protected_ranges)
-        bytes += Bytes(p.ordinary) + Bytes(p.transport) + Bytes(p.protocol) + Bytes(p.dispatch) + Bytes(p.exits);
+        bytes += Bytes(p.ordinary) + Bytes(p.transport) + Bytes(p.protocol) + Bytes(p.dispatch) +
+            Bytes(p.closed_dispatch) + Bytes(p.exits);
     }
   }
   return bytes;
@@ -117,6 +118,7 @@ class Proof {
     // have complete guard/reference/priority/event evidence before it can be
     // treated as a protocol boundary by another copy's body-wrapper proof.
     std::pmr::vector<CloseObligationResult> references(&q_.memory);
+    std::pmr::vector<LandingExit> landing_exits(&q_.memory);
     std::optional<CompletionRelationInputs> outcome_inputs;
     for (std::size_t i = 0; i < entries_->closes.size(); ++i) {
       const auto& c = entries_->closes[i];
@@ -142,6 +144,8 @@ class Proof {
       if(!valid)continue;
       for(const auto& entry:c.entries){q_.Step();body_ports_.push_back({c.protocol,entry.entry.edge});}
       for(const auto& member:region.members){q_.Step();body_members_.push_back({c.protocol,member.node});}
+      if (replay_ == CompletionReplay::kAllProtocols)
+        AddLandingExits(c, *region.outcomes, landing_exits);
     }
     Sort(body_ports_);Sort(body_members_);
     body_ports_.erase(std::unique(body_ports_.begin(),body_ports_.end()),body_ports_.end());
@@ -149,8 +153,12 @@ class Proof {
     for(const auto& member:body_members_){q_.Step();body_member_nodes_.push_back(member.node);}
     Sort(body_member_nodes_);
     body_member_nodes_.erase(std::unique(body_member_nodes_.begin(),body_member_nodes_.end()),body_member_nodes_.end());
+    const auto closed_landings = ClosedLandings(landing_exits);
     std::pmr::vector<CloseObligationResult> ownerships(&q_.memory);ownerships.reserve(entries_->closes.size());
-    for(std::size_t r=0;r<entries_->closes.size();++r){q_.Step();ownerships.push_back(Ownership(entries_->closes[r],out.regions[r]));}
+    for(std::size_t r=0;r<entries_->closes.size();++r){
+      q_.Step();
+      ownerships.push_back(Ownership(entries_->closes[r],out.regions[r],closed_landings));
+    }
     ReconcileForwarding(out.regions);
     // True nesting, not acquisition count: a protocol is nested when its
     // acquisition lies in another protocol's independently derived loop body.
@@ -188,6 +196,7 @@ class Proof {
       const auto& ownership=ownerships[r];
       for(std::uint32_t i=0;i<c.entries.size();++i) {
         q_.Step();CloseCompletionEntry e{c.protocol,c.read,c.entries[i].entry.edge,c.entries[i].entry.pending};
+        e.retained_continuation=c.entries[i].retained_continuation;
         At(e,CloseObligation::kGuard)={CloseProofState::kVerified,{}};
         At(e,CloseObligation::kReference)=references[r];
         At(e,CloseObligation::kPriority)=Priority(c,i,region);
@@ -210,6 +219,88 @@ class Proof {
     out.peak_bytes=q_.memory.Peak();out.work=q_.initial-q_.left;return out;
   }
  private:
+  struct LandingExit {
+    ExceptionNodeId target;
+    IteratorProtocolId protocol;
+    CompletionEdge original;
+    auto operator<=>(const LandingExit&) const = default;
+  };
+  void AddLandingExits(const DerivedClose& close, const CloseOutcomeRelation& outcomes,
+      std::pmr::vector<LandingExit>& result) {
+    if (body_dom_.nodes.empty() || !close.state_write || !close.entries.front().retained_continuation)
+      return;
+    for (const auto& leaving : outcomes.leaving) {
+      q_.Step();
+      const auto& incoming = close.entries[leaving.entry].entry.pending;
+      const auto* target = std::get_if<ExceptionNodeId>(&incoming.target);
+      const auto* edge = std::get_if<CompletionEdge>(&leaving.exit);
+      if (!target || !edge || incoming != leaving.pending || incoming.kind != PendingCompletionKind::kBreak) continue;
+      const auto& arc = Node(edge->source).successors[edge->successor];
+      if (arc.target != *target || arc.kind == ExceptionArcKind::kException) continue;
+      const auto& outcome = leaving.outcome;
+      if (outcome.BypassesGuard() || (outcome.gap == CloseOutcomeGap::kNone &&
+          (outcome.kind == CloseOutcomeKind::kSuccessObject || outcome.kind == CloseOutcomeKind::kMissingOrNullish)))
+        result.push_back({*target, close.protocol, *edge});
+    }
+  }
+  std::pmr::vector<ClosedBodyLanding> ClosedLandings(std::pmr::vector<LandingExit>& exits) {
+    std::pmr::vector<ClosedBodyLanding> result(&q_.memory);
+    if (exits.empty()) return result;
+    Sort(exits);
+    q_.Step(exits.size());
+    exits.erase(std::unique(exits.begin(), exits.end()), exits.end());
+    for (auto first = exits.begin(); first != exits.end();) {
+      q_.Step();
+      const auto target = first->target;
+      const auto after_target = std::upper_bound(first, exits.end(), target,
+          [&](auto key, const auto& exit) { q_.Step(); return key < exit.target; });
+      const auto& landing = body_dom_.nodes[target.value];
+      const auto dominates = [&](ExceptionNodeId site) {
+        return body_dom_.Dominates({target.value}, {site.value});
+      };
+      if (landing.begin) {
+        // There is no fresh entry within a dominator subtree. Compare the
+        // exact external incoming-edge count once per target, even when
+        // several acquisitions have separately qualified exits into it.
+        const auto external = [&](CompletionEdge edge) {
+          return body_dom_.nodes[edge.source.value].begin && !dominates(edge.source);
+        };
+        std::size_t incoming = 0;
+        for (auto i = pred_offsets_[target.value]; i < pred_offsets_[target.value + 1]; ++i) {
+          q_.Step();
+          incoming += external(preds_[i]);
+        }
+        for (auto group = first; incoming && group != after_target;) {
+          q_.Step();
+          const auto protocol = group->protocol;
+          const auto after_protocol = std::upper_bound(group, after_target, protocol,
+              [&](auto key, const auto& exit) { q_.Step(); return key < exit.protocol; });
+          const auto acquire = scan_.candidates[protocol.value].acquisition.before;
+          if (!dominates(acquire) && !dominates(entries_->iterations[protocol.value].advance)) {
+            const auto covered = std::count_if(group, after_protocol, [&](const auto& exit) {
+              q_.Step(); return external(exit.original);
+            });
+            if (static_cast<std::size_t>(covered) == incoming)
+              result.push_back({protocol, landing.begin, landing.end});
+          }
+          group = after_protocol;
+        }
+      }
+      first = after_target;
+    }
+    Sort(result);
+    // Maximal dominator subtrees suffice. Keep disjoint intervals per
+    // protocol so that body coverage uses one predecessor query.
+    auto write = result.begin();
+    for (const auto landing : result) {
+      q_.Step();
+      if (write != result.begin() && std::prev(write)->protocol == landing.protocol &&
+          std::prev(write)->end >= landing.end) continue;
+      *write++ = landing;
+    }
+    result.erase(write, result.end());
+    return result;
+  }
   [[noreturn]] void Fail(const CloseEntryFailure& f) {
     throw CloseCompletionFailure{f.kind==CloseEntryError::kResourceLimit?CloseCompletionError::kResourceLimit:
         f.kind==CloseEntryError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCompletion,
@@ -511,7 +602,8 @@ class Proof {
     if(!leaves)return Missing(c,CloseCompletionError::kCompletion,{},entry);
     return {CloseProofState::kVerified,{}};
   }
-  CloseObligationResult Ownership(const DerivedClose& c,CloseCompletionRegion& r) {
+  CloseObligationResult Ownership(const DerivedClose& c,CloseCompletionRegion& r,
+      std::span<const ClosedBodyLanding> closed_landings) {
     if(!r.outcomes)return Missing(c,CloseCompletionError::kOwnership);
     if (!boundary_graph_) {
       try {
@@ -526,7 +618,7 @@ class Proof {
       q_.Step(boundary_graph_->Work());
     }
     const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_,
-        forwarding_?&*forwarding_:nullptr,ids_.canonical,MixedAdvance(c.protocol)};
+        forwarding_?&*forwarding_:nullptr,ids_.canonical,MixedAdvance(c.protocol),closed_landings};
     auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,q_.Remaining(),verify_,&body_index,
         &*boundary_graph_);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
@@ -538,7 +630,7 @@ class Proof {
         (r.boundary->regions.capacity()+r.boundary->enclosures.capacity()+r.boundary->forwarding_enclosures.capacity())*sizeof(TryId)+r.boundary->protected_ranges.capacity()*sizeof(CloseProtectedRange));
     for(const auto& p:r.boundary->protected_ranges) {
       q_.Step();q_.memory.Retain(p.ordinary.capacity()*sizeof(ExceptionNodeId)+p.transport.capacity()*sizeof(ExceptionNodeId)+p.protocol.capacity()*sizeof(ExceptionNodeId)+
-          p.dispatch.capacity()*sizeof(CompletionEdge)+p.exits.capacity()*sizeof(CompletionEdge));
+          (p.dispatch.capacity()+p.closed_dispatch.capacity()+p.exits.capacity())*sizeof(CompletionEdge));
     }
     if(r.boundary->missing)return {CloseProofState::kMissing,r.boundary->missing};
     for(const auto& m:r.members) {
@@ -738,11 +830,13 @@ std::variant<std::uint64_t, CloseCompletionFailure> CheckSummary(
         if(!step())return CloseCompletionFailure{CloseCompletionError::kWorkLimit};
         const auto& x=a.boundary->protected_ranges[r];const auto& y=b.boundary->protected_ranges[r];
         if(x.region!=y.region || x.role!=y.role || x.missing!=y.missing || x.ordinary.size()!=y.ordinary.size() ||
-            x.transport.size()!=y.transport.size() || x.protocol.size()!=y.protocol.size() || x.dispatch.size()!=y.dispatch.size() || x.exits.size()!=y.exits.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
+            x.transport.size()!=y.transport.size() || x.protocol.size()!=y.protocol.size() || x.dispatch.size()!=y.dispatch.size() ||
+            x.closed_dispatch.size()!=y.closed_dispatch.size() || x.exits.size()!=y.exits.size())return CloseCompletionFailure{CloseCompletionError::kCorrespondence};
         if(const auto f=equal(x.ordinary,y.ordinary))return *f;
         if(const auto f=equal(x.transport,y.transport))return *f;
         if(const auto f=equal(x.protocol,y.protocol))return *f;
         if(const auto f=equal(x.dispatch,y.dispatch))return *f;
+        if(const auto f=equal(x.closed_dispatch,y.closed_dispatch))return *f;
         if(const auto f=equal(x.exits,y.exits))return *f;
       }
     }
