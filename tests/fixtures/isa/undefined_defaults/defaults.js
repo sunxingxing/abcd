@@ -7,3 +7,31 @@ export class Builder {
     return f();
   }
 }
+
+export function captureTail(first, ignored = undefined, last) {
+  return () => [first, last];
+}
+
+export function captureBoth(ignored = undefined, first, last) {
+  return () => [last, first];
+}
+
+export class Captured {
+  constructor(label) { this.label = label; }
+  method(first, ignored = undefined, last) {
+    return () => [this.label, first, last];
+  }
+}
+
+export function comparison(first, ordinary, last) {
+  ordinary === undefined;
+  return () => [first, last];
+}
+
+export function effectful(call, value = call(), last) {
+  return () => [value, last];
+}
+
+export function capturedRest(first, ignored = undefined, ...rest) {
+  return () => [first, rest];
+}
