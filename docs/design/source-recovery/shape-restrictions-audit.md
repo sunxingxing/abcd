@@ -9195,6 +9195,30 @@ keys and `__proto__`, verify own definition behavior independently from Ark's
 key coercion order. Mixed groups with a preexisting named-field admission or
 separate operand ownership failure remain explicit coverage boundaries.
 
+### Joint selection ancestry through copied and named literal fields (2026-12-03)
+
+A staged spread and the named fields after it must share a native object
+interval. A selected field can reach that interval through several private
+nested objects. The same exact base and stored-value occurrences used for
+computed fields identify the parent chain. The literal planner records when
+staged definitions require native syntax, then checks that fact in its
+existing verification loop. Source placement and phased composition use that
+checked fact without scanning the definitions again.
+
+The O2 lowering can put the default before both tests and send the kept
+operand directly to the shared join. The joint keep UseId identifies the
+join's result as an expression candidate in discovery and replay, even
+after placement replaces its provisional literal owner. The sole-use check,
+original incoming values, effect order and private interval proofs remain
+independent. The exact keep occurrence supplies no permission for snapshot
+reuse, an escaping object, or a second field observation.
+
+The compiled corpus includes direct and nested named fields and closures at
+O0/O2. A value exposed before a later property assignment continues to use
+Set and calls the inherited setter. Try-protected spread with a selected
+field currently needs the separate phased native interval proof; the normal
+ownership result does not discharge handler visibility or dispatch.
+
 ### A guarded callee inside another Reference's selected argument (2026-12-02)
 
 The first read of a method used by an optional call is observed by its

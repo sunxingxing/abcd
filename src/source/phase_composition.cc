@@ -701,8 +701,7 @@ class Composition {
       const auto allocation = object.allocation;
       const auto published = !plan_.logical_objects.empty() ? plan_.logical_objects[allocation.value] : std::nullopt;
       const bool pending = !published;
-      if (pending != propose ||
-          !RequiresNativeObjectLiteral(graph_, *plan_.literals, object, budget_)) continue;
+      if (pending != propose || !object.requires_native) continue;
       Require(object.count != 0);
       if (native_fields_.empty()) budget_.Array(native_fields_, graph_.ops.size());
       const auto last = plan_.literals->definitions[object.first + object.count - 1];
@@ -1477,7 +1476,7 @@ void ComposeNativeLiteralFields(const ValueProgram& graph, EvaluationPlan& plan,
   for (const auto& object : plan.literals->objects) {
     budget.Step();
     if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
-        !RequiresNativeObjectLiteral(graph, *plan.literals, object, budget)) continue;
+        !object.requires_native) continue;
     // Field ownership is independent of the completed literal's consumer.
     // Publish only after the whole allocation-to-last-definition interval passes.
     ComposePhasePass(graph, plan, budget, true, false, true);

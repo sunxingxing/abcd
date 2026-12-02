@@ -531,7 +531,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     if (plan.literals)
       for (const auto& object : plan.literals->objects) {
         fusion_budget.Step();
-        if (!RequiresNativeObjectLiteral(graph, *plan.literals, object, fusion_budget)) continue;
+        if (!object.requires_native) continue;
         if (plan.logical_objects.empty() ||
             !plan.logical_objects[object.allocation.value]) {
           auto evidence = EvaluationAt(graph, plan, object.allocation,

@@ -228,6 +228,99 @@ async function checkDeferredObservations() {
   return comparisons;
 }
 
+async function checkSpreadSelections() {
+  const coordinate = axis => `row.position.${axis} + (config.padding?.${axis} ?? 0)`;
+  const position = `{x: ${coordinate('x')}, y: ${coordinate('y')}}`;
+  const variants = [
+    ['spread-named-selection', `export function select(row, config) {
+      return {...row, x: ${coordinate('x')}};
+    }`],
+    ['spread-nested-selection', `export function select(row, config) {
+      return {...row, position: {inner: ${position}}};
+    }`],
+    ['spread-captured-selection', `export function select(config) {
+      return row => ({...row, position: ${position}});
+    }`, true],
+    ['spread-observed-assignment', `export function select(row, config, expose) {
+      const saved = {...row};
+      expose(saved);
+      saved.x = ${coordinate('x')};
+      return saved;
+    }`],
+  ];
+  function run(select, pair, failure) {
+    const events = [];
+    const mark = (name, value) => {
+      events.push(name);
+      if (name === failure) throw marker;
+      return value;
+    };
+    const value = {get x() { return mark('x', 7); }, get y() { return mark('y', 11); }};
+    const contents = Object.create(null, {
+      ['__proto__']: {value: 'own property', enumerable: true},
+      position: {get: () => mark('position', value), enumerable: true},
+      [symbol]: {get: () => mark('symbol', 13), enumerable: true},
+    });
+    const row = new Proxy(contents, {
+      ownKeys(target) { return mark('keys', Reflect.ownKeys(target)); },
+      getOwnPropertyDescriptor(target, key) {
+        return mark(`descriptor:${String(key)}`, Reflect.getOwnPropertyDescriptor(target, key));
+      },
+    });
+    let reading = 0;
+    const config = {get padding() {
+      const current = mark('padding', pair[reading++]);
+      return current == null ? current : new Proxy(current, {get(target, key) {
+        return mark(`optional.${key}`, target[key]);
+      }});
+    }};
+    const prototype = {set x(value) { mark('setter', value); }};
+    let exposed;
+    try {
+      const result = select(row, config, saved => {
+        exposed = saved;
+        assert.equal(Object.getPrototypeOf(saved), Object.prototype);
+        Object.setPrototypeOf(saved, prototype);
+        mark('expose');
+      });
+      assert.equal(Object.getPrototypeOf(result), exposed ? prototype : Object.prototype);
+      if (exposed) assert.equal(result, exposed);
+      return {events, entries: Reflect.ownKeys(result).map(key => [key, result[key] === value ? 'original position' : result[key]])};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, threw: true};
+    }
+  }
+  let comparisons = 0;
+  const adapter = (select, captures) => captures ? (row, config) => select(config)(row) : select;
+  for (const [name, source, captures] of variants) {
+    const original = adapter((await asModule(source)).select, captures);
+    const input = join(root, `${name}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const output = join(root, `${name}-API${api}-O${opt}`);
+      const abc = `${output}.abc`;
+      compile(input, abc, api, opt, 'js');
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.filter(r => r.source_status !== 2);
+      assert.equal(records.length, 1);
+      const [record] = records;
+      assert.equal(record.source_status, 0, `${name}/API${api}/O${opt}: ${JSON.stringify(record.source_failure)}`);
+      const restored = adapter((await asModule(readFileSync(join(output, record.source), 'utf8'))).select, captures);
+      const side = {get x() { return -2; }, get y() { return 5; }};
+      for (const first of [undefined, null, {x: false, y: 0}, side])
+        for (const second of [undefined, null, {x: 0, y: false}, side])
+          for (const failure of [null, 'keys', 'descriptor:position', 'position', 'symbol',
+            'x', 'y', 'padding', 'optional.x', 'optional.y', 'expose', 'setter']) {
+            assert.deepEqual(run(restored, [first, second], failure), run(original, [first, second], failure),
+              `${name}/API${api}/O${opt}/${failure}`);
+            comparisons++;
+          }
+    }
+  }
+  return comparisons;
+}
+
 try {
   let comparisons = await checkUnbufferedFields();
   for (const [name, field, caught, joint] of cases) {
@@ -281,6 +374,7 @@ try {
     }
   }
   comparisons += await checkDeferredObservations();
+  comparisons += await checkSpreadSelections();
   console.log(JSON.stringify({comparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});

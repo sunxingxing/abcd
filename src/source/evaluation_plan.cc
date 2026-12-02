@@ -1250,7 +1250,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         literal_storage.Step();
         if ((!plan.logical_objects.empty() && plan.logical_objects[object.allocation.value]) ||
             ArrayOwnsStagedObject(*plan.literals, object) ||
-            !RequiresNativeObjectLiteral(graph, *plan.literals, object, literal_storage)) continue;
+            !object.requires_native) continue;
         step(literal_storage.Work());
         auto evidence = EvaluationAt(graph, plan, object.allocation, EvaluationObligation::kProjection);
         evidence.plan_cause = LiteralError::kDefinition;
