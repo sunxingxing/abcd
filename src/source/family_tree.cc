@@ -2008,7 +2008,8 @@ class FamilyTrees {
                   values.graph, parameters, expressions, length, left_));
         }
         if (!projected) {
-          auto dead = DefaultBody::BuildDeadUndefined(values.graph, parameters, length, left_);
+          auto dead = DefaultBody::BuildDeadUndefined(values.graph, parameters, length, left_,
+              values.cells ? &*values.cells : nullptr);
           if (auto* body = std::get_if<DefaultBody>(&dead)) projected.emplace(std::move(*body));
           else if (const auto error = std::get<DefaultBodyError>(dead);
               error == DefaultBodyError::kResourceLimit || error == DefaultBodyError::kWorkLimit)

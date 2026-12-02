@@ -5,6 +5,55 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内动态 ABC · HealthIndexSheet（2026-12-02）
+
+- **第一处失败。** 在 `59970077` 复现记录 1850800，方法 1856347
+  `swiperComponent` 以 `FunctionAbiError::kLength` 拒绝。ABI 记录
+  `length = 0`，但旧签名有一个无默认值形参。PC 6 的入口实参快照是
+  第一个挡住 `BuildDeadUndefined` 的活操作。PC 7 把该快照的准确值存入
+  本地捕获槽，PC 10 仍留有原始形参与 undefined 的无效严格比较。槽默认值
+  诊断的 `count=0` 是后续证据，实际缺口位于无副作用默认值的证明。
+- **共同证明。** `DefaultBody::BuildDeadUndefined` 在同一次入口扫描借用
+  原调用帧的快照核对和该图版本的已验证 `CellPlan`。只跨过合法的快照及
+  已经过扫描的准确快照值写入本次调用的本地槽，保持原快照、写入、捕获、
+  作用域及异常次序。纯 undefined 的默认值不改变原始形参。体内 native
+  `arguments` 的独立入口和槽检查仍执行。有实际求值的默认值保持原有证明。
+  沿用现有签名残余发布，没有增加 CFG 构建路径、索引或求解。
+- **等价与反例。** SDK API12/18 O0/O2 共 56 个独立变体。16 个旧 O2
+  拒绝转完整，涵盖直接读取、箭头捕获、快照逃逸、接收者、更多形参、后续
+  默认值和函数体分支。24 个已发布的源码逐字节相同。16 个已存在的捕获
+  形参改写或可求值默认值的类型化拒绝逐条相同。固定 `undefined_defaults` 扩展
+  `.length`、省略、undefined/null/显式及额外实参、闭包和接收者、
+  对象身份与快照的修改追踪。三个定向编译源码测试通过，恢复的 16 个
+  API12/18 样本另通过 256 个 Node 行为对照。前奏在严格比较之前跨块的
+  形式仍受原有入口扫描范围约束。
+- **8 worker 配对。** 复用 `59970077` 正式旧侧，1,752 条仅 1850800
+  拒绝转完整。1,734 份旧源码逐字节相同，新增源码 102,148 字节，
+  SHA-256 `4074ac2fb6b15d051b558cbba9f176748cca999a485869ae2769b7e1de71da15`。
+  导出 31.177 → 31.054 秒，峰值 RSS 315,359,232 → 311,033,856 字节。
+  `projection_graph` 125,372 → 126,413、求值 47,809 → 47,947。
+  关闭求解 464（含验证 221），端口求解 48（含验证 24），均不变。
+  同目标加七条仅结构的定向配对复现所有阶段增量；求值线程 CPU
+  3.9 → 19.0 毫秒，新增源码投影线程 CPU 22.6 毫秒。
+- **证据。** `artifacts/decompile/repo-dynamic-06cb63-current/health-index/`
+  下的 `baseline-refusal.json`、`trace-59970077.log`、
+  `fixtures-ab.log`、`red-undefined-defaults.log`、`green-undefined-defaults.log`
+  和 `package-59970077-1796219231221553000/summary.json`。真实生成的
+  MJS 通过 Node 语法检查。当前 SDK 对 ES2022 字符串形式的 `"default"`
+  导出别名报语法错误。用已有 AST 工具把此处换成等价 `as default` 的
+  临时副本通过 API18 O0/O2 复编译。两份固定夹具重新编译逐字节相同。
+  见 [行为与 SDK 记录](../../../artifacts/decompile/repo-dynamic-06cb63-current/health-index/oracles-adapted.log)。
+- **主线复验。** 将同一补丁叠加到 `5e19e0a1` 重建 Release，8 worker
+  整包仍仅 1850800 转完整，1,734 份既有源码逐字节一致。新增源码与隔离
+  候选逐字节相同，三个定向源码测试通过。整包 31.641 → 31.405 秒，
+  峰值 RSS 311,361,536 → 316,948,480 字节。目标加七条仅结构的配对
+  复现全部阶段增量，关闭及端口求解不变。定向求值线程 CPU
+  4.0 → 20.0 毫秒，新增投影线程 CPU 24.1 毫秒。
+  同文件按序仍有 1888683、2071278 两条拒绝及 15 条仅结构。
+
+[主线整包和目标选择](../../../artifacts/decompile/repo-dynamic-06cb63-current/health-index/main-comparison/summary.json) ·
+[主线定向测试](../../../artifacts/decompile/repo-dynamic-06cb63-current/health-index/main-compiled-tests.log)
+
 ## 外部动态 f1056 · 迭代器关闭后可见的 catch 状态（2026-12-02）
 
 - **首个源码义务。** 在 `59970077`，ThemeServiceCore 的记录 48641、
