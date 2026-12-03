@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const [engine, compiler, fixture] = process.argv.slice(2);
+const [engine, compiler, fixture, build] = process.argv.slice(2);
 const oracle = await import('data:text/javascript,' + encodeURIComponent(readFileSync(fixture, 'utf8')));
-const directory = mkdtempSync(join(tmpdir(), 'abcd-checked-reference-root-'));
+const directory = mkdtempSync(join(build, 'abcd-checked-reference-root-'));
+const decompile = (abc, output) => execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
 
 function observe(setup, method, chosen, reassign, failAt) {
   const log = [], marker = {};
@@ -104,7 +104,7 @@ async function checkCarriedReferences() {
       const output = join(directory, `carried-${label}`), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      decompile(abc, output);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
@@ -188,7 +188,7 @@ async function checkCheckedArms() {
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${opt}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--value-source']);
+      decompile(abc, output);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
@@ -202,6 +202,101 @@ async function checkCheckedArms() {
     }
   }
   console.log(`${compared} checked selection arm comparisons`);
+}
+
+async function checkNestedReferences() {
+  const dependency = join(directory, 'nested-values.mjs');
+  writeFileSync(dependency, `export let log, codec;
+    export function bind(logger, serializer) { log = logger; codec = serializer; }
+    export function replace(serializer) { codec = serializer; }`);
+  const {bind, replace} = await import(pathToFileURL(dependency));
+  const fields = ['start', 'end', 'extra', 'tail'];
+  const observe = async (setup, variant) => {
+    const events = [], failure = new Error(variant.fault);
+    const event = (name, value) => {
+      events.push([name, value]);
+      if (name === variant.fault) throw failure;
+      return value;
+    };
+    const serializer = index => {
+      const self = {get stringify() {
+        event('stringify-' + index);
+        return function(value) {
+          assert.equal(this, self);
+          event('invoke-' + index, value);
+          replace(serializer(index + 1));
+          return {[Symbol.toPrimitive](hint) { return event('convert-' + index, hint); }};
+        };
+      }};
+      return self;
+    };
+    const logger = {get info() {
+      event('member');
+      return function(tag, message) {
+        assert.equal(this, logger);
+        return event('log', [tag, message]);
+      };
+    }, error(tag, message) { event('catch', [tag, message]); }};
+    bind(logger, serializer(0));
+    const input = {get metadata() {
+      event('metadata');
+      return {get metrics() { return event('metrics', variant.input === 'empty' ? null :
+        Object.fromEntries(fields.map((key, i) => [key, i]))); }};
+    }};
+    const selected = variant.input === 'absent' ? null : input;
+    const load = value => {
+      event('load');
+      return variant.input === 'reject' ? Promise.reject(failure) : Promise.resolve(value);
+    };
+    const check = async callback => {
+      try { return ['return', await callback(selected)]; }
+      catch (error) { return ['throw', error === failure ? 'injected' : error.name]; }
+    };
+    let early;
+    const run = setup(callback => { if (variant.early) early = check(callback); },
+      () => event('init tag', 'tag'), load);
+    return {early: await early, late: await check(run), events};
+  };
+  let compared = 0;
+  for (const count of [1, 2, 4]) {
+    const operands = fields.slice(0, count).map(field => `codec.stringify(value?.metadata.metrics?.${field})`);
+    const source = `import {log, codec} from "./nested-values.mjs";
+      export function setup(expose, initialize, load) {
+        async function run(input) {
+          let value = null;
+          try { value = await load(input); } catch (error) { log.error(tag, error.message); }
+          return log.info(tag, "prefix: " + ${operands.join(' + "; " + ')} + "");
+        }
+        expose(run);
+        const tag = initialize();
+        return run;
+      }`;
+    const input = join(directory, `nested-${count}.mjs`);
+    writeFileSync(input, source);
+    const expected = (await import(pathToFileURL(input))).setup;
+    const faults = [undefined, 'member', 'metadata', 'metrics', 'load', 'log'];
+    for (let i = 0; i < count; ++i) faults.push(`stringify-${i}`, `invoke-${i}`, `convert-${i}`);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `nested-${count}-O${opt}`), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      decompile(abc, output);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const [record] = records.filter(row => row.source_status !== 2);
+      assert.equal(record?.source_status, 0, JSON.stringify(record?.source_failure));
+      const module = pathToFileURL(join(output, record.source));
+      writeFileSync(new URL('nested-values.mjs', module),
+        `export { log, codec } from ${JSON.stringify(pathToFileURL(dependency).href)};`);
+      const actual = (await import(module)).setup;
+      for (const input of ['normal', 'empty', 'absent', 'reject']) for (const early of [false, true])
+        for (const fault of faults) {
+          const variant = {input, early, fault};
+          assert.deepEqual(await observe(actual, variant), await observe(expected, variant), JSON.stringify(variant));
+          ++compared;
+        }
+    }
+  }
+  console.log(`${compared} checked and nested Reference comparisons`);
 }
 
 const message = '"prefix:" + (error?.message || "") + ""';
@@ -262,7 +357,7 @@ try {
     const abc = join(directory, `${name}.abc`), out = join(directory, name);
     execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
       `--opt-level=${opt}`, '--output', abc, fixture]);
-    execFileSync(engine, [abc, out, '--value-source']);
+    decompile(abc, out);
     const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
@@ -299,7 +394,7 @@ try {
     const abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
       '--opt-level=2', `--output=${abc}`, input]);
-    execFileSync(engine, [abc, output, '--value-source']);
+    decompile(abc, output);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const record = records.find(row => row.source_status !== 2);
     assert.ok(record?.source_complete && record.method_positions, JSON.stringify(record));
@@ -315,4 +410,5 @@ try {
     }
   }
   console.log(`${checkedCatches} checked Reference and selection comparisons in catch`);
+  await checkNestedReferences();
 } finally { rmSync(directory, {recursive: true, force: true}); }
