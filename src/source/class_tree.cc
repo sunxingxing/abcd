@@ -373,7 +373,8 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     FunctionOwnerId first_owner, RecoveryMode recovery,
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
     const ClassProjection* shared_projection,
-    FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class) {
+    FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class,
+    StaticFieldInput static_fields) {
   const auto initial = budget;
   try {
     const auto admit = [&](std::size_t count, std::size_t width) {
@@ -505,7 +506,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       const auto& method = index.methods[context.Position().value];
       // A protected initializer needs the family reader's original exception
       // input even when it has no child creations.
-      if (!functions.HasCreations(context.Target()) && !(method.code && method.code->try_count) &&
+      const bool retain = static_fields == StaticFieldInput::kFamily &&
+          context.InitializerSite()->kind == ClassInitializerKind::kStatic;
+      if (!retain && !functions.HasCreations(context.Target()) && !(method.code && method.code->try_count) &&
           !context.InitializerSite()->sendable_receiver)
         return false;
       if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
@@ -651,6 +654,18 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       if (tree.sendable) result.class_name = tree.name;
       return result;
     };
+    // A nested initializer and an ordinary member can both consume the
+    // enclosing class binding. Only the placed family identifies that scope.
+    const auto inherit_class = [&](const FamilyPreparation& body, FamilyDestination& target) {
+      if (auto family = body.ClassSelfFamily()) {
+        if (!parent || !parent->tree.class_inner || !parent->tree.class_scope ||
+            parent->tree.class_inner->name.value >= parent->tree.names.size())
+          throw ClassTreeFailure{Error::kCreation};
+        target.class_inner = parent->tree.class_scope;
+        target.class_family = *family;
+        target.class_name = parent->tree.names[parent->tree.class_inner->name.value];
+      }
+    };
     const auto finish = [&]() -> std::variant<PreparedFamily, FamilyPrepareFailure> {
       if (prepared_body >= bodies.size())
         return FamilyPrepareFailure{FamilyPrepareError::kPlacement};
@@ -664,13 +679,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         // constructor/literal/accessor occurrences in this same verified order.
         target.class_family = static_cast<std::uint32_t>(prepared_body);
         target.class_name = tree.name;
-      } else if (auto family = body.ClassSelfFamily()) {
-        if (!parent || !parent->tree.class_inner || !parent->tree.class_scope ||
-            parent->tree.class_inner->name.value >= parent->tree.names.size())
-          throw ClassTreeFailure{Error::kCreation};
-        target.class_inner = parent->tree.class_scope;
-        target.class_family = *family;
-        target.class_name = parent->tree.names[parent->tree.class_inner->name.value];
+      } else {
+        inherit_class(body, target);
       }
       const auto released = preparation->shared_members ? 0 : body.Input().released_bytes;
       auto completed = PreparedFamily::Finish(
@@ -807,6 +817,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       auto target = destination();
       target.fragment = FunctionFragment::kStaticFields;
       auto& body = std::get<FamilyPreparation>(input);
+      inherit_class(body, target);
       const auto released = body.Input().released_bytes;
       auto fields = [&] {
         auto consumed = std::move(body);

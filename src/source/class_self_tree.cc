@@ -487,7 +487,9 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments())
         : BuildEvaluationPlan(
             graph, q.left, IncomingCells::kConditional, family.members[0].children, module_evaluations, cell_demands,
-            {}, ClosureWrites::kLanguage, function.Normal().values.definitions.sites, {},
+            // Keep the same checked nested calls as normal family evaluation.
+            function.Normal().values.initializers.calls, ClosureWrites::kLanguage,
+            function.Normal().values.definitions.sites, {},
             storage ? std::span<const IncomingCell>(storage->entry_demands)
                     : std::span<const IncomingCell>{},
             nullptr, prototypes ? std::span<const ClassPrototypeRead>(prototypes->reads)

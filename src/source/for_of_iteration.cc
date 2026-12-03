@@ -415,11 +415,16 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     }
     const auto& canonical=identity.canonical;
     q.Require(canonical.size()==g.values.size(),ForOfIterationError::kIdentity);
+    const auto retire = []<class T>(std::pmr::vector<T>& rows) {
+      std::pmr::vector<T> expired(rows.get_allocator());
+      expired.swap(rows);
+    };
     ControlQuota topology_quota(q.Remaining());
     std::size_t topology_peak = 0;
     auto topology = ProjectProtocolControl(g, regions, input, owner, topology_quota, {}, &topology_peak);
     q.memory.Observe(topology_peak);
-    q.memory.Retain(q.Remaining().bytes-topology_quota.Remaining().bytes);
+    const auto topology_bytes = q.Remaining().bytes - topology_quota.Remaining().bytes;
+    q.memory.Retain(topology_bytes);
     q.Step(q.left-topology_quota.RemainingWork());
     std::pmr::vector<ControlNodeId> roots(&q.memory);
     roots.reserve(topology.entries.size());
@@ -471,12 +476,17 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
       for(const auto root:roots){q.Step();if(!fanned[root.value])forest_roots.push_back(root);}
     }
     DominatorTree dominance;
+    std::size_t forest_peak = 0;
     auto discovered=BuildLoopForest(ControlGraphView{ControlProjection{g.revision,g.cfg_revision,nodes,links}},
-        forest_roots,q.Remaining(),&dominance);
+        forest_roots,q.Remaining(),&dominance,&forest_peak);
     if(const auto* e=std::get_if<LoopError>(&discovered))q.Fail(*e==LoopError::kResourceLimit?ForOfIterationError::kResourceLimit:*e==LoopError::kWorkLimit?ForOfIterationError::kWorkLimit:ForOfIterationError::kAdvance);
+    q.memory.Observe(forest_peak);
     auto loops=std::get<LoopForest>(std::move(discovered));q.memory.Retain(loops.allocated_bytes);q.Step(loops.work);
     const auto dominance_bytes = dominance.nodes.capacity() * sizeof(DominatorNode);
     q.memory.Retain(dominance_bytes);
+    retire(roots);
+    retire(fans);
+    retire(forest_roots);
     std::pmr::vector<std::optional<ControlNodeId>> phase(g.blocks.size(),{},&q.memory),raw(input.flow.nodes.size(),{},&q.memory);
     for(std::uint32_t n=0;n<topology.mapping.units.size();++n){q.Step();if(const auto* p=std::get_if<PhaseControlUnit>(&topology.mapping.units[n])){q.Require(p->block.value<phase.size());phase[p->block.value]=ControlNodeId{n};raw[g.phases[p->block.value].input.value]=ControlNodeId{n};}}
     std::pmr::vector<std::optional<WorkBlockId>> commit(g.ops.size(),{},&q.memory);
@@ -636,6 +646,16 @@ std::variant<ForOfIterationProof,ForOfIterationFailure> Analyze(
     }
     for(const auto& p:out.iterations){q.Step();const auto f=counts.find({p.protocol.value,p.value.value});q.Require(f!=counts.end() && f->second.bits==kAdvanced,ForOfIterationError::kAdvance);}
     CheckCachedNext(g, identity, loops, dominance, phase, commit, out.iterations, q);
+    // The activation check has consumed the projected control and its loop
+    // forest. Reference/SSA checks use stable phase IDs and sparse counts.
+    retire(nodes);
+    retire(links);
+    retire(original);
+    topology = {};
+    q.memory.Release(topology_bytes);
+    const auto loop_storage = loops.allocated_bytes - sizeof(LoopForest);
+    loops = {};
+    q.memory.Release(loop_storage);
     dominance = {};
     q.memory.Release(dominance_bytes);
     const PhasePredecessors predecessors(g, q);

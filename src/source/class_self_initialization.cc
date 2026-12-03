@@ -139,6 +139,15 @@ NestedRootKey NestedRoot(const ClassSelfFamilyInput& root, std::size_t id,
   q.Require(site && site->value < graph.input.sites.size() && graph.input.sites[site->value] == edge.creation,
             Error::kOccurrence);
   const auto target = root.context.Target().value;
+  if (const auto& initializer = root.context.InitializerSite()) {
+    const auto* occurrence = root.context.CreationSite();
+    q.Require(initializer->kind == ClassInitializerKind::kStatic &&
+                  initializer->creation == edge.owner && initializer->method == edge.creation &&
+                  occurrence && occurrence->creator == creator.Method() &&
+                  root.context.Callable() == CallableKind::kMethod && !root.context.Frame().parameters,
+              Error::kOccurrence);
+    return {edge.family, edge.member, edge.owner, {RootRole::kInitializer, edge.creation.value, target, 0}};
+  }
   if (const auto* c = root.context.ConstructorSite()) {
     q.Require(c->creator == creator.Method() && edge.creation == edge.owner, Error::kOccurrence);
     return {edge.family, edge.member, edge.owner, {RootRole::kConstructor, edge.creation.value, target, 0}};
@@ -177,7 +186,6 @@ std::vector<bool> IndexNestedRoots(const ClassSelfInitializationInput& input,
   for (const auto& task : plan.tasks) {
     q.Step();
     q.failure.location = OperationLocation(graph, task.operation, creator.Method());
-    q.Require(!task.initializer, Error::kScope);
     include(task.operation);
     const auto append = [&](RootKey key) { q.Append(expected, NestedRootKey{f, m, task.operation, key}); };
     append({RootRole::kConstructor, task.operation.value, task.tree->creation.target.value, 0});
@@ -187,19 +195,27 @@ std::vector<bool> IndexNestedRoots(const ClassSelfInitializationInput& input,
       q.Require(method, Error::kOccurrence);
       append({RootRole::kLiteralMember, task.operation.value, method->target.value, method->property});
     }
-    for (const auto& definition : task.definitions) for (const auto& method : definition.Methods()) {
-      q.Step();
-      if (!method.operation) continue;
-      include(*method.operation);
-      const auto* creation = std::get_if<ValueFunctionCreation>(&graph.ops[method.operation->value].operation);
+    const auto include_method = [&](OpId operation, RootRole role, std::uint32_t kind) {
+      include(operation);
+      const auto* creation = std::get_if<ValueFunctionCreation>(&graph.ops[operation.value].operation);
       q.Require(creation, Error::kOccurrence);
       const auto resolved = abc::ResolvePoolReference(input.file, input.header, input.index, creator.Method(),
           creation->method, abc::PoolEntityKind::kMethod);
       q.Step(std::bit_width(input.index.methods.size()) + std::bit_width(input.index.regions.size()) + 1);
       const auto* target = std::get_if<abc::PoolReference>(&resolved);
       q.Require(target, Error::kOccurrence);
-      append({RootRole::kDefinedMember, method.operation->value, target->offset.value,
-          static_cast<std::uint32_t>(method.kind)});
+      append({role, operation.value, target->offset.value, kind});
+    };
+    // The checked creator plan owns the exact static call and receiver. Its
+    // closure creation is also a child of this family and owns a distinct body.
+    if (task.initializer) {
+      q.Require(task.initializer->creation == task.operation, Error::kOccurrence);
+      include_method(task.initializer->method, RootRole::kInitializer, 0);
+    }
+    for (const auto& definition : task.definitions) for (const auto& method : definition.Methods()) {
+      q.Step();
+      if (method.operation)
+        include_method(*method.operation, RootRole::kDefinedMember, static_cast<std::uint32_t>(method.kind));
     }
   }
   return covered;
