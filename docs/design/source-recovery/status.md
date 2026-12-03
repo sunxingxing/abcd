@@ -5,6 +5,35 @@
 [history/status-2026-09-25-to-2026-10-12.md](history/status-2026-09-25-to-2026-10-12.md)；
 更早的证据见 [progress.md](progress.md)。
 
+## 仓内 5081953 · 正常流条件选择的事件所有权（2026-12-03）
+
+- `initFloatRectForLeftDock` 5091782 的候选图有 277 个操作、284 个值
+  和 16 个块。旧事件查询起点可用 42,668 字节；SSA 可用性子校验峰值
+  2,041 字节，仅真实保留 256 字节的支配树。旧实现仍扣满该峰值，
+  同时持有输出操作事件行和一份含相同操作的临时汇总表。
+  [原容量探针](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/scb-normal-arm-first-charge-8f1bffda/trace.log)
+- 普通选择发现与已发布构造选择的校验共用同一图版本的支配关系和模块
+  读取索引，各自按实际选择关系校验事件归属。操作直接使用最终事件行，
+  Phi 使用短期汇总行。沿原所有权边一次遍历同时计算区间和事件边界，
+  任意有环的局部所有权分量都没有根，无法通过覆盖全表的检查。
+- 该改动通过旧事件表申请后，5091782 在 `IndexSelections` 的引用实参
+  索引处继续报容量不足。联合选择发现原先按所有值预留输出，并继续占用
+  已销毁的见证数组。现按实际候选留存，退出时只收取候选及其谓词存储；
+  已发布见证的独立复验结束后归还全部临时容量。
+  [引用索引的首拒](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-normal-arm-coverage-8f1bffda/scb-replay-lldb.log)
+- 合用两项后，5091782 通过求值计划，在正常构树校验的
+  `RetainOriginalFlow` 申请 `OriginalOperation` 列时停止。此前
+  5090767 的分相构树也曾到达这处共同发布点，后续需分别核对调用者
+  的剩余额度和原始列所有权。5081953 仍未完整恢复。
+  [推进后的失败栈](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-normal-selection-lifetimes-8f1bffda/scb-replay-lldb.log)
+- 8 worker 对照 6,795 条记录，仅 5081953 的失败详情向后推进。
+  6,692 份源码及两类位置映射逐字节一致。仓内整包
+  60.736→61.127 秒，峰值 RSS 309,379,072→309,280,768 字节；
+  新增一次控制、控制校验、构树和树校验，其余已计数调用一致。
+  9 项 CTest 和两组编译夹具通过，覆盖前缀、循环、重复所有权、
+  多入口、复用同一支配树与精确资源边界。
+  [主线配对复核](../../../artifacts/decompile/repo-dynamic-106461-current/rdb-task-pool/root-normal-selection-lifetimes-8f1bffda/verified-parity.json)
+
 ## 构树校验 · 操作数对应与临时存储（2026-12-03）
 
 - 操作数对应保持按原证明顺序登记和按表达式稳定分组。少量记录先用

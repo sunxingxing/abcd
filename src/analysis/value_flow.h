@@ -16,6 +16,9 @@ struct ValueFlowProof {
   // Conservative simultaneous scratch charge, including dominator peak.
   std::size_t allocated_bytes = 0;
   DominatorTree dominators;
+  [[nodiscard]] std::size_t RetainedBytes() const {
+    return dominators.nodes.capacity() * sizeof(DominatorNode);
+  }
 };
 struct PhasedValueFlowProof {
   IrRevision revision;

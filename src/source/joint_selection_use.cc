@@ -119,6 +119,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
       }
       checked_flow = std::get<ValueFlowProof>(std::move(checked));
       budget.Admit(checked_flow->allocated_bytes, 1); budget.Step(checked_flow->work);
+      budget.Release(checked_flow->allocated_bytes - checked_flow->RetainedBytes());
     }
     return checked_flow->dominators;
   };
@@ -213,7 +214,7 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     }
   }
   if (checked_flow) {
-    const auto bytes = checked_flow->allocated_bytes;
+    const auto bytes = checked_flow->RetainedBytes();
     checked_flow.reset(); budget.Release(bytes);
   }
   const auto eager_save = [](const Uses& set) { return set.save && set.other && !set.early_read; };
@@ -376,27 +377,29 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     }
     budget.Release(budget.ActiveBytes() - retained);
   }
+  std::vector<std::optional<std::size_t>> indices;
+  budget.Array(indices, graph.values.size());
+  std::size_t capacity = 0;
+  for (std::size_t i = 0; i < uses.size(); ++i) {
+    budget.Step();
+    if (observed(i) && (published ? listed(i) : roots[i].has_value())) indices[i] = capacity++;
+  }
+  if (!capacity) return {};
   std::vector<JointSelectionUse> result;
-  const auto capacity = published ? published->size() : graph.values.size();
   budget.Admit(capacity,sizeof(JointSelectionUse));result.reserve(capacity);
   budget.Admit(result.capacity()-capacity,sizeof(JointSelectionUse));
-  std::vector<std::optional<std::size_t>> indices;budget.Array(indices,graph.values.size());
   for(std::size_t i=0;i<uses.size();++i) {
-    budget.Step();const auto& set=uses[i];
-    if (!observed(i)) continue;
-    std::optional<Owner> owner;
-    if (published) {
-      if (!listed(i)) continue;
-      // Interval verification reconstructs the placement. This replay only
-      // compares the original observations and their multiplicity.
-      owner = JointLocalOwner{};
-    } else owner = roots[i];
-    if (!owner) continue;
+    budget.Step();
+    if (!indices[i]) continue;
+    const auto& set = uses[i];
+    // In replay, interval verification reconstructs the published owner.
+    const auto owner = published ? Owner{JointLocalOwner{}} : *roots[i];
     if (eager_save(set)) {
-      result.push_back({ValueId{static_cast<std::uint32_t>(i)}, *set.save, *owner, {}, true});
+      indices[i].reset();
+      result.push_back({ValueId{static_cast<std::uint32_t>(i)}, *set.save, owner, {}, true});
       continue;
     }
-    indices[i]=result.size();result.push_back({ValueId{static_cast<std::uint32_t>(i)},(set.keep ? *set.keep : *set.base),*owner,{},!set.keep});
+    result.push_back({ValueId{static_cast<std::uint32_t>(i)}, (set.keep ? *set.keep : *set.base), owner, {}, !set.keep});
     auto& predicates=result.back().predicates;budget.Admit(set.predicates,sizeof(UseId));predicates.reserve(set.predicates);
     budget.Admit(predicates.capacity()-set.predicates,sizeof(UseId));
   }
@@ -412,7 +415,15 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
     const EvaluationPlan& plan, const ControlPlan& control, TreeCheckBudget& budget,
     std::span<const SelectionRegion> discovered) {
-  return DeriveJointSelectionUses(graph, plan, &control, budget, {}, discovered);
+  const auto before = budget.ActiveBytes();
+  auto result = DeriveJointSelectionUses(graph, plan, &control, budget, {}, discovered);
+  auto retained = result.capacity() * sizeof(JointSelectionUse);
+  for (const auto& proposal : result) {
+    budget.Step();
+    retained += proposal.predicates.capacity() * sizeof(UseId);
+  }
+  budget.Release(budget.ActiveBytes() - before - retained);
+  return result;
 }
 void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const EvaluationPlan& plan,
     std::span<const JointSelectionUse> proofs,TreeCheckBudget& budget) {
@@ -434,14 +445,18 @@ void VerifyJointSelectionUses(const analysis::ValueProgram& graph,const Evaluati
         plan.operations[branch->value].logical_observations == LogicalObservations::kJoint, TreeStructureError::kOwnership);
     previous = proof.value;
   }
-  const auto fresh=DeriveJointSelectionUses(graph,plan,nullptr,budget,proofs);
-  RequireTree(fresh.size() == proofs.size(), TreeStructureError::kOwnership);
-  for(std::size_t i=0;i<proofs.size();++i) {
-    const auto& proof = proofs[i];
-    const auto& observed = fresh[i];
-    budget.Step(1+proof.predicates.size());
-    RequireTree(observed.value == proof.value && observed.keep == proof.keep &&
-        observed.predicates == proof.predicates && observed.snapshot == proof.snapshot, TreeStructureError::kOwnership);
+  const auto before = budget.ActiveBytes();
+  {
+    const auto fresh = DeriveJointSelectionUses(graph, plan, nullptr, budget, proofs);
+    RequireTree(fresh.size() == proofs.size(), TreeStructureError::kOwnership);
+    for (std::size_t i = 0; i < proofs.size(); ++i) {
+      const auto& proof = proofs[i];
+      const auto& observed = fresh[i];
+      budget.Step(1 + proof.predicates.size());
+      RequireTree(observed.value == proof.value && observed.keep == proof.keep &&
+          observed.predicates == proof.predicates && observed.snapshot == proof.snapshot, TreeStructureError::kOwnership);
+    }
   }
+  budget.Release(budget.ActiveBytes() - before);
 }
 }

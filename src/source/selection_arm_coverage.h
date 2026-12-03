@@ -5,6 +5,7 @@
 #include "evaluation_plan.h"
 #include "../analysis/value_flow.h"
 namespace abcd::source {
+struct ModuleEvaluationIndex;
 // Borrow the distinct scalar predicates of a verified short-circuit decision.
 // Their shared ports must include the original entry and exhaust the normal
 // incoming edges. The caller supplies the target's existing incoming census.
@@ -20,6 +21,11 @@ class SelectionArmCoverage {
  public:
   SelectionArmCoverage(const analysis::ValueProgram&, const EvaluationPlan&,
       std::span<const SelectionRegion>, TreeCheckBudget&);
+  // The normal selection finder owns the module census and the lazy
+  // availability proof for this graph across discovery and published replay.
+  SelectionArmCoverage(const analysis::ValueProgram&, const EvaluationPlan&,
+      std::span<const SelectionRegion>, TreeCheckBudget&, const ModuleEvaluationIndex&,
+      std::optional<analysis::ValueFlowProof>&);
   SelectionArmCoverage(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage& operator=(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage(SelectionArmCoverage&&) = delete;
@@ -39,14 +45,17 @@ class SelectionArmCoverage {
       std::span<const analysis::OpId> roots) const;
   [[nodiscard]] bool Owns(analysis::OpId root, analysis::OpId operation) const;
  private:
+  void CheckAvailability(std::optional<analysis::ValueFlowProof>&);
+  void Build(const EvaluationPlan&, std::span<const SelectionRegion>, const ModuleEvaluationIndex*);
   [[nodiscard]] bool CoversRegion(analysis::WorkBlockId,
       std::span<const analysis::OpId>) const;
   struct Events {
-    std::size_t count = 0;
-    std::optional<std::size_t> first, last;
+    std::uint32_t count = 0;
+    // A nonempty event set owns both endpoints in the checked dominator tree.
+    std::uint32_t first = 0, last = 0;
+    std::uint32_t ownership_begin = 0, ownership_end = 0;
     bool native = false;
     bool original_event = false;
-    std::size_t ownership_begin = 0, ownership_end = 0;
   };
   struct OwnershipRange {
     std::size_t first = std::numeric_limits<std::size_t>::max(), end = 0;
@@ -55,7 +64,8 @@ class SelectionArmCoverage {
   std::vector<OwnershipRange> dominated_owners_;
   const analysis::ValueProgram& graph_;
   TreeCheckBudget& budget_;
-  analysis::DominatorTree dominators_;
+  std::optional<analysis::ValueFlowProof> owned_availability_;
+  const analysis::DominatorTree* dominators_ = nullptr;
   std::vector<Events> events_;
   std::vector<std::size_t> prefix_;
   std::vector<std::uint32_t> incoming_;

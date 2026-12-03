@@ -1,5 +1,6 @@
 #include "../../../src/source/selection_arm_coverage.h"
 #include "../../../src/source/function_values.h"
+#include "../../../src/source/module_evaluation.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <algorithm>
@@ -116,6 +117,36 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
   try{SelectionArmCoverage bounded(graph,plan,{},memory);(void)bounded.CoversSequence(*entry,first_roots);}
   catch(TreeStructureError error){test::Check(error==TreeStructureError::kResourceLimit);rejected=true;}
   test::Check(rejected);
+  if (count == 1 && !split && !backwards) {
+    auto cyclic = plan;
+    const auto id = roots.front();
+    test::Check(graph.ops[id.value].use_count != 0);
+    cyclic.operations[id.value] = {EvaluationKind::kInline, graph.ops[id.value].first_use, {}};
+    TreeCheckBudget cycle_budget({});
+    rejected = false;
+    try { SelectionArmCoverage rejects_cycle(graph, cyclic, {}, cycle_budget); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    test::Check(rejected);
+
+    const auto modules = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, plan.modules));
+    TreeCheckBudget shared_budget({});
+    shared_budget.Admit(modules.allocated_bytes, 1);
+    shared_budget.Step(modules.work);
+    const auto module_work = shared_budget.Work();
+    std::optional<ValueFlowProof> availability;
+    {
+      SelectionArmCoverage shared(graph, plan, {}, shared_budget, modules, availability);
+      test::Check(shared.CoversSequence(*entry, first_roots));
+    }
+    const auto first = shared_budget.Work() - module_work;
+    const auto* original_tree = availability->dominators.nodes.data();
+    shared_budget.Release(shared_budget.ActiveBytes() - availability->RetainedBytes() - modules.allocated_bytes);
+    const auto replay = shared_budget.Work();
+    SelectionArmCoverage reused(graph, plan, {}, shared_budget, modules, availability);
+    test::Check(reused.CoversSequence(*entry, first_roots));
+    test::Check(availability->dominators.nodes.data() == original_tree &&
+        first == shared_budget.Work() - replay + availability->work);
+  }
   std::cout<<"roots="<<count<<" copies="<<copies<<" split="<<split<<" reverse="<<backwards<<" final_write="<<final_write<<" work="<<budget.Work()<<" bytes="<<budget.Bytes()<<'\n';
 }
 std::uint64_t CheckSuffix(unsigned count, bool reverse) {

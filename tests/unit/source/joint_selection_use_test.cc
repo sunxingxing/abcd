@@ -93,6 +93,9 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned count) {
   test::Check(std::holds_alternative<EvaluationPlan>(result));auto plan=std::get<EvaluationPlan>(std::move(result));
   if(plan.joint_selection_uses.size()!=count) std::cerr<<"joint proofs "<<plan.joint_selection_uses.size()<<" expected "<<count<<'\n';
   test::Check(plan.joint_selection_uses.size()==count);
+  TreeCheckBudget replay(kBudget);
+  VerifyJointSelectionUses(graph, plan, plan.joint_selection_uses, replay);
+  test::Check(replay.ActiveBytes() == 0);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan,kBudget)));
   test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan,kBudget)));return plan;
 }
