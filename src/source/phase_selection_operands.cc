@@ -579,10 +579,11 @@ class OperandSelections {
     }
     return OperandSelection{index, *consumer, input, transport};
   }
+  struct StagedArmRequest { OpId call; bool proved = false; };
   std::vector<PhaseSelectionOperand> CheckAll(std::span<const SelectionRegion> regions,
       const std::optional<ReferenceArguments>& arguments,
       std::span<const std::optional<WorkBlockId>> argument_joins = {}, Mode mode = Mode::kDiscover,
-      std::optional<OpId> independent_arm = {}) {
+      StagedArmRequest* independent_arm = nullptr) {
     regions_ = regions; headers_.clear();
     completed_operands_.clear();
     budget_.Array(selection_branches_, graph_.ops.size());
@@ -994,7 +995,7 @@ class OperandSelections {
       const auto staged = [&](const PhaseSelectionOperand& entry) {
         budget_.Step();
         const auto* reference = entry.StagedCall();
-        if (!reference || reference->call != *independent_arm) return false;
+        if (!reference || reference->call != independent_arm->call) return false;
         // Use the already checked region of the published selection. The
         // alias fallback only needs a new route for a distinct arm save.
         const auto& region = regions[region_index.At(entry.branch)];
@@ -1002,7 +1003,7 @@ class OperandSelections {
           budget_.Step(); return IndependentArmStage(effect, reference->callee);
         });
       };
-      if (!std::any_of(selected.begin(), selected.end(), staged)) return {};
+      independent_arm->proved = std::any_of(selected.begin(), selected.end(), staged);
     }
     std::sort(selected.begin(), selected.end(), [&](const auto& a, const auto& b) {
       budget_.Step(); return a.branch < b.branch;
@@ -3545,12 +3546,12 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, T
   return PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
       for_of, exception_regions);
 }
-bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
+RetainedArmTrial TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCheckBudget& budget,
     OpId missing_call, const ForOfEvaluationInput* for_of, const ExceptionRegions* exception_regions,
     RetainedArmStage stage) {
   if (!plan.phis || plan.phase_prefix_domain != PhasePrefixDomain::kSelection ||
       plan.exception_stage_domain != ExceptionStageDomain::kUniform ||
-      plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return false;
+      plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return RetainedArmTrial::kRefused;
   // Most unresolved methods have no retained producer in any normal
   // parallel copy bundle. Use the existing schedules before walking arms.
   const bool has_copy_source = std::any_of(plan.phis->bundles.begin(), plan.phis->bundles.end(),
@@ -3570,7 +3571,7 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
               HasRetainedEvaluationValue(graph, plan, *value);
         });
       });
-  if (!has_copy_source) return false;
+  if (!has_copy_source) return RetainedArmTrial::kRefused;
   Require(!plan.retained_copy_arms);
   struct RetainedCopyPlacement {
     bool& mode;
@@ -3578,13 +3579,15 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
     ~RetainedCopyPlacement() { mode = adopted; }
   } placement{plan.retained_copy_arms};
   plan.retained_copy_arms = true;
+  OperandSelections::StagedArmRequest independent_arm{missing_call};
+  const auto staged = stage == RetainedArmStage::kIndependent ? &independent_arm : nullptr;
   std::vector<PhaseSelectionOperand> operands;
   {
     std::optional<ReferenceArguments> arguments;
     const auto regions = FindPhasedPhiSelections(graph, plan, budget, &arguments);
     if (std::none_of(regions.begin(), regions.end(), [&](const SelectionRegion& region) {
           budget.Step(); return region.copy_arms && !region.arm_effects.empty();
-        })) return false;
+        })) return RetainedArmTrial::kRefused;
     std::vector<std::optional<WorkBlockId>> joins;
     for (const auto& row : plan.phase_selections) {
       budget.Step(); if (!row.composed_join) continue;
@@ -3593,11 +3596,10 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
       break;
     }
     OperandSelections proof(graph, plan, budget, regions, arguments ? &*arguments : nullptr);
-    const auto staged = stage == RetainedArmStage::kIndependent ? std::optional{missing_call} : std::nullopt;
     operands = proof.CheckAll(regions, arguments, joins, OperandSelections::Mode::kDiscover, staged);
     proof.Account();
   }
-  if (operands.size() <= plan.phase_selections.size()) return false;
+  if (operands.size() <= plan.phase_selections.size()) return RetainedArmTrial::kRefused;
   auto sealed = plan.phase_selections.begin();
   auto saved_count = plan.saved_selections.size();
   auto retained = operands.capacity() * sizeof(PhaseSelectionOperand);
@@ -3614,7 +3616,7 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
         row.ancestors.size() + row.operands.size() + 1);
     retained += SelectionOperandBytes(row);
     if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
-      if (*sealed != row) return false;
+      if (*sealed != row) return RetainedArmTrial::kRefused;
       replaced += SelectionOperandBytes(*sealed++);
       continue;
     }
@@ -3639,14 +3641,15 @@ bool TryRetainedCopyArms(const ValueProgram& graph, EvaluationPlan& plan, TreeCh
     retained_call = missing_call;
     row.execution = missing_call;
   }
-  if (!covers || sealed != plan.phase_selections.end()) return false;
+  if (!covers || sealed != plan.phase_selections.end()) return RetainedArmTrial::kRefused;
+  if (staged && !staged->proved) return RetainedArmTrial::kDeferred;
   Require(replaced <= plan.allocated_bytes);
   budget.Release(budget.ActiveBytes() - retained);
   if (!PublishVerifiedSelections(graph, plan, std::move(operands), saved_count, budget,
-      for_of, exception_regions, retained_call)) return false;
+      for_of, exception_regions, retained_call)) return RetainedArmTrial::kRefused;
   plan.allocated_bytes -= replaced;
   placement.adopted = true;
-  return true;
+  return RetainedArmTrial::kPublished;
 }
 static void VerifySelectionPlacement(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const PhaseSelectionOperand> expected_operands, std::uint64_t uncharged_work,
